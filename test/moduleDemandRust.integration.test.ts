@@ -368,3 +368,87 @@ it("#2941 a selected generated member can determine the next generated index",as
     expect(rows.filter(row=>result.computedGeometry.has(row.generatedElementId)).map(row=>row.iterationIndex)).toEqual([0,1]);
   }
 });
+
+it("#2941 selected statement-for frame resolves its own scalar controller without the other branch",async()=>{
+  const compiled=compileFreshCanonicalText([
+    "nui 1",
+    "module Producer(good:number,bad:number){",
+    "  for i in range(min:0,max:2,step:1){",
+    "    point P=coordinate(x:if(i==1){good}else{bad},y:0)",
+    "  }",
+    "  const Len:number=P[1]#x",
+    "  export { Len }",
+    "}",
+    "instance I=Producer(good:3,bad:1/0)",
+    "point Reader=coordinate(x:I.Len,y:0)"
+  ].join("\n"),true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const native=await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  for(const result of [native,reference]){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:3,y:0});
+    expect(result.forGroupGeneratedRows.filter(row=>row.templateElementId===id("P")&&result.computedGeometry.has(row.generatedElementId)).map(row=>row.iterationIndex)).toEqual([1]);
+  }
+});
+
+it("#2941 nested generated ordinal retains the exact flattened occurrence",async()=>{
+  const compiled=compileFreshCanonicalText([
+    "nui 1",
+    "module Producer(bad:number){",
+    "  for i in range(min:0,max:1,step:1){",
+    "    for j in range(min:0,max:1,step:1){",
+    "      point P=coordinate(x:i*10+j,y:0)",
+    "      point Unused=coordinate(x:bad,y:j)",
+    "    }",
+    "  }",
+    "  const Len:number=P[2]#x",
+    "  export { Len }",
+    "}",
+    "instance I=Producer(bad:1/0)",
+    "point Reader=coordinate(x:I.Len,y:0)"
+  ].join("\n"),true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};
+  const native=await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  for(const result of [native,reference]){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:10,y:0});
+    const rows=result.forGroupGeneratedRows.filter(row=>row.templateElementId===id("P"));
+    expect(rows).toHaveLength(4);
+    expect(rows.map((row,ordinal)=>result.computedGeometry.has(row.generatedElementId)?ordinal:-1).filter(i=>i>=0)).toEqual([2]);
+  }
+});
+
+it("#2941 an explicit public style read evaluates the inherited paint but not a different member",async()=>{
+  const compiled=compileFreshCanonicalText([
+    "nui 1",
+    "module Producer(ink:string,span:number,bad:number){",
+    "  style Guide {","    color: ink,","  }",
+    "  point Tip=coordinate(x:span,y:0)",
+    "  line Edge[Guide]=segment(start:Tip,end:(10,0))",
+    "  point Other=coordinate(x:bad,y:4)",
+    "  export { Public:Edge }",
+    "}",
+    'instance A=Producer(ink:"#112233",span:9,bad:1/0)',
+    "style Read {","  color:A.Public#style#color,","}",
+    "line Reader[Read]=segment(start:(0,0),end:(4,0))"
+  ].join("\n"),true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+  const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("A")])};
+  const native=await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  for(const result of [native,reference]){
+    expect(result.errors).toEqual([]);
+    expect(result.effectiveDrawingModifierResolutions?.get(id("Reader"))?.color.value).toEqual({kind:"fixed",hex:"#112233"});
+    expect(result.computedGeometry.has(id("Other"))).toBe(false);
+  }
+});

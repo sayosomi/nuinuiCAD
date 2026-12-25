@@ -3151,6 +3151,38 @@ export const evaluateElements = (
       const iterationBindingId = mutationOwner?.iterationBindingId ?? moduleMutationOwner?.iterationBindingId ??
         `binding:iteration:${(sourceElement ?? element).id}`;
 
+      // Resolve frame-local guards using the already prepared actual
+      // iteration values, not a reconstruction of the loop range. Their
+      // external prerequisites join the same document demand before entering
+      // the existing generated-body scheduler.
+      if(moduleDemand&&!ancestorOccurrencePath.length){
+        let changed=true;
+        while(changed){
+          changed=false;
+          for(const [ordinal,controllers] of moduleDemand.pendingFrameControllers(sourceForGroup.id)??[]){
+            const value=iterationValues[ordinal];
+            if(value===undefined)continue;
+            const override=iterationValueOverrides?.[ordinal];
+            const lookup=(id:BindingId):ScalarEvaluation=>id===iterationBindingId?
+              override??{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:scalarBindingLookupFor(ancestorIterationVariables)(id);
+            for(const controller of controllers){
+              if(!controller.expression)continue;
+              const evaluation=evaluateOccurrenceIndexForEvaluation(controller.expression,sourceOrder,lookup);
+              if(evaluation.status!=="ok")continue;
+              const branch=typedDependencyScalarControllerBranch(evaluation,controller.branches);
+              if(branch&&moduleDemand.recordFrameSelection(sourceForGroup.id,ordinal,controller.controllerId,branch))changed=true;
+            }
+          }
+          if(changed){
+            refreshModuleDemand();
+            const rank=typedDependencyEndpointRankById.get(`element:${sourceForGroup.id}`);
+            linearMutationResolver?.advanceTo({kind:"beforeStatement",sourceOrder,
+              dependencyExecutionPosition:dependencyExecutionPositionForSourceOrder(sourceOrder,rank)},
+              dependencyReadyVersionIdsForSourceOrder(sourceOrder),dependencyScheduledPrerequisiteVersionIdsByVersionId);
+          }
+        }
+      }
+
       const moduleWholeRecord = options.bindingVersions?.moduleLocalOptionalRecordIterations?.find(authority => {
         const origin = options.moduleMaterialization?.originByRuntimeElementId.get(sourceForGroup.id);
         const instancePath = origin?.runtimeInstancePath ?? origin?.instancePath;
@@ -3842,7 +3874,8 @@ export const evaluateElements = (
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
-          frameDemands:moduleDemand?.frameDemands((sourceElement??element).id),
+          frameDemands:moduleDemand?.frameDemands((sourceElement??element).id)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
+            ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),
           ...(frameInputs && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
               endpointId: string,
@@ -4046,7 +4079,7 @@ export const evaluateElements = (
           const row = rowByTemplateId.get(templateElement.id);
           if (row&&(!moduleDemand?.frameDemands((sourceElement??element).id)||!forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
           if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
-          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex))return "completed";
+          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows))return "completed";
           runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
@@ -4157,7 +4190,7 @@ export const evaluateElements = (
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
-                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex)||computedGeometry.has(generatedElement.id)))) continue;
+                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows)||computedGeometry.has(generatedElement.id)))) continue;
               const templateElement = elementsById.get(templateElementId);
               runtimeElements.push(generatedElement);
               runtimeElementsById.set(generatedElement.id, generatedElement);

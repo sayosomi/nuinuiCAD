@@ -328,6 +328,22 @@ print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)`;
        expect(values(compiled, current)).toEqual(values(control, baseline));
      }
    }
+   // The calculation-only runtime consumes the saved nominal view without
+   // evaluating unrelated public or private members of either concrete call.
+   const sparseOptions={...buildEvaluationOptions({
+     compiledDocument:{...compiled,document:compiled.document!,statementMap:compiled.statementMap!,majorVersion:compiled.majorVersion!},
+     evaluationLimitIndex:compiled.document!.evaluationLimitIndex
+   }),calculationOnlyModuleIds:new Set([p1,p2])};
+   const sparseNative=await evaluatePreparedRust(prepareRustEvaluation(elements,sparseOptions),
+     async request=>await engine.request(request) as EvaluationPayload);
+   const sparseReference=evaluateElements(elements,sparseOptions);
+   for(const result of [sparseNative,sparseReference]){
+     expect(result.errors).toEqual([]);
+     for(const call of [p1,p2])for(const name of ["Hidden","Extra"])
+       expect(result.computedGeometry.has(memberId(call,name))).toBe(false);
+     for(const name of ["ProbePoint","ProbeLine","ProbePath","ProbeDistance"])
+       for(const id of idFor(name))expect(result.computedGeometry.get(id)).toEqual(rust.computedGeometry.get(id));
+   }
    // Change only what the producer publishes as Unused. The effect must be
    // real in each evaluator, not a stale document or an unapplied edit.
    const producerWithExtraEdit = savedSource("producer2524", "sha256:producer2524-extra-edit",

@@ -23,7 +23,7 @@ struct GenericAncestorBindings<'a> {
 pub(super) struct ForGroupExecutionRuntime<'a> {
     generic_ancestor_bindings: Option<GenericAncestorBindings<'a>>,
     pub(super) sibling_inspection: Option<local_loop_inspection::SiblingModuleLoopInspection>,
-    module_demand:Option<&'a super::module_demand::ModuleDemandExecution>,
+    module_demand: Option<&'a super::module_demand::ModuleDemandExecution>,
     dependency_graph: Option<&'a ConditionalDependencyGraph>,
     branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
@@ -61,7 +61,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
-            module_demand:None,
+            module_demand: None,
             generic_ancestor_bindings: None,
             sibling_inspection: None,
             dependency_graph,
@@ -96,8 +96,12 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         self
     }
 
-    pub(super) fn with_module_demand(mut self,demand:Option<&'a super::module_demand::ModuleDemandExecution>)->Self{
-        self.module_demand=demand;self
+    pub(super) fn with_module_demand(
+        mut self,
+        demand: Option<&'a super::module_demand::ModuleDemandExecution>,
+    ) -> Self {
+        self.module_demand = demand;
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -301,6 +305,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
         let input_binding_ids =
             resolver.generated_input_binding_ids_for_group(&template_for_group_id);
+        let nested_frames = self.module_demand.and_then(|demand| {
+            demand.nested_frame_demands(
+                &template_for_group_id,
+                ancestor_occurrence_path,
+                &state.for_group_generated_rows,
+                prepared_iterations.iteration_values.len(),
+            )
+        });
         let execution = resolver.run_for_group::<GENERATED, GRAPH_CARRY, _>(
             &template_for_group_id,
             environment,
@@ -310,7 +322,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.dependency_graph,
             self.branch_selections,
             loop_id.as_deref().map(|id| (id, &owned_template_ids)),
-            self.module_demand.and_then(|demand|demand.frame_demands(&template_for_group_id)),
+            self.module_demand
+                .and_then(|demand| demand.frame_demands(&template_for_group_id))
+                .or(nested_frames.as_ref()),
             |resolver, environment, context, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,
@@ -417,7 +431,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     },
                     state,
                     Some(&current_child_ancestor_element_id_map),
-                    self.conditional_group_states,self.module_demand,
+                    self.conditional_group_states,
+                    self.module_demand,
                 );
                 Ok(outcome)
             },
@@ -483,20 +498,32 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.generated_row(&row);
             }
-            if !self.module_demand.is_some_and(|demand|demand.frame_demands(&row.for_group_id).is_some())||
-                !state.for_group_generated_rows.iter().any(|existing|existing.generated_element_id==row.generated_element_id){
+            if !self
+                .module_demand
+                .is_some_and(|demand| demand.frame_demands(&row.for_group_id).is_some())
+                || !state
+                    .for_group_generated_rows
+                    .iter()
+                    .any(|existing| existing.generated_element_id == row.generated_element_id)
+            {
                 state.for_group_generated_rows.push(row);
             }
         }
-        if let (Some(demand),Some(step))=(self.module_demand,current_occurrence_path.last()){
-            if !demand.allows_generated(&step.template_for_group_id,&template_id,step.iteration_index){
+        if let (Some(demand), Some(step)) = (self.module_demand, current_occurrence_path.last()) {
+            if !demand.allows_generated(
+                &step.template_for_group_id,
+                &template_id,
+                step.iteration_index,
+                current_occurrence_path,
+                &state.for_group_generated_rows,
+            ) {
                 return Ok(ForGroupExecutionRunOutcome::Completed);
             }
         }
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
-        if self.module_demand.is_some()&&state.computed_geometry.contains_key(&generated_id){
+        if self.module_demand.is_some() && state.computed_geometry.contains_key(&generated_id) {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         }
         let selected_legacy = if GENERATED {
@@ -752,7 +779,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     self.conditional_group_states,
                     self.condition_inactive_ids,
                     self.visibility_admissions.as_deref_mut(),
-                ).with_module_demand(self.module_demand);
+                )
+                .with_module_demand(self.module_demand);
                 runtime.run::<GRAPH_REQUEST>(
                     &mut None,
                     template_for_group,

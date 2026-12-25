@@ -217,8 +217,8 @@ use scalars::{
     validate_scalar_program_payload, validate_text_property_bindings_payload,
     validate_text_templates_payload, validate_typed_expression_payload, DependencyBindingSchedule,
     ForGroupExecutionRunOutcome, ForGroupExecutionStatement, GeometryValueReleaseContext,
-    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver, ScalarValue,
-    TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
+    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver,
+    ScalarValue, TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
     ValidatedPropertyBinding, ValidatedScalarProgram, ValidatedTextTemplate,
 };
 use split_line_evaluator::evaluate_split_line;
@@ -1131,11 +1131,25 @@ fn evaluate_document_with_schedule_capture(
         code: "conditional-dependency-graph-invalid".to_owned(),
         message,
     })?;
-    if let Some(scope)=conditional_dependency_graph.as_ref().and_then(|graph|graph.module_demand()){
-        module_demand::validate_scope(scope,input.module_materialization.as_ref().map(|m|m.instances.as_slice()).unwrap_or(&[]),
-            &input.elements,binding_versions.as_ref(),scalar_program.as_ref()).map_err(|message|EvaluationCommandError{
-                code:"module-demand-unproved".into(),message
-            })?;
+    if let Some(scope) = conditional_dependency_graph
+        .as_ref()
+        .and_then(|graph| graph.module_demand())
+    {
+        module_demand::validate_scope(
+            scope,
+            input
+                .module_materialization
+                .as_ref()
+                .map(|m| m.instances.as_slice())
+                .unwrap_or(&[]),
+            &input.elements,
+            binding_versions.as_ref(),
+            scalar_program.as_ref(),
+        )
+        .map_err(|message| EvaluationCommandError {
+            code: "module-demand-unproved".into(),
+            message,
+        })?;
     }
     Ok(evaluate_document_input_with_scalar_program(
         input,
@@ -2483,7 +2497,7 @@ impl TransformationInspection {
 #[derive(Default)]
 struct TransformationDispatch<'a> {
     candidate_recipe_indices: Option<&'a HashSet<usize>>,
-    module_demand:Option<&'a module_demand::ModuleDemandExecution>,
+    module_demand: Option<&'a module_demand::ModuleDemandExecution>,
     scope: Option<&'a HashMap<ElementId, ElementId>>,
     conditional_group_states: Option<&'a HashMap<ElementId, Option<&'static str>>>,
     inspection: Option<&'a mut TransformationInspection>,
@@ -2966,7 +2980,7 @@ fn execute_transformation_recipes_through(
     state: &mut EvaluationState,
     scope: Option<&HashMap<ElementId, ElementId>>,
     conditional_group_states: &HashMap<ElementId, Option<&'static str>>,
-    module_demand:Option<&module_demand::ModuleDemandExecution>,
+    module_demand: Option<&module_demand::ModuleDemandExecution>,
 ) {
     execute_transformation_recipes_selected(
         recipes,
@@ -2975,7 +2989,8 @@ fn execute_transformation_recipes_through(
         completion,
         state,
         TransformationDispatch {
-            scope,module_demand,
+            scope,
+            module_demand,
             conditional_group_states: Some(conditional_group_states),
             ..TransformationDispatch::default()
         },
@@ -2998,8 +3013,9 @@ fn execute_transformation_recipes_selected(
         ..
     } = dispatch;
     for (recipe_index, recipe) in recipes.iter().enumerate() {
-        if candidate_recipe_indices.is_some_and(|indices| !indices.contains(&recipe_index))||
-            module_demand.is_some_and(|demand|!demand.allows_recipe(recipe)) {
+        if candidate_recipe_indices.is_some_and(|indices| !indices.contains(&recipe_index))
+            || module_demand.is_some_and(|demand| !demand.allows_recipe(recipe))
+        {
             continue;
         }
         if state
@@ -4823,7 +4839,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     // before an index chooses them. Keep them in the existing
                     // dependency schedule so newly demanded inputs can release
                     // before evaluating their selected member.
-                    if let Some(scope)=conditional_dependency_graph.as_ref().and_then(|graph|graph.module_demand()){
+                    if let Some(scope) = conditional_dependency_graph
+                        .as_ref()
+                        .and_then(|graph| graph.module_demand())
+                    {
                         scheduled_binding_ids.extend(scope.binding_owners.keys().cloned());
                     }
                     scheduled_binding_ids.extend(project_early_binding_ids(branch_selections));
@@ -5115,7 +5134,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .flatten()
                     .filter_map(|plan| {
                         let index = plan.get("recipeIndex")?.as_u64()? as usize;
-                        if module_demand_execution.as_ref().is_some_and(|demand|transformation_recipes.get(index).is_some_and(|recipe|!demand.allows_recipe(recipe))){return None;}
+                        if module_demand_execution.as_ref().is_some_and(|demand| {
+                            transformation_recipes
+                                .get(index)
+                                .is_some_and(|recipe| !demand.allows_recipe(recipe))
+                        }) {
+                            return None;
+                        }
                         if state
                             .completed_transformation_recipe_indices
                             .contains(&index)
@@ -5185,7 +5210,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     TransformationDispatch {
                         inspection: transformation_inspection.as_mut(),
                         conditional_group_states: Some(&conditional_group_states),
-                        module_demand:module_demand_execution.as_ref(),
+                        module_demand: module_demand_execution.as_ref(),
                         ..TransformationDispatch::default()
                     },
                 );
@@ -5234,10 +5259,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 demand.demanded_binding_ids(),
                             );
                         }
-                        for owner in demand.expanded_frame_demand_owners(){
-                            if completed_element_ids.remove(owner){
-                                if let Some(index)=element_index_by_id.get(owner){
-                                    if !pending_indices.contains(index){pending_indices.push(*index);}
+                        for owner in demand.expanded_frame_demand_owners() {
+                            if completed_element_ids.remove(owner) {
+                                if let Some(index) = element_index_by_id.get(owner) {
+                                    if !pending_indices.contains(index) {
+                                        pending_indices.push(*index);
+                                    }
                                 }
                             }
                         }
@@ -5398,7 +5425,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         if let (Some(graph), Some(_)) = (
             conditional_dependency_graph
                 .as_ref()
-                .filter(|graph| graph.has_activation()||module_demand_execution.is_some()),
+                .filter(|graph| graph.has_activation() || module_demand_execution.is_some()),
             scalar_mutation_resolver
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
@@ -5424,18 +5451,43 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     })
                     .unwrap_or(usize::MAX)
                     as f64;
-                if let Some(demand)=module_demand_execution.as_ref(){
-                    let pending=demand.pending_indices();
+                if let Some(demand) = module_demand_execution.as_ref() {
+                    let pending = demand.pending_indices();
                     for selector in pending {
-                        let resolver=scalar_mutation_resolver.as_ref().map(|resolver|resolver as &dyn ScalarDocumentBindingResolver)
-                            .or_else(||scalar_binding_resolver.as_ref().map(|resolver|resolver as &dyn ScalarDocumentBindingResolver));
-                        let Some(resolver)=resolver else {continue;};
-                        let evaluation=evaluate_scalar_expression_with_document_resolver(&selector.expression,resolver,&state);
-                        let ScalarEvaluation::Ok{value:ScalarValue::Number(value),..}=evaluation else {continue;};
-                        if !selector.accepts(value){continue;}
-                        if conditional_branch_selections.insert(selector.fact_key(),value.to_string()).is_none(){
+                        let resolver = scalar_mutation_resolver
+                            .as_ref()
+                            .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                            .or_else(|| {
+                                scalar_binding_resolver
+                                    .as_ref()
+                                    .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                            });
+                        let Some(resolver) = resolver else {
+                            continue;
+                        };
+                        let evaluation = evaluate_scalar_expression_with_document_resolver(
+                            &selector.expression,
+                            resolver,
+                            &state,
+                        );
+                        let ScalarEvaluation::Ok {
+                            value: ScalarValue::Number(value),
+                            ..
+                        } = evaluation
+                        else {
+                            continue;
+                        };
+                        if !selector.accepts(value) {
+                            continue;
+                        }
+                        if conditional_branch_selections
+                            .insert(selector.fact_key(), value.to_string())
+                            .is_none()
+                        {
                             refresh_module_demand!();
-                            changed=true;non_style_activated=true;progressed=true;
+                            changed = true;
+                            non_style_activated = true;
+                            progressed = true;
                         }
                     }
                 }
@@ -6187,6 +6239,119 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 complete_attempt_and_continue!();
             };
 
+            // Frame-local compiler controllers use the prepared iteration
+            // binder from the existing loop runtime. Compose only their
+            // selected external prerequisites before entering that scheduler.
+            if module_demand_execution.is_some() && conditional_dependency_graph.is_some() {
+                let graph = conditional_dependency_graph.as_ref().unwrap();
+                let iteration_binding = scalar_mutation_resolver
+                    .as_ref()
+                    .and_then(|resolver| resolver.for_group_iteration_binding_id(&id))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("binding:iteration:{id}"));
+                loop {
+                    let pending = module_demand_execution
+                        .as_ref()
+                        .unwrap()
+                        .pending_frame_controllers(&id);
+                    let mut changed = false;
+                    for (ordinal, controller_id) in pending {
+                        let Some(value) =
+                            prepared_iterations.iteration_values.get(ordinal).copied()
+                        else {
+                            continue;
+                        };
+                        let facts = module_demand_execution
+                            .as_ref()
+                            .unwrap()
+                            .frame_branch_selections(&id, ordinal, &conditional_branch_selections);
+                        let Some(candidate) = graph
+                            .controller_candidates(&facts)
+                            .into_iter()
+                            .find(|candidate| candidate.controller_id == controller_id)
+                        else {
+                            continue;
+                        };
+                        let Some(expression) = candidate.expression else {
+                            continue;
+                        };
+                        let result = {
+                            let base = scalar_mutation_resolver
+                                .as_ref()
+                                .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                                .or_else(|| {
+                                    scalar_binding_resolver
+                                        .as_ref()
+                                        .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                                });
+                            let Some(base) = base else {
+                                continue;
+                            };
+                            let variables = [serde_json::json!({"value":value})];
+                            let binding_ids = [iteration_binding.clone()];
+                            let overrides = [prepared_iterations
+                                .iteration_value_overrides
+                                .get(ordinal)
+                                .cloned()
+                                .unwrap_or(None)];
+                            let frame=for_group::IterationScalarBindingResolver::from_exact_iteration_bindings(base,&variables,&binding_ids,&overrides);
+                            evaluate_scalar_expression_with_document_resolver(
+                                expression, &frame, &state,
+                            )
+                        };
+                        let ScalarEvaluation::Ok { value, r#type } = result else {
+                            continue;
+                        };
+                        let branches = candidate.branches.iter().cloned().collect::<HashSet<_>>();
+                        if let Some(branch) =
+                            branch_for_controller_value(&value, &r#type, &branches)
+                        {
+                            changed |= module_demand_execution
+                                .as_mut()
+                                .unwrap()
+                                .record_frame_selection(&id, ordinal, controller_id, branch);
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                    refresh_module_demand!();
+                    if let Some(resolver) = scalar_mutation_resolver.as_mut() {
+                        let source_order =
+                            resolver.source_order_for_element(&id).unwrap_or_default();
+                        let ready = ready_binding_ids_for_source_order(
+                            source_order,
+                            &conditional_branch_selections,
+                            &state,
+                            &binding_execution_positions,
+                            &early_binding_ids,
+                            &evaluated_geometry_value_entries,
+                            Some(resolver),
+                            &completed_element_ids,
+                        );
+                        let rank = execution_position_for_source_order(
+                            source_order,
+                            dependency_rank_by_endpoint_id
+                                .get(&format!("element:{id}"))
+                                .map(|r| *r as f64),
+                            &binding_execution_positions,
+                        );
+                        resolver.advance_before_with_execution_position(
+                            source_order,
+                            rank,
+                            &DependencyBindingSchedule {
+                                early_binding_ids: &early_binding_ids,
+                                execution_positions: &binding_execution_positions,
+                                prerequisites: &binding_prerequisites_by_id,
+                            },
+                            &ready,
+                            true,
+                            &mut state,
+                        );
+                    }
+                }
+            }
+
             if scalar_mutation_resolver
                 .as_ref()
                 .is_some_and(|resolver| resolver.has_for_group_owner(&id))
@@ -6222,7 +6387,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     &mut conditional_group_states,
                     &mut condition_inactive_ids,
                     generated_visibility_admissions.as_mut(),
-                ).with_module_demand(module_demand_execution.as_ref());
+                )
+                .with_module_demand(module_demand_execution.as_ref());
                 if let Some(batch) = module_loop_inspection_batch.as_mut() {
                     runtime.sibling_inspection = batch.begin_siblings(&id);
                     if runtime.sibling_inspection.is_none() {
@@ -6290,7 +6456,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &mut conditional_group_states,
                 &mut condition_inactive_ids,
                 generated_visibility_admissions.as_mut(),
-            ).with_module_demand(module_demand_execution.as_ref());
+            )
+            .with_module_demand(module_demand_execution.as_ref());
             generic_runtime.run::<GRAPH_REQUEST>(
                 &mut scalar_mutation_resolver,
                 &element,
@@ -6715,7 +6882,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             TransformationDispatch {
                 candidate_recipe_indices: Some(&terminally_unblocked_recipe_indices),
                 conditional_group_states: Some(&conditional_group_states),
-                module_demand:module_demand_execution.as_ref(),
+                module_demand: module_demand_execution.as_ref(),
                 inspection: transformation_inspection.as_mut(),
                 ..TransformationDispatch::default()
             },
@@ -7317,6 +7484,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
 
     let mut dependency_activation_selections = conditional_branch_selections
         .into_iter()
+        .filter(|(id, _)| !id.starts_with("module-index:"))
         .collect::<Vec<_>>();
     dependency_activation_selections.sort_by(|left, right| left.0.cmp(&right.0));
 

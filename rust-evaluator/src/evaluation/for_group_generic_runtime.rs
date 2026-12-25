@@ -17,7 +17,7 @@ use crate::evaluation::text_evaluator::TextIterationNumber;
 use crate::evaluation::types::element_name;
 
 pub(super) struct GenericForGroupRuntime<'a> {
-    module_demand:Option<&'a super::module_demand::ModuleDemandExecution>,
+    module_demand: Option<&'a super::module_demand::ModuleDemandExecution>,
     dependency_graph: Option<&'a ConditionalDependencyGraph>,
     branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
@@ -60,7 +60,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
-            module_demand:None,
+            module_demand: None,
             dependency_graph,
             branch_selections,
             original_elements,
@@ -82,8 +82,12 @@ impl<'a> GenericForGroupRuntime<'a> {
         }
     }
 
-    pub(super) fn with_module_demand(mut self,demand:Option<&'a super::module_demand::ModuleDemandExecution>)->Self{
-        self.module_demand=demand;self
+    pub(super) fn with_module_demand(
+        mut self,
+        demand: Option<&'a super::module_demand::ModuleDemandExecution>,
+    ) -> Self {
+        self.module_demand = demand;
+        self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -297,8 +301,14 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if let Some(journal) = state.schedule_journal.as_mut() {
                     journal.generated_row(&row);
                 }
-                if !self.module_demand.is_some_and(|demand|demand.frame_demands(&template_for_group_id).is_some())||
-                    !state.for_group_generated_rows.iter().any(|existing|existing.generated_element_id==row.generated_element_id){
+                if !self
+                    .module_demand
+                    .is_some_and(|demand| demand.frame_demands(&template_for_group_id).is_some())
+                    || !state
+                        .for_group_generated_rows
+                        .iter()
+                        .any(|existing| existing.generated_element_id == row.generated_element_id)
+                {
                     state.for_group_generated_rows.push(row);
                 }
             }
@@ -359,8 +369,16 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
                 }
-                if self.module_demand.is_some_and(|demand|!demand.allows_generated(&template_for_group_id,&template_id,iteration_index)||
-                    element_id(&generated_element).is_some_and(|id|state.computed_geometry.contains_key(&id))){
+                if self.module_demand.is_some_and(|demand| {
+                    !demand.allows_generated(
+                        &template_for_group_id,
+                        &template_id,
+                        iteration_index,
+                        &occurrence_path,
+                        &state.for_group_generated_rows,
+                    ) || element_id(&generated_element)
+                        .is_some_and(|id| state.computed_geometry.contains_key(&id))
+                }) {
                     continue;
                 }
                 let error_start = state.errors.len();
