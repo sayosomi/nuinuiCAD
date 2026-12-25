@@ -1604,6 +1604,7 @@ impl ConditionalDependencyGraph {
         &'a self,
         endpoint_id: &str,
         branch_selections: &HashMap<String, String>,
+        inspect_guards: bool,
         mut evaluate_controller: impl FnMut(
             &TypedScalarExpression,
             &HashMap<String, ScalarEvaluation>,
@@ -1618,7 +1619,9 @@ impl ConditionalDependencyGraph {
             .flat_map(|index| &self.geometry_prerequisite_nodes[*index].outgoing)
         {
             let edge = &self.edges[entry.edge_index];
-            if edge.to.kind != "binding" {
+            if edge.to.kind != "binding"
+                || (!inspect_guards && edge.requiredness.as_deref() == Some("conditional"))
+            {
                 continue;
             }
             let active = edge.requiredness.as_deref() != Some("conditional")
@@ -2355,7 +2358,7 @@ impl ConditionalDependencyGraph {
         &self,
         failed_sparse_instance_ids: impl Iterator<Item = ElementId>,
         branch_selections: &HashMap<String, String>,
-        generated_readers: impl FnOnce() -> HashMap<String, Vec<ElementId>>,
+        actual_readers: impl FnOnce() -> HashMap<String, Vec<String>>,
         allows_endpoint: impl Fn(&str, &str, Option<&str>) -> bool,
     ) -> HashSet<String> {
         let mut pending = failed_sparse_instance_ids
@@ -2378,14 +2381,14 @@ impl ConditionalDependencyGraph {
                 .or_default()
                 .push(&edge.from);
         }
-        let readers = generated_readers();
+        let readers = actual_readers();
         let mut visited = HashSet::new();
         while let Some(key) = pending.pop() {
             if !visited.insert(key.clone()) {
                 continue;
             }
             if let Some(ids) = readers.get(&key) {
-                pending.extend(ids.iter().map(|id| format!("element:{id}")));
+                pending.extend(ids.iter().cloned());
             }
             for source in reverse.get(&key).into_iter().flatten() {
                 pending.push(endpoint_key(source));
@@ -3789,6 +3792,7 @@ mod tests {
 
     fn empty_evaluation_state() -> EvaluationState {
         EvaluationState {
+            actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),
             elements: Vec::new(),
