@@ -10018,3 +10018,89 @@ it.each(["source","right","left","start","end","line","point","saved","endpoint"
     await rm(folder,{recursive:true,force:true});
   }
 }));
+
+it.each(["occurrence","collection","record","extract","endpoint","outside","dynamic","collection-outside","collection-dynamic"] as const)(
+  "#3027 registered existing static input composition (%s)",withRegisteredHostProof(async mode=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3027-composed-"));
+  const path=join(folder,"pattern.nui"),library=join(folder,"library.nui");
+  const dependency=["nui 1","export module Producer() {","line Edge=segment(start:(0,0),end:(50,0))","export { Edge }","}"].join("\n");
+  const token=mode==="record"?"Rec.l":mode==="collection"||mode==="extract"?"Lines[0]":
+    mode==="collection-outside"?"Lines[1]":mode==="collection-dynamic"?"Lines[idx]":
+    mode==="outside"?"Mark[2]":mode==="dynamic"?"Mark[idx]":mode==="endpoint"?"Mark[1]#end":"Mark[1]";
+  const excluded=["outside","dynamic","collection-outside","collection-dynamic"].includes(mode);
+  const form=mode==="extract"?"extract Work(source: "+token+",parts:[Edge:start..end])":
+    mode==="endpoint"?"transformCopy Work(startPoint: "+token+",parts:[Edge:L])":
+    "transformCopy Work(startPoint:A,parts:[Edge: "+token+"])";
+  const source=["nui 1",'import "./library.nui" as lib',"record R(l:line)","namespace G {",
+    "point A=coordinate(x:0,y:0)","instance I=lib::Producer()","line L=from(source: I.Edge)",
+    "const Lines:line[]=[L]","const Rec:R=R(l:L)","const idx:number=0",
+    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:(i*10,0),end:(i*10+5,0))","}",
+    form,"}"].join("\n");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,dependency);
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc),native=doc as unknown as vscode.TextDocument;
+    const start=source.indexOf(form)+form.indexOf(token);
+    const caret=doc.positionAt(start+Math.floor(token.length/2));
+    editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const capture=async(text:string)=>{
+      const state=await waitForRegisteredSourceDiagnostics(host,doc,text);
+      expect(state.owner==="multi-document"?state.snapshot.diagnostics:state).toEqual([]);
+      const compiled=(await host.languageSemanticSnapshotFor(native))!.compiled;
+      if(!isLastGoodDslDocument(compiled))throw Error("Missing exact generated input graph");
+      return compiled;
+    };
+    const original=await capture(source);
+    const observe=async(compiled:LastGoodDslDocument)=>{
+      const elements=compiled.document.elements;
+      const prepared=prepareRustEvaluation(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
+      expect(prepared.rustEligible).toBe(true);
+      const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
+      expect(result.errors).toEqual([]);
+      const edge=elements.find(row=>row.name==="Edge")!;
+      const geometry=result.computedGeometry.get(edge.id);
+      expect(geometry).toBeDefined();
+      const member=compiled.statements.findIndex(s=>s.kind==="element"&&s.name==="Edge"&&s.extractPart);
+      const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis!;
+      const construction=analysis.geometryValuesByStatementIndex.get(member)?.construction;
+      const reference=construction?.kind==="extractInterval"?construction.source:construction?.kind==="transformCopy"?
+        mode==="endpoint"?construction.startPoint:construction.source:null;
+      const target=reference?.target;
+      if(mode==="record")expect(target).toMatchObject({kind:"recordFieldValue",fieldName:"l"});
+      else if(mode==="collection"||mode==="extract")expect(target).toMatchObject({kind:"collectionIndex",index:{ast:{kind:"numberLiteral",value:0}}});
+      else{
+        expect(target).toMatchObject({kind:"forGroupOccurrence",index:{ast:{kind:"numberLiteral",value:1}},...mode==="endpoint"?{pointKey:"end"}:{}});
+        const mark=elements.find(row=>row.name==="Mark")!;
+        const rows=result.forGroupGeneratedRows!.filter(row=>row.templateElementId===mark.id);
+        expect(rows).toHaveLength(2);
+        expect(result.computedGeometry.get(rows[1]!.generatedElementId)).toMatchObject({start:{x:10,y:0},end:{x:15,y:0}});
+      }
+      return geometry;
+    };
+    const before=excluded?undefined:await observe(original);
+    const version=doc.version,full="::G::"+token;
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(row=>row.text?[row.text]:[])).toEqual([full,"G::"+token,token,...mode==="endpoint"?["::G::Mark[1]"]:[]]);
+      return items.find(row=>row.text===full);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(excluded?0:1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(excluded?[]:[[full]]);
+    expect(doc.version).toBe(version);expect(doc.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    if(!excluded){
+      const pasted=source.slice(0,start)+full+source.slice(start+token.length);
+      doc.setSourceText(pasted);doc.version++;emitDocumentChange(doc,1);
+      expect(await observe(await capture(pasted))).toEqual(before);
+    }
+    expect(await readFile(path,"utf8")).toBe(source);
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rust.dispose();await rm(folder,{recursive:true,force:true});
+  }
+}));

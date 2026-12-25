@@ -1046,3 +1046,82 @@ it("#3027 keeps nominal Module geometry formals, rather than substituting an act
   expect(initial.at("Copy:Rail",5)).toEqual([{text:"Rail",kind:"full"}]);
   expect(initial.at("Dot:A",4)).toEqual([{text:"A",kind:"full"}]);
 });
+
+const generatedInputCompositionPrefix=["nui 1","record R(l:line)","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
+  "namespace G {","line L=segment(start:A,end:B)","const Lines:line[]=[L]","const Rec:R=R(l:L)","const idx:number=0",
+  "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:(i*10,0),end:(i*10+5,0))","}"];
+
+it.each([
+  ["Mark[1]","forGroupOccurrence","transformCopy Work(startPoint:A,parts:[Edge: $])"],
+  ["Lines[0]","collectionIndex","transformCopy Work(startPoint:A,parts:[Edge: $])"],
+  ["Rec.l","recordFieldValue","transformCopy Work(startPoint:A,parts:[Edge: $])"],
+  ["Mark[1]","forGroupOccurrence","extract Work(source: $,parts:[Edge:start..end])"],
+  ["Lines[0]","collectionIndex","extract Work(source: $,parts:[Edge:start..end])"],
+  ["Rec.l","recordFieldValue","extract Work(source: $,parts:[Edge:start..end])"],
+  ["Mark[1]#end","forGroupOccurrence","transformCopy Work(startPoint: $,parts:[Edge:L])"],
+  ["Lines[0]#end","collectionIndex","transformCopy Work(startPoint: $,parts:[Edge:L])"]
+] as const)("#3027 existing static %s composes without a new reference resolver (%s, %s)",(token,kind,form)=>{
+  const compile=(spelling:string)=>view([...generatedInputCompositionPrefix,form.replace("$",spelling),"}"]);
+  const original=compile(token);
+  expect(original.compiled.diagnostics).toEqual([]);
+  const targetFor=(v:ReturnType<typeof view>)=>{
+    const member=v.compiled.statements.findIndex(s=>s.kind==="element"&&s.name==="Edge");
+    const analysis=v.compiled.moduleSemanticAnalysis??v.compiled.sourceSemanticAnalysis!;
+    const value=analysis.geometryValuesByStatementIndex.get(member)?.construction;
+    const target=value?.kind==="extractInterval"?value.source.target:value?.kind==="transformCopy"?
+      token.includes("#end")?value.startPoint.target:value.source.target:null;
+    expect(target?.kind).toBe(kind);
+    if(target?.kind==="forGroupOccurrence")return {kind:target.kind,statementId:target.statementId,statementIndex:target.statementIndex,
+      ordinal:target.index?.ast.kind==="numberLiteral"?target.index.ast.value:null,stagePath:target.stagePath,pointKey:target.pointKey};
+    if(target?.kind==="collectionIndex")return {kind:target.kind,collectionValueId:target.collectionValueId,
+      ordinal:target.index.ast.kind==="numberLiteral"?target.index.ast.value:null,stagePath:target.stagePath,pointKey:target.pointKey};
+    if(target?.kind==="recordFieldValue")return target;
+    throw Error("Not an existing static reference family");
+  };
+  const wanted=targetFor(original);
+  const choices=original.at(token,1);
+  expect(choices.map(choice=>choice.text)).toEqual(["::G::"+token,"G::"+token,token,...token.includes("#end")?["::G::"+token.split("#")[0]]:[]]);
+  for(const choice of choices.filter(choice=>choice.kind!=="whole")){
+    const next=compile(choice.text);
+    expect(next.compiled.diagnostics).toEqual([]);
+    expect(targetFor(next)).toEqual(wanted);
+  }
+});
+
+it.each(["Mark[2]","Mark[idx]","Mark[0+1]","Mark[(1)]","Lines[1]","Lines[idx]","Lines[0+0]","Lines","Mark"])(
+  "#3027 existing static proof still refuses unproved %s",token=>{
+    const initial=view([...generatedInputCompositionPrefix,"transformCopy Work(startPoint:A,parts:[Edge: "+token+"])","}"]);
+    for(const delta of [0,Math.floor(token.length/2),token.length])expect(initial.at(token,delta)).toEqual([]);
+  }
+);
+
+it("#3027 composition preserves completed-prefix, static owner and unsupported family boundaries",()=>{
+  for(const [token,body,allowed] of [
+    ["Mark[0]",[...generatedInputCompositionPrefix.slice(0,-1),"transformCopy Work(startPoint:A,parts:[Edge: Mark[0]])","}","}"],true],
+    ["Mark[1]",[...generatedInputCompositionPrefix.slice(0,-1),"transformCopy Work(startPoint:A,parts:[Edge: Mark[1]])","}","}"],false],
+    ["Mark[0]",["nui 1","point A=coordinate(x:0,y:0)","for i in range(min:0,max:1,step:1) {","if (false) {",
+      "line Mark=segment(start:A,end:(10,0))","}","}","transformCopy Work(startPoint:A,parts:[Edge: Mark[0]])"],false],
+    ["P",["nui 1","point A=coordinate(x:0,y:0)","line L=segment(start:A,end:(50,0))",
+      "for i in range(min:0,max:1,step:1) carry P:point=A {","transformCopy Work(startPoint: P,parts:[Edge:L])","next P=A","}"],false],
+    ["Item",["nui 1","module M(items:point[]) {","line L=segment(start:(0,0),end:(50,0))",
+      "for Item in items {","transformCopy Work(startPoint: Item,parts:[Edge:L])","}","}",
+      "point A=coordinate(x:0,y:0)","instance One=M(items:[A])"],false],
+    ["Lines[0]",["nui 1","module M(Lines:line[]) {","transformCopy Work(startPoint:(0,0),parts:[Edge: Lines[0]])","}"],false],
+    ["Lines[0]",[...generatedInputCompositionPrefix,"if (true) {","transformCopy Work(startPoint:A,parts:[Edge: Lines[0]])",
+      "path Read=from(source: Lines[0])","}","}"],false]
+  ] as const){
+    const initial=view([...body]);
+    expect(initial.compiled.diagnostics).toEqual([]);
+    const position=initial.source.normalizedSource.indexOf(token,initial.source.normalizedSource.indexOf("transformCopy Work"));
+    expect(position).toBeGreaterThanOrEqual(0);
+    const choices=queryDslSourceGeometryReferenceCopy(initial.source,initial.compiled,position+Math.floor(token.length/2));
+    if(allowed)expect(choices.map(choice=>choice.text)).toEqual(["::G::Mark[0]","G::Mark[0]","Mark[0]"]);
+    else expect(choices).toEqual([]);
+    if(body.some(row=>row.startsWith("path Read")))expect(initial.at(token)).toEqual([]);
+  }
+  // An ambiguous collection declaration cannot be repaired by choosing the
+  // first synthetic part or by looking at the current evaluated member.
+  const ambiguous=view(["nui 1","point A=coordinate(x:0,y:0)","line L=segment(start:A,end:(50,0))",
+    "const Lines:line[]=[L]","const Lines:line[]=[L]","transformCopy Work(startPoint:A,parts:[Edge: Lines[0]])"]);
+  expect(ambiguous.at("Lines[0]")).toEqual([]);
+});
