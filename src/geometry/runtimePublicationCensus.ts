@@ -9,8 +9,10 @@ import { prepareRustEvaluation, type PreparedRustEvaluation } from "./rustEvalua
 import type { EvaluationResult } from "./evaluationTypes";
 import { equalFinite } from "./runtimePublicationEquality";
 import { conditionTraceMatchesExpression } from "./runtimeConditionPublication";
-import { resolveDocumentGeometryProperty } from "./scalarProgramEvaluation";
+import { resolveDocumentGeometryProperty, resolveDocumentGeometryTarget, resolveDependentStylePaint } from "./scalarProgramEvaluation";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
+import { forGroupTemplateDescendantIds } from "./forGroupExpansion";
+import { runtimeRangePublicationCensus } from "./runtimeRangePublicationCensus";
 import { verifyRuntimePreviewCensus } from "./runtimePreviewCensus";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { checkedScalarPublication } from "./runtimePublicationOwners";
@@ -42,21 +44,22 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
   if(!prepared.rustEligible||!expected.rustEligible||!equalFinite(expected.input,prepared.input))return {status:"input-mismatch"};
   const input=prepared.input;
   const unsupported=(input.evaluationLimitIndex??input.elements.length)!==input.elements.length||
-     input.elements.some(element=>element.type==="forGroup")||input.bindingVersions?.forGroupOwners.length||
      input.propertyBindings?.some(entry=>["activity","enabled","visible"].includes(entry.parameterKey))||
      input.geometryValueProgram?.some(entry=>entry.frameOwnerIds?.length||
        entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined);
   const recipes=compiled.runtimeTransformationRecipes??compiled.transformationRecipes??[];
   const unsupportedStage=recipes.some(recipe=>!recipe.enabled||recipe.targets.some(target=>target.occurrenceIndex!==undefined));
   const legacyMutation=input.elements.some(element=>["edge","extendTrim","pathReverse","move","symmetricMove"].includes(element.type));
-  const controlled=input.elements.some(element=>element.type==="conditionalGroup")||
+  const hasRangeLoops=input.elements.some(element=>element.type==="forGroup");
+  const controlled=hasRangeLoops||input.elements.some(element=>element.type==="conditionalGroup")||
     input.conditionExpressions?.length||input.bindingVersions?.conditionalOwners.length||
     input.geometryValueProgram?.some(entry=>entry.lazy);
   if(unsupported||controlled&&(!native||unsupportedStage||legacyMutation))return {status:"unsupported-runtime-control"};
   const elements=new Map(input.elements.map(element=>[element.id,element]));
   if(elements.size!==input.elements.length)return {status:"ambiguous-compiler-publication"};
   const evaluated=effectiveEvaluationElementIds(input.elements,input.drawingModifiers);
-  const visible=effectiveDrawElementIds(input.elements,input.drawingModifiers);
+  let visible:ReadonlySet<string>=effectiveDrawElementIds(input.elements,input.drawingModifiers);
+  let range:Extract<ReturnType<typeof runtimeRangePublicationCensus>,{status:"matched"}>|undefined;
   let enabled:ReadonlySet<string>=evaluated;
   let inactive:ReadonlySet<string>|undefined;
   let demandedValues:ReadonlySet<string>|undefined;
@@ -75,13 +78,15 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     const lookupProperty:NonNullable<ScalarEvaluationEnvironment["lookupGeometryProperty"]>=node=>
       resolveDocumentGeometryProperty(geometry,node,node.targetSourceOrder??0);
     const environment:ScalarEvaluationEnvironment={lookupBinding:id=>native.computedScalarBindings?.get(id)??
-      {status:"error",type:{kind:"number"},issueCode:"evaluation-binding-unavailable"},lookupGeometryProperty:lookupProperty};
+      {status:"error",type:{kind:"number"},issueCode:"evaluation-binding-unavailable"},lookupGeometryProperty:lookupProperty,
+      lookupGeometryTarget:target=>resolveDocumentGeometryTarget(geometry,target,0)};
     const controllerEvaluation=(expression:Parameters<typeof evaluateTypedExpression>[0])=>{
       try{return evaluateTypedExpression(expression,environment);}catch{return undefined;}
     };
     const decisions=new Map<string,"then"|"else">();
     const missed=new Set<string>();
     const expectedTraceIds=new Set<string>();
+    const templates=hasRangeLoops?forGroupTemplateDescendantIds(input.elements):new Set<string>();
     const visited=new Set<string>(),visiting=new Set<string>();
     let unsupportedCondition=false;
     const visit=(id:string):boolean=>{
@@ -93,9 +98,9 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
         if(!visit(element.parentGroupId))return false;
         const parent=elements.get(element.parentGroupId);
         if(!parent)return false;
-        if(missed.has(parent.id)||parent.type==="conditionalGroup"&&decisions.get(parent.id)!==(element.conditionalBranch??"then"))missed.add(id);
+        if(missed.has(parent.id)||parent.type==="conditionalGroup"&&!templates.has(parent.id)&&decisions.get(parent.id)!==(element.conditionalBranch??"then"))missed.add(id);
       }
-      if(element.type==="conditionalGroup"&&!missed.has(id)){
+      if(element.type==="conditionalGroup"&&!missed.has(id)&&!templates.has(id)){
         if(!evaluated.has(id))return false;
         const expression=expressions.get(id),trace=native.conditionEvaluationTraces?.get(id);
         if(!expression||!trace)return false;
@@ -108,8 +113,7 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
       }
       visiting.delete(id);visited.add(id);return true;
     };
-    if([...elements.keys()].some(id=>!visit(id))||
-       !equalFinite(expectedTraceIds,new Set(native.conditionEvaluationTraces?.keys()??[])))
+    if([...elements.keys()].some(id=>!visit(id)))
       return {status:unsupportedCondition?"unsupported-runtime-control":"ambiguous-compiler-publication"};
     inactive=missed;
     enabled=new Set([...evaluated].filter(id=>!missed.has(id)));
@@ -119,6 +123,16 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     // compiler statements as well. A dynamic binding mutation frame has
     // separate execution semantics and is not guessed from the result.
     const scalarSeeds=new Set<string>();
+    // Literal and exact discrete scalar declarations have an independent
+    // source witness. Numeric computed values remain Rust-owned (as in the
+    // prior schedule projection); do not compare cross-kernel rounding.
+    const checkInitializer=(initializer:Parameters<typeof evaluateTypedExpression>[0]|undefined,actual:import("@nuinuicad/nui-language").ScalarEvaluation|undefined)=>{
+      if(!initializer||actual?.status!=="ok")return "unsupported" as const;
+      if(actual.value.kind==="number"&&initializer.kind!=="numberLiteral"&&initializer.kind!=="reference")return "match" as const;
+      const expected=controllerEvaluation(initializer);
+      if(!expected||expected.status!=="ok")return "unsupported" as const;
+      return equalFinite(expected.value,actual.value)?"match" as const:"mismatch" as const;
+    };
     const versions=input.bindingVersions?.versions;
     if(versions){
       const canonicalVersions=compiled.bindingVersions?.versionsById;
@@ -136,19 +150,31 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
            actual.status!=="executed"||!checkedScalarPublication(actual.evaluation,canonical.declaredType)||
            scalarSeeds.has(row.bindingId)||!equalFinite(actual.evaluation,native.computedScalarBindings?.get(row.bindingId)))
           return {status:"ambiguous-compiler-publication"};
+        const initializer=checkInitializer(canonical.initializer,actual.evaluation);
+        if(initializer!=="match")return {status:initializer==="unsupported"?"unsupported-runtime-control":"ambiguous-compiler-publication"};
         scalarSeeds.add(row.bindingId);
       }
     }else{
       for(const row of input.scalarProgram?.statements??[]){
         if(row.kind!=="declare"||!row.declaration.declaredType||scalarSeeds.has(row.bindingId))
           return {status:"unsupported-runtime-control"};
-        if(!checkedScalarPublication(native.computedScalarBindings?.get(row.bindingId),row.declaration.declaredType))
-          return {status:"ambiguous-compiler-publication"};
+        const actual=checkedScalarPublication(native.computedScalarBindings?.get(row.bindingId),row.declaration.declaredType);
+        if(!actual)return {status:"ambiguous-compiler-publication"};
+        const initializer=checkInitializer(row.declaration.initializer,actual);
+        if(initializer!=="match")return {status:initializer==="unsupported"?"unsupported-runtime-control":"ambiguous-compiler-publication"};
         scalarSeeds.add(row.bindingId);
       }
     }
     if(!equalFinite(scalarSeeds,new Set(native.computedScalarBindings?.keys()??[])))
       return {status:"ambiguous-compiler-publication"};
+    if(hasRangeLoops){
+      const expansion=runtimeRangePublicationCensus(input,native,environment,enabled,visible,compiled.scalarProgram);
+      if(expansion.status!=="matched")return {status:expansion.status==="unsupported"?"unsupported-runtime-control":"ambiguous-compiler-publication"};
+      range=expansion;enabled=range.enabled;visible=range.visible;
+      for(const id of range.inactive)missed.add(id);
+      for(const id of range.traceIds)expectedTraceIds.add(id);
+    }
+    if(!equalFinite(expectedTraceIds,new Set(native.conditionEvaluationTraces?.keys()??[])))return {status:"ambiguous-compiler-publication"};
     // Lazy immutable values are demanded by active authored readers, not
     // by an atomic Module-completion edge that inventories all descendants.
     // Walk the compiler's actual typed graph from the active elements and
@@ -162,7 +188,7 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
       inactiveInstancePaths.some(path=>path.length>0&&path.every((part,index)=>entry.occurrence.instancePath[index]===part));
     const demanded=new Set((input.geometryValueProgram??[]).filter(entry=>!entry.lazy&&!absentOccurrence(entry))
       .map(entry=>geometryValueOccurrenceKey(entry.occurrence)));
-    const pending=[...enabled].map(id=>"element:"+id);
+    const pending=[...enabled].map(id=>"element:"+(range?.generated.get(id)?.id??id));
     for(const id of scalarSeeds)pending.push("binding:"+id);
     for(const id of demanded)pending.push("geometry-value:"+id);
     const seen=new Set<string>();
@@ -205,18 +231,48 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     if(graph.transformationPlans.length!==recipes.length||recipes.some(recipe=>!guardReached(recipe))||
       graph.transformationPlans.some((plan,index)=>plan.recipeId!==recipes[index]?.id||plan.ownerIds.some(id=>!enabled.has(id))))
       return {status:"unsupported-runtime-control"};
-    const stageKeys=new Set(graph.transformationPlans.flatMap(plan=>plan.outputStages.flatMap(stage=>
-      stage.stagePath.length===1&&stage.stagePath[0]==="final"?[]:[transformationStageKey(stage.ownerId,stage.occurrenceIndex,stage.stagePath)])));
+    const stages=new Map(graph.transformationPlans.flatMap(plan=>plan.outputStages.flatMap(stage=>
+      stage.stagePath.length===1&&stage.stagePath[0]==="final"?[]:[[transformationStageKey(stage.ownerId,stage.occurrenceIndex,stage.stagePath),stage.ownerId] as const])));
+    const stageKeys=new Set(stages.keys());
+    for(const [key,owner] of stages){
+      const element=elements.get(owner),row=native.transformationStageGeometry?.get(key);
+      if(!element||!row||row.elementId!==owner)return {status:"ambiguous-compiler-publication"};
+      const contract=runtimeElementPublicationContract(element.type);
+      if(contract.kind!=="drawable"||!contract.allowedKinds.includes(row.kind))return {status:"ambiguous-compiler-publication"};
+    }
     const preview=verifyRuntimePreviewCensus(input,native,enabled);
     if(preview==="unsupported")return {status:"unsupported-runtime-control"};
     if(preview==="mismatch")return {status:"ambiguous-compiler-publication"};
-    const modifiers=effectiveDrawingModifierRuntimeById(input.elements,input.drawingModifiers);
+    const modifiers=new Map(effectiveDrawingModifierRuntimeById(input.elements,input.drawingModifiers));
+    for(const row of range?.rows??[]){
+      const template=modifiers.get(row.templateElementId);
+      if(!template||template.paintReads.color||template.paintReads.fill)return {status:"unsupported-runtime-control"};
+      modifiers.set(row.generatedElementId,template);
+    }
     const strokes=new Set([...modifiers].filter(([,row])=>row.hasModifier).map(([id])=>id));
-    if(!equalFinite(new Set(modifiers.keys()),new Set(effectiveDrawingModifierResolutionsFromResult(native).keys()))||
+    const resolutions=effectiveDrawingModifierResolutionsFromResult(native);
+    if(!equalFinite(new Set(modifiers.keys()),new Set(resolutions.keys()))||
        !equalFinite(strokes,new Set(native.effectiveDrawingModifierStrokes?.keys()??[])))return {status:"ambiguous-compiler-publication"};
+    const paintGeometry={...geometry,resolveEffectiveStyle:(id:string)=>modifiers.get(id),resolveStyleBinding:environment.lookupBinding};
+    for(const [id,expected] of modifiers){
+      const actual=resolutions.get(id)!;
+      for(const key of Object.keys(expected.resolution) as (keyof typeof expected.resolution)[]){
+        let property=expected.resolution[key];
+        if((key==="color"||key==="fill")&&expected.paintReads[key]&&
+           (native.computedGeometry.has(id)||native.mirrorCopyPreviews?.has(id))){
+          const selected=resolveDependentStylePaint({geometry:paintGeometry,sourceOrder:0},id,expected,key);
+          if(!selected.ok)return {status:"unsupported-runtime-control"};
+          if(key==="fill"||selected.paint&&selected.paint.kind!=="none")property={value:selected.paint,winner:selected.winner} as typeof property;
+        }
+        if(!equalFinite(property,actual[key]))return {status:"ambiguous-compiler-publication"};
+      }
+      const stroke=native.effectiveDrawingModifierStrokes?.get(id);
+      if(stroke&&!equalFinite(stroke,{widthPx:actual.widthPx.value,style:actual.lineType.value,color:actual.color.value}))
+        return {status:"ambiguous-compiler-publication"};
+    }
     if(!equalFinite(stageKeys,new Set(native.transformationStageGeometry?.keys()??[]))||
        native.geometryMutationExecutions?.length||native.moduleParameterOccurrences?.size||
-       native.forGroupGeneratedRows?.length||native.inspectionResult||native.localLoopInspectionResult||
+       !range&&native.forGroupGeneratedRows?.length||native.inspectionResult||native.localLoopInspectionResult||
        native.generatedLegacyRangeInspectionResult||native.moduleLoopInspectionBatchResult)
       return {status:"ambiguous-compiler-publication"};
   }
@@ -226,6 +282,12 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     const contract=runtimeElementPublicationContract(element.type);
     if(contract.kind==="drawable")drawn.set(element.id,contract.allowedKinds);
     else if(contract.kind==="mirror-preview")previews.add(element.id);
+  }
+  for(const [id,element] of range?.generated??[]){
+    if(!enabled.has(id))continue;
+    const contract=runtimeElementPublicationContract(element.type);
+    if(contract.kind==="drawable")drawn.set(id,contract.allowedKinds);
+    else if(contract.kind==="mirror-preview")previews.add(id);
   }
   const values=new Map<string,{occurrence:GeometryValueOccurrence;interface:"point"|"line"|"path"}>();
   for(const entry of input.geometryValueProgram??[]){
@@ -241,8 +303,11 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
        snapshot.descendantIds.some(id=>!elements.has(id))||new Set(snapshot.descendantIds).size!==snapshot.descendantIds.length){
       return {status:"ambiguous-compiler-publication"};
     }
-    if(!inactive?.has(snapshot.instanceId))
-      instances.set(snapshot.instanceId,new Set(snapshot.descendantIds.filter(id=>drawn.has(id))));
+    if(!inactive?.has(snapshot.instanceId)){
+      const descendants=new Set(snapshot.descendantIds);
+      instances.set(snapshot.instanceId,new Set([...snapshot.descendantIds.filter(id=>drawn.has(id)),
+        ...[...range?.generated??[]].flatMap(([id,template])=>descendants.has(template.id)&&drawn.has(id)?[id]:[])]));
+    }
   }
   const census:StaticCensus=Object.freeze({drawn,previews,values,evaluated,visible,instances,
     ...(inactive?{enabled,inactive}:{}),evaluationLimitIndex:input.elements.length});

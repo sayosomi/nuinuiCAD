@@ -1000,20 +1000,27 @@ it("#3040 reuses only a complete successful Canvas frame across the inert failur
 it("#3040 native condition census does not recalculate geometry and rejects jointly omitted active rows",async()=>{
   const source=["nui 1","point Subject=coordinate(x:3,y:4)","const Choice:boolean=true",
     "if (Choice) {"," point Active=coordinate(x:20,y:30)","}",
-    "line Rail=segment(start:(0,0),end:(10,0))","move Rail(from:(0,0),to:(2,0))",
+    "style Guide {"," width: 2px,","}","line Rail[Guide]=segment(start:(0,0),end:(10,0))","move Rail(from:(0,0),to:(2,0))",
     "line Rail2=segment(start:(0,2),end:(10,2))","line Mirrored=mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[Rail,Rail2])"].join("\n");
   const plan=planFor(source,"to-const");
   const spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
   try {
     expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
     expect(spy).not.toHaveBeenCalled();
-    for(const omit of ["active", "trace", "scalar", "false branch", "stage", "mirror group", "modifier"] as const){
+    for(const omit of ["active", "trace", "scalar", "false branch", "forged scalar branch", "stage", "stage owner", "mirror group", "modifier", "forged style"] as const){
       const proof=await proveGeometryConstConversion(plan,async input=>{
         const result=await rust.evaluateInput(input);
         if(omit==="trace")result.conditionEvaluationTraces=[];
         else if(omit==="stage"){
           expect(result.transformationStageGeometry?.length).toBeGreaterThan(0);
           result.transformationStageGeometry=[];
+        }else if(omit==="stage owner"){
+          result.transformationStageGeometry![0]!.geometry.elementId="forged";
+        }else if(omit==="forged style"){
+          const owner=result.computedGeometry.find(row=>row.name==="Rail")!.elementId;
+          const resolution=result.effectiveDrawingModifierResolutions!.find(row=>row.elementId===owner)!;
+          const stroke=result.effectiveDrawingModifierStrokes!.find(row=>row.elementId===owner)!;
+          resolution.resolution.widthPx.value=3;stroke.stroke.widthPx=3;
         }else if(omit==="mirror group"){
           expect(result.mirrorCopyPreviews?.[0]?.preview.groups).toHaveLength(2);
           result.mirrorCopyPreviews![0]!.preview.groups.pop();
@@ -1027,17 +1034,57 @@ it("#3040 native condition census does not recalculate geometry and rejects join
           result.computedGeometry=result.computedGeometry.filter(row=>row.elementId!==id);
           result.preMutationGeometry=result.preMutationGeometry?.filter(row=>row.elementId!==id);
           result.effectiveEnabledElementIds=result.effectiveEnabledElementIds.filter(key=>key!==id);
-          if(omit==="false branch"){
+          if(omit==="false branch"||omit==="forged scalar branch"){
             const trace=result.conditionEvaluationTraces![0]!.trace;
             const falseResult={status:"ok" as const,type:{kind:"boolean" as const},value:{kind:"boolean" as const,value:false}};
             trace.finalEvaluation=falseResult;trace.nodes[trace.rootNodeIndex]!.evaluation=falseResult;
             result.conditionInactiveElementIds=[id];
+            if(omit==="forged scalar branch"){
+              const binding=result.computedScalarBindings!.find(row=>row.evaluation.status==="ok"&&row.evaluation.value.kind==="boolean")!;
+              binding.evaluation=falseResult;
+              for(const version of result.computedScalarBindingVersions??[])if(version.bindingId===binding.bindingId)version.evaluation=falseResult;
+            }
           }
         }
         return result;
       },()=>true);
       expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
     }
+  }finally{spy.mockRestore();}
+});
+
+it.each(["range","collection","conditional-range"] as const)("#3040 independently enumerates nested %s occurrences without TS geometry evaluation",async outer=>{
+  const source=["nui 1","point Subject=coordinate(x:3,y:4)",...(outer!=="collection"?["const N:number=2","for i in range(min:0,max:N,step:1){"]:
+    ["const Values:number[]=[0,1,2]","for i in Values {"])," point P=coordinate(x:i,y:9)",
+    " for j in range(min:0,max:i,step:1){",...(outer==="conditional-range"?["  if (j==0) {","   point Q=coordinate(x:i,y:j)","  } else {","   point R=coordinate(x:i,y:j+1)","  }"]:["  point Q=coordinate(x:i,y:j)"])," }","}"].join("\n");
+  const plan=planFor(source,"to-const");
+  const spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
+  try{
+    expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+    expect(spy).not.toHaveBeenCalled();
+    const proof=await proveGeometryConstConversion(plan,async input=>{
+      const result=await rust.evaluateInput(input),row=result.forGroupGeneratedRows!.at(-1)!;
+      result.forGroupGeneratedRows!.pop();
+      result.computedGeometry=result.computedGeometry.filter(item=>item.elementId!==row.generatedElementId);
+      result.preMutationGeometry=result.preMutationGeometry?.filter(item=>item.elementId!==row.generatedElementId);
+      result.effectiveEnabledElementIds=result.effectiveEnabledElementIds.filter(id=>id!==row.generatedElementId);
+      result.effectiveVisibleElementIds=result.effectiveVisibleElementIds.filter(id=>id!==row.generatedElementId);
+      result.effectiveDrawingModifierResolutions=result.effectiveDrawingModifierResolutions?.filter(item=>item.elementId!==row.generatedElementId);
+      return result;
+    },()=>true);
+    expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+    expect(spy).not.toHaveBeenCalled();
+  }finally{spy.mockRestore();}
+});
+
+it("#3040 enumerates concrete Module loop instances with independent bounds",async()=>{
+  const source=["nui 1","point Subject=coordinate(x:3,y:4)","module M(N:number) {",
+    "for i in range(min:0,max:N,step:1){"," point P=coordinate(x:i,y:9)","}",
+    "point A=coordinate(x:N,y:2)","export { A }","}","instance One=M(N:2)","instance Two=M(N:1)"].join("\n");
+  const plan=planFor(source,"to-const"),spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
+  try{
+    expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+    expect(spy).not.toHaveBeenCalled();
   }finally{spy.mockRestore();}
 });
 
