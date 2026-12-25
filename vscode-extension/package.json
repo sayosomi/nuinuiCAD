@@ -555,7 +555,7 @@
         },
         {
           "command": "nuinuiCAD.convertGeometryToConst",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasGeometryConstConversionTarget",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1",
           "group": "1_modification@6"
         },
         {
@@ -903,7 +903,7 @@
         "command": "nuinuiCAD.convertGeometryToConst",
         "title": "%command.convertGeometryToConst.title%",
         "category": "nuinuiCAD",
-        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && activeWebviewPanelId != 'nuinuiCAD.canvas') || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasGeometryConstConversionTarget)"
+        "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && activeWebviewPanelId != 'nuinuiCAD.canvas') || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)"
       },
       {
         "command": "nuinuiCAD.convertConstToDrawableGeometry",

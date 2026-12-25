@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { authoredStatementIdentityAt, sourceOwnerForRuntimeElementId, verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { authoredStatementIdentityAt, materializedRuntimeElementId, sourceOwnerForRuntimeElementId, verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { proveGeometryConstConversion, type GeometryConstNativeCustody, type GeometryConstNativeSchedule } from "../../src/geometry/geometryConstConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { createSourceRefactorInteractionEpoch } from "./sourceRefactorInteractionEpoch";
@@ -27,6 +27,7 @@ import { singleCanvasSourceSelectionFor } from "./canvasSelectionAuthority";
 type Authority = {
   compiled: CompiledDslDocument;
   sourceRevision: number;
+  graphRevision?:number;
   isCurrent: () => boolean;
   savedDependenciesAreCurrent: () => Promise<boolean>;
   currentNativeEvaluation?: (input: Parameters<RustEvaluationTransport>[0]) => Awaited<ReturnType<RustEvaluationTransport>> | undefined;
@@ -54,7 +55,8 @@ export const geometryConstCanvasOwnerCaretFor=(
   const selection=singleCanvasSourceSelectionFor(snapshot);
   const compiled=authority.compiled, map=compiled.statementMap;
   const source=normalizedSourceFor(rawSource);
-  if(!selection||!map||compiled.spans.sourceMap.source!==source||
+  if(!selection||!map||(graphRevision!==undefined&&snapshot?.compiledDocumentRevision!==graphRevision)||
+    (authority.graphRevision!==undefined&&snapshot?.compiledDocumentRevision!==authority.graphRevision)||compiled.spans.sourceMap.source!==source||
     map.sourceRevision!==authority.sourceRevision||compiled.spans.sourceMap.sourceRevision!==authority.sourceRevision)return null;
   const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:map},selection.runtimeElementId);
   const element=compiled.document?.elements.find(item=>item.id===selection.runtimeElementId);
@@ -65,7 +67,14 @@ export const geometryConstCanvasOwnerCaretFor=(
   const selectedSource=selection.source;
   if(selectedSource){
     if("runtimeKind" in selectedSource){
-      if(selectedSource.runtimeKind!==owner.kind||selectedSource.sourceStatementPath.at(-1)!==owner.sourceStatementIndex)return null;
+      const runtimeIdentity=compiled.moduleMaterialization?.runtimeIdentityByElementId.get(selection.runtimeElementId);
+      if(!runtimeIdentity||selectedSource.runtimeKind!==owner.kind||runtimeIdentity.kind!==owner.kind||
+        materializedRuntimeElementId(runtimeIdentity.kind,runtimeIdentity.path)!==selection.runtimeElementId||
+        selectedSource.sourceStatementPath.length!==runtimeIdentity.path.length||
+        !runtimeIdentity.path.every((id,index)=>{
+          const statementIndex=selectedSource.sourceStatementPath[index];
+          return map.statementIdByStatementIndex?.get(statementIndex)===id&&map.statementIndexByStatementId?.get(id)===statementIndex;
+        })||selectedSource.sourceStatementPath.at(-1)!==owner.sourceStatementIndex)return null;
     }else if(owner.kind!=="ordinary"||selectedSource.sourceStatementIndex!==owner.sourceStatementIndex||selectedSource.elementType!==element.type)return null;
   }else if(graphRevision===undefined||snapshot?.compiledDocumentRevision!==graphRevision||
     !compiled.moduleRuntimeContext)return null;
@@ -80,7 +89,7 @@ export const geometryConstCanvasOwnerCaretFor=(
 
 type Host = {
   activeSourceEditor: () => vscode.TextEditor | undefined;
-  activeCanvasInvocation?:()=>GeometryConstCanvasInvocationResult|null;
+  activeCanvasInvocation?:(context?:unknown)=>GeometryConstCanvasInvocationResult|null;
   editorForCanvasDocument?:(document:vscode.TextDocument)=>Promise<vscode.TextEditor|undefined>;
   readAuthority: (document: vscode.TextDocument, caret: number, direction: GeometryConstConversionDirection) => Authority | null;
   transport: RustEvaluationTransport;
@@ -194,7 +203,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
         try{void Promise.resolve(vscode.window.showInformationMessage(notice.message)).catch(()=>{});}
         catch{/* A disposed notification must not restart the operation. */}
       };
-      const canvas=direction==="to-const"?activeCanvasInvocation?.():null;
+      const canvas=direction==="to-const"?activeCanvasInvocation?.(ticket):null;
       if(canvas?.status==="unavailable"){
         showPlain({reason:"stale",message:ja?"Canvasで変換する図形を1つ選択してください。":"Select one geometry in Canvas to convert."});
         return;
