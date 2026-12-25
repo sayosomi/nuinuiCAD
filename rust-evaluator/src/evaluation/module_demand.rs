@@ -1213,23 +1213,34 @@ impl ModuleDemandExecution {
         readers
     }
 
-    pub(super) fn allows_withdrawal_endpoint(&self, kind: &str, id: &str, owner: Option<&str>) -> bool {
-        let key=format!("{kind}:{id}");
-        if kind=="module-occurrence" {
-            return id.strip_prefix("module-occurrence:").map_or(true,|id|self.requests_instance(id));
+    pub(super) fn allows_withdrawal_endpoint(
+        &self,
+        kind: &str,
+        id: &str,
+        owner: Option<&str>,
+    ) -> bool {
+        let key = format!("{kind}:{id}");
+        if kind == "module-occurrence" {
+            return id
+                .strip_prefix("module-occurrence:")
+                .map_or(true, |id| self.requests_instance(id));
         }
-        if kind=="element" && self.sparse_instance_ids.contains(id) {
+        if kind == "element" && self.sparse_instance_ids.contains(id) {
             return self.requests_instance(id);
         }
-        let sparse=match kind {
-            "element"=>self.sparse_elements.contains(id),
-            "geometry-stage"|"style-property"|"transformation-recipe"=>owner.is_some_and(|owner|self.sparse_elements.contains(owner)),
-            "binding"=>self.sparse_bindings.contains(id),
-            "version"=>self.versions_by_binding.iter().any(|(binding,version)|version==&key&&self.sparse_bindings.contains(binding)),
-            "geometry-value"=>self.sparse_values.contains(&key),
-            _=>false,
+        let sparse = match kind {
+            "element" => self.sparse_elements.contains(id),
+            "geometry-stage" | "style-property" | "transformation-recipe" => {
+                owner.is_some_and(|owner| self.sparse_elements.contains(owner))
+            }
+            "binding" => self.sparse_bindings.contains(id),
+            "version" => self.versions_by_binding.iter().any(|(binding, version)| {
+                version == &key && self.sparse_bindings.contains(binding)
+            }),
+            "geometry-value" => self.sparse_values.contains(&key),
+            _ => false,
         };
-        !sparse||self.endpoint_demanded(&key)
+        !sparse || self.endpoint_demanded(&key)
     }
     pub(super) fn is_sparse_instance(&self, id: &str) -> bool {
         self.sparse_instance_ids.contains(id)
