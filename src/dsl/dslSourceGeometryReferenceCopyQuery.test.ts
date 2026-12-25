@@ -906,3 +906,38 @@ it.each([
  expect(initial.compiled.diagnostics).toEqual([]);
  expect(initial.at(token).map(row=>row.text)).toEqual(available?[`::${token}`,token,`::Mark[${ordinal}]`]:[]);
 });
+
+it.each(["root","module","example"].flatMap(scope=>["if (A#x == 0) {","if (i == 1) {","for j in range(min:0,max:B#x,step:10) {"].map(header=>({scope,header}))))(
+  "#3074 indexed mutation uses the compiler recipe and final provider census under $scope $header",({scope,header})=>{
+ const prefix=["nui 1",...scope==="module"?["module M() {"]:scope==="example"?["example {"]:[]];
+ const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","for i in range(min:0,max:1,step:1) {",
+   "line Mark=segment(start:A,end:(i*10,10))",header,"reverse Mark[1]()","}","}","point Read=offset(from:Mark[1]#end,dx:1,dy:0)"];
+ const suffix=[...scope==="root"?[]:["}"],...scope==="module"?["instance Call=M()"]:[]];
+ const initial=view([...prefix,...body,...suffix]);expect(initial.compiled.diagnostics).toEqual([]);
+ const choices=initial.at("reverse Mark[1]",9);
+ expect(choices.map(row=>row.text)).toEqual(scope==="example"?["Mark[1]"]:["::Mark[1]","Mark[1]"]);
+ for(const choice of choices){
+  // A copied selector names the provider value; an absolute value spelling
+  // need not be legal as a mutation header inside an anonymous loop.
+  const copied=view([...prefix,...body,`path Copied=from(source: ${choice.text})`,...suffix]);
+  expect(copied.compiled.diagnostics).toEqual([]);
+  const provider=copied.compiled.statements.findIndex(row=>row.name==="Mark");
+  expect(sourceCopyTarget(copied.compiled,"Copied")).toMatchObject({kind:"forGroupOccurrence",statementIndex:provider,
+    statementId:copied.compiled.statementMap!.statementIdByStatementIndex!.get(provider),index:{ast:{kind:"numberLiteral",value:1}}});
+  if(choice.text==="Mark[1]"){
+   const replaced=view([...prefix,...body.map(row=>row==="reverse Mark[1]()"?`reverse ${choice.text}()`:row),...suffix]);
+   expect(replaced.compiled.diagnostics).toEqual([]);
+   const index=replaced.compiled.statements.findIndex(row=>row.kind==="transformation");
+   expect(replaced.compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(index)?.targets).toEqual([
+    expect.objectContaining({ownerId:replaced.compiled.statementMap!.statementIdByStatementIndex!.get(provider),occurrenceIndex:"1",stagePath:[]})]);
+  }
+ }
+});
+it.each([
+ ["inactive",["for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","if (false) {","reverse Mark[1]()","}","}"]],
+ ["unknown provider",["for i in range(min:0,max:B#x,step:10) {","line Mark=segment(start:A,end:(10,10))","if (A#x == 0) {","reverse Mark[1]()","}","}"]],
+ ["outside",["for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}","if (A#x == 0) {","reverse Mark[1]()","}"]]
+] as const)("#3074 indexed mutation does not infer %s",(_label,body)=>{
+ const initial=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",...body]);
+ expect(initial.at("reverse Mark[1]",9)).toEqual([]);
+});

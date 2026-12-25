@@ -164,7 +164,7 @@ export const copyControlOwner=(compiled:CompiledDslDocument,index:number)=>{
 
 /** Only a provider with fully static control/cardinality has an occurrence
  * census. Nested ranges multiply; an unknown provider is never enumerated. */
-export const staticCopyControlCensus=(owner:NonNullable<ReturnType<typeof copyControlOwner>>)=>{
+const staticCopyControlCensus=(owner:NonNullable<ReturnType<typeof copyControlOwner>>)=>{
   if(owner.inactive||owner.unknownCondition||!owner.loopCounts.every((count):count is number=>count!==null))return null;
   const count=owner.loopCounts.reduce((total,size)=>total*size,1);
   return Number.isSafeInteger(count)?{...owner,count,loopCounts:owner.loopCounts}:null;

@@ -14,7 +14,7 @@ import { isDslGeometryValueType, dslValueTypesEqual } from "./dslValueTypes";
 import { collectionLengthForValueId } from "./geometryArraySemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
-import { staticCopyOrdinal, copyControlOwner, staticCopyControlCensus, proveStaticCopyOccurrence, resolveStaticCopyOccurrencePath, proveCompletedCopyPrefix } from "./dslSourceGeometryCopyOccurrence";
+import { staticCopyOrdinal, copyControlOwner, proveStaticCopyOccurrence, resolveStaticCopyOccurrencePath, proveCompletedCopyPrefix } from "./dslSourceGeometryCopyOccurrence";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import type { ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 
@@ -211,7 +211,9 @@ export const queryDslSourceGeometryReferenceCopy = (
       occurrence&&(receiver.statement.kind!=="element"||receiver.statement.category!==occurrence.category||
         occurrence.geometryKind!==(memberType==="point"?"point":"line"))||
       proof.loop.boundary.id!==owner.id&&(owner.kind==="module"||proof.loop.boundary.kind!=="root")||
-      !useLoop||useLoop.inactive||selector&&!staticCopyControlCensus(useLoop)||
+      !useLoop||useLoop.inactive||
+      // Value reads require the available prefix at this use; a compiler-owned
+      // mutation selector addresses the final static provider census instead.
       occurrence&&!proveCompletedCopyPrefix(compiled,receiver.statementIndex,hit.index,proof.loop,useLoop,ordinal)||
       selector&&resolveOwner(parsed.path)?.statementId!==statementId)return [];
     return provedSpellings([...proof.groups,receiver.name],absoluteOwner(proof.loop.boundary),parsed,path=>resolve(path)!==null);
