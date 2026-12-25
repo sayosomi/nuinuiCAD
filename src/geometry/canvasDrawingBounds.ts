@@ -6,7 +6,7 @@ import { isContainerElement } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { mirrorCopyPreviewFill, mirrorCopyPreviewHasStroke, visibleMirrorCopyPreviewGroups } from "./mirrorCopyPreviewPresentation";
-import type { ComputedGeometryValueOffsetLineSegment } from "./evaluationTypes";
+import type { SourceSegment } from "./offsetPathTypes";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { positionTextLayoutOffset, resolveLogicalTextLayout, rotatedTextBlockOffsets, textAnchorInBlock, textBackgroundBounds } from "./textLayout";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
@@ -117,7 +117,7 @@ const includeArc = (
   }, bounds);
 };
 
-const includeOffsetSegment = (bounds: MutableBounds, segment: ComputedGeometryValueOffsetLineSegment): MutableBounds => {
+const includeOffsetSegment = (bounds: MutableBounds, segment: SourceSegment): MutableBounds => {
   if (segment.kind === "line") {
     return includePoint(includePoint(bounds, segment.start.x, segment.start.y), segment.end.x, segment.end.y);
   }
@@ -126,7 +126,7 @@ const includeOffsetSegment = (bounds: MutableBounds, segment: ComputedGeometryVa
 };
 
 export const canvasPathSegmentsDrawingBounds = (
-  segments: readonly ComputedGeometryValueOffsetLineSegment[]
+  segments: readonly SourceSegment[]
 ): CanvasDrawingBounds | null => segments.reduce<MutableBounds>(includeOffsetSegment, null);
 
 const canvasTextDrawableExtent = (text: Pick<ComputedText, "text" | "fontSize">, receipt?: LabelTextReceipt) => {

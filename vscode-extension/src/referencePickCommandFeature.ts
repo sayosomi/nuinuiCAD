@@ -18,7 +18,7 @@ import * as vscode from "vscode";
 import {
   projectDslRevealRuntimeStatementOwner,
   projectDslRevealRuntimeTarget,
-  projectDslRevealImmutableLine,
+  projectDslRevealImmutableGeometry,
   queryDslCanvasRevealSourceTarget,
   pureConstructionPickTargetRequiresReceipt,
   occupiedImmutableGeometryReferenceSource,
@@ -541,6 +541,10 @@ const publishedGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, p
           segment.from <= position && position <= segment.to));
     }) ?? false;
   }
+  if(statement.kind==="typedDeclaration"){
+    const target=queryDslCanvasRevealSourceTarget({source:{normalizedSource:root.normalizedSource,sourceRevision:root.sourceRevision},compiled,position});
+    if(target.status==="resolved"&&target.target.kind==="semantic")return true;
+  }
   return ordinaryGraphRuntimeIdAt(authority, index) !== null ||
     (isModuleBodyOwnerAt(compiled, index, position) && hasRootModuleBodyAt(authority, index));
 };
@@ -559,8 +563,8 @@ const revealFromCurrentGraphPublication = (
   });
   if (target.status !== "resolved") return null;
   const sourceTarget = target.target;
-  const immutableLine = projectDslRevealImmutableLine({
-    target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime
+  const immutableGeometry = projectDslRevealImmutableGeometry({
+    target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime, elements:authority.elements
   });
   if (sourceTarget.kind === "semantic" && sourceTarget.semantic.kind === "geometry-reference" &&
       sourceTarget.semantic.exactOccurrence) {
@@ -583,7 +587,7 @@ const revealFromCurrentGraphPublication = (
         runtimeProjection: {
           candidates: [owner ? candidate : null],
           ownerCandidates: [],
-          ...(immutableLine === undefined ? {} : { immutableLine }),
+          ...(immutableGeometry === undefined ? {} : { immutableGeometry }),
           unresolvedCause: "unresolved"
         }
       }
@@ -592,7 +596,7 @@ const revealFromCurrentGraphPublication = (
   const ownerIndex = sourceTarget.kind === "statement-owner"
     ? sourceTarget.sourceStatementIndex
     : sourceTarget.ownerSourceStatementIndex;
-  if (ownerIndex === null) return null;
+  if (ownerIndex === null && immutableGeometry===undefined) return null;
   const projection = projectDslRevealRuntimeTarget({
     target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
     elements: authority.elements
@@ -604,13 +608,13 @@ const revealFromCurrentGraphPublication = (
     return {status:"failed",reason:"no-target"};
   let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: projection.candidates };
   if (sourceTarget.kind === "semantic") {
-    if (sourceTarget.semantic.sourceStatementIndex !== ownerIndex) return null;
+    if (sourceTarget.semantic.sourceStatementIndex !== ownerIndex && immutableGeometry===undefined) return null;
     const reference = sourceTarget.semantic.reference;
     const destination = reference.target;
     runtimeProjection = {
       candidates: projection.candidates,
       ownerCandidates: projection.ownerCandidates,
-      ...(immutableLine === undefined ? {} : { immutableLine }),
+      ...(immutableGeometry === undefined ? {} : { immutableGeometry }),
       unresolvedCause: !destination || !["resolved", "deferred"].includes(reference.resolution)
         ? canvasRevealSemanticResolutionCause(sourceTarget.semantic, compiled)
         : "unresolved"
@@ -701,9 +705,9 @@ export const revealInCanvasSourceTargetForEditor = async (
             moduleGeometryRuntime: graphSemantic.compiled.moduleGeometryRuntime,
             elements: graphSemantic.compiled.document?.elements ?? []
           });
-          if ((candidates.length === 1 && candidates[0]) || projectDslRevealImmutableLine({
+          if ((candidates.length === 1 && candidates[0]) || projectDslRevealImmutableGeometry({
             target: graphTarget.target, compiled: graphSemantic.compiled,
-            moduleGeometryRuntime: graphSemantic.compiled.moduleGeometryRuntime
+            moduleGeometryRuntime: graphSemantic.compiled.moduleGeometryRuntime, elements:graphSemantic.compiled.document?.elements??[]
           })) return local;
         }
       }

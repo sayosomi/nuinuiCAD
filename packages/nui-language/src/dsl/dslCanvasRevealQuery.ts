@@ -1,8 +1,9 @@
 import { dslAuthoredStatementOwnsCaret, preferredDslCaretHits } from "./dslCaretTarget";
+import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, authoredGeometryDeclarationCandidates, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
 
 export type DslCanvasRevealFailureReason =
   | "source-mismatch"
@@ -143,6 +144,34 @@ export const queryDslCanvasRevealSourceTarget = ({
   const ownerSourceStatementIndex = ownerAt(source, compiled, position, statementOwnerEnvelope);
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (analysis) {
+    // A const declaration has no drawable statement owner. Reuse the same
+    // canonical physical declaration site as other Source geometry commands,
+    // rather than manufacturing a drawable or searching by spelling.
+    // Output Preview retains its previous authored-code-only contract.
+    if(statementOwnerEnvelope!=="authored-code"){
+      const hits=preferredDslCaretHits(authoredGeometryDeclarationCandidates(authority,true),candidate=>candidate.range,position,source.normalizedSource.length);
+      const selected=hits.length===1?hits[0]:undefined;
+      const statement=selected&&compiled.statements[selected.index];
+      const geometryType=statement?.kind==="typedDeclaration"?dslRequiredValueTypeOf(statement.valueType):null;
+      if(selected&&statement?.kind==="typedDeclaration"&&isDslGeometryValueType(geometryType)){
+        const value=analysis.geometryValuesByStatementIndex.get(selected.index);
+        const owner=authoredGeometrySiteOwner(authority,selected.index,selected.range);
+        const declaration=compiled.sourceLexicalNamespace?.allDeclarations.find(row=>row.statementId===selected.declaration&&row.statementIndex===selected.index);
+        if(!owner||!value||value.statementId!==owner.statementId||!declaration?.nameSpan||
+          value.declaredInterfaceType!==geometryType.kind)return {status:"failed",reason:"source-mismatch"};
+        const geometryKind=value.declaredInterfaceType==="point"?"point":"line";
+        return {status:"resolved",target:{kind:"semantic",ownerSourceStatementIndex:selected.index,semantic:{
+          kind:"geometry-reference",sourceStatementIndex:selected.index,referenceText:owner.expectedText,exactOccurrence:"value-declaration",
+          reference:{source:owner.expectedText,span:declaration.nameSpan,nameSpan:declaration.nameSpan,
+            expectedGeometryKind:geometryKind,role:geometryKind==="point"?"pointReference":"lineReference",resolution:"resolved",
+            valueType:statement.valueType??geometryType,coordinate:null,target:{kind:"geometryValue",statementId:value.statementId,statementIndex:value.statementIndex,
+              declaredInterfaceType:value.declaredInterfaceType,backingTarget:value.backingTarget,
+              ownerModuleDefinitionStatementId:value.ownerModuleDefinitionStatementId,
+              ownerModuleDefinitionStatementIndex:value.ownerModuleDefinitionStatementIndex,
+              ...(value.identity?{identity:value.identity}:{})}}
+        }}};
+      }
+    }
     const matches = preferredDslCaretHits(
       authoredGeometrySemanticCandidates(source, compiled, analysis, statementOwnerEnvelope !== "authored-code"), candidate => candidate.range,
       position, source.normalizedSource.length
@@ -163,6 +192,7 @@ export const queryDslCanvasRevealSourceTarget = ({
             sourceStatementIndex: semantic.sourceStatementIndex,
             reference: semantic.reference,
             referenceText: semantic.referenceText,
+            ...(semantic.authoredEndpoint ? { authoredEndpoint: semantic.authoredEndpoint } : {}),
             ...(semantic.exactOccurrence ? { exactOccurrence: semantic.exactOccurrence } : {}),
             ...(semantic.pairedArgumentValue ? { pairedArgumentValue: true } : {})
           }

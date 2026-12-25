@@ -1,13 +1,14 @@
 import { expect,inject } from "vitest";
 import { compileDslDocument,parseDslSnapshot,geometryConstructionReferenceInventory,queryDslCanvasRevealSourceTarget,
   queryDslOutputPreviewRevealSourceTarget,queryDslSourceGeometryReferenceCopy,
-  projectDslRevealRuntimeTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable,
+  projectDslRevealRuntimeTarget,projectDslRevealImmutableGeometry,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable,
   createModuleRuntimeContext,parseDslSourceReference,parseDslAuthoredGeometryOperandReference,resolveAuthoredSourceGeometryDeclaration } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
+import { currentImmutableRevealGeometry,immutableRevealGeometryBounds } from "../src/vscode/canvasImmutableGeometryReveal";
 import { referencePickCandidateForSelectedElement } from "../src/model/referencePickCandidates";
 import { canvasReferenceCopyLeavesForCandidate } from "../src/vscode/canvasReferenceCopy";
 import { buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -342,6 +343,20 @@ export const proveRevealCopyImmutableRole=async({kind,type,construction,saved}:{
    expect(matching).toHaveLength(1);
    expect(matching[0]!.occurrence.instancePath).toEqual([]);
    expect(matching[0]!.value.kind).toBe(kind);
+   const expected={occurrence:matching[0]!.occurrence,interfaceType:type};
+   for(const target of [canvas.target,queryDslCanvasRevealSourceTarget({source,compiled,position:source.normalizedSource.indexOf(form)+"const ".length+1})]){
+     const selected="status" in target?(target.status==="resolved"?target.target:null):target;
+     if(!selected)throw Error("Missing authored const declaration target");
+     const projected=projectDslRevealImmutableGeometry({target:selected,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+     expect(projected).toEqual(expected);
+     const shape=projected&&currentImmutableRevealGeometry(evaluation,projected);
+     expect(shape).not.toBeNull();
+     const bounds=shape&&immutableRevealGeometryBounds(shape);
+     expect(bounds).not.toBeNull();
+     if(kind==="point")expect(bounds).toEqual({minX:11,maxX:11,minY:12,maxY:12});
+     if(kind==="line")expect(bounds).toEqual({minX:0,maxX:50,minY:0,maxY:0});
+     if(kind==="arcLine")expect(bounds).toEqual({minX:-3,maxX:3,minY:0,maxY:3});
+   }
    expect(evaluation.computedGeometry.get(draw.id)?.kind).toBe(kind);
    expect(evaluation.computedGeometry.has(statementId!)).toBe(false);
  }finally{rust.dispose();}

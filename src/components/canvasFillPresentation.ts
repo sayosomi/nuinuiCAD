@@ -1,4 +1,6 @@
 import type { ComputedGeometryValueOffsetLineSegment } from "../geometry/evaluationTypes";
+import type { SourceSegment } from "../geometry/offsetPathTypes";
+import { sourceStart } from "../geometry/offsetSourceSegments";
 import { isSelfIntersectingClosedPath } from "../geometry/lineIntersections";
 import { isFillEligibleClosedPath, type FillEligiblePathGeometry } from "../geometry/linePaths";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
@@ -61,11 +63,11 @@ export const traceCanvasSegments = (
   ctx: CanvasCurvePath,
   size: ViewportSize,
   viewport: CanvasViewport,
-  segments: readonly (ComputedGeometryValueOffsetLineSegment | ComputedBezierCurve["segments"][number])[]
+  segments: readonly (SourceSegment | ComputedGeometryValueOffsetLineSegment | ComputedBezierCurve["segments"][number])[]
 ) => {
   for (const [index, segment] of segments.entries()) {
     if (index === 0) {
-      const start = worldToScreen(segment.start, size, viewport);
+      const start = worldToScreen("start" in segment ? segment.start : sourceStart(segment), size, viewport);
       ctx.moveTo(start.x, start.y);
     }
     if ("control1" in segment) {

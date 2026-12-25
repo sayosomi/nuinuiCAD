@@ -5,8 +5,8 @@ import type { ReferencePickCandidatePreview } from "./referencePickCanvasSession
 import type { CanvasLayerDefinitionSelection, CanvasLayerRow, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { mixedPolarDragConstraintFor } from "./canvasMixedPolarDrag";
 import { projectMixedPolarDrag, sameMixedPolarDragConstraint, type MixedPolarDragConstraint } from "../model/mixedPolarDrag";
-import { ImmutableLineRevealOverlay } from "./ImmutableLineRevealOverlay";
-import type { ComputedGeometryValueLine } from "../geometry/evaluationTypes";
+import { ImmutableGeometryRevealOverlay } from "./ImmutableGeometryRevealOverlay";
+import type { ImmutableGeometryReveal } from "./canvasImmutableGeometryReveal";
 import { sameCanvasLayerViewFrame, type CanvasLayerSourceDefault, type VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
@@ -152,7 +152,7 @@ export type CanvasDragReleaseHostStatus = {
 };
 
 type VSCodeDrawingCanvasProps = {
-  immutableLineReveal?: ComputedGeometryValueLine | null;
+  immutableGeometryReveal?: ImmutableGeometryReveal | null;
   imageResources?: VscodeCanvasImageResources;
   evaluation: EvaluationResult;
   evaluationState?: EvaluationEngineState;
@@ -276,7 +276,7 @@ export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
 export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeDrawingCanvasProps>(
   function VSCodeDrawingCanvas({
     imageResources = EMPTY_IMAGE_RESOURCES,
-    immutableLineReveal,
+    immutableGeometryReveal,
     evaluation,
     evaluationState,
     onProductionDrawCompleted,
@@ -3201,7 +3201,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
-          {immutableLineReveal ? <ImmutableLineRevealOverlay line={immutableLineReveal} size={viewportSize} viewport={canvasViewport} /> : null}
+          {immutableGeometryReveal ? <ImmutableGeometryRevealOverlay shape={immutableGeometryReveal} size={viewportSize} viewport={canvasViewport} theme={canvasTheme} /> : null}
           {staleCopyStatus ? (
             <div aria-hidden="true" data-stale-reference-copy-indicator="true" style={{
               position: "absolute", inset: 0, pointerEvents: "none",
@@ -3378,7 +3378,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasModalMode,
       commitGeometryCommand,
       compilerEditingBlocked,
-      canvasTheme, staleCopyStatus, immutableLineReveal,
+      canvasTheme, staleCopyStatus, immutableGeometryReveal,
       canvasGridSettings,
       dragPreviewScheduler,
       lockedBezierClient, lockedBezierFrame, dispatchLockedBezierStartLength, runtimePresentation,

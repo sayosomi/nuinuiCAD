@@ -32,7 +32,7 @@ export type DslAuthoredGeometrySemanticTarget =
       referenceText: string;
       /** A typed path-plus-endpoint builtin stores the accessor separately from the base. */
       authoredEndpoint?:{key:"start"|"end";text:string};
-      exactOccurrence?: "argument-label" | "export-entry";
+      exactOccurrence?: "argument-label" | "export-entry" | "value-declaration";
       /** Existing value-side hit paired with an exact named geometry argument. */
       pairedArgumentValue?: true;
     }
@@ -42,6 +42,29 @@ export type DslAuthoredGeometrySemanticTarget =
       reference: ModuleGeometryPropertyReference;
       referenceText: string;
     };
+
+/** Typed measurement operands keep their start/end selector separate from
+ * their resolved path reference. All consumers that need the exact operand
+ * (rather than its ordinary drawable owner) use this same projection. */
+export const authoredGeometryOperandTarget = (
+  site: Extract<DslAuthoredGeometrySemanticTarget, {kind:"geometry-reference"}>,
+  purpose:"reference-copy"|"reveal"="reference-copy"
+): ModuleGeometrySourceTarget | null => {
+  const {reference,authoredEndpoint}=site;
+  const target=!reference.coordinate&&(reference.resolution==="resolved"||reference.resolution==="deferred")?reference.target:null;
+  if(!authoredEndpoint)return target;
+  if(!target)return null;
+  const copyCarrier=target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
+    target.kind==="deferredModuleExport";
+  if(copyCarrier||(purpose==="reveal"&&(target.kind==="instanceViewMember"||
+    target.kind==="collectionIndex"||target.kind==="forGroupOccurrence"||target.kind==="recordFieldValue"||
+    target.kind==="geometryCarry"))){
+    return !target.pointKey||target.pointKey===authoredEndpoint.key?{...target,pointKey:authoredEndpoint.key}:null;
+  }
+  // Read-only projection may retain the selector separately for a canonical
+  // carrier without a pointKey cell. Copy keeps its existing stricter scope.
+  return purpose==="reveal"?target:null;
+};
 
 type SourceRange = { from: number; to: number };
 const sameSpan = (a: { start: number; end: number }, b: { start: number; end: number }) =>
@@ -93,12 +116,12 @@ export const authoredGeometrySiteOwner=(authority:AuthoredGeometryReadOnlyAuthor
   return{statementIndex,statementId:identity.statementId,sourceRevision:source.sourceRevision,range:{...range},
     expectedText:source.normalizedSource.slice(range.from,range.to),...(root?{sourceDocumentId:root.documentId,sourceIdentity:root.sourceIdentity}:{})};
 };
-export const authoredGeometryDeclarationCandidates=(authority:AuthoredGeometryReadOnlyAuthority)=>{
+export const authoredGeometryDeclarationCandidates=(authority:AuthoredGeometryReadOnlyAuthority,includeOptionalGeometryValues=false)=>{
   const {source,compiled}=authority;
   return (compiled.sourceLexicalNamespace?.allDeclarations??[]).flatMap(declaration=>{
     if(!declaration.nameSpan||!(declaration.kind==="geometry"&&declaration.statement.kind==="element"&&
       !declaration.statement.extractPart&&moduleGeometryInterfaceTypeOfElement(declaration.statement)||
-      declaration.kind==="typedDeclaration"&&declaration.statement.kind==="typedDeclaration"&&isDslGeometryValueType(declaration.statement.valueType)))return [];
+      declaration.kind==="typedDeclaration"&&declaration.statement.kind==="typedDeclaration"&&isDslGeometryValueType(includeOptionalGeometryValues?dslRequiredValueTypeOf(declaration.statement.valueType):declaration.statement.valueType)))return [];
     const range=exactAuthoredGeometryRange(source,compiled,declaration.statementIndex,declaration.nameSpan);
     // Candidate enumeration is linear; only the actual caret hit is
     // joined to the canonical owner. Do not rescan the declaration index

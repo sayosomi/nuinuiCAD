@@ -43,7 +43,8 @@ import {
   type RuntimeGeometryCollectionNode,
   type InstanceContext,
   type RecordCollectionLookup,
-  type ModuleGeometryPropertyRuntimeTarget
+  type ModuleGeometryPropertyRuntimeTarget,
+  type ImmutableAliasPreservation
 } from "./moduleGeometryRuntimeLowering";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -118,6 +119,14 @@ export type ModuleGeometryRuntimeCompilation = {
     instancePath: readonly string[],
     elementsById: ReadonlyMap<ElementId, CadElement>
   ) => ModuleGeometryPropertyRuntimeTarget | undefined;
+  /** Read-only declaration provenance through the same compiler-owned
+   * binding and alias lowering as ordinary geometry reads. */
+  resolveImmutableGeometryTarget?:(
+    request:{kind:"reference";target:ModuleGeometrySourceTarget}|{kind:"property";target:ModuleGeometryPropertySourceTarget},
+    instancePath:readonly string[],
+    elementsById:ReadonlyMap<ElementId,CadElement>
+  )=>{occurrence:GeometryValueOccurrence;interfaceType?:ModuleGeometryInterfaceType;pointKey?:string;
+    stagePath?:readonly string[];declared:boolean}|null|undefined;
   resolveBuiltinTarget: (
     target: ModuleGeometrySourceTarget,
     instancePath: readonly string[],
@@ -650,11 +659,12 @@ export const buildModuleGeometryRuntime = ({
   const resolvePropertyTarget = (
     target: ModuleGeometryPropertySourceTarget,
     instancePath: readonly string[],
-    elementsById: ReadonlyMap<ElementId, CadElement>
+    elementsById: ReadonlyMap<ElementId, CadElement>,
+    preserve?:ImmutableAliasPreservation
   ): ModuleGeometryPropertyRuntimeTarget | undefined => {
     if (target.kind === "instanceViewMemberProperty") {
       const alias = sourceAliasForTarget(target.member, instancePath, contextsByPath, moduleMaterialization, exportsByPath,
-        rootRecordValuesByStatementId, recordCollectionLookup);
+        rootRecordValuesByStatementId, recordCollectionLookup, preserve);
       return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
     }
     if (target.kind === "constructionInputScalarSlot") return undefined;
@@ -678,7 +688,7 @@ export const buildModuleGeometryRuntime = ({
         ...(target.fieldPath ? { fieldPath: target.fieldPath } : {}),
         ...(target.collectionIndex !== undefined ? { collectionIndex: target.collectionIndex } : {})
       };
-      const alias = sourceAliasForTarget(fieldTarget, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+      const alias = sourceAliasForTarget(fieldTarget, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
       return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
     }
     if (
@@ -719,7 +729,7 @@ export const buildModuleGeometryRuntime = ({
         ...(target.stagePath ? { stagePath: target.stagePath } : {}),
         ...(target.identity ? { identity: target.identity } : {})
       };
-      const alias = sourceAliasForTarget(baseTarget, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+      const alias = sourceAliasForTarget(baseTarget, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
       return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
     }
     const baseTarget: ModuleGeometrySourceTarget = target.kind === "parameterProperty"
@@ -740,7 +750,7 @@ export const buildModuleGeometryRuntime = ({
               ...(target.identity ? { identity: target.identity } : {})
             }
         : { ...target, kind: "deferredModuleExport", expectedGeometryKind: "line" };
-    const alias = sourceAliasForTarget(baseTarget, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+    const alias = sourceAliasForTarget(baseTarget, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
     return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
   };
 
@@ -908,6 +918,17 @@ export const buildModuleGeometryRuntime = ({
     },
     resolveRootAuthoredDrawableMember,
     resolvePropertyTarget,
+    resolveImmutableGeometryTarget:(request,instancePath,elementsById)=>{
+      const preserve:ImmutableAliasPreservation={state:{encountered:false,invalid:false},seen:new Set()};
+      const result=request.kind==="reference"
+        ?sourceAliasForTarget(request.target,instancePath,contextsByPath,moduleMaterialization,exportsByPath,
+          rootRecordValuesByStatementId,recordCollectionLookup,preserve)
+        :resolvePropertyTarget(request.target,instancePath,elementsById,preserve);
+      if(preserve.state.invalid)return null;
+      if(result?.kind!=="value"&&result?.kind!=="mappedValue")return preserve.state.encountered?null:undefined;
+      return {occurrence:result.occurrence,pointKey:result.pointKey,stagePath:result.stagePath,
+        interfaceType:"interfaceType" in result?result.interfaceType:undefined,declared:preserve.state.encountered};
+    },
     resolveBuiltinTarget,
     resolvePublishedGeometryInput: (target, instancePath) => {
       const binding = "kind" in target&&target.kind==="instanceViewMember"

@@ -1,6 +1,6 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeometrySiteOwner } from "./dslAuthoredGeometrySemanticSites";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeometrySiteOwner, authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { relativeReferenceSpellingPaths } from "./dslReferenceSpellingCandidates";
@@ -64,14 +64,7 @@ export const queryDslSourceGeometryReferenceCopy = (
     for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
       if (site.kind !== "geometry-reference" || site.exactOccurrence === "export-entry") continue;
       const { reference,authoredEndpoint } = site;
-      let target=!reference.coordinate&&(reference.resolution==="resolved"||reference.resolution==="deferred")?reference.target:null;
-      if(authoredEndpoint){
-        // The typed endpoint selector is part of the authored reference
-        // identity for Copy, but not a different drawable for Reveal.
-        target=target&&(target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
-          target.kind==="deferredModuleExport")&&(!target.pointKey||target.pointKey===authoredEndpoint.key)
-          ?{...target,pointKey:authoredEndpoint.key}:null;
-      }
+      const target=authoredGeometryOperandTarget(site);
       hits.push({ index: site.sourceStatementIndex, range: site.range, operand: {
         text: authoredEndpoint?.text??reference.source,target
       } });
