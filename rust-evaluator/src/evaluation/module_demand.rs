@@ -534,15 +534,20 @@ impl ModuleDemandExecution {
                     &facts,
                     true,
                 )?;
-                frame_endpoint_ids.extend(frame.endpoint_ids);
+                frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
+                self.frame_demands
+                    .entry(owner.clone())
+                    .or_default()
+                    .entry(ordinal)
+                    .or_default()
+                    .extend(frame.endpoint_ids);
                 let controllers = graph
                     .controller_candidates(&facts)
                     .into_iter()
                     .filter(|candidate| {
-                        seeds.contains(&candidate.source_endpoint_id)
-                            && frame
-                                .pending_controller_ids
-                                .contains(&candidate.controller_id)
+                        frame
+                            .pending_controller_ids
+                            .contains(&candidate.controller_id)
                     })
                     .map(|candidate| candidate.controller_id)
                     .collect::<HashSet<_>>();
@@ -643,6 +648,11 @@ impl ModuleDemandExecution {
         self.carry_frame_counts.insert(owner.to_owned(), count);
         self.frame_dirty = true;
         true
+    }
+    pub(super) fn is_carry_controller_source(&self, owner: &str, source: &str) -> bool {
+        self.carry_bindings_by_owner
+            .get(owner)
+            .is_some_and(|bindings| bindings.iter().any(|id| source == format!("binding:{id}")))
     }
     pub(super) fn pending_frame_controllers(&self, owner: &str) -> Vec<(usize, String)> {
         self.pending_frame_controllers

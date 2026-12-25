@@ -6285,6 +6285,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         else {
                             continue;
                         };
+                        if demand.is_carry_controller_source(&id, &candidate.source_endpoint_id) {
+                            continue;
+                        }
                         let Some(expression) = candidate.expression else {
                             continue;
                         };

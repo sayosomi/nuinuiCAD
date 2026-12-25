@@ -186,7 +186,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         const frame=projectModuleDemand(graph,snapshots,roots,seeds,facts,indexSelections,knownLeaves,true);
         if(frame.status!=="projected")throw Error(`Unproved carry Module frame: ${frame.status}`);
         for(const endpoint of frame.endpointIds)allEndpoints.add(endpoint);
-        const controllers=typedDependencyControllerCandidates(graph,facts).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId)&&keys.has(candidate.sourceEndpointId));
+        const frames=frameDemands.get(owner)??new Map<number,Set<string>>();
+        frames.set(ordinal,new Set([...(frames.get(ordinal)??[]),...frame.endpointIds]));
+        frameDemands.set(owner,frames);
+        const controllers=typedDependencyControllerCandidates(graph,facts).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId));
         const byOrdinal=pendingFrameControllers.get(owner)??new Map<number,FrameController[]>();
         byOrdinal.set(ordinal,[...new Map([...(byOrdinal.get(ordinal)??[]),...controllers].map(c=>[c.controllerId,c])).values()]);
         pendingFrameControllers.set(owner,byOrdinal);
@@ -228,6 +231,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     },
     expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
     pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),recordFrameSelection,registerCarryFrames,
+    isCarryControllerSource:(owner:ElementId,source:string)=>carryBindingsByOwner.get(owner)?.some(id=>source===`binding:${id}`)??false,
     carryFrameReceipt:(owner:ElementId,ordinal:number,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
       const bindings=carryBindingsByOwner.get(owner);if(!bindings)return false;
       let changed=false;

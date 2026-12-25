@@ -963,16 +963,7 @@ impl ScalarMutationResolver<'_> {
             .expect("validated forGroup mutation payload must contain the owner")
             .clone();
         let loop_versions = self.loop_versions_for(&owner.owner_statement_id);
-        let frame_demands = frame_demands.filter(|_| {
-            self.program
-                .immutable_for_groups
-                .get(&owner.owner_statement_id)
-                .map_or(true, |plan| {
-                    plan.carries.is_empty()
-                        && plan.geometry_carries.is_empty()
-                        && plan.collection_carries.is_empty()
-                })
-        });
+
         if let Some(request) = state.local_loop_inspection.as_mut() {
             if let Some(address) = request.ordered_const_address(&owner.owner_statement_id) {
                 let proven = loop_versions

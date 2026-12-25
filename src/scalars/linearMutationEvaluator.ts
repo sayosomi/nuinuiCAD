@@ -586,8 +586,7 @@ export const createIncrementalLinearMutationEvaluator = (
 
   const runForGroup: IncrementalLinearMutationEvaluator["runForGroup"] = (plan, executeStatement) => {
     const loopVersions = loopVersionsFor(plan.ownerStatementId);
-    const carryPlan=graph.immutableForGroups?.get(plan.ownerStatementId);
-    const frameDemands=carryPlan&&(carryPlan.carries.length||carryPlan.geometryCarries?.length||carryPlan.collectionCarries?.length)?undefined:plan.frameDemands;
+    const frameDemands=plan.frameDemands;
     const outerEnvironment = activeLoopEnvironment;
     const environment = outerEnvironment ?? createForGroupExecutionEnvironment(currentByBindingId);
     const immutableCarryPlan: ImmutableForGroupPlan | undefined = graph.immutableForGroups?.get(plan.ownerStatementId);

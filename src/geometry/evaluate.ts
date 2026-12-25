@@ -3175,7 +3175,9 @@ export const evaluateElements = (
             const lookup=(id:BindingId):ScalarEvaluation=>id===iterationBindingId?
               override??{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:scalarBindingLookupFor(ancestorIterationVariables)(id);
             for(const controller of controllers){
-              if(!controller.expression)continue;
+              // Recurrence guards see the incoming carry snapshot of their
+              // specific frame, never a previously retired frame's value.
+              if(!controller.expression||moduleDemand.isCarryControllerSource(sourceForGroup.id,controller.sourceEndpointId))continue;
               const evaluation=evaluateOccurrenceIndexForEvaluation(controller.expression,sourceOrder,lookup);
               if(evaluation.status!=="ok")continue;
               const branch=typedDependencyScalarControllerBranch(evaluation,controller.branches);
@@ -4052,6 +4054,7 @@ export const evaluateElements = (
           } : {})
         }, (statement, context) => {
           if (statement.kind === "exit") {
+            if(moduleDemand?.isSparseTemplate(sourceForGroup.id))activeForGroupElementIdMap=childAncestorElementIdMap;
             if (localLoopCapture && statement.sourceOrder === mutationOwner.exitSourceOrder) observedExit = context.iterationIndex;
             return "completed";
           }
