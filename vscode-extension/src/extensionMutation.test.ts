@@ -7476,7 +7476,7 @@ it.each(["separate","same-zero","same-future","nested-prefix","nested-future","c
     expect(state.owner==="multi-document"?state.snapshot.diagnostics:state).toEqual([]);
     const compiled=(await host.languageSemanticSnapshotFor(native))!.compiled;
     if(!isLastGoodDslDocument(compiled))throw Error("Missing graph");
-    const evalInput=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+    const evalInput=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
     expect(evalInput.rustEligible).toBe(true);
     const result=await evaluatePreparedRust(evalInput,rust.evaluateInput);
     expect(result.errors.length>0).toBe(future);
