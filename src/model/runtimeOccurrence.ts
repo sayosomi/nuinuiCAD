@@ -64,3 +64,15 @@ export const runtimeOccurrenceIdsFor = (
   return depth === row.occurrencePath.length && runtimeLoopId === row.forGroupId &&
     iterationIndex === row.iterationIndex && ids.get(template.id) === row.generatedElementId ? ids : null;
 };
+
+/** Canonical per-template ordinal inventory. Count before visibility or shape
+ * filtering, so a hidden/invalid row cannot renumber a different occurrence. */
+export function* generatedOccurrenceRowsWithOrdinals(rows: readonly ForGroupGeneratedRow[] = []) {
+  const byTemplate = new Map<ElementId, number>();
+  for (const row of rows) {
+    if (!row || typeof row.generatedElementId !== "string" || typeof row.templateElementId !== "string") continue;
+    const ordinal = byTemplate.get(row.templateElementId) ?? 0;
+    byTemplate.set(row.templateElementId, ordinal + 1);
+    yield {row,ordinal};
+  }
+}
