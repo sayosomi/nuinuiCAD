@@ -3,7 +3,7 @@ import {parseModuleLoopInspectionBatchSelector} from "../src/scalars/localLoopIn
 import {localLoopInspectionSelectorFor} from "../src/scalars/localLoopInspectionCapture";
 import {createLanguageAnalysisSession} from "../vscode-extension/src/languageAnalysisSession";
 import {createNuiRuntimeEvaluationService} from "../vscode-extension/src/runtimeEvaluationService";
-import {calculationOnlyInspectionEndpoint} from "../src/geometry/calculationOnlyQuery";
+import {calculationOnlyInspectionEndpoint,calculationOnlyLoopEndpoints} from "../src/geometry/calculationOnlyQuery";
 import {resolveCalculationOnlyReveal} from "../src/vscode/calculationOnlyReveal";
 // @vitest-environment node
 import { afterAll,beforeAll,expect,inject,it } from "vitest";
@@ -230,18 +230,26 @@ point Read=offset(from:I.P,dx:1,dy:0)`;
 it.each([
   {count:0}, {count:1}, {count:2}, {count:2, binder:true}, {count:1, generated:true}, {count:2, generated:true},
   {count:2, generated:true, authored:true}, {count:1, generated:true, authored:true},
-  {count:2, generated:true, authored:true, sibling:true}, {count:2, binder:true, authored:true}
-])("#2941 Source batch retains actual rows %#", async ({count, binder, generated, authored, sibling}) => {
+  {count:2, generated:true, authored:true, sibling:true}, {count:2, binder:true, authored:true},
+  {count:0, generated:true, binder:true}, {count:2, generated:true, binder:true, authored:true},
+  {count:2, generated:true, binder:true, authored:true, sibling:true},
+  {count:2, generated:true, binder:true, authored:true, transitive:true}
+])("#2941 Source batch retains actual rows %#", async ({count, binder, generated, authored, sibling, transitive}) => {
+  const generatedBinder = binder && generated;
   const directSparse = authored ? count === 2 : count > 0;
   const source = `nui 1
 module Mark(tag:number,bad:number){
- for i in range(min:5,max:6,step:1){
+ for i in range(min:${generatedBinder ? "tag,max:tag+1" : "5,max:6"},step:1){
   const selected:number=i+tag*10+7
   point P=coordinate(x:selected,y:0)
   point Unused=coordinate(x:bad,y:0)
  }
 }
-${authored && directSparse ? "const " : ""}instance One=Mark(tag:3,bad:${directSparse ? "1/0" : "0"})
+${transitive ? `module Wrapper(tag:number,bad:number){
+ instance Nested=Mark(tag:tag,bad:bad)
+}
+const instance One=Wrapper(tag:3,bad:1/0)` :
+`${authored && directSparse ? "const " : ""}instance One=Mark(tag:3,bad:${directSparse ? "1/0" : "0"})`}
 ${generated ? `for j in range(min:1,max:2,step:1){
  ${authored ? "const " : ""}instance Two=Mark(tag:j,bad:${authored ? "1/0" : "0"})${sibling ? "\n instance Three=Mark(tag:j+10,bad:0)" : ""}
 }` :
@@ -252,12 +260,15 @@ ${generated ? `for j in range(min:1,max:2,step:1){
   expect(compiled.diagnostics).toEqual([]);
   const caret = binder ? {line:2,character:5} : {line:3, character:9};
   const sites = queryDslLocalModuleRangeConstInstances(compiled, caret)!;
+  expect(sites?.map(site => site.expression)).toEqual(Array(sibling ? 3 : 2).fill(binder ? "i" : "i+tag*10+7"));
   const selector = parseModuleLoopInspectionBatchSelector({
     kind:"module-instances", instances:sites.map(localLoopInspectionSelectorFor)
   })!;
   expect(selector.instances).toHaveLength(sibling ? 3 : 2);
   const ids = selector.instances.map(instance => instance.moduleInstanceId);
-  if (authored) expect(compiled.moduleMaterialization!.calculationOnlyInstanceIds).toEqual(new Set(ids.slice(2-count,2)));
+  if (transitive) {
+    expect(compiled.moduleMaterialization!.calculationOnlyInstanceIds?.has(ids[0]!)).toBe(false);
+  } else if (authored) expect(compiled.moduleMaterialization!.calculationOnlyInstanceIds).toEqual(new Set(ids.slice(2-count,2)));
   else if (count) compiled.moduleMaterialization!.calculationOnlyInstanceIds = new Set(ids.slice(0, count));
   let calls = 0;
   let current = true;
@@ -271,8 +282,10 @@ ${generated ? `for j in range(min:1,max:2,step:1){
     source:{sourceRevision:session.getSourceRevision(),normalizedSource:source},session};
   const request = {...base,moduleLoopInspection:{caret,selector}};
   try {
-    const expected = binder ? [[5,6],[5,6]] : [[42,43],generated ? [22,23,32,33] : [22,23]];
-    if (sibling) expected.push([122,123,132,133]);
+    const expected = generatedBinder ? [[3,4],[1,2,2,3]]
+      : binder ? [[5,6],[5,6]]
+      : [[42,43],generated ? [22,23,32,33] : [22,23]];
+    if (sibling) expected.push(binder ? [11,12,12,13] : [122,123,132,133]);
     const pending = service.evaluateCurrent(request);
     let cancelled = false;
     const joined = service.evaluateCurrent({...request,isCancelled:()=>cancelled});
@@ -289,9 +302,10 @@ ${generated ? `for j in range(min:1,max:2,step:1){
     expect(calls).toBe(1);
 
     const elements = compiled.document.elements;
-    const calculationOnlyQueryEndpointIds = selector.instances
-      .filter(instance => compiled.moduleMaterialization!.calculationOnlyInstanceIds?.has(instance.moduleInstanceId))
-      .map(instance => instance.selected.kind === "binder" ? `element:${instance.ownerElementId}` : `binding:${instance.selected.bindingId}`);
+    const calculationOnlyQueryEndpointIds = calculationOnlyLoopEndpoints(compiled, selector.instances)!;
+    expect(calculationOnlyQueryEndpointIds).toHaveLength(count);
+    if (transitive) expect(calculationOnlyQueryEndpointIds).toEqual(
+      selector.instances.map(instance => `element:${instance.ownerElementId}`));
     const options = {...buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}),
       moduleLoopInspectionBatchSelector:selector, calculationOnlyQueryEndpointIds};
     const reference = evaluateElements(elements,options);
@@ -300,7 +314,9 @@ ${generated ? `for j in range(min:1,max:2,step:1){
     if (generated) {
       for (const evaluation of [result!.evaluation, reference]) {
         const child = evaluation.moduleLoopInspectionBatchResult!.results[1]!;
-        expect(child.rows.map(row => row.path?.map(step => [step.ordinal,step.binder]))).toEqual([
+        expect(child.rows.map(row => row.path?.map(step => [step.ordinal,step.binder]))).toEqual(generatedBinder ? [
+          [[0,1],[0,1]], [[0,1],[1,2]], [[1,2],[0,2]], [[1,2],[1,3]]
+        ] : [
           [[0,1],[0,5]], [[0,1],[1,6]], [[1,2],[0,5]], [[1,2],[1,6]]
         ]);
       }
@@ -309,12 +325,27 @@ ${generated ? `for j in range(min:1,max:2,step:1){
     expect([...reference.computedScalarBindingVersions?.values() ?? []]
       .some(version => version.status === "poisoned")).toBe(false);
     if (generated) {
-      const wrongCaret = {line:2, character:5};
+      const wrongCaret = binder ? {line:3,character:9} : {line:2, character:5};
       expect(await service.evaluateCurrent({...base,moduleLoopInspection:{caret:wrongCaret,selector}})).toBeUndefined();
       expect(calls).toBe(1);
     }
-    if (count !== 2 || binder) return;
+    if (count !== 2 || (binder && !generated)) return;
 
+    if (transitive) {
+      const [direct, child] = selector.instances;
+      for (const altered of [
+        {...child!, ancestor:{ownerId:direct!.ownerElementId}},
+        {...child!, selected:{kind:"binder" as const, sourceOrder:child!.selected.sourceOrder+1}}
+      ]) {
+        const mismatch = {...selector, instances:[direct!, altered]};
+        expect(parseModuleLoopInspectionBatchSelector(mismatch)).toBeDefined();
+        expect(await service.evaluateCurrent({...base,moduleLoopInspection:{caret,selector:mismatch}})).toBeUndefined();
+        const forgedOptions = {...options,moduleLoopInspectionBatchSelector:mismatch};
+        expect(evaluateElements(elements,forgedOptions).moduleLoopInspectionBatchResult).toBeUndefined();
+        const native = await evaluatePreparedRust(prepareRustEvaluation(elements,forgedOptions),rust.evaluateInput);
+        expect(native.moduleLoopInspectionBatchResult).toBeUndefined();
+      }
+    }
     const forged = {...selector,instances:[...selector.instances].reverse()};
     expect(await service.evaluateCurrent({...base,moduleLoopInspection:{caret,selector:forged}})).toBeUndefined();
     expect(await service.evaluateCurrent({...request,calculationOnlyQueryEndpointId:calculationOnlyQueryEndpointIds[0]})).toBeUndefined();

@@ -57,7 +57,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
         value.moduleInstanceId === value.ownerStatementId || value.ownerElementId === value.ownerStatementId ||
         !value.requiresExecutionOrdering || Object.hasOwn(value, "collection") ||
         Object.hasOwn(selected, "lexical") ||
-        (selected.kind === "binder" ? Object.hasOwn(value, "ancestor") || !natural(selected.sourceOrder)
+        (selected.kind === "binder" ? !natural(selected.sourceOrder)
           : !valueKinds.some(kind=>kind===selected.valueType) ||
             (Object.hasOwn(value, "ancestor") && selected.valueType !== "number") ||
             (selected.kind !== "const-name" && selected.kind !== "const-expression"))) return undefined;
@@ -205,7 +205,7 @@ export const parseModuleLoopInspectionBatchSelector = (
   }
   if (generatedCount === 2 && (result.length !== 3 ||
       result[1]!.ancestor === undefined ||
-      result.some(instance => instance.selected.kind === "binder" || instance.selected.valueType !== "number"))) return undefined;
+      result.some(instance => instance.selected.kind !== "binder" && instance.selected.valueType !== "number"))) return undefined;
   return {kind: "module-instances", instances: result};
 };
 
