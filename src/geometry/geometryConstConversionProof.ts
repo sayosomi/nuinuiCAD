@@ -13,6 +13,8 @@ import { generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from 
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { equalFinite } from "./runtimePublicationEquality";
 import { EPSILON } from "./offsetPathMath";
+import type { NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
+import { nativeScheduleTransitionMatches } from "./nativeScheduleTransition";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import type { ComputedGeometry, ComputedGeometryValue, EvaluationResult } from "./evaluationTypes";
 
@@ -145,16 +147,20 @@ type ProofResult = { status: "proven" } | {
   changed?: true;
 };
 
+export type GeometryConstNativeSchedule = (input: PreparedRustEvaluation["input"], payload: Awaited<ReturnType<RustEvaluationTransport>>) => NativeScheduleReceipt|undefined;
 export type GeometryConstNativeCustody = (input: PreparedRustEvaluation["input"], payload: Awaited<ReturnType<RustEvaluationTransport>>) => boolean;
 
 export const proveGeometryConstConversion = async (
   plan: GeometryConstConversionSemanticCandidate,
   transport: RustEvaluationTransport,
   isCurrent: () => boolean,
-  nativeCustody?: GeometryConstNativeCustody
+  nativeCustody?: GeometryConstNativeCustody,
+  nativeSchedule?: GeometryConstNativeSchedule
 ): Promise<ProofResult> => {
   const fail = { status: "rejected", reason: "runtime-proof-failed" } as const;
   const preparedFrames=new Map<LastGoodDslDocument,PreparedRustEvaluation>();
+  const verifiedSchedules=new Map<LastGoodDslDocument,NativeScheduleReceipt>();
+  let scheduledProofUsed=false;
   const evaluate=async(document:LastGoodDslDocument):Promise<EvaluationResult|"rust-unavailable"|"runtime-proof-failed">=>{
     const prepared=prepareRustEvaluation(document.document.elements,buildEvaluationOptions({
       compiledDocument:document,evaluationLimitIndex:document.document.evaluationLimitIndex
@@ -165,11 +171,15 @@ export const proveGeometryConstConversion = async (
     // silently coalescing duplicate or incomplete runtime publications.
     const payload=await transport(prepared.input);
     const custody=isCurrent()&&nativeCustody?.(prepared.input,payload)===true;
+    const journal=custody?nativeSchedule?.(prepared.input,payload):undefined;
     const decoded=inspectRuntimePublication(payload);
     if(decoded.status!=="decoded")return "runtime-proof-failed";
     const result=decoded.result;
     const diagnosticFrame=result.errors.length>0||!!result.geometryValueErrors?.length;
-    const census=diagnosticFrame?{status:"unsupported-runtime-control" as const}:nativeRuntimePublicationCensus(document,prepared,result,undefined,custody);
+    const census=diagnosticFrame?{status:"unsupported-runtime-control" as const}:
+      nativeRuntimePublicationCensus(document,prepared,result,undefined,custody,journal?.status==="complete"?journal:undefined);
+    if(census.status==="static-census"&&journal?.status==="complete")scheduledProofUsed=true;
+    if(census.status==="static-census"&&journal?.status==="complete")verifiedSchedules.set(document,journal);
     if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication")return "runtime-proof-failed";
     const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
       ? verifyStaticRuntimePublicationCensus(census.census,result).status==="static-census-matches"
@@ -196,6 +206,10 @@ export const proveGeometryConstConversion = async (
   }catch{return {status:"rejected",reason:isCurrent()?"rust-unavailable":"stale"};}
   if(!isCurrent())return {status:"rejected",reason:"stale"};
   if(typeof after==="string")return after==="rust-unavailable"?{status:"rejected",reason:"rust-unavailable"}:fail;
+  if(scheduledProofUsed){
+    const first=verifiedSchedules.get(plan.before),second=verifiedSchedules.get(plan.candidate);
+    if(!first||!second||!nativeScheduleTransitionMatches(plan,first,second,preparedFrames.get(plan.before)!.input,preparedFrames.get(plan.candidate)!.input))return fail;
+  }
   const beforeIssues = runtimeIssues(plan.before, before, plan.affectedStatementIndices, plan.header);
   const afterIssues = runtimeIssues(plan.candidate, after, plan.affectedStatementIndices);
   if (!beforeIssues || !afterIssues || !equivalent(beforeIssues, afterIssues)) return fail;
@@ -595,6 +609,10 @@ export const proveGeometryConstConversion = async (
       return (!linear(plan.before,old)||versionRowsMatchLinearProgram(plan.before,old,before))&&
         (!linear(plan.candidate,next)||versionRowsMatchLinearProgram(plan.candidate,next,after));
     }
+    // With two independently admitted native schedules, the local mode
+    // transition is checked by compiler binding identity and actual per-frame
+    // values above (root retained scalar results are checked separately).
+    if(scheduledProofUsed)return true;
     return versionRowsMatchLinearProgram(plan.before,old,before)&&versionRowsMatchLinearProgram(plan.candidate,next,after);
   };
   const previewsRetained=()=>{

@@ -70,3 +70,17 @@ export const verifiedNativeScheduleForPayload=(process:RustEvaluationProcess,inp
   if(!cached||cached.receipt.payload!==payload)return undefined;
   return cached.receipt.scheduleReceipt;
 };
+
+/** Ordinary static authoring still uses the existing fast census. Request the
+ * extra execution journal only when compiler inputs can require dynamic
+ * schedule evidence; the formal edit candidate uses the same predicate. */
+export const needsNativeScheduleReceipt=(value:unknown):boolean=>{
+  if(!value||typeof value!=="object")return false;
+  const input=value as PreparedRustEvaluation["input"];
+  return Array.isArray(input.elements)&&(
+    input.elements.some(element=>["forGroup","conditionalGroup","edge","extendTrim","pathReverse","move","symmetricMove"].includes(element.type))||
+    !!input.bindingVersions?.immutableForGroups?.length||!!input.bindingVersions?.conditionalOwners?.length||
+    !!input.geometryValueProgram?.some(entry=>entry.lazy||entry.frameOwnerIds?.length||entry.occurrence.mappedMemberIndex!==undefined)||
+    !!input.moduleMaterialization?.parameterOccurrenceRequests?.length||
+    !!input.transformationDependencyPlans?.some(plan=>plan.outputStages.some(stage=>stage.occurrenceIndex!==undefined)));
+};

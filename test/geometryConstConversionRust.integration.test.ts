@@ -12,7 +12,7 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
-import { verifyNativeEvaluationPayload } from "../src/node/nativeRuntimePublication";
+import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload } from "../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../src/geometry/extractFailureIsolation";
 import * as scheduleCensus from "../src/geometry/runtimeScheduleCensus";
 import { proveGeometryConstConversion } from "../src/geometry/geometryConstConversionProof";
@@ -1193,4 +1193,24 @@ it.each(["stage","mirror","instance"] as const)("#2948 retains the independent %
   },()=>true);
   expect(mutations).toBe(1);
   expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+});
+
+it.each([
+  ["for i in range(min:1,max:3,step:1) carry sum:number=0 {"," const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"],
+  ["for i in range(min:1,max:3,step:1) {"," const K:number=i*2"," for j in range(min:0,max:K,step:1) {"," point P=coordinate(x:i,y:j)"," }","}"],
+  ["point A=coordinate(x:99,y:0)","for i in range(min:1,max:3,step:1) carry prev:point=A {"," const Snapshot:point=prev"," point P=coordinate(x:i,y:2)"," point Q=from(source:Snapshot)"," next prev=P","}"],
+  ["const seed:point[]=[(99,0)]","for i in range(min:0,max:2,step:1) carry a:point[]=seed carry b:point[]=seed {"," const mapped:point[]=for n in range(min:i*10,max:i*10,step:1) { coordinate(x:n,y:0) }"," next a=mapped"," next b=a","}","line Selected=segment(start:a[0],end:b[0])"],
+  ["module M(dx:number,flip:boolean=false) {"," for i in range(min:1,max:2,step:1) {"," line L=segment(start:(dx+20*i,0),end:(dx+20*i,8))"," if (flip && i==2) {"," reverse L()"," }"," }","}","instance Off=M(dx:0)","instance On=M(dx:100,flip:true)"],
+  ["const Values:number[]=[2,4,6]","for i in Values carry sum:number=0 {"," const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"]
+])("#3046 converts through verified dynamic frame receipts instead of whole TS geometry",async(...body)=>{
+  const source=["nui 1","point Subject=coordinate(x:3,y:4)",...body].join("\n");
+  const plan=planFor(source,"to-const");
+  const spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    expect(await proveGeometryConstConversion(plan,input=>process.request(input) as Promise<EvaluationPayload>,()=>true,
+      (input,payload)=>verifyNativeEvaluationPayload(process,input,payload),
+      (input,payload)=>verifiedNativeScheduleForPayload(process,input,payload)),body.join("\n")).toEqual({status:"proven"});
+    expect(spy).not.toHaveBeenCalled();
+  }finally{spy.mockRestore();process.dispose();}
 });

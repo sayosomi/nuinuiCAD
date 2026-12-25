@@ -1,10 +1,15 @@
 // @vitest-environment node
+import { effectiveEvaluationElementIds, effectiveDrawElementIds } from "@nuinuicad/nui-language";
 import { expect, inject, it } from "vitest";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { verifyNativeLoopReceiptCensus } from "../src/geometry/nativeLoopReceiptCensus";
+import { nativeRuntimePublicationCensus, verifyStaticRuntimePublicationCensus } from "../src/geometry/runtimePublicationCensus";
+import { runtimeRangePublicationCensus } from "../src/geometry/runtimeRangePublicationCensus";
+import { inspectRuntimePublication } from "../src/geometry/runtimePublicationEvidence";
+import { nativeFrameLedger } from "../src/geometry/nativeFrameLedger";
 import { parseNativeScheduleReceipt } from "../src/node/nativeScheduleReceipt";
 import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
 
@@ -25,6 +30,7 @@ it("#3046 emits exact invocation evidence only in the opted-in native envelope",
     expect(explicit.verifyWireReceipt(receipt,input,invocation)).toEqual({status:"correlated-native-response"});
     const journal=receipt.scheduleReceipt!;
     expect(journal.status).toBe("complete");
+    expect(nativeFrameLedger(input,journal)).toBeDefined();
     expect(journal.coverage).toEqual(["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry"]);
     const enters=journal.events.filter(event=>event.kind==="loopEnter");
     expect(enters.map(row=>row.members.map(member=>member.variableValue))).toEqual([[0,1,2],[0],[0,1],[0,1,2]]);
@@ -126,6 +132,9 @@ it("#3046 records each ordered frame, local binding version and simultaneous sca
     expect(events.find(row=>row.kind==="scalarCarrySeed")).toMatchObject({values:[{evaluation:{value:{value:0}}}]});
     const commits=events.filter(row=>row.kind==="scalarCarryCommit");
     const journal=receipt.scheduleReceipt!;
+    expect(nativeFrameLedger(input,journal)).toBeDefined();
+    const withoutVersion={...journal,events:journal.events.filter(event=>event!==versions[0])};
+    expect(nativeFrameLedger(input,withoutVersion)).toBeUndefined();
     const withoutCommit={...journal,events:events.filter(event=>event!==commits[0])};
     expect(parseNativeScheduleReceipt(withoutCommit)).toBeUndefined();
     const wrongCarry=structuredClone(journal);
@@ -150,6 +159,7 @@ it("#3046 records demanded local scalar values before the generic iteration cach
   try{
     const receipt=await process.requestWithWireReceipt(input,{});
     expect((receipt.payload as EvaluationPayload).errors).toEqual([]);
+    expect(nativeFrameLedger(input,receipt.scheduleReceipt!)).toBeDefined();
     const observations=receipt.scheduleReceipt!.events.filter(event=>event.kind==="localScalar");
     expect(observations.map(event=>[event.ordinal,event.observation.evaluation])).toEqual([2,4,6].map((value,index)=>[index,{status:"ok",type:{kind:"number"},value:{kind:"number",value}}]));
   }finally{process.dispose();}
@@ -179,6 +189,7 @@ it("#3046 records simultaneous geometry and geometry collection carry captures",
   try{
     const receipt=await process.requestWithWireReceipt(input,{}),journal=receipt.scheduleReceipt!;
     expect((receipt.payload as EvaluationPayload).errors).toEqual([]);
+    expect(nativeFrameLedger(input,journal)).toBeDefined();
     const geometry=journal.events.filter(event=>event.kind==="typedCarry"&&event.carryType==="geometry");
     expect(geometry).toHaveLength(4);
     const captures=journal.events.filter(event=>event.kind==="typedCarry"&&event.carryType==="geometryCollection");
@@ -193,5 +204,42 @@ it("#3046 records simultaneous geometry and geometry collection carry captures",
     if(commit?.kind!=="typedCarry")throw Error("missing carry");
     commit.ownerStatementId="forged";
     expect(parseNativeScheduleReceipt(wrongOwner)).toBeUndefined();
+  }finally{process.dispose();}
+});
+
+
+it("#3046 checks actual dynamic inner bounds through compiler-owned frame bindings",async()=>{
+  const input=inputFor(["nui 1","for i in range(min:1,max:3,step:1) {",
+    " const K:number=i*2"," for j in range(min:0,max:K,step:1) {",
+    "  point P=coordinate(x:i,y:j)"," }","}"].join("\n"));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const receipt=await process.requestWithWireReceipt(input,{}),journal=receipt.scheduleReceipt!;
+    const decoded=inspectRuntimePublication(receipt.payload as EvaluationPayload);
+    if(decoded.status!=="decoded")throw Error(decoded.status);
+    const ledger=nativeFrameLedger(input,journal);
+    expect(ledger).toBeDefined();
+    const environment={lookupBinding:(id:string)=>decoded.result.computedScalarBindings?.get(id)??{status:"error" as const,type:{kind:"number" as const},issueCode:"evaluation-binding-unavailable" as const}};
+    const check=runtimeRangePublicationCensus(input,decoded.result,environment,effectiveEvaluationElementIds(input.elements,input.drawingModifiers),
+      effectiveDrawElementIds(input.elements,input.drawingModifiers),input.scalarProgram,ledger);
+    expect(check.status).toBe("matched");
+  }finally{process.dispose();}
+});
+
+it.each([
+  ["for i in range(min:1,max:3,step:1) carry sum:number=0 {"," const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"],
+  ["for i in range(min:1,max:3,step:1) {"," const K:number=i*2"," for j in range(min:0,max:K,step:1) {"," point P=coordinate(x:i,y:j)"," }","}"],
+  ["point A=coordinate(x:99,y:0)","for i in range(min:1,max:3,step:1) carry prev:point=A {"," const Snapshot:point=prev"," point P=coordinate(x:i,y:2)"," point Q=from(source:Snapshot)"," next prev=P","}"]
+])("#3046 derives publication inventory without geometry evaluation for a scoped frame",async(...body)=>{
+  const compiled=compileFreshCanonicalText(["nui 1","point Subject=coordinate(x:3,y:4)",...body].join("\n"),true);
+  if(!compiled.doc||!isLastGoodDslDocument(compiled.doc)||compiled.diagnostics.some(row=>row.severity==="error"))throw Error(JSON.stringify(compiled.diagnostics));
+  const prepared=prepareRustEvaluation(compiled.doc.document.elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),decoded=inspectRuntimePublication(wire.payload as EvaluationPayload);
+    if(decoded.status!=="decoded")throw Error(decoded.status);
+    const census=nativeRuntimePublicationCensus(compiled.doc,prepared,decoded.result,undefined,true,wire.scheduleReceipt);
+    expect(census.status).toBe("static-census");
+    if(census.status==="static-census")expect(verifyStaticRuntimePublicationCensus(census.census,decoded.result).status).toBe("static-census-matches");
   }finally{process.dispose();}
 });

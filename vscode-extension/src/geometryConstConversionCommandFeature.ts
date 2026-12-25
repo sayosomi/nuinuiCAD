@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
-import { proveGeometryConstConversion, type GeometryConstNativeCustody } from "../../src/geometry/geometryConstConversionProof";
+import { proveGeometryConstConversion, type GeometryConstNativeCustody, type GeometryConstNativeSchedule } from "../../src/geometry/geometryConstConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { createSourceRefactorInteractionEpoch } from "./sourceRefactorInteractionEpoch";
 import { nativeShowQuickPick } from "./nativeQuickInput";
@@ -27,6 +27,7 @@ type Authority = {
   isCurrent: () => boolean;
   savedDependenciesAreCurrent: () => Promise<boolean>;
   currentNativeEvaluation?: (input: Parameters<RustEvaluationTransport>[0]) => Awaited<ReturnType<RustEvaluationTransport>> | undefined;
+  currentNativeSchedule?:GeometryConstNativeSchedule;
 };
 
 type Host = {
@@ -34,6 +35,7 @@ type Host = {
   readAuthority: (document: vscode.TextDocument, caret: number, direction: GeometryConstConversionDirection) => Authority | null;
   transport: RustEvaluationTransport;
   verifyNativeEvaluation?: GeometryConstNativeCustody;
+  verifyNativeSchedule?:GeometryConstNativeSchedule;
   displayLanguageFor?: () => string;
 };
 
@@ -129,7 +131,7 @@ const staleNotice = (ja: boolean, changed: boolean): Notice => ({ reason: "stale
 });
 
 export const registerVscodeGeometryConstConversionFeature = ({
-  activeSourceEditor, readAuthority, transport, verifyNativeEvaluation, displayLanguageFor = () => vscode.env.language
+  activeSourceEditor, readAuthority, transport, verifyNativeEvaluation, verifyNativeSchedule, displayLanguageFor = () => vscode.env.language
 }: Host): vscode.Disposable => {
   let latest = 0;
   const interactions = createSourceRefactorInteractionEpoch(activeSourceEditor);
@@ -192,7 +194,8 @@ export const registerVscodeGeometryConstConversionFeature = ({
           : transport;
         const proof = verifyNativeEvaluation
           ? await proveGeometryConstConversion(result.change,exactTransport,current,(input,payload)=>current()&&
-              (authority.currentNativeEvaluation?.(input)===payload||verifyNativeEvaluation(input,payload)))
+              (authority.currentNativeEvaluation?.(input)===payload||verifyNativeEvaluation(input,payload)),
+              (input,payload)=>current()?(authority.currentNativeSchedule?.(input,payload)??verifyNativeSchedule?.(input,payload)):undefined)
           : await proveGeometryConstConversion(result.change,exactTransport,current);
         if (proof.status !== "proven") {
           if (proof.reason === "stale" || !await saved()) return staleNotice(ja, changed());
