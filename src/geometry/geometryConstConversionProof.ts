@@ -1,3 +1,4 @@
+import { cloneWithDestinationIdentity, materializeGeometryValue } from "./materializedEvaluator";
 import { derivedPoint } from "../model/pointAnchorsRuntime";
 import { geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -265,6 +266,7 @@ export const proveGeometryConstConversion = async (
     const readerPath=new Set(active).add(drawing.elementId);
     const a=structuredClone(drawing) as Record<string,unknown>,b=constant as unknown as Record<string,unknown>;
     const parameters=immutableTargets.get(drawing.elementId)??[];
+    const lowered=immutableElements.get(drawing.elementId);
     const record=(value:unknown)=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:null;
     const remapPoint=(p:unknown,q:unknown,keys:readonly string[])=>{
       const x=record(p),y=record(q);
@@ -273,6 +275,33 @@ export const proveGeometryConstConversion = async (
       if(!equalFinite({...x,elementId:y.elementId,name:y.name},y))return false;
       x.elementId=y.elementId;x.name=y.name;return true;
     };
+    // Materialization is an exact value/identity projection, not a new
+    // geometry calculation. Prove both source representations and each
+    // destination, including chained from() readers. The existing drawable
+    // shared-vertex identity is kept, never inferred from equal coordinates.
+    if(lowered&&(lowered.type==="materializedPoint"||lowered.type==="materializedLine"||lowered.type==="materializedPath")){
+      const target=parameters.find(row=>row.parameterKey==="source")?.target;
+      if(target&&!Array.isArray(target)&&"kind" in target&&
+         (target.kind==="drawable"||target.kind==="geometryValue")&&!target.pointKey){
+        if(target.stagePath&&!(target.stagePath.length===1&&target.stagePath[0]==="final"))return false;
+        if(target.kind==="drawable"){
+          const left=drawnResult.computedGeometry.get(target.elementId),right=immutableResult.computedGeometry.get(target.elementId);
+          if(!left||!right||!retainedReaderRow(toConst?left:right,toConst?right:left,readerPath))return false;
+          return equalFinite(drawing,cloneWithDestinationIdentity(lowered,left))&&
+            equalFinite(constant,cloneWithDestinationIdentity(lowered,right));
+        }
+        const pair=pairFor(target),source=pair&&drawnResult.computedGeometry.get(pair.drawableId);
+        const value=immutableResult.computedGeometryValues?.get(geometryValueOccurrenceKey(target.occurrence))?.value;
+        if(!source||!value)return false;
+        const projectedDraw=cloneWithDestinationIdentity(lowered,source);
+        const projectedValue=materializeGeometryValue(lowered,value);
+        // The Rust generic materialized Bezier has no authored handle
+        // parameters; its optional wire field may be explicitly null.
+        const expectedValue=projectedValue.kind==="bezierCurve"?
+          {...projectedValue,intermediateHandleParameters:null}:projectedValue;
+        return equalFinite(drawing,projectedDraw)&&(equalFinite(constant,expectedValue)||equalFinite(constant,projectedValue));
+      }
+    }
     // Split is the one point input that also publishes a modified source
     // endpoint. Reconcile both exact output owners from its typed recipe,
     // retaining every other field of both rows.
@@ -289,7 +318,6 @@ export const proveGeometryConstConversion = async (
     }
     // Polyline points are lowered directly on the compiler-owned element.
     // Match the exact indexed occurrence, including the closing edge.
-    const lowered=immutableElements.get(drawing.elementId);
     if(lowered?.type==="polyline"&&drawing.kind==="polyline"&&constant.kind==="polyline"){
       const left=a.segments as unknown[],right=b.segments as unknown[];
       for(const [index,anchor] of lowered.points.entries()){

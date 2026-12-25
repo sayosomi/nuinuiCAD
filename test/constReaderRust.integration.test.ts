@@ -290,3 +290,26 @@ it.each([["AB","AB#start"],["Guide","Guide#end"],["Circle1","Circle1#center"]] a
    expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
  }
 });
+
+it("#3039 preserves exact from() shared vertex identity before and after a source roundtrip",async()=>{
+ const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+   "line Subject=polyline(points:[B,A,B])","path Copy=from(source:Subject)","path Again=from(source:Copy)"].join("\n");
+ const original=await graphDocument(source);
+ const plan=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:1},original,source.indexOf("Subject"),"to-const");
+ if(plan.status!=="candidate")throw Error(JSON.stringify(plan));
+ expect(await proveGeometryConstConversion(plan.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ const changed=plan.change.proposedSource;
+ const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:2},plan.change.candidate,
+   changed.indexOf("Subject"),"to-drawable");
+ if(back.status!=="candidate")throw Error(JSON.stringify(back));
+ expect(back.change.proposedSource).toBe(source);
+ const frames:Awaited<ReturnType<typeof rust.evaluateInput>>[]=[];
+ expect(await proveGeometryConstConversion(back.change,async input=>{
+   const payload=await rust.evaluateInput(input);frames.push(payload);return payload;
+ },()=>true)).toEqual({status:"proven"});
+ const copied=frames[1]?.computedGeometry.find(row=>row.name==="Copy");
+ const sourcePoint=frames[1]?.computedGeometry.find(row=>row.name==="B");
+ if(copied?.kind!=="polyline"||sourcePoint?.kind!=="point")throw Error("missing materialized route");
+ expect([copied.start,copied.segments[0]!.start,copied.segments[1]!.end,copied.end].map(point=>point.elementId))
+   .toEqual(Array(4).fill(copied.elementId+":"+sourcePoint.elementId));
+});

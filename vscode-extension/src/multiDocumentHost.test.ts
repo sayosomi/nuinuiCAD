@@ -10125,7 +10125,7 @@ it.each([
   "#2736 registered Module point conversion: %s", async mode => {
     const positive = ["edit", "edit-no-import", "guide-later", "reader-earlier", "two-readers",
       "zero-readers", "many-readers", "many-readers-no-import",
-      "extra-non-offset-reader", "extra-nested-reader", "qualified-reader", "unsupported-reader"].some(value => value === mode);
+      "extra-non-offset-reader", "extra-nested-reader", "qualified-reader", "unsupported-reader", "foreign-guide"].some(value => value === mode);
     const many = mode.startsWith("many-readers") || [
       "extra-non-offset-reader", "extra-nested-reader", "qualified-reader", "conditional-instance"
     ].some(value => value === mode);
@@ -10246,8 +10246,12 @@ it.each([
           for (const payload of requests) {
             expect(payload.errors).toEqual([]);
             for (const { name, dx, dy } of mode==="unsupported-reader"?[]:readers) {
-              expect(payload.computedGeometry.filter(row => row.name === name)).toEqual(instances.map(({ x, y }) =>
-                expect.objectContaining({ x: x + 3.3 + dx, y: y + dy })));
+              expect(payload.computedGeometry.filter(row => row.name === name)).toEqual(instances.map(({ x, y }) =>{
+                const length=Math.hypot(220-x,20-y);
+                const midX=mode==="foreign-guide"?x+3.3*(220-x)/length:x+3.3;
+                const midY=mode==="foreign-guide"?y+3.3*(20-y)/length:y;
+                return expect.objectContaining({x:expect.closeTo(midX+dx,9),y:expect.closeTo(midY+dy,9)});
+              }));
             }
             if(mode==="extra-non-offset-reader"||mode==="unsupported-reader"){
               const lines=payload.computedGeometry.filter(row=>row.name===(mode==="unsupported-reader"?"Output1":"Unhandled"));

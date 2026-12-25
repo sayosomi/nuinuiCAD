@@ -1,4 +1,3 @@
-import { identityFreeGeometryValue } from "./geometryValueProjection";
 import type { CadElement, ComputedGeometry, GeometryInputTarget } from "../types/geometry";
 import type {
   ComputedGeometryValue,
@@ -106,6 +105,50 @@ export const materializeGeometryValue = (element: CadElement, value: ComputedGeo
   }
 };
 
+export const cloneWithDestinationIdentity = (element: CadElement, source: ComputedGeometry): ComputedGeometry => {
+  const value = source.kind === "point"
+    ? { kind: "point" as const, x: source.x, y: source.y }
+    : undefined;
+  if (value) return materializeGeometryValue(element, value);
+  // Keep the concrete source family and all computed shape data. A structured
+  // clone gives the destination its own mutable runtime object. Re-key nested
+  // computed points as well, so hit-testing, properties, and later recipes
+  // observe the destination's ordinary design-object identity throughout.
+  const clone = structuredClone(source) as ComputedGeometry;
+  const sourcePrefix = `${source.elementId}:`;
+  const sourceNamePrefix = `${source.name}.`;
+  // structuredClone preserves aliases between endpoints and segments.
+  // Each point object receives the destination prefix exactly once.
+  const remapped = new WeakSet<object>();
+  const remap = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(remap);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const object = value as Record<string, unknown>;
+    if (object.kind === "point" && typeof object.elementId === "string") {
+      if (remapped.has(object)) return;
+      remapped.add(object);
+      const sourcePointId = object.elementId;
+      const suffix = sourcePointId.startsWith(sourcePrefix)
+        ? sourcePointId.slice(sourcePrefix.length)
+        : sourcePointId;
+      object.elementId = `${element.id}:${suffix}`;
+      if (typeof object.name === "string") {
+        object.name = object.name.startsWith(sourceNamePrefix)
+          ? `${element.name}.${object.name.slice(sourceNamePrefix.length)}`
+          : `${element.name}.${suffix}`;
+      }
+    }
+    Object.values(object).forEach(remap);
+  };
+  remap(clone);
+  clone.elementId = element.id;
+  clone.name = element.name;
+  return clone;
+};
+
 const sourceTarget = (context: ElementEvaluationContext): GeometryInputTarget | undefined => {
   const target = context.geometryInputTargets?.get("source");
   if (!target) return undefined;
@@ -149,12 +192,9 @@ export const evaluateMaterializedElement = (element: CadElement, context: Elemen
     }
     return true;
   }
-  // The destination owns its own identity and declared interface regardless
-  // of whether the selected construction is currently a drawable or const.
-  const value="elementId" in source?identityFreeGeometryValue(source):source;
-  if(!value){context.errors.push(geometryError(element,`${element.name} の source geometry が利用できません。依存先を確認してください。`));return true;}
-  const materialized=materializeGeometryValue(element,value.kind==="joinedPath"&&source.kind==="joinedPath"&&source.extractionStations?
-    {...value,extractionStations:source.extractionStations}:value);
+  const materialized = "elementId" in source
+    ? cloneWithDestinationIdentity(element, source as ComputedGeometry)
+    : materializeGeometryValue(element, source as ComputedGeometryValue);
   context.computedGeometry.set(element.id, materialized);
   return true;
 };

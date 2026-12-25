@@ -1861,7 +1861,7 @@ fn geometry_value_segments(value: &Value) -> Option<Vec<Value>> {
         .collect()
 }
 
-pub(super) fn identity_free_geometry_value(geometry: &Value) -> Option<Value> {
+fn identity_free_geometry_value(geometry: &Value) -> Option<Value> {
     match geometry.get("kind")?.as_str()? {
         "point" => Some(json!({
             "kind": "point",

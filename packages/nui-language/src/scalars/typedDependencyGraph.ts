@@ -3167,6 +3167,9 @@ export const buildTypedDependencyGraph = ({
     }
     return guards.length === current?.guards.length ? current : { guards };
   };
+  const directGeometryConstructionKeys=new Set((geometryValueProgram??[]).filter(entry=>
+    !entry.lazy&&!["none","reference","if","match","coalesce"].includes(entry.construction.kind))
+    .map(entry=>geometryValueOccurrenceKey(entry.occurrence)));
   const moduleOccurrenceOwnedEndpoints=new Map<ElementId,readonly TypedDependencyEndpoint[]>();
   for (const snapshot of moduleMaterialization?.instanceBaseGeometrySnapshots ?? []) {
     const instancePath = instancePathFor(snapshot);
@@ -3224,7 +3227,8 @@ export const buildTypedDependencyGraph = ({
     for (const visits of reached.values()) for (const { endpoint: source, activation, span } of visits) {
       // A pure geometry value reading a completed foreign Module has the
       // same occurrence prerequisite as a drawable construction.
-      if ((source.kind !== "element" && source.kind !== "geometry-value") ||
+      if ((source.kind !== "element" &&
+          (source.kind !== "geometry-value"||!directGeometryConstructionKeys.has(source.id))) ||
           endpointBelongsToInstance(source, snapshot, instancePath)) continue;
       add({
         kind: "geometry",
