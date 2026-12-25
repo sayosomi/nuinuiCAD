@@ -414,6 +414,15 @@ export const parseDslAuthoredGeometryOperandReference = (source: string): DslSou
   return authoredEndpointReference(parsed.reference, true, true);
 };
 
+/** Parse a direct collection receiver and one authored index for read-only
+ * typed geometry operands. The caller proves collection kind, index and bounds;
+ * this projection must not turn an occurrence or a generated member into one. */
+export const parseDslAuthoredIndexedGeometryOperandReference = (source: string): DslSourceReference | null => {
+  const parsed = parseCompleteSourceReference(source, true);
+  if (parsed.kind !== "valid" || parsed.reference.postfix?.[0]?.kind !== "index") return null;
+  return parsed.reference.postfix.length === 1 ? parsed.reference : authoredEndpointReference(parsed.reference, false);
+};
+
 /** Project only a lexical drawable's construction-input member onto the existing carrier.
  * Member and optional receivers do not expose private construction inputs. */
 export const parseDslAuthoredConstructionInputReference = (source: string): DslSourceReference | null => {

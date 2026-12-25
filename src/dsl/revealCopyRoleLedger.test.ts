@@ -361,8 +361,8 @@ const proveStructural=()=>{
 const typedValueCases=[
  ["from:Alias","geometryValue","A","DrawAlias",["::Alias","Alias"]],
  ["from:Pure","geometryValue",null,"DrawPure",["::Pure","Pure"]],
- ["from:Points[1]","collectionIndex",null,"DrawIndexed",[]],
- ["from:Rec.p","recordFieldValue","A","DrawRecord",[]],
+ ["from:Points[1]","collectionIndex",null,"DrawIndexed",["::Points[1]","Points[1]"]],
+ ["from:Rec.p","recordFieldValue","A","DrawRecord",["::Rec.p","Rec.p"]],
  ["Points.length","collectionValueLength",null,null,[]],
  ["Alias#x","sourceGeometryProperty","A",null,[]],
  ["Points[1]#x","geometryCollectionIndexProperty",null,null,[]],
@@ -386,11 +386,19 @@ const proveTypedValues=()=>{
    else expect(outputProjection).toMatchObject({status:"resolved",target:{runtimeElementIds:[realized]}});
    expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(choices);
  }
+ const excludedTokens=["Points[2]","Points[0+1]","Points[Idx]"];
+ for(const token of excludedTokens){
+  const denied=view(["nui 1","point A=coordinate(x:0,y:0)","const Points:point[]=[A]","const Idx:number=0",
+    "point Read=offset(from: "+token+",dx:1,dy:0)"]);
+  expect(queryDslSourceGeometryReferenceCopy(denied.source,denied.compiled,denied.at(token)+1)).toEqual([]);
+ }
+ const numeric=view(["nui 1","point A=coordinate(x:0,y:0)","record R(p:point,n:number)","const Rec:R=R(p:A,n:0)","const N:number=Rec.n"]);
+ expect(queryDslSourceGeometryReferenceCopy(numeric.source,numeric.compiled,numeric.at("Rec.n")+1)).toEqual([]);
  // Neither a pure immutable value nor an immutable alias is an independent
  // selectable drawable; the separately-authored backing/reader has an ID.
  expect(elements.some(element=>element.name==="Pure"||element.name==="Alias")).toBe(false);
 };
-const typedValueGapLinks=new Set(["geometryTarget.collectionIndex/sourceCopy","geometryTarget.recordFieldValue/sourceCopy"]);
+
 const exportCases=[
  ["Alias:",1,"Edge",[],["authored.statement.moduleExportBlock.public-name","authored.module.moduleExportSlot","authored.exportEntryField.name"]],
  ["G::Edge",1,"Edge",[],["authored.statement.moduleExportBlock.target-path","authored.exportEntryField.referenceOperand","authored.exportEntryField.moduleBodyPath","authored.exportEntryField.targetSegments","authored.module.moduleSource"]],
@@ -762,12 +770,12 @@ const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].
     const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link],registeredSourceHostLinks[link],lifecycleHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
     if(provedStageLinks[link])return[operation,{...proved(provedStageLinks[link]!,"Exact current source/graph authority or corresponding runtime presentation proof, with independent scoped controls."),partialEvidence:partial.filter(value=>value!==provedStageLinks[link])}];
     if(lifecycleHostLinks[link])return[operation,{status:"registered-proof",evidence:"registered-lifecycle-host",reason:"Actual registered lifecycle controls; no stale focus or clipboard write. Execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-lifecycle-host")}];
-    if(registeredSourceHostLinks[link]&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-source-host",reason:"Exact registered Source command lifecycle and clipboard controls, execution required in full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-source-host")}];
+    if(registeredSourceHostLinks[link]&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-source-host",reason:"Exact registered Source command lifecycle and clipboard controls, execution required in full Node CI.",partialEvidence:[...new Set([...(proof?[proof]:[]),...partial])].filter(value=>value!=="registered-source-host")}];
     if(registeredHostCompleteLinks.has(link)&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-canvas-host",reason:"Actual required Host case registration and matching independent control; execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-canvas-host")}];
     if(integratedCompleteLinks.has(link))return[operation,{...proved("combined-real-runtime","Exact combined saved/local real runtime fixture, distinct authored owner, placement and legal reference as applicable."),partialEvidence:partial.filter(value=>value!=="combined-real-runtime")}];
     if(proof&&absentRuntimeLinks.has(link))return[operation,{...na("No independent current authored runtime drawable; the recipe target or committed materialized part owns the operation."),partialEvidence:[proof,...partial]}];
     if(proof&&(structuralNegativeLinks.has(link)||exactNoTargetLinks.has(link)||link.startsWith("authored.statement.recordComputedField.name/")||link==="referenceRole.coordinatePoint/sourceCopy"||loopDeclarationRoles.some(role=>link===role+"/sourceCopy")||exportNA.has(link)||link==="condition.immutableValue/canvasCopy"||["authored.statement.moduleInstance.name/sourceCopy","authored.lexical.moduleInstance/sourceCopy","authored.module.moduleInstance/sourceCopy"].includes(link)))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
-    if(proof&&(generatedHeadCopyGaps.has(link)||typedValueGapLinks.has(link)||exportSourceCopyGaps.has(link)||extraCopyGapLinks.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
+    if(proof&&(generatedHeadCopyGaps.has(link)||exportSourceCopyGaps.has(link)||extraCopyGapLinks.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
     if(proof&&declarationNonGeometryLinks.has(link))return[operation,{...na("Non-geometric presentation element: the actual registered source/selected reference proof must return no copyable geometry."),partialEvidence:[proof,...partial]}];
     if(proof)return[operation,{...proved(proof,
       (row.id==="authored.argument.line.polyline.points"||row.id==="authored.generated.extract.source")&&operation==="canvasReveal"

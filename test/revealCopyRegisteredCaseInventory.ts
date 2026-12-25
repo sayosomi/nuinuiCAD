@@ -67,7 +67,8 @@ export const verifyRevealCopyHostRegistration=(cases:readonly object[]=registere
 // registered command and observe clipboard/no-clipboard results.
 export const requiredRevealCopySourceHostCases=[
  ["#2682 registered Source reference copy uses the exact private authored site (%s)",["pick","cancel","stale"],["condition.privateMember/sourceCopy","condition.cancellation/sourceCopy","condition.selectionChanged/sourceCopy","condition.multipleInstances/sourceCopy","condition.rootVsExample/sourceCopy"]],
- ["#2682 registered saved generated endpoint and whole choice (stale=%s)",[false,true],["condition.savedGraph/sourceCopy","condition.staleDependency/sourceCopy","condition.generatedPart/sourceCopy","condition.endpoint/sourceCopy"]]
+ ["#2682 registered saved generated endpoint and whole choice (stale=%s)",[false,true],["condition.savedGraph/sourceCopy","condition.staleDependency/sourceCopy","condition.generatedPart/sourceCopy","condition.endpoint/sourceCopy"]],
+ ["#3071 registered typed receiver with saved suppliers (%s)",["index-pick","field-pick","endpoint-pick","whole-pick","index-cancel","field-cancel","index-version","field-selection","index-dependency","field-dependency"],["geometryTarget.collectionIndex/sourceCopy","geometryTarget.recordFieldValue/sourceCopy","condition.savedGraph/sourceCopy","condition.staleDependency/sourceCopy","condition.selectionChanged/sourceCopy","condition.cancellation/sourceCopy","condition.endpoint/sourceCopy"]]
 ] as const;
 
 const verifyLiteralHostRegistration=(registrationSource:string,required:readonly (readonly [string,readonly (string|boolean)[]|null,readonly string[]])[])=>{
