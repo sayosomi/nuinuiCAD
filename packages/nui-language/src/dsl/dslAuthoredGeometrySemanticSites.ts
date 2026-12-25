@@ -47,14 +47,23 @@ export type DslAuthoredGeometrySemanticTarget =
  * their resolved path reference. All consumers that need the exact operand
  * (rather than its ordinary drawable owner) use this same projection. */
 export const authoredGeometryOperandTarget = (
-  site: Extract<DslAuthoredGeometrySemanticTarget, {kind:"geometry-reference"}>
+  site: Extract<DslAuthoredGeometrySemanticTarget, {kind:"geometry-reference"}>,
+  purpose:"reference-copy"|"reveal"="reference-copy"
 ): ModuleGeometrySourceTarget | null => {
   const {reference,authoredEndpoint}=site;
   const target=!reference.coordinate&&(reference.resolution==="resolved"||reference.resolution==="deferred")?reference.target:null;
   if(!authoredEndpoint)return target;
-  return target&&(target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
-    target.kind==="deferredModuleExport")&&(!target.pointKey||target.pointKey===authoredEndpoint.key)
-    ?{...target,pointKey:authoredEndpoint.key}:null;
+  if(!target)return null;
+  const copyCarrier=target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
+    target.kind==="deferredModuleExport";
+  if(copyCarrier||(purpose==="reveal"&&(target.kind==="instanceViewMember"||
+    target.kind==="collectionIndex"||target.kind==="forGroupOccurrence"||target.kind==="recordFieldValue"||
+    target.kind==="geometryCarry"))){
+    return !target.pointKey||target.pointKey===authoredEndpoint.key?{...target,pointKey:authoredEndpoint.key}:null;
+  }
+  // Read-only projection may retain the selector separately for a canonical
+  // carrier without a pointKey cell. Copy keeps its existing stricter scope.
+  return purpose==="reveal"?target:null;
 };
 
 type SourceRange = { from: number; to: number };

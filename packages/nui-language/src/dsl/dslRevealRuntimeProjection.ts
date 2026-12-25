@@ -189,7 +189,7 @@ export const projectDslRevealImmutableGeometry = (
   const reference=semantic.reference;
   if(!reference.target||!["resolved","deferred"].includes(reference.resolution))return undefined;
   const paths=semanticInstancePaths(compiled,semantic.sourceStatementIndex,true);
-  const destination=semantic.kind==="geometry-reference"?authoredGeometryOperandTarget(semantic):semantic.reference.target;
+  const destination=semantic.kind==="geometry-reference"?authoredGeometryOperandTarget(semantic,"reveal"):semantic.reference.target;
   const knownValue=reference.target.kind==="geometryValue"||reference.target.kind==="geometryValueProperty";
   if(!destination)return knownValue?null:undefined;
   if(!paths)return knownValue?null:undefined;
@@ -225,12 +225,15 @@ export const projectDslRevealImmutableGeometry = (
     if(semantic.kind==="geometry-reference"){
       // The path interface is larger than a straight line. A path-valued
       // source selection must preserve that declared interface.
-      const expected=semantic.authoredEndpoint||semantic.reference.expectedGeometryKind==="point"?"point":"path";
-      const operand=authoredGeometryOperandTarget(semantic);
+      const operand=authoredGeometryOperandTarget(semantic,"reveal");
       if(!operand)return undefined;
+      const endpoint=semantic.authoredEndpoint?.key;
+      const expected=endpoint?("pointKey" in operand&&operand.pointKey?"point":"path"):
+        semantic.reference.expectedGeometryKind==="point"?"point":"path";
       const lowered=moduleGeometryRuntime?.resolveBuiltinTarget(operand,path.runtime,expected);
       if(lowered?.kind!=="geometryValue")return undefined;
-      return {occurrence:lowered.occurrence,pointKey:lowered.pointKey,stagePath:lowered.stagePath,
+      if(endpoint&&lowered.pointKey&&endpoint!==lowered.pointKey)return null;
+      return {occurrence:lowered.occurrence,pointKey:endpoint??lowered.pointKey,stagePath:lowered.stagePath,
         fallbackType:lowered.geometryType};
     }
     const lowered=moduleGeometryRuntime?.resolvePropertyTarget(semantic.reference.target!,path.runtime,new Map(elements.map(element=>[element.id,element])));
