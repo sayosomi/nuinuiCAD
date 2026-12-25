@@ -6232,7 +6232,7 @@ it.each([false, true])("#2620 lists only the applicable conversions in a Module 
   }
 });
 
-it.each(["root","namespace","module-example","multiple","external","stale-selection","forged-source","forged-module-path","stale-menu","stale-graph","source-change","saved-change","cancelled","graph-runtime"] as const)("#3042 registered Canvas to-const conversion: %s",withRegisteredHostProof(async scenario=>{
+it.each(["root","namespace","module-example","multiple","external","stale-selection","forged-source","forged-module-path","stale-menu","stale-graph","source-change","saved-change","cancelled","graph-runtime","retry-menu-lag"] as const)("#3042 registered Canvas to-const conversion: %s",withRegisteredHostProof(async scenario=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3042-canvas-"));
   const path=join(folder,"pattern.nui");
   const root="nui 1\npoint Other = coordinate(x: 20, y: 30)\n";
@@ -6309,7 +6309,7 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
     if(scenario==="stale-graph")selectionSnapshot.compiledDocumentRevision=publication.graph.revision-1;
     await handle({type:"canvasObservationPublication",snapshot:selectionSnapshot});
     const admitted=scenario!=="multiple"&&scenario!=="external";
-    const positive=scenario==="root"||scenario==="namespace"||scenario==="module-example"||scenario==="graph-runtime";
+    const positive=scenario==="root"||scenario==="namespace"||scenario==="module-example"||scenario==="graph-runtime"||scenario==="retry-menu-lag";
     await vi.waitFor(()=>expect(latestContextValueFor("nuinuiCAD.canvasHasGeometryConstConversionTarget")).toBe(admitted));
     if(positive)editor.edit.mockImplementationOnce(async(apply:(builder:TestEditor["editBuilder"])=>void)=>{
       apply(editor.editBuilder);
@@ -6324,7 +6324,8 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
     const cancelToken={isCancellationRequested:false,onCancellationRequested:()=>disposable()} as vscode.CancellationToken;
     const progressSpy=scenario==="cancelled"?trackMock(vi.spyOn(vscode.window,"withProgress").mockImplementationOnce(
       (_options,task)=>Promise.resolve(task({report:()=>{}},cancelToken)))):undefined;
-    const requestSpy=(scenario==="stale-selection"||scenario==="source-change"||scenario==="saved-change"||scenario==="cancelled")?vi.spyOn(process,"request").mockImplementationOnce(async(input)=>{
+    const requestSpy=(scenario==="stale-selection"||scenario==="source-change"||scenario==="saved-change"||scenario==="cancelled"||scenario==="retry-menu-lag")?vi.spyOn(process,"request").mockImplementationOnce(async(input)=>{
+      if(scenario==="retry-menu-lag")throw Error("intentional native transport failure");
       const payload=await nativeRequest(input);
       if(scenario==="cancelled"){
         (cancelToken as {isCancellationRequested:boolean}).isCancellationRequested=true;
@@ -6346,7 +6347,13 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
       "nuinuiCAD.canvasSnapshotSelectionCount":selected.length,
       "nuinuiCAD.canvasSnapshotCompiledRevision":selectionSnapshot.compiledDocumentRevision,
       "nuinuiCAD.canvasSnapshotEvaluationRequestRevision":selectionSnapshot.evaluationRequestRevision};
-    if(scenario==="namespace"){
+    if(scenario==="retry-menu-lag"){
+      mocks.showInformationMessage.mockImplementation(async(_message:string,action?:string)=>action==="Retry"?"Retry":undefined);
+      const prior=mocks.executeCommand.getMockImplementation();
+      mocks.executeCommand.mockImplementation((id:string,...args:unknown[])=>id==="nuinuiCAD.convertGeometryToConst"?
+        commandHandlerFor(id)!(...args):prior?.(id,...args));
+    }
+    if(scenario==="namespace"||scenario==="retry-menu-lag"){
       // Native right-click can fire before the active-tab event. The exact
       // captured Canvas, not the retained Source caret, owns the operation.
       mocks.activeTabInput=new mocks.TabInputText(document.uri);mocks.activeTextEditor=editor;
@@ -6355,6 +6362,10 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
       await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!();
     else await commandHandlerFor("nuinuiCAD.convertGeometryToConst")!(menu);
     if(positive){
+      if(scenario==="retry-menu-lag"){
+        await vi.waitFor(()=>expect(editor.edit, JSON.stringify({info:mocks.showInformationMessage.mock.calls,commands:mocks.executeCommand.mock.calls,requests:requestSpy?.mock.calls.length})).toHaveBeenCalledOnce(), {timeout:5000});
+        expect(mocks.executeCommand).toHaveBeenCalledWith("nuinuiCAD.convertGeometryToConst",menu);
+      }
       expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
       expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(expect.any(Object),"const Corner: point");
       expect(document.getText()).toBe(source.replace("point Corner","const Corner: point"));

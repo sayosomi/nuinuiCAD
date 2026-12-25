@@ -195,7 +195,9 @@ export const registerVscodeGeometryConstConversionFeature = ({
   let latest = 0;
   const interactions = createSourceRefactorInteractionEpoch(activeSourceEditor);
   const commands = (["to-const", "to-drawable"] as const).map(direction => vscode.commands.registerCommand(
-    geometryConstConversionCommands[direction], async (ticket?: GeometryConstConversionTicket) => {
+    geometryConstConversionCommands[direction], async (context?: unknown) => {
+      const invocationContext=typeof context==="object"&&context!==null?{...context}:context;
+      const ticket=invocationContext as GeometryConstConversionTicket|undefined;
       const request=++latest;
       const ja=displayLanguageFor().toLowerCase().startsWith("ja");
       const showPlain=(notice:Notice)=>{
@@ -203,7 +205,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
         try{void Promise.resolve(vscode.window.showInformationMessage(notice.message)).catch(()=>{});}
         catch{/* A disposed notification must not restart the operation. */}
       };
-      const canvas=direction==="to-const"?activeCanvasInvocation?.(ticket):null;
+      const canvas=direction==="to-const"?activeCanvasInvocation?.(invocationContext):null;
       if(canvas?.status==="unavailable"){
         showPlain({reason:"stale",message:ja?"Canvasで変換する図形を1つ選択してください。":"Select one geometry in Canvas to convert."});
         return;
@@ -326,7 +328,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
           return;
         }
         if (action.kind === "retry") {
-          await vscode.commands.executeCommand(geometryConstConversionCommands[direction], canvas?undefined:captured);
+          await vscode.commands.executeCommand(geometryConstConversionCommands[direction], canvas?invocationContext:captured);
           return;
         }
         let target: (typeof action.locations)[number] | undefined = action.locations[0];
