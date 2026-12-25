@@ -2539,6 +2539,11 @@ fn evaluate_geometry_value_observed(
     }
 }
 
+enum GeometryValueBranchSelection<'a> {
+    ProbeLeft,
+    Selected(&'a str),
+}
+
 fn evaluate_geometry_value_branch(
     construction: &GeometryValueConstruction,
     entry: &GeometryValueProgramEntryView<'_>,
@@ -2546,13 +2551,16 @@ fn evaluate_geometry_value_branch(
     state: &mut EvaluationState,
     source_order: f64,
     path: &[String],
-    child: &str,
-    record_selection: bool,
+    branch: GeometryValueBranchSelection<'_>,
 ) {
     if let Some(journal) = state.schedule_journal.as_mut() {
-        if record_selection {
-            journal.geometry_control(entry.occurrence, path, child);
-        }
+        let child = match branch {
+            GeometryValueBranchSelection::ProbeLeft => "left",
+            GeometryValueBranchSelection::Selected(child) => {
+                journal.geometry_control(entry.occurrence, path, child);
+                child
+            }
+        };
         let mut child_path = path.to_vec();
         child_path.push(child.to_owned());
         evaluate_geometry_value_node(
@@ -2635,8 +2643,7 @@ fn evaluate_geometry_value_node(
                 state,
                 source_order,
                 path,
-                "left",
-                false,
+                GeometryValueBranchSelection::ProbeLeft,
             );
             if state
                 .explicit_none_geometry_values
@@ -2649,8 +2656,7 @@ fn evaluate_geometry_value_node(
                     state,
                     source_order,
                     path,
-                    "right",
-                    true,
+                    GeometryValueBranchSelection::Selected("right"),
                 );
             } else if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.geometry_control(entry.occurrence, path, "left");
@@ -2677,8 +2683,7 @@ fn evaluate_geometry_value_node(
                 state,
                 source_order,
                 path,
-                if condition { "then" } else { "else" },
-                true,
+                GeometryValueBranchSelection::Selected(if condition { "then" } else { "else" }),
             );
         }
         GeometryValueConstruction::Match { scrutinee, arms } => {
@@ -2719,8 +2724,7 @@ fn evaluate_geometry_value_node(
                 state,
                 source_order,
                 path,
-                &format!("match:{}", arm.label),
-                true,
+                GeometryValueBranchSelection::Selected(&format!("match:{}", arm.label)),
             );
         }
         _ => evaluate_geometry_value_leaf(construction, entry, resolver, state, source_order),

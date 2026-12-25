@@ -2551,8 +2551,7 @@ fn execute_transformation_invocation(
     let skipped = matches!(&invocation, TransformationInvocation::Skipped);
     let mut checkpoints = state.schedule_journal.is_some().then(Vec::new);
     let completed = execute_transformation_invocation_observed(
-        recipe,
-        recipe_index,
+        (recipe, recipe_index),
         targets,
         numeric_entries_by_element_id,
         scalar_binding_resolver,
@@ -2586,8 +2585,7 @@ fn execute_transformation_invocation(
 }
 
 fn execute_transformation_invocation_observed(
-    recipe: &Value,
-    recipe_index: usize,
+    recipe: (&Value, usize),
     targets: &[RuntimeTransformationTarget],
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
@@ -2595,6 +2593,7 @@ fn execute_transformation_invocation_observed(
     invocation: TransformationInvocation<'_>,
     stage_receipt: &mut Option<Vec<String>>,
 ) -> bool {
+    let (recipe, recipe_index) = recipe;
     let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
     if targets.is_empty() {
         return false;
