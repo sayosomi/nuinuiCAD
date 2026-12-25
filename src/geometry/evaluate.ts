@@ -2737,6 +2737,7 @@ export const evaluateElements = (
     try {
     activeForGroupElementIdMap = ancestorElementIdMap;
     advanceLinearBindingsBefore(element, sourceElement);
+    if(moduleDemand)captureReadyModuleInstanceBases();
     const inactiveGroupId = inactiveConditionalGroupId(element);
     if (inactiveGroupId) {
       conditionInactiveElementIds.add(element.id);
@@ -5446,11 +5447,21 @@ export const evaluateElements = (
         error.occurrence.instancePath.length >= instancePath.length &&
         instancePath.every((part, index) => error.occurrence.instancePath[index] === part)
       );
-      const failed = [...completionIds, ...runtimeDescendantIds].some((id) => failedElementIds.has(id)) || hasGeometryValueFailure;
+      const atomicBindings=moduleDemand?.atomicScalarBindings(snapshot.instanceId)??new Set<string>();
+      let pendingScalar=false;let scalarFailure:{id:string;issueCode:string}|undefined;
+      for(const id of [...atomicBindings].sort()){
+        const value=linearMutationResolver?.peekBinding?.(id)??declarationResolver?.peekBinding?.(id)??(!linearMutationResolver&&!hasUnevaluatedGeometryValue?declarationResolver?.resolveBinding(id):undefined);
+        if(!value){pendingScalar=true;continue;}
+        if(value.status==="error"){scalarFailure={id,issueCode:value.issueCode};break;}
+      }
+      if(scalarFailure&&!failedModuleInstanceIds.has(snapshot.instanceId)){
+        errors.push({code:"module-demand-export-failed",elementId:snapshot.instanceId,elementName:elementsById.get(snapshot.instanceId)?.name??"const instance",missingDependencyId:scalarFailure.id,message:`計算専用Moduleの必要な値を評価できません。(${scalarFailure.issueCode})`});
+      }
+      const failed = [...completionIds, ...runtimeDescendantIds].some((id) => failedElementIds.has(id)||failedModuleInstanceIds.has(id)) || hasGeometryValueFailure||!!scalarFailure;
       // Consumers must see failure as soon as the body has failed, even when
       // private alias programs still need their ordinary completion/cleanup.
       if (failed) failedModuleInstanceIds.add(snapshot.instanceId);
-      if (hasUnevaluatedGeometryValue) continue;
+      if ((hasUnevaluatedGeometryValue || pendingScalar) && (!failed || !moduleDemand?.isSparseTemplate(snapshot.instanceId))) continue;
       if (failed) {
         completedModuleInstanceIds.add(snapshot.instanceId);
         discardModuleInstanceGeometry(snapshot, runtimeDescendantIds, instancePath);
@@ -5712,7 +5723,48 @@ export const evaluateElements = (
       }, dependencyScheduledPrerequisiteVersionIdsByVersionId)
     : undefined;
   const computedScalarBindings = linearFinal?.resultsByBindingId ?? declarationResolver?.finalize(moduleDemand?.allowsBinding).resultsByBindingId;
-  const unavailableModuleScalarBindingIds = new Set<BindingId>();
+  // Demand may grow after a controller reads an already evaluated export.
+  // The instance completion fence is provisional until all actual demands are
+  // known. Withdraw earlier consumers through the same active compiler graph;
+  // never retain geometry computed from a subsequently failed instance.
+  if(moduleDemand)captureReadyModuleInstanceBases();
+  const withdrawnEndpoints = new Set<string>();
+  if (moduleDemand && options.typedDependencyGraph) {
+    const pending = [...failedModuleInstanceIds].filter(id => moduleDemand.sparseInstanceIds.has(id))
+      .map(id => `module-occurrence:module-occurrence:${id}`);
+    while (pending.length) {
+      const key = pending.pop()!;
+      if (withdrawnEndpoints.has(key)) continue;
+      withdrawnEndpoints.add(key);
+      for (const edge of options.typedDependencyGraph.reverseByEndpointId.get(key) ?? []) {
+        if (!graphEdgeIsActive(edge)) continue;
+        const source = edge.from;
+        pending.push(typedDependencyEndpointId(source));
+        if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
+        if (source.kind === "geometry-stage" || source.kind === "style-property" || source.kind === "transformation-recipe")
+          pending.push(`element:${source.ownerId}`);
+      }
+    }
+    const withdrawnIds = new Set([...withdrawnEndpoints].filter(key => key.startsWith("element:")).map(key => key.slice("element:".length)));
+    for (const row of forGroupGeneratedRows) if (withdrawnIds.has(row.templateElementId)) withdrawnIds.add(row.generatedElementId);
+    for (const id of [...withdrawnIds].sort()) {
+      if (computedGeometry.delete(id)) {
+        errors.push({elementId:id,elementName:runtimeElementsById.get(id)?.name??id,missingDependencyId:id,message:"参照先の計算専用Moduleが評価できません。"});
+      }
+      preMutationGeometry.delete(id);
+      baseTransformationGeometry.delete(id);
+      mirrorCopyPreviews.delete(id);
+      failedElementIds.add(id);
+    }
+    for (const key of transformationStageGeometry.keys()) if (withdrawnIds.has(key.split("\u0000",1)[0]!)) transformationStageGeometry.delete(key);
+    for (const key of computedGeometryValues.keys()) if (withdrawnEndpoints.has(`geometry-value:${key}`)) computedGeometryValues.delete(key);
+    for (const key of explicitNoneGeometryValues.keys()) if (withdrawnEndpoints.has(`geometry-value:${key}`)) explicitNoneGeometryValues.delete(key);
+    for(let i=geometryMutationExecutions.length-1;i>=0;i--){
+      const execution=geometryMutationExecutions[i]!;
+      if(withdrawnIds.has(execution.mutationElementId)||execution.targetElementIds.some(id=>withdrawnIds.has(id)))geometryMutationExecutions.splice(i,1);
+    }
+  }
+  const unavailableModuleScalarBindingIds = new Set<BindingId>([...withdrawnEndpoints].filter(key=>key.startsWith("binding:")).map(key=>key.slice("binding:".length)));
   const unavailableModuleSnapshots = instanceSnapshots.filter((snapshot) =>
     failedModuleInstanceIds.has(snapshot.instanceId) || conditionInactiveElementIds.has(snapshot.instanceId) ||
     !moduleInstanceIdsWithinEvaluationLimit.has(snapshot.instanceId)
@@ -5756,8 +5808,8 @@ export const evaluateElements = (
     ))
     : undefined;
   const publishedComputedScalarBindingVersions = linearFinal
-    ? new Map([...linearFinal.historyByVersionId].filter(([, history]) =>
-      !unavailableModuleScalarBindingIds.has(history.bindingId) || history.evaluation?.status !== "ok"
+    ? new Map([...linearFinal.historyByVersionId].filter(([id, history]) =>
+      (!unavailableModuleScalarBindingIds.has(history.bindingId) && !withdrawnEndpoints.has(`version:${id}`)) || history.evaluation?.status !== "ok"
     ))
     : undefined;
 
@@ -5971,6 +6023,8 @@ export const evaluateElements = (
   }
 
   const moduleLoopInspectionBatchResult = batchCapture?.finish();
+  const calculationOnlyElementIds=moduleDemand?.calculationOnlyElementIds(forGroupGeneratedRows);
+  if(calculationOnlyElementIds)for(const id of calculationOnlyElementIds)effectiveVisibleIds.delete(id);
   return {
     computedGeometry,
     mirrorCopyPreviews: resolvedMirrorCopyPreviews,
@@ -5985,6 +6039,7 @@ export const evaluateElements = (
     evaluatedElementIds,
     evaluationLimitIndex,
     effectiveVisibleElementIds: effectiveVisibleIds,
+    ...(calculationOnlyElementIds?{calculationOnlyElementIds}:{}),
     effectiveEnabledElementIds: effectiveEnabledIds,
     effectiveDrawingModifierStrokes,
     effectiveDrawingModifierResolutions,

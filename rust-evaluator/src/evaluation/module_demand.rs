@@ -1,7 +1,7 @@
 //! Calculation-only call demand is a projection of the canonical graph.
 //! This owner neither evaluates geometry nor orders scheduler work.
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::conditional_dependency_runtime::{
@@ -188,6 +188,9 @@ pub(super) struct ModuleDemandExecution {
     sparse_elements: HashSet<ElementId>,
     sparse_values: HashSet<String>,
     sparse_bindings: HashSet<String>,
+    atomic_global_bindings: HashSet<String>,
+    scalar_carry_ids: HashSet<String>,
+    atomic_demand_by_instance: HashMap<ElementId, BTreeSet<String>>,
     ordinary_value_roots: Vec<String>,
     ordinary_binding_roots: Vec<(String, Vec<(ElementId, String)>)>,
     known_leaves: HashSet<String>,
@@ -373,11 +376,48 @@ impl ModuleDemandExecution {
                 }
             }
         }
+        let atomic_global_bindings = if let Some(versions) = binding_versions {
+            versions
+                .versions
+                .iter()
+                .filter(|version| {
+                    version
+                        .control
+                        .get("ownerChain")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                })
+                .map(|version| version.binding_id.clone())
+                .collect()
+        } else {
+            scalar_program
+                .into_iter()
+                .flat_map(|program| {
+                    program
+                        .statements
+                        .iter()
+                        .filter(|statement| statement.iteration_owner_binding_id.is_none())
+                        .map(|statement| statement.binding_id.clone())
+                })
+                .collect()
+        };
+        let scalar_carry_ids = binding_versions
+            .into_iter()
+            .flat_map(|versions| {
+                versions
+                    .immutable_for_groups
+                    .values()
+                    .flat_map(|plan| plan.carries.iter().map(|carry| carry.binding_id.clone()))
+            })
+            .collect();
         Self {
             sparse_instance_ids,
             sparse_elements,
             sparse_values,
             sparse_bindings,
+            atomic_global_bindings,
+            scalar_carry_ids,
+            atomic_demand_by_instance: HashMap::new(),
             ordinary_value_roots,
             ordinary_binding_roots,
             known_leaves,
@@ -980,6 +1020,20 @@ impl ModuleDemandExecution {
             })
             .map(|(owner, _)| owner.clone())
             .collect();
+        self.atomic_demand_by_instance.clear();
+        for (binding, owner) in &self.binding_owners {
+            let key = format!("binding:{binding}");
+            if (self.atomic_global_bindings.contains(binding)
+                && (projection.endpoint_ids.contains(&key) || frame_endpoint_ids.contains(&key)))
+                || (self.scalar_carry_ids.contains(binding)
+                    && projection.endpoint_ids.contains(&key))
+            {
+                self.atomic_demand_by_instance
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(binding.clone());
+            }
+        }
         projection.endpoint_ids.extend(frame_endpoint_ids);
         self.expanded_frame_demand_owners
             .extend(self.changed_frame_owners.drain());
@@ -996,6 +1050,30 @@ impl ModuleDemandExecution {
             .is_some_and(|projection| projection.endpoint_ids.contains(id))
     }
 
+    pub(super) fn calculation_only_element_ids(
+        &self,
+        rows: &[ForGroupGeneratedRow],
+    ) -> HashSet<ElementId> {
+        self.sparse_elements
+            .iter()
+            .cloned()
+            .chain(
+                rows.iter()
+                    .filter(|row| self.sparse_elements.contains(&row.template_element_id))
+                    .map(|row| row.generated_element_id.clone()),
+            )
+            .collect()
+    }
+    pub(super) fn atomic_scalar_bindings(&self, id: &str) -> impl Iterator<Item = &str> {
+        self.atomic_demand_by_instance
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+    pub(super) fn is_sparse_instance(&self, id: &str) -> bool {
+        self.sparse_instance_ids.contains(id)
+    }
     pub(super) fn requests_instance(&self, id: &str) -> bool {
         !self.sparse_instance_ids.contains(id) || self.requested_instance_ids.contains(id)
     }

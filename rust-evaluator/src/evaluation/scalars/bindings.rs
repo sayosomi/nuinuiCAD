@@ -213,6 +213,9 @@ fn is_transient_unavailable_evaluation(evaluation: &ScalarEvaluation) -> bool {
 }
 
 pub(crate) trait ScalarDocumentBindingResolver {
+    fn peek_binding(&self, _binding_id: &str) -> Option<ScalarEvaluation> {
+        None
+    }
     fn take_local_schedule_observations(&self) -> (Vec<Value>, bool) {
         (Vec::new(), false)
     }
@@ -1756,6 +1759,9 @@ impl<'a> ScalarBindingResolver<'a> {
 }
 
 impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
+    fn peek_binding(&self, binding_id: &str) -> Option<ScalarEvaluation> {
+        self.cache.borrow().get(binding_id).cloned()
+    }
     fn take_local_schedule_observations(&self) -> (Vec<Value>, bool) {
         (
             self.local_schedule_observations.take(),

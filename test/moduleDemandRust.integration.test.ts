@@ -1,3 +1,7 @@
+import {buildOutputPlan} from "../src/output/outputCore";
+import {projectCanvasLayerPresentation} from "../src/model/canvasLayerPresentation";
+import {referencePickCandidateForSelectedElement} from "../src/model/referencePickCandidates";
+import {indexGeneratedCanvasSelection} from "../src/model/generatedCanvasSelection";
 import {evaluateElements} from "../src/geometry/evaluate";
 // @vitest-environment node
 import { afterAll,beforeAll,expect,inject,it } from "vitest";
@@ -1034,5 +1038,148 @@ expect(graph.moduleCarryPhases!.filter(phase=>phase.collectionAccess?.kind==="me
 expect(graph.temporalCarryDemandEdges!.filter(edge=>edge.moduleCarryAccessDispatch)).toHaveLength(1);
 for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
 expect(result.errors,engine).toEqual([]);expect(result.computedGeometry.get(id("Read")),engine).toMatchObject({kind:"point",x:7,y:0});expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused),engine).toBe(false);
+}
+});
+
+it("#2941 one failed demanded scalar export prevents any other export from being published",async()=>{
+const source=`nui 1
+module M(good:number,bad:number){
+ point P=coordinate(x:good,y:0)
+ const Good:number=good
+ const Wrong:number=bad
+ export {P,Good,Wrong}
+}
+instance I=M(good:3,bad:1/0)
+instance J=M(good:5,bad:6)
+point Read=offset(from:I.P,dx:1,dy:0)
+point ScalarRead=coordinate(x:I.Good,y:0)
+point Fails=coordinate(x:I.Wrong,y:0)
+point Unrelated=offset(from:J.P,dx:1,dy:0)`;
+const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I"),id("J")])};const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+expect(result.errors.some(error=>error.elementId===id("I")),engine).toBe(true);for(const name of ["Read","ScalarRead","Fails"])expect(result.computedGeometry.has(id(name)),`${engine} ${name}`).toBe(false);expect(result.computedGeometry.get(id("Unrelated")),engine).toMatchObject({kind:"point",x:6,y:0});
+}
+});
+
+it.each(["number","geometry"])("#2941 atomic calculation-only failure propagates through aliases and other calls (%s)",async family=>{
+const source=`nui 1
+module M(good:number,bad:number){
+ point P=coordinate(x:${family==="geometry"?"bad":"good"},y:0)
+ const Good:number=good
+ const Wrong:number=${family==="number"?"bad":"good"}
+ export {P,Good,Wrong}
+}
+module Receiver(value:number){
+ point Tip=coordinate(x:value,y:0)
+ const V:number=value
+ export {Tip,V}
+}
+instance I=M(good:3,bad:1/0)
+const Alias:number=I.Good
+instance R=Receiver(value:Alias)
+instance J=Receiver(value:7)
+point A=offset(from:R.Tip,dx:1,dy:0)
+point B=coordinate(x:R.V,y:0)
+point Fails=${family==="number"?"coordinate(x:I.Wrong,y:0)":"offset(from:I.P,dx:1,dy:0)"}
+point Unrelated=offset(from:J.Tip,dx:1,dy:0)`;
+const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I"),id("R"),id("J")])};const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+const alias=compiled.bindingAnalysis!.catalog.bindings.find(binding=>binding.name==="Alias")!.id;
+for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+expect(result.errors.length,engine).toBeGreaterThan(0);for(const name of ["A","B","Fails"])expect(result.computedGeometry.has(id(name)),`${engine} ${name}`).toBe(false);expect(result.computedGeometry.get(id("Unrelated")),engine).toMatchObject({kind:"point",x:8,y:0});expect(result.computedScalarBindings?.get(alias)?.status,engine).not.toBe("ok");
+}
+});
+
+it("#2941 calculation-only geometry remains a value but never a drawable, layer or output member",async()=>{
+const source=`nui 1
+module M(x:number){
+ layer HiddenLayer
+ line P=segment(start:(x,0),end:(x,4))
+ point End in HiddenLayer=coordinate(x:x+1,y:4)
+ export {P,End}
+}
+instance I=M(x:3)
+instance J=M(x:7)
+line Reader=segment(start:I.P#start,end:I.End)
+group All=[I.P,J.P,Reader]
+layout L {
+ place All(at:(0,0))
+}
+svg S(layout:L,layers:[default])`;
+const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+const snapshot=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+const member=(owner:string,name:string)=>elements.find(e=>e.name===name&&snapshot.find(row=>row.instanceId===id(owner))!.descendantIds.includes(e.id))!.id;
+const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+ const internal=member("I","P"),ordinary=member("J","P"),end=member("I","End");
+ expect(result.errors,engine).toEqual([]);expect(result.computedGeometry.get(internal),engine).toMatchObject({kind:"line",start:{x:3,y:0}});
+ expect(result.computedGeometry.get(id("Reader")),engine).toMatchObject({kind:"line",start:{x:3,y:0},end:{x:4,y:4}});
+ for(const key of [id("I"),internal,end]){expect(result.calculationOnlyElementIds?.has(key),engine).toBe(true);expect(result.effectiveVisibleElementIds?.has(key),engine).toBe(false);}
+ expect(result.effectiveVisibleElementIds?.has(ordinary),engine).toBe(true);
+ const layers=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:compiled.moduleMaterialization,elements,evaluation:result,sourceVisibility:true});
+ expect(layers.layerIdByElementId.has(internal),engine).toBe(false);expect(layers.layerIdByElementId.has(end),engine).toBe(false);expect(layers.layerIdByElementId.has(ordinary),engine).toBe(true);
+ expect(referencePickCandidateForSelectedElement({compiled,evaluation:result,selectedElementId:internal,canvasEligibleElementIds:new Set([internal])}),engine).toBeNull();
+ const plan=buildOutputPlan({compiledDocument:compiled,output:compiled.document.svgOutputs[0]!,evaluation:result});
+ expect(plan.drawables.map(row=>row.elementId),engine).toEqual([ordinary,id("Reader")]);
+}
+});
+
+it("#2941 generated calculation-only occurrences are not selectable even with actual geometry",async()=>{
+const source=`nui 1
+module M(good:number){
+ for i in range(min:0,max:1,step:1){
+  point P=coordinate(x:i+good,y:0)
+ }
+ const Len:number=P[1]#x
+ export {Len}
+}
+instance I=M(good:3)
+point Read=coordinate(x:I.Len,y:0)`;
+const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+ expect(result.errors,engine).toEqual([]);expect(result.computedGeometry.get(id("Read")),engine).toMatchObject({kind:"point",x:4,y:0});
+ const ids=result.forGroupGeneratedRows!.map(row=>row.generatedElementId);
+ expect(ids).toHaveLength(2);expect(result.computedGeometry.has(ids[1]!),engine).toBe(true);
+ expect(ids.every(key=>result.calculationOnlyElementIds?.has(key)&&!result.effectiveVisibleElementIds?.has(key)),engine).toBe(true);
+ expect(indexGeneratedCanvasSelection({elements,evaluation:result,frame:{}}).size,engine).toBe(0);
+}
+});
+
+it.each([[true,false],[false,false],[true,true],[false,true]])("#2941 a late selected error withdraws earlier successful exports, without affecting unselected branches (%s, self-controller %s)",async (flag,selfController)=>{
+const source=`nui 1
+module M(good:number,bad:number){
+ point P=coordinate(x:good,y:0)
+ const Good:number=good
+ const Wrong:number=bad
+ export {P,Good,Wrong}
+}
+instance I=M(good:3,bad:1/0)
+point Read=offset(from:I.P,dx:1,dy:0)
+point ScalarRead=coordinate(x:I.Good,y:0)
+point Control=coordinate(x:${selfController?`I.Good ${flag?"+":"-"} 4`:flag?1:-1},y:0)
+const Choose:boolean=Control#x>0
+if (Choose){
+ point Fails=coordinate(x:I.Wrong,y:0)
+} else {
+ point Fine=coordinate(x:8,y:0)
+}
+point Indirect=offset(from:Read,dx:2,dy:0)
+point Unrelated=coordinate(x:99,y:0)`;
+const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+ expect(result.computedGeometry.has(id("Read")),engine).toBe(!flag);
+ expect(result.computedGeometry.has(id("ScalarRead")),engine).toBe(!flag);
+ expect(result.computedGeometry.has(id("Indirect")),engine).toBe(!flag);
+ if(selfController)expect(result.computedGeometry.has(id("Control")),engine).toBe(!flag);
+ expect(result.computedGeometry.get(id("Unrelated")),engine).toMatchObject({kind:"point",x:99,y:0});
+ expect(result.errors.length>0,engine).toBe(flag);
 }
 });

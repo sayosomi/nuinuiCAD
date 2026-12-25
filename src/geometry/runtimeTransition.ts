@@ -129,6 +129,7 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
       old.evaluationLimitIndex===(before.prepared.input.evaluationLimitIndex??before.prepared.input.elements.length)&&
       next.evaluationLimitIndex===(after.prepared.input.evaluationLimitIndex??after.prepared.input.elements.length):
       equalFinite(old.evaluationLimitIndex,next.evaluationLimitIndex),
+    calculationOnlyElementIds:()=>equalFinite(old.calculationOnlyElementIds,next.calculationOnlyElementIds),
     effectiveVisibleElementIds:()=>retainSet("effectiveVisibleElementIds",old.effectiveVisibleElementIds,next.effectiveVisibleElementIds),
     effectiveEnabledElementIds:()=>retainSet("effectiveEnabledElementIds",old.effectiveEnabledElementIds,next.effectiveEnabledElementIds),
     effectiveDrawingModifierStrokes:()=>retainMap("effectiveDrawingModifierStrokes",old.effectiveDrawingModifierStrokes,next.effectiveDrawingModifierStrokes,attribute,retainPaintFields),

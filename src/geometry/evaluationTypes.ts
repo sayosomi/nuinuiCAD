@@ -358,7 +358,7 @@ export type InstanceBaseGeometry = {
 };
 
 export type DependencyError = {
-  code?: "dependency-cycle";
+  code?: "dependency-cycle" | "module-demand-export-failed";
   elementId: ElementId;
   /** Exact evaluator-owned template for a generated control without a drawable row. */
   generatedTemplateElementId?: ElementId;
@@ -420,6 +420,8 @@ export type EvaluationResult = {
   evaluatedElementIds?: Set<ElementId>;
   evaluationLimitIndex?: number;
   effectiveVisibleElementIds?: Set<ElementId>;
+  /** Calculation-only declarations keep value geometry but have no drawable, Layer or hit-test membership. */
+  calculationOnlyElementIds?: ReadonlySet<ElementId>;
   effectiveEnabledElementIds?: Set<ElementId>;
   /** Explicitly resolved drawing style strokes, keyed by runtime element id. */
   effectiveDrawingModifierStrokes?: Map<ElementId, DrawingModifierStroke>;

@@ -50,6 +50,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   const groupsByOwner=new Map([...(options.conditionalOwnerStatementIdByElementId??[]),
     ...(options.moduleConditionalOwnerStatementIdByElementId??[])].map(([element,owner])=>[owner,element]));
   const versionByBinding=new Map<string,string>();
+  const atomicGlobalBindings=new Set((options.bindingVersions?.versions??[]).filter(version=>!version.control.ownerChain.length).map(version=>version.bindingId));
+  if(!options.bindingVersions)for(const statement of options.scalarProgram?.statements??[])if(!statement.iterationOwnerBindingId)atomicGlobalBindings.add(statement.bindingId);
+  const scalarCarryIds=new Set([...(options.bindingVersions?.immutableForGroups?.values()??[])].flatMap(plan=>plan.carries.map(carry=>carry.bindingId)));
+  let atomicDemandByInstance=new Map<ElementId,Set<string>>();
   for(const version of options.bindingVersions?.versions??[]){
     const key=`binding:${version.bindingId}`,versionId=`version:${version.id}`;
     knownLeaves.add(key);knownLeaves.add(versionId);
@@ -321,6 +325,12 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       [...endpoints].some(endpoint=>!previousFrames.get(owner)?.get(ordinal)?.has(endpoint)))).map(([owner])=>owner);
     expandedFrameDemandOwners=[...new Set([...expandedFrameDemandOwners,...changedFrameOwners])];changedFrameOwners.clear();
     projection={...result,endpointIds:allEndpoints};
+    atomicDemandByInstance=new Map();
+    for(const [id,owner] of bindingOwners){
+      const key=`binding:${id}`;
+      if(!(atomicGlobalBindings.has(id)&&allEndpoints.has(key))&&!(scalarCarryIds.has(id)&&result.endpointIds.has(key)))continue;
+      const list=atomicDemandByInstance.get(owner)??new Set<string>();list.add(id);atomicDemandByInstance.set(owner,list);
+    }
     requestedInstances=new Set(result.completionWaits.map(edge=>edge.to.id.slice("module-occurrence:".length)));
     const neededBindings=demandedBindings();requiredBindingIds=neededBindings;
     for(const snapshot of sparseSnapshots){
@@ -334,6 +344,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   };
   return {
     sparseInstanceIds:sparse,sparseBindingIds:sparseBindings,demandedBindings,refresh,
+    calculationOnlyElementIds:(rows:readonly ForGroupGeneratedRow[])=>new Set([...sparseElements,...rows.filter(row=>sparseElements.has(row.templateElementId)).map(row=>row.generatedElementId)]),
+    atomicScalarBindings:(id:ElementId)=>atomicDemandByInstance.get(id)??new Set<string>(),
     requestsInstance:(id:ElementId)=>!sparse.has(id)||requestedInstances.has(id),
     allowsElement:(id:ElementId)=>!pendingGenerationEndpoints.has(`element:${id}`)&&(!sparseElements.has(id)||sparse.has(id)||endpointDemanded(`element:${id}`)),
     frameDemands:(owner:ElementId)=>frameDemands.get(owner),

@@ -63,6 +63,7 @@ export type IncrementalLinearMutationEvaluator = {
   /** Records Task 25's already-evaluated result exactly once for this owner. */
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
   resolveCurrent: (bindingId: BindingId) => ScalarEvaluation;
+  peekCurrent:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   resolveCollectionValueId: (collectionValueId: string, sourceOrder: number) => string | undefined;
   resolveCollectionSnapshot: (collectionValueId: string, sourceOrder: number) => ScalarProgramCollectionSnapshot | undefined;
   resolveCollectionIndex: (collectionValueId: string, index: number, elementType: ScalarExpressionType, collectionLength: number | null, targetSourceOrder: number, sourceOrder: number) => ScalarEvaluation;
@@ -840,6 +841,7 @@ export const createIncrementalLinearMutationEvaluator = (
     advanceTo,
     registerConditionalResult,
     resolveCurrent,
+    peekCurrent:id=>currentByBindingId.get(id),
     resolveCollectionValueId: (collectionValueId, sourceOrder) =>
       resolveCollectionCarrySnapshot(collectionValueId, sourceOrder, activeCollectionCarrySnapshots)?.valueId,
     resolveCollectionSnapshot: (collectionValueId, sourceOrder) =>

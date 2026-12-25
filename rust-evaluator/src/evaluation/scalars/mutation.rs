@@ -2995,6 +2995,9 @@ impl ScalarMutationResolver<'_> {
 #[path = "mutation_tests.rs"]
 mod tests;
 impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
+    fn peek_binding(&self, binding_id: &str) -> Option<ScalarEvaluation> {
+        self.current.get(binding_id).cloned()
+    }
     fn resolve_generic_record_fields(
         &self,
         owner: &str,

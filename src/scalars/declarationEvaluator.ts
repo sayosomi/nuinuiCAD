@@ -67,6 +67,7 @@ export type LazyScalarProgramEvaluator = {
    * transient unavailable geometry result remains retryable.
    */
   resolve: (bindingId: BindingId) => ScalarEvaluation;
+  peek:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   collectionResolver?: ScalarProgramCollectionResolver;
 };
 
@@ -790,7 +791,7 @@ export const createLazyScalarProgramEvaluator = (
     resolveGeometryCollectionEndpoint
   );
 
-  return { resolve, ...(collectionResolver ? { collectionResolver } : {}) };
+  return { resolve,peek:bindingId=>cache.get(bindingId), ...(collectionResolver ? { collectionResolver } : {}) };
 };
 
 /**

@@ -50,6 +50,7 @@ export type ScalarIterationInspectionObserver = {
  */
 export type ScalarBindingResolver = {
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
+  peekBinding?:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   forIteration?: (
     activeIterationBindingIds: ReadonlySet<BindingId>,
     binders: ReadonlyMap<BindingId, ScalarEvaluation>,
@@ -97,6 +98,7 @@ export type LinearScalarBindingResolver = {
   ) => void;
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
   resolveBinding: (bindingId: BindingId) => ScalarEvaluation;
+  peekBinding?:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   resolveGeometryCollectionEndpoint?: ScalarBindingResolver["resolveGeometryCollectionEndpoint"];
   resolveCollectionIndex?: ScalarBindingResolver["resolveCollectionIndex"];
   resolveCollectionRecordField?: ScalarBindingResolver["resolveCollectionRecordField"];
@@ -918,6 +920,7 @@ export const createDocumentScalarBindingResolver = (
 
   return {
     resolveBinding: evaluator.resolve,
+    peekBinding:evaluator.peek,
     forIteration: (activeIterationBindingIds, binders, observer) => {
       if (![...activeIterationBindingIds].some(owner => iterationOwners.has(owner))) return evaluator.resolve;
       return makeEvaluator(observer?.capture, {
@@ -1051,6 +1054,7 @@ export const createDocumentLinearScalarBindingResolver = (
     ),
     registerConditionalResult: evaluator.registerConditionalResult,
     resolveBinding: evaluator.resolveCurrent,
+    peekBinding:evaluator.peekCurrent,
     resolveGeometryCollectionEndpoint,
     ...(collectionResolver ? {
       resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder) =>

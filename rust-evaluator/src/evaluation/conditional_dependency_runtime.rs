@@ -2307,6 +2307,41 @@ impl ConditionalDependencyGraph {
         excluded_instance_id.map(|instance_id| (instance_id, false))
     }
 
+    /// The selected demand graph can grow after a provisional snapshot read.
+    /// At publication, withdraw the transitive consumers of every failed
+    /// calculation-only occurrence using the canonical active edges.
+    pub(crate) fn withdrawn_module_consumers(
+        &self,
+        failed_sparse_instance_ids: impl Iterator<Item = ElementId>,
+        branch_selections: &HashMap<String, String>,
+    ) -> HashSet<String> {
+        let mut pending = failed_sparse_instance_ids
+            .map(|id| format!("module-occurrence:module-occurrence:{id}"))
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return HashSet::new();
+        }
+        let mut reverse: HashMap<String, Vec<&ConditionalDependencyEndpoint>> = HashMap::new();
+        for edge in self.edges.iter().filter(|edge| edge_is_active(edge, branch_selections)) {
+            reverse.entry(endpoint_key(&edge.to)).or_default().push(&edge.from);
+        }
+        let mut visited = HashSet::new();
+        while let Some(key) = pending.pop() {
+            if !visited.insert(key.clone()) {
+                continue;
+            }
+            for source in reverse.get(&key).into_iter().flatten() {
+                pending.push(endpoint_key(source));
+                if matches!(source.kind.as_str(), "geometry-stage" | "style-property" | "transformation-recipe") {
+                    if let Some(owner) = &source.owner_id {
+                        pending.push(format!("element:{owner}"));
+                    }
+                }
+            }
+        }
+        visited
+    }
+
     pub(crate) fn binding_ids_depending_on_module_bindings(
         &self,
         local_binding_prefixes: &[String],

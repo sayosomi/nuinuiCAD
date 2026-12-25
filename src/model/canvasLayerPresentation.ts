@@ -114,6 +114,7 @@ export type CanvasLayerPresentation = {
   layerIdByElementId: ReadonlyMap<ElementId, string>;
   /** Module body drawables whose document-qualified source membership is unavailable. */
   unmappedModuleDrawableIds: ReadonlySet<ElementId>;
+  calculationOnlyElementIds?: ReadonlySet<ElementId>;
 };
 
 export type CanvasLayerMaterialization = Partial<Pick<ModuleMaterialization, "rootDocumentId">> & {
@@ -374,14 +375,14 @@ export const projectCanvasLayerPresentation = ({
       });
     }
   }
-  const rows = [...layerByName.values()];
+  let rows = [...layerByName.values()];
 
   const unmappedModuleDrawableIds = new Set<ElementId>();
   const drawableRuntimeIds = new Set(elements
-    .filter((element) => !isContainerElement(element) && !runtimeOnlyElementTypes.has(element.type))
+    .filter((element) => !evaluation.calculationOnlyElementIds?.has(element.id)&&!isContainerElement(element) && !runtimeOnlyElementTypes.has(element.type))
     .map((element) => element.id));
   for (const [elementId, origin] of moduleMaterialization?.originByRuntimeElementId ?? []) {
-    if (origin.kind !== "moduleBody" && origin.kind !== "moduleInstance") continue;
+    if (evaluation.calculationOnlyElementIds?.has(elementId)||(origin.kind !== "moduleBody" && origin.kind !== "moduleInstance")) continue;
     const sourceDocumentId = String(origin.sourceDocumentId ?? moduleMaterialization?.rootDocumentId ?? rootDocumentId);
     const assignment = membershipBySourceIdentity.get(JSON.stringify([sourceDocumentId, origin.sourceStatementId]));
     if (assignment) assignmentByElementId.set(elementId, assignment);
@@ -395,16 +396,21 @@ export const projectCanvasLayerPresentation = ({
   for (const generatedId of generatedTemplateById.keys()) {
     if (unmappedModuleDrawableIds.has(generatedTemplateById.get(generatedId)!)) unmappedModuleDrawableIds.add(generatedId);
   }
-  const effectiveMembershipByElementId = projectEffectiveDrawableLayers({ elements, assignmentByElementId, generatedTemplateById });
+  const effectiveMembershipByElementId = projectEffectiveDrawableLayers({ elements, assignmentByElementId, generatedTemplateById,calculationOnlyElementIds:evaluation.calculationOnlyElementIds });
+  if(evaluation.calculationOnlyElementIds?.size){
+    const usedNames=new Set([...effectiveMembershipByElementId.values()].map(layer=>layer.layerName));
+    const rootNames=new Set(documents.get(rootDocumentId)?.declarations.filter(declaration=>!declaration.instanceOwned).map(declaration=>declaration.name));
+    rows=rows.filter(row=>row.isDefault||rootNames.has(row.name)||usedNames.has(row.name));
+  }
   const layerIdByElementId = new Map<ElementId, string>([...effectiveMembershipByElementId]
     .map(([elementId, membership]) => [elementId, canvasLayerVisibilityKeyForName(membership.layerName)]));
   for (const [generatedId, templateId] of generatedTemplateById) {
-    if (!layerIdByElementId.has(generatedId) && layerIdByElementId.has(templateId)) {
+    if (!evaluation.calculationOnlyElementIds?.has(generatedId)&&!layerIdByElementId.has(generatedId) && layerIdByElementId.has(templateId)) {
       layerIdByElementId.set(generatedId, layerIdByElementId.get(templateId)!);
     }
   }
 
-  return { layers: rows, hiddenLayerIds: new Set(hiddenLayerIds), layerIdByElementId, unmappedModuleDrawableIds };
+  return { layers: rows, hiddenLayerIds: new Set(hiddenLayerIds), layerIdByElementId, unmappedModuleDrawableIds, ...(evaluation.calculationOnlyElementIds ? { calculationOnlyElementIds: evaluation.calculationOnlyElementIds } : {}) };
 };
 
 const projectSourceCanvasLayers = (
@@ -512,23 +518,27 @@ const projectSourceCanvasLayers = (
   for (const declaration of root?.declarations ?? []) {
     if (!declaration.instanceOwned) addRow(rootDocumentId, declaration.identity, []);
   }
+  const calculationOnlyPath=(path:readonly string[])=>path.some((_,index)=>{const id=instanceIdByPath.get(JSON.stringify(path.slice(0,index+1)));return !!id&&evaluation.calculationOnlyElementIds?.has(id);});
   for (const slot of slotsById.values()) {
+    if(calculationOnlyPath(slot.instancePath))continue;
     addRow(slot.definitionDocumentId ?? rootDocumentId, slot.layerStatementId, slot.instancePath);
   }
   for (const override of overrides.values()) {
+    if(calculationOnlyPath(override.instancePath))continue;
     addRow(override.definitionDocumentId ?? rootDocumentId, override.layerStatementId, override.instancePath);
   }
   const assignmentByElementId = new Map<ElementId, SourceLayerAssignment>();
   const assign = (elementId: ElementId, docId: string, membership: CanvasLayerMembership, path: readonly string[]) => {
+    if(evaluation.calculationOnlyElementIds?.has(elementId))return;
     const declaration = declarations.get(sourceKey(docId, membership.layerIdentity));
     const layerIdentity = addRow(docId, membership.layerIdentity, declaration?.instanceOwned ? path : []);
     assignmentByElementId.set(elementId, { layerIdentity, layerName: membership.layerName, explicit: membership.explicit === true });
   };
   for (const [elementId, membership] of root?.membershipsByElementId ?? []) assign(elementId, rootDocumentId, membership, []);
-  const drawableIds = new Set(elements.filter(element => !isContainerElement(element) && !runtimeOnlyElementTypes.has(element.type)).map(element => element.id));
+  const drawableIds = new Set(elements.filter(element => !evaluation.calculationOnlyElementIds?.has(element.id)&&!isContainerElement(element) && !runtimeOnlyElementTypes.has(element.type)).map(element => element.id));
   const unmappedModuleDrawableIds = new Set<ElementId>();
   for (const [elementId, origin] of materialization?.originByRuntimeElementId ?? []) {
-    if ((origin.kind !== "moduleBody" && origin.kind !== "moduleInstance") || !origin.sourceStatementId) continue;
+    if (evaluation.calculationOnlyElementIds?.has(elementId)||(origin.kind !== "moduleBody" && origin.kind !== "moduleInstance") || !origin.sourceStatementId) continue;
     const docId = String(origin.sourceDocumentId ?? materialization?.rootDocumentId ?? rootDocumentId);
     const membership = memberships.get(sourceKey(docId, origin.sourceStatementId));
     const path = origin.runtimeInstancePath ?? origin.instancePath ?? [];
@@ -536,6 +546,7 @@ const projectSourceCanvasLayers = (
     else if (origin.kind === "moduleBody" && drawableIds.has(elementId)) unmappedModuleDrawableIds.add(elementId);
   }
   for(const element of elements){
+    if(evaluation.calculationOnlyElementIds?.has(element.id))continue;
     const layer=element.effectiveApplyLayer;
     if(!layer)continue;
     const documentId=layer.layerDocumentId??rootDocumentId;
@@ -548,7 +559,7 @@ const projectSourceCanvasLayers = (
   for (const [generatedId, templateId] of generatedTemplateById) {
     if (unmappedModuleDrawableIds.has(templateId)) unmappedModuleDrawableIds.add(generatedId);
   }
-  const effective = projectEffectiveDrawableLayers({ elements, assignmentByElementId, generatedTemplateById });
+  const effective = projectEffectiveDrawableLayers({ elements, assignmentByElementId, generatedTemplateById,calculationOnlyElementIds:evaluation.calculationOnlyElementIds });
   const rowsByName = new Map<string, CanvasLayerRow[]>();
   const appliedViewOverrides = new Map<string, CanvasLayerViewOverride>();
   for (const row of rows.values()) {
@@ -584,7 +595,8 @@ const projectSourceCanvasLayers = (
     hiddenLayerIds: new Set([...rows.values()].filter(row => row.viewVisible === false)
       .map(row => row.id)),
     layerIdByElementId: new Map([...effective].map(([id, layer]) => [id, layer.layerIdentity])),
-    unmappedModuleDrawableIds
+    unmappedModuleDrawableIds,
+    ...(evaluation.calculationOnlyElementIds ? { calculationOnlyElementIds: evaluation.calculationOnlyElementIds } : {})
   };
 };
 
@@ -594,7 +606,7 @@ export const canvasLayerVisibleElementIds = (
 ): Set<ElementId> => {
   if (!presentation) return new Set(elementIds);
   return new Set([...elementIds].filter((elementId) => {
-    if (presentation.unmappedModuleDrawableIds.has(elementId)) return false;
+    if (presentation.unmappedModuleDrawableIds.has(elementId) || presentation.calculationOnlyElementIds?.has(elementId)) return false;
     const layerId = presentation.layerIdByElementId.get(elementId);
     return layerId === undefined || !presentation.hiddenLayerIds.has(layerId);
   }));

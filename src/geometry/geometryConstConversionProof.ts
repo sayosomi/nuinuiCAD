@@ -689,6 +689,7 @@ export const proveGeometryConstConversion = async (
     evaluatedElementIds:()=>equalFinite(withoutDrawableIds(before.evaluatedElementIds),withoutDrawableIds(after.evaluatedElementIds)),
     evaluationLimitIndex:()=>before.evaluationLimitIndex===expectedLimit(plan.before)&&after.evaluationLimitIndex===expectedLimit(plan.candidate),
     effectiveVisibleElementIds:()=>true, // exact retained membership proved above
+    calculationOnlyElementIds:()=>equalFinite(withoutDrawableIds(before.calculationOnlyElementIds),withoutDrawableIds(after.calculationOnlyElementIds)),
     effectiveEnabledElementIds:()=>true,
     effectiveDrawingModifierStrokes:()=>equalFinite(withoutConverted(before.effectiveDrawingModifierStrokes),withoutConverted(after.effectiveDrawingModifierStrokes)),
     effectiveDrawingModifierResolutions:()=>equalFinite(withoutConverted(effectiveDrawingModifierResolutionsFromResult(before)),withoutConverted(effectiveDrawingModifierResolutionsFromResult(after))),
