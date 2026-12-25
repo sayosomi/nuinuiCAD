@@ -509,7 +509,7 @@ describe("#3084 exact generated declaration Reveal",()=>{
         const output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
         expect(canvas).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{exactOccurrence:"generated-part-declaration",reference:{target:{statementId:memberId,statementIndex:memberIndex,stagePath:["final"]}}}}});
         expect(output).toMatchObject({status:"resolved",target:{kind:"semantic"}});
-        if(canvas.status!=="resolved"||output.status!=="resolved")throw Error("Missing part");
+        if(canvas.status!=="resolved"||output.status!=="resolved"||output.target.kind==="output")throw Error("Missing part");
         expect(projectDslRevealRuntimeTarget({...args,target:canvas.target})).toMatchObject({candidates:expected.length?expected:[null],ownerCandidates:[]});
         expect(projectDslOutputPreviewRevealRuntimeTarget({...args,target:output.target})).toMatchObject(expected.length?{status:"resolved",target:{runtimeElementIds:expected}}:{status:"failed",reason:"no-runtime-target"});
         expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled,target:output.target})).toBe(false);
@@ -523,7 +523,7 @@ describe("#3084 exact generated declaration Reveal",()=>{
     const compiled=compileWithIds(normalizedSource),position=normalizedSource.indexOf("Upper:")+2;
     const query=queryDslCanvasRevealSourceTarget({compiled,source,position});
     const output=queryDslOutputPreviewRevealSourceTarget({compiled,source,position});
-    if(query.status!=="resolved"||output.status!=="resolved")throw Error("Missing exact member");
+    if(query.status!=="resolved"||output.status!=="resolved"||output.target.kind==="output")throw Error("Missing exact member");
     const elements=compiled.document!.elements;
     const upperIndex=compiled.statements.findIndex(row=>row.kind==="element"&&row.name==="Upper");
     const lowerId=elements.find(row=>row.name==="Lower")!.id;
@@ -583,7 +583,7 @@ describe("#3084 exact generated declaration Reveal",()=>{
         for(const position of [at,at+1,at+name.length]){
           const canvas=queryDslCanvasRevealSourceTarget({compiled,source,position});
           const output=queryDslOutputPreviewRevealSourceTarget({compiled,source,position});
-          if(canvas.status!=="resolved"||output.status!=="resolved")throw Error("Lost exact control-scope declaration");
+          if(canvas.status!=="resolved"||output.status!=="resolved"||output.target.kind==="output")throw Error("Lost exact control-scope declaration");
           expect(canvas.target).toMatchObject({kind:"semantic",semantic:{exactOccurrence:"generated-part-declaration",reference:{target:{statementId,statementIndex:index}}}});
           expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements})).toEqual({candidates:expected,ownerCandidates:[]});
           expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements})).toMatchObject({status:"resolved",target:{runtimeElementIds:expected}});
@@ -606,7 +606,7 @@ describe("#3084 exact generated declaration Reveal",()=>{
         const id=compiled.statementMap!.statementIdByStatementIndex!.get(indices[branch]!)!;
         const query=queryDslCanvasRevealSourceTarget({compiled,source,position});
         const output=queryDslOutputPreviewRevealSourceTarget({compiled,source,position});
-        if(query.status!=="resolved"||output.status!=="resolved")throw Error("Wrong branch owner");
+        if(query.status!=="resolved"||output.status!=="resolved"||output.target.kind==="output")throw Error("Wrong branch owner");
         expect(projectDslRevealRuntimeTarget({target:query.target,compiled,elements})).toEqual({candidates:[id],ownerCandidates:[]});
         expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements})).toMatchObject({status:"resolved",target:{runtimeElementIds:[id]}});
         expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
