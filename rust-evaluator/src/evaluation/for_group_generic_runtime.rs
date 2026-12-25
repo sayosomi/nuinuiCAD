@@ -605,9 +605,10 @@ impl<'a> GenericForGroupRuntime<'a> {
         let drawable_scope = !self
             .module_demand
             .is_some_and(|demand| demand.is_sparse_template(&template_id));
-        if let (Some(admissions), Some(loop_id)) =
-            (self.visibility_admissions.as_mut(), loop_id.filter(|_| drawable_scope))
-        {
+        if let (Some(admissions), Some(loop_id)) = (
+            self.visibility_admissions.as_mut(),
+            loop_id.filter(|_| drawable_scope),
+        ) {
             admissions.push(GeneratedVisibilityAdmission {
                 id: generated_id.clone(),
                 loop_id: loop_id.to_owned(),

@@ -1511,7 +1511,11 @@ impl ModuleDemandExecution {
     ) {
         for (owner, frames) in &self.frame_selections {
             for (&ordinal, facts) in frames {
-                journal.demand_facts(Some(owner), (ordinal != usize::MAX).then_some(ordinal), facts);
+                journal.demand_facts(
+                    Some(owner),
+                    (ordinal != usize::MAX).then_some(ordinal),
+                    facts,
+                );
             }
         }
     }

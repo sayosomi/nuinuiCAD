@@ -7315,9 +7315,16 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         _ => HashSet::new(),
     };
     if !withdrawn_endpoints.is_empty() || !withdrawn_generated.is_empty() {
-        let mut ids = withdrawn_endpoints.iter().filter_map(|key| key.strip_prefix("element:").map(str::to_owned)).collect::<HashSet<_>>();
+        let mut ids = withdrawn_endpoints
+            .iter()
+            .filter_map(|key| key.strip_prefix("element:").map(str::to_owned))
+            .collect::<HashSet<_>>();
         ids.extend(withdrawn_generated);
-        let sorted_ids = {let mut rows=ids.iter().collect::<Vec<_>>();rows.sort_unstable();rows};
+        let sorted_ids = {
+            let mut rows = ids.iter().collect::<Vec<_>>();
+            rows.sort_unstable();
+            rows
+        };
         for id in sorted_ids {
             if state.computed_geometry.remove(id).is_some() {
                 state.errors.push(DependencyError {
@@ -7956,9 +7963,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         }
     }
 
-    if let (Some(journal), Some(demand)) =
-        (state.schedule_journal.as_mut(), module_demand_execution.as_ref())
-    {
+    if let (Some(journal), Some(demand)) = (
+        state.schedule_journal.as_mut(),
+        module_demand_execution.as_ref(),
+    ) {
         journal.demand_facts(None, None, &conditional_branch_selections);
         demand.journal_frame_selections(journal);
     }
