@@ -4,17 +4,15 @@ import { queryDslAuthoredStatementCaretOwnership } from "./dslNavigationQuery";
 import { authoredLogicalStatementEnvelopeAtIndex, authoredPhysicalOwnerForRange, authoredStatementIdentityAt, safePhysicalSegments,sourceAndCompiledMatch } from "./sourceOwnership";
 import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
 import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
-import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
+import { compileAuthoredSourceOperationCandidate } from "../document/sourceSemanticRenameCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { OutputLayerSelector } from "../model/cadDocumentTypes";
 import type { TypedDependencyEdge, TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
-import { compileDslDocument, sourceInterpretationFor } from "./dslDocument";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "./dslSemanticOccurrenceIndex";
 import { constructionFor, constructionSpecsFor, type DslConstructionSpec } from "./dslConstructions";
-import type { CompiledDslDocument } from "./dslDocument";
 import type { DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 
 export type GeometryConstConversionDirection = "to-const" | "to-drawable";
@@ -771,13 +769,8 @@ export const verifyGeometryConstConversionSemantics = (
     (!compiled.moduleRuntimeContext && compiled.statements.some(s => s.kind === "import" || s.kind === "fileReExport"))) {
     return { status: "rejected", reason: "candidate-unavailable" };
   }
-  const after = compiled.moduleRuntimeContext
-    ? compileSourceSemanticRenameCandidate(proposedSource, compiled)
-    : compileDslDocument(proposedSource, {
-        assignedStatementIds: ids,
-        sourceRevision: revision,
-        ...sourceInterpretationFor(compiled)
-      });
+  const after=compileAuthoredSourceOperationCandidate(proposedSource,compiled,
+    (from,to)=>mapHeaderRange({from,to},edit));
   if (!exactDocument(after) || after.spans.sourceMap.sourceRevision !== revision ||
       after.spans.sourceMap.source !== proposedSource ||
       after.statements.length !== compiled.statements.length ||
