@@ -508,10 +508,10 @@ const proveGeneratedDeclarationAndInput=()=>{
  const elements=compiled.document!.elements;
  const id=(name:string)=>elements.find(row=>row.name===name)!.id;
  for(const [token,offset,target,kind,choices] of [
-  ["extract Work",8,"Lower","statement-owner",[]],["Lower:",0,"Lower","statement-owner",["::Work.Lower","Work.Lower"]],
-  ["Upper:Mid",6,"Mid","semantic",[]],
-  ["transformCopy Other",14,"Copy","statement-owner",[]],["Copy:L",0,"Copy","statement-owner",["::Other.Copy","Other.Copy"]],
-  ["move L",5,"L","none",[]]
+  ["extract Work",8,"Lower","statement-owner",[]],["Lower:",0,"Lower","semantic",["::Work.Lower","Work.Lower"]],
+  ["Upper:",0,"Upper","semantic",["::Work.Upper","Work.Upper"]],["Upper:Mid",6,"Mid","semantic",[]],
+  ["transformCopy Other",14,"Copy","statement-owner",[]],["Copy:L",0,"Copy","semantic",["::Other.Copy","Other.Copy"]],
+  ["Dot:A",0,"Dot","semantic",["::Other.Dot","Other.Dot"]],["move L",5,"L","none",[]]
  ] as const){
   const position=at(token)+offset;
   const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position});
@@ -526,11 +526,7 @@ const proveGeneratedDeclarationAndInput=()=>{
   expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toMatchObject({status:"resolved",target:{runtimeElementIds:[id(target)]}});
   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(choices);
  }
- // Source declaration-name proof is independent of Reveal's existing
- // containing-head fallback. Second and point parts have their own identity.
- for(const [token,choices] of [["Upper:",["::Work.Upper","Work.Upper"]],["Dot:A",["::Other.Dot","Other.Dot"]]] as const){
-  expect(queryDslSourceGeometryReferenceCopy(source,compiled,at(token)).map(choice=>choice.text)).toEqual(choices);
- }
+
 };
 const proveConstructionInputOwners=()=>{
  const {source,compiled,at}=view(["nui 1","module M() {","point A=coordinate(x:2,y:3)","point B=offset(from:A,dx:5,dy:0)","point C=offset(from:B#input#from,dx:1,dy:0)","const N:number=B#input#dx","}","instance One=M()"]);
@@ -777,7 +773,7 @@ const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].
     const link=row.id+"/"+operation,proofs=constructionRoleLinks.get(link)??[],proof=proofs[0];
     const partial=[...new Set([...[partialLinks[link],stage45PartialLinks[link],stage6PartialLinks[link],stage6ExtraLinks[link],generatedShapePartialLinks[link],registeredHostLinks[link],registeredSourceHostLinks[link],lifecycleHostLinks[link]].filter((value):value is string=>!!value),...(integratedPartialLinks[link]?[integratedPartialLinks[link]]:[]),...(retiredMutationLinks[link]?[retiredMutationLinks[link]]:[]),...proofs.slice(1)])];
     if(provedStageLinks[link])return[operation,{...proved(provedStageLinks[link]!,"Exact current source/graph authority or corresponding runtime presentation proof, with independent scoped controls."),partialEvidence:partial.filter(value=>value!==provedStageLinks[link])}];
-    if(lifecycleHostLinks[link])return[operation,{status:"registered-proof",evidence:"registered-lifecycle-host",reason:"Actual registered lifecycle controls; no stale focus or clipboard write. Execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-lifecycle-host")}];
+    if(lifecycleHostLinks[link])return[operation,{status:"registered-proof",evidence:"registered-lifecycle-host",reason:"Actual registered lifecycle controls; no stale focus or clipboard write. Execution required by full Node CI.",partialEvidence:[...new Set([...(proof?[proof]:[]),...partial])].filter(value=>value!=="registered-lifecycle-host")}];
     if(registeredSourceHostLinks[link]&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-source-host",reason:"Exact registered Source command lifecycle and clipboard controls, execution required in full Node CI.",partialEvidence:[...new Set([...(proof?[proof]:[]),...partial])].filter(value=>value!=="registered-source-host")}];
     if(registeredHostCompleteLinks.has(link)&&!integratedCompleteLinks.has(link))return[operation,{status:"registered-proof",evidence:"registered-canvas-host",reason:"Actual required Host case registration and matching independent control; execution required by full Node CI.",partialEvidence:partial.filter(value=>value!=="registered-canvas-host")}];
     if(integratedCompleteLinks.has(link))return[operation,{...proved("combined-real-runtime","Exact combined saved/local real runtime fixture, distinct authored owner, placement and legal reference as applicable."),partialEvidence:partial.filter(value=>value!=="combined-real-runtime")}];

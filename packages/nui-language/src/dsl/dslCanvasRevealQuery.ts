@@ -3,7 +3,7 @@ import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes"
 import type { CompiledDslDocument } from "./dslDocument";
 import { sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, authoredGeometryDeclarationCandidates, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner, authoredGeometryDeclarationCandidates, authoredGeneratedPartDeclarationCandidates, proveAuthoredGeneratedPartDeclaration, type DslAuthoredGeometrySemanticTarget, type SemanticCandidate } from "./dslAuthoredGeometrySemanticSites";
 
 export type DslCanvasRevealFailureReason =
   | "source-mismatch"
@@ -68,7 +68,9 @@ export type DslCanvasRevealSourceTarget =
 
 export type DslCanvasRevealSourceQueryResult =
   | { status: "resolved"; target: DslCanvasRevealSourceTarget }
-  | { status: "failed"; reason: Extract<DslCanvasRevealFailureReason, "source-mismatch" | "invalid-position" | "no-target"> };
+  | { status: "failed"; reason: Extract<DslCanvasRevealFailureReason, "source-mismatch" | "invalid-position" | "no-target">;
+      /** A selected parser part-name was present, but its exact identity failed. No owner fallback. */
+      generatedPartDeclaration?: true };
 
 export type DslCanvasRevealSourceQueryInput = {
   source: SourceSnapshot;
@@ -141,8 +143,31 @@ export const queryDslCanvasRevealSourceTarget = ({
     return { status: "failed", reason: "invalid-position" };
   }
 
-  const ownerSourceStatementIndex = ownerAt(source, compiled, position, statementOwnerEnvelope);
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const semanticCandidates=analysis?authoredGeometrySemanticCandidates(source,compiled,analysis,statementOwnerEnvelope!=="authored-code"):[];
+  const partCandidates=authoredGeneratedPartDeclarationCandidates(authority);
+  const partHits=preferredDslCaretHits([...partCandidates,...semanticCandidates],candidate=>candidate.range,position,source.normalizedSource.length);
+  if(partHits.some(hit=>"generatedPart" in hit)){
+    // An exact part name is never a containing-head or sibling owner fallback.
+    // Do not turn a conflicting caret hit or incomplete typed owner into an
+    // apparent valid geometry target in either Reveal surface.
+    const hit=partHits.length===1&&"generatedPart" in partHits[0]!?partHits[0]:undefined;
+    const proof=hit&&proveAuthoredGeneratedPartDeclaration(authority,hit);
+    if(!proof)return{status:"failed",reason:"source-mismatch",generatedPartDeclaration:true};
+    const geometryKind=proof.memberType==="point"?"point":"line";
+    return{status:"resolved",target:{kind:"semantic",ownerSourceStatementIndex:proof.selected.index,semantic:{
+      kind:"geometry-reference",sourceStatementIndex:proof.selected.index,referenceText:proof.owner.expectedText,
+      exactOccurrence:"generated-part-declaration",
+      reference:{source:proof.owner.expectedText,span:proof.nameSpan,nameSpan:proof.nameSpan,
+        expectedGeometryKind:geometryKind,role:geometryKind==="point"?"pointReference":"lineReference",
+        resolution:"resolved",valueType:proof.value.declaredValueType??{kind:proof.memberType},coordinate:null,target:{
+          kind:"sourceGeometry",statementId:proof.selected.id,statementIndex:proof.selected.index,
+          geometryKind,category:proof.category,stagePath:["final"],...(proof.value.identity?{identity:proof.value.identity}:{})
+        }}
+    }}};
+  }
+
+  const ownerSourceStatementIndex = ownerAt(source, compiled, position, statementOwnerEnvelope);
   if (analysis) {
     // A const declaration has no drawable statement owner. Reuse the same
     // canonical physical declaration site as other Source geometry commands,
@@ -173,7 +198,7 @@ export const queryDslCanvasRevealSourceTarget = ({
       }
     }
     const matches = preferredDslCaretHits(
-      authoredGeometrySemanticCandidates(source, compiled, analysis, statementOwnerEnvelope !== "authored-code"), candidate => candidate.range,
+      semanticCandidates, candidate => candidate.range,
       position, source.normalizedSource.length
     )
       .sort((left, right) =>

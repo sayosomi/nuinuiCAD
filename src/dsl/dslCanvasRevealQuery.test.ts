@@ -474,3 +474,143 @@ it("uses the resolved named Module binding, without promoting scalar and shortha
     expect(shorthand.target.semantic).not.toHaveProperty("exactOccurrence");
   }
 });
+
+describe("#3084 exact generated declaration Reveal",()=>{
+  const body = [
+    "point A=coordinate(x:0,y:0)", "point B=coordinate(x:50,y:0)",
+    "point Mid=coordinate(x:25,y:0)", "line L=segment(start:A,end:B)",
+    "extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])",
+    "transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L,Again:L,Dot:A])",
+    "move Work.Upper(from:A,to:Mid)", "move Other.Again(from:A,to:Mid)"
+  ];
+  it.each(["root","nested","namesake","reordered","example","module0","module1","module2"])("selects exact part, not sibling in %s",async kind=>{
+    const {queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,isDslOutputPreviewRevealSourceTargetStructurallyAvailable,queryDslSourceGeometryReferenceCopy}=await import("@nuinuicad/nui-language");
+    const rows=kind==="root"?body:
+      kind==="nested"?["namespace Outer {","namespace Inner {",...body,"}","}"]:
+      kind==="namesake"?["namespace First {",...body,"}","namespace Second {",...body,"}"]:
+      kind==="reordered"?body.map(row=>row.replace("Lower:start..Mid,Upper:Mid..end","Upper:Mid..end,Lower:start..Mid").replace("Copy:L,Again:L,Dot:A","Dot:A,Again:L,Copy:L")):
+      kind==="example"?["example {","namespace G {",...body,"}","}"]:
+      ["module M() {","namespace G {",...body,"}","}",...(kind==="module0"?[]:["example {","instance I=M()",...(kind==="module2"?["instance J=M()"]:[]),"}"])];
+    const normalizedSource=["nui 1",...rows].join("\n");
+    const source={normalizedSource,sourceRevision:11},compiled=compileWithIds(normalizedSource);
+    expect(compiled.diagnostics).toEqual([]);
+    const elements=compiled.document!.elements;
+    const args={compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime};
+    for(const name of ["Lower","Upper","Copy","Again","Dot"]){
+      const nameOffset=normalizedSource.lastIndexOf(name+":");
+      const syntheticIndices=compiled.statements.flatMap((row,index)=>row.kind==="element"&&row.name===name?[index]:[]);
+      const memberIndex=syntheticIndices.at(-1)!;
+      const memberId=compiled.statementMap!.statementIdByStatementIndex!.get(memberIndex)!;
+      const expected=elements.filter(e=>e.id===memberId||e.id.endsWith(":"+memberId)).map(e=>e.id);
+      expect(expected).toHaveLength(kind==="module0"?0:kind==="module2"?2:1);
+      for(const delta of [0,Math.floor(name.length/2),name.length]){
+        const position=nameOffset+delta;
+        const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position});
+        const output=queryDslOutputPreviewRevealSourceTarget({source,compiled,position});
+        expect(canvas).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{exactOccurrence:"generated-part-declaration",reference:{target:{statementId:memberId,statementIndex:memberIndex,stagePath:["final"]}}}}});
+        expect(output).toMatchObject({status:"resolved",target:{kind:"semantic"}});
+        if(canvas.status!=="resolved"||output.status!=="resolved")throw Error("Missing part");
+        expect(projectDslRevealRuntimeTarget({...args,target:canvas.target})).toMatchObject({candidates:expected.length?expected:[null],ownerCandidates:[]});
+        expect(projectDslOutputPreviewRevealRuntimeTarget({...args,target:output.target})).toMatchObject(expected.length?{status:"resolved",target:{runtimeElementIds:expected}}:{status:"failed",reason:"no-runtime-target"});
+        expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({compiled,target:output.target})).toBe(false);
+        expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(row=>row.text)).toContain((name==="Lower"||name==="Upper"?"Work.":"Other.")+name);
+      }
+    }
+  });
+  it("refuses an unproved or stale member and never falls back to the containing head",async()=>{
+    const {queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget}=await import("@nuinuicad/nui-language");
+    const normalizedSource=["nui 1",...body].join("\n"),source={normalizedSource,sourceRevision:11};
+    const compiled=compileWithIds(normalizedSource),position=normalizedSource.indexOf("Upper:")+2;
+    const query=queryDslCanvasRevealSourceTarget({compiled,source,position});
+    const output=queryDslOutputPreviewRevealSourceTarget({compiled,source,position});
+    if(query.status!=="resolved"||output.status!=="resolved")throw Error("Missing exact member");
+    const elements=compiled.document!.elements;
+    const upperIndex=compiled.statements.findIndex(row=>row.kind==="element"&&row.name==="Upper");
+    const lowerId=elements.find(row=>row.name==="Lower")!.id;
+    const statementMap={...compiled.statementMap!,elementIdByStatementIndex:new Map(compiled.statementMap!.elementIdByStatementIndex)};
+    statementMap.elementIdByStatementIndex.set(upperIndex,lowerId);
+    const corrupted={...compiled,statementMap};
+    expect(projectDslRevealRuntimeTarget({compiled:corrupted,elements,target:query.target})).toEqual({candidates:[null],ownerCandidates:[]});
+    expect(projectDslOutputPreviewRevealRuntimeTarget({compiled:corrupted,elements,target:output.target})).toEqual({status:"failed",reason:"no-runtime-target"});
+    const ids=new Map(compiled.statementMap!.statementIdByStatementIndex!);ids.delete(upperIndex);
+    const noMember={...compiled,statementMap:{...compiled.statementMap!,statementIdByStatementIndex:ids}};
+    expect(queryDslCanvasRevealSourceTarget({compiled:noMember,source,position})).toMatchObject({status:"failed",generatedPartDeclaration:true});
+    expect(queryDslOutputPreviewRevealSourceTarget({compiled:noMember,source,position})).toMatchObject({status:"failed"});
+    expect(queryDslCanvasRevealSourceTarget({compiled,source:{...source,sourceRevision:12},position})).toEqual({status:"failed",reason:"source-mismatch"});
+  });
+  it("preserves head, argument, style, layer, intervals and delimiters outside the name span",async()=>{
+    const {queryDslOutputPreviewRevealSourceTarget}=await import("@nuinuicad/nui-language");
+    const normalizedSource=["nui 1","layer Draft","style Ink {","width:1px,","}",
+      "point A=coordinate(x:0,y:0)","line L=segment(start:A,end:(50,0))",
+      "extract One[Ink] in Draft(source:L,parts:[Part[Ink] in Draft:start..end])",
+      "transformCopy Two(startPoint:A,scale:2,parts:[Only[Ink] in Draft:L])"].join("\n");
+    const compiled=compileWithIds(normalizedSource),source={normalizedSource,sourceRevision:11};
+    expect(compiled.diagnostics).toEqual([]);
+    for(const [token,delta] of [["extract One",9],["transformCopy Two",15],["source:L",1],["scale:2",2],["Part[Ink]",6],
+      ["Only[Ink]",6],["in Draft:start",4],["parts:[Part",4],["start..end",2],["start..end",8],["Draft:L",6],["parts:[Only",6]] as const){
+      const position=normalizedSource.indexOf(token)+delta;
+      for(const query of [queryDslCanvasRevealSourceTarget({compiled,source,position}),queryDslOutputPreviewRevealSourceTarget({compiled,source,position})]){
+        expect(query).not.toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{exactOccurrence:"generated-part-declaration"}}});
+      }
+    }
+    const duplicateSource=normalizedSource.replace("Part[Ink] in Draft:start..end","Part:start..end,Part:start..end");
+    const duplicate=compileWithIds(duplicateSource),snapshot={normalizedSource:duplicateSource,sourceRevision:11};
+    expect(duplicate.diagnostics.some(row=>row.severity==="error")).toBe(true);
+    for(const position of [duplicateSource.indexOf("Part:")+1,duplicateSource.lastIndexOf("Part:")+1]){
+      const canvas=queryDslCanvasRevealSourceTarget({compiled:duplicate,source:snapshot,position});
+      const output=queryDslOutputPreviewRevealSourceTarget({compiled:duplicate,source:snapshot,position});
+      expect(canvas.status).toBe("failed");expect(output.status).toBe("failed");
+    }
+  });
+  it.each(["then","else","inactive","loop-one","loop-many","module-then","module-loop","example-then"])(
+    "preserves exact lexical member identity through anonymous control scope %s",async mode=>{
+      const {queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,queryDslSourceGeometryReferenceCopy}=await import("@nuinuicad/nui-language");
+      const prefix=mode.startsWith("module")?["module M() {"]:mode.startsWith("example")?["example {"]:[];
+      const suffix=mode.startsWith("module")?["}","instance One=M()","instance Two=M()"]:mode.startsWith("example")?["}"]:[];
+      const control=mode.includes("loop")?`for i in range(min:0,max:${mode==="loop-one"?0:1},step:1) {`:
+        mode==="else"?["if (false) {","} else {"]:mode==="inactive"?"if (false) {":"if (true) {";
+      const controlled=[...body.slice(0,4),...Array.isArray(control)?control:[control],...body.slice(4,6),"}"];
+      const normalizedSource=["nui 1",...prefix,...controlled,...suffix].join("\n");
+      const source={normalizedSource,sourceRevision:11},compiled=compileWithIds(normalizedSource);
+      expect(compiled.diagnostics).toEqual([]);
+      const elements=compiled.document!.elements;
+      for(const name of ["Lower","Upper","Copy","Again","Dot"]){
+        const at=normalizedSource.indexOf(name+":");
+        const index=compiled.statements.findIndex(row=>row.kind==="element"&&row.name===name);
+        const statementId=compiled.statementMap!.statementIdByStatementIndex!.get(index)!;
+        const expected=elements.filter(row=>row.id===statementId||row.id.endsWith(":"+statementId)).map(row=>row.id);
+        expect(expected).toHaveLength(mode.startsWith("module")?2:1);
+        for(const position of [at,at+1,at+name.length]){
+          const canvas=queryDslCanvasRevealSourceTarget({compiled,source,position});
+          const output=queryDslOutputPreviewRevealSourceTarget({compiled,source,position});
+          if(canvas.status!=="resolved"||output.status!=="resolved")throw Error("Lost exact control-scope declaration");
+          expect(canvas.target).toMatchObject({kind:"semantic",semantic:{exactOccurrence:"generated-part-declaration",reference:{target:{statementId,statementIndex:index}}}});
+          expect(projectDslRevealRuntimeTarget({target:canvas.target,compiled,elements})).toEqual({candidates:expected,ownerCandidates:[]});
+          expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements})).toMatchObject({status:"resolved",target:{runtimeElementIds:expected}});
+          // Source Copy's static-spelling restriction is independent of Reveal.
+          expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+        }
+      }
+    });
+
+  it("keeps the same head and part spelling in different branch owners distinct",async()=>{
+    const {queryDslOutputPreviewRevealSourceTarget,projectDslOutputPreviewRevealRuntimeTarget,queryDslSourceGeometryReferenceCopy}=await import("@nuinuicad/nui-language");
+    const normalizedSource=["nui 1",...body.slice(0,4),"if (true) {",...body.slice(4,6),"} else {",...body.slice(4,6),"}"].join("\n");
+    const source={normalizedSource,sourceRevision:11},compiled=compileWithIds(normalizedSource);
+    expect(compiled.diagnostics).toEqual([]);
+    const elements=compiled.document!.elements;
+    for(const name of ["Lower","Upper","Copy","Again","Dot"]){
+      const indices=compiled.statements.flatMap((row,index)=>row.kind==="element"&&row.name===name?[index]:[]);
+      expect(indices).toHaveLength(2);
+      for(const [branch,position] of [normalizedSource.indexOf(name+":")+1,normalizedSource.lastIndexOf(name+":")+1].entries()){
+        const id=compiled.statementMap!.statementIdByStatementIndex!.get(indices[branch]!)!;
+        const query=queryDslCanvasRevealSourceTarget({compiled,source,position});
+        const output=queryDslOutputPreviewRevealSourceTarget({compiled,source,position});
+        if(query.status!=="resolved"||output.status!=="resolved")throw Error("Wrong branch owner");
+        expect(projectDslRevealRuntimeTarget({target:query.target,compiled,elements})).toEqual({candidates:[id],ownerCandidates:[]});
+        expect(projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements})).toMatchObject({status:"resolved",target:{runtimeElementIds:[id]}});
+        expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+      }
+    }
+  });
+});

@@ -193,6 +193,7 @@ export const projectDslRevealImmutableGeometry = (
 ): DslRevealImmutableGeometryTarget | null | undefined => {
   if(target.kind!=="semantic")return undefined;
   const {semantic}=target;
+  if(semantic.kind==="geometry-reference"&&semantic.exactOccurrence==="generated-part-declaration")return undefined;
   const reference=semantic.reference;
   if(!reference.target||!["resolved","deferred"].includes(reference.resolution))return undefined;
   const paths=semanticInstancePaths(compiled,semantic.sourceStatementIndex,true);
@@ -378,7 +379,8 @@ const semanticCandidates = ({
   elements: readonly CadElement[];
 }): readonly RuntimeOwnerCandidate[] => {
   const exact = semantic.kind === "geometry-reference" && !!semantic.exactOccurrence;
-  if (!paths || paths.length === 0 || (exact && paths.length !== 1)) return [null];
+  const singleton = exact && semantic.exactOccurrence !== "generated-part-declaration";
+  if (!paths || paths.length === 0 || (singleton && paths.length !== 1)) return [null];
   const elementsById = new Map(elements.map((element) => [element.id, element]));
 
   if (semantic.kind === "geometry-reference") {
@@ -386,6 +388,14 @@ const semanticCandidates = ({
     if (!target || !["resolved", "deferred"].includes(semantic.reference.resolution)) return [null];
     return paths.map((instancePath) => {
       const direct = directGeometryTargetId(compiled, target, instancePath, exact);
+      if(semantic.exactOccurrence==="generated-part-declaration"&&target.kind==="sourceGeometry"&&typeof direct==="string"){
+        // The forward index alone is insufficient for local Canvas/Output
+        // snapshots: prove the reverse authored member too, not its sibling.
+        if(!compiled.statementMap||!elementsById.has(direct))return invalidRuntimeOwner;
+        const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},direct);
+        if(!owner||owner.sourceStatementIndex!==target.statementIndex||
+          owner.sourceStatementId!==target.statementId)return invalidRuntimeOwner;
+      }
       if (direct || ((exact||compiled.moduleRuntimeContext) && target.kind === "sourceGeometry")) return direct;
       const lowered = moduleGeometryRuntime?.resolveBuiltinTarget(
         target,

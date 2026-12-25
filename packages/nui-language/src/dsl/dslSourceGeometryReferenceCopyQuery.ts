@@ -1,6 +1,6 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeneratedPartDeclarationCandidates, authoredGeometrySiteOwner, authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
+import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeneratedPartDeclarationCandidates, proveAuthoredGeneratedPartDeclaration, authoredGeometrySiteOwner, authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
@@ -12,9 +12,8 @@ import { transformationPrefixName } from "./transformationRecipes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isDslGeometryValueType, dslValueTypesEqual } from "./dslValueTypes";
 import { collectionLengthForValueId } from "./geometryArraySemanticAnalysis";
-import { generatedMemberCensus } from "./dslGeneratedReferenceSource";
 import { readableRecordFields } from "./recordSemanticAnalysis";
-import type { ModuleGeometrySourceTarget, ModuleGeometryReferenceSemantic } from "./moduleSemanticTypes";
+import type { ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 
 export type DslSourceGeometryReferenceCopyChoice = { text: string; kind: "full" | "equivalent" | "whole" };
 
@@ -61,7 +60,7 @@ export const queryDslSourceGeometryReferenceCopy = (
   type Hit = {
     index: number; range: { from: number; to: number };
     declaration?: string;
-    generatedPart?: { headStatementId: string; partIndex: number; name: string };
+    generatedPart?: { headStatementId: string | null; partIndex: number; name: string };
     operand?: { text: string; target: ModuleGeometrySourceTarget | null };
   };
   const hits: Hit[] = [];
@@ -158,35 +157,9 @@ export const queryDslSourceGeometryReferenceCopy = (
 
   if (hit.generatedPart) {
     const part = hit.generatedPart;
-    const head = compiled.statements[hit.index];
-    const ids = map.statementIdByStatementIndex;
-    const census = ids && generatedMemberCensus(compiled.statements, ids, hit.index);
-    const selected = census?.members.get(part.partIndex);
-    if (head?.kind !== "extract" || census?.id !== part.headStatementId || !selected ||
-        selected.name !== part.name || part.name !== hitOwner.expectedText ||
-        map.statementIndexByStatementId?.get(selected.id) !== selected.index ||
-        authority.root && authority.root.statementIds.get(selected.index) !== selected.id) return [];
-    const value = analysis?.geometryValuesByStatementIndex.get(selected.index);
-    const memberType = moduleGeometryInterfaceTypeOfElement(compiled.statements[selected.index]);
-    const construction = value?.construction;
-    if (!value || !memberType || value.statementId !== selected.id || value.name !== part.name ||
-        value.declaredInterfaceType !== memberType ||
-        value.ownerModuleDefinitionStatementId !== (moduleDefinition?.statementId ?? null) ||
-        value.ownerModuleDefinitionStatementIndex !== (moduleDefinition?.statementIndex ?? null) ||
-        value.identity && (value.identity.localIdentity !== selected.id || value.identity.documentId !== analysis?.documentId) ||
-        !construction) return [];
-    const resolved = (reference: ModuleGeometryReferenceSemantic) =>
-      (reference.resolution === "resolved" || reference.resolution === "deferred") && !!(reference.target || reference.coordinate);
-    if (head.declaration === "extract") {
-      if (construction.kind !== "extractInterval" || memberType !== "path" || !resolved(construction.source) ||
-          typeof construction.left !== "string" && !resolved(construction.left) ||
-          typeof construction.right !== "string" && !resolved(construction.right)) return [];
-    } else if (construction.kind !== "transformCopy" || memberType !== "point" && memberType !== "path" ||
-        !resolved(construction.source) || !resolved(construction.startPoint) ||
-        construction.endPoint && !resolved(construction.endPoint)) return [];
-    const receiver = namespace.allDeclarations.find(declaration =>
-      declaration.kind === "extract" && declaration.statementId === part.headStatementId &&
-      declaration.statementIndex === hit.index);
+    const proof = proveAuthoredGeneratedPartDeclaration(authority,{...hit,generatedPart:part});
+    if (!proof) return [];
+    const {receiver,selected}=proof;
     const groups = receiver && referenceSpellingGroupPath(compiled, namespace, receiver.scopeId, owner.id);
     if (!receiver || !groups) return [];
     return provedSpellings([...groups, receiver.name], absoluteOwner(owner), null, path => {

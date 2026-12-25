@@ -10,6 +10,10 @@ import { authoredLogicalStatementEnvelopeAtIndex, authoredStatementIdentityAt, s
 import { sourceOperationReadOnlyRootContext } from "../document/sourceOperationAuthority";
 import type { DocumentSourceIdentity, DocumentId } from "../document/multiDocumentPrimitives";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
+import { generatedMemberCensus } from "./dslGeneratedReferenceSource";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
+import { scopeChain } from "../scalars/lexicalScopeIndex";
 import type { CompiledDslDocument } from "./dslDocument";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { rootCompiledGeometryPropertyOccurrences } from "./dslCompiledGeometryProperty";
@@ -32,7 +36,7 @@ export type DslAuthoredGeometrySemanticTarget =
       referenceText: string;
       /** A typed path-plus-endpoint builtin stores the accessor separately from the base. */
       authoredEndpoint?:{key:"start"|"end";text:string};
-      exactOccurrence?: "argument-label" | "export-entry" | "value-declaration";
+      exactOccurrence?: "argument-label" | "export-entry" | "value-declaration" | "generated-part-declaration";
       /** Existing value-side hit paired with an exact named geometry argument. */
       pairedArgumentValue?: true;
     }
@@ -134,17 +138,86 @@ export const authoredGeometryDeclarationCandidates=(authority:AuthoredGeometryRe
  * Synthetic elements share a whole statement range; their source/geometry
  * IDs are not an independent name site. Prove the selected census only after
  * caret selection, just as for ordinary declaration names. */
-export const authoredGeneratedPartDeclarationCandidates=(authority:AuthoredGeometryReadOnlyAuthority)=>{
+export type AuthoredGeneratedPartDeclarationCandidate = {
+  range:SourceRange;index:number;generatedPart:{headStatementId:string|null;partIndex:number;name:string};
+};
+export const authoredGeneratedPartDeclarationCandidates=(authority:AuthoredGeometryReadOnlyAuthority):AuthoredGeneratedPartDeclarationCandidate[]=>{
   const {source,compiled}=authority;
-  return (compiled.sourceLexicalNamespace?.allDeclarations??[]).flatMap(declaration=>{
-    const head=declaration.statement;
-    if(declaration.kind!=="extract"||head.kind!=="extract")return [];
+  // Enumerate parser sites independently of whether a lexical declaration or
+  // runtime member is currently provable. Reveal must not fall through to a
+  // sibling when the selected name's canonical identity is unavailable.
+  return compiled.statements.flatMap((head,index)=>{
+    if(head.kind!=="extract")return [];
     return head.parts.flatMap((part,partIndex)=>{
-      const range=part.nameSpan&&exactAuthoredGeometryRange(source,compiled,declaration.statementIndex,part.nameSpan);
-      if(!range||source.normalizedSource.slice(range.from,range.to)!==part.name)return [];
-      return [{range,index:declaration.statementIndex,generatedPart:{headStatementId:declaration.statementId,partIndex,name:part.name}}];
+      const range=part.nameSpan&&exactAuthoredGeometryRange(source,compiled,index,part.nameSpan);
+      return range?[{range,index,generatedPart:{
+        headStatementId:compiled.statementMap?.statementIdByStatementIndex?.get(index)??null,partIndex,name:part.name}}]:[];
     });
   });
+};
+
+/** One compiler-owned generated member at an exact parser declaration site.
+ * Copy uses its head/member identity for spelling; Reveal uses the same
+ * compiler declaration plus its own current runtime occurrence projection. */
+export const proveAuthoredGeneratedPartDeclaration=(authority:AuthoredGeometryReadOnlyAuthority,hit:AuthoredGeneratedPartDeclarationCandidate)=>{
+  const {compiled,root}=authority, part=hit.generatedPart;
+  const owner=authoredGeometrySiteOwner(authority,hit.index,hit.range);
+  const map=compiled.statementMap, namespace=compiled.sourceLexicalNamespace;
+  const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  const head=compiled.statements[hit.index], ids=map?.statementIdByStatementIndex;
+  if(!owner||!ids||!namespace||owner.statementId!==part.headStatementId||head?.kind!=="extract")return null;
+  const census=generatedMemberCensus(compiled.statements,ids,hit.index);
+  const selected=census?.members.get(part.partIndex), authored=head.parts[part.partIndex];
+  if(census?.id!==part.headStatementId||!selected||selected.name!==part.name||part.name!==owner.expectedText||
+      !authored?.nameSpan||authored.name!==part.name||map?.statementIndexByStatementId?.get(selected.id)!==selected.index||
+      root&&root.statementIds.get(selected.index)!==selected.id)return null;
+
+  // Declaration identity is lexical, including anonymous control scopes.
+  // Copy's static-spelling policy remains in the Copy query, not here.
+  const useScope=namespace.scopeIndex.scopeOfStatement.get(hit.index);
+  if(!useScope)return null;
+  const boundary=scopeChain(namespace.scopeIndex,useScope)
+    .map(id=>namespace.scopeIndex.scopes.get(id))
+    .find(scope=>scope?.kind==="root"||scope?.kind==="module"||scope?.kind==="example");
+  const moduleDefinition=boundary?.kind==="module"?analysis?.definitions.find(row=>row.bodyScopeId===boundary.id):undefined;
+  if(!boundary||boundary.kind==="module"&&!moduleDefinition)return null;
+  const value=analysis?.geometryValuesByStatementIndex.get(selected.index);
+  const statement=compiled.statements[selected.index];
+  const memberType=moduleGeometryInterfaceTypeOfElement(statement),construction=value?.construction;
+  if(!value||!memberType||statement?.kind!=="element"||!isGeometryDeclarationCategory(statement.category)||
+      value.statementId!==selected.id||value.statementIndex!==selected.index||value.name!==part.name||
+      value.declaredInterfaceType!==memberType||
+      value.ownerModuleDefinitionStatementId!==(moduleDefinition?.statementId??null)||
+      value.ownerModuleDefinitionStatementIndex!==(moduleDefinition?.statementIndex??null)||
+      value.identity&&(value.identity.localIdentity!==selected.id||value.identity.documentId!==analysis?.documentId)||
+      !construction)return null;
+  const resolved=(reference:ModuleGeometryReferenceSemantic)=>
+    (reference.resolution==="resolved"||reference.resolution==="deferred")&&!!(reference.target||reference.coordinate);
+  if(head.declaration==="extract"){
+    if(construction.kind!=="extractInterval"||memberType!=="path"||!resolved(construction.source)||
+      typeof construction.left!=="string"&&!resolved(construction.left)||
+      typeof construction.right!=="string"&&!resolved(construction.right))return null;
+  }else if(construction.kind!=="transformCopy"||memberType!=="point"&&memberType!=="path"||
+      !resolved(construction.source)||!resolved(construction.startPoint)||
+      construction.endPoint&&!resolved(construction.endPoint))return null;
+
+  const receiver=namespace.allDeclarations.find(declaration=>declaration.kind==="extract"&&
+    declaration.statementId===part.headStatementId&&declaration.statementIndex===hit.index);
+  if(!receiver)return null;
+  // Resolve the head in its own declaring scope before trusting the member.
+  // This rejects a duplicated/ambiguous head, even if its numeric parser
+  // statement index still exists. Module parameter overlays are authoritative.
+  const path={absolute:false,segments:[receiver.name]};
+  const lexical=moduleDefinition?resolveModuleLexicalPath({sourceNamespace:namespace,stableStatementIdByIndex:ids,
+    parameterOverlays:[{bodyScopeId:moduleDefinition.bodyScopeId,value:moduleDefinition,
+      parameters:moduleDefinition.parameters.map(value=>({index:value.parameterIndex,name:value.name,value}))}]},hit.index,path):
+    resolveSourceLexicalPath(namespace,hit.index,path,{authoredRolePath:true});
+  if(lexical.kind!=="resolved"||lexical.declaration.statementId!==receiver.statementId||
+    lexical.declaration.statementIndex!==receiver.statementIndex)return null;
+  const member=resolveSourceGeneratedPart(namespace,receiver,part.name);
+  if(member.kind!=="resolved"||member.declaration.kind!=="geometry"||
+    member.declaration.statementId!==selected.id||member.declaration.statementIndex!==selected.index)return null;
+  return{owner,receiver,selected,memberType,value,statement,category:statement.category,nameSpan:authored.nameSpan};
 };
 
 export const exactAuthoredGeometryRange = (

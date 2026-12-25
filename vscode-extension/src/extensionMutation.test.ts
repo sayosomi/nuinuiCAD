@@ -15,6 +15,7 @@ import {
   messageHandlerFor,
   mocks,
   openPanelFor,
+  openOutputPreviewPanelFor,
   setup,
   setupAuthoredNativeGraph,
   trackMock,
@@ -9517,3 +9518,176 @@ it.each([["start: A","A"],["end: B","B"],["point: C","C"]])("#2997 S3 const Béz
     expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
   }finally{panel?.dispose();host.dispose();registry.dispose();await rust.dispose();await rm(folder,{recursive:true,force:true});}
 });
+
+it.each(["current","module-multiple","example-only","cold","stale-saved","stale-output","selection-changed","conditional-active","conditional-inactive","conditional-else","loop-one","loop-many","module-conditional","module-loop"])("#3084 registered exact generated part Reveal (%s)",withRegisteredHostProof(async mode=>{
+  const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-3084-")));
+  const path=join(folder,"root.nui"),dependency=join(folder,"lib.nui");
+  const multiple=mode.startsWith("module-"),exampleOnly=mode==="example-only";
+  const loop=mode.includes("loop"),inactive=mode==="conditional-inactive";
+  const conditional=mode.includes("conditional"),control=loop||conditional;
+  const controlLines=loop?[`for i in range(min:0,max:${mode==="loop-one"?0:1},step:1) {`]:
+    mode==="conditional-else"?["if (false) {","} else {"]:conditional?[inactive?"if (false) {":"if (true) {"]:[];
+  const positive=mode==="current"||multiple||exampleOnly||mode==="cold"||control;
+  const source=["nui 1",'import "./lib.nui" as lib',...(multiple?["module Draft() {"]:exampleOnly?["example {"]:[]),
+    "namespace G {","point A=coordinate(x:0,y:0)",
+    "point B=coordinate(x:50,y:0)","point Mid=coordinate(x:25,y:0)","instance I=lib::M()",
+    "line L=from(source:I.Edge)",...controlLines,"extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])",
+    "transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L,Dot:A])","move Work.Upper(from:A,to:Mid)",...(control?["}"]:[]),
+    "}",...(multiple?["}","instance One=Draft()","instance Two=Draft()"]:exampleOnly?["}","point Printer=coordinate(x:3,y:4)","group GP=[Printer]"]:["group GP=G::*"]),
+    "layout Printed {",multiple?"place One(at:(0,0))":"place GP(at:(0,0))","}",
+    "print S(layout:Printed,layers:[default],paper:a4,orientation:portrait,overlap:0)"].join("\n");
+  const library="nui 1\nexport module M() {\nline Edge=segment(start:(0,0),end:(50,0))\nexport { Edge }\n}";
+  await writeFile(path,source);await writeFile(dependency,library);
+  const doc=documentFor(path,"file://"+path,source);doc.languageId="nui";
+  const editor=editorFor(doc),native=doc as unknown as vscode.TextDocument;
+  const host=createVscodeModuleMultiDocumentHost();
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  mocks.evaluateRust=rust.evaluateInput;
+  const context=setup(false,editor,[doc],undefined,()=>host.start());
+  try{
+    const graph=await vi.waitFor(()=>{
+      const state=host.diagnosticsStateFor(native);
+      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing saved graph");
+      expect(state.snapshot.diagnostics).toEqual([]);return state.snapshot;
+    });
+    const compiled=graph.compiled!;
+    const elements=compiled.document!.elements;
+    const expectedIds=(name:string)=>elements.filter(element=>element.name===name).map(element=>element.id);
+    for(const part of ["Lower","Upper","Copy","Dot"])expect(expectedIds(part)).toHaveLength(multiple?2:1);
+    const focus=(part:string)=>{
+      mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+      const at=doc.positionAt(source.indexOf(part+":")+1);
+      editor.selection={anchor:at,active:at,start:at,end:at};editor.selections=[editor.selection];
+    };
+    const output=openOutputPreviewPanelFor(editor),receiveOutput=messageHandlerFor(output);
+    await receiveOutput({type:"webviewReady"});
+    await receiveOutput({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+    const outputMessages=()=>output.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage);
+    if(mode==="current"||multiple||control)for(const part of ["Lower","Upper","Copy","Dot"]){
+      focus(part);const before=outputMessages().length;await commandHandlerFor("nuinuiCAD.revealInOutputPreview")!();
+      const req=await vi.waitFor(()=>{
+        const message=outputMessages().slice(before).find(m=>m.type==="outputPreviewReveal");
+        if(!message)throw Error("Missing exact printed part");return message;
+      });
+      expect(req).toMatchObject({runtimeTarget:{runtimeElementIds:expectedIds(part)}});
+    }
+    if(exampleOnly){
+      focus("Upper");const before=outputMessages().length,errors=mocks.showErrorMessage.mock.calls.length;
+      await commandHandlerFor("nuinuiCAD.revealInOutputPreview")!();
+      expect(outputMessages().slice(before).filter(m=>m.type==="outputPreviewReveal")).toEqual([]);
+      expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(errors);
+    }
+    if(mode==="stale-output"){
+      focus("Dot");const before=outputMessages().length;
+      await writeFile(dependency,library.replace("(50,0)","(60,0)"));
+      await commandHandlerFor("nuinuiCAD.revealInOutputPreview")!();
+      expect(outputMessages().slice(before).filter(m=>m.type==="outputPreviewReveal")).toEqual([]);
+      expect(doc.getText()).toBe(source);return;
+    }
+    if(mode==="cold"){
+      focus("Upper");
+      await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+    }
+    const canvas=mode==="cold"?await vi.waitFor(()=>{const open=mocks.panels.find(panel=>panel.viewType==="nuinuiCAD.canvas");
+      if(!open)throw Error("Reveal did not open Canvas");return open;}):openPanelFor(editor),receive=messageHandlerFor(canvas);
+    await receive({type:"webviewReady"});
+    await receive({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+    const messages=()=>canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage);
+    if(mode==="cold") {
+      const request=await vi.waitFor(()=>{
+        const message=messages().find(m=>m.type==="canvasNavigationRequest");
+        if(!message)throw Error("Missing cold navigation");return message;
+      });
+      expect(request).toMatchObject({runtimeProjection:{candidates:expectedIds("Upper"),ownerCandidates:[]}});
+    }
+    const publication=await vi.waitFor(()=>{
+      const p=messages().findLast(m=>m.type==="multiDocumentGraphPublication"&&m.status==="current"&&m.canvasRuntime);
+      if(!p||p.type!=="multiDocumentGraphPublication"||p.status!=="current"||!p.canvasRuntime)throw Error("Missing Canvas graph");
+      return p;
+    });
+    const prepared=publication.canvasRuntime!.preparedRustEvaluation;
+    expect(prepared.rustEligible).toBe(true);
+    await receive({type:"rustEvaluationRequest",id:3084,input:prepared.input,canvasGraphIdentity:{
+      hostDocumentUri:String(publication.graph.rootDocumentId),documentVersion:doc.version,
+      graphRevision:publication.graph.revision,sourceRevision:publication.graph.rootSource.sourceRevision}});
+    const evaluated=await vi.waitFor(()=>{
+      const message=messages().find(m=>m.type==="rustEvaluationResponse"&&m.id===3084);
+      if(message?.type!=="rustEvaluationResponse")throw Error("Missing native response");return message;
+    });
+    const evaluation=evaluationPayloadToResult(evaluated.payload as EvaluationPayload);
+    expect(evaluation.errors).toEqual([]);
+    const {runtimeOccurrenceIdsFor}=await import("../../src/model/runtimeOccurrence");
+    const {canvasPresentationEligibleElementIds}=await import("../../src/geometry/canvasDrawingBounds");
+    const {projectCanvasLayerPresentation}=await import("../../src/model/canvasLayerPresentation");
+    const rows=evaluation.forGroupGeneratedRows??[],elementById=new Map(elements.map(row=>[row.id,row]));
+    const evaluatedIds=(part:string)=>loop?rows.filter(row=>expectedIds(part).includes(row.templateElementId)).map(row=>{
+      expect(runtimeOccurrenceIdsFor(elementById.get(row.templateElementId)!,elementById,row)).not.toBeNull();
+      return row.generatedElementId;
+    }):inactive?[]:expectedIds(part);
+    for(const part of ["Lower","Upper","Copy","Dot"]){
+      const ids=evaluatedIds(part);
+      expect(ids).toHaveLength(inactive?0:(multiple?2:1)*(loop&&mode!=="loop-one"?2:1));
+      for(const id of ids)expect(evaluation.computedGeometry.has(id)).toBe(true);
+    }
+    for(const id of evaluatedIds("Upper"))expect(evaluation.computedGeometry.get(id)).toMatchObject({start:{x:50,y:0},end:{x:75,y:0}});
+    for(const id of evaluatedIds("Dot"))expect(evaluation.computedGeometry.get(id)).toMatchObject({x:50,y:0});
+    if(multiple||control){
+      const {buildOutputPlan}=await import("../../src/output/outputCore");
+      const {resolveOutputPreviewReveal}=await import("../../src/output/outputPreviewReveal");
+      if(!isLastGoodDslDocument(compiled))throw Error("Missing compiled output");
+      const plan=buildOutputPlan({compiledDocument:compiled,output:compiled.document.printOutputs[0]!,evaluation});
+      for(const name of ["Upper","Copy"]){
+        const ids=expectedIds(name);
+        const target=outputMessages().find(m=>m.type==="outputPreviewReveal"&&
+          m.runtimeTarget?.kind==="geometry"&&m.runtimeTarget.runtimeElementIds.includes(ids[0]!));
+        if(target?.type!=="outputPreviewReveal"||!target.runtimeTarget)throw Error("Missing registered output target");
+        const revealed=resolveOutputPreviewReveal({target:target.runtimeTarget,elements,plans:[plan],selectedOutputKey:null});
+        if(inactive){expect(revealed).toEqual({status:"failed",reason:"no-containing-output"});continue;}
+        expect(revealed.status).toBe("resolved");
+        if(revealed.status!=="resolved")throw Error("No printed target");
+        const drawn=loop?rows.filter(row=>row.templateElementId===ids[0]).map(row=>row.generatedElementId):[ids[0]];
+        expect([...new Set(revealed.highlightedDrawables.map(row=>row.elementId))]).toEqual(drawn);
+      }
+    }
+    if(positive)for(const part of ["Lower","Upper","Copy","Dot"]){
+      focus(part);const before=messages().length;await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+      const req=await vi.waitFor(()=>{
+        const message=messages().slice(before).find(m=>m.type==="canvasNavigationRequest");
+        if(!message)throw Error("Missing exact Canvas part");return message;
+      });
+      expect(req).toMatchObject({runtimeProjection:{candidates:expectedIds(part),ownerCandidates:[]}});
+      const {isDslRevealRuntimeSemanticProjection}=await import("@nuinuicad/nui-language");
+      const {queryDslCanvasRevealRuntimeSemantic}=await import("../../src/dsl/dslCanvasRevealRuntime");
+      if(req.type!=="canvasNavigationRequest"||req.sourceTarget?.kind!=="semantic"||
+        !("runtimeProjection" in req)||!isDslRevealRuntimeSemanticProjection(req.runtimeProjection))throw Error("Missing exact semantic navigation");
+      const layers=projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation,moduleMaterialization:compiled.moduleMaterialization,sourceVisibility:true});
+      const eligible=canvasPresentationEligibleElementIds({elements,evaluation,showCanvasPoints:true,canvasLayerPresentation:layers});
+      const presentation={elements,effectiveVisibleElementIds:eligible,effectiveEnabledElementIds:eligible,selectionEligibleElementIds:eligible};
+      const result=queryDslCanvasRevealRuntimeSemantic(req.sourceTarget,req.runtimeProjection,presentation);
+      // Loop instances are read-only generated occurrences, not ordinary
+      // Canvas selection IDs. No ordinal or sibling can substitute for them.
+      if(inactive||loop)expect(result).toEqual({status:"failed",reason:"no-revealable-runtime-target"});
+      else expect(result).toMatchObject({status:"resolved",runtimeElementIds:expectedIds(part),degradations:[]});
+      expect(queryDslCanvasRevealRuntimeSemantic(req.sourceTarget,req.runtimeProjection,
+        {...presentation,effectiveVisibleElementIds:new Set([...eligible].filter(id=>!expectedIds(part).includes(id)))}))
+        .toEqual({status:"failed",reason:"no-revealable-runtime-target"});
+    }else{
+      focus("Upper");
+      const before=messages().length,errors=mocks.showErrorMessage.mock.calls.length;
+      if(mode==="stale-saved")await writeFile(dependency,library.replace("(50,0)","(60,0)"));
+      else {
+        const verify=host.verifySavedPickGraph.bind(host);
+        vi.spyOn(host,"verifySavedPickGraph").mockImplementationOnce(async (...args)=>{
+          const fence=await verify(...args);focus("Dot");return fence;
+        });
+      }
+      await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+      await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(errors));
+      expect(messages().slice(before).filter(m=>m.type==="canvasNavigationRequest")).toEqual([]);
+    }
+    expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
+  }finally{
+    for(const subscription of context.subscriptions)subscription.dispose();
+    await rust.dispose();await rm(folder,{recursive:true,force:true});
+  }
+}));
