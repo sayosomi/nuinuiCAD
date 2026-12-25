@@ -3986,10 +3986,12 @@ export const evaluateElements = (
           ...(moduleDemand?{allowsCarrySeed:(id:BindingId)=>moduleDemand.allowsCarrySeed(carryRuntimeOwner,id),allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,id)}:{}),
           ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {frameReceipt:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation,sourceEndpoint?:string)=>
             moduleDemand.carryFrameReceipt(carryRuntimeOwner,ordinal,evaluate,sourceEndpoint)}:{}),
-          onDemandedBindingFailure:binding=>{
+          onDemandedBinding:(binding, failed)=>{
             const owner=moduleDemand?.bindingOwner(binding);
-            const call=owner&&rowByTemplateId.get(owner);
-            if(call)failedGeneratedCalls.add(call.generatedElementId);
+            const call = owner && childAncestorElementIdMap.get(owner);
+            if (!call) return;
+            actualReads?.linkLocalToCall(binding, call);
+            if (failed) failedGeneratedCalls.add(call);
           },
           ordinaryFrameDemand:evaluate=>frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate),
           frameDemands:moduleDemand?.frameDemands(carryRuntimeOwner)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
@@ -5464,6 +5466,7 @@ export const evaluateElements = (
     : captureModuleBases();
   const captureModuleBases = () => {
     for (const snapshot of instanceSnapshots) {
+      if (templateDescendantIds.has(snapshot.instanceId) && moduleDemand?.sparseInstanceIds.has(snapshot.instanceId)) continue;
       if (capturedInstanceIds.has(snapshot.instanceId)||(moduleDemand&&!moduleDemand.requestsInstance(snapshot.instanceId))) continue;
       if (!evaluatedElementIds.has(snapshot.instanceId) ||
           !snapshot.descendantIds.every((id) => evaluatedElementIds.has(id)) ||
@@ -5792,6 +5795,24 @@ export const evaluateElements = (
     const pending = [...failedModuleInstanceIds].filter(id => moduleDemand.sparseInstanceIds.has(id))
       .map(id => `module-occurrence:module-occurrence:${id}`);
     const readers = new Map<string, Set<string>>();
+    // Generated calls have no document-wide completion. Seed the same
+    // withdrawal walk with concrete calls and their executed members.
+    const failures = new Set([...failedGeneratedCalls, ...errors.map(error => error.elementId)]);
+    for (const row of forGroupGeneratedRows) {
+      if (!failures.has(row.generatedElementId)) continue;
+      for (const snapshot of instanceSnapshots) {
+        if (!moduleDemand.sparseInstanceIds.has(snapshot.instanceId) ||
+            (snapshot.instanceId !== row.templateElementId && !snapshot.descendantIds.includes(row.templateElementId))) continue;
+        const call = forGroupGeneratedRows.find(candidate => candidate.templateElementId === snapshot.instanceId &&
+          moduleDemand.inOccurrence(row, candidate));
+        if (!call) continue;
+        pending.push(`element:${call.generatedElementId}`);
+        for (const member of forGroupGeneratedRows) {
+          if (snapshot.descendantIds.includes(member.templateElementId) && moduleDemand.inOccurrence(member, call))
+            pending.push(`element:${member.generatedElementId}`);
+        }
+      }
+    }
     if (pending.length) {
       const versionBindings = new Map(options.bindingVersions?.versions.map(v => [`version:${v.id}`, v.bindingId]));
       const memberOwners = new Map(instanceSnapshots.filter(s => moduleDemand.sparseInstanceIds.has(s.instanceId))
@@ -5810,43 +5831,24 @@ export const evaluateElements = (
       }
     }
     const graph=options.typedDependencyGraph;
-    const withdraw=(pending:string[],visited:Set<string>,documentScope:boolean)=>{
+    const withdraw=(pending:string[],visited:Set<string>)=>{
       while (pending.length) {
         const key = pending.pop()!;
         if (visited.has(key)) continue;
         visited.add(key);
-        if (documentScope) for (const id of readers.get(key) ?? []) pending.push(id);
+        for (const id of readers.get(key) ?? []) pending.push(id);
         for (const edge of graph.reverseByEndpointId.get(key) ?? []) {
-          if (!graphEdgeIsActive(edge) || (documentScope && !moduleDemand.allowsWithdrawalEndpoint(edge.from))) continue;
+          if (!graphEdgeIsActive(edge) || !moduleDemand.allowsWithdrawalEndpoint(edge.from)) continue;
           const source = edge.from;
           pending.push(typedDependencyEndpointId(source));
-          if (documentScope && source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
+          if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
           if (source.kind === "geometry-stage" || source.kind === "style-property" || source.kind === "transformation-recipe")
             pending.push(`element:${source.ownerId}`);
         }
       }
     };
-    withdraw(pending,withdrawnEndpoints,true);
+    withdraw(pending,withdrawnEndpoints);
     const withdrawnIds = new Set([...withdrawnEndpoints].filter(key => key.startsWith("element:")).map(key => key.slice("element:".length)));
-    // A generated call has a distinct failure boundary at each occurrence.
-    // Never promote its template ID to the document-wide failure set.
-    const failedGenerated=new Set(errors.map(error=>error.elementId));
-    for(const row of forGroupGeneratedRows){
-      if(!failedGenerated.has(row.generatedElementId)&&!failedGeneratedCalls.has(row.generatedElementId))continue;
-      for(const snapshot of instanceSnapshots){
-        if(!moduleDemand.sparseInstanceIds.has(snapshot.instanceId)||(snapshot.instanceId!==row.templateElementId&&!snapshot.descendantIds.includes(row.templateElementId)))continue;
-        const occurrence=forGroupGeneratedRows.find(candidate=>candidate.templateElementId===snapshot.instanceId&&
-          moduleDemand.inOccurrence(row,candidate));
-        if(!occurrence)continue;
-        const visited=new Set<string>();
-        withdraw([`module-occurrence:module-occurrence:${snapshot.instanceId}`],visited,false);
-        for(const candidate of forGroupGeneratedRows){
-          if(moduleDemand.inOccurrence(candidate,occurrence)&&
-             (visited.has(`element:${candidate.templateElementId}`)||snapshot.descendantIds.includes(candidate.templateElementId)))
-            withdrawnIds.add(candidate.generatedElementId);
-        }
-      }
-    }
     for (const id of [...withdrawnIds].sort()) {
       if (computedGeometry.delete(id)) {
         errors.push({elementId:id,elementName:runtimeElementsById.get(id)?.name??id,missingDependencyId:id,message:"参照先の計算専用Moduleが評価できません。"});
@@ -6127,17 +6129,34 @@ export const evaluateElements = (
   // the spent budget, but publish no values from an unavailable owner.
   const publishLoop = (result: LocalLoopInspectionResult): LocalLoopInspectionResult => {
     const id = result.selector.moduleInstanceId;
-    return id && moduleDemand?.sparseInstanceIds.has(id) && unavailableModuleSnapshots.some(snapshot => snapshot.instanceId === id)
-      ? { ...result, failed: true, rows: [] } : result;
+    if (!id || !moduleDemand?.sparseInstanceIds.has(id)) return result;
+    if (unavailableModuleSnapshots.some(snapshot => snapshot.instanceId === id))
+      return { ...result, failed: true, rows: [] };
+    const failed = forGroupGeneratedRows.filter(row => row.templateElementId === id &&
+      withdrawnEndpoints.has(`element:${row.generatedElementId}`));
+    if (!failed.length) return result;
+    return { ...result, failed: true, rows: result.rows.filter(row => !failed.some(call =>
+      call.occurrencePath.every((step, index) => step.iterationIndex === row.path?.[index]?.ordinal))) };
   };
   if (localLoopInspectionResult) localLoopInspectionResult = publishLoop(localLoopInspectionResult);
   const moduleLoopInspectionBatchResult = batchCapture?.finish();
   if (moduleLoopInspectionBatchResult && moduleDemand) {
     const batch = moduleLoopInspectionBatchResult;
+    let generatedSite = 0;
     batch.results = batch.results.map(child => {
       const published = publishLoop(child);
-      if (published !== child && !child.selector.ancestor && batch.siblingGroup) {
-        batch.siblingGroup.terminals[0].retained = 0;
+      const site = child.selector.ancestor ? ++generatedSite : 0;
+      if (published !== child && batch.siblingGroup) {
+        batch.siblingGroup.terminals[site]!.retained = published.rows.length;
+        if (site) {
+          const retained = new Map<number, number>();
+          for (const row of published.rows) {
+            const ordinal = row.path![0]!.ordinal;
+            retained.set(ordinal, (retained.get(ordinal) ?? 0) + 1);
+          }
+          batch.siblingGroup.perOuter = batch.siblingGroup.perOuter.map(([a,b,c,d], i) =>
+            site === 1 ? [a, retained.get(i) ?? 0, c, d] : [a, b, c, retained.get(i) ?? 0]);
+        }
       }
       return published;
     });

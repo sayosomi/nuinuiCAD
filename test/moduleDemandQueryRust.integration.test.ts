@@ -443,6 +443,24 @@ point Safe=offset(from:J.P,dx:3,dy:0)`,
     expected: { Read: [undefined,2,11,12], Other: [undefined,2,2,1.5] }
   },
   {
+    name: "nested local alias and unselected sibling at repeated inner ordinal",
+    module: `module M(x:number){
+ const Good:number=x
+ point Bad=coordinate(x:1/(x-10),y:0)
+ export {Good,Bad}
+}`,
+    body: `for j in range(min:0,max:1,step:1){
+ const instance I=M(x:i*10+j)
+ const Local:number=I.Good
+ point Read=coordinate(x:Local,y:0)
+ const Choice:number=if (j==0) { 8 } else { Local }
+ point Safe=coordinate(x:Choice,y:0)
+ point Other=offset(from:I.Bad,dx:1,dy:0)
+}`,
+    failure: "[j=0] Bad",
+    expected: { Read: [0,1,undefined,11], Safe: [8,1,8,11] }
+  },
+  {
     name: "failed scalar export",
     body: `${readBoth}
 point Fails=coordinate(x:I.Wrong,y:0)`,
@@ -583,5 +601,138 @@ ${reader ? "point Reader=offset(from:One.Broken,dx:1,dy:0)" : ""}`;
     expect(after?.evaluation.computedGeometry).toEqual(before?.evaluation.computedGeometry);
     expect(after?.evaluation.errors).toEqual(before?.evaluation.errors);
     if (!reader) expect(after?.evaluation.errors).toEqual([]);
+  } finally { service.dispose(); }
+});
+
+it.each([0,1].flatMap(fail => [true,false].flatMap(selected =>
+  ["I.P#x", "I.Good"].map(expression => ({fail,selected,expression})))))(
+  "#2941 generated atomic failure $fail selected $selected $expression", async ({fail,selected,expression}) => {
+  const source = `nui 1
+module M(x:number){
+ point P=coordinate(x:x,y:0)
+ point Bad=coordinate(x:1/(x-${fail}),y:0)
+ const Good:number=x
+ export {P,Bad,Good}
+}
+for i in range(min:0,max:1,step:1){
+ const instance I=M(x:i)
+ point Direct=offset(from:I.P,dx:1,dy:0)
+ point Other=offset(from:I.Bad,dx:1,dy:0)
+ const Local:number=if (i==${selected ? fail : 1-fail}) { ${expression} } else { 9 }
+ const Alias:number=Local
+ point Read=coordinate(x:Alias,y:0)
+}
+point Zero=coordinate(x:Read[0]#x,y:0)
+point One=coordinate(x:Read[1]#x,y:0)
+point Down=offset(from:Direct[${fail}],dx:1,dy:0)
+point Next=offset(from:Down,dx:1,dy:0)
+const Selected:number=Read[${fail}]#x
+point Via=coordinate(x:Selected+1,y:0)
+point Ignore=coordinate(x:if (1>0) { 17 } else { Selected },y:0)`;
+  const compiled = compileFreshCanonicalText(source,true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  const native = await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  for (const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",native]] as const) {
+    const id = (name:string) => elements.find(element=>element.name===name)!.id;
+    const x = (key:string) => (result.computedGeometry.get(key) as {x:number}|undefined)?.x;
+    expect.soft(result.errors.map(error=>error.elementName),engine).toContain(`[i=${fail}] Bad`);
+    expect.soft(result.errors.some(error=>error.elementName.startsWith(`[i=${1-fail}]`)),engine).toBe(false);
+    const expected = [0,1].map(i=>i===(selected ? fail : 1-fail) ? i===fail ? undefined : i : 9);
+    expect.soft(result.forGroupGeneratedRows.filter(row=>row.templateElementId===id("Read")).map(row=>x(row.generatedElementId)),engine).toEqual(expected);
+    const alias = compiled.bindingAnalysis!.catalog.bindings.find(binding=>binding.name==="Alias")!.id;
+    expect.soft([...result.computedScalarBindingVersions!.values()].some(version=>
+      version.bindingId===alias && version.evaluation?.status==="ok"),engine).toBe(expected[1]!==undefined);
+    expect.soft(x(id("Via")),engine).toBe(selected ? undefined : 10);
+    expect.soft(x(id("Ignore")),engine).toBe(17);
+    expect.soft(["Zero","One","Down","Next"].map(name=>x(id(name))),engine).toEqual([...expected,undefined,undefined]);
+  }
+});
+
+it.each([false,true].flatMap(binder=>[false,true].map(sibling=>({binder,sibling}))))(
+  "#2941 generated atomic inspection binder=$binder sibling=$sibling", async ({binder,sibling}) => {
+  const source = `nui 1
+module Mark(tag:number,bad:number){
+ for k in range(min:0,max:1,step:1){
+  const selected:number=k+tag
+ }
+ point Broken=coordinate(x:bad,y:0)
+ export {Broken}
+}
+const instance One=Mark(tag:20,bad:0)
+for i in range(min:0,max:1,step:1){
+ const instance Two=Mark(tag:10+i,bad:1/i)
+ point Reader=offset(from:Two.Broken,dx:1,dy:0)
+ ${sibling ? "instance Three=Mark(tag:30+i,bad:0)" : ""}
+}`;
+  const compiled = compileFreshCanonicalText(source,true,true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  const caret = binder ? {line:2,character:5} : {line:3,character:9};
+  const instances = queryDslLocalModuleRangeConstInstances(compiled,caret)!.map(localLoopInspectionSelectorFor);
+  const options = {...buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}),
+    moduleLoopInspectionBatchSelector:parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances})!,
+    calculationOnlyQueryEndpointIds:calculationOnlyLoopEndpoints(compiled,instances)!};
+  const elements = compiled.document.elements;
+  const native = await evaluatePreparedRust(prepareRustEvaluation(elements,options),rust.evaluateInput);
+  for (const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",native]] as const) {
+    const batch = result.moduleLoopInspectionBatchResult!;
+    const expected = binder ? [[0,1],[0,1]] : [[20,21],[11,12]];
+    if (sibling) expected.push(binder ? [0,1,0,1] : [30,31,31,32]);
+    expect.soft(batch.results.map(child=>child.rows.map(row=>row.value.value)),engine).toEqual(expected);
+    expect.soft(batch.failed,engine).toBe(true);
+    expect.soft(batch.results[1]!.rows.map(row=>row.path![0]!.ordinal),engine).toEqual([1,1]);
+    expect.soft(batch.results.map(child=>child.failed),engine).toEqual(sibling ? [false,true,false] : [false,true]);
+  }
+});
+
+it("#2941 generated atomic query-only failure leaves ordinary geometry intact", async () => {
+  const source = `nui 1
+module Mark(tag:number){
+ for k in range(min:0,max:1,step:1){
+  const selected:number=1/(k+tag)
+ }
+ point P=coordinate(x:tag,y:0)
+ export {P}
+}
+const instance One=Mark(tag:2)
+for i in range(min:0,max:1,step:1){
+ const instance Two=Mark(tag:i)
+ point Reader=offset(from:Two.P,dx:1,dy:0)
+}`;
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  expect(compiled.diagnostics).toEqual([]);
+  const caret = {line:3,character:9};
+  const instances = queryDslLocalModuleRangeConstInstances(compiled,caret)!.map(localLoopInspectionSelectorFor);
+  const selector = parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances})!;
+  const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  const elements = compiled.document.elements;
+  const reader = elements.find(element=>element.name==="Reader")!.id;
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner:{get:()=>({request:rust.evaluateInput})} as never,isDocumentCurrent:()=>true
+  });
+  const request = {documentKey:"file:///atomic.nui",documentVersion:1,session,
+    source:{sourceRevision:session.getSourceRevision(),normalizedSource:source}};
+  try {
+    const before = await service.evaluateCurrent(request);
+    const query = await service.evaluateCurrent({...request,moduleLoopInspection:{caret,selector}});
+    expect(query?.source).toBe("rust");
+    expect(await service.evaluateCurrent(request)).toEqual(before);
+    const reference = evaluateElements(elements,{...options,moduleLoopInspectionBatchSelector:selector,
+      calculationOnlyQueryEndpointIds:calculationOnlyLoopEndpoints(compiled,instances)!});
+    for (const [engine,ordinary,inspection] of [["TS",evaluateElements(elements,options),reference],
+      ["Rust",before!.evaluation,query!.evaluation]] as const) {
+      const points = (evaluation:typeof reference) => evaluation.forGroupGeneratedRows
+        .filter(row=>row.templateElementId===reader).map(row=>evaluation.computedGeometry.get(row.generatedElementId));
+      expect(ordinary.errors,engine).toEqual([]);
+      expect(points(ordinary),engine).toEqual([1,2].map(x=>expect.objectContaining({x})));
+      expect.soft(points(inspection),engine).toEqual([undefined,expect.objectContaining({x:2})]);
+      expect.soft(inspection.moduleLoopInspectionBatchResult!.results.map(child=>child.rows.map(row=>row.value.value)),engine)
+        .toEqual([[0.5,1/3],[1,0.5]]);
+    }
   } finally { service.dispose(); }
 });

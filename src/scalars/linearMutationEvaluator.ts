@@ -88,7 +88,7 @@ export type ForGroupExecutionStatement = {
 };
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
-  onDemandedBindingFailure?:(binding:BindingId)=>void;
+  onDemandedBinding?: (binding: BindingId, failed: boolean) => void;
   ordinaryFrameDemand?:(evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>ReadonlySet<string>|undefined;
   frameDemands?:ReadonlyMap<number,ReadonlySet<string>>;
   activeBindingPrerequisites?: (
@@ -707,7 +707,7 @@ export const createIncrementalLinearMutationEvaluator = (
             else ordered.push(version);
           }
         }
-        if ((!ordinaryFrame && !reachesInput) || !ordered.length) return;
+        if ((!ordinaryFrame && !ordinaryDemand && !reachesInput) || !ordered.length) return;
         for (const version of ordered) executeOnce(version, frame);
         if (!blocked.size && !adjacency.get(endpointId)?.pending) return;
       }
@@ -728,7 +728,10 @@ export const createIncrementalLinearMutationEvaluator = (
       while (versionIndex < loopVersions.length && loopVersions[versionIndex].sourceOrder < sourceOrder) {
         const version = loopVersions[versionIndex];
         versionIndex += 1;
-        if (executed.has(version.id)||(frameDemands&&!frameDemands.get(activeIterationIndex)?.has(`binding:${version.bindingId}`))) continue;
+        // Indexed readers may request a subset of an ordinary frame. They
+        // cannot narrow the bindings needed by the frame's own readers.
+        if (executed.has(version.id) || (!ordinaryDemand && frameDemands &&
+            !frameDemands.get(activeIterationIndex)?.has(`binding:${version.bindingId}`))) continue;
         if(recordActualFrameReceipt(frame,version.sourceOrder,`binding:${version.bindingId}`))return false;
         prepareFrameInputs(`binding:${version.bindingId}`, version.sourceOrder, frame);
         executeOnce(version, frame);
@@ -850,10 +853,11 @@ export const createIncrementalLinearMutationEvaluator = (
             if(!key.startsWith("binding:"))continue;
             const id=key.slice("binding:".length);
             const value=_frame.read(id);
-            if(typeof value!=="number"&&value?.status==="error")plan.onDemandedBindingFailure?.(id);
+            if (value && typeof value !== "number") plan.onDemandedBinding?.(id, value.status === "error");
           }
         }
-        if (context.statement.templateElementId&&(!frameDemands||frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
+        if (context.statement.templateElementId && (ordinaryDemand || !frameDemands ||
+            frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
           prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);
       });

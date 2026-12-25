@@ -895,6 +895,7 @@ impl ScalarMutationResolver<'_> {
         branch_selections: &HashMap<String, String>,
         loop_bindings: &HashMap<String, usize>,
         ordinary_frame: Option<&HashSet<String>>,
+        ordinary_loop: bool,
         has_inputs: bool,
         executed: &mut HashSet<usize>,
         endpoint_id: String,
@@ -995,7 +996,8 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
             }
-            if (ordinary_frame.is_none() && !reaches_input) || ordered.is_empty() {
+            if (!ordinary_loop && ordinary_frame.is_none() && !reaches_input) || ordered.is_empty()
+            {
                 break;
             }
             for index in ordered {
@@ -1092,14 +1094,16 @@ impl ScalarMutationResolver<'_> {
                 request.set_ordered_const_proof(proven);
             }
         }
-        let ordinary_frame = module_demand.is_some() && frame_demands.is_none();
+        // Ordinary loops also need forward local prerequisites when the
+        // sparse call is outside the loop and has no per-frame projection.
+        let ordinary_loop = module_demand.is_some() && frame_demands.is_none();
         let has_inputs = loop_versions.iter().any(|&index| {
             self.program.versions[index]
                 .binding_id
                 .starts_with("binding:numeric-construction-input:")
         });
         let loop_bindings: HashMap<String, usize> =
-            if dependency_graph.is_some() && (ordinary_frame || has_inputs) {
+            if dependency_graph.is_some() && (ordinary_loop || has_inputs) {
                 loop_versions
                     .iter()
                     .map(|&index| (self.program.versions[index].binding_id.clone(), index))
@@ -1364,16 +1368,17 @@ impl ScalarMutationResolver<'_> {
                         self.module_binding_is_sparse(binding)
                             && !endpoints.contains(&format!("binding:{binding}"))
                     })
-                    || frame_demands.is_some_and(|frames| {
-                        !frames
-                            .get(&context.iteration_index)
-                            .is_some_and(|endpoints| {
-                                endpoints.contains(&format!(
-                                    "binding:{}",
-                                    self.program.versions[version_index_in_program].binding_id
-                                ))
-                            })
-                    })
+                    || ordinary_frame.is_none()
+                        && frame_demands.is_some_and(|frames| {
+                            !frames
+                                .get(&context.iteration_index)
+                                .is_some_and(|endpoints| {
+                                    endpoints.contains(&format!(
+                                        "binding:{}",
+                                        self.program.versions[version_index_in_program].binding_id
+                                    ))
+                                })
+                        })
                 {
                     continue;
                 }
@@ -1387,6 +1392,7 @@ impl ScalarMutationResolver<'_> {
                         branch_selections,
                         &loop_bindings,
                         ordinary_frame.as_ref(),
+                        ordinary_loop,
                         has_inputs,
                         &mut executed,
                         endpoint,
@@ -1452,16 +1458,19 @@ impl ScalarMutationResolver<'_> {
                 context.statement,
             ) {
                 let endpoint = format!("element:{template_element_id}");
-                if frame_demands.map_or(true, |frames| {
-                    frames
-                        .get(&context.iteration_index)
-                        .is_some_and(|endpoints| endpoints.contains(&endpoint))
-                }) {
+                if ordinary_frame.is_some()
+                    || frame_demands.map_or(true, |frames| {
+                        frames
+                            .get(&context.iteration_index)
+                            .is_some_and(|endpoints| endpoints.contains(&endpoint))
+                    })
+                {
                     self.prepare_frame_input_dependencies(
                         graph,
                         branch_selections,
                         &loop_bindings,
                         ordinary_frame.as_ref(),
+                        ordinary_loop,
                         has_inputs,
                         &mut executed,
                         endpoint,
