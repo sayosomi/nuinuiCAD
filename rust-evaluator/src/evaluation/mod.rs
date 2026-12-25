@@ -4343,8 +4343,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     }
                 }
                 if captured_instance_ids.contains(&snapshot.instance_id)
-                    || module_demand
-                        .is_some_and(|demand| !demand.requests_instance(&snapshot.instance_id))
+                    || module_demand.is_some_and(|demand| {
+                        !demand.requests_instance(&snapshot.instance_id)
+                            || (template_descendant_ids.contains(&snapshot.instance_id)
+                                && demand.is_sparse_instance(&snapshot.instance_id))
+                    })
                 {
                     continue;
                 }
@@ -5388,6 +5391,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         }
                         for owner in demand.expanded_frame_demand_owners() {
                             if completed_element_ids.remove(owner) {
+                                if let Some(journal) = state.schedule_journal.as_mut() {
+                                    journal.retire_demand_attempt(owner);
+                                }
                                 if let Some(index) = element_index_by_id.get(owner) {
                                     if !pending_indices.contains(index) {
                                         pending_indices.insert(0, *index);
@@ -6741,6 +6747,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         .as_ref()
                         .is_some_and(|demand| demand.has_frame_receipts())
                 {
+                    if let Some(journal) = state.schedule_journal.as_mut() {
+                        journal.retire_demand_attempt(&id);
+                    }
                     pending_indices.insert(0, index);
                     continue 'elements;
                 }
@@ -7352,7 +7361,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             failed_instance_ids
                 .iter()
                 .filter(|id| demand.is_sparse_instance(id))
-                .cloned(),
+                .map(|id| format!("module-occurrence:module-occurrence:{id}"))
+                .chain(
+                    demand
+                        .withdrawn_generated(&state)
+                        .into_iter()
+                        .map(|id| format!("element:{id}")),
+                ),
             &conditional_branch_selections,
             || demand.actual_readers(),
             |kind, id, owner| demand.allows_withdrawal_endpoint(kind, id, owner),
@@ -7983,6 +7998,109 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .as_ref()
         .and_then(|request| request.generated_legacy_result(&state));
 
+    // Preserve the capture budget even if final instance completion
+    // invalidates rows collected earlier in the same request.
+    let publish_loop = |result: &mut Value| {
+        let Some(id) = result["selector"]["moduleInstanceId"].as_str() else {
+            return false;
+        };
+        if !module_demand_execution
+            .as_ref()
+            .is_some_and(|demand| demand.is_sparse_instance(id))
+        {
+            return false;
+        }
+        let unavailable = unavailable_module_instance_ids.contains(id);
+        let failed = state
+            .for_group_generated_rows
+            .iter()
+            .filter(|row| {
+                row.template_element_id == id
+                    && withdrawn_endpoints
+                        .contains(&format!("element:{}", row.generated_element_id))
+            })
+            .collect::<Vec<_>>();
+        if !unavailable && failed.is_empty() {
+            return false;
+        }
+        result["failed"] = json!(true);
+        if let Some(rows) = result["rows"].as_array_mut() {
+            rows.retain(|row| {
+                !unavailable
+                    && !failed.iter().any(|call| {
+                        call.occurrence_path
+                            .iter()
+                            .enumerate()
+                            .all(|(index, step)| {
+                                row["path"][index]["ordinal"] == step.iteration_index
+                            })
+                    })
+            });
+        }
+        true
+    };
+    let mut local_loop_inspection_result = state
+        .local_loop_inspection
+        .take()
+        .and_then(local_loop_inspection::LocalLoopInspection::result);
+    if let Some(result) = &mut local_loop_inspection_result {
+        publish_loop(result);
+    }
+    let mut module_loop_inspection_batch_result = module_loop_inspection_batch
+        .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result);
+    if let Some(batch) = &mut module_loop_inspection_batch_result {
+        let mut generated_site = 0;
+        let mut group = batch.get_mut("siblingGroup").map(Value::take);
+        if let Some(results) = batch["results"].as_array_mut() {
+            for child in results.iter_mut() {
+                let site = if child["selector"].get("ancestor").is_some() {
+                    generated_site += 1;
+                    generated_site
+                } else {
+                    0
+                };
+                if !publish_loop(child) {
+                    continue;
+                }
+                let (Some(proof), Some(rows)) = (group.as_mut(), child["rows"].as_array()) else {
+                    continue;
+                };
+                proof["terminals"][site]["retained"] = json!(rows.len());
+                if site == 0 {
+                    continue;
+                }
+                // Only retained counts change. Attempts and node charges
+                // include the rows that were withdrawn at publication.
+                if let Some(counts) = proof["perOuter"].as_array_mut() {
+                    let mut retained = vec![0usize; counts.len()];
+                    for row in rows {
+                        if let Some(count) = row["path"][0]["ordinal"]
+                            .as_u64()
+                            .and_then(|i| retained.get_mut(i as usize))
+                        {
+                            *count += 1;
+                        }
+                    }
+                    for (outer, count) in counts.iter_mut().zip(retained) {
+                        outer[site * 2 - 1] = json!(count);
+                    }
+                }
+            }
+            batch["failed"] = json!(results.iter().any(|child| child["failed"] == true));
+        }
+        if let Some(group) = group {
+            batch["siblingGroup"] = group;
+        }
+    }
+
+    if let (Some(journal), Some(demand)) = (
+        state.schedule_journal.as_mut(),
+        module_demand_execution.as_ref(),
+    ) {
+        journal.demand_facts(None, None, &conditional_branch_selections);
+        demand.journal_frame_selections(journal);
+    }
+
     let mut dependency_activation_selections = conditional_branch_selections
         .into_iter()
         .filter(|(id, _)| !id.starts_with("module-index:"))
@@ -8049,11 +8167,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         computed_scalar_binding_versions,
         inspection_result,
         generated_legacy_range_inspection_result,
-        module_loop_inspection_batch_result: module_loop_inspection_batch
-            .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result),
-        local_loop_inspection_result: state
-            .local_loop_inspection
-            .and_then(local_loop_inspection::LocalLoopInspection::result),
+        module_loop_inspection_batch_result,
+        local_loop_inspection_result,
     }
 }
 

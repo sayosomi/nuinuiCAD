@@ -187,14 +187,19 @@ export const createCanvasReferenceCopyFeature = ({
     privateRefusal && current(privateRefusal) ? privateRefusal.generation : undefined;
   const isCurrent = (request: Invocation): boolean =>
     !retired && invocation === request && (request.proof.batch || proof === request.proof) && active() && proofIsCurrent(request.proof);
+  const graphFor = (candidate: Proof, identity: CanvasReferenceCopyIdentity) => {
+    if (identity.graph || identity.staleGraph) return identity.graph ?? identity.staleGraph;
+    if (!identity.localGraph) return;
+    const sourceScoped = !candidate.batch &&
+      [...candidate.leaves.values()].some(leaf => leaf.moduleDefinitionScope || leaf.ownExampleCoordinate || leaf.exampleTailScope);
+    return identity.generated || sourceScoped ? identity.localGraph : undefined;
+  };
   const awaitGraph = async (request: Invocation): Promise<boolean> => {
     try {
       const identities = request.proof.batch?.identities ?? [request.proof.identity];
       const validated = new Set<string>();
-      const sourceScoped = !request.proof.batch &&
-        [...request.proof.leaves.values()].some(leaf => leaf.moduleDefinitionScope || leaf.ownExampleCoordinate || leaf.exampleTailScope);
       for (const identity of identities) {
-        const graphBound = identity.graph || identity.staleGraph || ((identity.generated || sourceScoped) && identity.localGraph);
+        const graphBound = graphFor(request.proof, identity);
         if (graphBound) {
           const key = JSON.stringify([identity.hostDocumentUri, identity.documentVersion,
             "rootDocumentId" in graphBound ? graphBound.rootDocumentId : null,
@@ -271,19 +276,11 @@ export const createCanvasReferenceCopyFeature = ({
     const leaf = request.proof.leaves.get(message.leafKey);
     const batch = request.proof.batch;
     if (!leaf && !batch) return;
-    const { graph, localGraph, staleGraph } = request.proof.identity;
-    // A same-file Module or Example can still depend on saved imports. Check
-    // them again after the Webview confirms the selection generation.
-    const localModule = graph && graph.sourceDocumentId === graph.rootDocumentId && graph.instancePath.length === 1;
-    const sourceScoped = leaf?.ownExampleCoordinate || leaf?.moduleDefinitionScope || leaf?.exampleTailScope;
-    if (batch || localModule || staleGraph || (sourceScoped && (graph || localGraph))) {
-      // A replay of Confirmed cannot bypass the final asynchronous saved-source
-      // fence, and a rejected stale proof may not reach the OS clipboard.
-      request.phase = "finalizing";
+    // Claim confirmation before yielding, while keeping cancellation live.
+    request.phase = "finalizing";
+    if (batch || graphFor(request.proof, request.proof.identity)) {
       if (!await awaitGraph(request) || !isCurrent(request)) { finish(request); return; }
     }
-    // Consume before starting the OS write. The final Webview confirmation
-    // follows (never precedes) the asynchronous saved dependency check.
     invocation = null;
     writing = true;
     try {

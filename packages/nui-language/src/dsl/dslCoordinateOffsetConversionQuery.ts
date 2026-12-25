@@ -4,6 +4,7 @@ import { compileAuthoredSourceOperationCandidate } from "../document/sourceAutho
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
+import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import { constructionFor } from "./dslConstructions";
 import { parseDslCallStatement } from "./dslCallParser";
@@ -616,9 +617,41 @@ const projectRange = (from: number, to: number, edits: readonly CoordinateOffset
 const isLastGood = (compiled: CompiledDslDocument | null): compiled is LastGoodDslDocument =>
   !!compiled?.document && !!compiled.statementMap?.statementIdByStatementIndex && compiled.majorVersion === 1;
 
+// A scalar export seed and its local declaration share a runtime binding.
+// Compare both owners, accepting only the compiler's two exact catalog forms.
+const scalarExportEndpointKey = (compiled: LastGoodDslDocument) => {
+  const analysis = compiled.moduleSemanticAnalysis;
+  const context = compiled.moduleRuntimeContext;
+  const owners = new Map<string, { local: [string, number]; published: [string, number] }>();
+  for (const instance of analysis?.instances ?? []) {
+    if (instance.callerModuleDefinitionStatementId !== null || !instance.callee) continue;
+    const definition = context?.definitionFor(instance.callee.definitionIdentity)
+      ?? analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId);
+    if (!definition) continue;
+    const path = context?.runtimePathForInstance([], instance) ?? [instance.statementId];
+    for (const member of definition.exports) {
+      if (member.kind !== "scalar") continue;
+      owners.set(moduleScalarBindingIdFor(path, definition.statementId, member.exportedStatementId), {
+        local: [member.name, member.exportedStatementIndex],
+        published: [`${instance.name}::${member.name}`, instance.statementIndex]
+      });
+    }
+  }
+  return (endpoint: TypedDependencyEdge["to"]) => {
+    if (endpoint.kind !== "binding") return endpoint;
+    const owner = owners.get(endpoint.id);
+    const binding = compiled.bindingAnalysis?.catalog.bindingsById.get(endpoint.id);
+    if (!owner || binding?.name !== endpoint.name || binding.statementIndex !== endpoint.statementIndex ||
+        ![owner.local, owner.published].some(([name, index]) => name === endpoint.name && index === endpoint.statementIndex))
+      return endpoint;
+    return { kind: endpoint.kind, id: endpoint.id, ...owner };
+  };
+};
+
 const graphShape = (compiled: LastGoodDslDocument, owner: number, counterpart: number, coordinate: boolean, runtimeAnchor?: { id: string; path: readonly string[] }) => {
   const graph = compiled.typedDependencyGraph;
   if (!graph || graph.cycles.length) return null;
+  const endpointKey = scalarExportEndpointKey(compiled);
   const removed: TypedDependencyEdge[] = [];
   const kept: string[] = [];
   for (const edge of graph.edges) {
@@ -630,7 +663,7 @@ const graphShape = (compiled: LastGoodDslDocument, owner: number, counterpart: n
         !edge.reason && (edge.requiredness ?? "required") === "required" && !edge.activation) {
       removed.push(edge);
     } else {
-      kept.push(comparable({ kind: edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
+      kept.push(comparable({ kind: edge.kind, from: endpointKey(edge.from), to: endpointKey(edge.to), reason: edge.reason,
         requiredness: edge.requiredness ?? "required", activation: edge.activation }));
     }
   }

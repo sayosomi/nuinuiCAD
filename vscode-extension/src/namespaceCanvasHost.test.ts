@@ -12,7 +12,7 @@ import { referencePickBrowseTree,visibleReferencePickBrowseRows } from "../../sr
 import { navigateReferencePickTree } from "../../src/vscode/referencePickTreeNavigation";
 import { indexGeneratedCanvasSelection } from "../../src/model/generatedCanvasSelection";
 import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, canvasPartialExampleTailPublicLineCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { expect,it,vi } from "vitest";
 import { mocks,emitDocumentChange,commandHandlerFor,messageHandlerFor,openOutputPreviewPanelFor } from "./extensionTestFixture";
 import { setupNative } from "./extensionReferencePickNativeFixture";
@@ -422,10 +422,10 @@ it("C1 follow-up fixture: actual overlapped generated parts have their authored 
   },undefined,undefined,library,undefined,{namespaceTransition:true});
 });
 
-it("#2947 registered four operations share the same saved and generated fixture",withRegisteredHostProof(async()=>{
+const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end")=>{
   const {integratedRevealSource,integratedRevealLibrary}=await import("../../test/revealCopyIntegratedFixture");
   const raw=integratedRevealSource;
-  await setupNative(raw,raw.indexOf("source:A.Edge")+7,"A.Edge",async({currentCompleted,doc,editor,panel,replies,rust,patches})=>{
+  return setupNative(raw,raw.indexOf("source:A.Edge")+7,"A.Edge",async({currentCompleted,doc,editor,panel,replies,rust,patches,savedPath})=>{
     const compiled=await currentCompleted(raw);
     const elements=compiled.document.elements;
     const evaluation=evaluationPayloadToResult(await rust.evaluate(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
@@ -455,7 +455,7 @@ it("#2947 registered four operations share the same saved and generated fixture"
       ["from:Generated.LocalEdge#end",5,"::Generated.LocalEdge#end",generated.elementId],
       ["from:Tip",5,"Face::Tip",tip.elementId]
     ] as const;
-    for(const [token,offset,copy,id] of witnesses){
+    for(const [token,offset,copy,id] of replaceSavedFor ? [] : witnesses){
       caret(raw.lastIndexOf(token)+offset);
       const previous=replies().filter(message=>message.type==="canvasNavigationRequest").length;
       await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
@@ -491,6 +491,7 @@ it("#2947 registered four operations share the same saved and generated fixture"
       [railA,"A.Rail"],[railB,"B.Rail#end"],[rootTip,"Face::Tip"],[tip,"Face::Tip"],[a,null],[b,null]
     ] as const;
     for(const [index,[subject,copy]] of canvasCases.entries()){
+      if(replaceSavedFor && copy!==replaceSavedFor)continue;
       expect(subject).toBeDefined();
       const owner=sourceOwnerForRuntimeElementId(compiled,subject.elementId)!;
       expect(owner).toBeDefined();
@@ -515,13 +516,20 @@ it("#2947 registered four operations share the same saved and generated fixture"
       if(subject===tip)expect(leaf).toMatchObject({exampleTailScope:true});
       if(subject===rootTip)expect(leaf?.exampleTailScope).toBeUndefined();
       const before=mocks.writeReferenceClipboard.mock.calls.length;
+      const start=replies().length;
       await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
-      const open=replies().findLast(message=>message.type==="canvasReferenceCopyOpen");
+      const open=replies().slice(start).find(message=>message.type==="canvasReferenceCopyOpen");
       if(open?.type!=="canvasReferenceCopyOpen")throw Error("Missing registered Canvas copy invocation");
       await handle({...open,type:"canvasReferenceCopyLeaf",leafKey:leaf!.key});
+      expect(replies().slice(start)).toContainEqual(expect.objectContaining({
+        type:"canvasReferenceCopyConfirm",requestId:open.requestId,generation,leafKey:leaf!.key
+      }));
+      if(replaceSavedFor)writeFileSync(savedPath,integratedRevealLibrary.replace("dx:10","dx:20"));
       await handle({...open,type:"canvasReferenceCopyConfirmed",leafKey:leaf!.key});
-      expect(mocks.writeReferenceClipboard.mock.calls.slice(before)).toEqual([[copy]]);
+      expect(mocks.writeReferenceClipboard.mock.calls.slice(before)).toEqual(replaceSavedFor?[]:[[copy]]);
+      if(replaceSavedFor)return {source:doc.getText(),raw,patches};
     }
+    if(replaceSavedFor)throw Error("Missing saved Canvas copy case");
     // Output Preview uses the same fixture, actual registered command and
     // document-authoritative request; the exact placed runtime receipt is
     // independently evaluated from that request's offset and real Rust result.
@@ -550,6 +558,17 @@ it("#2947 registered four operations share the same saved and generated fixture"
       expect(revealed.highlightedDrawables.map(item=>item.elementId)).toEqual(id===a.elementId?[id,id]:[id]);
       await receiveOutput({type:"outputPreviewRevealResult",requestId:request.requestId,documentVersion:doc.version,status:"resolved",outputKey:revealed.outputKey});
     }
-    expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+    return {source:doc.getText(),raw,patches};
   },undefined,undefined,integratedRevealLibrary,undefined,{namespaceTransition:true});
+};
+
+it("#2947 registered four operations share the same saved and generated fixture",withRegisteredHostProof(async()=>{
+  const {source,raw,patches}=await runIntegratedFixture();
+  expect(source).toBe(raw);expect(patches).toEqual([]);
 }));
+
+// A detected change invalidates this Host's graph, so each race owns a fresh publication.
+it.each(["A.Rail","B.Rail#end"] as const)("#3070 rejects %s replaced after the Canvas confirmation request",async copy=>{
+  const {source,raw,patches}=await runIntegratedFixture(copy);
+  expect(source).toBe(raw);expect(patches).toEqual([]);
+});

@@ -677,12 +677,12 @@ impl LocalLoopInspection {
                 || instance == owner
                 || fields.contains_key("collection")
                 || (fields.contains_key("ancestor")
+                    && fields["selected"]["kind"] != "binder"
                     && fields.get("selected")?.get("valueType")?.as_str()? != "number")
                 || !matches!(
                     fields.get("selected")?.get("kind")?.as_str()?,
                     "const-name" | "const-expression" | "binder"
                 )
-                || (fields["selected"]["kind"] == "binder" && fields.contains_key("ancestor"))
             {
                 return None;
             }
@@ -2128,8 +2128,7 @@ impl ModuleLoopInspectionBatch {
         if generated_count == 2
             && (instances.len() != 3
                 || instances[1].get("ancestor").is_none()
-                || first["kind"] == "binder"
-                || first["valueType"] != "number")
+                || (first["kind"] != "binder" && first["valueType"] != "number"))
         {
             return None;
         }

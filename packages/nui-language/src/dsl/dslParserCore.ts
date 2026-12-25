@@ -77,7 +77,7 @@ import {
   parseModifierVisibleValue,
   parseModifierWidthValue
 } from "./dslModifierAuthoring";
-import { dslStatementKeywords } from "./dslStatementKeywords";
+import { calculationOnlyInstanceHead, dslStatementKeywords } from "./dslStatementKeywords";
 import { authoredReferenceSlotOwnerFor, coordinateDraftMarkerFor, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
 
 export { dslStatementKeywordCompletions, dslStatementKeywords } from "./dslStatementKeywords";
@@ -296,6 +296,7 @@ const moduleStatementToDslStatement = (
   return {
     ...base,
     kind: "moduleInstance",
+    ...(parsed.calculationOnly ? { calculationOnly: true as const } : {}),
     moduleName: parsed.moduleName,
     moduleNameSpan: parsed.moduleNameSpan,
     options: parsed.options,
@@ -1099,7 +1100,7 @@ const parseLine = (
   if (keyword === dslStatementKeywords.module) {
     return fromModule(parseDslModuleStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
   }
-  if (keyword === dslStatementKeywords.instance) {
+  if (keyword === dslStatementKeywords.instance || calculationOnlyInstanceHead.test(logicalText)) {
     return fromModule(parseDslModuleStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
   }
   if (keyword === dslStatementKeywords.style) {

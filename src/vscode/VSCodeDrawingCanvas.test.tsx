@@ -3471,6 +3471,63 @@ describe("Canvas drag frame continuity", () => {
     expect(messages.some(message => message.type === "canvasFrameDrawn")).toBe(false);
   });
 
+  it("#3069 rings only editable handles and restores selected markers when switched off", async () => {
+    useRealCanvas();
+    const { DEFAULT_SOURCE_LAYER_ID } = await import("@nuinuicad/nui-language");
+    const source = dragSource + "\npoint Nearby = coordinate(x: 28, y: 0)";
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const { elements, compiledDocumentRevision } = useCadDocumentStore.getState();
+    const curve = elements.find(element => element.name === "Bend")!;
+    const evaluation = evaluateElements(elements);
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const props = {
+      evaluation, canvasFocusRef, postCanonicalSourceText: vi.fn(), currentReferencePickAuthorityFor: () => null,
+      evaluationState: makeEvaluationState(evaluation, compiledDocumentRevision, { status: "ready" })
+    };
+    const view = render(<VSCodeDrawingCanvas {...props} />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    const points = () => viewport.querySelectorAll(".overlay-bezier-handle-point");
+    const rings = () => viewport.querySelectorAll(".overlay-bezier-handle circle.overlay-draggable-target-ring");
+    act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(true));
+    expect(points()).toHaveLength(2);
+    expect(rings()).toHaveLength(2);
+    expect(rings()[0]).toHaveAttribute("cx", "275");
+    expect(rings()[0]).toHaveAttribute("cy", "200");
+    expect(rings()[0]).toHaveAttribute("r", "10.5");
+    const { readFileSync } = await import("node:fs");
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/styles.css", "utf8");
+    view.container.append(style);
+    const ringStyle = getComputedStyle(rings()[0]);
+    expect(["none", "rgba(0, 0, 0, 0)"]).toContain(ringStyle.fill);
+    expect(ringStyle.stroke).toBe("var(--canvas-accent)");
+    expect(ringStyle.strokeWidth).toBe("2.25");
+    expect(ringStyle.pointerEvents).toBe("none");
+    act(() => useCadUiStore.getState().setSelectedElementId(curve.id));
+    expect(points()).toHaveLength(2);
+    expect(rings()).toHaveLength(2);
+    expect(rings()[0].parentElement).toBe(points()[0].parentElement);
+    expect(points()[0]).toHaveAttribute("cx", "275");
+    expect(points()[1]).toHaveAttribute("r", "5");
+    act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(false));
+    expect(rings()).toHaveLength(0);
+    expect(points()).toHaveLength(2);
+    act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(true));
+    expect(rings()).toHaveLength(2);
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluationState={{ ...props.evaluationState, isStale: true }} />);
+    expect(rings()).toHaveLength(0);
+    view.rerender(<VSCodeDrawingCanvas {...props} />);
+    expect(rings()).toHaveLength(2);
+    act(() => useCadUiStore.setState({ canvasReadOnlyElementIds: new Set([curve.id]) }));
+    expect(rings()).toHaveLength(0);
+    act(() => useCadUiStore.setState({ canvasReadOnlyElementIds: new Set() }));
+    expect(rings()).toHaveLength(2);
+    act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
+    expect(rings()).toHaveLength(0);
+    expect(points()).toHaveLength(0);
+    expect(props.postCanonicalSourceText).not.toHaveBeenCalled();
+  });
+
   it("#2401 discovers current root targets without semantic work and edits only the confirmed handle, with Undo", async () => {
     useRealCanvas();
     const source = [
@@ -3544,6 +3601,8 @@ describe("Canvas drag frame continuity", () => {
     fireEvent.click(handleChoice!);
     expect(postCanonicalSourceText).not.toHaveBeenCalled();
     expect(handle()?.parentElement).toHaveAttribute("data-drag-target-highlighted", "true");
+    expect(handle()).toHaveAttribute("r", "7");
+    expect(handle()?.parentElement?.querySelector(".overlay-draggable-target-ring")).toHaveAttribute("r", "13");
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 2 });
     expect(viewport).toHaveClass("is-bezier-handle-dragging");
     fireEvent.pointerMove(viewport, { buttons: 1, clientX: 290, clientY: 200, pointerId: 2 });

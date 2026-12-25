@@ -2852,7 +2852,7 @@ const directGeneratedRangeForModuleCall = (compiled: CompiledDslDocument, callIn
 };
 
 type DefinitionInstanceMetadata = { origin: ModuleOrigin; instance: ModuleInstanceSemantic; path: readonly string[] };
-type ProvenDefinitionInstance = { path: readonly string[]; ids: readonly string[] };
+type ProvenDefinitionInstance = { path: readonly string[]; ids: readonly string[]; ancestor?: { ownerId: string } };
 
 const definitionInstanceMetadata = (
   compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic
@@ -2901,6 +2901,7 @@ const proveDefinitionInstancePath = (
 ): ProvenDefinitionInstance | null => {
   const runtime = compiled.moduleRuntimeContext;
   const ids: string[] = [];
+  let ancestor: ProvenDefinitionInstance["ancestor"];
   let parent: DefinitionInstanceMetadata | undefined;
   for (let depth = 1; depth <= selected.length; depth++) {
     const prefix = selected.slice(0, depth);
@@ -2928,10 +2929,11 @@ const proveDefinitionInstancePath = (
           parent.origin.moduleDefinitionIdentity?.documentId !== doc?.documentId
           : doc?.documentId !== runtime.rootDocumentId || !!origin.callerModuleDefinitionIdentity ||
             !!instance.callerModuleDefinitionIdentity)) return null;
+    if (directGenerated) ancestor = directGenerated;
     ids.push(id);
     parent = current;
   }
-  return { path: selected, ids };
+  return { path: selected, ids, ...(ancestor ? { ancestor } : {}) };
 };
 
 // Non-loop Module inspection retains its exact-one-instance requirement.
@@ -3178,16 +3180,13 @@ const authoredLocalModuleRangeConst = (
 
 const proveLocalModuleRangeConstForInstance = (
   compiled: CompiledDslDocument, authored: NonNullable<ReturnType<typeof authoredLocalModuleRangeConst>>,
-  instance: ProvenDefinitionInstance, allowNested = false, allowGenerated = false
+  instance: ProvenDefinitionInstance, allowNested = false
 ): DslLocalRangeInspectionSite | null => {
   const { site, initializer, nameSpan, valueType, headerIndex, definition, declarationId, loopId, bindingVersions,
     materialization, savedDocumentId } = authored;
   const moduleInstanceId = instance.ids.at(-1);
   if ((!allowNested && instance.path.length !== 1) || !moduleInstanceId) return null;
-  const instanceOrigin = materialization.originByRuntimeElementId.get(moduleInstanceId);
-  const ancestor = (!allowNested || allowGenerated) && instance.path.length === 1 && instanceOrigin?.kind === "moduleInstance"
-    ? directGeneratedRangeForModuleCall(compiled, instanceOrigin.sourceStatementIndex)
-    : null;
+  const { ancestor } = instance;
   if (ancestor && valueType !== "number") return null;
   const ownerElementId = materializedRuntimeElementId("moduleBody", [...instance.path, loopId]);
   const origin = materialization.originByRuntimeElementId.get(ownerElementId);
@@ -3274,7 +3273,7 @@ const orderedModuleRangeConstInstances = (
 ): readonly DslLocalRangeInspectionSite[] | null => {
   const mixed = !authored.savedDocumentId && !compiled.moduleRuntimeContext;
   return orderedProvenModuleSites(compiled, authored.definition, authored.initializer.end - authored.initializer.start + 1,
-    instance => proveLocalModuleRangeConstForInstance(compiled, authored, instance, true, mixed), mixed);
+    instance => proveLocalModuleRangeConstForInstance(compiled, authored, instance, true), mixed);
 };
 
 const orderedProvenModuleSites = (
@@ -3300,7 +3299,7 @@ const orderedProvenModuleSites = (
         range.selected.kind !== "binder" && versionIds.has(range.selected.statementId)) return null;
     const anchor = range.ancestor?.ownerId ?? range.moduleInstanceId;
     if (range.ancestor) {
-      if (!allowMixed || range.ancestor.lineage || range.selected.kind === "binder" || range.selected.valueType !== "number" ||
+      if (!allowMixed || range.ancestor.lineage || (range.selected.kind !== "binder" && range.selected.valueType !== "number") ||
           (generatedOuter !== undefined && generatedOuter !== anchor) || ++generatedCount > 2) return null;
       generatedOuter = anchor;
     } else if (anchors.has(anchor) || generatedOuter === anchor) return null;
@@ -3397,8 +3396,9 @@ const orderedModuleRangeBinderInstances = (
           !sameQualifiedIdentity(origin.moduleDefinitionIdentity,definition.identity)))) return null;
     return {ownerStatementId:owner.ownerStatementId,ownerElementId,scopeId:owner.scopeId,
       iterationBindingId:owner.iterationBindingId,moduleInstanceId,requiresExecutionOrdering:true,sourceRevision:site.map.sourceRevision,
+      ...(instance.ancestor ? { ancestor: instance.ancestor } : {}),
       token:projected.token,expression:projected.name,selected:{kind:"binder",sourceOrder}};
-  });
+  }, !saved && !compiled.moduleRuntimeContext);
 };
 
 /** Syntax-only preflight for showing the explicit caller-root chooser. */

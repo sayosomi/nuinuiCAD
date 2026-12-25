@@ -1,3 +1,4 @@
+import { needsModuleDemandControls } from "../geometry/nativeModuleDemandCensus";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import type { EvaluationPayload } from "../geometry/evaluationPayload";
@@ -68,6 +69,7 @@ export const verifiedNativeScheduleForPayload=(process:RustEvaluationProcess,inp
   if(!(process instanceof RustEvaluationProcess))return undefined;
   const cached=RustEvaluationProcess.prototype.reusableEvaluationWireReceipt.call(process,input,payload);
   if(!cached||cached.receipt.payload!==payload)return undefined;
+  if(needsModuleDemandControls(input as PreparedRustEvaluation["input"])&&!RustEvaluationProcess.prototype.ownsScheduleInput.call(process,input,cached.receipt))return undefined;
   return cached.receipt.scheduleReceipt?structuredClone(cached.receipt.scheduleReceipt):undefined;
 };
 
@@ -78,6 +80,7 @@ export const needsNativeScheduleReceipt=(value:unknown):boolean=>{
   if(!value||typeof value!=="object")return false;
   const input=value as PreparedRustEvaluation["input"];
   return Array.isArray(input.elements)&&(
+    needsModuleDemandControls(input)||
     input.elements.some(element=>["forGroup","edge","extendTrim","pathReverse","move","symmetricMove"].includes(element.type))||
     !!input.bindingVersions?.immutableForGroups?.length||!!input.bindingVersions?.conditionalOwners?.length||
     !!input.scalarProgram?.statements.some(row=>row.scopeId!=="root")||

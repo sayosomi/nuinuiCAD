@@ -43,6 +43,7 @@ export class RustEvaluationProcess {
   private disposed = false;
   private terminated = false;
   private readonly receipts = new WeakMap<NativeEvaluationWireReceipt, WireRecord>();
+  private readonly scheduleInputs=new WeakMap<object,number>();
   private readonly dispatchedInvocations = new WeakSet<object>();
   // At most the latest two native evaluations. Reuse only after verifying
   // the exact compiler input bytes against the original process invocation.
@@ -105,6 +106,10 @@ export class RustEvaluationProcess {
     return this.attestEvaluation(input,invocation);
   }
 
+  ownsScheduleInput(input:unknown,receipt:NativeEvaluationWireReceipt){
+    return typeof input==="object"&&input!==null&&this.scheduleInputs.get(input)===receipt.requestId;
+  }
+
   reusableEvaluationWireReceipt(input:unknown,expectedPayload?:unknown){
     return this.recentEvaluationReceipts.find(({receipt,invocation})=>
       (expectedPayload===undefined||receipt.payload===expectedPayload)&&
@@ -121,9 +126,12 @@ export class RustEvaluationProcess {
     const requestsSchedule=this.requestsScheduleReceipt(input);
     await this.requestEnvelope(this.evaluationEnvelope(input), (id, request, response, payload) => {
       this.checkLabelPresentation(payload);
-      const scheduleReceipt=requestsSchedule?parseNativeScheduleReceipt((JSON.parse(response) as {scheduleReceipt?:unknown}).scheduleReceipt):undefined;
+      const phases=requestsSchedule?(input as import("../geometry/rustEvaluationInput").EvaluateDocumentInput|null)?.scalarExpressionPayload?.conditionalDependencyGraph?.moduleDemand?.carryPhases:undefined;
+      const scheduleReceipt=requestsSchedule?parseNativeScheduleReceipt((JSON.parse(response) as {scheduleReceipt?:unknown}).scheduleReceipt,
+        new Set(phases?.map(phase=>phase.ownerElementId))):undefined;
       if(requestsSchedule&&!scheduleReceipt)throw Error("Native schedule receipt missing or malformed");
       receipt = Object.freeze({ [nativeReceipt]: true as const, requestId: id, payload,...(scheduleReceipt?{scheduleReceipt}:{}) });
+      if(scheduleReceipt&&input&&typeof input==="object")this.scheduleInputs.set(input,receipt.requestId);
       this.receipts.set(receipt, { invocation, request, response });
     });
     if (!receipt) throw new Error("Native evaluation did not issue a wire receipt");

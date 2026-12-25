@@ -1,3 +1,4 @@
+import { calculationOnlyInstanceHead } from "./dslStatementKeywords";
 import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
 import { parseNameWithModifiers, topLevelWordIndex } from "./dslCallParser";
 import { parseDslDeclaredValueType } from "./dslTypeParser";
@@ -37,6 +38,7 @@ export type DslModuleParsedStatement =
     })
   | (DslModuleStatementCommon & {
       kind: "moduleInstance";
+      calculationOnly?: true;
       modifierNames: readonly string[];
       modifierNameSpans: readonly DslSpan[];
       moduleName: string;
@@ -385,7 +387,7 @@ const definition = (logicalText: string, options: ParseDslModuleOptions): DslMod
   };
 };
 
-const instance = (logicalText: string, keyword = "module"): DslModuleParseResult => {
+const instance = (logicalText: string, keyword: string, calculationOnly = false): DslModuleParseResult => {
   const diagnostics: DslModuleDiagnostic[] = [];
   const keywordSpan = { start: 0, end: keyword.length };
   const afterKeyword = trimSpan(logicalText, keywordSpan.end, logicalText.length);
@@ -483,6 +485,7 @@ const instance = (logicalText: string, keyword = "module"): DslModuleParseResult
   return {
     statement: {
       kind: "moduleInstance",
+      ...(calculationOnly ? { calculationOnly: true as const } : {}),
       ...instanceName,
       keywordSpan,
       opensBlock: false,
@@ -511,6 +514,8 @@ export const parseDslModuleStatement = (
 ): DslModuleParseResult => {
   const keyword = logicalText.match(identifier)?.[0];
   if (keyword === "instance") return instance(logicalText, keyword);
+  const calculationOnlyKeyword = logicalText.match(calculationOnlyInstanceHead)?.[0];
+  if (calculationOnlyKeyword) return instance(logicalText, calculationOnlyKeyword, true);
   if (keyword !== "module") return { statement: null, diagnostics: [] };
   return definition(logicalText, options);
 };

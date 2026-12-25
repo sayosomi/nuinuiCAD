@@ -1,3 +1,4 @@
+import { instanceCompletionLine } from "./dslStatementKeywords";
 import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
@@ -538,6 +539,10 @@ const leadingIdentifierPattern = /^[A-Za-z_][A-Za-z0-9_]*/;
  * this falls through to dslCallCompletionContextAt's own bare-call branch.
  */
 const lineHeadContext = (code: string, pos: number): DslCompletionContext | null => {
+  const prefix = /^\s*const\s+(\w*)$/.exec(code.slice(0, pos));
+  if (prefix && "instance".startsWith(prefix[1]!)) {
+    return { kind: "keyword", from: pos - prefix[1]!.length, to: pos, options: ["instance"] };
+  }
   const terms = splitDslTerms(code);
   if (terms.length === 0) return { kind: "keyword", from: pos, to: pos, options: dslStatementKeywordCompletions };
   const first = terms[0];
@@ -657,6 +662,7 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
     if (reference?.kind !== "layerReference" || reference.prefix === null) return null;
     return { kind: "modifierReference", from: reference.from, to: reference.to };
   }
+  code = instanceCompletionLine(code);
   const declaration = /^\s*(?:export\s+)?(const)\s+/.exec(code);
   if (declaration) {
     const declarationStart = declaration[0].lastIndexOf("const");
