@@ -677,6 +677,19 @@ export const boundModuleGeometryViewExport = (
   return undefined;
 };
 
+/** Read-only consumers can retain an authored immutable declaration rather
+ * than the ordinary executable alias. The same semantic binding traversal
+ * remains the single owner of caller, record and export resolution. */
+export type ImmutableAliasPreservation = {
+  state:{encountered:boolean;invalid:boolean};
+  seen:ReadonlySet<string>;
+};
+
+const nextImmutableBinding=(preserve:ImmutableAliasPreservation,key:string):ImmutableAliasPreservation|undefined=>{
+  if(preserve.seen.has(key)){preserve.state.invalid=true;return undefined;}
+  return {state:preserve.state,seen:new Set([...preserve.seen,key])};
+};
+
 export const sourceAliasForTarget = (
   target: ModuleGeometrySourceTarget,
   currentPath: readonly string[],
@@ -684,22 +697,57 @@ export const sourceAliasForTarget = (
   materialization: ModuleMaterialization,
   exportsByPath: ReadonlyMap<string, ReadonlyMap<string, ExportEntry>>,
   rootRecordValuesByStatementId: ReadonlyMap<string, ModuleRecordValueSemantic> = new Map(),
-  recordCollectionLookup?: RecordCollectionLookup
+  recordCollectionLookup?: RecordCollectionLookup,
+  preserve?:ImmutableAliasPreservation
 ): GeometryAlias | undefined => {
-  const carry = geometryCarrySourceForTarget(target, currentPath, contextsByPath);
+  const carry = !preserve || target.kind==="geometryCarry" ? geometryCarrySourceForTarget(target, currentPath, contextsByPath) : undefined;
   if (carry) return {
     kind: "geometryCarry", bindingId: moduleCarryBindingIdFor(carry.instancePath, carry.bindingId),
     geometryType: carry.geometryKind, ...(carry.pointKey ? { pointKey: carry.pointKey } : {}),
     ...(carry.stagePath ? { stagePath: carry.stagePath } : {})
   };
+  const aliasFromBinding=(binding:ReturnType<typeof boundModuleGeometryExport>):GeometryAlias|undefined=>{
+    if(!binding){if(preserve?.seen.size)preserve.state.invalid=true;return undefined;}
+    if(!preserve||!binding.exported.backingTarget)return binding.alias;
+    const identity=binding.exported.exportedIdentity;
+    const expected="exportedIdentity" in target?target.exportedIdentity:undefined;
+    if(expected&&(!identity||expected.documentId!==identity.documentId||expected.localIdentity!==identity.localIdentity)){
+      preserve.state.invalid=true;return undefined;
+    }
+    const next=nextImmutableBinding(preserve,JSON.stringify(["public",binding.instancePath,
+      binding.exported.ownerModuleDefinitionStatementId,binding.exported.sourceSlot?.blockStatementId,
+      binding.exported.sourceSlot?.entryIndex,binding.exported.name]));
+    if(!next)return undefined;
+    const backing=binding.exported.backingTarget;
+    if(backing.kind==="geometryValue"&&(backing.statementId!==binding.exported.exportedStatementId||
+      backing.statementIndex!==binding.exported.exportedStatementIndex)){
+      preserve.state.invalid=true;return undefined;
+    }
+    const exactBacking=backing.kind==="geometryValue"&&identity?{...backing,identity}:backing;
+    const alias=sourceAliasForTarget(exactBacking,binding.instancePath,contextsByPath,materialization,exportsByPath,
+      rootRecordValuesByStatementId,recordCollectionLookup,next);
+    return alias?lowerAliasWithPointKey(lowerAliasWithStagePath(alias,"stagePath" in target?target.stagePath:undefined),
+      "pointKey" in target?target.pointKey:undefined):undefined;
+  };
   if (target.kind === "instanceViewMember") {
-    return boundModuleGeometryViewExport(target,currentPath,contextsByPath,exportsByPath)?.alias;
+    return aliasFromBinding(boundModuleGeometryViewExport(target,currentPath,contextsByPath,exportsByPath));
   }
   if (target.kind === "parameter") {
     for (let index = currentPath.length; index >= 0; index -= 1) {
       const context = contextsByPath.get(pathKey(currentPath.slice(0, index)));
       if (context?.definitionStatementId === target.definitionStatementId &&
           (!target.definitionIdentity || context.definitionDocumentId === target.definitionIdentity.documentId)) {
+        if(preserve){
+          const binding=context.instance.parameterBindings.find(candidate=>candidate.parameterIndex===target.parameterIndex);
+          const reference=binding?.value?.kind==="geometry"?binding.value.reference:undefined;
+          if(reference?.target){
+            const next=nextImmutableBinding(preserve,JSON.stringify(["parameter",context.path,target.parameterIndex]));
+            if(!next)return undefined;
+            const alias=sourceAliasForTarget(reference.target,context.path.slice(0,-1),contextsByPath,materialization,exportsByPath,
+              rootRecordValuesByStatementId,recordCollectionLookup,next);
+            return alias?lowerAliasWithPointKey(lowerAliasWithStagePath(alias,target.stagePath),target.pointKey):undefined;
+          }
+        }
         const alias = context.aliases.get(target.parameterIndex);
         return alias ? lowerAliasWithPointKey(lowerAliasWithStagePath(alias, target.stagePath), target.pointKey) : undefined;
       }
@@ -715,13 +763,28 @@ export const sourceAliasForTarget = (
       materialization,
       exportsByPath,
       rootRecordValuesByStatementId,
-      recordCollectionLookup
+      recordCollectionLookup,
+      preserve
     );
   }
   if (target.kind === "geometryValue") {
+    if(preserve){
+      preserve.state.encountered=true;
+      const owner=target.ownerModuleDefinitionStatementId?
+        [...contextsByPath.values()].filter(context=>context.definitionStatementId===target.ownerModuleDefinitionStatementId&&
+          (!target.identity||context.definitionDocumentId===target.identity.documentId)&&context.path.length<=currentPath.length&&
+          context.path.every((part,index)=>part===currentPath[index])):[];
+      if(target.ownerModuleDefinitionStatementId?owner.length!==1:
+        !!(target.identity&&materialization.rootDocumentId&&target.identity.documentId!==materialization.rootDocumentId)){
+        preserve.state.invalid=true;return undefined;
+      }
+      return lowerAliasWithPointKey({kind:"value",occurrence:{sourceStatementId:target.statementId,instancePath:owner[0]?.path??[]},
+        geometryType:target.declaredInterfaceType==="point"?"point":"line",interfaceType:target.declaredInterfaceType,
+        ...(target.stagePath?{stagePath:target.stagePath}:{})},target.pointKey);
+    }
     if (target.backingTarget && target.backingTarget.kind !== "collectionIndex") {
       const backing = target.backingTarget;
-      const alias = sourceAliasForTarget(backing, currentPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+      const alias = sourceAliasForTarget(backing, currentPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
       if (alias && alias.kind !== "collectionIndex") {
         return lowerAliasWithPointKey(lowerAliasWithStagePath(alias, target.stagePath), target.pointKey);
       }
@@ -823,7 +886,7 @@ export const sourceAliasForTarget = (
       const indexed = target.record;
       const collection = recordCollectionLookup?.(indexed.collectionValueId, currentPath);
       const fieldTarget = (record: ModuleRecordSourceTarget, path: readonly string[]) => sourceAliasForTarget(
-        { ...target, record }, path, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup
+        { ...target, record }, path, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve
       );
       const collectionValueId = recordFieldCollectionValueIdFor(indexed.collectionValueId, target.field, target.fieldPath);
       const indexTarget: Extract<ModuleGeometrySourceTarget, { kind: "collectionIndex" }> = {
@@ -893,7 +956,7 @@ export const sourceAliasForTarget = (
       }, target.pointKey);
     }
     if (!expression && fieldRecordTarget.kind === "recordCollectionIndex" && fieldRecordTarget !== target.record) {
-      return sourceAliasForTarget({ ...target, record: fieldRecordTarget }, fieldContextPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+      return sourceAliasForTarget({ ...target, record: fieldRecordTarget }, fieldContextPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
     }
     if (!expression) return undefined;
     if (expression.kind === "geometry") {
@@ -903,7 +966,7 @@ export const sourceAliasForTarget = (
           const bound = mapBinders.get(geometryTarget.record.binderId);
           if (bound) { geometryTarget = { ...geometryTarget, record: bound.target }; fieldContextPath = bound.path; }
         }
-        const alias = sourceAliasForTarget(geometryTarget, fieldContextPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+        const alias = sourceAliasForTarget(geometryTarget, fieldContextPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
         return alias ? lowerAliasWithPointKey(alias, target.pointKey) : undefined;
       }
       if (!expression.expression) return undefined;
@@ -932,7 +995,7 @@ export const sourceAliasForTarget = (
       const member = (expression.value as Extract<import("./geometryArraySemantics").DslArraySemanticValue<unknown>, { kind: "literal" }>).members[target.collectionIndex];
       const memberTarget = member?.target;
       if (memberTarget && typeof memberTarget === "object" && "kind" in memberTarget && typeof memberTarget.kind === "string") {
-        const alias = sourceAliasForTarget(memberTarget as ModuleGeometrySourceTarget, fieldContextPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+        const alias = sourceAliasForTarget(memberTarget as ModuleGeometrySourceTarget, fieldContextPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
         return alias ? lowerAliasWithPointKey(alias, target.pointKey) : undefined;
       }
     }
@@ -940,7 +1003,7 @@ export const sourceAliasForTarget = (
   }
   if (target.kind === "collectionIndex" || target.kind === "geometryValueForBinder") return undefined;
   if (target.kind === "geometryCarry") return undefined;
-  return boundModuleGeometryExport(target, currentPath, contextsByPath, exportsByPath)?.alias;
+  return aliasFromBinding(boundModuleGeometryExport(target, currentPath, contextsByPath, exportsByPath));
 };
 
 export type GeometryCarrySource = Extract<ModuleGeometrySourceTarget, { kind: "geometryCarry" }> & {

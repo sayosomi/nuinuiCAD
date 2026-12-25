@@ -94,6 +94,18 @@ const verifyLiteralHostRegistration=(registrationSource:string,required:readonly
 export const verifyRevealCopySourceHostRegistration=(registrationSource=readFileSync("vscode-extension/src/extensionMutation.test.ts","utf8"))=>
  verifyLiteralHostRegistration(registrationSource,requiredRevealCopySourceHostCases);
 
+export const requiredImmutableGeometryRevealHostCases=[
+  ["#2558 real Canvas mirror click reaches registered F12 in %s",[
+    "root","same-file Module Example","#2596 root reveal","#2598 external occurrences","#2597 Fit",
+    "#2611 nested Module reveal","#2611 ambiguous Module reveal",
+    "#2615 root const","#2615 Module Example const","#2615 saved external const",
+    "#3041 root point","#3041 Module Example path","#3041 saved external path","#3041 saved external alias path"
+  ],["immutableComputed.point/canvasReveal","immutableComputed.line/canvasReveal","immutableComputed.arcLine/canvasReveal",
+    "condition.immutableValue/canvasReveal","condition.cancellation/canvasReveal","condition.staleDependency/canvasReveal"]]
+] as const;
+export const verifyImmutableGeometryRevealHostRegistration=(registrationSource=readFileSync("vscode-extension/src/extensionMutation.test.ts","utf8"))=>
+  verifyLiteralHostRegistration(registrationSource,requiredImmutableGeometryRevealHostCases);
+
 export const requiredRevealLifecycleHostCases=[
  ["vscode-extension/src/namespaceCanvasHost.test.ts",[
   ["#2947 registered four operations share the same saved and generated fixture",null,[
@@ -119,4 +131,5 @@ export const requiredRevealLifecycleHostCases=[
 ] as const;
 export const verifyRevealLifecycleHostRegistration=()=>{
  for(const [path,cases] of requiredRevealLifecycleHostCases)verifyLiteralHostRegistration(readFileSync(path,"utf8"),cases);
+ verifyImmutableGeometryRevealHostRegistration();
 };

@@ -1,9 +1,12 @@
 import type { GeometryValueOccurrence } from "../model/cadDocumentTypes";
+import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
+import type { ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import type { ElementId, CadElement } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import { authoredRuntimeSourceOccurrences,exactMaterializedExecutionRoster,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
+import { authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type {
   DslCanvasRevealSemanticTarget,
@@ -13,7 +16,7 @@ import type {
 export type DslRevealRuntimeProjectionInput = {
   target: DslCanvasRevealSourceTarget;
   compiled: Pick<CompiledDslDocument,"statementMap" | "moduleSemanticAnalysis" | "sourceSemanticAnalysis" | "moduleMaterialization"> &
-    Partial<Pick<CompiledDslDocument,"moduleRuntimeContext" | "statements">>;
+    Partial<Pick<CompiledDslDocument,"moduleRuntimeContext" | "statements" | "geometryValueProgram">>;
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   elements: readonly CadElement[];
 };
@@ -31,8 +34,8 @@ export type DslRevealRuntimeStatementOwnerProjection = Pick<DslRevealRuntimeProj
 /** Exact graph-side semantic projection; Canvas still owns live revealability. */
 export type DslRevealRuntimeSemanticProjection = DslRevealRuntimeProjection & {
   unresolvedCause: "ambiguous" | "unresolved";
-  /** null indicates an ambiguous or incomplete immutable-line occurrence. */
-  immutableLine?: GeometryValueOccurrence | null;
+  /** null indicates an ambiguous or incomplete immutable geometry occurrence. */
+  immutableGeometry?: DslRevealImmutableGeometryTarget | null;
 };
 
 export type DslRevealRuntimeNavigationProjection =
@@ -115,28 +118,95 @@ const semanticInstancePaths = (
   return uniquePaths(paths).map(path=>({source:path,runtime:path}));
 };
 
+export type DslRevealImmutableGeometryTarget = {
+  occurrence:GeometryValueOccurrence;
+  interfaceType:ModuleGeometryInterfaceType;
+  pointKey?:string;
+};
+
 /** Reuse the compiler's canonical lowering; never infer a value from a
  * drawable owner, definition name, or a different live instance. */
-export const projectDslRevealImmutableLine = (
-  { target, compiled, moduleGeometryRuntime }: Omit<DslRevealRuntimeProjectionInput, "elements">
-): GeometryValueOccurrence | null | undefined => {
-  if (target.kind !== "semantic" || target.semantic.kind !== "geometry-reference") return undefined;
-  const reference = target.semantic.reference;
-  const destination = reference.target;
-  if (!destination || !["resolved", "deferred"].includes(reference.resolution)) return undefined;
-  if (reference.expectedGeometryKind !== "line") return undefined;
-  const paths=semanticInstancePaths(compiled,target.semantic.sourceStatementIndex,true);
-  if(!paths)return null;
-  const lowered = paths.map(path => moduleGeometryRuntime?.resolveBuiltinTarget(destination, path.runtime, "line"));
-  if (!lowered.some(item => item?.kind === "geometryValue")) {
-    // A known non-drawable line with no live occurrence is not permission
-    // to reveal its containing intersection as if it were the same value.
-    return destination.kind === "geometryValue" && destination.declaredInterfaceType === "line" &&
-      !destination.backingTarget ? null : undefined;
-  }
-  const only = lowered[0];
-  return lowered.length === 1 && only?.kind === "geometryValue" && !only.pointKey && (!only.stagePath || (only.stagePath.length === 1 && only.stagePath[0] === "final"))
-    ? only.occurrence : null;
+export const projectDslRevealImmutableGeometry = (
+  { target, compiled, moduleGeometryRuntime, elements }: DslRevealRuntimeProjectionInput
+): DslRevealImmutableGeometryTarget | null | undefined => {
+  if(target.kind!=="semantic")return undefined;
+  const {semantic}=target;
+  const reference=semantic.reference;
+  if(!reference.target||!["resolved","deferred"].includes(reference.resolution))return undefined;
+  const paths=semanticInstancePaths(compiled,semantic.sourceStatementIndex,true);
+  const destination=semantic.kind==="geometry-reference"?authoredGeometryOperandTarget(semantic,"reveal"):semantic.reference.target;
+  const knownValue=reference.target.kind==="geometryValue"||reference.target.kind==="geometryValueProperty";
+  if(!destination)return knownValue?null:undefined;
+  if(!paths)return knownValue?null:undefined;
+  const candidates=paths.map(path=>{
+    if(destination.kind==="geometryValue"||destination.kind==="geometryValueProperty"){
+      // An authored const alias may lower to the drawable it reads in
+      // ordinary consumers. Reveal its own evaluated immutable occurrence,
+      // not that drawable: the compiler's geometry-value program is the
+      // authoritative roster for the declared snapshot.
+      const context=compiled.moduleRuntimeContext;
+      if(context&&(!destination.identity||
+        context.documentFor(destination.identity.documentId)?.statementIdByStatementIndex.get(destination.statementIndex)!==destination.statementId))return undefined;
+      const entries=(compiled.geometryValueProgram??[]).filter(entry=>
+        entry.sourceStatementId===destination.statementId&&entry.sourceStatementIndex===destination.statementIndex&&
+        entry.declaredInterfaceType===destination.declaredInterfaceType&&
+        entry.occurrence.mappedMemberIndex===undefined&&entry.occurrence.runtimeGeneration===undefined&&
+        (destination.ownerModuleDefinitionStatementId
+          ? entry.occurrence.instancePath.length>0&&
+            entry.occurrence.instancePath.length<=path.runtime.length&&entry.occurrence.instancePath.every((part,index)=>part===path.runtime[index])&&
+            (!context||compiled.moduleMaterialization?.executionStatements.some(row=>row.origin?.kind==="moduleInstance"&&
+              row.origin.moduleDefinitionIdentity?.localIdentity===destination.ownerModuleDefinitionStatementId&&
+              row.origin.moduleDefinitionIdentity?.documentId===destination.identity?.documentId&&
+              sameInstancePath(row.origin.runtimeInstancePath??row.origin.instancePath,entry.occurrence.instancePath)))
+          : entry.occurrence.instancePath.length===0&&(!context||destination.identity?.documentId===context.rootDocumentId)));
+      if(entries.length===1)return {occurrence:entries[0]!.occurrence,pointKey:destination.pointKey,
+        stagePath:destination.stagePath,fallbackType:destination.declaredInterfaceType};
+      // Do not return a drawable backing target for a declared immutable
+      // value whose own occurrence is absent or ambiguous.
+      return undefined;
+    }
+    const native=semantic.kind==="geometry-reference"
+      ?moduleGeometryRuntime?.resolveImmutableGeometryTarget?.({kind:"reference",target:authoredGeometryOperandTarget(semantic,"reveal")!},path.runtime,new Map(elements.map(element=>[element.id,element])))
+      :moduleGeometryRuntime?.resolveImmutableGeometryTarget?.({kind:"property",target:semantic.reference.target!},path.runtime,new Map(elements.map(element=>[element.id,element])));
+    if(native===null)return null;
+    if(native){
+      const endpoint=semantic.kind==="geometry-reference"?semantic.authoredEndpoint?.key:undefined;
+      if(endpoint&&native.pointKey&&endpoint!==native.pointKey)return null;
+      return {occurrence:native.occurrence,pointKey:endpoint??native.pointKey,stagePath:native.stagePath,
+        fallbackType:native.interfaceType,declared:native.declared};
+    }
+    if(moduleGeometryRuntime?.resolveImmutableGeometryTarget)return undefined;
+    if(semantic.kind==="geometry-reference"){
+      // The path interface is larger than a straight line. A path-valued
+      // source selection must preserve that declared interface.
+      const operand=authoredGeometryOperandTarget(semantic,"reveal");
+      if(!operand)return undefined;
+      const endpoint=semantic.authoredEndpoint?.key;
+      const expected=endpoint?("pointKey" in operand&&operand.pointKey?"point":"path"):
+        semantic.reference.expectedGeometryKind==="point"?"point":"path";
+      const lowered=moduleGeometryRuntime?.resolveBuiltinTarget(operand,path.runtime,expected);
+      if(lowered?.kind!=="geometryValue")return undefined;
+      if(endpoint&&lowered.pointKey&&endpoint!==lowered.pointKey)return null;
+      return {occurrence:lowered.occurrence,pointKey:endpoint??lowered.pointKey,stagePath:lowered.stagePath,
+        fallbackType:lowered.geometryType};
+    }
+    const lowered=moduleGeometryRuntime?.resolvePropertyTarget(semantic.reference.target!,path.runtime,new Map(elements.map(element=>[element.id,element])));
+    if(lowered?.kind!=="value")return undefined;
+    return {occurrence:lowered.occurrence,pointKey:lowered.pointKey,stagePath:lowered.stagePath,
+      fallbackType:undefined};
+  });
+  if(!candidates.some(Boolean))return knownValue||candidates.includes(null)?null:undefined;
+  const only=candidates[0];
+  if(candidates.length!==1||!only||only.stagePath&&!(only.stagePath.length===1&&only.stagePath[0]==="final"))return null;
+  const key=geometryValueOccurrenceKey(only.occurrence);
+  const origins=compiled.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===key)??[];
+  if(origins.length>1||origins[0]?.frameOwnerIds?.length||("declared" in only&&only.declared&&origins.length!==1))return null;
+  // Frame-local template values deliberately reuse a storage occurrence.
+  // Without an exact runtime member identity a declaration cannot choose
+  // one iteration's last computed value as its Reveal target.
+  const interfaceType=origins[0]?.declaredInterfaceType??only.fallbackType;
+  if(!interfaceType)return null;
+  return {occurrence:only.occurrence,interfaceType,...(only.pointKey?{pointKey:only.pointKey}:{})};
 };
 
 // Distinguish a valid absence from an invalid current runtime roster.
