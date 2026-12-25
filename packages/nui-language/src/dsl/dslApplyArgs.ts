@@ -314,9 +314,7 @@ export const applyArgs = (
         resolvers.nameContext,
       ),
     );
-  const anchor = (source: string, parameterKeyOrSpan?: string | DslSpan, sourceSpan?: DslSpan) => {
-    const parameterKey = typeof parameterKeyOrSpan === "string" ? parameterKeyOrSpan : undefined;
-    const actualSpan = typeof parameterKeyOrSpan === "string" ? sourceSpan : parameterKeyOrSpan;
+  const anchor = (source: string, parameterKey: string, actualSpan?: DslSpan) => {
     if (parameterKey && materializationSource(parameterKey)) {
       const probeDiagnostics: DslDiagnostic[] = [];
       const lowered = resolvers.resolveAnchor?.(
@@ -337,7 +335,7 @@ export const applyArgs = (
       resolvers.stagedRootScalarReferenceRoles
         ? parseDslAuthoredConstructionInputReference(source) ?? parseDslAuthoredGeometryOperandReference(source) : null);
     if (isDeferredGeometryInputTarget(resolved)) {
-      resolvers.recordGeometryInputTarget?.(next.id, parameterKey ?? "", resolved);
+      resolvers.recordGeometryInputTarget?.(next.id, parameterKey, resolved);
       return referenceAnchor(source.trim());
     }
     const targetId = resolved.mode === "reference"
@@ -815,11 +813,12 @@ export const applyArgs = (
         if (point && resolvers.omittedBezierPointSpans?.some(span =>
           span.start === intermediates.valueSpan.start + point.valueSpan.start &&
           span.end === intermediates.valueSpan.start + point.valueSpan.end)) return [];
+        const id = resolvers.assignedIntermediateIds?.[knotIndex] ?? (haveUniqueAuthoredKnots
+          ? `saved-bezier-knot:${encodeIdentityTuple([owner, String(knotIndex), knotFields[knotIndex]!])}`
+          : resolvers.createIntermediateId());
         return [{
-          id: resolvers.assignedIntermediateIds?.[knotIndex] ?? (haveUniqueAuthoredKnots
-            ? `saved-bezier-knot:${encodeIdentityTuple([owner, String(knotIndex), knotFields[knotIndex]!])}`
-            : resolvers.createIntermediateId()),
-          point: anchor(point?.value ?? "", point ? { start: intermediates.valueSpan.start + point.valueSpan.start, end: intermediates.valueSpan.start + point.valueSpan.end } : undefined),
+          id,
+          point: anchor(point?.value ?? "", `intermediate:${id}:point`, point ? { start: intermediates.valueSpan.start + point.valueSpan.start, end: intermediates.valueSpan.start + point.valueSpan.end } : undefined),
           handleAngleDeg: numeric(value("angle")?.value ?? ""),
           incomingHandleLength: numeric(value("incoming")?.value ?? ""),
           outgoingHandleLength: numeric(value("outgoing")?.value ?? ""),

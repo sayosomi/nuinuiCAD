@@ -1,5 +1,5 @@
 import type { CadElement, ElementId } from "../types/geometry";
-import { dependencyError, geometryError, getPointAnchorOrError } from "./evaluationContext";
+import { dependencyError, geometryError, pointAnchorFromEvaluationContext } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import type { EffectiveDrawingModifierResolution } from "@nuinuicad/nui-language";
 import type { MirrorCopyPreviewGroup, MirrorCopyPreviewSourceGroup } from "./evaluationTypes";
@@ -23,40 +23,13 @@ export const evaluateSymmetricCopyLineElement = (
   if (element.type !== "symmetricCopyLine") return false;
 
   const {
-    computedGeometry,
     elementsById,
     errors,
-    disabledByGroupId,
-    computedGeometryValues,
-    localVariables: { localVariableValues, localVariableNames }
+    disabledByGroupId
   } = context;
 
-  const axisPoint1 = getPointAnchorOrError(
-    element,
-    element.axisPoint1,
-    "axisPoint1",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    computedGeometryValues
-  );
-  const axisPoint2 = getPointAnchorOrError(
-    element,
-    element.axisPoint2,
-    "axisPoint2",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    computedGeometryValues
-  );
+  const axisPoint1 = pointAnchorFromEvaluationContext(element, element.axisPoint1, "axisPoint1", context);
+  const axisPoint2 = pointAnchorFromEvaluationContext(element, element.axisPoint2, "axisPoint2", context);
   if (!axisPoint1 || !axisPoint2) return true;
   if (lineLength(axisPoint1, axisPoint2) <= EPSILON) {
     errors.push(geometryError(element, `${element.name} の対称軸は同じ点を2回指定できません。`));

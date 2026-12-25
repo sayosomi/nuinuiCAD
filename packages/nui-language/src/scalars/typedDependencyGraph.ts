@@ -586,8 +586,12 @@ type GeometryValueProgramDependency = {
 } | {
   kind: "scalar";
   expression: TypedScalarExpression;
+  role: "construction-argument" | "control";
   guards: readonly TypedDependencyActivationGuard[];
 };
+
+const geometryScalarDependencyKind=(dependency:Extract<GeometryValueProgramDependency,{kind:"scalar"}>):TypedDependencyKind=>
+  dependency.role==="construction-argument"&&dependency.expression.type?.kind==="number"?"numeric-expression":"initializer";
 
 /** Walk the compiler-owned geometry-value AST by its declared node shapes.
  * This preserves control-flow activation instead of treating branch payloads
@@ -596,8 +600,9 @@ export const geometryValueProgramDependencies = (
   entry: GeometryValueProgramEntry
 ): readonly GeometryValueProgramDependency[] => {
   const dependencies: GeometryValueProgramDependency[] = [];
-  const scalar = (expression: TypedScalarExpression, guards: readonly TypedDependencyActivationGuard[]) => {
-    dependencies.push({ kind: "scalar", expression, guards });
+  const scalar = (expression: TypedScalarExpression, guards: readonly TypedDependencyActivationGuard[],
+    role: "construction-argument" | "control" = "construction-argument") => {
+    dependencies.push({ kind: "scalar", expression, guards, role });
   };
   const target = (
     value: GeometryValueProgramPoint | GeometryValueProgramPath,
@@ -632,7 +637,7 @@ export const geometryValueProgramDependencies = (
       return;
     }
     if (node.kind === "if") {
-      scalar(node.condition, guards);
+      scalar(node.condition, guards,"control");
       const selection = node.condition.kind === "booleanLiteral" ? node.condition.value : undefined;
       const controllerId = `geometry-value:${geometryValueOccurrenceKey(entry.occurrence)}:if:${node.condition.span.start}`;
       construction(node.thenBranch, [...guards, {
@@ -652,7 +657,7 @@ export const geometryValueProgramDependencies = (
       return;
     }
     if (node.kind === "match") {
-      scalar(node.scrutinee, guards);
+      scalar(node.scrutinee, guards,"control");
       const selected = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
       const controllerId = `geometry-value:${geometryValueOccurrenceKey(entry.occurrence)}:match:${node.scrutinee.span.start}`;
       for (const arm of node.arms) construction(arm.expression, [...guards, {
@@ -1380,6 +1385,7 @@ export const buildTypedDependencyGraph = ({
     styleProperty?: string;
   }> = [];
   const deferredGeometryValueEdges: Array<{
+    kind?: "geometry-property";
     from: TypedDependencyEndpoint;
     occurrence: GeometryValueOccurrence;
     span: DslSpan | null;
@@ -1473,6 +1479,7 @@ export const buildTypedDependencyGraph = ({
         });
       } else if (reference.geometryValueOccurrence) {
         deferredGeometryValueEdges.push({
+          kind: "geometry-property",
           from,
           occurrence: reference.geometryValueOccurrence,
           span: reference.span,
@@ -1814,6 +1821,7 @@ export const buildTypedDependencyGraph = ({
         // Every immutable geometry property needs its compiler-resolved value
         // before the numeric input is evaluated, including optional reads.
         deferredGeometryValueEdges.push({
+          kind: "geometry-property",
           from: elementEndpoint(elementsById, elementId, statementIndex),
           occurrence: reference.geometryValueOccurrence,
           span: reference.span,
@@ -1870,6 +1878,7 @@ export const buildTypedDependencyGraph = ({
           });
         } else if (reference.geometryValueOccurrence) {
           deferredGeometryValueEdges.push({
+            kind: "geometry-property",
             from,
             occurrence: reference.geometryValueOccurrence,
             span: reference.span,
@@ -1946,12 +1955,13 @@ export const buildTypedDependencyGraph = ({
     occurrence: GeometryValueOccurrence,
     span: DslSpan | null,
     guards: readonly TypedDependencyActivationGuard[],
-    occurrenceNamespace?: string
+    occurrenceNamespace?: string,
+    kind: TypedDependencyKind = "geometry"
   ) => {
     const target = geometryValueEndpointsByOccurrence.get(geometryValueOccurrenceKey(occurrence));
     if (!target) return;
     add({
-      kind: "geometry",
+      kind,
       from,
       to: target,
       span,
@@ -2109,7 +2119,7 @@ export const buildTypedDependencyGraph = ({
           occurrenceNamespace
         });
       } else if (reference.geometryValueOccurrence) {
-        addGeometryValueDependency(from, reference.geometryValueOccurrence, reference.span, mergedGuards, occurrenceNamespace);
+        addGeometryValueDependency(from, reference.geometryValueOccurrence, reference.span, mergedGuards, occurrenceNamespace, "geometry-property");
       } else {
         const bindingId = reference.geometryCarryBindingId ?? reference.geometryValueBinderId;
         const to = bindingId ? geometryBindingEndpoint(bindingId) : undefined;
@@ -2338,7 +2348,7 @@ export const buildTypedDependencyGraph = ({
       for (const dependency of geometryValueProgramDependencies(entry)) {
         const mergedGuards = [...scopedGuards, ...dependency.guards];
         if (dependency.kind === "scalar") {
-          addScalarProgramDependencies(from, dependency.expression, mergedGuards, occurrenceNamespace, new Set([mapped.binderId]));
+          addScalarProgramDependencies(from, dependency.expression, mergedGuards, occurrenceNamespace, new Set([mapped.binderId]),geometryScalarDependencyKind(dependency));
         } else if (dependency.kind === "collection") {
           addGeometryInputTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
         } else {
@@ -2460,7 +2470,7 @@ export const buildTypedDependencyGraph = ({
       for (const property of geometryPropertiesIn(member)) {
         if (!property.geometryValueOccurrence || property.geometryValueOccurrence.instancePath.length !== 0) continue;
         const guards = [...(activation?.guards ?? []), ...(property.activation?.guards ?? [])];
-        addGeometryValueDependency(from, property.geometryValueOccurrence, property.span, guards, namespace);
+        addGeometryValueDependency(from, property.geometryValueOccurrence, property.span, guards, namespace, "geometry-property");
       }
       const operands = geometryMeasurementArgumentsIn(member);
       if (operands.some(({ argument }) =>
@@ -2628,7 +2638,7 @@ export const buildTypedDependencyGraph = ({
         for (const dependency of geometryValueProgramDependencies(entry)) {
           const mergedGuards = [...guards, ...dependency.guards];
           if (dependency.kind === "scalar") {
-            addScalarProgramDependencies(from, dependency.expression, mergedGuards, namespace, loopCarryBindingIds);
+            addScalarProgramDependencies(from, dependency.expression, mergedGuards, namespace, loopCarryBindingIds,geometryScalarDependencyKind(dependency));
           } else if (dependency.kind === "collection") {
             addGeometryInputTargetDependency(from, dependency.target, mergedGuards, namespace);
           } else {
@@ -2675,7 +2685,7 @@ export const buildTypedDependencyGraph = ({
     if (!from) continue;
     const occurrenceNamespace = geometryValueOccurrenceKey(entry.occurrence);
     for (const dependency of geometryValueProgramDependencies(entry)) {
-      if (dependency.kind === "scalar") addScalarProgramDependencies(from, dependency.expression, dependency.guards, occurrenceNamespace);
+      if (dependency.kind === "scalar") addScalarProgramDependencies(from, dependency.expression, dependency.guards, occurrenceNamespace,new Set(),geometryScalarDependencyKind(dependency));
       else if (dependency.kind === "collection") addGeometryInputTargetDependency(from, dependency.target, dependency.guards, occurrenceNamespace);
       else addProgramTargetDependency(from, dependency.target, dependency.guards, occurrenceNamespace);
     }
@@ -2700,7 +2710,7 @@ export const buildTypedDependencyGraph = ({
     const to = geometryValueEndpointsByOccurrence.get(geometryValueOccurrenceKey(deferred.occurrence));
     if (!to) continue;
     add({
-      kind: "geometry",
+      kind: deferred.kind ?? "geometry",
       from: deferred.from,
       to,
       span: deferred.span,
@@ -3157,6 +3167,9 @@ export const buildTypedDependencyGraph = ({
     }
     return guards.length === current?.guards.length ? current : { guards };
   };
+  const directGeometryConstructionKeys=new Set<string>((geometryValueProgram??[]).filter(entry=>
+    !entry.lazy&&!["none","reference","if","match","coalesce"].includes(entry.construction.kind))
+    .map(entry=>geometryValueOccurrenceKey(entry.occurrence)));
   const moduleOccurrenceOwnedEndpoints=new Map<ElementId,readonly TypedDependencyEndpoint[]>();
   for (const snapshot of moduleMaterialization?.instanceBaseGeometrySnapshots ?? []) {
     const instancePath = instancePathFor(snapshot);
@@ -3212,7 +3225,11 @@ export const buildTypedDependencyGraph = ({
       }
     }
     for (const visits of reached.values()) for (const { endpoint: source, activation, span } of visits) {
-      if (source.kind !== "element" || endpointBelongsToInstance(source, snapshot, instancePath)) continue;
+      // A pure geometry value reading a completed foreign Module has the
+      // same occurrence prerequisite as a drawable construction.
+      if ((source.kind !== "element" &&
+          (source.kind !== "geometry-value"||!directGeometryConstructionKeys.has(source.id))) ||
+          endpointBelongsToInstance(source, snapshot, instancePath)) continue;
       add({
         kind: "geometry",
         from: source,

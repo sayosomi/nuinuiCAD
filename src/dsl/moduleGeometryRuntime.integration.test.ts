@@ -1400,7 +1400,7 @@ describe("module geometry runtime", () => {
         expect(expression.geometryValueOccurrence.instancePath.length).toBeGreaterThan(0);
         const occurrenceId = geometryValueOccurrenceKey(expression.geometryValueOccurrence);
         expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
-          kind: "geometry",
+          kind: "geometry-property",
           from: expect.objectContaining({ kind: "element", id: qualified.id }),
           to: expect.objectContaining({ kind: "geometry-value", id: occurrenceId }),
           requiredness: "required"

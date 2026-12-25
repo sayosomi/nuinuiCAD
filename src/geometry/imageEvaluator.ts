@@ -1,7 +1,7 @@
 import type { CadElement } from "../types/geometry";
 import {
   geometryError,
-  getPointAnchorOrError,
+  pointAnchorFromEvaluationContext,
   numericError
 } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
@@ -22,19 +22,7 @@ export const evaluateImageElement = (
     localVariables: { localVariableValues, localVariableNames }
   } = context;
 
-  const origin = getPointAnchorOrError(
-    element,
-    element.originPoint,
-    "origin",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    context.computedGeometryValues
-  );
+  const origin = pointAnchorFromEvaluationContext(element, element.originPoint, "origin", context);
   if (!origin) return true;
 
   const scale = numericError(

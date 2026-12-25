@@ -1845,3 +1845,13 @@ it("#1967 completes the exact public geometry and whole-array aliases in dirty s
     expect(labels(authoredQuery(source, "M.")), table).toEqual([]);
   }
 });
+
+it.each(["root","module","alias"] as const)("#3039 const concrete property completion preserves authored family (%s)",scope=>{
+ const body=["const Arc: path = arc(center: (2, 3), radius: 5, start: 0, end: 90)",
+ ...(scope==="alias"?["const Alias: path = Arc","const Value: number = Alias#ra"]:["const Value: number = Arc#ra"])].join("\n");
+ const source=scope==="module"?"nui 1\nmodule Shape(){\n"+body+"\n}":"nui 1\n"+body;
+ const result=authoredQuery(source,scope==="alias"?"Alias#ra":"Arc#ra");
+ if(scope==="alias"){expect(labels(result)).not.toContain("radius");return;}
+ expect(labels(result)).toContain("radius");
+ expect(labels(result)).toContain("start#x");
+});

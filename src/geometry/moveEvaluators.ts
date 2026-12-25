@@ -9,7 +9,7 @@ import type {
   ElementId
 } from "../types/geometry";
 import { elementDisplayName } from "@nuinuicad/nui-language";
-import { dependencyError, geometryError, getPointAnchorOrError, numericError } from "./evaluationContext";
+import { dependencyError, geometryError, pointAnchorFromEvaluationContext, numericError } from "./evaluationContext";
 import { approximateBezierSegmentLength } from "./evaluateGeometryPrimitives";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import { isLineLikeGeometry, type LineLikeGeometry } from "./linePaths";
@@ -363,32 +363,8 @@ export const evaluateMoveElement = (element: CadElement, context: ElementEvaluat
   } = context;
 
   if (element.type === "move") {
-    const startPoint = getPointAnchorOrError(
-      element,
-      element.startPoint,
-      "start",
-      computedGeometry,
-      elementsById,
-      errors,
-      localVariableValues,
-      localVariableNames,
-      disabledByGroupId,
-      undefined,
-      context.computedGeometryValues
-    );
-    const endPoint = element.endPoint === undefined ? startPoint : getPointAnchorOrError(
-      element,
-      element.endPoint,
-      "end",
-      computedGeometry,
-      elementsById,
-      errors,
-      localVariableValues,
-      localVariableNames,
-      disabledByGroupId,
-      undefined,
-      context.computedGeometryValues
-    );
+    const startPoint = pointAnchorFromEvaluationContext(element, element.startPoint, "start", context);
+    const endPoint = element.endPoint === undefined ? startPoint : pointAnchorFromEvaluationContext(element, element.endPoint, "end", context);
     const angleDeg = numericError(
       element,
       element.angleDeg,
@@ -424,32 +400,8 @@ export const evaluateMoveElement = (element: CadElement, context: ElementEvaluat
     return true;
   }
 
-  const axisPoint1 = getPointAnchorOrError(
-    element,
-    element.axisPoint1,
-    "axisPoint1",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    context.computedGeometryValues
-  );
-  const axisPoint2 = getPointAnchorOrError(
-    element,
-    element.axisPoint2,
-    "axisPoint2",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    context.computedGeometryValues
-  );
+  const axisPoint1 = pointAnchorFromEvaluationContext(element, element.axisPoint1, "axisPoint1", context);
+  const axisPoint2 = pointAnchorFromEvaluationContext(element, element.axisPoint2, "axisPoint2", context);
   if (!axisPoint1 || !axisPoint2) return true;
   if (lineLength(axisPoint1, axisPoint2) <= 0) {
     errors.push(geometryError(element, `${elementDisplayName(element)} の対称軸は同じ点を2回指定できません。`));

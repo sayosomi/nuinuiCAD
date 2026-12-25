@@ -294,7 +294,7 @@ export const analyzeModuleBody = ({
     // Coordinate anchors are still ordinary numeric fields at runtime. Keep
     // their typed scalar sites on the existing `<anchorKey>:x/y` path so the
     // normal numeric binding runtime can materialize them.
-    if (reference.coordinate && (parameterKey === null || !parameterKey.startsWith("intermediates:"))) {
+    if (reference.coordinate) {
       if (reference.coordinate.x) addScalar(bodySemantic, `${coordinateParameterKey}:x`, reference.coordinate.x.ast.span, reference.coordinate.x);
       if (reference.coordinate.y) addScalar(bodySemantic, `${coordinateParameterKey}:y`, reference.coordinate.y.ast.span, reference.coordinate.y);
     }
@@ -420,7 +420,7 @@ export const analyzeModuleBody = ({
             geometryPropertyResolver: (reference) => resolveBodyGeometryProperty(statementIndex, reference)
           }
         );
-        addGeometry(bodySemantic, "intermediates:point", pointSpan, reference);
+        addGeometry(bodySemantic, `intermediates:${recordIndex}:point`, pointSpan, reference);
       }
       const slots = bezierKnotScalarArguments(knot.args);
       const earlier = slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, input.stagedRootScalarReferenceRoles)))

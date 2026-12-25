@@ -7,7 +7,7 @@ import {
   handlePoint,
   normalizeDegrees
 } from "./evaluateGeometryPrimitives";
-import { dependencyError, geometryError, getPointAnchorOrError, numericError, numericErrorWithObservation, pointAnchorOrErrorWithObservation } from "./evaluationContext";
+import { dependencyError, geometryError, pointAnchorFromEvaluationContext, numericError, numericErrorWithObservation, pointAnchorOrErrorWithObservation } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import { lineTangentAngles } from "./lineMeasurements";
 import { arcGeometryKernel, commonTangentGeometryKernel, polarLineGeometryKernel, segmentGeometryKernel, throughArcGeometryKernel } from "./geometryValueKernels";
@@ -37,32 +37,8 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
         }) : undefined;
-        const start = (anchor === "start" && observation ? observation : getPointAnchorOrError)(
-          element,
-          element.startPoint,
-          "start",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames,
-          disabledByGroupId,
-          undefined,
-          computedGeometryValues
-        );
-        const end = (anchor === "end" && observation ? observation : getPointAnchorOrError)(
-          element,
-          element.endPoint,
-          "end",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames,
-          disabledByGroupId,
-          undefined,
-          computedGeometryValues
-        );
+        const start = pointAnchorFromEvaluationContext(element, element.startPoint, "start", context, anchor === "start" && observation ? observation : undefined);
+        const end = pointAnchorFromEvaluationContext(element, element.endPoint, "end", context, anchor === "end" && observation ? observation : undefined);
         if (!start || !end) {
           break;
         }
@@ -98,33 +74,8 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
         }) : undefined;
-        const points = observation
-          ? element.points.map((point, index) => (slot?.index === index ? observation : getPointAnchorOrError)(
-            element,
-            point,
-            `point${index + 1}`,
-            computedGeometry,
-            elementsById,
-            errors,
-            localVariableValues,
-            localVariableNames,
-            disabledByGroupId,
-            undefined,
-            computedGeometryValues
-          ))
-          : element.points.map((point, index) => getPointAnchorOrError(
-            element,
-            point,
-            `point${index + 1}`,
-            computedGeometry,
-            elementsById,
-            errors,
-            localVariableValues,
-            localVariableNames,
-            disabledByGroupId,
-            undefined,
-            computedGeometryValues
-          ));
+        const points = element.points.map((point,index) =>
+          pointAnchorFromEvaluationContext(element,point,`point${index+1}`,context,slot?.index===index?observation:undefined));
         if (points.some((point) => !point)) break;
         const resolvedPoints = points as ComputedPoint[];
         const segments = resolvedPoints.slice(0, -1).map((start, index) => {
@@ -173,19 +124,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         break;
       }
       case "angleLengthLine": {
-        const start = getPointAnchorOrError(
-          element,
-          element.startPoint,
-          "start",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames,
-          disabledByGroupId,
-          undefined,
-          computedGeometryValues
-        );
+        const start = pointAnchorFromEvaluationContext(element, element.startPoint, "start", context);
         if (!start) {
           break;
         }
@@ -291,19 +230,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         break;
       }
       case "arcLine": {
-        const center = getPointAnchorOrError(
-          element,
-          element.centerPoint,
-          "center",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames,
-          disabledByGroupId,
-          undefined,
-          computedGeometryValues
-        );
+        const center = pointAnchorFromEvaluationContext(element, element.centerPoint, "center", context);
         if (!center) {
           break;
         }
@@ -382,42 +309,9 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         break;
       }
       case "threePointArcLine": {
-        const point1 = getPointAnchorOrError(
-          element,
-          element.point1,
-          "point1",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames
-          , undefined,
-          undefined,
-          computedGeometryValues
-        );
-        const point2 = getPointAnchorOrError(
-          element,
-          element.point2,
-          "point2",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames
-          , undefined,
-          undefined,
-          computedGeometryValues
-        );
-        const point3 = getPointAnchorOrError(
-          element,
-          element.point3,
-          "point3",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames
-        );
+        const point1 = pointAnchorFromEvaluationContext(element, element.point1, "point1", context);
+        const point2 = pointAnchorFromEvaluationContext(element, element.point2, "point2", context);
+        const point3 = pointAnchorFromEvaluationContext(element, element.point3, "point3", context);
         if (!point1 || !point2 || !point3) {
           break;
         }
@@ -508,62 +402,14 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
         } : undefined;
         const coordinateObservation = observation && axis ? pointAnchorOrErrorWithObservation({ ...observation, axis }) : undefined;
-        const start = getPointAnchorOrError(
-          element,
-          element.startPoint,
-          "start",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames,
-          disabledByGroupId,
-          undefined,
-          computedGeometryValues
-        );
-        const end = getPointAnchorOrError(
-          element,
-          element.endPoint,
-          "end",
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames,
-          disabledByGroupId,
-          undefined,
-          computedGeometryValues
-        );
+        const start = pointAnchorFromEvaluationContext(element, element.startPoint, "start", context);
+        const end = pointAnchorFromEvaluationContext(element, element.endPoint, "end", context);
         const intermediatePoints = coordinateObservation
           ? element.intermediatePoints.map((intermediate, index) =>
-            (index === ordinal ? coordinateObservation : getPointAnchorOrError)(
-              element,
-              intermediate.point,
-              `intermediate:${intermediate.id}`,
-              computedGeometry,
-              elementsById,
-              errors,
-              localVariableValues,
-              localVariableNames,
-              disabledByGroupId,
-              undefined,
-              computedGeometryValues
-            )
+            pointAnchorFromEvaluationContext(element, intermediate.point, `intermediate:${intermediate.id}`, context, index === ordinal ? coordinateObservation : undefined)
           )
           : element.intermediatePoints.map((intermediate) =>
-            getPointAnchorOrError(
-              element,
-              intermediate.point,
-              `intermediate:${intermediate.id}`,
-              computedGeometry,
-              elementsById,
-              errors,
-              localVariableValues,
-              localVariableNames,
-              disabledByGroupId,
-              undefined,
-              computedGeometryValues
-            )
+            pointAnchorFromEvaluationContext(element, intermediate.point, `intermediate:${intermediate.id}`, context)
           );
         if (!start || !end || intermediatePoints.some((point) => !point)) {
           break;

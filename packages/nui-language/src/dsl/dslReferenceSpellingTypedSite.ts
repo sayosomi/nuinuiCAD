@@ -517,7 +517,7 @@ const constructionScalarSpellingAt = (
   const edges = compiled.typedDependencyGraph?.directByEndpointId.get(`geometry-value:${key}`);
   // Dependency edges deliberately coalesce repeated reads of the same
   // binding. They locate the owner; its actual typed slot proves each token.
-  const matches = edges?.filter(edge => edge.kind === "initializer" && !edge.reason &&
+  const matches = edges?.filter(edge => edge.kind === (expression.type?.kind === "number" ? "numeric-expression" : "initializer") && !edge.reason &&
     edge.from.kind === "geometry-value" && edge.from.id === key && edge.from.name === valueId &&
     edge.from.statementIndex === useIndex && edge.to.kind === "binding" && edge.to.id === id);
   const endpoint = matches?.[0]?.from;

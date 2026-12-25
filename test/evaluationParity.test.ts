@@ -5584,13 +5584,13 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
           geometryValueOccurrenceKey(entry.occurrence) === occurrenceId
         )).toBe(true);
         expect(doc.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
-          kind: "geometry",
+          kind: "geometry-property",
           from: expect.objectContaining({ kind: "element", id: element.id }),
           to: expect.objectContaining({ kind: "geometry-value", id: occurrenceId }),
           requiredness: "required"
         }));
         expect(rustInput.scalarExpressionPayload?.conditionalDependencyGraph?.edges).toContainEqual(expect.objectContaining({
-          kind: "geometry",
+          kind: "geometry-property",
           from: expect.objectContaining({ kind: "element", id: element.id }),
           to: expect.objectContaining({ kind: "geometry-value", id: occurrenceId }),
           requiredness: "required"

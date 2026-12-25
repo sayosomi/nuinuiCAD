@@ -30,7 +30,7 @@ import { isLineLikeGeometry, type LineLikeGeometry } from "./linePaths";
 import {
   dependencyError,
   geometryError,
-  getPointAnchorOrError,
+  pointAnchorFromEvaluationContext,
   numericError
 } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
@@ -644,19 +644,7 @@ export const evaluateModificationElement = (
     return true;
   }
 
-  const point = getPointAnchorOrError(
-    element,
-    element.point,
-    "point",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    context.computedGeometryValues
-  );
+  const point = pointAnchorFromEvaluationContext(element, element.point, "point", context);
   if (!point) return true;
 
   applyEndpointMoves(
