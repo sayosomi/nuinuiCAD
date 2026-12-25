@@ -31,7 +31,12 @@ it("#3041 uses exact authored immutable snapshots, optional presence and separat
     "module View(Via:instance Alias){"," line Right=segment(start:(10,0),end:(10,10))",
     " const Rotation:number=lineAngle(Via.OutLine#end,Right#start)"," const Size:number=Via.OutLine#length",
     " export { Out: Via.OutLine }","}","instance Viewer=View(Via:AliasOne)",
-    "point ViewEnd=from(source:Viewer.Out#end)"].join("\n");
+    "point ViewEnd=from(source:Viewer.Out#end)",
+    "line Backing=segment(start:(0,0),end:(10,0))","const LAlias:line=Backing",
+    "module Param(Via:line){"," line R=segment(start:(10,0),end:(10,10))",
+    " const Rotation:number=lineAngle(Via#end,R#start)"," point Read=from(source:Via#end)",
+    " const Size:number=Via#length"," export { Read }","}","instance ParamOne=Param(Via:LAlias)",
+    "record Rec(rail:line)","const Record:Rec=Rec(rail:LAlias)","const RecordAngle:number=lineAngle(Record.rail#end,Right#start)"].join("\n");
   const result=compileFreshCanonicalText(text,true);
   expect(result.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   if(!result.doc||!isLastGoodDslDocument(result.doc))throw Error("No complete compiled document");
@@ -100,6 +105,11 @@ it("#3041 uses exact authored immutable snapshots, optional presence and separat
       .toEqual({minX:0,maxX:10,minY:0,maxY:0});
     const viewEnd=project("Viewer.Out#end");
     expect(viewEnd&&currentImmutableRevealGeometry(evaluated,viewEnd)).toEqual({kind:"point",point:{x:10,y:0}});
+    const paramBuiltin=project("Via#end"),paramLength=project("Via#length"),recordEnd=project("Record.rail#end");
+    expect(paramBuiltin&&currentImmutableRevealGeometry(evaluated,paramBuiltin)).toEqual({kind:"point",point:{x:10,y:0}});
+    expect(paramLength&&immutableRevealGeometryBounds(currentImmutableRevealGeometry(evaluated,paramLength)!))
+      .toEqual({minX:0,maxX:10,minY:0,maxY:0});
+    expect(recordEnd&&currentImmutableRevealGeometry(evaluated,recordEnd)).toEqual({kind:"point",point:{x:10,y:0}});
     expect(elements.some(row=>["Snapshot","Maybe","Absent","Local"].includes(row.name))).toBe(false);
     expect([...evaluated.computedGeometry.values()].some(row=>["Snapshot","Maybe","Absent","Local"].includes(row.name))).toBe(false);
   }finally{await rust.dispose();}
