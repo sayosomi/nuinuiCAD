@@ -179,6 +179,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             )
         });
         let PreparedForGroupIterations {
+            member_reads,
             range_bounds: _,
             iteration_values,
             iteration_value_overrides,
@@ -238,6 +239,9 @@ impl<'a> GenericForGroupRuntime<'a> {
             None
         };
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            state
+                .actual_reads
+                .bind_member(&iteration_binding_id, &member_reads, iteration_index);
             if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.begin_iteration(iteration_index);
             }
@@ -301,13 +305,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if let Some(journal) = state.schedule_journal.as_mut() {
                     journal.generated_row(&row);
                 }
-                if !self
+                if self
                     .module_demand
-                    .is_some_and(|demand| demand.is_sparse_template(&row.template_element_id))
-                    || !state
-                        .for_group_generated_rows
-                        .iter()
-                        .any(|existing| existing.generated_element_id == row.generated_element_id)
+                    .map_or(true, |demand| demand.register_row(&row))
                 {
                     state.for_group_generated_rows.push(row);
                 }
@@ -365,12 +365,39 @@ impl<'a> GenericForGroupRuntime<'a> {
             } else {
                 None
             };
+            let ordinary_frame =
+                if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
+                    let mutation_frame = mutation_resolver.as_ref().map(|resolver| {
+                        IterationScalarBindingResolver::from_exact_iteration_bindings(
+                            resolver,
+                            &child_ancestor_iteration_variables,
+                            &child_ancestor_iteration_binding_ids,
+                            &child_ancestor_iteration_value_overrides,
+                        )
+                    });
+                    let resolver = mutation_frame
+                        .as_ref()
+                        .map(|frame| frame as &dyn ScalarDocumentBindingResolver)
+                        .or(active_resolver);
+                    demand.ordinary_frame(
+                        &template_for_group_id,
+                        &owned_template_ids,
+                        graph,
+                        self.branch_selections,
+                        state,
+                        resolver,
+                        self.condition_by_element_id,
+                    )
+                } else {
+                    None
+                };
             for (generated_element, template_id) in generated {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
                 }
                 if self.module_demand.is_some_and(|demand| {
                     !demand.allows_generated(
+                        ordinary_frame.as_ref(),
                         &template_for_group_id,
                         &template_for_group_id,
                         &template_id,
@@ -542,6 +569,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return;
         };
+        let _consumer = state.actual_reads.enter("element", &generated_id);
         let selected_legacy = if GENERATED {
             state
                 .local_loop_inspection
@@ -572,14 +600,25 @@ impl<'a> GenericForGroupRuntime<'a> {
         };
         let mut legacy_projection = None;
         let mut legacy_observation = None;
-        if let (Some(admissions), Some(loop_id)) = (self.visibility_admissions.as_mut(), loop_id) {
+        // Nested loop containers have no generated drawable row to remove
+        // later. Exclude calculation-only occurrences at admission.
+        let drawable_scope = !self
+            .module_demand
+            .is_some_and(|demand| demand.is_sparse_template(&template_id));
+        if let (Some(admissions), Some(loop_id)) = (
+            self.visibility_admissions.as_mut(),
+            loop_id.filter(|_| drawable_scope),
+        ) {
             admissions.push(GeneratedVisibilityAdmission {
                 id: generated_id.clone(),
                 loop_id: loop_id.to_owned(),
                 template_id: template_id.clone(),
             });
         }
-        if instance_is_visible && self.effective_visible_element_ids.contains(&template_id) {
+        if drawable_scope
+            && instance_is_visible
+            && self.effective_visible_element_ids.contains(&template_id)
+        {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }
@@ -625,6 +664,14 @@ impl<'a> GenericForGroupRuntime<'a> {
             .as_ref()
             .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
             .or(fallback_iteration_resolver);
+        // Publication only. Never feed these reads back into frame admission.
+        if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
+            demand.record_generated_reads(
+                &generated_id,
+                graph.generated_inputs(&template_id, ancestor_element_id_map),
+            );
+        }
+        let mut range_read = None;
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             let ordinary = active_resolver
                 .expect("scalar_binding_resolver must exist when numeric bindings exist");
@@ -646,6 +693,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .as_ref()
                 .map(|p| p as &dyn ScalarDocumentBindingResolver)
                 .unwrap_or(ordinary);
+            let _controls =
+                super::for_group::range_control_scope(&generated_element, state, &mut range_read);
             let outcome = if GENERATED {
                 if let Some(selection) = selected_legacy
                     .as_ref()
@@ -740,6 +789,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 &local_variables,
                 active_resolver,
                 nested_source_order,
+                range_read,
                 state,
             ) else {
                 return;

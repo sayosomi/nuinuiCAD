@@ -21,7 +21,8 @@ import {nativeGeometryTargetIdentity as targetIdentity} from "./nativeGeometryTa
  * so varying nested ranges do not rely on a guessed product of counts. */
 export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:EvaluationResult,
   environment:ScalarEvaluationEnvironment,sourceEnabled:ReadonlySet<string>,sourceVisible:ReadonlySet<string>,
-  scalarProgram?:import("@nuinuicad/nui-language").ScalarProgram,ledger?:NonNullable<ReturnType<typeof nativeFrameLedger>>,scalarCaptures?:Extract<ReturnType<typeof nativeScalarCollectionCaptures>,{status:"matched"}>)=>{
+  scalarProgram?:import("@nuinuicad/nui-language").ScalarProgram,ledger?:NonNullable<ReturnType<typeof nativeFrameLedger>>,scalarCaptures?:Extract<ReturnType<typeof nativeScalarCollectionCaptures>,{status:"matched"}>,
+  demand?:ReturnType<typeof import("./moduleDemandExecution").createModuleDemandExecution>)=>{
   const elements=input.elements,templates=forGroupTemplateDescendantIds(elements);
   const loops=elements.filter((element):element is ForGroupElement=>element.type==="forGroup");
   const unsupported={status:"unsupported" as const};
@@ -31,6 +32,7 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
   const frameByElementId=new Map<string,{runtimeForGroupId:string;ordinal:number}>();
   const rows:ForGroupGeneratedRow[]=[];
   const enabled=new Set([...sourceEnabled].filter(id=>!templates.has(id))),visible=new Set(sourceVisible);
+  const callerBranches=new Map<string,Map<string,string>>();
   const evaluatedTemplates=new Set<string>();
   const inactive=new Set<string>(),traceIds=new Set<string>();
   let invalidTrace=false;
@@ -109,6 +111,7 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
       matchedInvocations.add(runtimeId);
     }
     const variableName=loop.variableName.trim()||"i",members=forGroupOwnedTemplateElements(elements,loop.id);
+    const memberIds=demand&&new Set(members.map(member=>member.id));
     for(const [iterationIndex,variableValue] of values.entries()){
       const occurrencePath=[...path,{templateForGroupId:loop.id,iterationIndex}];
       const bindings=new Map(ancestorBindings),binding=memberAt?.(iterationIndex);
@@ -136,6 +139,24 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
       }
       const localMissed=new Set<string>(),decisions=new Map<string,"then"|"else">();
       const localEnvironment={...environment,...collectionResolver?.environmentFor(loop.iterationSourceOrder??0,bindings,scalarCaptures?.frameSnapshots.get(JSON.stringify([runtimeId,iterationIndex]))),lookupBinding:(id:string)=>bindings.get(id)??environment.lookupBinding(id)};
+      const ordinaryFrame=demand?.ordinaryFrame(loop.id,memberIds!,
+        native.dependencyActivationSelections??new Map(),expression=>evaluateTypedExpression(expression,localEnvironment),
+        (controller,branch)=>{
+          if(branch===undefined){invalidTrace=true;return;}
+          const key=JSON.stringify([runtimeId,iterationIndex]);
+          const facts=callerBranches.get(key)??new Map<string,string>();
+          facts.set(controller,branch);
+          callerBranches.set(key,facts);
+        });
+      if(invalidTrace)return false;
+      const slots=ledger?.generatedVersions.get(runtimeId);
+      if(slots){
+        const frame=recorded?.frames.get(iterationIndex);
+        if(!frame||!ordinaryFrame){invalidTrace=true;return false;}
+        for(const [version,binding] of slots){
+          if(frame.versions.has(version)!==ordinaryFrame.has(`binding:${binding}`)){invalidTrace=true;return false;}
+        }
+      }
       const localValues=new Map([...native.computedScalarBindings??[],...bindings]);
       for(const member of members){
         if(!sourceEnabled.has(member.id))continue;
@@ -145,9 +166,11 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
         const parentId=member.parentGroupId;
         if(parentId&&(localMissed.has(parentId)||decisions.has(parentId)&&decisions.get(parentId)!==(member.conditionalBranch??"then")))localMissed.add(member.id);
         const active=!localMissed.has(member.id);
-        if(active)enabled.add(id);else inactive.add(id);
+        const selected=!demand||demand.allowsGenerated(loop.id,member.id,iterationIndex,occurrencePath,rows,runtimeId,ordinaryFrame);
+        if(active&&selected)enabled.add(id);
+        if(!active)inactive.add(id);
         if(visible.has(runtimeId)&&sourceVisible.has(member.id))visible.add(id);
-        if(member.type==="conditionalGroup"&&active){
+        if(member.type==="conditionalGroup"&&active&&selected){
           const expression=expressions.get(member.id),trace=native.conditionEvaluationTraces?.get(id);
           if(!expression||!trace){invalidTrace=true;return false;}
           let value:ScalarEvaluation;
@@ -160,7 +183,7 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
           decisions.set(member.id,value.value.value?"then":"else");traceIds.add(id);
         }
         if(member.type==="forGroup"){
-          if(active&&!expand(member,id,occurrencePath,bindings))return false;
+          if(active&&selected&&!expand(member,id,occurrencePath,bindings))return false;
           continue;
         }
         if(isGroupElement(member))continue;
@@ -188,5 +211,5 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
     });
     if(expectedOrder.some(id=>id===undefined)||!equalFinite(expectedOrder,actual.map(row=>row.generatedElementId)))return {status:"mismatch" as const};
   }
-  return {status:"matched" as const,templates,generated,rows,enabled,visible,evaluatedTemplates,inactive,traceIds,frameByElementId};
+  return {status:"matched" as const,templates,generated,rows,enabled,visible,evaluatedTemplates,inactive,traceIds,frameByElementId,callerBranches};
 };

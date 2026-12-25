@@ -1,3 +1,4 @@
+import { ActualReads } from "../scalars/actualReads";
 import { createModuleDemandExecution } from "./moduleDemandExecution";
 import { isNumericArithmeticOperator, legacyBezierCoordinate } from "@nuinuicad/nui-language";
 import {
@@ -180,6 +181,9 @@ export type EvaluateElementsOptions = {
   /** Exact compiler-admitted calculation-only call IDs. Empty/absent keeps
    * ordinary instance evaluation. The actual DSL cutover supplies this later. */
   calculationOnlyModuleIds?: ReadonlySet<ElementId>;
+  /** A request-local, exact compiler endpoint admitted by Source inspection/Reveal. */
+  calculationOnlyQueryEndpointId?: string;
+  calculationOnlyQueryEndpointIds?: readonly string[];
   moduleParameterOccurrenceRequests?: readonly import("@nuinuicad/nui-language").ModuleParameterOccurrenceRequest[];
   /** Compiler-resolved read-only line/path consumer targets. */
   /** Ordered authored join slots captured from the currently compiled document. */
@@ -386,7 +390,37 @@ export const evaluateElements = (
   const conditionEvaluationTraces = new Map<ElementId, ConditionEvaluationTrace>();
   const effectiveEnabledIds = new Set<ElementId>();
   const templateDescendantIds = forGroupTemplateDescendantIds(elements);
+  // Publication only. Snapshot-reader edges include transitive scheduling
+  // fences. Project direct inputs into the live frame and append selected
+  // scalar reads at the lookup boundary, without evaluating guards again.
+  const actualReads = moduleDemand ? new ActualReads() : undefined;
+  const generatedInputs = (template: ElementId, id: ElementId, frame: ReadonlyMap<ElementId, ElementId>) => {
+    if (!moduleDemand || !options.typedDependencyGraph) return;
+    const inputs = actualReads!.inputs.get(`element:${id}`) ?? new Set<string>();
+    for (const edge of options.typedDependencyGraph.directByEndpointId.get(`element:${template}`) ?? []) {
+      const target = edge.to;
+      if (target.kind === "module-occurrence" || edge.requiredness === "conditional" ||
+          !moduleDemand.allowsEdge(edge) || edge.generatedOccurrenceDemands?.length) continue;
+      const owner = target.kind === "geometry-stage" ? target.ownerId : target.kind === "element" ? target.id : undefined;
+      if (owner === undefined) inputs.add(actualReads!.frameInput(typedDependencyEndpointId(target)));
+      else if (!moduleDemand.sparseInstanceIds.has(owner)) {
+        const runtimeId = frame.get(owner) ?? owner;
+        inputs.add(`element:${runtimeId}`);
+        if (target.kind === "geometry-stage")
+          inputs.add(ActualReads.stageEndpoint(runtimeId, target.stagePath));
+      }
+    }
+    actualReads!.inputs.set(`element:${id}`, inputs);
+  };
   const forGroupGeneratedRows: EvaluationResult["forGroupGeneratedRows"] = [];
+  // Demand expansion can re-enter an enclosing loop even when its child
+  // template is ordinary. A replay must not shift flattened row ordinals.
+  const publishedRowIds = moduleDemand && new Set<ElementId>();
+  const publishGeneratedRow = (row: (typeof forGroupGeneratedRows)[number]) => {
+    if (publishedRowIds?.has(row.generatedElementId)) return;
+    publishedRowIds?.add(row.generatedElementId);
+    forGroupGeneratedRows.push(row);
+  };
   const moduleParameterOccurrences = new Map<string, ElementId>();
   const parameterRequestsByInstance = new Map<ElementId, NonNullable<EvaluateElementsOptions["moduleParameterOccurrenceRequests"]>[number][]>();
   for (const request of options.moduleParameterOccurrenceRequests ?? []) {
@@ -436,6 +470,7 @@ export const evaluateElements = (
   }
   const activeIterationRecordValues = new Map<string, string>();
   const geometryRuntime = {
+    actualReads,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
     resolveIterationRecord: (aliasValueId: string) => {
       const memberValueId = activeIterationRecordValues.get(aliasValueId);
@@ -477,6 +512,7 @@ export const evaluateElements = (
     elementId: ElementId,
     stagePath: readonly string[] | undefined
   ): ComputedGeometry | undefined => {
+    actualReads?.stage(elementId, stagePath);
     if (!stagePath || stagePath.length === 0 || (stagePath.length === 1 && stagePath[0] === "final")) {
       return computedGeometry.get(elementId);
     }
@@ -1108,6 +1144,7 @@ export const evaluateElements = (
     carryValues: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult> = geometryCarryValues
   ): ReturnType<typeof resolveDocumentGeometryTarget> => {
     if (target.kind === "geometryCarry") {
+      actualReads?.read(`binding:${target.bindingId}`);
       const carried = carryValues.get(target.bindingId);
       if (target.pointKey === undefined || !carried || carried.kind === "unavailable") return carried;
       return resolveDerivedPoint(carried, target.pointKey, runtimeElementsById) ?? undefined;
@@ -1169,6 +1206,7 @@ export const evaluateElements = (
   ): ScalarEvaluation | null => {
     const bindingId = reference.geometryCarryBindingId;
     if (!bindingId || !reference.type || reference.type.kind !== "number") return null;
+    actualReads?.read(`binding:${bindingId}`);
     const target = geometryCarryValues.get(bindingId);
     if (!target || target.kind === "unavailable") {
       return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
@@ -1222,7 +1260,7 @@ export const evaluateElements = (
   const resolveGeometryPropertyForEvaluation = (
     reference: Parameters<typeof resolveDocumentGeometryProperty>[1],
     sourceOrder: number,
-    lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([]),
   ): ScalarEvaluation => {
     if (reference.forGroupInputBindingId !== undefined) {
       return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, undefined,
@@ -1328,18 +1366,24 @@ export const evaluateElements = (
     let collectionRangeIssue: string | undefined;
     const materializeCollectionNode = (
       node: import("../types/geometry").GeometryInputCollectionNode,
-      seen: ReadonlySet<string> = new Set()
+      seen: ReadonlySet<string> = new Set(),
+      selectedIndex?: number
     ): GeometryInputTarget[] | null => {
       if (node.kind === "none") return null;
       if (node.kind === "leaf") {
-        const targets = node.targets.map((target) => materialize(target));
+        // Validation materializes the whole leaf. Only the selected member
+        // contributes to an indexed consumer's publication receipt.
+        const targets = node.targets.map((target, index) =>
+          actualReads && selectedIndex !== undefined && index !== selectedIndex
+            ? actualReads.within(undefined, () => materialize(target))
+            : materialize(target));
         return targets.some((target) => target === null) ? null : targets as GeometryInputTarget[];
       }
       if (node.kind === "carryReference") {
         if (seen.has(node.collectionValueId)) return null;
         const sourceNode = geometryCollectionNodesByValueId.get(node.collectionValueId);
         return sourceNode
-          ? materializeCollectionNode(sourceNode, new Set([...seen, node.collectionValueId]))
+          ? materializeCollectionNode(sourceNode, new Set([...seen, node.collectionValueId]), selectedIndex)
           : null;
       }
       if (node.kind === "geometryValueMap") {
@@ -1371,16 +1415,16 @@ export const evaluateElements = (
         const environment = scalarEnvironmentFor(node.sourceOrder);
         const condition = evaluateTypedExpression(node.condition, environment);
         if (condition.status !== "ok" || condition.value.kind !== "boolean") return null;
-        return materializeCollectionNode(condition.value.value ? node.thenBranch : node.elseBranch, seen);
+        return materializeCollectionNode(condition.value.value ? node.thenBranch : node.elseBranch, seen, selectedIndex);
       }
       if (node.kind === "coalesce") {
-        const left = materializeCollectionNode(node.leftBranch, seen);
+        const left = materializeCollectionNode(node.leftBranch, seen, selectedIndex);
         if (left) return left;
         if (collectionRangeIssue !== undefined) return null;
         const leftLength = geometryCollectionLengthForNode(node.leftBranch, scalarEnvironmentFor,
           valueId => geometryCollectionNodesByValueId.get(valueId), seen, code => { collectionRangeIssue = code; });
         if (collectionRangeIssue !== undefined || leftLength !== undefined) return null;
-        return materializeCollectionNode(node.rightBranch, seen);
+        return materializeCollectionNode(node.rightBranch, seen, selectedIndex);
       }
       const scrutinee = evaluateTypedExpression(node.scrutinee, scalarEnvironmentFor(node.sourceOrder));
       if (scrutinee.status !== "ok") return null;
@@ -1389,7 +1433,7 @@ export const evaluateElements = (
         : scrutinee.value.kind === "choice" ? scrutinee.value.value : undefined;
       if (label === undefined) return null;
       const arm = node.arms.find((candidate) => candidate.label === label);
-      return arm ? materializeCollectionNode(arm.value, seen) : null;
+      return arm ? materializeCollectionNode(arm.value, seen, selectedIndex) : null;
     };
     const containsDeferredGeometryValueMap = (
       node: import("../types/geometry").GeometryInputCollectionNode,
@@ -1414,11 +1458,14 @@ export const evaluateElements = (
     };
     const materialize = (target: GeometryInputTarget, parameterKey?: string): GeometryInputTarget | null => {
       if (target.kind === "drawable") {
-        return { ...target, elementId: activeForGroupElementIdMap.get(target.elementId) ?? target.elementId };
+        const elementId = activeForGroupElementIdMap.get(target.elementId) ?? target.elementId;
+        actualReads?.stage(elementId, target.stagePath);
+        return { ...target, elementId };
       }
       if (target.kind === "geometryValue" && target.occurrence.mappedMemberIndex === undefined) {
         const key = geometryValueOccurrenceKey(target.occurrence);
         const entry = lazyFrameGeometryValues.get(key);
+        if (!entry) actualReads?.read(`geometry-value:${key}`);
         if (entry) {
           // A loop-local value is a frame template. Materialize it at the
           // consuming statement with that iteration's binding snapshot.
@@ -1431,6 +1478,7 @@ export const evaluateElements = (
         return target;
       }
       if (target.kind === "geometryCarry") {
+        actualReads?.read(`binding:${target.bindingId}`);
         const resolved = geometryCarryValues.get(target.bindingId);
         if (!resolved || resolved.kind === "unavailable") {
           if (parameterKey === "source" && element && (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath")) {
@@ -1516,6 +1564,7 @@ export const evaluateElements = (
           }
           elementId = rows[ordinal]!.generatedElementId;
         }
+        actualReads?.stage(elementId, target.stagePath);
         return {
           kind: "drawable",
           elementId,
@@ -1536,6 +1585,7 @@ export const evaluateElements = (
         invalid(target, "evaluation-collection-index-invalid");
         return null;
       }
+      actualReads?.read(`binding:${target.collectionValueId}`);
       const collectionNode = target.value ?? (target.members.length === 0
         ? geometryCollectionNodesByValueId.get(target.collectionValueId)
         : undefined);
@@ -1577,7 +1627,7 @@ export const evaluateElements = (
         invalid(target, "evaluation-collection-index-invalid");
         return null;
       }
-      const members = materializeCollectionNode(collectionNode);
+      const members = materializeCollectionNode(collectionNode, undefined, index);
       if (!members || members.some((member) => member === null)) {
         invalid(target, "evaluation-collection-index-invalid");
         return null;
@@ -1917,7 +1967,13 @@ export const evaluateElements = (
   const inactiveGeometryValueInstancePaths:(readonly string[])[]=[];
   const inactiveGeometryValueOccurrence=(occurrence:import("@nuinuicad/nui-language").GeometryValueOccurrence)=>inactiveGeometryValueInstancePaths.some(path=>
     path.length>0&&occurrence.instancePath.length>=path.length&&path.every((part,index)=>occurrence.instancePath[index]===part));
-  const evaluateGeometryValueEntry = (
+  const evaluateGeometryValueEntry = (...args: Parameters<typeof evaluateValue>): void => {
+    const key = geometryValueOccurrenceKey(args[0].occurrence);
+    // Lazy loop templates are materialized under the concrete consumer.
+    if (!actualReads || lazyFrameGeometryValues.has(key)) return evaluateValue(...args);
+    actualReads.within(`geometry-value:${key}`, () => evaluateValue(...args));
+  };
+  const evaluateValue = (
     entry: import("@nuinuicad/nui-language").GeometryValueProgramEntry,
     schedulerSourceOrder?: number,
     skipLinearAdvance = false
@@ -2626,11 +2682,12 @@ export const evaluateElements = (
     templateElement: CadElement,
     forGroupElement: CadElement
   ) => {
-    if (orderedVisibleEntries.size || orderedEnabledEntries.size) {
+    const drawableScope=!moduleDemand?.isSparseTemplate(templateElement.id);
+    if (drawableScope&&(orderedVisibleEntries.size || orderedEnabledEntries.size)) {
       orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
     }
     if (
-      effectiveVisibleIds.has(forGroupElement.id) &&
+      drawableScope && effectiveVisibleIds.has(forGroupElement.id) &&
       effectiveVisibleIds.has(templateElement.id)
     ) {
       effectiveVisibleIds.add(generatedElement.id);
@@ -2725,6 +2782,7 @@ export const evaluateElements = (
   };
 
   const deferredCarryOwners=new Set<ElementId>();
+  const failedGeneratedCalls=new Set<ElementId>();
   let nestedCarryReplayRequested=false;
   const evaluateRuntimeElement = (
     element: CadElement,
@@ -2733,10 +2791,13 @@ export const evaluateElements = (
     ancestorElementIdMap: ReadonlyMap<ElementId, ElementId> = new Map(),
     ancestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = []
   ) => {
+    const previousOwner = actualReads?.owner;
+    if (actualReads) actualReads.owner = `element:${element.id}`;
     const previousFrameElementIds=activeForGroupElementIdMap;
     try {
     activeForGroupElementIdMap = ancestorElementIdMap;
     advanceLinearBindingsBefore(element, sourceElement);
+    if(moduleDemand)captureReadyModuleInstanceBases();
     const inactiveGroupId = inactiveConditionalGroupId(element);
     if (inactiveGroupId) {
       conditionInactiveElementIds.add(element.id);
@@ -2771,10 +2832,17 @@ export const evaluateElements = (
       options.sourceExecutionPositionByElementId?.get(sourceElementId) ??
       options.sourceExecutionPositionByElementId?.get(element.id) ??
       Number.POSITIVE_INFINITY;
-    const lookupBinding = scalarBindingLookupFor(ancestorIterationVariables);
+    if (sourceElement) generatedInputs(sourceElement.id, element.id, ancestorElementIdMap);
+    const frameLookup = scalarBindingLookupFor(ancestorIterationVariables);
+    const lookupBinding = actualReads ? (id: BindingId) => {
+      actualReads.read(`binding:${id}`);
+      return frameLookup(id);
+    } : frameLookup;
     const resolveScalarGeometryProperty = (
       reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>
-    ): ScalarEvaluation => resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding);
+    ): ScalarEvaluation => {
+      return resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding);
+    };
 
     if (enabledEntry) {
       if (unavailableModulePrerequisite) {
@@ -2843,6 +2911,7 @@ export const evaluateElements = (
       !numericEntriesForElement?.some(entry => entry.parameterKey === selectedCoordinate.parameterKey) &&
       inspection?.canObserveLiteral();
 
+    let rangeRead: string | undefined;
     if (numericEntriesForElement?.length && !hasFailedGeometryPrerequisite((sourceElement ?? element).id)) {
       const numericSourceId = (sourceElement ?? element).id;
       const numericSourceOrder = options.scalarExecutionPositionByElementId?.get(numericSourceId) ??
@@ -2858,7 +2927,7 @@ export const evaluateElements = (
         }
         return lookupBinding(bindingId);
       };
-      const materialized = materializeRuntimeNumeric(
+      const applyNumeric = () => materializeRuntimeNumeric(
         element,
         numericEntriesForElement,
         numericLookupBinding,
@@ -2884,6 +2953,13 @@ export const evaluateElements = (
           applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
         } : undefined
       );
+      // The numeric slots consume the selected range controls before expansion.
+      // Keep that invocation as an input to both the loop and its binders.
+      if (actualReads && isForGroupElement(element) && !element.iterationSourceValueId) {
+        rangeRead = `local:${actualReads.frame()}`;
+        actualReads.read(rangeRead);
+      }
+      const materialized = actualReads && rangeRead ? actualReads.within(rangeRead, applyNumeric) : applyNumeric();
       if (!materialized.ok) {
         errors.push(...materialized.errors);
         return;
@@ -2991,6 +3067,16 @@ export const evaluateElements = (
         runtimeElements
       );
       let iterationValues: readonly number[];
+      const mutationOwner = options.forGroupMutationOwnerByElementId?.get((sourceElement ?? element).id);
+      const moduleMutationOwner = options.moduleForGroupExecutionOwnerByElementId?.get((sourceElement ?? element).id);
+      const iterationBindingId = mutationOwner?.iterationBindingId ?? moduleMutationOwner?.iterationBindingId ??
+        `binding:iteration:${(sourceElement ?? element).id}`;
+
+      // Member resolution runs ahead of the frames. Its reads belong to
+      // the selected binder (or projected field), never to the loop size.
+      const memberReads: Map<string, string>[] = [];
+      const resolveMember = <T>(index: number, binding: string, evaluate: () => T) =>
+        actualReads ? actualReads.member(memberReads[index] ??= new Map(), binding, evaluate) : evaluate();
       let iterationValueOverrides: readonly ScalarEvaluation[] | undefined;
       let iterationRecordFieldOverrides: readonly ReadonlyMap<BindingId, ScalarEvaluation>[] | undefined;
       let readOptionalRecordFields: ((index: number) => ReadonlyMap<BindingId, ScalarEvaluation>) | undefined;
@@ -3026,7 +3112,7 @@ export const evaluateElements = (
         }
         iterationValues = Array.from({ length }, (_, index) => index);
         if (forGroupElement.iterationElementType) {
-          iterationValueOverrides = iterationValues.map((index) =>
+          iterationValueOverrides = iterationValues.map((index) => resolveMember(index, iterationBindingId, () =>
             scalarBindingResolver!.resolveCollectionIndex!(
               forGroupElement.iterationSourceValueId!,
               index,
@@ -3035,7 +3121,7 @@ export const evaluateElements = (
               forGroupElement.iterationSourceOrder ?? sourceOrder - 1,
               sourceOrder
             )
-          );
+          ));
         }
         const collections = options.scalarProgram?.collectionValues;
         const collection = collections?.find((candidate) =>
@@ -3062,12 +3148,12 @@ export const evaluateElements = (
           readOptionalRecordFields = index => new Map(recordProjection.fields.map(field => {
             const memberValueId = optionalIds[index];
             const optionalType = field.type;
-            const result = memberValueId && optionalType.kind === "optional" && optionalType.valueType.kind === "number"
+            const result = resolveMember(index, field.bindingId, () => memberValueId && optionalType.kind === "optional" && optionalType.valueType.kind === "number"
               ? scalarBindingResolver?.resolveOptionalMember?.({
                 kind: "recordField", collectionValueId: memberValueId, collectionLength: 1,
                 targetSourceOrder: forGroupElement.iterationSourceOrder ?? sourceOrder - 1,
                 field: { ...field, type: optionalType.valueType }
-              }, optionalType, sourceOrder) : undefined;
+              }, optionalType, sourceOrder) : undefined);
             return [field.bindingId, result ?? unavailableScalarBinding()];
           }));
         } else if (recordCollection?.kind === "literal" && resolveCollectionRecordField) {
@@ -3075,29 +3161,26 @@ export const evaluateElements = (
             const member = recordCollection.members[index];
             if (!member || member.kind !== "record") return new Map<BindingId, ScalarEvaluation>();
             if (moduleRecordValueId && recordProjection) {
-              return new Map(recordProjection.fields.map(field => [field.bindingId, resolveCollectionRecordField(
+              return new Map(recordProjection.fields.map(field => [field.bindingId, resolveMember(index, field.bindingId, () => resolveCollectionRecordField(
                 moduleRecordValueId, index, field, sourceOrder
-              )] as const));
+              ))] as const));
             }
-            return new Map(member.fields.map((field) => [
-              moduleRecordCollectionBinderFieldIdForPath(
+            return new Map(member.fields.map((field) => {
+              const binding = moduleRecordCollectionBinderFieldIdForPath(
                 [],
                 `binding:iteration:${element.id}`,
                 field.fieldPath ?? [{ recordStatementId: field.recordStatementId, fieldIndex: field.fieldIndex }]
-              ),
-              resolveCollectionRecordField(
-                forGroupElement.iterationSourceValueId!,
-                index,
-                field,
-                sourceOrder
-              )
-            ] as const));
+              );
+              return [binding, resolveMember(index, binding, () => resolveCollectionRecordField(
+                forGroupElement.iterationSourceValueId!, index, field, sourceOrder
+              ))] as const;
+            }));
           });
           if (recordMembers.some((fields) => fields.size > 0)) iterationRecordFieldOverrides = recordMembers;
         }
         const geometryCollectionNode = options.geometryCollectionNodesByValueId?.get(forGroupElement.iterationSourceValueId);
         optionalGeometryMembersForLoop = preparedOptional;
-        const iterationGeometryMembers = !preparedOptional && geometryCollectionNode ? iterationValues.map((index) => {
+        const iterationGeometryMembers = !preparedOptional && geometryCollectionNode ? iterationValues.map((index) => resolveMember(index, iterationBindingId, () => {
             const target = resolveGeometryCollectionMemberForNode(
               geometryCollectionNode,
               index,
@@ -3126,7 +3209,7 @@ export const evaluateElements = (
             return computedGeometryValues.has(geometryValueOccurrenceKey(materialized.occurrence))
               ? materialized
               : undefined;
-          })
+          }))
           : undefined;
         if (iterationGeometryMembers) {
           iterationGeometryMembersForLoop = iterationGeometryMembers;
@@ -3156,11 +3239,6 @@ export const evaluateElements = (
       for (const templateElement of forGroupOwnedTemplateElements(elements, sourceForGroup.id)) {
         forGroupExpectedOccurrenceCountByTemplateId.set(templateElement.id, expectedOccurrenceCount);
       }
-
-      const mutationOwner = options.forGroupMutationOwnerByElementId?.get((sourceElement ?? element).id);
-      const moduleMutationOwner = options.moduleForGroupExecutionOwnerByElementId?.get((sourceElement ?? element).id);
-      const iterationBindingId = mutationOwner?.iterationBindingId ?? moduleMutationOwner?.iterationBindingId ??
-        `binding:iteration:${(sourceElement ?? element).id}`;
 
       // Resolve frame-local guards using the already prepared actual
       // iteration values, not a reconstruction of the loop range. Their
@@ -3313,7 +3391,9 @@ export const evaluateElements = (
             record.fields.length === 0 ? memberId : undefined;
         });
       })();
-      const installIterationRecord = (ordinal: number): void => {
+      const rangeBindings = rangeRead ? new Map([[`binding:${iterationBindingId}`, rangeRead]]) : undefined;
+      const installIterationBindings = (ordinal: number): void => {
+        actualReads?.bindMembers(rangeBindings ?? memberReads[ordinal]);
         if (!wholeRecord) return;
         activeIterationRecordValues.delete(wholeRecord.aliasValueId);
         const member = wholeRecordMembers?.[ordinal];
@@ -3326,12 +3406,17 @@ export const evaluateElements = (
       const immutableForGroupPlan = options.bindingVersions?.immutableForGroups?.get(
         mutationOwner?.ownerStatementId ?? (sourceElement ?? element).id
       );
+      if (immutableForGroupPlan?.geometryCarries?.length || immutableForGroupPlan?.geometryCollectionCarries?.length)
+        actualReads?.geometryCarryOwners.add(carryRuntimeOwner);
       const selectGeometryCarryTarget = (
         plan: import("@nuinuicad/nui-language").ImmutableGeometryCarryTargetPlan,
         sourceOrder: number,
         incomingBindings: ReadonlyMap<BindingId, ScalarEvaluation>
       ): Exclude<import("@nuinuicad/nui-language").ImmutableGeometryCarryTargetPlan, { kind: "if" | "match" }> | undefined => {
-        const incomingLookup = (bindingId: BindingId) => incomingBindings.get(bindingId) ?? lookupBinding(bindingId);
+        const incomingLookup = (bindingId: BindingId) => {
+          actualReads?.read(`binding:${bindingId}`);
+          return incomingBindings.get(bindingId) ?? lookupBinding(bindingId);
+        };
         if (plan.kind === "if") {
           const condition = evaluateTypedExpression(plan.condition, {
             lookupBinding: incomingLookup,
@@ -3357,17 +3442,20 @@ export const evaluateElements = (
         return plan;
       };
       const initializeGeometryCarries = () => {
+        const seeds = actualReads && new Map<string, string>();
         for (const carry of immutableForGroupPlan?.geometryCarries ?? []) {
           if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId)){geometryCarryValues.delete(carry.bindingId);continue;}
-          const initial = resolveGeometryTargetForEvaluation(
+          const evaluate = () => resolveGeometryTargetForEvaluation(
             carry.initializerTarget,
             sourceOrder,
             lookupBinding,
             geometryCarryValues
           );
+          const initial = actualReads ? actualReads.carry(carry.bindingId, seeds!, evaluate) : evaluate();
           if (initial && initial.kind !== "unavailable") geometryCarryValues.set(carry.bindingId, initial);
           else geometryCarryValues.delete(carry.bindingId);
         }
+        actualReads?.commitCarries(seeds!);
       };
       const captureGeometryCollectionTarget = (
         target: Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" }>,
@@ -3389,6 +3477,7 @@ export const evaluateElements = (
           if(exact)return {kind:"drawable",elementId:exact,geometryType:selected.geometryType,...(selected.pointKey?{pointKey:selected.pointKey}:{}),...(selected.stagePath?{stagePath:selected.stagePath}:{})};
           const row = generatedOccurrenceRowFor(geometryRuntime, selected.templateElementId, selected.index, sourceOrder,
             expression => evaluateTypedExpression(expression, { lookupBinding: scalarBindingLookupFor(ancestorIterationVariables) }));
+          if (row) actualReads?.stage(row.generatedElementId, selected.stagePath);
           return row ? { kind: "drawable", elementId: row.generatedElementId, geometryType: selected.geometryType,
             ...(selected.pointKey ? { pointKey: selected.pointKey } : {}),
             ...(selected.stagePath ? { stagePath: selected.stagePath } : {}) } : undefined;
@@ -3496,18 +3585,22 @@ export const evaluateElements = (
         runtimeGeneration?: number
       ) => {
         if (source.kind === "node") return captureGeometryCollectionNode(source.node, nodes, runtimeGeneration, new Set());
+        actualReads?.read(`binding:${source.valueId}`);
         const sourceNode = nodes.get(source.valueId);
         if (!sourceNode) return undefined;
         return captureGeometryCollectionNode(sourceNode, nodes, runtimeGeneration, new Set([source.valueId]));
       };
       const initializeGeometryCollectionCarries = () => {
+        const seeds = actualReads && new Map<string, string>();
         const snapshot = new Map(geometryCollectionNodesByValueId);
         for (const carry of immutableForGroupPlan?.geometryCollectionCarries ?? []) {
           if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId)){geometryCollectionNodesByValueId.delete(carry.collectionValueId);continue;}
-          const node = geometryCollectionSource(carry.initializer, snapshot);
+          const evaluate = () => geometryCollectionSource(carry.initializer, snapshot);
+          const node = actualReads ? actualReads.carry(carry.collectionValueId, seeds!, evaluate) : evaluate();
           if (node) geometryCollectionNodesByValueId.set(carry.collectionValueId, node);
           else geometryCollectionNodesByValueId.delete(carry.collectionValueId);
         }
+        actualReads?.commitCarries(seeds!);
       };
       const commitGeometryCollectionCarries = (ordinal=0) => {
         const carries = (immutableForGroupPlan?.geometryCollectionCarries ?? []).filter(carry=>!moduleDemand||moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,carry.bindingId));
@@ -3516,9 +3609,11 @@ export const evaluateElements = (
         const generation = geometryCollectionGenerationByOwner.get(ownerId) ?? 0;
         geometryCollectionGenerationByOwner.set(ownerId, generation + 1);
         const snapshot = new Map(geometryCollectionNodesByValueId);
+        const commits = actualReads && new Map<string, string>();
         const nextNodes = new Map<string, import("../types/geometry").GeometryInputCollectionNode>();
         for (const carry of carries) {
-          const node = geometryCollectionSource(carry.next, snapshot, generation);
+          const evaluate = () => geometryCollectionSource(carry.next, snapshot, generation);
+          const node = actualReads ? actualReads.carry(carry.collectionValueId, commits!, evaluate) : evaluate();
           if (node) nextNodes.set(carry.collectionValueId, node);
           else errors.push({
             elementId: element.id,
@@ -3528,80 +3623,92 @@ export const evaluateElements = (
             message: `${element.name} の carry next collection を評価できません。`
           });
         }
+        actualReads?.commitCarries(commits!);
         for (const [valueId, node] of nextNodes) geometryCollectionNodesByValueId.set(valueId, node);
       };
       const commitGeometryCarries = (incomingBindings: ReadonlyMap<BindingId, ScalarEvaluation> = new Map(),ordinal=0) => {
         if (!immutableForGroupPlan?.geometryCarries?.length) return;
+        const commits = actualReads && new Map<string, string>();
         const snapshot = new Map(geometryCarryValues);
         const nextValues = new Map<BindingId, GeometryBuiltinTargetLookupResult>();
         for (const carry of immutableForGroupPlan.geometryCarries) {
           if(moduleDemand&&!moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,carry.bindingId))continue;
-          const selectedTarget = selectGeometryCarryTarget(carry.nextTarget, carry.nextSourceOrder, incomingBindings);
-          let resolvedTarget: import("@nuinuicad/nui-language").ScalarExpressionResolvedGeometryTarget | undefined;
-          if (selectedTarget?.kind === "geometryValueConstruction") {
-            const occurrenceKey = geometryValueOccurrenceKey(selectedTarget.occurrence);
-            computedGeometryValues.delete(occurrenceKey);
-            for (let index = geometryValueErrors.length - 1; index >= 0; index -= 1) {
-              if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === occurrenceKey) geometryValueErrors.splice(index, 1);
-            }
-            const previousBindingLookup = activeGeometryValueBindingLookup;
-            activeGeometryValueBindingLookup = (bindingId) => incomingBindings.get(bindingId) ?? lookupBinding(bindingId);
-            try {
-              evaluateGeometryValueEntry({
-                sourceStatementId: selectedTarget.sourceStatementId,
-                sourceStatementIndex: selectedTarget.sourceStatementIndex,
-                declaredInterfaceType: selectedTarget.geometryType,
-                occurrence: selectedTarget.occurrence,
-                sourceExecutionPosition: carry.nextSourceOrder,
-                executionPosition: carry.nextSourceOrder,
-                construction: selectedTarget.construction
-              }, undefined, true);
-            } finally {
-              activeGeometryValueBindingLookup = previousBindingLookup;
-            }
-            resolvedTarget = {
-              kind: "geometryValue",
-              occurrence: selectedTarget.occurrence,
-              statementId: selectedTarget.sourceStatementId,
-              statementIndex: carry.nextSourceOrder,
-              geometryType: selectedTarget.geometryType
+          const evaluate = () => {
+            const incomingLookup = (bindingId: BindingId) => {
+              actualReads?.read(`binding:${bindingId}`);
+              return incomingBindings.get(bindingId) ?? lookupBinding(bindingId);
             };
-          } else if (selectedTarget) {
-            resolvedTarget = selectedTarget;
-          }
-          if (resolvedTarget?.kind === "geometryValue") {
-            const key = geometryValueOccurrenceKey(resolvedTarget.occurrence);
-            const entry = lazyFrameGeometryValues.get(key);
-            if (entry) {
-              computedGeometryValues.delete(key);
-              const previousLookup = activeGeometryValueBindingLookup;
-              activeGeometryValueBindingLookup = (bindingId) => incomingBindings.get(bindingId) ?? lookupBinding(bindingId);
-              try { evaluateGeometryValueEntry(entry, carry.nextSourceOrder, true); }
-              finally { activeGeometryValueBindingLookup = previousLookup; }
+            const selectedTarget = selectGeometryCarryTarget(carry.nextTarget, carry.nextSourceOrder, incomingBindings);
+            let resolvedTarget: import("@nuinuicad/nui-language").ScalarExpressionResolvedGeometryTarget | undefined;
+            if (selectedTarget?.kind === "geometryValueConstruction") {
+              const occurrenceKey = geometryValueOccurrenceKey(selectedTarget.occurrence);
+              actualReads?.carryGeometry(`geometry-value:${occurrenceKey}`);
+              computedGeometryValues.delete(occurrenceKey);
+              for (let index = geometryValueErrors.length - 1; index >= 0; index -= 1) {
+                if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === occurrenceKey) geometryValueErrors.splice(index, 1);
+              }
+              const previousBindingLookup = activeGeometryValueBindingLookup;
+              activeGeometryValueBindingLookup = incomingLookup;
+              try {
+                evaluateValue({
+                  sourceStatementId: selectedTarget.sourceStatementId,
+                  sourceStatementIndex: selectedTarget.sourceStatementIndex,
+                  declaredInterfaceType: selectedTarget.geometryType,
+                  occurrence: selectedTarget.occurrence,
+                  sourceExecutionPosition: carry.nextSourceOrder,
+                  executionPosition: carry.nextSourceOrder,
+                  construction: selectedTarget.construction
+                }, undefined, true);
+              } finally {
+                activeGeometryValueBindingLookup = previousBindingLookup;
+              }
+              resolvedTarget = {
+                kind: "geometryValue",
+                occurrence: selectedTarget.occurrence,
+                statementId: selectedTarget.sourceStatementId,
+                statementIndex: carry.nextSourceOrder,
+                geometryType: selectedTarget.geometryType
+              };
+            } else if (selectedTarget) {
+              resolvedTarget = selectedTarget;
             }
-          }
-          const next = resolvedTarget
-            ? resolveCarryNext(resolvedTarget, carry.nextSourceOrder, lookupBinding, snapshot)
-            : undefined;
-          if (next && next.kind !== "unavailable") nextValues.set(carry.bindingId, next);
-          else if (hasGeometryMembers() &&
-            resolvedTarget?.kind === "geometryValueForBinder" &&
-            resolvedTarget.binderId === iterationBindingId) {
-            // A failed collection member consumes this iteration's geometry
-            // carry as unavailable, matching the active binder semantics.
-            geometryCarryValues.delete(carry.bindingId);
-          }
-          else {
-            geometryCarryValues.delete(carry.bindingId);
-            errors.push({
-              elementId: element.id,
-              elementName: elementDisplayName(element),
-              missingDependencyId: carry.bindingId,
-              missingDependencyName: carry.bindingId,
-              message: `${elementDisplayName(element)} の carry next geometry を評価できません。`
-            });
-          }
+            if (resolvedTarget?.kind === "geometryValue") {
+              const key = geometryValueOccurrenceKey(resolvedTarget.occurrence);
+              const entry = lazyFrameGeometryValues.get(key);
+              if (entry) {
+                computedGeometryValues.delete(key);
+                const previousLookup = activeGeometryValueBindingLookup;
+                activeGeometryValueBindingLookup = incomingLookup;
+                try { evaluateGeometryValueEntry(entry, carry.nextSourceOrder, true); }
+                finally { activeGeometryValueBindingLookup = previousLookup; }
+              }
+            }
+            const next = resolvedTarget
+              ? resolveCarryNext(resolvedTarget, carry.nextSourceOrder, lookupBinding, snapshot)
+              : undefined;
+            if (next && next.kind !== "unavailable") nextValues.set(carry.bindingId, next);
+            else if (hasGeometryMembers() &&
+              resolvedTarget?.kind === "geometryValueForBinder" &&
+              resolvedTarget.binderId === iterationBindingId) {
+              // A failed collection member consumes this iteration's geometry
+              // carry as unavailable, matching the active binder semantics.
+              geometryCarryValues.delete(carry.bindingId);
+            }
+            else {
+              geometryCarryValues.delete(carry.bindingId);
+              errors.push({
+                elementId: element.id,
+                elementName: elementDisplayName(element),
+                missingDependencyId: carry.bindingId,
+                missingDependencyName: carry.bindingId,
+                message: `${elementDisplayName(element)} の carry next geometry を評価できません。`
+              });
+            }
+          };
+          if (actualReads) actualReads.carry(carry.bindingId, commits!, evaluate);
+          else evaluate();
         }
+        actualReads?.commitCarries(commits!);
         for (const [bindingId, value] of nextValues) geometryCarryValues.set(bindingId, value);
       };
 
@@ -3894,6 +4001,7 @@ export const evaluateElements = (
           kind: "exit",
           sourceOrder: immutableForGroupPlan?.executionOwner?.exitSourceOrder ?? mutationOwner.exitSourceOrder
         });
+        let frame:ReadonlySet<string>|undefined;
         let expandedIteration = -1;
         let generatedByTemplateId = new Map<ElementId, CadElement>();
         let rowByTemplateId = new Map<ElementId, ForGroupGeneratedRow>();
@@ -3912,7 +4020,7 @@ export const evaluateElements = (
           ? observeGeneratedDrawable(localLoopCapture) : evaluateRuntimeElement;
         const startIteration = (iterationIndex: number) => {
             activeForGroupElementIdMap=new Map([...ancestorElementIdMap,...[...ownedTemplateIds].map(templateElementId=>[templateElementId,forGroupGeneratedElementId({forGroupId:element.id,templateElementId,iterationIndex})] as const)]);
-            installIterationRecord(iterationIndex);
+            installIterationBindings(iterationIndex);
             if (hasGeometryMembers()) {
               installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
             }
@@ -3940,9 +4048,19 @@ export const evaluateElements = (
           ...(moduleDemand?{allowsCarrySeed:(id:BindingId)=>moduleDemand.allowsCarrySeed(carryRuntimeOwner,id),allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,id)}:{}),
           ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {frameReceipt:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation,sourceEndpoint?:string)=>
             moduleDemand.carryFrameReceipt(carryRuntimeOwner,ordinal,evaluate,sourceEndpoint)}:{}),
-          frameDemands:moduleDemand?.frameDemands(carryRuntimeOwner)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
-            ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),
-          ...(frameInputs && options.typedDependencyGraph ? {
+          onDemandedBinding:(binding, failed)=>{
+            const owner=moduleDemand?.bindingOwner(binding);
+            const call = owner && childAncestorElementIdMap.get(owner);
+            if (!call) return;
+            actualReads?.linkLocalToCall(binding, call);
+            if (failed) failedGeneratedCalls.add(call);
+          },
+          ordinaryFrameDemand:evaluate=>frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate),
+          frameDemands: moduleDemand?.isSparseTemplate(sourceForGroup.id)
+            ? moduleDemand.frameDemands(carryRuntimeOwner) ?? moduleDemand.nestedFrameDemands(sourceForGroup.id,
+              ancestorOccurrencePath, forGroupGeneratedRows, iterationValues.length)
+            : undefined,
+          ...((frameInputs || moduleDemand) && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
               endpointId: string,
               evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
@@ -3953,6 +4071,8 @@ export const evaluateElements = (
                 if (edge.to.kind !== "binding") continue;
                 let active = true;
                 if (edge.requiredness === "conditional") {
+                  // Forward declarations alone never justify executing a guard.
+                  if (!frameInputs) continue;
                   // Each guard path owns its lexical introductions. Neither
                   // sibling paths nor the next iteration inherit its values.
                   const locals = new Map<BindingId, ScalarEvaluation>();
@@ -4144,9 +4264,9 @@ export const evaluateElements = (
           const templateElement = elementsById.get(statement.templateElementId!);
           if (!generatedElement || !templateElement) return "completed";
           const row = rowByTemplateId.get(templateElement.id);
-          if (row&&(!moduleDemand?.isSparseTemplate(row.templateElementId)||!forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
+          if (row) publishGeneratedRow(row);
           if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
-          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner))return "completed";
+          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
             expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
           if(!moduleDemand?.isSparseTemplate(templateElement.id)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
@@ -4245,8 +4365,7 @@ export const evaluateElements = (
           if (ownedTemplateIds.has(templateElementId)) childAncestorElementIdMap.set(templateElementId, generatedId);
         }
         for (const row of rows) {
-          if (ownedTemplateIds.has(row.templateElementId)&&(!moduleDemand?.isSparseTemplate(row.templateElementId)||
-            !forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
+          if (ownedTemplateIds.has(row.templateElementId)) publishGeneratedRow(row);
         }
         let peekSelectedBinding: ((bindingId: BindingId) => ScalarEvaluation | undefined) | undefined;
         const expressionBudget = localLoopCapture && provenConst && localConst?.kind === "const-expression"
@@ -4261,12 +4380,14 @@ export const evaluateElements = (
         }
         let checkedGeometryMember = false;
         withIterationRecord(() => {
-          installIterationRecord(iterationIndex);
+          installIterationBindings(iterationIndex);
           evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
+            const frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,
+              expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables)));
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
-                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner)||computedGeometry.has(generatedElement.id)))) continue;
+                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame)||computedGeometry.has(generatedElement.id)))) continue;
               const templateElement = elementsById.get(templateElementId);
               if(moduleDemand?.nestedFrameReceipts(templateElementId,occurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
                 expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))continue;
@@ -4469,6 +4590,7 @@ export const evaluateElements = (
         completedElementIds.add(element.id);
         captureReadyModuleInstanceBases();
       }
+      if (actualReads) actualReads.owner = previousOwner;
       activeForGroupElementIdMap=previousFrameElementIds;
     }
   };
@@ -4601,14 +4723,21 @@ export const evaluateElements = (
 
   // An inactive recipe publishes exactly the same checkpoints as an active
   // one, but with its input instead of reading arguments or invoking a kernel.
+  const lastPublication = new Map<ElementId, string>();
   const publishTransformationTarget = (
     recipe: TransformationRecipe, recipeIndex: number, target: RuntimeRecipeTarget, output: ComputedGeometry,
     observe?: (key: string, geometry: ComputedGeometry) => void
   ) => {
+    const invocation = actualReads?.owner;
+    if (actualReads && invocation && !target.stagePath.length) {
+      lastPublication.set(target.runtimeOwnerId, invocation);
+      actualReads.within(ActualReads.stageEndpoint(target.runtimeOwnerId), () => actualReads.read(invocation));
+    }
     const publish = (stagePath: readonly string[], observable = true) => {
       const key = transformationStageKey(target.runtimeOwnerId, undefined, stagePath);
       const geometry = structuredClone(output);
       transformationStageGeometry.set(key, geometry);
+      if (invocation) actualReads?.within(`geometry-stage:${key}`, () => actualReads.read(invocation));
       if (observable) observe?.(key, geometry);
     };
     if (recipe.stageName) {
@@ -4649,11 +4778,6 @@ export const evaluateElements = (
       [...targetIds].map((id) => [id, computedGeometry.get(id)])
     );
     for (const [id, input] of inputByRuntimeId) computedGeometry.set(id, input);
-    const selectedSnapshotFor = (elementId: ElementId, stagePath: readonly string[] | undefined) => {
-      if (!stagePath || stagePath.length === 0 || (stagePath.length === 1 && stagePath[0] === "final")) return computedGeometry.get(elementId);
-      if (stagePath.length === 1 && stagePath[0] === "base") return baseTransformationGeometry.get(elementId);
-      return transformationStageGeometry.get(transformationStageKey(elementId, undefined, stagePath));
-    };
     const materializeTransformationValue = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(materializeTransformationValue);
       if (!value || typeof value !== "object") return value;
@@ -4671,14 +4795,14 @@ export const evaluateElements = (
       }
       if (candidate.mode === "derived" && typeof candidate.elementId === "string" && typeof candidate.pointKey === "string") {
         const point = resolveDerivedPoint(
-          selectedSnapshotFor(candidate.elementId, candidate.stagePath as readonly string[] | undefined),
+          selectedTransformationGeometry(candidate.elementId, candidate.stagePath as readonly string[] | undefined),
           candidate.pointKey,
           runtimeElementsById
         );
         return point ? { mode: "coordinate", x: point.x, y: point.y } : value;
       }
       if (candidate.mode === "reference" && typeof candidate.pointId === "string") {
-        const point = selectedSnapshotFor(candidate.pointId, candidate.stagePath as readonly string[] | undefined);
+        const point = selectedTransformationGeometry(candidate.pointId, candidate.stagePath as readonly string[] | undefined);
         return point?.kind === "point" ? { mode: "coordinate", x: point.x, y: point.y } : value;
       }
       return Object.fromEntries(Object.entries(candidate).map(([key, child]) => [key, materializeTransformationValue(child)]));
@@ -4712,7 +4836,10 @@ export const evaluateElements = (
     const numericMaterialization = materializeNumericBindingElement(
       rawSynthetic,
       recipeEntries,
-      bindingLookup,
+      actualReads ? id => {
+        actualReads.read(`binding:${id}`);
+        return bindingLookup(id);
+      } : bindingLookup,
       (reference) => resolveGeometryPropertyForEvaluation(reference, scalarSourceOrder),
       (target) => resolveGeometryTargetForEvaluation(
         target,
@@ -4809,13 +4936,13 @@ export const evaluateElements = (
     }
   };
 
-  const executeTransformationRecipe = (recipe: TransformationRecipe, recipeIndex: number,
+  const executeTransformationRecipe = (recipe: TransformationRecipe, recipeIndex: number, controllers: readonly ElementId[],
     scope?: ReadonlyMap<ElementId, ElementId>, bindingLookup?: (bindingId: BindingId) => ScalarEvaluation, skipped = false) => {
     const completed = completedTransformationTargets.get(recipeIndex) ?? new Set<ElementId>();
     const expandedTargets = recipe.targets.map((target) => runtimeTargetsFor(recipe, target, scope)
       .filter(target => !completed.has(target.runtimeOwnerId)));
     if (expandedTargets.some((targets) => targets.length === 0)) return;
-    const invoke = (targets: readonly RuntimeRecipeTarget[]) => {
+    const apply = (targets: readonly RuntimeRecipeTarget[]) => {
       if (!skipped) {
         executeTransformationInvocation(recipe, recipeIndex, targets, bindingLookup, scope);
       } else {
@@ -4827,7 +4954,24 @@ export const evaluateElements = (
       for (const target of targets) completed.add(target.runtimeOwnerId);
       completedTransformationTargets.set(recipeIndex, completed);
     };
-    if (recipe.operation.kind === "reverse") {
+    const invoke = (targets: readonly RuntimeRecipeTarget[]) => {
+      if (!actualReads) return apply(targets);
+      // A template can run once per row. Couple only the targets of this
+      // invocation, retaining the previous publication even for no-op kernels.
+      const invocation = `local:${actualReads.frame()}`;
+      actualReads.within(invocation, () => {
+        for (const controller of controllers) actualReads.read(`element:${controller}`);
+        if (!skipped) actualReads.read(`transformation-recipe:recipe:${recipe.id}`);
+        for (const target of targets) {
+          actualReads.read(`element:${target.runtimeOwnerId}`);
+          const prior = lastPublication.get(target.runtimeOwnerId);
+          if (prior) actualReads.read(prior);
+        }
+        apply(targets);
+      });
+    };
+    // Skipped targets publish their own unchanged prefix independently.
+    if ((skipped && actualReads) || recipe.operation.kind === "reverse") {
       for (const targets of expandedTargets) {
         for (const target of targets) invoke([target]);
       }
@@ -4992,6 +5136,8 @@ export const evaluateElements = (
             const completed = completedTransformationTargets.get(recipeIndex) ?? new Set<ElementId>();
             for (const target of recipe.targets) {
               const runtimeId = scope.get(target.ownerId)!;
+              const prior = lastPublication.get(runtimeId);
+              if (prior) actualReads?.within(ActualReads.stageEndpoint(runtimeId, [recipe.stageName]), () => actualReads.read(prior));
               transformationStageGeometry.set(transformationStageKey(runtimeId, undefined, [recipe.stageName]), structuredClone(computedGeometry.get(runtimeId)!));
               completed.add(runtimeId);
             }
@@ -5002,10 +5148,12 @@ export const evaluateElements = (
         if (scope && (recipe.targets.some(target => !scope.has(target.ownerId)) ||
           recipe.targets.some(target => runtimeTargetsFor(recipe, target, scope).length === 0) ||
           recipe.targets.every(target => completedTransformationTargets.get(recipeIndex)?.has(scope.get(target.ownerId)!)))) continue;
+        const controllers: ElementId[] = [];
         let skipped = false;
         let waiting = false;
         for (const guard of recipe.runtimeConditionalGuards ?? []) {
           const id = scope?.get(guard.controllerId) ?? guard.controllerId;
+          if (actualReads) controllers.push(id);
           const branch = conditionalGroupStates.get(id);
           if (branch === undefined || branch === null) {
             waiting = true;
@@ -5047,7 +5195,7 @@ export const evaluateElements = (
           }, dependencyReadyVersionIdsForSourceOrder(Number.NEGATIVE_INFINITY), dependencyScheduledPrerequisiteVersionIdsByVersionId);
         }
         if (!transformationRecipeReady(recipeIndex, recipe, scope, bindingLookup, skipped)) continue;
-        executeTransformationRecipe(recipe, recipeIndex, scope, bindingLookup, skipped);
+        executeTransformationRecipe(recipe, recipeIndex, controllers, scope, bindingLookup, skipped);
         if (!scope) {
           pendingTransformationRecipes.delete(recipeIndex);
           completedTransformationRecipeIndices.add(recipeIndex);
@@ -5260,8 +5408,10 @@ export const evaluateElements = (
         const entryIndex = geometryValueIndexByEndpointId.get(candidate.sourceEndpointId);
         const entry = entryIndex === undefined ? undefined : geometryValueProgram[entryIndex];
         const entrySourcePosition = entry?.sourceExecutionPosition ?? entry?.executionPosition;
-        const entrySourcePositionAvailable = entrySourcePosition !== undefined &&
-          (!linearMutationOrderingActive || entrySourcePosition <= sourceExecutionPositionLimit);
+        // A ready selector cannot release an ordered geometry controller
+        // before its source position and reorder earlier carry frames.
+        if (linearMutationOrderingActive && entrySourcePosition !== undefined &&
+            entrySourcePosition > sourceExecutionPositionLimit) continue;
         const bindingId = candidate.sourceEndpointId.startsWith("binding:")
           ? candidate.sourceEndpointId.slice("binding:".length) : undefined;
         const versionId = bindingId ? options.bindingVersions?.versionIdsByBindingId.get(bindingId)?.at(-1) : undefined;
@@ -5280,7 +5430,7 @@ export const evaluateElements = (
           }, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId);
         }
         if (candidate.kind === "geometry-value-coalesce") {
-          if (!entry || !entrySourcePositionAvailable) continue;
+          if (!entry) continue;
           if (candidate.prerequisiteEndpointIds.some((id) => !endpointIsReady(id))) continue;
           const occurrenceKey = geometryValueOccurrenceKey(entry.occurrence);
           const prefix = `${candidate.sourceEndpointId}\u0000${occurrenceKey}\u0000geometry-value:${occurrenceKey}:coalesce:`;
@@ -5402,8 +5552,12 @@ export const evaluateElements = (
   }
   };
 
-  const captureReadyModuleInstanceBases = () => {
+  const captureReadyModuleInstanceBases = () => actualReads
+    ? actualReads.within(undefined, captureModuleBases)
+    : captureModuleBases();
+  const captureModuleBases = () => {
     for (const snapshot of instanceSnapshots) {
+      if (templateDescendantIds.has(snapshot.instanceId) && moduleDemand?.sparseInstanceIds.has(snapshot.instanceId)) continue;
       if (capturedInstanceIds.has(snapshot.instanceId)||(moduleDemand&&!moduleDemand.requestsInstance(snapshot.instanceId))) continue;
       if (!evaluatedElementIds.has(snapshot.instanceId) ||
           !snapshot.descendantIds.every((id) => evaluatedElementIds.has(id)) ||
@@ -5446,11 +5600,21 @@ export const evaluateElements = (
         error.occurrence.instancePath.length >= instancePath.length &&
         instancePath.every((part, index) => error.occurrence.instancePath[index] === part)
       );
-      const failed = [...completionIds, ...runtimeDescendantIds].some((id) => failedElementIds.has(id)) || hasGeometryValueFailure;
+      const atomicBindings=moduleDemand?.atomicScalarBindings(snapshot.instanceId)??new Set<string>();
+      let pendingScalar=false;let scalarFailure:{id:string;issueCode:string}|undefined;
+      for(const id of [...atomicBindings].sort()){
+        const value=linearMutationResolver?.peekBinding?.(id)??declarationResolver?.peekBinding?.(id)??(!linearMutationResolver&&!hasUnevaluatedGeometryValue?declarationResolver?.resolveBinding(id):undefined);
+        if(!value){pendingScalar=true;continue;}
+        if(value.status==="error"){scalarFailure={id,issueCode:value.issueCode};break;}
+      }
+      if(scalarFailure&&!failedModuleInstanceIds.has(snapshot.instanceId)){
+        errors.push({code:"module-demand-export-failed",elementId:snapshot.instanceId,elementName:elementsById.get(snapshot.instanceId)?.name??"const instance",missingDependencyId:scalarFailure.id,message:`計算専用Moduleの必要な値を評価できません。(${scalarFailure.issueCode})`});
+      }
+      const failed = [...completionIds, ...runtimeDescendantIds].some((id) => failedElementIds.has(id)||failedModuleInstanceIds.has(id)) || hasGeometryValueFailure||!!scalarFailure;
       // Consumers must see failure as soon as the body has failed, even when
       // private alias programs still need their ordinary completion/cleanup.
       if (failed) failedModuleInstanceIds.add(snapshot.instanceId);
-      if (hasUnevaluatedGeometryValue) continue;
+      if ((hasUnevaluatedGeometryValue || pendingScalar) && (!failed || !moduleDemand?.isSparseTemplate(snapshot.instanceId))) continue;
       if (failed) {
         completedModuleInstanceIds.add(snapshot.instanceId);
         discardModuleInstanceGeometry(snapshot, runtimeDescendantIds, instancePath);
@@ -5712,7 +5876,107 @@ export const evaluateElements = (
       }, dependencyScheduledPrerequisiteVersionIdsByVersionId)
     : undefined;
   const computedScalarBindings = linearFinal?.resultsByBindingId ?? declarationResolver?.finalize(moduleDemand?.allowsBinding).resultsByBindingId;
-  const unavailableModuleScalarBindingIds = new Set<BindingId>();
+  // Demand may grow after a controller reads an already evaluated export.
+  // The instance completion fence is provisional until all actual demands are
+  // known. Withdraw earlier consumers through the same active compiler graph;
+  // never retain geometry computed from a subsequently failed instance.
+  if(moduleDemand)captureReadyModuleInstanceBases();
+  const withdrawnEndpoints = new Set<string>();
+  if (moduleDemand && options.typedDependencyGraph) {
+    const pending = [...failedModuleInstanceIds].filter(id => moduleDemand.sparseInstanceIds.has(id))
+      .map(id => `module-occurrence:module-occurrence:${id}`);
+    const readers = new Map<string, Set<string>>();
+    // Generated calls have no document-wide completion. Seed the same
+    // withdrawal walk with concrete calls and their executed members.
+    const failures = new Set([...failedGeneratedCalls, ...errors.map(error => error.elementId)]);
+    for (const row of forGroupGeneratedRows) {
+      if (!failures.has(row.generatedElementId)) continue;
+      for (const snapshot of instanceSnapshots) {
+        if (!moduleDemand.sparseInstanceIds.has(snapshot.instanceId) ||
+            (snapshot.instanceId !== row.templateElementId && !snapshot.descendantIds.includes(row.templateElementId))) continue;
+        const call = forGroupGeneratedRows.find(candidate => candidate.templateElementId === snapshot.instanceId &&
+          moduleDemand.inOccurrence(row, candidate));
+        if (!call) continue;
+        pending.push(`element:${call.generatedElementId}`);
+        for (const member of forGroupGeneratedRows) {
+          if (snapshot.descendantIds.includes(member.templateElementId) && moduleDemand.inOccurrence(member, call))
+            pending.push(`element:${member.generatedElementId}`);
+        }
+      }
+    }
+    if (pending.length) {
+      const versionBindings = new Map(options.bindingVersions?.versions.map(v => [`version:${v.id}`, v.bindingId]));
+      const memberOwners = new Map(instanceSnapshots.filter(s => moduleDemand.sparseInstanceIds.has(s.instanceId))
+        .flatMap(s => s.descendantIds.map(id => [id, s.instanceId] as const)));
+      const link = (key: string, id: string) => {
+        if (!readers.has(key)) readers.set(key, new Set());
+        readers.get(key)!.add(id);
+      };
+      for (const [id, inputs] of actualReads!.inputs) for (const input of inputs) {
+        link(input, id);
+        const binding = input.startsWith("binding:") ? input.slice("binding:".length) : versionBindings.get(input);
+        const owner = binding
+          ? options.typedDependencyGraph.moduleBindingOwnerById?.get(binding)
+          : input.startsWith("element:") ? memberOwners.get(input.slice("element:".length)) : undefined;
+        if (owner) link(`module-occurrence:module-occurrence:${owner}`, id);
+      }
+    }
+    const graph=options.typedDependencyGraph;
+    const withdraw=(pending:string[],visited:Set<string>)=>{
+      while (pending.length) {
+        const key = pending.pop()!;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        for (const id of readers.get(key) ?? []) pending.push(id);
+        for (const edge of graph.reverseByEndpointId.get(key) ?? []) {
+          if (!graphEdgeIsActive(edge) || !moduleDemand.allowsWithdrawalEndpoint(edge.from)) continue;
+          const source = edge.from;
+          const endpoint = typedDependencyEndpointId(source);
+          // Snapshot-reader and geometry loop summaries are scheduling fences.
+          // The selected inputs above already identify the actual consumers.
+          if (source.kind === "element" && actualReads!.geometryCarryOwners.has(source.id)) continue;
+          if (edge.moduleCompletion === "snapshot-reader" || actualReads!.carryInput(endpoint) !== endpoint) continue;
+          // Output and predecessor edges are scheduling summaries. Follow
+          // the concrete publications above, including skipped checkpoints.
+          if (edge.to.kind === "transformation-recipe" &&
+              (source.kind === "geometry-stage" || source.kind === "transformation-recipe")) continue;
+          // Recipe scalar prerequisites include both arms of lazy arguments.
+          // Only the executed lookup belongs to the invocation.
+          if (source.kind === "transformation-recipe" && edge.to.kind === "binding") continue;
+          pending.push(endpoint);
+          if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
+          if (source.kind === "style-property")
+            pending.push(`element:${source.ownerId}`);
+        }
+      }
+    };
+    withdraw(pending,withdrawnEndpoints);
+    const withdrawnIds = new Set([...withdrawnEndpoints].filter(key => key.startsWith("element:")).map(key => key.slice("element:".length)));
+    // Final publication is a sink. Feeding it back into construction would
+    // invalidate base and every preceding prefix of the same owner.
+    const unpublished = new Set(withdrawnIds);
+    for (const id of computedGeometry.keys()) if (withdrawnEndpoints.has(ActualReads.stageEndpoint(id))) unpublished.add(id);
+    for (const id of [...unpublished].sort()) {
+      if (computedGeometry.delete(id)) {
+        errors.push({elementId:id,elementName:runtimeElementsById.get(id)?.name??id,missingDependencyId:id,message:"参照先の計算専用Moduleが評価できません。"});
+      }
+      preMutationGeometry.delete(id);
+      baseTransformationGeometry.delete(id);
+      mirrorCopyPreviews.delete(id);
+      failedElementIds.add(id);
+    }
+    for (const key of transformationStageGeometry.keys()) {
+      if (withdrawnEndpoints.has(`geometry-stage:${key}`) || withdrawnIds.has(key.split("\u0000", 1)[0]!))
+        transformationStageGeometry.delete(key);
+    }
+    for (const key of computedGeometryValues.keys()) if (withdrawnEndpoints.has(`geometry-value:${key}`)) computedGeometryValues.delete(key);
+    for (const key of explicitNoneGeometryValues.keys()) if (withdrawnEndpoints.has(`geometry-value:${key}`)) explicitNoneGeometryValues.delete(key);
+    for(let i=geometryMutationExecutions.length-1;i>=0;i--){
+      const execution=geometryMutationExecutions[i]!;
+      if(unpublished.has(execution.mutationElementId)||execution.targetElementIds.some(id=>unpublished.has(id)))geometryMutationExecutions.splice(i,1);
+    }
+  }
+  const unavailableModuleScalarBindingIds = new Set<BindingId>([...withdrawnEndpoints].filter(key=>key.startsWith("binding:")).map(key=>key.slice("binding:".length)));
   const unavailableModuleSnapshots = instanceSnapshots.filter((snapshot) =>
     failedModuleInstanceIds.has(snapshot.instanceId) || conditionInactiveElementIds.has(snapshot.instanceId) ||
     !moduleInstanceIdsWithinEvaluationLimit.has(snapshot.instanceId)
@@ -5756,8 +6020,9 @@ export const evaluateElements = (
     ))
     : undefined;
   const publishedComputedScalarBindingVersions = linearFinal
-    ? new Map([...linearFinal.historyByVersionId].filter(([, history]) =>
-      !unavailableModuleScalarBindingIds.has(history.bindingId) || history.evaluation?.status !== "ok"
+    ? new Map([...linearFinal.historyByVersionId].filter(([id, history]) =>
+      (!unavailableModuleScalarBindingIds.has(history.bindingId) && !withdrawnEndpoints.has(`version:${id}`) &&
+        !actualReads?.withdrawn(history.bindingId, withdrawnEndpoints)) || history.evaluation?.status !== "ok"
     ))
     : undefined;
 
@@ -5970,7 +6235,45 @@ export const evaluateElements = (
     if (geometry) instanceBaseGeometryInSnapshotOrder.set(snapshot.instanceId, geometry);
   }
 
+  // Captures can retire before a different demanded member fails. Keep
+  // the spent budget, but publish no values from an unavailable owner.
+  const publishLoop = (result: LocalLoopInspectionResult): LocalLoopInspectionResult => {
+    const id = result.selector.moduleInstanceId;
+    if (!id || !moduleDemand?.sparseInstanceIds.has(id)) return result;
+    if (unavailableModuleSnapshots.some(snapshot => snapshot.instanceId === id))
+      return { ...result, failed: true, rows: [] };
+    const failed = forGroupGeneratedRows.filter(row => row.templateElementId === id &&
+      withdrawnEndpoints.has(`element:${row.generatedElementId}`));
+    if (!failed.length) return result;
+    return { ...result, failed: true, rows: result.rows.filter(row => !failed.some(call =>
+      call.occurrencePath.every((step, index) => step.iterationIndex === row.path?.[index]?.ordinal))) };
+  };
+  if (localLoopInspectionResult) localLoopInspectionResult = publishLoop(localLoopInspectionResult);
   const moduleLoopInspectionBatchResult = batchCapture?.finish();
+  if (moduleLoopInspectionBatchResult && moduleDemand) {
+    const batch = moduleLoopInspectionBatchResult;
+    let generatedSite = 0;
+    batch.results = batch.results.map(child => {
+      const published = publishLoop(child);
+      const site = child.selector.ancestor ? ++generatedSite : 0;
+      if (published !== child && batch.siblingGroup) {
+        batch.siblingGroup.terminals[site]!.retained = published.rows.length;
+        if (site) {
+          const retained = new Map<number, number>();
+          for (const row of published.rows) {
+            const ordinal = row.path![0]!.ordinal;
+            retained.set(ordinal, (retained.get(ordinal) ?? 0) + 1);
+          }
+          batch.siblingGroup.perOuter = batch.siblingGroup.perOuter.map(([a,b,c,d], i) =>
+            site === 1 ? [a, retained.get(i) ?? 0, c, d] : [a, b, c, retained.get(i) ?? 0]);
+        }
+      }
+      return published;
+    });
+    batch.failed = batch.results.some(child => child.failed);
+  }
+  const calculationOnlyElementIds=moduleDemand?.calculationOnlyElementIds(forGroupGeneratedRows);
+  if(calculationOnlyElementIds)for(const id of calculationOnlyElementIds)effectiveVisibleIds.delete(id);
   return {
     computedGeometry,
     mirrorCopyPreviews: resolvedMirrorCopyPreviews,
@@ -5985,6 +6288,7 @@ export const evaluateElements = (
     evaluatedElementIds,
     evaluationLimitIndex,
     effectiveVisibleElementIds: effectiveVisibleIds,
+    ...(calculationOnlyElementIds?{calculationOnlyElementIds}:{}),
     effectiveEnabledElementIds: effectiveEnabledIds,
     effectiveDrawingModifierStrokes,
     effectiveDrawingModifierResolutions,

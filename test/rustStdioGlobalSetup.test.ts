@@ -18,6 +18,7 @@ const constReaderTargetFile=targetFile("test/constReaderRust.integration.test.ts
 const migratedTargetFiles = [
   constReaderTargetFile,
   targetFile("test/moduleDemandRust.integration.test.ts"),
+  targetFile("test/moduleDemandQueryRust.integration.test.ts"),
   targetFile("test/sourcePositionReferences.integration.test.ts"),
   targetFile("test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
   targetFile("test/issue1649ConstExtend.integration.test.ts"),

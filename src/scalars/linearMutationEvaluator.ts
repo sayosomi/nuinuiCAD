@@ -63,6 +63,7 @@ export type IncrementalLinearMutationEvaluator = {
   /** Records Task 25's already-evaluated result exactly once for this owner. */
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
   resolveCurrent: (bindingId: BindingId) => ScalarEvaluation;
+  peekCurrent:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   resolveCollectionValueId: (collectionValueId: string, sourceOrder: number) => string | undefined;
   resolveCollectionSnapshot: (collectionValueId: string, sourceOrder: number) => ScalarProgramCollectionSnapshot | undefined;
   resolveCollectionIndex: (collectionValueId: string, index: number, elementType: ScalarExpressionType, collectionLength: number | null, targetSourceOrder: number, sourceOrder: number) => ScalarEvaluation;
@@ -87,6 +88,8 @@ export type ForGroupExecutionStatement = {
 };
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
+  onDemandedBinding?: (binding: BindingId, failed: boolean) => void;
+  ordinaryFrameDemand?:(evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>ReadonlySet<string>|undefined;
   frameDemands?:ReadonlyMap<number,ReadonlySet<string>>;
   activeBindingPrerequisites?: (
     endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
@@ -202,7 +205,8 @@ export const createIncrementalLinearMutationEvaluator = (
   getEarlyDependencyVersionIds?: () => ReadonlySet<BindingVersionId>,
   serviceGeometryDemand?: GeometryMaterializationService,
   inspection?: ScalarInspectionCapture,
-  resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined
+  resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined,
+  reads?: import("./actualReads").ActualReads
 ): IncrementalLinearMutationEvaluator => {
   const evaluateTypedExpression: typeof import("./expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
     evaluateTypedExpressionWithGeometryDemands(expression, environment, serviceGeometryDemand);
@@ -268,7 +272,10 @@ export const createIncrementalLinearMutationEvaluator = (
 
   const collectionResolver = createScalarProgramCollectionResolver(
     { collectionValues },
-    resolveCurrent,
+    reads ? id => {
+      reads.read(`binding:${id}`);
+      return resolveCurrent(id);
+    } : resolveCurrent,
     resolveGeometryProperty,
     resolveGeometryTarget,
     resolveCollectionLength,
@@ -277,17 +284,19 @@ export const createIncrementalLinearMutationEvaluator = (
         const record = resolveIterationRecord?.(collectionValueId);
         if (record) return record;
       }
+      reads?.read(`binding:${collectionValueId}`);
       const snapshots = capturedSnapshots ?? activeCollectionCarrySnapshots;
       const result = resolveCollectionCarrySnapshot(collectionValueId, sourceOrder, snapshots, new Map(), capturedSnapshots);
       return result;
     },
-    resolveGeometryCollectionEndpoint
+    resolveGeometryCollectionEndpoint,
+    reads
   );
 
   const materializeCollectionSnapshot = (
     valueId:string,snapshot:ReadonlyMap<string,ScalarProgramCollectionSnapshot>,iterationBindings:ReadonlyMap<BindingId,ScalarEvaluation>
   )=>materializeCollectionCarrySnapshot(valueId,snapshot,iterationBindings,{
-    collectionValuesById,collectionResolver,resolveCurrent,evaluateTypedExpression,
+    collectionValuesById,collectionResolver,resolveCurrent,evaluateTypedExpression,reads,
     bindingIsPending:bindingId=>graph.versions.some(version=>version.bindingId===bindingId&&!historyByVersionId.has(version.id))
   });
 
@@ -328,12 +337,15 @@ export const createIncrementalLinearMutationEvaluator = (
       : undefined;
     const observeGeometryProperty = capture?.geometryPropertyLookup;
     const observeGeneratedTarget = capture?.generatedTargetLookup;
-    const evaluation = version.initialState.kind === "poisoned" || !version.initializer
+    const evaluate = () => version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
-        lookupBinding: resolveCurrent,
         ...(capture ? { onExpressionEvaluated: capture.observe } : {}),
         ...(collectionResolver ? collectionResolver.environmentFor(version.sourceOrder) : {}),
+        lookupBinding: reads ? id => {
+          reads.read(`binding:${id}`);
+          return resolveCurrent(id);
+        } : resolveCurrent,
         ...(resolveCollectionLength ? {
           lookupCollectionLength: (collectionValueId: string) =>
             resolveCollectionLength(collectionValueId, version.sourceOrder) ??
@@ -352,6 +364,7 @@ export const createIncrementalLinearMutationEvaluator = (
             : target => resolveGeometryTarget(target, version.sourceOrder)
         } : {})
       }), version.declaredType);
+    const evaluation = reads ? reads.version(version.bindingId, version.id, evaluate) : evaluate();
     currentByBindingId.set(version.bindingId, evaluation);
     if (version.kind === "declare" && version.control.ownerChain.length) {
       const scopeId = version.control.ownerChain.at(-1)!.scopeId;
@@ -451,7 +464,10 @@ export const createIncrementalLinearMutationEvaluator = (
     evaluateTypedExpression(expression, {
       ...(inspectionFrame ? { onExpressionEvaluated: inspectionFrame.observe } : {}),
       ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
-      lookupBinding: bindingId => locals?.get(bindingId) ?? resolveCurrent(bindingId),
+      lookupBinding: bindingId => {
+        reads?.read(`binding:${bindingId}`);
+        return locals?.get(bindingId) ?? resolveCurrent(bindingId);
+      },
       ...(resolveCollectionLength ? {
         lookupCollectionLength: (collectionValueId: string) =>
           resolveCollectionLength(collectionValueId, sourceOrder) ??
@@ -474,7 +490,6 @@ export const createIncrementalLinearMutationEvaluator = (
   const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>,
     inspectionDeclaration?: ForGroupExecutionExecutionPlan["inspectionDeclaration"]
   ) => {
-    if(!moduleBindingIsDemanded(version.bindingId))return;
     const control = activeControl(version, true);
     if (control !== "active") {
       historyByVersionId.set(version.id, {
@@ -488,9 +503,10 @@ export const createIncrementalLinearMutationEvaluator = (
     const witness = version.initializer ? capture?.frame({
       bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version)
     }, version.initializer) : undefined;
-    const evaluation = version.initialState.kind === "poisoned" || !version.initializer
+    const evaluate = () => version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder, undefined, witness), version.declaredType);
+    const evaluation = reads ? reads.local(version.bindingId, evaluate) : evaluate();
     if (witness) capture?.accept(witness, evaluation.status === "ok");
     const isLoopLocal = version.control.ownerChain.length > 0;
     if (isLoopLocal) {
@@ -589,6 +605,7 @@ export const createIncrementalLinearMutationEvaluator = (
   const runForGroup: IncrementalLinearMutationEvaluator["runForGroup"] = (plan, executeStatement) => {
     const loopVersions = loopVersionsFor(plan.ownerStatementId);
     const frameDemands=plan.frameDemands;
+    let ordinaryDemand:ReadonlySet<string>|undefined;
     const outerEnvironment = activeLoopEnvironment;
     const environment = outerEnvironment ?? createForGroupExecutionEnvironment(currentByBindingId);
     const immutableCarryPlan: ImmutableForGroupPlan | undefined = graph.immutableForGroups?.get(plan.ownerStatementId);
@@ -597,16 +614,18 @@ export const createIncrementalLinearMutationEvaluator = (
       // declarations. Materialize each initializer once into the loop's
       // surrounding slot map before the first iteration (also covering the
       // zero-iteration case).
+      const seeds = reads && new Map<string, string>();
       for (const carry of immutableCarryPlan.carries) {
         if(!moduleBindingIsDemanded(carry.bindingId)||plan.allowsCarrySeed?.(carry.bindingId)===false){environment.seed(carry.bindingId,unavailable(carry.bindingId));continue;}
         const lookupBinding = (bindingId: BindingId): ScalarEvaluation => {
+          reads?.read(`binding:${bindingId}`);
           const local = environment.read(bindingId);
           if (typeof local === "number") {
             return { status: "ok", type: { kind: "number" }, value: { kind: "number", value: local } };
           }
           return local ?? resolveCurrent(bindingId);
         };
-        const evaluation = evaluateTypedExpression(carry.initializer, {
+        const evaluate = () => evaluateTypedExpression(carry.initializer, {
           ...(collectionResolver ? collectionResolver.environmentFor(carry.nextSourceOrder) : {}),
           ...(resolveCollectionLength ? {
             lookupCollectionLength: (collectionValueId: string) =>
@@ -617,26 +636,34 @@ export const createIncrementalLinearMutationEvaluator = (
           ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, carry.nextSourceOrder) } : {}),
           lookupBinding
         });
+        const evaluation = reads ? reads.carry(carry.bindingId, seeds!, evaluate) : evaluate();
         environment.seed(carry.bindingId, resultForDeclaredType(evaluation, carry.declaredType));
       }
       for (const carry of immutableCarryPlan.collectionCarries ?? []) {
         if(plan.allowsCarrySeed?.(carry.bindingId)===false){collectionCarrySnapshots.delete(carry.collectionValueId);continue;}
+        reads?.carry(carry.collectionValueId, seeds!, () => reads.read(`binding:${carry.initializerValueId}`));
         collectionCarrySnapshots.set(carry.collectionValueId, {
           valueId: carry.initializerValueId,
           localBindings: new Map()
         });
       }
+      reads?.commitCarries(seeds!);
     }
     let versionIndex = 0;
     let activeIterationIndex = -1;
     const iterationConditionalResults = new Map<string, "then" | "else" | null>();
     const isInputSlot = (version: BindingVersion) => version.bindingId.startsWith("binding:numeric-construction-input:");
     const activeBindingPrerequisites = plan.activeBindingPrerequisites;
-    const loopBindingVersions = activeBindingPrerequisites && loopVersions.some(isInputSlot)
+    const ordinaryFrame = moduleDemand && !frameDemands;
+    const loopBindingVersions = activeBindingPrerequisites && (ordinaryFrame || loopVersions.some(isInputSlot))
       ? new Map(loopVersions.map(version => [version.bindingId, version]))
       : undefined;
     const executed = new Set<BindingVersionId>();
     const executeOnce = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
+      const demanded = ordinaryDemand && moduleDemand?.sparse.has(version.bindingId)
+        ? ordinaryDemand.has(`binding:${version.bindingId}`)
+        : moduleBindingIsDemanded(version.bindingId);
+      if (!demanded) return;
       if (!loopBindingVersions || !executed.has(version.id)) {
         if (loopBindingVersions) executed.add(version.id);
         const selected = plan.inspectionDeclaration;
@@ -690,22 +717,31 @@ export const createIncrementalLinearMutationEvaluator = (
             else ordered.push(version);
           }
         }
-        if (!reachesInput || !ordered.length) return;
+        if ((!ordinaryFrame && !ordinaryDemand && !reachesInput) || !ordered.length) return;
         for (const version of ordered) executeOnce(version, frame);
         if (!blocked.size && !adjacency.get(endpointId)?.pending) return;
       }
     };
-    const recordActualFrameReceipt=(frame:ForGroupExecutionFrame<ScalarEvaluation>,sourceOrder:number,sourceEndpoint:string)=>{
-      if(!plan.frameReceipt)return false;
-      const locals=new Map<BindingId,ScalarEvaluation>();
-      for(const [id,value] of frame.visibleBindings())locals.set(id as BindingId,typeof value==="number"?{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:value);
-      return plan.frameReceipt(activeIterationIndex,expression=>evaluateFrameExpression(expression,sourceOrder,locals),sourceEndpoint);
-    };
+    const evaluateInFrame = (frame: ForGroupExecutionFrame<ScalarEvaluation>, sourceOrder: number) =>
+      (expression: TypedScalarExpression) => {
+        const locals = new Map<BindingId, ScalarEvaluation>();
+        for (const [id, value] of frame.visibleBindings()) {
+          locals.set(id as BindingId, typeof value === "number"
+            ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
+            : value);
+        }
+        return evaluateFrameExpression(expression, sourceOrder, locals);
+      };
+    const recordActualFrameReceipt = (frame: ForGroupExecutionFrame<ScalarEvaluation>, sourceOrder: number, sourceEndpoint: string) =>
+      plan.frameReceipt?.(activeIterationIndex, evaluateInFrame(frame, sourceOrder), sourceEndpoint) ?? false;
     const runVersionsBefore = (sourceOrder: number, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       while (versionIndex < loopVersions.length && loopVersions[versionIndex].sourceOrder < sourceOrder) {
         const version = loopVersions[versionIndex];
         versionIndex += 1;
-        if (executed.has(version.id)||(frameDemands&&!frameDemands.get(activeIterationIndex)?.has(`binding:${version.bindingId}`))) continue;
+        // Indexed readers may request a subset of an ordinary frame. They
+        // cannot narrow the bindings needed by the frame's own readers.
+        if (executed.has(version.id) || (!ordinaryDemand && frameDemands &&
+            !frameDemands.get(activeIterationIndex)?.has(`binding:${version.bindingId}`))) continue;
         if(recordActualFrameReceipt(frame,version.sourceOrder,`binding:${version.bindingId}`))return false;
         prepareFrameInputs(`binding:${version.bindingId}`, version.sourceOrder, frame);
         executeOnce(version, frame);
@@ -746,6 +782,7 @@ export const createIncrementalLinearMutationEvaluator = (
               plan.onInspectionCommitted?.(frame, context);
               return "completed";
             }
+            const commits = reads && new Map<string, string>();
             const incomingBindings = new Map<BindingId, ScalarEvaluation>();
             if (immutableCarryPlan) {
             const collectionSnapshot = new Map(collectionCarrySnapshots);
@@ -768,7 +805,7 @@ export const createIncrementalLinearMutationEvaluator = (
             const nextValues = new Map<BindingId, ScalarEvaluation>();
             for (const carry of immutableCarryPlan.carries) {
         if(!moduleBindingIsDemanded(carry.bindingId)||plan.allowsCarryNext?.(context.iterationIndex,carry.bindingId)===false)continue;
-              const evaluation = evaluateTypedExpression(carry.nextExpression, {
+              const evaluate = () => evaluateTypedExpression(carry.nextExpression, {
                 ...(collectionResolver ? collectionResolver.environmentFor(carry.nextSourceOrder) : {}),
                 ...(resolveCollectionLength ? {
                   lookupCollectionLength: (collectionValueId: string) =>
@@ -778,6 +815,7 @@ export const createIncrementalLinearMutationEvaluator = (
                 ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, carry.nextSourceOrder) } : {}),
                 ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, carry.nextSourceOrder) } : {}),
                 lookupBinding: (bindingId) => {
+                  reads?.read(`binding:${bindingId}`);
                   return snapshot.get(bindingId) ?? (() => {
                   const value = environment.read(bindingId) ?? frame.read(bindingId);
                   return typeof value === "number"
@@ -786,13 +824,19 @@ export const createIncrementalLinearMutationEvaluator = (
                   })();
                 }
               });
+              const evaluation = reads ? reads.carry(carry.bindingId, commits!, evaluate) : evaluate();
               nextValues.set(carry.bindingId, resultForDeclaredType(evaluation, carry.declaredType));
             }
             for (const [bindingId, value] of nextValues) frame.commit(bindingId, value);
-            const collectionNextSnapshots = (immutableCarryPlan.collectionCarries ?? []).filter(carry=>plan.allowsCarryNext?.(context.iterationIndex,carry.bindingId)!==false).map((carry) => [
-              carry.collectionValueId,
-              materializeCollectionSnapshot(carry.nextValueId, collectionSnapshot, incomingBindings)
-            ] as const);
+            const collectionNextSnapshots = (immutableCarryPlan.collectionCarries ?? []).filter(carry=>plan.allowsCarryNext?.(context.iterationIndex,carry.bindingId)!==false).map((carry) => {
+              const evaluate = () => {
+                const snapshot = materializeCollectionSnapshot(carry.nextValueId, collectionSnapshot, incomingBindings);
+                if (snapshot) reads?.captureBindings(snapshot.localBindings.keys());
+                return snapshot;
+              };
+              const value = reads ? reads.carry(carry.collectionValueId, commits!, evaluate) : evaluate();
+              return [carry.collectionValueId, value] as const;
+            });
             for (const [collectionValueId, snapshot] of collectionNextSnapshots) {
               if (snapshot === undefined) collectionCarrySnapshots.delete(collectionValueId);
               else collectionCarrySnapshots.set(collectionValueId, snapshot);
@@ -806,6 +850,7 @@ export const createIncrementalLinearMutationEvaluator = (
               }
             }
             const completion = plan.onIterationComplete?.(frame, context, incomingBindings) ?? "completed";
+            reads?.commitCarries(commits!);
             if (completion === "completed") plan.onInspectionCommitted?.(frame, context);
             return completion;
           }
@@ -816,12 +861,22 @@ export const createIncrementalLinearMutationEvaluator = (
         if (activeIterationIndex !== context.iterationIndex) {
           activeIterationIndex = context.iterationIndex;
           plan.onIterationStart?.(context.iterationIndex);
+          ordinaryDemand = plan.ordinaryFrameDemand?.(evaluateInFrame(_frame, context.statement.sourceOrder));
           versionIndex = 0;
           executed.clear();
           iterationConditionalResults.clear();
         }
         if(!runVersionsBefore(context.statement.sourceOrder, _frame)||(context.statement.templateElementId&&recordActualFrameReceipt(_frame,context.statement.sourceOrder,`element:${context.statement.templateElementId}`)))return "stopped";
-        if (context.statement.templateElementId&&(!frameDemands||frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
+        if(ordinaryDemand&&context.statement.kind==="exit"){
+          for(const key of ordinaryDemand){
+            if(!key.startsWith("binding:"))continue;
+            const id=key.slice("binding:".length);
+            const value=_frame.read(id);
+            if (value && typeof value !== "number") plan.onDemandedBinding?.(id, value.status === "error");
+          }
+        }
+        if (context.statement.templateElementId && (ordinaryDemand || !frameDemands ||
+            frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
           prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);
       });
@@ -840,10 +895,13 @@ export const createIncrementalLinearMutationEvaluator = (
     advanceTo,
     registerConditionalResult,
     resolveCurrent,
+    peekCurrent:id=>currentByBindingId.get(id),
     resolveCollectionValueId: (collectionValueId, sourceOrder) =>
       resolveCollectionCarrySnapshot(collectionValueId, sourceOrder, activeCollectionCarrySnapshots)?.valueId,
-    resolveCollectionSnapshot: (collectionValueId, sourceOrder) =>
-      resolveCollectionCarrySnapshot(collectionValueId, sourceOrder, activeCollectionCarrySnapshots),
+    resolveCollectionSnapshot: (collectionValueId, sourceOrder) => {
+      reads?.read(`binding:${collectionValueId}`);
+      return resolveCollectionCarrySnapshot(collectionValueId, sourceOrder, activeCollectionCarrySnapshots);
+    },
     resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder) => {
       const lookup = collectionResolver?.environmentFor(sourceOrder).lookupCollectionIndex;
       if (!lookup) {

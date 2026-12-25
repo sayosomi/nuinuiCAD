@@ -95,6 +95,7 @@ fn for_group_occurrence_element_id_observed<'node>(
     }
     if index.is_none() {
         if let Some(runtime_id) = resolver.current_geometry_element_id(template_element_id) {
+            state.actual_reads.read("element", &runtime_id);
             return Ok(runtime_id);
         }
     }
@@ -112,6 +113,9 @@ fn for_group_occurrence_element_id_observed<'node>(
     {
         return Err("evaluation-collection-index-unavailable".to_owned());
     }
+    state
+        .actual_reads
+        .read("element", &row.generated_element_id);
     Ok(row.generated_element_id.clone())
 }
 
@@ -179,6 +183,15 @@ pub(crate) fn lookup_for_group_geometry_property(
 }
 
 pub(crate) fn lookup_for_group_geometry_property_observed<'node>(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    request: ForGroupGeometryPropertyRequest<'_, 'node>,
+    observer: Option<&mut ExpressionObserver<'node, '_>>,
+) -> ScalarEvaluation {
+    lookup_generated_property(state, resolver, request, observer)
+}
+
+fn lookup_generated_property<'node>(
     state: &EvaluationState,
     resolver: &dyn ScalarDocumentBindingResolver,
     request: ForGroupGeometryPropertyRequest<'_, 'node>,
@@ -547,8 +560,7 @@ fn lookup_geometry_collection_optional_length(
         return GeometryCollectionLengthLookup::Unavailable;
     }
     state
-        .geometry_collection_nodes
-        .get(collection_value_id)
+        .read_geometry_collection(collection_value_id)
         .map(|node| geometry_collection_length_for_node(node, resolver, state, seen))
         .unwrap_or(GeometryCollectionLengthLookup::Unavailable)
 }
@@ -598,8 +610,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
         return Err(GeometryBuiltinRuntimeError::CollectionIndexInvalid);
     }
     let node = state
-        .geometry_collection_nodes
-        .get(collection_value_id)
+        .read_geometry_collection(collection_value_id)
         .cloned()
         .ok_or(GeometryBuiltinRuntimeError::CollectionIndexUnavailable)?;
     // When cardinality is unavailable, let the selected source resolve so a
@@ -771,7 +782,7 @@ pub(crate) fn lookup_geometry_value_property(
     // Value execution positions may be fractional within a source statement
     // gap, while the scalar resolver's current position is statement-based.
     let _ = (target_source_order, current_source_order);
-    let Some(geometry) = state.computed_geometry_values.get(occurrence) else {
+    let Some(geometry) = state.read_geometry_value(occurrence) else {
         return unavailable_geometry_property(property_type);
     };
     let value = if let Some(point_key) = point_key {
@@ -863,6 +874,7 @@ pub(crate) fn lookup_geometry_property(
     _current_source_order: Option<f64>,
     property_type: &ScalarType,
 ) -> ScalarEvaluation {
+    state.actual_reads.read("element", element_id);
     lookup_geometry_property_at_stage(
         state,
         element_id,
@@ -1067,20 +1079,7 @@ pub(crate) fn lookup_geometry_property_with_resolver(
     property: &str,
     property_type: &ScalarType,
 ) -> ScalarEvaluation {
-    let geometry = match stage_path {
-        None => state.computed_geometry.get(element_id),
-        Some(path) if path.is_empty() || (path.len() == 1 && path[0] == "final") => {
-            state.computed_geometry.get(element_id)
-        }
-        Some(path) if path.len() == 1 && path[0] == "base" => {
-            state.base_transformation_geometry.get(element_id)
-        }
-        Some(path) => state.transformation_stage_geometry.get(&format!(
-            "{}\u{0}*\u{0}{}",
-            element_id,
-            path.join(".")
-        )),
-    };
+    let geometry = super::selected_transformation_geometry(state, element_id, stage_path);
     if let Some(style_type) = super::activity::effective_style_wire_type(property) {
         if property_type != &style_type || geometry.is_none() {
             return unavailable_geometry_property(property_type);
@@ -1488,6 +1487,8 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         self.resolver.defer_geometry_materialization(demand);
     }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        self.state.actual_reads.read("binding", binding_id);
+
         if let Some(GeometryInputTarget::RangeNumber(value)) =
             self.state.geometry_value_binders.get(binding_id)
         {
@@ -1592,7 +1593,7 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        lookup_for_group_geometry_property(
+        lookup_generated_property(
             self.state,
             self.resolver,
             ForGroupGeometryPropertyRequest {
@@ -1606,6 +1607,7 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
                 current_source_order: self.current_source_order,
                 property_type,
             },
+            None,
         )
     }
 

@@ -49,6 +49,19 @@ describe("Canvas occurrence presentation", () => {
     expect(reconcile().retained).toEqual([expect.objectContaining({ name: "Renamed", length: 60 })]);
   });
 
+  it("does not retain a former drawable as an error ghost after it becomes calculation-only", () => {
+    const document = AutomationDocument.fromSource("nui 1\nline Probe = segment(start: (0, 0), end: (20, 0))", true);
+    const initial = evaluateCurrent(document);
+    const {history} = reconcileCanvasErrorShapes(undefined, initial.source, initial.evaluation);
+    expect(history.shapes.size).toBe(1);
+    const id = [...initial.evaluation.computedGeometry.keys()][0]!;
+    document.replaceSource("nui 1\nline Probe = segment(start: Missing#start, end: (20, 0))");
+    const failed = evaluateCurrent(document);
+    const result = reconcileCanvasErrorShapes(history,failed.source,{...failed.evaluation,calculationOnlyElementIds:new Set([id])});
+    expect(result.retained).toEqual([]);
+    expect(result.history.shapes.size).toBe(0);
+  });
+
   it("forgets a deleted occurrence even when no evaluation runs before its name is recreated", () => {
     const document = AutomationDocument.fromSource("nui 1\nline Probe = segment(start: (0, 0), end: (20, 0))", true);
     const initial = evaluateCurrent(document);

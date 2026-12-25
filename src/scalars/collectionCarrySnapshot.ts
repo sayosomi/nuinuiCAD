@@ -5,6 +5,7 @@ type CollectionSnapshotContext={
   collectionResolver:ReturnType<typeof createScalarProgramCollectionResolver>;
   resolveCurrent:(bindingId:BindingId)=>ScalarEvaluation;
   evaluateTypedExpression:typeof import("./expressionEvaluator").evaluateTypedExpression;
+  reads?: import("./actualReads").ActualReads;
   bindingIsPending:(bindingId:BindingId)=>boolean;
 };
 
@@ -63,6 +64,7 @@ export const materializeCollectionCarrySnapshot = (
       seen.add(current);
       const redirected = resolveCollectionCarrySnapshot(current, 0, snapshot, localBindings, inheritedSnapshots);
       if (redirected) {
+        context.reads?.forwardCollection(current);
         localBindings = redirected.localBindings;
         inheritedSnapshots = redirected.collectionCarrySnapshots ?? inheritedSnapshots;
         if (redirected.error) {
@@ -89,7 +91,10 @@ export const materializeCollectionCarrySnapshot = (
         if (!environment) return undefined;
         const condition = evaluateTypedExpression(value.condition, {
           ...environment,
-          lookupBinding: (bindingId) => localBindings.get(bindingId) ?? resolveCurrent(bindingId)
+          lookupBinding: (bindingId) => {
+            context.reads?.read(`binding:${bindingId}`);
+            return localBindings.get(bindingId) ?? resolveCurrent(bindingId);
+          }
         });
         if (condition.status === "error") return { valueId: current, localBindings, error: condition };
         if (condition.type.kind !== "boolean" || condition.value.kind !== "boolean") {

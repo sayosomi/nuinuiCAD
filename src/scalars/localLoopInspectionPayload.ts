@@ -57,7 +57,7 @@ export const parseLocalLoopInspectionSelector = (value: unknown): LocalLoopInspe
         value.moduleInstanceId === value.ownerStatementId || value.ownerElementId === value.ownerStatementId ||
         !value.requiresExecutionOrdering || Object.hasOwn(value, "collection") ||
         Object.hasOwn(selected, "lexical") ||
-        (selected.kind === "binder" ? Object.hasOwn(value, "ancestor") || !natural(selected.sourceOrder)
+        (selected.kind === "binder" ? !natural(selected.sourceOrder)
           : !valueKinds.some(kind=>kind===selected.valueType) ||
             (Object.hasOwn(value, "ancestor") && selected.valueType !== "number") ||
             (selected.kind !== "const-name" && selected.kind !== "const-expression"))) return undefined;
@@ -205,7 +205,7 @@ export const parseModuleLoopInspectionBatchSelector = (
   }
   if (generatedCount === 2 && (result.length !== 3 ||
       result[1]!.ancestor === undefined ||
-      result.some(instance => instance.selected.kind === "binder" || instance.selected.valueType !== "number"))) return undefined;
+      result.some(instance => instance.selected.kind !== "binder" && instance.selected.valueType !== "number"))) return undefined;
   return {kind: "module-instances", instances: result};
 };
 
@@ -218,7 +218,10 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
       typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
       !natural(value.nodeCount) || value.nodeCount > maxNodes || !Array.isArray(value.rows) || value.rows.length > maxRows) return undefined;
   const selector = parseLocalLoopInspectionSelector(value.selector);
-  if (!selector || !selector.collection && selector.selected.kind === "binder" && (value.unreached || value.failed)) return undefined;
+  if (!selector) return undefined;
+  // A generated Module can retain complete binder rows from healthy outer frames.
+  if (!selector.collection && selector.selected.kind === "binder" &&
+      (value.unreached || value.failed && (!selector.moduleInstanceId || (!selector.ancestor && value.rows.length !== 0)))) return undefined;
   let total = bytes({ selector, status: value.status, unreached: value.unreached, failed: value.failed, nodeCount: value.nodeCount, rows: [] });
   if (total > maxBytes) return undefined;
   let rowNodes = 0;

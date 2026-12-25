@@ -398,6 +398,8 @@ pub struct EvaluationPayload {
     pub(crate) evaluated_element_ids: Vec<ElementId>,
     pub(crate) evaluation_limit_index: usize,
     pub(crate) effective_visible_element_ids: Vec<ElementId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) calculation_only_element_ids: Option<Vec<ElementId>>,
     pub(crate) effective_enabled_element_ids: Vec<ElementId>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) effective_drawing_modifier_strokes: Vec<EffectiveDrawingModifierStroke>,
@@ -467,6 +469,7 @@ pub(crate) enum Token {
 }
 
 pub(crate) struct EvaluationState {
+    pub(crate) actual_reads: super::module_demand::ActualReads,
     pub(crate) local_loop_inspection: Option<super::local_loop_inspection::LocalLoopInspection>,
     pub(crate) effective_style:
         HashMap<ElementId, super::activity::EffectiveDrawingModifierRuntime>,

@@ -76,7 +76,7 @@ export const indexGeneratedCanvasSelection = ({
     if (seenPaths.has(pathKey)) ambiguousPaths.add(pathKey);
     seenPaths.add(pathKey);
     pathsById.set(id, pathKey);
-    if (!id || elementsById.has(id) || ambiguousElements.has(id) || failed.has(id) ||
+    if (!id || elementsById.has(id) || ambiguousElements.has(id) || failed.has(id) || evaluation.calculationOnlyElementIds?.has(id)||
       evaluation.effectiveEnabledElementIds?.has(id) === false || evaluation.conditionInactiveElementIds?.has(id)) continue;
     const template = elementsById.get(row.templateElementId);
     const geometry = evaluation.computedGeometry.get(id);

@@ -192,20 +192,7 @@ pub(crate) fn selected_geometry<'a>(
     element_id: &str,
     stage_path: Option<&[String]>,
 ) -> Option<&'a Value> {
-    match stage_path {
-        None => state.computed_geometry.get(element_id),
-        Some(path) if path.is_empty() || (path.len() == 1 && path[0] == "final") => {
-            state.computed_geometry.get(element_id)
-        }
-        Some(path) if path.len() == 1 && path[0] == "base" => {
-            state.base_transformation_geometry.get(element_id)
-        }
-        Some(path) => state.transformation_stage_geometry.get(&format!(
-            "{}\u{0}*\u{0}{}",
-            element_id,
-            path.join(".")
-        )),
-    }
+    crate::evaluation::selected_transformation_geometry(state, element_id, stage_path)
 }
 
 pub(crate) fn resolve_geometry_builtin_target(
@@ -293,7 +280,7 @@ pub(crate) fn resolve_geometry_builtin_target_with_mode(
         return Err(GeometryBuiltinRuntimeError::Unavailable);
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
-        let Some(geometry) = state.computed_geometry_values.get(occurrence) else {
+        let Some(geometry) = state.read_geometry_value(occurrence) else {
             return Err(GeometryBuiltinRuntimeError::Unavailable);
         };
         if let Some(point_key) = target.point_key.as_deref() {
@@ -339,6 +326,7 @@ pub(crate) fn resolve_geometry_builtin_target_with_mode(
             }),
         };
     }
+    state.actual_reads.read("element", &target.statement_id);
     if !state.elements_by_id.contains_key(&target.statement_id) {
         return Err(GeometryBuiltinRuntimeError::Unavailable);
     }

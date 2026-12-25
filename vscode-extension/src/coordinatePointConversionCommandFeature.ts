@@ -1,3 +1,4 @@
+import { verifiedNativeScheduleForPayload } from "../../src/node/nativeRuntimePublication";
 import { ordinaryCanvasSelectionGenerationFor } from "./canvasSelectionAuthority";
 import { confirmApproximatePointSource,polarConversionTicketFrom, type PolarConversionTicket } from "./coordinateOffsetConversionCommandFeature";
 import * as vscode from "vscode";
@@ -424,6 +425,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
   output,
   displayLanguageFor = vscodeDisplayLanguage
 }: CoordinatePointConversionFeatureHost): VscodeCoordinatePointConversionFeature => {
+  const verifyNativeSchedule:import("../../src/geometry/nativeEditSchedule").NativeEditSchedule=
+    (input,payload)=>verifiedNativeScheduleForPayload(rustProcessOwner.get(),input,payload);
   const runtimeEvaluation = createNuiRuntimeEvaluationService({
     rustProcessOwner,
     isDocumentCurrent: (key, version) => vscode.workspace.textDocuments.some((document) =>
@@ -861,7 +864,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       };
       if(!await saved())return fail("coordinatePointConversion.revalidation.staleEvaluation");
       const transport:RustEvaluationTransport=input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
-      const proof=await proveCoordinateOffsetConversion(proposal.proof,transport,live);
+      const proof=await proveCoordinateOffsetConversion(proposal.proof,transport,live,verifyNativeSchedule);
       if(!await saved())return fail("coordinatePointConversion.revalidation.staleEvaluation");
       if(typeof proof==="string"&&proof!=="proven")return fail(proof==="stale"?"coordinatePointConversion.revalidation.staleEvaluation":
         proof==="rust-unavailable"?"coordinatePointConversion.revalidation.evaluationUnavailable":"coordinatePointConversion.revalidation.runtimeMismatch");
@@ -1144,7 +1147,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
       const plan = conversion.plan(selected.baseKey);
       if (!plan) return report("coordinatePointConversion.revalidation.moduleBaseMismatch");
-      const proof = await proveCoordinateOffsetConversion(plan.proof, transport, current);
+      const proof = await proveCoordinateOffsetConversion(plan.proof, transport, current, verifyNativeSchedule);
       if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
       if(typeof proof==="string"&&proof!=="proven")return report(proof==="stale"
         ?"coordinatePointConversion.revalidation.staleEvaluation"
@@ -1389,7 +1392,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       const proposal=planSourceAbsolutePointFromBase(snapshot,targetId,bases[0]!,current.request.mode);
       if(!proposal||proposal.proof.candidate.spans.sourceMap.source!==sourceText)return false;
       const transport:RustEvaluationTransport=input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
-      const proof=await proveCoordinateOffsetConversion(proposal.proof,transport,live);
+      const proof=await proveCoordinateOffsetConversion(proposal.proof,transport,live,verifyNativeSchedule);
       if(!await saved()||(typeof proof==="string"&&proof!=="proven"))return false;
       if(typeof proof!=="string"){
         const confirmation=await confirmApproximatePointSource(proof,displayLanguageFor().toLowerCase().startsWith("ja"),current.editor,live,true);

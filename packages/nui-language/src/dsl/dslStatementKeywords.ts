@@ -99,3 +99,13 @@ export const isUnsafeDslPostDelimiterFragment = (fragment: string) => {
   if (!trimmed || trimmed === "{") return false;
   return isUnsafeDslContinuationFragment(fragment);
 };
+
+export const calculationOnlyInstanceHead = /^const\s+instance(?=\s|$)/u;
+
+/** Reuse ordinary instance completion without moving any source offsets. */
+export const instanceCompletionLine = (code: string): string => {
+  const trimmed = code.trimStart();
+  if (!calculationOnlyInstanceHead.test(trimmed)) return code;
+  const end = code.length - trimmed.length + "const".length;
+  return " ".repeat(end) + code.slice(end);
+};

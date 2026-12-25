@@ -44,7 +44,10 @@ restrictions in the Style section.
 
 A Module parameter such as `face: instance faceLib::Face` reads public
 geometry from an existing instance of that exact definition; see
-[Modules](dsl/en/modules.md#arguments-and-exports).
+[Modules](dsl/en/modules.md#arguments-and-exports). Use
+`const instance` to compute only the exported values actually needed by other
+geometry, without drawing or adding the upstream instance to Layers or formal
+output. See [Calculation-only instances](dsl/en/modules.md#calculation-only-instances).
 
 Use a top-level `example { ... }` block to keep trial geometry and Module
 instances in the same Source file. Open the file in the usual Canvas. Put an

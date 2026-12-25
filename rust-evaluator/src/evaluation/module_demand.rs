@@ -1,7 +1,7 @@
 //! Calculation-only call demand is a projection of the canonical graph.
 //! This owner neither evaluates geometry nor orders scheduler work.
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::conditional_dependency_runtime::{
@@ -186,9 +186,15 @@ struct CarryExecutionScope {
 pub(super) struct ModuleDemandExecution {
     pub(super) sparse_instance_ids: HashSet<ElementId>,
     sparse_elements: HashSet<ElementId>,
+    failed_generated_calls: RefCell<HashSet<ElementId>>,
     sparse_values: HashSet<String>,
     sparse_bindings: HashSet<String>,
+    atomic_global_bindings: HashSet<String>,
+    scalar_carry_ids: HashSet<String>,
+    atomic_demand_by_instance: HashMap<ElementId, BTreeSet<String>>,
     ordinary_value_roots: Vec<String>,
+    query_endpoint_ids: Vec<String>,
+    generated_query_frames: HashMap<ElementId, Vec<String>>,
     ordinary_binding_roots: Vec<(String, Vec<(ElementId, String)>)>,
     known_leaves: HashSet<String>,
     versions_by_binding: Vec<(String, String)>,
@@ -199,6 +205,8 @@ pub(super) struct ModuleDemandExecution {
     requested_instance_ids: HashSet<ElementId>,
     snapshot_members: HashMap<ElementId, Vec<ElementId>>,
     instance_paths: HashMap<ElementId, Vec<String>>,
+    actual_reads: ActualReads,
+    registered_rows: RefCell<HashSet<ElementId>>,
     binding_owners: HashMap<String, ElementId>,
     value_owner_paths: Vec<(String, Vec<String>)>,
     frame_demands: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
@@ -373,12 +381,52 @@ impl ModuleDemandExecution {
                 }
             }
         }
+        let atomic_global_bindings = if let Some(versions) = binding_versions {
+            versions
+                .versions
+                .iter()
+                .filter(|version| {
+                    version
+                        .control
+                        .get("ownerChain")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                })
+                .map(|version| version.binding_id.clone())
+                .collect()
+        } else {
+            scalar_program
+                .into_iter()
+                .flat_map(|program| {
+                    program
+                        .statements
+                        .iter()
+                        .filter(|statement| statement.iteration_owner_binding_id.is_none())
+                        .map(|statement| statement.binding_id.clone())
+                })
+                .collect()
+        };
+        let scalar_carry_ids = binding_versions
+            .into_iter()
+            .flat_map(|versions| {
+                versions
+                    .immutable_for_groups
+                    .values()
+                    .flat_map(|plan| plan.carries.iter().map(|carry| carry.binding_id.clone()))
+            })
+            .collect();
         Self {
             sparse_instance_ids,
             sparse_elements,
+            failed_generated_calls: RefCell::default(),
             sparse_values,
             sparse_bindings,
+            atomic_global_bindings,
+            scalar_carry_ids,
+            atomic_demand_by_instance: HashMap::new(),
             ordinary_value_roots,
+            query_endpoint_ids: scope.query_endpoint_ids.clone(),
+            generated_query_frames: HashMap::new(),
             ordinary_binding_roots,
             known_leaves,
             versions_by_binding,
@@ -389,6 +437,8 @@ impl ModuleDemandExecution {
             requested_instance_ids: HashSet::new(),
             snapshot_members,
             instance_paths,
+            actual_reads: ActualReads(Some(Default::default())),
+            registered_rows: RefCell::default(),
             binding_owners: scope.binding_owners.clone(),
             value_owner_paths,
             frame_demands: HashMap::new(),
@@ -445,6 +495,70 @@ impl ModuleDemandExecution {
             .map(|(root, _)| root.clone())
             .collect::<Vec<_>>();
         roots.extend(self.ordinary_value_roots.iter().cloned());
+        let mut query_frames = HashMap::<ElementId, Vec<String>>::new();
+        self.generated_query_frames.clear();
+        for endpoint in &self.query_endpoint_ids {
+            let binding = endpoint.strip_prefix("binding:").is_some_and(|id| {
+                self.sparse_bindings.contains(id) && self.known_leaves.contains(endpoint)
+            });
+            let value = self.sparse_values.contains(endpoint);
+            let element = endpoint
+                .strip_prefix("geometry-stage:")
+                .and_then(|key| key.strip_suffix("\0*\0final"))
+                .is_some_and(|id| {
+                    self.snapshot_members
+                        .values()
+                        .any(|members| members.iter().any(|member| member == id))
+                        && !self.sparse_instance_ids.contains(id)
+                });
+            let range = endpoint.strip_prefix("element:").is_some_and(|id| {
+                self.sparse_elements.contains(id)
+                    && state
+                        .elements_by_id
+                        .get(id)
+                        .and_then(|index| state.elements.get(*index))
+                        .and_then(super::types::element_type)
+                        == Some("forGroup")
+            });
+            if !(binding || value || element || range) {
+                return Err("Unproved calculation-only query endpoint".into());
+            }
+            roots.push(endpoint.clone());
+            // A binder still needs a frame filter, even with no body reads.
+            let Some(owner) = endpoint
+                .strip_prefix("element:")
+                .map(str::to_owned)
+                .or_else(|| self.binding_frame_owner.get(endpoint).cloned())
+            else {
+                continue;
+            };
+            let frame_roots = query_frames.entry(owner.clone()).or_default();
+            frame_roots.push(endpoint.clone());
+            if frame_roots.len() > 1 {
+                if let Some(selected) = self.generated_query_frames.get_mut(&owner) {
+                    selected.push(endpoint.clone());
+                }
+                continue;
+            }
+            let mut current = Some(owner.clone());
+            while let Some(id) = current {
+                let element = state
+                    .elements_by_id
+                    .get(&id)
+                    .and_then(|index| state.elements.get(*index));
+                if element.and_then(super::types::element_type) == Some("forGroup") {
+                    roots.push(format!("element:{id}"));
+                    if id != owner
+                        && !self.sparse_elements.contains(&id)
+                        && !self.carry_bindings_by_owner.contains_key(&owner)
+                    {
+                        self.generated_query_frames
+                            .insert(owner.clone(), frame_roots.clone());
+                    }
+                }
+                current = element.and_then(super::types::parent_group_id);
+            }
+        }
         let mut ordinary_active_elements = HashSet::new();
         let mut known_leaves = self.known_leaves.clone();
         for element in &state.elements {
@@ -967,6 +1081,50 @@ impl ModuleDemandExecution {
                 }
             }
         }
+        if !query_frames.is_empty() {
+            for (owner, scope) in &self.carry_scopes {
+                let Some(frame_roots) = query_frames.get(&scope.template) else {
+                    continue;
+                };
+                for ordinal in 0..scope.count {
+                    let mut facts = branch_selections.clone();
+                    if let Some(selected) = self
+                        .frame_selections
+                        .get(owner)
+                        .and_then(|frames| frames.get(&ordinal))
+                    {
+                        facts.extend(selected.clone());
+                    }
+                    let frame = graph.project_module_demand(
+                        &self.sparse_instance_ids,
+                        frame_roots,
+                        &known_leaves,
+                        &facts,
+                    )?;
+                    frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
+                    self.frame_demands
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(frame.endpoint_ids);
+                    self.frame_controller_ids
+                        .extend(frame.pending_controller_ids.iter().cloned());
+                    self.pending_frame_controllers
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(frame.pending_controller_ids);
+                    self.pending_frame_indices
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(frame.pending_indices.into_values());
+                }
+            }
+        }
         self.expanded_frame_demand_owners = self
             .frame_demands
             .iter()
@@ -980,6 +1138,20 @@ impl ModuleDemandExecution {
             })
             .map(|(owner, _)| owner.clone())
             .collect();
+        self.atomic_demand_by_instance.clear();
+        for (binding, owner) in &self.binding_owners {
+            let key = format!("binding:{binding}");
+            if (self.atomic_global_bindings.contains(binding)
+                && (projection.endpoint_ids.contains(&key) || frame_endpoint_ids.contains(&key)))
+                || (self.scalar_carry_ids.contains(binding)
+                    && projection.endpoint_ids.contains(&key))
+            {
+                self.atomic_demand_by_instance
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(binding.clone());
+            }
+        }
         projection.endpoint_ids.extend(frame_endpoint_ids);
         self.expanded_frame_demand_owners
             .extend(self.changed_frame_owners.drain());
@@ -996,6 +1168,140 @@ impl ModuleDemandExecution {
             .is_some_and(|projection| projection.endpoint_ids.contains(id))
     }
 
+    pub(super) fn calculation_only_element_ids(
+        &self,
+        rows: &[ForGroupGeneratedRow],
+    ) -> HashSet<ElementId> {
+        self.sparse_elements
+            .iter()
+            .cloned()
+            .chain(
+                rows.iter()
+                    .filter(|row| self.sparse_elements.contains(&row.template_element_id))
+                    .map(|row| row.generated_element_id.clone()),
+            )
+            .collect()
+    }
+    pub(super) fn atomic_scalar_bindings(&self, id: &str) -> impl Iterator<Item = &str> {
+        self.atomic_demand_by_instance
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+
+    pub(super) fn receipts(&self) -> ActualReads {
+        self.actual_reads.clone()
+    }
+
+    // A controller can suspend a parent after an earlier nested invocation.
+    // Keep the first ordinal of each occurrence across scheduler re-entry.
+    pub(super) fn register_row(&self, row: &ForGroupGeneratedRow) -> bool {
+        self.registered_rows
+            .borrow_mut()
+            .insert(row.generated_element_id.clone())
+    }
+
+    pub(super) fn record_generated_reads(&self, id: &str, inputs: HashSet<String>) {
+        let mut graph = self.actual_reads.0.as_ref().unwrap().borrow_mut();
+        let owner = format!("element:{id}");
+        for input in inputs {
+            let endpoint = input
+                .strip_prefix("binding:")
+                .and_then(|id| graph.current.get(id))
+                .filter(|v| v.starts_with("carry:") || v.starts_with("local:"))
+                .cloned()
+                .unwrap_or(input);
+            graph
+                .inputs
+                .entry(owner.clone())
+                .or_default()
+                .insert(endpoint);
+        }
+    }
+
+    // Build only for late failure. A read of any exported member also
+    // consumes its owning call atomically, even if that member succeeded.
+    pub(super) fn actual_readers(&self) -> HashMap<String, Vec<String>> {
+        let member_owners: HashMap<_, _> = self
+            .snapshot_members
+            .iter()
+            .flat_map(|(owner, ids)| ids.iter().map(move |id| (id.as_str(), owner)))
+            .collect();
+        let versions: HashMap<_, _> = self
+            .versions_by_binding
+            .iter()
+            .map(|(binding, version)| (version, binding.as_str()))
+            .collect();
+        let mut readers: HashMap<String, Vec<String>> = HashMap::new();
+        for (id, inputs) in self.actual_reads.0.as_ref().unwrap().borrow().inputs.iter() {
+            for input in inputs {
+                readers.entry(input.clone()).or_default().push(id.clone());
+                let owner = input
+                    .strip_prefix("binding:")
+                    .or_else(|| versions.get(input).copied())
+                    .and_then(|key| self.binding_owners.get(key))
+                    .or_else(|| {
+                        input
+                            .strip_prefix("element:")
+                            .and_then(|key| member_owners.get(key).copied())
+                    });
+                if let Some(owner) = owner {
+                    readers
+                        .entry(format!("module-occurrence:module-occurrence:{owner}"))
+                        .or_default()
+                        .push(id.clone());
+                }
+            }
+        }
+        readers
+    }
+
+    pub(super) fn allows_withdrawal_endpoint(
+        &self,
+        kind: &str,
+        id: &str,
+        owner: Option<&str>,
+    ) -> bool {
+        let key = format!("{kind}:{id}");
+        if kind == "module-occurrence" {
+            return id
+                .strip_prefix("module-occurrence:")
+                .map_or(true, |id| self.requests_instance(id));
+        }
+        if kind == "element" && self.sparse_instance_ids.contains(id) {
+            return self.requests_instance(id);
+        }
+        // The loop owner aggregates the geometry seeds and next targets for
+        // scheduling. Actual readers use their individual snapshot instead.
+        let reads = self.actual_reads.0.as_ref().unwrap().borrow();
+        if reads.current.contains_key(&key) && kind == "geometry-value"
+            || kind == "element" && reads.geometry_carry_owners.contains(id)
+            || kind == "binding"
+                && reads
+                    .current
+                    .get(id)
+                    .is_some_and(|key| key.starts_with("carry:"))
+        {
+            return false;
+        }
+        let sparse = match kind {
+            "element" => self.sparse_elements.contains(id),
+            "geometry-stage" | "style-property" | "transformation-recipe" => {
+                owner.is_some_and(|owner| self.sparse_elements.contains(owner))
+            }
+            "binding" => self.sparse_bindings.contains(id),
+            "version" => self.versions_by_binding.iter().any(|(binding, version)| {
+                version == &key && self.sparse_bindings.contains(binding)
+            }),
+            "geometry-value" => self.sparse_values.contains(&key),
+            _ => false,
+        };
+        !sparse || self.endpoint_demanded(&key)
+    }
+    pub(super) fn is_sparse_instance(&self, id: &str) -> bool {
+        self.sparse_instance_ids.contains(id)
+    }
     pub(super) fn requests_instance(&self, id: &str) -> bool {
         !self.sparse_instance_ids.contains(id) || self.requested_instance_ids.contains(id)
     }
@@ -1103,6 +1409,7 @@ impl ModuleDemandExecution {
         resolver: &dyn ScalarDocumentBindingResolver,
         state: &EvaluationState,
     ) -> bool {
+        let _probe = self.actual_reads.suspend();
         let facts = self.frame_branch_selections(owner, usize::MAX, global);
         let mut changed = false;
         for selector in self.pending_seed_indices(owner) {
@@ -1169,7 +1476,10 @@ impl ModuleDemandExecution {
         parent: ElementId,
         ordinal: usize,
     ) -> bool {
+        // A carry-free query is projected at actual frame entry. Stopping to
+        // register a carry scope here would replay its enclosing inspection.
         if !self.sparse_elements.contains(template)
+            || self.generated_query_frames.contains_key(template)
             || self
                 .carry_scopes
                 .get(owner)
@@ -1225,6 +1535,21 @@ impl ModuleDemandExecution {
             })
             .collect()
     }
+    pub(super) fn journal_frame_selections(
+        &self,
+        journal: &mut super::schedule_journal::ScheduleJournal,
+    ) {
+        for (owner, frames) in &self.frame_selections {
+            for (&ordinal, facts) in frames {
+                journal.demand_facts(
+                    Some(owner),
+                    (ordinal != usize::MAX).then_some(ordinal),
+                    facts,
+                );
+            }
+        }
+    }
+
     pub(super) fn record_frame_selection(
         &mut self,
         owner: &str,
@@ -1283,6 +1608,7 @@ impl ModuleDemandExecution {
         resolver: &dyn ScalarDocumentBindingResolver,
         state: &EvaluationState,
     ) -> bool {
+        let _probe = self.actual_reads.suspend();
         let (owner, ordinal, source_endpoint) = site;
         let owns_source = |source: &str| {
             source_endpoint.map_or_else(
@@ -1386,6 +1712,7 @@ impl ModuleDemandExecution {
         resolver: &dyn ScalarDocumentBindingResolver,
         state: &EvaluationState,
     ) -> bool {
+        let _probe = self.actual_reads.suspend();
         let endpoint = format!("element:{template}");
         let mut defer = false;
         for request in &self.nested_frames {
@@ -1483,8 +1810,199 @@ impl ModuleDemandExecution {
         }
         applicable.then_some(frames)
     }
+    pub(super) fn record_call_binding(
+        &self,
+        binding: &str,
+        ids: &HashMap<ElementId, ElementId>,
+        failed: bool,
+    ) {
+        if let Some(id) = self
+            .binding_owners
+            .get(binding)
+            .and_then(|owner| ids.get(owner))
+        {
+            if failed {
+                self.failed_generated_calls.borrow_mut().insert(id.clone());
+            }
+            // At frame exit the binding still identifies this exact local execution.
+            let mut graph = self.actual_reads.0.as_ref().unwrap().borrow_mut();
+            if let Some(local) = graph
+                .current
+                .get(binding)
+                .filter(|key| key.starts_with("local:"))
+                .cloned()
+            {
+                graph
+                    .inputs
+                    .entry(local)
+                    .or_default()
+                    .insert(format!("element:{id}"));
+            }
+        }
+    }
+
+    // Keep template-level failures out of the document failure set. Join
+    // each failed member to the complete generated path of its owning call.
+    pub(super) fn withdrawn_generated(&self, state: &EvaluationState) -> HashSet<ElementId> {
+        let rows = &state.for_group_generated_rows;
+        let mut failed = self.failed_generated_calls.borrow().clone();
+        failed.extend(state.errors.iter().map(|error| error.element_id.clone()));
+        let mut ids = HashSet::new();
+        for row in rows
+            .iter()
+            .filter(|row| failed.contains(&row.generated_element_id))
+        {
+            for (instance, members) in &self.snapshot_members {
+                if instance != &row.template_element_id
+                    && !members.contains(&row.template_element_id)
+                {
+                    continue;
+                }
+                let Some(call) = rows.iter().find(|candidate| {
+                    &candidate.template_element_id == instance
+                        && occurrence_path_has_prefix(
+                            &row.occurrence_path,
+                            &candidate.occurrence_path,
+                        )
+                }) else {
+                    continue;
+                };
+                ids.insert(call.generated_element_id.clone());
+                for candidate in rows {
+                    if occurrence_path_has_prefix(&candidate.occurrence_path, &call.occurrence_path)
+                        && members.contains(&candidate.template_element_id)
+                    {
+                        ids.insert(candidate.generated_element_id.clone());
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    // Ordinary loop bodies are roots only in their actual execution frame.
+    // Conditional children inherit the selection of their lexical parents.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ordinary_frame(
+        &self,
+        owner: &str,
+        templates: &HashSet<ElementId>,
+        graph: &ConditionalDependencyGraph,
+        branches: &HashMap<String, String>,
+        state: &mut EvaluationState,
+        resolver: Option<&dyn ScalarDocumentBindingResolver>,
+        conditions: &HashMap<ElementId, super::scalars::TypedScalarExpression>,
+    ) -> Option<HashSet<String>> {
+        let selected_loop = self.generated_query_frames.get(owner);
+        if selected_loop.is_none()
+            && (self.sparse_elements.contains(owner)
+                || !templates
+                    .iter()
+                    .any(|id| self.sparse_instance_ids.contains(id)))
+        {
+            return None;
+        }
+        let select = |id: &String| {
+            super::resolve_conditional_group_condition(conditions.get(id)?, resolver?, state).0
+        };
+        let mut seeds = Vec::new();
+        let mut selections = HashMap::new();
+        for id in templates
+            .iter()
+            .filter(|id| !self.sparse_elements.contains(*id))
+        {
+            let mut child = &state.elements[state.elements_by_id[id]];
+            let mut guards = Vec::new();
+            while let Some(parent_id) = super::types::parent_group_id(child) {
+                if parent_id == owner {
+                    break;
+                }
+                let parent = &state.elements[state.elements_by_id[&parent_id]];
+                if super::types::element_type(parent) == Some("conditionalGroup") {
+                    guards.push((
+                        parent_id,
+                        child
+                            .get("conditionalBranch")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("then"),
+                    ));
+                }
+                child = parent;
+            }
+            if guards.into_iter().rev().all(|(id, branch)| {
+                *selections.entry(id).or_insert_with_key(select) == Some(branch)
+            }) {
+                seeds.push(format!("element:{id}"));
+            }
+        }
+        if let Some(endpoints) = selected_loop {
+            seeds.extend(endpoints.iter().cloned());
+        } else {
+            for (id, endpoints) in &self.generated_query_frames {
+                if templates.contains(id) {
+                    seeds.push(format!("element:{id}"));
+                    seeds.extend(endpoints.iter().cloned());
+                }
+            }
+        }
+        let leaves = seeds.iter().cloned().collect();
+        let mut facts = branches.clone();
+        loop {
+            let frame = match graph.project_module_demand(
+                &self.sparse_instance_ids,
+                &seeds,
+                &leaves,
+                &facts,
+            ) {
+                Ok(frame) => frame,
+                Err(message) => {
+                    state.errors.push(super::errors::geometry_error(
+                        &state.elements[state.elements_by_id[owner]],
+                        message,
+                    ));
+                    return Some(HashSet::new());
+                }
+            };
+            let Some(resolver) = resolver else {
+                return Some(frame.endpoint_ids);
+            };
+            let before = facts.len();
+            if !frame.pending_controller_ids.is_empty() {
+                for candidate in graph.controller_candidates(&facts) {
+                    if !frame
+                        .pending_controller_ids
+                        .contains(&candidate.controller_id)
+                        || facts.contains_key(&candidate.controller_id)
+                    {
+                        continue;
+                    }
+                    let Some(expression) = candidate.expression else {
+                        continue;
+                    };
+                    if let ScalarEvaluation::Ok { value, r#type } =
+                        super::evaluate_scalar_expression_with_document_resolver(
+                            expression, resolver, state,
+                        )
+                    {
+                        let choices = candidate.branches.iter().cloned().collect();
+                        if let Some(branch) =
+                            super::branch_for_controller_value(&value, &r#type, &choices)
+                        {
+                            facts.insert(candidate.controller_id, branch);
+                        }
+                    }
+                }
+            }
+            if facts.len() == before {
+                return Some(frame.endpoint_ids);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn allows_generated(
         &self,
+        ordinary_frame: Option<&HashSet<String>>,
         owner: &str,
         runtime_owner: &str,
         template: &str,
@@ -1492,6 +2010,13 @@ impl ModuleDemandExecution {
         path: &[ForGroupGeneratedOccurrenceStep],
         rows: &[ForGroupGeneratedRow],
     ) -> bool {
+        if let Some(frame) = ordinary_frame {
+            return frame.contains(&format!("element:{template}"));
+        }
+        // Indexed consumers do not turn ordinary loops into sparse loops.
+        if !self.is_sparse_template(owner) {
+            return true;
+        }
         if let Some(frames) = self.frame_demands.get(runtime_owner) {
             return frames
                 .get(&ordinal)
@@ -1603,5 +2128,284 @@ impl ModuleDemandExecution {
                     .strip_prefix("binding:")
                     .is_some_and(|id| self.sparse_bindings.contains(id))
                 && self.endpoint_demanded(source_endpoint))
+    }
+}
+
+// Publication-only edges. A scope guard restores the suspended consumer when
+// a lookup enters a declaration, a nested occurrence, or a deferred expression.
+#[derive(Clone, Default)]
+pub(crate) struct ActualReads(Option<std::rc::Rc<RefCell<ReadGraph>>>);
+#[derive(Default)]
+struct ReadGraph {
+    last_publication: HashMap<String, String>,
+    owner: Option<String>,
+    inputs: HashMap<String, HashSet<String>>,
+    current: HashMap<String, String>,
+    geometry_carry_owners: HashSet<String>,
+    geometry_slots: HashMap<String, String>,
+    captured: HashMap<String, HashMap<String, String>>,
+    next: usize,
+}
+pub(crate) struct ReadScope(ActualReads, Option<String>);
+impl Drop for ReadScope {
+    fn drop(&mut self) {
+        if let Some(graph) = &self.0 .0 {
+            graph.borrow_mut().owner = self.1.take();
+        }
+    }
+}
+impl ActualReads {
+    pub(super) fn suspend(&self) -> ReadScope {
+        let previous = self.0.as_ref().and_then(|g| g.borrow_mut().owner.take());
+        ReadScope(self.clone(), previous)
+    }
+
+    pub(crate) fn enter(&self, kind: &str, id: &str) -> ReadScope {
+        let previous = self
+            .0
+            .as_ref()
+            .and_then(|g| g.borrow_mut().owner.replace(format!("{kind}:{id}")));
+        ReadScope(self.clone(), previous)
+    }
+    // An inline geometry construction reuses its occurrence storage on every
+    // iteration. Its inputs belong to this commit, not the shared template.
+    pub(crate) fn carry_geometry(&self, occurrence: &super::GeometryValueOccurrence) {
+        let Some(graph) = &self.0 else { return };
+        let mut g = graph.borrow_mut();
+        if let Some(owner) = g.owner.clone() {
+            let key = super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence);
+            g.current.insert(key.clone(), owner.clone());
+            g.inputs.insert(key, HashSet::from([owner]));
+        }
+    }
+    pub(crate) fn geometry_owner(
+        &self,
+        occurrence: &super::GeometryValueOccurrence,
+    ) -> Option<ReadScope> {
+        let graph = self.0.as_ref()?;
+        let key = super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence);
+        let mut g = graph.borrow_mut();
+        if g.current.contains_key(&key) {
+            return None;
+        }
+        let previous = g.owner.replace(key);
+        Some(ReadScope(self.clone(), previous))
+    }
+    pub(crate) fn geometry(&self, occurrence: &super::GeometryValueOccurrence) {
+        let Some(graph) = &self.0 else { return };
+        let mut g = graph.borrow_mut();
+        if let Some(owner) = g.owner.clone() {
+            let key = super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence);
+            let input = g.current.get(&key).cloned().unwrap_or(key);
+            if input != owner {
+                g.inputs.entry(owner).or_default().insert(input);
+            }
+        }
+    }
+    pub(crate) fn frame(&self) -> usize {
+        self.0.as_ref().map_or(0, |g| {
+            let mut g = g.borrow_mut();
+            g.next += 1;
+            g.next
+        })
+    }
+    // Capture identities only. A literal collection does not consume every
+    // member when it is committed. The selected member adds the edge later.
+    pub(crate) fn capture_bindings<'a>(&self, ids: impl Iterator<Item = &'a String>) {
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        let Some(owner) = graph.owner.clone() else {
+            return;
+        };
+        for id in ids {
+            if let Some(endpoint) = graph.current.get(id).cloned() {
+                graph
+                    .captured
+                    .entry(owner.clone())
+                    .or_default()
+                    .entry(id.clone())
+                    .or_insert(endpoint);
+            }
+        }
+    }
+    pub(crate) fn forward_collection(&self, id: &str) {
+        self.read("binding", id);
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        let Some(owner) = graph.owner.clone() else {
+            return;
+        };
+        if let Some(bindings) = graph
+            .current
+            .get(id)
+            .and_then(|key| graph.captured.get(key))
+            .cloned()
+        {
+            graph.captured.insert(owner, bindings);
+        }
+    }
+    pub(crate) fn read_member(&self, collection: &str, id: &str) {
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        let Some(owner) = graph.owner.clone() else {
+            return;
+        };
+        let endpoint = graph
+            .current
+            .get(collection)
+            .and_then(|key| graph.captured.get(key))
+            .and_then(|bindings| bindings.get(id))
+            .or_else(|| graph.current.get(id))
+            .cloned()
+            .unwrap_or_else(|| format!("binding:{id}"));
+        graph.inputs.entry(owner).or_default().insert(endpoint);
+    }
+    // The synthetic value slot and the binding share a snapshot. Register
+    // the slot now but publish it only at the simultaneous commit.
+    pub(crate) fn geometry_slot(&self, occurrence: &super::GeometryValueOccurrence) {
+        if let Some(graph) = &self.0 {
+            graph.borrow_mut().geometry_slots.insert(
+                occurrence.source_statement_id.clone(),
+                geometry_value_endpoint_id(occurrence),
+            );
+        }
+    }
+    pub(crate) fn geometry_carry_owner(&self, id: &str) {
+        if let Some(graph) = &self.0 {
+            graph
+                .borrow_mut()
+                .geometry_carry_owners
+                .insert(id.to_owned());
+        }
+    }
+    pub(crate) fn carry(&self, binding: &str, pending: &mut Vec<(String, String)>) -> ReadScope {
+        let frame = self.frame();
+        if self.0.is_some() {
+            pending.push((binding.to_owned(), format!("carry:{frame}")));
+        }
+        self.enter("carry", &frame.to_string())
+    }
+    // All next expressions observe the same incoming snapshot. Only the
+    // latest committed endpoint escapes through the authored binding.
+    pub(crate) fn commit_carries(&self, pending: Vec<(String, String)>) {
+        if let Some(graph) = &self.0 {
+            let mut graph = graph.borrow_mut();
+            for (id, endpoint) in pending {
+                graph
+                    .inputs
+                    .insert(format!("binding:{id}"), HashSet::from([endpoint.clone()]));
+                if let Some(key) = graph.geometry_slots.get(&id).cloned() {
+                    graph
+                        .inputs
+                        .insert(key.clone(), HashSet::from([endpoint.clone()]));
+                    graph.current.insert(key, endpoint.clone());
+                }
+                graph.current.insert(id, endpoint);
+            }
+        }
+    }
+    pub(crate) fn publish_version(&self, id: &str, version: &str) {
+        if let Some(graph) = &self.0 {
+            let mut graph = graph.borrow_mut();
+            let endpoint = format!("version:{version}");
+            graph.current.insert(id.into(), endpoint.clone());
+            graph
+                .inputs
+                .insert(format!("binding:{id}"), HashSet::from([endpoint]));
+        }
+    }
+    // History retains the last local execution. Never link all occurrences
+    // back through a shared authored declaration.
+    pub(crate) fn withdrawn_local(&self, id: &str, unavailable: &HashSet<String>) -> bool {
+        self.0.as_ref().is_some_and(|graph| {
+            graph
+                .borrow()
+                .current
+                .get(id)
+                .is_some_and(|key| key.starts_with("local:") && unavailable.contains(key))
+        })
+    }
+    // Materialization precedes execution. Keep each member's reads detached
+    // from the loop owner until its ordinal becomes the active frame.
+    pub(crate) fn member(&self, members: &mut Vec<usize>) -> ReadScope {
+        let frame = self.frame();
+        if self.0.is_some() {
+            members.push(frame);
+        }
+        self.enter("local", &frame.to_string())
+    }
+
+    pub(crate) fn bind_member(&self, id: &str, members: &[usize], index: usize) {
+        if let (Some(graph), Some(frame)) = (&self.0, members.get(index)) {
+            graph
+                .borrow_mut()
+                .current
+                .insert(id.into(), format!("local:{frame}"));
+        }
+    }
+
+    pub(crate) fn local(&self, id: &str) -> ReadScope {
+        let frame = self.frame();
+        if let Some(g) = &self.0 {
+            g.borrow_mut()
+                .current
+                .insert(id.into(), format!("local:{frame}"));
+        }
+        self.enter("local", &frame.to_string())
+    }
+    pub(crate) fn stage(&self, id: &str, path: Option<&[String]>) {
+        if self.0.is_none() {
+            return;
+        }
+        self.read("element", id);
+        let key = match path {
+            Some(path) if !path.is_empty() => super::transformation_stage_key(id, path),
+            _ => format!("{id}\0*\0final"),
+        };
+        self.read("geometry-stage", &key);
+    }
+
+    pub(super) fn previous_publication(&self, id: &str) {
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        if let (Some(owner), Some(previous)) =
+            (graph.owner.clone(), graph.last_publication.get(id).cloned())
+        {
+            graph.inputs.entry(owner).or_default().insert(previous);
+        }
+    }
+
+    pub(super) fn publish_stage(&self, key: &str) {
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        if let Some(owner) = graph.owner.clone() {
+            graph
+                .inputs
+                .entry(format!("geometry-stage:{key}"))
+                .or_default()
+                .insert(owner);
+        }
+    }
+
+    pub(super) fn publish_current(&self, id: &str) {
+        let Some(graph) = &self.0 else { return };
+        self.publish_stage(&format!("{id}\0*\0final"));
+        let mut graph = graph.borrow_mut();
+        if let Some(owner) = graph.owner.clone() {
+            graph.last_publication.insert(id.into(), owner);
+        }
+    }
+
+    pub(crate) fn read(&self, kind: &str, id: &str) {
+        let Some(graph) = &self.0 else { return };
+        let mut g = graph.borrow_mut();
+        let Some(owner) = g.owner.clone() else { return };
+        let input = if kind == "binding" {
+            g.current.get(id).cloned()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| format!("{kind}:{id}"));
+        g.inputs.entry(owner).or_default().insert(input);
     }
 }

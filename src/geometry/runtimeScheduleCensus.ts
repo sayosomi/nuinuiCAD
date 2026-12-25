@@ -65,6 +65,7 @@ const projectors={
   warnings:(e:EvaluationResult)=>e.warnings,
   evaluatedElementIds:(e:EvaluationResult)=>e.evaluatedElementIds,
   evaluationLimitIndex:(e:EvaluationResult)=>e.evaluationLimitIndex,
+  calculationOnlyElementIds:(e:EvaluationResult)=>e.calculationOnlyElementIds,
   effectiveVisibleElementIds:(e:EvaluationResult)=>e.effectiveVisibleElementIds,
   effectiveEnabledElementIds:(e:EvaluationResult)=>e.effectiveEnabledElementIds,
   effectiveDrawingModifierStrokes:(e:EvaluationResult)=>e.effectiveDrawingModifierStrokes,

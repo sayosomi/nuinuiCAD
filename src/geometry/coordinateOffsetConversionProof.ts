@@ -1,10 +1,12 @@
-import { authoredRuntimeSourceOccurrences,exactMaterializedExecutionRoster,sourceOwnerForRuntimeElementId,checkRuntimeDependencyActivationSelections,typedRuntimeImpactClosure,formatPolarConversionNumber as numericLiteral, geometryValueOccurrenceKey, type CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
+import { needsModuleDemandControls } from "./nativeModuleDemandCensus";
+import { nativeEditSchedules, type NativeEditSchedule } from "./nativeEditSchedule";
+import { moduleDemandGraphWithTemporal,authoredRuntimeSourceOccurrences,exactMaterializedExecutionRoster,sourceOwnerForRuntimeElementId,checkRuntimeDependencyActivationSelections,typedRuntimeImpactClosure,formatPolarConversionNumber as numericLiteral, geometryValueOccurrenceKey, type CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
 import { evaluateElements } from "./evaluate";
 import { inspectRuntimePublication } from "./runtimePublicationEvidence";
-import { staticRuntimePublicationCensus,verifyStaticRuntimePublicationCensus } from "./runtimePublicationCensus";
+import { nativeRuntimePublicationCensus,staticRuntimePublicationCensus,verifyStaticRuntimePublicationCensus } from "./runtimePublicationCensus";
 import { retainUnrelatedRuntimeDiagnostics } from "./runtimeDiagnosticRetention";
 import { generatedOccurrenceTemplateIndex } from "./runtimePublicationOwners";
 import { EPSILON } from "./bezierMath";
@@ -161,8 +163,10 @@ const provePolarDisplacement = async (
       ...(values.baseIntroduced?{baseIntroduced:true as const}:{})}:"runtime-mismatch";
 };
 export const proveCoordinateOffsetConversion = async (
-  plan: Pick<CoordinateOffsetConversionPlan, "before" | "candidate" | "statementIndex" | "statementId" | "pointPolar">, transport: RustEvaluationTransport, isCurrent: () => boolean
+  plan: Pick<CoordinateOffsetConversionPlan, "before" | "candidate" | "statementIndex" | "statementId" | "pointPolar">, transport: RustEvaluationTransport, isCurrent: () => boolean, schedule?:NativeEditSchedule
 ): Promise<CoordinateOffsetRuntimeProof> => {
+  const schedules=nativeEditSchedules(schedule);
+  const dynamicDocuments=new Set<LastGoodDslDocument>();
   const versionPublicationRequested=new Map<LastGoodDslDocument,boolean>();
   const run=async(compiledDocument:LastGoodDslDocument):Promise<EvaluationResult|"runtime-mismatch"|"rust-unavailable">=>{
     const prepared=prepareRustEvaluation(compiledDocument.document.elements,buildEvaluationOptions({
@@ -170,10 +174,17 @@ export const proveCoordinateOffsetConversion = async (
     }));
     if(!prepared.rustEligible)return "rust-unavailable";
     versionPublicationRequested.set(compiledDocument,!!prepared.input.bindingVersions);
-    const decoded=inspectRuntimePublication(await transport(prepared.input));
+    const payload=await transport(prepared.input);
+    const decoded=inspectRuntimePublication(payload);
     if(decoded.status!=="decoded")return "runtime-mismatch";
     const result=decoded.result;
-    const census=staticRuntimePublicationCensus(compiledDocument,prepared,"canvas-authoring");
+    const dynamic=needsModuleDemandControls(prepared.input);
+    if(dynamic)dynamicDocuments.add(compiledDocument);
+    const journal=dynamic&&isCurrent()?schedules.observe(prepared.input,payload):undefined;
+    if(dynamic&&journal?.status!=="complete")return "runtime-mismatch";
+    const census=journal?nativeRuntimePublicationCensus(compiledDocument,prepared,result,"canvas-authoring",true,journal):
+      staticRuntimePublicationCensus(compiledDocument,prepared,"canvas-authoring");
+    if(dynamic&&census.status!=="static-census")return "runtime-mismatch";
     if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication")return "runtime-mismatch";
     if(census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length&&
       verifyStaticRuntimePublicationCensus(census.census,result).status!=="static-census-matches")return "runtime-mismatch";
@@ -191,6 +202,7 @@ export const proveCoordinateOffsetConversion = async (
     const after = await run(plan.candidate);
     if (!isCurrent()) return "stale";
     if(typeof after==="string")return after;
+    if(!schedules.current())return "runtime-mismatch";
 
     const targets=(document:LastGoodDslDocument,result:EvaluationResult)=>{
       const roster=document.moduleRuntimeContext?authoredRuntimeSourceOccurrences(document,plan.statementIndex):undefined;
@@ -267,7 +279,7 @@ export const proveCoordinateOffsetConversion = async (
 
     const approximate=typeof displacement!=="string";
     const affectedFor=(document:LastGoodDslDocument,result:EvaluationResult,ids:ReadonlySet<string>)=>{
-      const graph=document.typedDependencyGraph;
+      const graph=document.typedDependencyGraph&&dynamicDocuments.has(document)?moduleDemandGraphWithTemporal(document.typedDependencyGraph):document.typedDependencyGraph;
       if(!graph)return null;
       const activation=checkRuntimeDependencyActivationSelections(graph,result.dependencyActivationSelections??new Map());
       if(activation.status!=="activation-census")return null;

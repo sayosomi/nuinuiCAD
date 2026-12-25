@@ -1053,6 +1053,7 @@ impl<'a> ScalarMutationResolver<'a> {
             self.history.push(json!({"versionId": version.version_id, "statementId": version.statement_id, "bindingId": version.binding_id, "status": status}));
             return;
         }
+        let _consumer = state.actual_reads.enter("version", &version.version_id);
         let mut capture = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
@@ -1186,6 +1187,9 @@ impl<'a> ScalarMutationResolver<'a> {
                 }
             }
         };
+        state
+            .actual_reads
+            .publish_version(&version.binding_id, &version.version_id);
         self.current
             .insert(version.binding_id.clone(), evaluation.clone());
         if matches!(version.kind, ValidatedBindingVersionKind::Declare { .. })
@@ -1359,6 +1363,7 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> ScalarEvaluation {
+        state.actual_reads.read("binding", collection_value_id);
         let context =
             self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
         if let Some(error) = context.error {
@@ -1623,6 +1628,9 @@ impl<'a> ScalarMutationResolver<'a> {
                         context: None,
                     };
                 };
+                state
+                    .actual_reads
+                    .read_member(collection_value_id, &member_field.binding_id);
                 result_for_declared_type(
                     local_bindings
                         .get(&member_field.binding_id)
@@ -1649,6 +1657,7 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> Result<Option<bool>, ScalarEvaluation> {
+        state.actual_reads.read("binding", collection_value_id);
         let context =
             self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
         if let Some(error) = context.error {
@@ -1897,6 +1906,7 @@ impl<'a> ScalarMutationResolver<'a> {
         let mut carried_local_bindings = local_bindings.clone();
         let mut carried_collection_snapshots = inherited_snapshots.cloned();
         let member = loop {
+            state.actual_reads.read("binding", &current);
             let context = self.collection_carry_context(
                 &current,
                 &carried_local_bindings,
@@ -2203,6 +2213,9 @@ impl<'a> ScalarMutationResolver<'a> {
                         context: None,
                     };
                 }
+                state
+                    .actual_reads
+                    .read_member(collection_value_id, binding_id);
                 carried_local_bindings
                     .get(binding_id)
                     .cloned()
@@ -2264,6 +2277,7 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> Result<Option<f64>, ScalarEvaluation> {
+        state.actual_reads.read("binding", collection_value_id);
         let context =
             self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
         if let Some(error) = context.error {
@@ -2484,6 +2498,7 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
     }
 
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        self.state.actual_reads.read("binding", binding_id);
         if let Some(context) = self.record_map_context {
             if let Some(binder_field) = context
                 .binder_fields
@@ -2995,6 +3010,9 @@ impl ScalarMutationResolver<'_> {
 #[path = "mutation_tests.rs"]
 mod tests;
 impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
+    fn peek_binding(&self, binding_id: &str) -> Option<ScalarEvaluation> {
+        self.current.get(binding_id).cloned()
+    }
     fn resolve_generic_record_fields(
         &self,
         owner: &str,
@@ -3008,6 +3026,7 @@ impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
             .fields
             .iter()
             .map(|(id, field)| {
+                let _field = state.actual_reads.local(id);
                 (
                     id.clone(),
                     self.resolve_iteration_record_field(

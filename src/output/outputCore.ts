@@ -955,7 +955,7 @@ const outputSelectionRoots = (
     if(!selection)throw new OutputPlanError(`Placement ${placement.id} has no selection proof.`);
     for (const elementId of selection.templateIds) {
       const element = elementsById.get(elementId);
-      if (!element || !outputDrawableElementTypes.has(element.type)) continue;
+      if (!element ||evaluation.calculationOnlyElementIds?.has(elementId)|| !outputDrawableElementTypes.has(element.type)) continue;
       const membership = membershipFor(elementId);
       if (!membership) {
         throw new OutputPlanError(`Drawable ${elementId} has unresolved source layer membership.`);
@@ -1217,14 +1217,14 @@ const resolvedPlacement = (
   const orderedItems: Array<
     | { kind: "geometry"; order: AuthoredDrawingOrder; geometry: ComputedGeometry }
     | { kind: "mirrorCopy"; order: AuthoredDrawingOrder; ownerId: ElementId; ownerSourceId: ElementId; preview: MirrorCopyPreview }
-  > = [...evaluation.computedGeometry.values()].filter(geometry=>!occurrenceOrder||occurrenceOrder.has(geometry.elementId)).map((geometry) => ({
+  > = [...evaluation.computedGeometry.values()].filter(geometry=>!evaluation.calculationOnlyElementIds?.has(geometry.elementId)&&(!occurrenceOrder||occurrenceOrder.has(geometry.elementId))).map((geometry) => ({
     kind: "geometry",
     order: drawingOrderById.get(geometry.elementId) ?? [Infinity],
     geometry
   }));
   for (const [ownerId, preview] of evaluation.mirrorCopyPreviews ?? []) {
     const ownerSourceId = templateByGeneratedId.get(ownerId) ?? ownerId;
-    if (!targetIds.has(ownerSourceId)||(occurrenceOrder&&!occurrenceOrder.has(ownerId))) continue;
+    if (evaluation.calculationOnlyElementIds?.has(ownerId)||!targetIds.has(ownerSourceId)||(occurrenceOrder&&!occurrenceOrder.has(ownerId))) continue;
     const order = drawingOrderById.get(ownerId);
     if (!order) throw new OutputPlanError(`MirrorCopy owner ${ownerId} has unresolved drawing-order provenance.`);
     orderedItems.push({ kind: "mirrorCopy", order, ownerId, ownerSourceId, preview });
@@ -1705,7 +1705,7 @@ export const buildOutputPlan = ({
   const effectiveLayerByElementId = projectEffectiveDrawableLayers({
     elements: compiledDocument.document.elements,
     assignmentByElementId,
-    generatedTemplateById
+    generatedTemplateById,calculationOnlyElementIds:evaluation.calculationOnlyElementIds
   });
   const membershipFor = (elementId: ElementId) => unmappedModuleDrawableIds.has(elementId)
     ? undefined

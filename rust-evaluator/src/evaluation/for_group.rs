@@ -18,6 +18,7 @@ use super::types::{
 pub(crate) struct PreparedForGroupIterations {
     pub(crate) range_bounds: Option<[f64; 3]>,
     pub(crate) iteration_values: Vec<f64>,
+    pub(crate) member_reads: Vec<usize>,
     pub(crate) iteration_value_overrides: Vec<Option<ScalarEvaluation>>,
     pub(crate) geometry_members: PreparedGeometryMembers,
 }
@@ -70,6 +71,28 @@ impl PreparedGeometryMembers {
     }
 }
 
+// Numeric binding materialization consumes the actual controls before range
+// expansion. Keep the loop's dependency and share that invocation's receipt
+// across its values. Collection members instead have individual producers.
+pub(super) fn range_control_scope(
+    element: &Value,
+    state: &EvaluationState,
+    receipt: &mut Option<usize>,
+) -> Option<super::module_demand::ReadScope> {
+    if element_type(element) != Some("forGroup") || element.get("iterationSourceValueId").is_some()
+    {
+        return None;
+    }
+    let frame = state.actual_reads.frame();
+    if frame == 0 {
+        return None;
+    }
+    *receipt = Some(frame);
+    let id = frame.to_string();
+    state.actual_reads.read("local", &id);
+    Some(state.actual_reads.enter("local", &id))
+}
+
 /// Selects one of the two compiled statement-for sources and prepares the
 /// iteration data shared by mutation and generic execution. Collection member
 /// values never replace numeric occurrence indexes.
@@ -78,6 +101,7 @@ pub(crate) fn prepare_for_group_iterations(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     resolver: Option<&dyn ScalarDocumentBindingResolver>,
     current_source_order: Option<f64>,
+    range_read: Option<usize>,
     state: &mut EvaluationState,
 ) -> Option<PreparedForGroupIterations> {
     let has_collection_metadata = [
@@ -92,6 +116,8 @@ pub(crate) fn prepare_for_group_iterations(
     if !has_collection_metadata {
         return prepare_for_group_range(element, local_variables, state).map(
             |(range_bounds, iteration_values)| PreparedForGroupIterations {
+                member_reads: range_read
+                    .map_or_else(Vec::new, |frame| vec![frame; iteration_values.len()]),
                 range_bounds: Some(range_bounds),
                 iteration_value_overrides: vec![None; iteration_values.len()],
                 geometry_members: PreparedGeometryMembers::Ordinary(
@@ -152,6 +178,7 @@ pub(crate) fn prepare_for_group_iterations(
             .collect::<Vec<_>>();
         let length = geometry_members.len();
         return Some(PreparedForGroupIterations {
+            member_reads: vec![],
             range_bounds: None,
             iteration_values: (0..length).map(|index| index as f64).collect(),
             iteration_value_overrides: vec![None; length],
@@ -176,6 +203,7 @@ pub(crate) fn prepare_for_group_iterations(
     let iteration_values = (0..length as usize)
         .map(|index| index as f64)
         .collect::<Vec<_>>();
+    let mut member_reads = Vec::new();
     let target_source_order = element
         .get("iterationSourceOrder")
         .and_then(Value::as_f64)
@@ -190,6 +218,7 @@ pub(crate) fn prepare_for_group_iterations(
             .iter()
             .copied()
             .map(|index| {
+                let _member = state.actual_reads.member(&mut member_reads);
                 Some(resolver.resolve_collection_index(
                     collection_value_id,
                     index,
@@ -203,6 +232,7 @@ pub(crate) fn prepare_for_group_iterations(
         return Some(PreparedForGroupIterations {
             range_bounds: None,
             iteration_values,
+            member_reads,
             iteration_value_overrides,
             geometry_members: PreparedGeometryMembers::Ordinary(
                 std::iter::repeat_with(|| None)
@@ -223,6 +253,7 @@ pub(crate) fn prepare_for_group_iterations(
         iteration_values
             .iter()
             .map(|index| {
+                let _member = state.actual_reads.member(&mut member_reads);
                 super::line_geometry_input::resolve_geometry_collection_iteration_member(
                     state,
                     resolver,
@@ -240,6 +271,7 @@ pub(crate) fn prepare_for_group_iterations(
     };
     Some(PreparedForGroupIterations {
         range_bounds: None,
+        member_reads,
         geometry_members: PreparedGeometryMembers::Ordinary(geometry_members),
         iteration_value_overrides: vec![None; iteration_values.len()],
         iteration_values,
@@ -1024,6 +1056,7 @@ mod tests {
     fn state_for(element: Value) -> EvaluationState {
         let id = element["id"].as_str().unwrap().to_owned();
         EvaluationState {
+            actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),
             completed_transformation_recipe_indices: std::collections::HashSet::new(),
@@ -1089,6 +1122,7 @@ mod tests {
             &(HashMap::new(), HashMap::new()),
             None,
             None,
+            None,
             &mut state,
         )
         .unwrap();
@@ -1113,6 +1147,7 @@ mod tests {
         assert!(prepare_for_group_iterations(
             &element,
             &(HashMap::new(), HashMap::new()),
+            None,
             None,
             None,
             &mut state

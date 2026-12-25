@@ -276,6 +276,10 @@ describe("nui VS Code language foundation", () => {
       "sleeve",
       "entity.name.variable.nui"
     );
+    const calculation = "const instance sleeve[Guide] in Draft = make()";
+    await expectScope(calculation, "const", "storage.modifier.nui");
+    await expectScope(calculation, "instance", "keyword.declaration.instance.nui");
+    await expectScope(calculation, "sleeve", "entity.name.variable.nui");
     await expectNotScope("set seam = 10", "set", "keyword.other.nui");
     await expectScope("for i in 1..2 carry total: number = 0 {", "carry", "storage.modifier.nui");
     await expectScope("next total = total + 1", "next", "keyword.control.nui");

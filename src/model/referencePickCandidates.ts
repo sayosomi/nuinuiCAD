@@ -494,6 +494,7 @@ const candidateVisibility = (
     evaluation,
   });
   return (elementId: ElementId, geometryId = elementId, requireGeometryVisibility = false) =>
+    !evaluation.calculationOnlyElementIds?.has(elementId)&&!evaluation.calculationOnlyElementIds?.has(geometryId)&&
     (enabled.has(elementId) || enabled.has(geometryId)) &&
     (includeHidden || (requireGeometryVisibility
       ? canvasVisible.has(geometryId)
@@ -950,7 +951,7 @@ export const referencePickCandidateForSelectedElement = ({
   canvasEligibleElementIds: ReadonlySet<ElementId>;
   stagedAuthoredMembers?: true;
 }): ReferencePickSelectedCandidate | null => {
-  if (!canvasEligibleElementIds.has(selectedElementId)) return null;
+  if (!canvasEligibleElementIds.has(selectedElementId)||evaluation.calculationOnlyElementIds?.has(selectedElementId)) return null;
   if (
     evaluation.effectiveEnabledElementIds?.has(selectedElementId) === false ||
     evaluation.effectiveVisibleElementIds?.has(selectedElementId) === false ||

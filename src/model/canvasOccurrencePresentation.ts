@@ -107,7 +107,7 @@ export const pruneCanvasShapeHistory = (
 export const reconcileCanvasErrorShapes = (
   previous: CanvasShapeHistory | null | undefined,
   source: CanvasShapeSource,
-  evaluation: Pick<EvaluationResult, "computedGeometry" | "errors" | "forGroupGeneratedRows">
+  evaluation: Pick<EvaluationResult, "computedGeometry" | "errors" | "forGroupGeneratedRows" | "calculationOnlyElementIds">
 ): { history: CanvasShapeHistory; retained: readonly CanvasErrorShape[] } => {
   const candidateShapes = pruneCanvasShapeHistory(previous, source);
   const occurrences = new Map(source.occurrences);
@@ -139,6 +139,7 @@ export const reconcileCanvasErrorShapes = (
   const shapes = new Map<string, OwnedShape>();
   const retained: CanvasErrorShape[] = [];
   for (const [id, occurrence] of occurrences) {
+    if(evaluation.calculationOnlyElementIds?.has(id))continue;
     const shape = evaluation.computedGeometry.get(id);
     if (shape && shape.kind !== "image" && shape.kind !== "text" && !failed.has(id)) {
       shapes.set(occurrence.key, { shape, proofs: occurrence.proofs });
