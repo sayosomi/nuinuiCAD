@@ -6253,10 +6253,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             ),
             None => true,
         };
+        let mut range_read = None;
         if numeric_geometry_prerequisites_have_failed {
             if let Some(entries) = numeric_entries_by_element_id.get(&id) {
                 let resolver = active_scalar_binding_resolver
                     .expect("scalar_binding_resolver must exist when numeric bindings exist");
+                let _controls = for_group::range_control_scope(&element, &state, &mut range_read);
                 let outcome = if let Some(selection) = legacy_selection.clone() {
                     apply_numeric_bindings_for_legacy_observation(
                         &element,
@@ -6358,6 +6360,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &local_variables,
                 active_scalar_binding_resolver,
                 Some(current_execution_position),
+                range_read,
                 &mut state,
             ) else {
                 run_ready_transformation_recipes!();

@@ -695,6 +695,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 graph.generated_inputs(&template_id, ancestor_element_id_map),
             );
         }
+        let mut range_read = None;
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             // These IDs belong only to the enclosing generic occurrence, not to
             // an ordered frame. Give an already-admitted drawable read the same
@@ -711,6 +712,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 &loop_binding_resolver as &dyn ScalarDocumentBindingResolver,
                 |ancestors| ancestors,
             );
+            let _controls =
+                super::for_group::range_control_scope(&generated_element, state, &mut range_read);
             let outcome = if GENERATED {
                 if let Some(selection) = selected_legacy
                     .as_ref()
@@ -857,6 +860,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 &local_variables,
                 Some(&loop_binding_resolver),
                 nested_source_order,
+                range_read,
                 state,
             ) else {
                 return Ok(ForGroupExecutionRunOutcome::Completed);

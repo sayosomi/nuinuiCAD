@@ -671,6 +671,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 graph.generated_inputs(&template_id, ancestor_element_id_map),
             );
         }
+        let mut range_read = None;
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             let ordinary = active_resolver
                 .expect("scalar_binding_resolver must exist when numeric bindings exist");
@@ -692,6 +693,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .as_ref()
                 .map(|p| p as &dyn ScalarDocumentBindingResolver)
                 .unwrap_or(ordinary);
+            let _controls =
+                super::for_group::range_control_scope(&generated_element, state, &mut range_read);
             let outcome = if GENERATED {
                 if let Some(selection) = selected_legacy
                     .as_ref()
@@ -786,6 +789,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 &local_variables,
                 active_resolver,
                 nested_source_order,
+                range_read,
                 state,
             ) else {
                 return;
