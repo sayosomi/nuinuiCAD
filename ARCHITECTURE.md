@@ -352,6 +352,12 @@ ordinary drawable `ElementId` entries. Runtime occurrences use their own
 occurrence identity. A drawable declaration materializes a value into a distinct
 drawable identity through the normal evaluation boundary.
 
+Source Reveal of an immutable geometry value uses the exact compiled
+occurrence and the current evaluation's value publication. Its point or path
+is projected through the existing Canvas extent and path presentation only;
+the temporary overlay does not materialize a drawable, participate in hit
+testing, change Layer state, or enter output planning.
+
 The `extract` declaration is a source-only virtual namespace. Its named members
 use the existing materialized-path owner and compiler-resolved immutable
 `extractInterval` program nodes. The TypeScript reference and Rust production

@@ -1,0 +1,49 @@
+// @vitest-environment node
+import { expect,inject,it } from "vitest";
+import { compileFreshCanonicalText,isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { projectDslRevealImmutableGeometry,queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
+import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
+import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { currentImmutableRevealGeometry,immutableRevealGeometryBounds } from "../src/vscode/canvasImmutableGeometryReveal";
+import { createRustStdioParityClient } from "./evaluationParitySupport";
+
+it("#3041 uses exact authored immutable snapshots, optional presence and separate Module instances",async()=>{
+  const text=["nui 1","point Origin=coordinate(x:100,y:200)","namespace A {","namespace B {",
+    "const Snapshot:point=::Origin","const Maybe:point?=coordinate(x:11,y:12)","const Absent:point?=none",
+    "}","}","module M(dx:number) {"," const Local:path=arc(center:(dx,0),radius:5,start:0,end:180)",
+    " export { Out: Local }","}","instance One=M(dx:20)","instance Two=M(dx:80)",
+    "point OneStart=from(source:One.Out#start)","point TwoStart=from(source:Two.Out#start)","const Length:number=One.Out#length"].join("\n");
+  const result=compileFreshCanonicalText(text,true);
+  expect(result.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  if(!result.doc||!isLastGoodDslDocument(result.doc))throw Error("No complete compiled document");
+  const compiled=result.doc,elements=compiled.document.elements;
+  const prepared=prepareRustEvaluation(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  expect(typeof binary).toBe("string");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    const evaluated=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+    expect(evaluated.errors).toEqual([]);expect(evaluated.geometryValueErrors??[]).toEqual([]);
+    const project=(fragment:string,offset=1)=>{
+      const hit=queryDslCanvasRevealSourceTarget({source:{normalizedSource:text,sourceRevision:compiled.spans.sourceMap.sourceRevision},
+        compiled,position:text.indexOf(fragment)+offset});
+      expect(hit.status,fragment).toBe("resolved");
+      if(hit.status!=="resolved")throw Error("No target "+fragment);
+      return projectDslRevealImmutableGeometry({target:hit.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+    };
+    const snapshot=project("Snapshot:point"),maybe=project("Maybe:point?"),absent=project("Absent:point?");
+    expect(snapshot&&currentImmutableRevealGeometry(evaluated,snapshot)).toEqual({kind:"point",point:{x:100,y:200}});
+    expect(maybe&&currentImmutableRevealGeometry(evaluated,maybe)).toEqual({kind:"point",point:{x:11,y:12}});
+    expect(absent).not.toBeNull();expect(absent&&currentImmutableRevealGeometry(evaluated,absent)).toBeNull();
+    expect(project("Local:path")).toBeNull(); // two realizations; never choose the first
+    const one=project("One.Out#start"),two=project("Two.Out#start");
+    expect(one?.occurrence.instancePath).not.toEqual(two?.occurrence.instancePath);
+    expect(one&&currentImmutableRevealGeometry(evaluated,one)).toEqual({kind:"point",point:{x:25,y:0}});
+    expect(two&&currentImmutableRevealGeometry(evaluated,two)).toEqual({kind:"point",point:{x:85,y:0}});
+    const whole=project("One.Out#length"),path=whole&&currentImmutableRevealGeometry(evaluated,whole);
+    expect(path&&immutableRevealGeometryBounds(path)).toEqual({minX:15,maxX:25,minY:0,maxY:5});
+    expect(elements.some(row=>["Snapshot","Maybe","Absent","Local"].includes(row.name))).toBe(false);
+    expect([...evaluated.computedGeometry.values()].some(row=>["Snapshot","Maybe","Absent","Local"].includes(row.name))).toBe(false);
+  }finally{await rust.dispose();}
+},60_000);

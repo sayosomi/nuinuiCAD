@@ -32,7 +32,7 @@ export type DslAuthoredGeometrySemanticTarget =
       referenceText: string;
       /** A typed path-plus-endpoint builtin stores the accessor separately from the base. */
       authoredEndpoint?:{key:"start"|"end";text:string};
-      exactOccurrence?: "argument-label" | "export-entry";
+      exactOccurrence?: "argument-label" | "export-entry" | "value-declaration";
       /** Existing value-side hit paired with an exact named geometry argument. */
       pairedArgumentValue?: true;
     }
@@ -93,12 +93,12 @@ export const authoredGeometrySiteOwner=(authority:AuthoredGeometryReadOnlyAuthor
   return{statementIndex,statementId:identity.statementId,sourceRevision:source.sourceRevision,range:{...range},
     expectedText:source.normalizedSource.slice(range.from,range.to),...(root?{sourceDocumentId:root.documentId,sourceIdentity:root.sourceIdentity}:{})};
 };
-export const authoredGeometryDeclarationCandidates=(authority:AuthoredGeometryReadOnlyAuthority)=>{
+export const authoredGeometryDeclarationCandidates=(authority:AuthoredGeometryReadOnlyAuthority,includeOptionalGeometryValues=false)=>{
   const {source,compiled}=authority;
   return (compiled.sourceLexicalNamespace?.allDeclarations??[]).flatMap(declaration=>{
     if(!declaration.nameSpan||!(declaration.kind==="geometry"&&declaration.statement.kind==="element"&&
       !declaration.statement.extractPart&&moduleGeometryInterfaceTypeOfElement(declaration.statement)||
-      declaration.kind==="typedDeclaration"&&declaration.statement.kind==="typedDeclaration"&&isDslGeometryValueType(declaration.statement.valueType)))return [];
+      declaration.kind==="typedDeclaration"&&declaration.statement.kind==="typedDeclaration"&&isDslGeometryValueType(includeOptionalGeometryValues?dslRequiredValueTypeOf(declaration.statement.valueType):declaration.statement.valueType)))return [];
     const range=exactAuthoredGeometryRange(source,compiled,declaration.statementIndex,declaration.nameSpan);
     // Candidate enumeration is linear; only the actual caret hit is
     // joined to the canonical owner. Do not rescan the declaration index

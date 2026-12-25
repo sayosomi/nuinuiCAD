@@ -1,11 +1,11 @@
-import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration,requiredRevealCopySourceHostCases,verifyRevealCopySourceHostRegistration,requiredRevealLifecycleHostCases,verifyRevealLifecycleHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
+import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration,requiredRevealCopySourceHostCases,verifyRevealCopySourceHostRegistration,requiredRevealLifecycleHostCases,verifyRevealLifecycleHostRegistration,verifyImmutableGeometryRevealHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
 import { proveIntegratedRevealCopy,provePrivateAndLayerPlacement } from "../../test/revealCopyIntegratedFixture";
 import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity,proveRetainedRootPublicCopy,proveBuiltinEndpointCopy } from "../../test/revealCopyRuntimeOwnershipProof";
 import { afterAll, describe, expect, it } from "vitest";
 import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import {
-  compileDslDocument, parseDslSnapshot, parseDslCallStatement, allConstructionSpecs, constructionForElementType, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget,
+  compileDslDocument, parseDslSnapshot, parseDslCallStatement, allConstructionSpecs, constructionForElementType, queryDslCanvasRevealSourceTarget, projectDslRevealRuntimeTarget, projectDslRevealImmutableGeometry,
   queryDslOutputPreviewRevealSourceTarget, queryDslSourceGeometryReferenceCopy,projectDslOutputPreviewRevealRuntimeTarget,
   type ModuleGeometrySourceTarget, type ModuleGeometryPropertySourceTarget, type ModuleGeometryReferenceRole,
   type DslCanvasRevealSourceTarget, type DslOutputPreviewRevealSourceTarget, type DslOutputPreviewRevealRuntimeTarget,
@@ -19,7 +19,7 @@ import { authoredInventory, type InventoryRole } from "../../packages/nui-langua
 import { proveSavedEndpointSourceAuthority,proveStaleSavedSourceAuthority } from "../../packages/nui-language/test-support/dslAuthoredGeometrySiteProof";
 import { registryLedger,structuredLedger } from "../../packages/nui-language/test-support/identifierRoleLedgerRows";
 import { revealCopyAuthoredRoleClasses, revealCopyDeclarationCategories as declarationCategories } from "../../packages/nui-language/test-support/revealCopyAuthoredRoleClasses";
-import { currentImmutableRevealLine } from "../vscode/canvasImmutableLineReveal";
+import { currentImmutableRevealGeometry } from "../vscode/canvasImmutableGeometryReveal";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -398,7 +398,7 @@ const exportCases=[
  ["const Pure",7,null,["::Pure","Pure"],["authored.statement.moduleExportBlock.direct-const"]],
  ["module M",7,null,[],["authored.statement.moduleDefinition.name","authored.lexical.moduleDefinition","authored.module.moduleDefinition"]]
 ] as const;
-const exportNA=new Set(exportCases.flatMap(([, ,provider,choices,roles])=>roles.flatMap(role=>["outputReveal",...(provider===null?["canvasReveal"]:[]),...(provider===null&&choices.length===0?["sourceCopy"]:[])].map(op=>role+"/"+op))));
+const exportNA=new Set(exportCases.flatMap(([token, ,provider,choices,roles])=>roles.flatMap(role=>["outputReveal",...(provider===null&&token!=="const Pure"?["canvasReveal"]:[]),...(provider===null&&choices.length===0?["sourceCopy"]:[])].map(op=>role+"/"+op))));
 const exportSourceCopyGaps=new Set(exportCases.filter(([, ,provider])=>provider!==null).flatMap(([, , , ,roles])=>roles.map(role=>role+"/sourceCopy")));
 const proveExportOwners=()=>{
  const {source,compiled,at}=view(["nui 1","module M() {","namespace G {","line Edge=segment(start:(1,2),end:(10,2))","}","point Tip=coordinate(x:3,y:4)","const N:number=3","export { Alias: G::Edge, Tip, const Pure:point=coordinate(x:6,y:7), Size:N }","}","instance One=M()","layout L {","place One(at:(0,0))","}","svg S(layout:L,layers:[default])"]);
@@ -406,7 +406,15 @@ const proveExportOwners=()=>{
  for(const [token,offset,provider,choices] of exportCases){
    const position=at(token)+offset;
    const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position});
-   if(provider===null)expect(canvas).toEqual({status:"failed",reason:"no-target"});
+   if(token==="const Pure"){
+    expect(canvas).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{exactOccurrence:"value-declaration"}}});
+    if(canvas.status!=="resolved")throw Error("Missing const export declaration Reveal");
+    const index=compiled.statements.findIndex(row=>row.kind==="typedDeclaration"&&row.name==="Pure");
+    const id=compiled.statementMap!.statementIdByStatementIndex!.get(index);
+    const instanceIndex=compiled.statements.findIndex(row=>row.kind==="moduleInstance"&&row.name==="One");
+    expect(projectDslRevealImmutableGeometry({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toEqual({
+      occurrence:{sourceStatementId:id,instancePath:[compiled.statementMap!.statementIdByStatementIndex!.get(instanceIndex)]},interfaceType:"point"});
+   }else if(provider===null)expect(canvas).toEqual({status:"failed",reason:"no-target"});
    else{
     expect(canvas).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{kind:"geometry-reference",exactOccurrence:"export-entry",reference:{target:{kind:"sourceGeometry"}}}}});
     if(canvas.status!=="resolved")throw Error("Missing exact export");
@@ -429,7 +437,7 @@ const typedDeclarationRoles=["authored.statement.typedDeclaration.name","authore
 const groupOperandRoles=["authored.statement.geometrySet.member-reference","authored.statement.geometrySetApply.target"] as const;
 const exactNoTargetLinks=new Set([
  ...extraStructuralRoles.flatMap(role=>["canvasReveal","outputReveal","sourceCopy"].map(op=>role+"/"+op)),
- ...typedDeclarationRoles.flatMap(role=>["canvasReveal","outputReveal"].map(op=>role+"/"+op)),
+ ...typedDeclarationRoles.map(role=>role+"/outputReveal"),
  ...groupOperandRoles.flatMap(role=>["canvasReveal","sourceCopy"].map(op=>role+"/"+op))
 ]);
 const proveParameterAndTypedDeclaration=()=>{
@@ -459,7 +467,14 @@ const proveParameterAndTypedDeclaration=()=>{
  }
  for(const [token,copy] of [["P:point",[]],["Ps:point[]",[]],["p:point",[]],["Alias:point",["::Alias","Alias"]]] as const){
   const position=at(token);
-  expect(queryDslCanvasRevealSourceTarget({source,compiled,position})).toEqual({status:"failed",reason:"no-target"});
+  const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position});
+  if(token==="Alias:point"){
+    expect(canvas).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{exactOccurrence:"value-declaration"}}});
+    if(canvas.status!=="resolved")throw Error("Missing alias const Reveal");
+    const index=compiled.statements.findIndex(row=>row.kind==="typedDeclaration"&&row.name==="Alias");
+    expect(projectDslRevealImmutableGeometry({target:canvas.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime})).toEqual({
+      occurrence:{sourceStatementId:compiled.statementMap!.statementIdByStatementIndex!.get(index),instancePath:[]},interfaceType:"point"});
+  }else expect(canvas).toEqual({status:"failed",reason:"no-target"});
   expect(queryDslOutputPreviewRevealSourceTarget({source,compiled,position})).toEqual({status:"failed",reason:"no-target"});
   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(copy);
  }
@@ -596,12 +611,12 @@ const proveImmutableOverlayIdentity=()=>{
  const base=emptyEvaluationResult([]);
  const entry={occurrence,value};
  const evaluation={...base,computedGeometryValues:new Map([[key,entry]])};
- expect(currentImmutableRevealLine(evaluation,occurrence)).toBe(value);
+ expect(currentImmutableRevealGeometry(evaluation,{occurrence,interfaceType:"line"})).toEqual({kind:"path",segments:[{kind:"line",start:value.start,end:value.end}]});
  for(const mutation of [{sourceStatementId:"other"},{instancePath:["other"]},{mappedMemberIndex:0},{runtimeGeneration:1}] as const){
   const other={...occurrence,...mutation};
   expect(geometryValueOccurrenceKey(other)).not.toBe(key);
-  expect(currentImmutableRevealLine(evaluation,other)).toBeNull();
-  expect(currentImmutableRevealLine({...base,computedGeometryValues:new Map([[key,{...entry,occurrence:other}]])},occurrence)).toBeNull();
+  expect(currentImmutableRevealGeometry(evaluation,{occurrence:other,interfaceType:"line"})).toBeNull();
+  expect(currentImmutableRevealGeometry({...base,computedGeometryValues:new Map([[key,{...entry,occurrence:other}]])},{occurrence,interfaceType:"line"})).toBeNull();
  }
 };
 const mutationTypes=["edge","extendTrim","move","symmetricMove","pathReverse"] as const;
@@ -934,6 +949,7 @@ describe("#2947 four operation coverage ledger",()=>{
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="source-copy")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].filter(([id])=>id!=="generated-runtime-stage")))).toThrow("missing/unrelated verification");
     expect(()=>verifyLedger(inventory,ledger,new Map([...verified].map(([id,roles])=>[id,id==="source-copy"?new Set(["baseline.canvasOperand/canvasReveal"]):roles])))).toThrow("missing/unrelated verification");
+    expect(()=>verifyImmutableGeometryRevealHostRegistration('it.each(["#3041 root point"])("#2558 real Canvas mirror click reaches registered F12 in %s",withRegisteredHostProof(()=>{}))')).toThrow("Missing/changed required registered Source Host modes");
     expect(()=>verifyRevealCopySourceHostRegistration('it.each(["pick","cancel"])("#2682 registered Source reference copy uses the exact private authored site (%s)",()=>{})')).toThrow("Missing/changed required registered Source Host modes");
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases.filter(row=>row.name!=="#2701 path segment stale-source"))).toThrow("Missing/changed required registered Canvas Host case");
     expect(()=>verifyRevealCopyHostRegistration(registeredCanvasCases,'it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name",withRegisteredHostProof(()=>{}))')).toThrow("Missing or duplicated");

@@ -35,6 +35,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/tangentAngleGroupedRust.integration.test.ts"),
   resolve(repositoryRoot, "src/dsl/bezierNamedKnots.integration.test.ts"),
   resolve(repositoryRoot, "test/geometryConstConversionRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/immutableGeometryRevealRust.integration.test.ts"),
   resolve(repositoryRoot, "test/valueOperationDragRust.integration.test.ts"),
   resolve(repositoryRoot, "test/constReaderRust.integration.test.ts"),
   resolve(repositoryRoot, "test/coordinateOffsetConversionRust.integration.test.ts"),
