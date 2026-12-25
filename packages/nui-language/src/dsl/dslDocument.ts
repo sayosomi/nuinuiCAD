@@ -70,7 +70,7 @@ import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnlow
 import { compileDslLayerVisibilityValues, compileDslNamedLayerVisibilitySettings, moduleLayerVisibilityControl, compileDslPublicLayerVisibility, findDslLayerBooleanControl, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslNamedLayerVisibilitySetting, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
-import { constructionGeometryInputMetadata, authoredConstructionInputInterface, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
+import { constructionGeometryInputMetadata, geometryConstInitializerType, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
 import { rootNumericConstructionInputs } from "./rootNumericConstructionInputs";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, isDslValueTypeAssignable, nominalRecordTypeOfDslValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
@@ -4327,7 +4327,7 @@ const compileDslDocumentCore = (
     stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
     include:(statement,index)=>includeStatement(statement,index)||
       !isInUnloweredModuleSubtree(parsed.statements,index)&&statement.kind==="typedDeclaration"&&
-      !!authoredConstructionInputInterface(statement)
+      !!geometryConstInitializerType(statement)
   }) : undefined;
   let scalarAnalysisCompilation = stableStatementIdByIndex
     ? analyzeTypedDeclarations({

@@ -20,7 +20,9 @@ export const constructionInputSpellingSiteAt = (
   const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
   const id=map?.statementIdByStatementIndex?.get(index), scopeId=namespace?.scopeIndex.scopeOfStatement.get(index);
   if(!use||!map||!namespace||!analysis?.stagedRootScalarReferenceRoles||!id||!scopeId||
-    map.statementIndexByStatementId?.get(id)!==index||!authoredConstructionInputInterface(use))return null;
+    map.statementIndexByStatementId?.get(id)!==index||
+    !source.normalizedSource.slice(use.documentRange.from,use.documentRange.to).includes("#input#")||
+    !authoredConstructionInputInterface(use))return null;
   const chain=scopeChain(namespace.scopeIndex,scopeId);
   // This route is for ordinary authored scopes only. Do not turn a
   // generated occurrence into a source template or escape a Module body.

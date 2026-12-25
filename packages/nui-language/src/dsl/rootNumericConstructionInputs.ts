@@ -1,3 +1,4 @@
+import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
 import { projectAuthoredConstructionInput, type ScalarExpressionAst } from "../scalars/expressionAst";
 import type { AdditionalRecordScalarPropertyResolution, RecordScalarPropertyIssue } from "../scalars/recordScalarLowering";
 import { parseScalarExpression } from "../scalars/expressionParser";
@@ -5,9 +6,9 @@ import type { ScalarExpressionResolvedGeometryProperty } from "../scalars/typedE
 import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
 import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAnalysis";
 import { dslValueTypeForParameterDefinition,getParameterDefinitions } from "../parameters/parameterDefinitions";
-import { parameterKeyForArg } from "./dslConstructions";
+import { parameterKeyForArg, type DslConstructionSpec } from "./dslConstructions";
 import type { CadElement } from "../types/geometry";
-import { authoredConstructionInputInterface, ordinaryConstructionInputScopeResolver, constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
+import { geometryConstInitializerType, authoredConstructionInputInterface, ordinaryConstructionInputScopeResolver, constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
 import { indexedForGroupTemplateDeclarationsAt } from "./moduleSemanticAnalysis";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -165,19 +166,47 @@ export const rootNumericConstructionInputs = ({
     } else if (isScalarConst(statement)) {
       recognize(statement.initializer, index, statement.payloadSpans.initializer?.start);
     } else {
-      const owner=authoredConstructionInputInterface(statement);
-      if(!owner)return;
-      const scalarKeys=new Set(getParameterDefinitions({type:owner.spec.elementType,intermediatePoints:[]} as never)
-        .filter(definition=>scalarExpressionTypeOfDslValueType(dslValueTypeForParameterDefinition(definition))!==null)
-        .map(definition=>definition.key));
-      for(const attr of owner.authoredArguments)if(scalarKeys.has(parameterKeyForArg(owner.spec.elementType,attr.name)))
-        recognize(attr.source,index,attr.sourceSpan.start);
+      const type=geometryConstInitializerType(statement);
+      if(!type||statement.kind!=="typedDeclaration"||!statement.payloadSpans.initializer||
+         !statement.initializer.includes(inputMarker))return;
+      const raw=statement.initializer, offset=statement.payloadSpans.initializer.start;
+      const inspectArguments=(spec:DslConstructionSpec,args:readonly {name:string;source:string;sourceSpan:{start:number;end:number}}[])=>{
+        const scalarKeys=new Set(getParameterDefinitions({type:spec.elementType,intermediatePoints:[]} as never)
+          .filter(definition=>scalarExpressionTypeOfDslValueType(dslValueTypeForParameterDefinition(definition))!==null)
+          .map(definition=>definition.key));
+        for(const arg of args)if(scalarKeys.has(parameterKeyForArg(spec.elementType,arg.name)))
+          recognize(arg.source,index,arg.sourceSpan.start);
+      };
+      const direct=authoredConstructionInputInterface(statement);
+      if(direct){inspectArguments(direct.spec,direct.authoredArguments);return;}
+      const inspectConstruction=(text:string,start:number)=>{
+        const call=parsePureGeometryConstructionInvocation(text,type,start);
+        if(!call?.parsed.invocation||call.parsed.diagnostics.length)return;
+        inspectArguments(call.spec,call.parsed.invocation.args.flatMap(arg=>arg.key?
+          [{name:arg.key,source:arg.value,sourceSpan:arg.valueSpan}]:[]));
+      };
+      // The same pure call parser handles each selected value expression;
+      // the containing conditional/alias has no input interface of its own.
+      const {ast}=parseScalarExpression(raw,{start:0,end:raw.length},{
+        allowOpaqueNamedCalls:true,allowPointOffsetPair:type==="point",rolePostfix:stagedRootScalarReferenceRoles});
+      const scalar=(node:ScalarExpressionAst)=>recognize(raw.slice(node.span.start,node.span.end),index,offset+node.span.start);
+      const walk=(node:ScalarExpressionAst):void=>{
+        switch(node.kind){
+          case "call":inspectConstruction(raw.slice(node.span.start,node.span.end),offset+node.span.start);break;
+          case "group":walk(node.expression);break;
+          case "valueIf":scalar(node.condition);walk(node.thenBranch);if(node.elseBranch)walk(node.elseBranch);break;
+          case "valueMatch":scalar(node.scrutinee);for(const arm of node.arms)walk(arm.expression);break;
+          case "binary":if(node.operator==="??"){walk(node.left);walk(node.right);}break;
+          case "pointOffset":scalar(node.dx);scalar(node.dy);break;
+        }
+      };
+      if(ast)walk(ast);
     }
   });
 
   const ownerAt = ({ statementIndex, node }: PropertySite) => {
     const statement = statements[statementIndex];
-    if (statement?.kind !== "element" && !isScalarConst(statement)&&!authoredConstructionInputInterface(statement)) return null;
+    if (statement?.kind !== "element" && !isScalarConst(statement)&&!geometryConstInitializerType(statement)) return null;
     return resolve(node.elementName, node.property, node.occurrenceIndex !== undefined, statementIndex);
   };
   const bindingFor = (owner: ReturnType<typeof resolve>) => {
@@ -187,7 +216,7 @@ export const rootNumericConstructionInputs = ({
   };
   const resolveUnindexedSlot = (elementName: string, property: string, statementIndex: number) => {
     const statement = statements[statementIndex];
-    if (statement?.kind !== "element" && !isScalarConst(statement)&&!authoredConstructionInputInterface(statement)) return null;
+    if (statement?.kind !== "element" && !isScalarConst(statement)&&!geometryConstInitializerType(statement)) return null;
     const owner = resolve(elementName, property, false, statementIndex);
     const bindingId = bindingFor(owner);
     if (!bindingId || owner?.metadata.kind !== "number" || !owner.metadata.authored) return null;

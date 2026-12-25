@@ -153,6 +153,19 @@ describe("numeric construction inputs", () => {
     }
   });
 
+  it.each(["root","module"].flatMap(scope=>["point A","const A:point"].flatMap(producer=>[true,false].map(active=>[scope,producer,active] as const))))(
+    "uses reflected values inside conditional geometry constructors: %s %s %s",async(scope,producer,active)=>{
+      const body=producer+`=coordinate(x:1,y:2)\nconst B:point=if(${active}){coordinate(x:A#input#x,y:5)}else{coordinate(x:A#input#y,y:4)}\npoint Read=coordinate(x:B#x,y:0)`;
+      const fixture=fixtureFromSource("nui 1\n"+(scope==="root"?body:"module M(){\n"+body+"\n}\ninstance I=M()"));
+      for(const payload of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+        const result=evaluationPayloadToResult(payload);
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors??[]).toEqual([]);
+        expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({kind:"point",x:active?1:2,y:0});
+      }
+    }
+  );
+
   it.each([
     ["xs[Selector#input#x]", 20],
     ["xs[indices[Selector#input#x]]", 10]

@@ -1,3 +1,4 @@
+import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import { classifyDslCaretHit } from "./dslCaretTarget";
 import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
@@ -21,6 +22,14 @@ export type ConstructionInputMetadata =
     };
 
 type ConstructionAuthoredArgument=AuthoredArgument&{keySpan:DslSpan};
+
+/** A geometry initializer can consume reflected inputs even when the
+ * initializer itself has no authored construction-input interface. */
+export const geometryConstInitializerType=(statement:DslStatement|undefined)=>{
+  if(statement?.kind!=="typedDeclaration"||statement.bindingKind!=="const")return null;
+  const type=dslRequiredValueTypeOf(statement.valueType);
+  return isDslGeometryValueType(type)?type.kind:null;
+};
 
 /** One registry-backed authored construction, independent of drawing presence.
  * A const must be a direct, complete pure construction; alias/control-flow
