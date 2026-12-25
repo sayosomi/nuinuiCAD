@@ -110,6 +110,24 @@ export type ModuleDemandProjection = {
 /** Forward dependency projection only: no new resolver, evaluator, scheduling
  * order, or eager execution. The compiler's full graph remains the static
  * validation graph for both demanded and unused branches. */
+const temporalGraphCache=new WeakMap<TypedDependencyGraph,TypedDependencyGraph>();
+export const moduleDemandGraphWithTemporal=(graph:TypedDependencyGraph):TypedDependencyGraph=>{
+  const cached=temporalGraphCache.get(graph);if(cached)return cached;
+  // Recurrence edges extend demand adjacency only, not the static SCC or
+  // evaluator readiness graph. The same canonical forward walker owns both.
+  if(graph.temporalCarryDemandEdges?.length){
+    const direct=new Map(graph.directByEndpointId),reverse=new Map(graph.reverseByEndpointId);
+    for(const edge of graph.temporalCarryDemandEdges){
+      const from=typedDependencyEndpointId(edge.from),to=typedDependencyEndpointId(edge.to);
+      direct.set(from,[...(direct.get(from)??[]),edge]);reverse.set(to,[...(reverse.get(to)??[]),edge]);
+    }
+    const combined={...graph,edges:[...graph.edges,...graph.temporalCarryDemandEdges],directByEndpointId:direct,reverseByEndpointId:reverse,
+      moduleBindingOwnerById:graph.moduleBindingOwnerById};
+    temporalGraphCache.set(graph,combined);return combined;
+  }
+  return graph;
+};
+
 export const projectModuleDemand = (
   graph: TypedDependencyGraph,
   snapshots: readonly ModuleMaterializationSnapshot[],
@@ -121,17 +139,7 @@ export const projectModuleDemand = (
 ): ModuleDemandProjection => {
   const sparse = moduleDemandScope(snapshots, calculationOnlyIds);
   if (!sparse) return {status:"unproved-scope"};
-  // Recurrence edges extend demand adjacency only, not the static SCC or
-  // evaluator readiness graph. The same canonical forward walker owns both.
-  if(graph.temporalCarryDemandEdges?.length){
-    const direct=new Map(graph.directByEndpointId),reverse=new Map(graph.reverseByEndpointId);
-    for(const edge of graph.temporalCarryDemandEdges){
-      const from=typedDependencyEndpointId(edge.from),to=typedDependencyEndpointId(edge.to);
-      direct.set(from,[...(direct.get(from)??[]),edge]);reverse.set(to,[...(reverse.get(to)??[]),edge]);
-    }
-    graph={...graph,edges:[...graph.edges,...graph.temporalCarryDemandEdges],directByEndpointId:direct,reverseByEndpointId:reverse,
-      moduleBindingOwnerById:graph.moduleBindingOwnerById};
-  }
+  graph=moduleDemandGraphWithTemporal(graph);
   for(const endpointId of seeds) {
     if(knownLeafEndpointIds.has(endpointId)||graph.directByEndpointId.has(endpointId)||graph.reverseByEndpointId.has(endpointId)||
       (endpointId.startsWith("binding:")&&graph.moduleBindingOwnerById?.has(endpointId.slice("binding:".length))))continue;

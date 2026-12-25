@@ -1,5 +1,5 @@
 import {
-  geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,typedDependencyEndpointId,typedGeometryStageEndpointId,moduleGeneratedIndexSelector,typedDependencyControllerCandidates,
+  geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,moduleDemandGraphWithTemporal,typedDependencyEndpointId,typedGeometryStageEndpointId,moduleGeneratedIndexSelector,typedDependencyControllerCandidates,
   type ModuleDemandProjection,type TypedDependencyEdge,type ModuleDemandIndex,type TypedScalarExpression,typedDependencyScalarControllerBranch
 } from "@nuinuicad/nui-language";
 import type { CadElement,ElementId,ForGroupGeneratedOccurrenceStep,ForGroupGeneratedRow } from "../types/geometry";
@@ -17,7 +17,8 @@ const valueEndpoint=(entry:GeometryValueEntry)=>`geometry-value:${geometryValueO
 export const createModuleDemandExecution=(options:EvaluateElementsOptions,elements:readonly CadElement[])=>{
   const roots=options.calculationOnlyModuleIds;
   if(!roots?.size)return undefined;
-  const graph=options.typedDependencyGraph;
+  const sourceGraph=options.typedDependencyGraph;
+  const graph=sourceGraph?moduleDemandGraphWithTemporal(sourceGraph):undefined;
   const snapshots=options.moduleMaterialization?.instanceBaseGeometrySnapshots??[];
   const sparse=moduleDemandScope(snapshots,roots);
   if(!graph||!sparse)throw Error("Unproved calculation-only Module scope");
@@ -85,7 +86,18 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   const pathPrefix=(path:readonly ForGroupGeneratedOccurrenceStep[],prefix:readonly ForGroupGeneratedOccurrenceStep[])=>path.length>=prefix.length&&
     prefix.every((step,index)=>step.templateForGroupId===path[index]?.templateForGroupId&&step.iterationIndex===path[index]?.iterationIndex);
   const frameSelections=new Map<ElementId,Map<number,Map<string,string>>>();
+  const carryBindingsByOwner=new Map<ElementId,string[]>();
+  for(const [owner,control] of options.moduleForGroupExecutionOwnerByElementId??[]){
+    const plan=options.bindingVersions?.immutableForGroups?.get(control.ownerStatementId);
+    const ids=plan?.carries.map(carry=>carry.bindingId).filter(id=>sparseBindings.has(id));
+    if(ids?.length)carryBindingsByOwner.set(owner,ids);
+  }
+  const carryFrameCounts=new Map<ElementId,number>();
   let frameRevision=0,previousFrameRevision=-1;
+  const registerCarryFrames=(owner:ElementId,count:number)=>{
+    if(!carryBindingsByOwner.has(owner)||carryFrameCounts.get(owner)===count)return false;
+    carryFrameCounts.set(owner,count);frameRevision++;return true;
+  };
   const changedFrameOwners=new Set<ElementId>();
   type FrameController=ReturnType<typeof typedDependencyControllerCandidates>[number];
   let pendingFrameControllers=new Map<ElementId,Map<number,FrameController[]>>();
@@ -163,6 +175,24 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       frames.set(request.selectedIndex,new Set([...(frames.get(request.selectedIndex)??[]),...frame.endpointIds]));
       frameDemands.set(owner,frames);
     }
+    for(const [owner,bindings] of carryBindingsByOwner){
+      const seeds=bindings.map(id=>`binding:${id}`).filter(key=>allEndpoints.has(key));
+      if(!seeds.length)continue;
+      const keys=new Set(seeds);
+      for(const candidate of typedDependencyControllerCandidates(graph,branches))
+        if(keys.has(candidate.sourceEndpointId)&&result.pendingControllerIds.has(candidate.controllerId))frameControllerIds.add(candidate.controllerId);
+      for(let ordinal=0;ordinal<(carryFrameCounts.get(owner)??0);ordinal++){
+        const facts=new Map([...branches,...(frameSelections.get(owner)?.get(ordinal)??[])]);
+        const frame=projectModuleDemand(graph,snapshots,roots,seeds,facts,indexSelections,knownLeaves);
+        if(frame.status!=="projected")throw Error(`Unproved carry Module frame: ${frame.status}`);
+        for(const endpoint of frame.endpointIds)allEndpoints.add(endpoint);
+        const controllers=typedDependencyControllerCandidates(graph,facts).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId)&&keys.has(candidate.sourceEndpointId));
+        const byOrdinal=pendingFrameControllers.get(owner)??new Map<number,FrameController[]>();
+        byOrdinal.set(ordinal,[...new Map([...(byOrdinal.get(ordinal)??[]),...controllers].map(c=>[c.controllerId,c])).values()]);
+        pendingFrameControllers.set(owner,byOrdinal);
+        for(const controller of controllers)frameControllerIds.add(controller.controllerId);
+      }
+    }
     expandedFrameDemandOwners=[...frameDemands].filter(([owner,frames])=>[...frames].some(([ordinal,endpoints])=>
       [...endpoints].some(endpoint=>!previousFrames.get(owner)?.get(ordinal)?.has(endpoint)))).map(([owner])=>owner);
     expandedFrameDemandOwners=[...new Set([...expandedFrameDemandOwners,...changedFrameOwners])];changedFrameOwners.clear();
@@ -197,7 +227,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       return applicable?frames:undefined;
     },
     expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
-    pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),recordFrameSelection,
+    pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),recordFrameSelection,registerCarryFrames,
     isSparseTemplate:(id:ElementId)=>sparseElements.has(id),
     nestedFrameReceipts:(template:ElementId,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],
       branches:ReadonlyMap<string,string>,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{

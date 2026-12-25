@@ -137,6 +137,8 @@ pub(super) struct ModuleDemandExecution {
     frame_selections: HashMap<ElementId, HashMap<usize, HashMap<String, String>>>,
     pending_frame_controllers: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
     frame_controller_ids: HashSet<String>,
+    carry_bindings_by_owner: HashMap<ElementId, Vec<String>>,
+    carry_frame_counts: HashMap<ElementId, usize>,
     frame_dirty: bool,
     nested_frames: Vec<NestedFrameDemand>,
     frame_receipts: RefCell<Vec<(ElementId, usize, String, String)>>,
@@ -207,9 +209,23 @@ impl ModuleDemandExecution {
                 ordinary_value_roots.push(id);
             }
         }
+        let mut carry_bindings_by_owner = HashMap::new();
         let mut ordinary_binding_roots = Vec::new();
         let mut versions_by_binding = Vec::new();
         if let Some(versions) = binding_versions {
+            for (element, owner) in &versions.for_group_owners_by_element_id {
+                if let Some(plan) = versions.immutable_for_groups.get(&owner.owner_statement_id) {
+                    let ids = plan
+                        .carries
+                        .iter()
+                        .map(|carry| carry.binding_id.clone())
+                        .filter(|id| sparse_bindings.contains(id))
+                        .collect::<Vec<_>>();
+                    if !ids.is_empty() {
+                        carry_bindings_by_owner.insert(element.clone(), ids);
+                    }
+                }
+            }
             let groups_by_owner = versions
                 .conditional_owners_by_element_id
                 .iter()
@@ -281,6 +297,8 @@ impl ModuleDemandExecution {
             frame_selections: HashMap::new(),
             pending_frame_controllers: HashMap::new(),
             frame_controller_ids: HashSet::new(),
+            carry_bindings_by_owner,
+            carry_frame_counts: HashMap::new(),
             frame_dirty: false,
             nested_frames: Vec::new(),
             frame_receipts: RefCell::new(Vec::new()),
@@ -482,6 +500,56 @@ impl ModuleDemandExecution {
                 .or_default()
                 .extend(frame.endpoint_ids);
         }
+        for (owner, bindings) in &self.carry_bindings_by_owner {
+            let seeds = bindings
+                .iter()
+                .map(|id| format!("binding:{id}"))
+                .filter(|key| {
+                    projection.endpoint_ids.contains(key) || frame_endpoint_ids.contains(key)
+                })
+                .collect::<Vec<_>>();
+            if seeds.is_empty() {
+                continue;
+            }
+            for candidate in graph.controller_candidates(branch_selections) {
+                if seeds.contains(&candidate.source_endpoint_id)
+                    && projection
+                        .pending_controller_ids
+                        .contains(&candidate.controller_id)
+                {
+                    self.frame_controller_ids.insert(candidate.controller_id);
+                }
+            }
+            for ordinal in 0..self.carry_frame_counts.get(owner).copied().unwrap_or(0) {
+                let facts = self.frame_branch_selections(owner, ordinal, branch_selections);
+                let frame = graph.project_module_demand(
+                    &self.sparse_instance_ids,
+                    &seeds,
+                    &known_leaves,
+                    &facts,
+                )?;
+                frame_endpoint_ids.extend(frame.endpoint_ids);
+                let controllers = graph
+                    .controller_candidates(&facts)
+                    .into_iter()
+                    .filter(|candidate| {
+                        seeds.contains(&candidate.source_endpoint_id)
+                            && frame
+                                .pending_controller_ids
+                                .contains(&candidate.controller_id)
+                    })
+                    .map(|candidate| candidate.controller_id)
+                    .collect::<HashSet<_>>();
+                self.frame_controller_ids
+                    .extend(controllers.iter().cloned());
+                self.pending_frame_controllers
+                    .entry(owner.clone())
+                    .or_default()
+                    .entry(ordinal)
+                    .or_default()
+                    .extend(controllers);
+            }
+        }
         self.expanded_frame_demand_owners = self
             .frame_demands
             .iter()
@@ -559,6 +627,16 @@ impl ModuleDemandExecution {
             facts.extend(local.clone());
         }
         facts
+    }
+    pub(super) fn register_carry_frames(&mut self, owner: &str, count: usize) -> bool {
+        if !self.carry_bindings_by_owner.contains_key(owner)
+            || self.carry_frame_counts.get(owner) == Some(&count)
+        {
+            return false;
+        }
+        self.carry_frame_counts.insert(owner.to_owned(), count);
+        self.frame_dirty = true;
+        true
     }
     pub(super) fn pending_frame_controllers(&self, owner: &str) -> Vec<(usize, String)> {
         self.pending_frame_controllers

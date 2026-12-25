@@ -568,6 +568,13 @@ export const evaluateElements = (
   let earlyNumericDependencyVersionIds = new Set<string>();
   const setTypedDependencyEndpointRanks = (dependencyOrder: readonly string[]) => {
     typedDependencyEndpointRankById = new Map(dependencyOrder.map((id, index) => [id, index] as const));
+    // A sparse literal leaf may have no instantaneous graph edge at all (a
+    // temporal recurrence is its only consumer). It has no prerequisite and
+    // may join the existing schedule before any ranked dependency.
+    if(moduleDemand)for(const id of moduleDemand.sparseBindingIds){
+      const key=`binding:${id}`;
+      if(!typedDependencyEndpointRankById.has(key))typedDependencyEndpointRankById.set(key,-1);
+    }
     const executionPositions = new Map<string, number>();
     dependencyPrerequisiteEndpointIdsByVersionId = new Map();
     const versions = options.bindingVersions?.versions ?? [];
@@ -3156,6 +3163,7 @@ export const evaluateElements = (
       // external prerequisites join the same document demand before entering
       // the existing generated-body scheduler.
       if(moduleDemand&&!ancestorOccurrencePath.length){
+        if(moduleDemand.registerCarryFrames(sourceForGroup.id,iterationValues.length))refreshModuleDemand();
         let changed=true;
         while(changed){
           changed=false;
