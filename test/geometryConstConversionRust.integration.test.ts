@@ -999,23 +999,40 @@ it("#3040 reuses only a complete successful Canvas frame across the inert failur
 
 it("#3040 native condition census does not recalculate geometry and rejects jointly omitted active rows",async()=>{
   const source=["nui 1","point Subject=coordinate(x:3,y:4)","const Choice:boolean=true",
-    "if (Choice) {"," point Active=coordinate(x:20,y:30)","} else {"," point Inactive=coordinate(x:30,y:40)","}"].join("\n");
+    "if (Choice) {"," point Active=coordinate(x:20,y:30)","}",
+    "line Rail=segment(start:(0,0),end:(10,0))","move Rail(from:(0,0),to:(2,0))",
+    "line Rail2=segment(start:(0,2),end:(10,2))","line Mirrored=mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[Rail,Rail2])"].join("\n");
   const plan=planFor(source,"to-const");
   const spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
   try {
     expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
     expect(spy).not.toHaveBeenCalled();
-    for(const omit of ["active", "trace", "scalar"] as const){
+    for(const omit of ["active", "trace", "scalar", "false branch", "stage", "mirror group", "modifier"] as const){
       const proof=await proveGeometryConstConversion(plan,async input=>{
         const result=await rust.evaluateInput(input);
         if(omit==="trace")result.conditionEvaluationTraces=[];
-        else if(omit==="scalar"){
+        else if(omit==="stage"){
+          expect(result.transformationStageGeometry?.length).toBeGreaterThan(0);
+          result.transformationStageGeometry=[];
+        }else if(omit==="mirror group"){
+          expect(result.mirrorCopyPreviews?.[0]?.preview.groups).toHaveLength(2);
+          result.mirrorCopyPreviews![0]!.preview.groups.pop();
+        }else if(omit==="modifier"){
+          expect(result.effectiveDrawingModifierResolutions?.length).toBeGreaterThan(0);
+          result.effectiveDrawingModifierResolutions!.pop();
+        }else if(omit==="scalar"){
           result.computedScalarBindings=[];result.computedScalarBindingVersions=[];
         }else{
           const id=result.computedGeometry.find(row=>row.name==="Active")!.elementId;
           result.computedGeometry=result.computedGeometry.filter(row=>row.elementId!==id);
           result.preMutationGeometry=result.preMutationGeometry?.filter(row=>row.elementId!==id);
           result.effectiveEnabledElementIds=result.effectiveEnabledElementIds.filter(key=>key!==id);
+          if(omit==="false branch"){
+            const trace=result.conditionEvaluationTraces![0]!.trace;
+            const falseResult={status:"ok" as const,type:{kind:"boolean" as const},value:{kind:"boolean" as const,value:false}};
+            trace.finalEvaluation=falseResult;trace.nodes[trace.rootNodeIndex]!.evaluation=falseResult;
+            result.conditionInactiveElementIds=[id];
+          }
         }
         return result;
       },()=>true);

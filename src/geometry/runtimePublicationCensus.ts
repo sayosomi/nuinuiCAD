@@ -1,7 +1,7 @@
 import { isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape } from "./evaluationPayload";
 import {
-  effectiveEvaluationElementIds, effectiveDrawElementIds, runtimeElementPublicationContract,
-  geometryValueOccurrenceKey, typedDependencyEndpointId, typedDependencyEdgeIsActive, typedDependencyControllerCandidates, type GeometryValueOccurrence, type RuntimeDrawablePublicationKind
+  effectiveEvaluationElementIds, effectiveDrawElementIds, effectiveDrawingModifierRuntimeById, runtimeElementPublicationContract,
+  geometryValueOccurrenceKey, transformationStageKey, typedDependencyEndpointId, typedDependencyEdgeIsActive, typedDependencyControllerCandidates, checkRuntimeDependencyActivationSelections, typedDependencyScalarControllerBranch, type GeometryValueOccurrence, type RuntimeDrawablePublicationKind
 } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
@@ -9,6 +9,10 @@ import { prepareRustEvaluation, type PreparedRustEvaluation } from "./rustEvalua
 import type { EvaluationResult } from "./evaluationTypes";
 import { equalFinite } from "./runtimePublicationEquality";
 import { conditionTraceMatchesExpression } from "./runtimeConditionPublication";
+import { resolveDocumentGeometryProperty } from "./scalarProgramEvaluation";
+import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
+import { verifyRuntimePreviewCensus } from "./runtimePreviewCensus";
+import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { checkedScalarPublication } from "./runtimePublicationOwners";
 
 /** A compiler-projected static frame census. This deliberately does not
@@ -42,10 +46,13 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
      input.propertyBindings?.some(entry=>["activity","enabled","visible"].includes(entry.parameterKey))||
      input.geometryValueProgram?.some(entry=>entry.frameOwnerIds?.length||
        entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined);
+  const recipes=compiled.runtimeTransformationRecipes??compiled.transformationRecipes??[];
+  const unsupportedStage=recipes.some(recipe=>!recipe.enabled||recipe.targets.some(target=>target.occurrenceIndex!==undefined));
+  const legacyMutation=input.elements.some(element=>["edge","extendTrim","pathReverse","move","symmetricMove"].includes(element.type));
   const controlled=input.elements.some(element=>element.type==="conditionalGroup")||
     input.conditionExpressions?.length||input.bindingVersions?.conditionalOwners.length||
     input.geometryValueProgram?.some(entry=>entry.lazy);
-  if(unsupported||controlled&&!native)return {status:"unsupported-runtime-control"};
+  if(unsupported||controlled&&(!native||unsupportedStage||legacyMutation))return {status:"unsupported-runtime-control"};
   const elements=new Map(input.elements.map(element=>[element.id,element]));
   if(elements.size!==input.elements.length)return {status:"ambiguous-compiler-publication"};
   const evaluated=effectiveEvaluationElementIds(input.elements,input.drawingModifiers);
@@ -60,10 +67,23 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     const expressions=new Map((input.conditionExpressions??[]).map(row=>[row.elementId,row.expression]));
     if(expressions.size!==(input.conditionExpressions?.length??0)||
        [...expressions.keys()].some(id=>elements.get(id)?.type!=="conditionalGroup"))return {status:"ambiguous-compiler-publication"};
+    // Read already-published values through the ordinary typed scalar
+    // reader. No geometry creation or second geometry scheduler is run.
+    const geometry={computedGeometry:native.computedGeometry,baseTransformationGeometry:native.preMutationGeometry,
+      transformationStageGeometry:native.transformationStageGeometry,computedGeometryValues:native.computedGeometryValues,
+      elementsById:elements,activities:new Map()};
+    const lookupProperty:NonNullable<ScalarEvaluationEnvironment["lookupGeometryProperty"]>=node=>
+      resolveDocumentGeometryProperty(geometry,node,node.targetSourceOrder??0);
+    const environment:ScalarEvaluationEnvironment={lookupBinding:id=>native.computedScalarBindings?.get(id)??
+      {status:"error",type:{kind:"number"},issueCode:"evaluation-binding-unavailable"},lookupGeometryProperty:lookupProperty};
+    const controllerEvaluation=(expression:Parameters<typeof evaluateTypedExpression>[0])=>{
+      try{return evaluateTypedExpression(expression,environment);}catch{return undefined;}
+    };
     const decisions=new Map<string,"then"|"else">();
     const missed=new Set<string>();
     const expectedTraceIds=new Set<string>();
     const visited=new Set<string>(),visiting=new Set<string>();
+    let unsupportedCondition=false;
     const visit=(id:string):boolean=>{
       if(visited.has(id))return true;
       if(visiting.has(id))return false;
@@ -78,8 +98,11 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
       if(element.type==="conditionalGroup"&&!missed.has(id)){
         if(!evaluated.has(id))return false;
         const expression=expressions.get(id),trace=native.conditionEvaluationTraces?.get(id);
-        if(!expression||!trace||!conditionTraceMatchesExpression(expression,trace)||
-           trace.finalEvaluation.status!=="ok"||trace.finalEvaluation.value.kind!=="boolean")return false;
+        if(!expression||!trace)return false;
+        const evaluatedCondition=controllerEvaluation(expression);
+        if(!evaluatedCondition||evaluatedCondition.status!=="ok"){unsupportedCondition=true;return false;}
+        if(!conditionTraceMatchesExpression(expression,trace,native.computedScalarBindings,lookupProperty)||
+           !equalFinite(evaluatedCondition,trace.finalEvaluation)||trace.finalEvaluation.status!=="ok"||trace.finalEvaluation.value.kind!=="boolean")return false;
         decisions.set(id,trace.finalEvaluation.value.value?"then":"else");
         expectedTraceIds.add(id);
       }
@@ -87,7 +110,7 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     };
     if([...elements.keys()].some(id=>!visit(id))||
        !equalFinite(expectedTraceIds,new Set(native.conditionEvaluationTraces?.keys()??[])))
-      return {status:"ambiguous-compiler-publication"};
+      return {status:unsupportedCondition?"unsupported-runtime-control":"ambiguous-compiler-publication"};
     inactive=missed;
     enabled=new Set([...evaluated].filter(id=>!missed.has(id)));
     const graph=compiled.typedDependencyGraph;
@@ -130,9 +153,9 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     // by an atomic Module-completion edge that inventories all descendants.
     // Walk the compiler's actual typed graph from the active elements and
     // eager value program. Native geometry does not enumerate its own roster.
-    const selections=native.dependencyActivationSelections??new Map<string,string>();
-    const allGuardIds=new Set(graph.edges.flatMap(edge=>edge.activation?.guards.map(guard=>guard.controllerId)??[]));
-    if([...selections.keys()].some(id=>!allGuardIds.has(id)))return {status:"unsupported-runtime-control"};
+    const activation=checkRuntimeDependencyActivationSelections(graph,native.dependencyActivationSelections??new Map<string,string>());
+    if(activation.status!=="activation-census")return {status:"ambiguous-compiler-publication"};
+    const selections=activation.selections;
     const inactiveInstancePaths=(input.moduleMaterialization?.instances??[]).filter(row=>missed.has(row.instanceId))
       .flatMap(row=>row.instancePath?[row.instancePath]:[]);
     const absentOccurrence=(entry:NonNullable<typeof input.geometryValueProgram>[number])=>
@@ -155,12 +178,47 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
       }
     }
     for(const controller of typedDependencyControllerCandidates(graph,selections)){
-      if(!seen.has(controller.sourceEndpointId)||selections.has(controller.controllerId))continue;
+      if(!seen.has(controller.sourceEndpointId))continue;
+      const selected=selections.get(controller.controllerId);
+      if(selected!==undefined){
+        const evaluated=controller.expression&&controllerEvaluation(controller.expression);
+        const branch=evaluated&&typedDependencyScalarControllerBranch(evaluated,controller.branches);
+        if(!branch)return {status:"unsupported-runtime-control"};
+        if(branch!==selected)return {status:"ambiguous-compiler-publication"};
+        continue;
+      }
       const guards=(graph.directByEndpointId.get(controller.sourceEndpointId)??[]).flatMap(edge=>
         edge.activation?.guards.filter(guard=>guard.controllerId===controller.controllerId)??[]);
       if(guards.some(guard=>!guard.staticSelection))return {status:"unsupported-runtime-control"};
     }
     demandedValues=demanded;
+    // The graph owns recorded checkpoints. The root final alias is served
+    // by computedGeometry, never an additional published stage row.
+    const guardReached=(recipe:typeof recipes[number])=>{
+      for(const guard of recipe.runtimeConditionalGuards??[]){
+        const branch=decisions.get(guard.controllerId);
+        if(!branch)return false;
+        if(branch!==guard.branch)return true; // skipped recipes publish unchanged checkpoints
+      }
+      return true;
+    };
+    if(graph.transformationPlans.length!==recipes.length||recipes.some(recipe=>!guardReached(recipe))||
+      graph.transformationPlans.some((plan,index)=>plan.recipeId!==recipes[index]?.id||plan.ownerIds.some(id=>!enabled.has(id))))
+      return {status:"unsupported-runtime-control"};
+    const stageKeys=new Set(graph.transformationPlans.flatMap(plan=>plan.outputStages.flatMap(stage=>
+      stage.stagePath.length===1&&stage.stagePath[0]==="final"?[]:[transformationStageKey(stage.ownerId,stage.occurrenceIndex,stage.stagePath)])));
+    const preview=verifyRuntimePreviewCensus(input,native,enabled);
+    if(preview==="unsupported")return {status:"unsupported-runtime-control"};
+    if(preview==="mismatch")return {status:"ambiguous-compiler-publication"};
+    const modifiers=effectiveDrawingModifierRuntimeById(input.elements,input.drawingModifiers);
+    const strokes=new Set([...modifiers].filter(([,row])=>row.hasModifier).map(([id])=>id));
+    if(!equalFinite(new Set(modifiers.keys()),new Set(effectiveDrawingModifierResolutionsFromResult(native).keys()))||
+       !equalFinite(strokes,new Set(native.effectiveDrawingModifierStrokes?.keys()??[])))return {status:"ambiguous-compiler-publication"};
+    if(!equalFinite(stageKeys,new Set(native.transformationStageGeometry?.keys()??[]))||
+       native.geometryMutationExecutions?.length||native.moduleParameterOccurrences?.size||
+       native.forGroupGeneratedRows?.length||native.inspectionResult||native.localLoopInspectionResult||
+       native.generatedLegacyRangeInspectionResult||native.moduleLoopInspectionBatchResult)
+      return {status:"ambiguous-compiler-publication"};
   }
   const drawn=new Map<string,readonly RuntimeDrawablePublicationKind[]>(),previews=new Set<string>();
   for(const element of input.elements){

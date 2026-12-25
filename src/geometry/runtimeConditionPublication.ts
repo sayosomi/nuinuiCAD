@@ -1,5 +1,6 @@
 import type { ScalarEvaluation, TypedScalarExpression } from "@nuinuicad/nui-language";
 import type { ConditionEvaluationTrace, ConditionEvaluationTraceChildRole } from "../scalars/conditionEvaluationTrace";
+import { scalarValuesEqual } from "../scalars/expressionEvaluator";
 import { equalFinite } from "./runtimePublicationEquality";
 
 /** Match a native condition receipt to the compiler-owned expression and
@@ -7,7 +8,7 @@ import { equalFinite } from "./runtimePublicationEquality";
  * values. Literal / branch shape and every reached node must be accounted
  * for, so a missing or substituted condition cannot shrink the census. */
 export const conditionTraceMatchesExpression = (
-  expression: TypedScalarExpression, trace: ConditionEvaluationTrace
+  expression: TypedScalarExpression, trace: ConditionEvaluationTrace, bindings: ReadonlyMap<string,ScalarEvaluation>|undefined, lookupProperty: (node:Extract<TypedScalarExpression,{kind:"geometryProperty"}>)=>ScalarEvaluation
 ): boolean => {
   const visited=new Set<number>();
   const same=equalFinite;
@@ -32,16 +33,47 @@ export const conditionTraceMatchesExpression = (
            !("value" in node.evaluation.value)||!Object.is(node.evaluation.value.value,ast.value))return false;
         break;
       case "noneLiteral":if(node.evaluation.value.kind!=="none")return false;break;
-      case "reference":case "geometryProperty":break;
-      case "unary":if(!ok(child("operand",ast.operand)))return false;break;
-      case "group":if(!ok(child("expression",ast.expression)))return false;break;
+      case "reference":{
+        const binding=ast.bindingId&&bindings?.get(ast.bindingId);
+        if(!binding||binding.status!=="ok"||!same(binding,node.evaluation))return false;
+        break;
+      }
+      case "geometryProperty":if(!same(lookupProperty(ast),node.evaluation))return false;break;
+      case "unary":{
+        const operand=child("operand",ast.operand);
+        if(!ok(operand))return false;
+        if(ast.operator==="!"&&(operand.value.kind!=="boolean"||node.evaluation.value.kind!=="boolean"||
+          node.evaluation.value.value===operand.value.value))return false;
+        break;
+      }
+      case "group":{
+        const value=child("expression",ast.expression);
+        if(!ok(value)||!same(value,node.evaluation))return false;
+        break;
+      }
       case "binary":{
         const left=child("left",ast.left);if(!ok(left))return false;
         const short=(ast.operator==="&&"&&left.value.kind==="boolean"&&!left.value.value)||
           (ast.operator==="||"&&left.value.kind==="boolean"&&left.value.value)||
           (ast.operator==="??"&&left.value.kind!=="none");
         if(short){if(!same(node.evaluation.value,left.value))return false;}
-        else if(!ok(child("right",ast.right)))return false;
+        else {
+          const right=child("right",ast.right);if(!ok(right))return false;
+          const l=left.value,r=right.value,actual=node.evaluation.value;
+          const comparison=["==","!=","<","<=",">",">="].includes(ast.operator);
+          if(comparison){
+            if(!same(node.comparisonOperands,{left:l,right:r})||actual.kind!=="boolean")return false;
+            let expected:boolean;
+            if(ast.operator==="=="||ast.operator==="!=")expected=scalarValuesEqual(l,r)===(ast.operator==="==");
+            else {
+              if(l.kind!=="number"||r.kind!=="number")return false;
+              expected=ast.operator==="<"?l.value<r.value:ast.operator==="<="?l.value<=r.value:ast.operator===">"?l.value>r.value:l.value>=r.value;
+            }
+            if(actual.value!==expected)return false;
+          }else if(ast.operator==="&&"||ast.operator==="||"||ast.operator==="??"){
+            if(!same(actual,r))return false;
+          }
+        }
         break;
       }
       case "valueIf":{

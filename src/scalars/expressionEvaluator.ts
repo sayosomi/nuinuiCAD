@@ -200,7 +200,7 @@ const booleanValueOf = (value: ScalarValue): boolean => {
  * checked-equal declared type while the environment (a trust boundary)
  * returns runtime values whose actual `options` diverge.
  */
-const scalarValuesEqual = (a: ScalarValue, b: ScalarValue): boolean => {
+export const scalarValuesEqual = (a: ScalarValue, b: ScalarValue): boolean => {
   if (a.kind !== b.kind) return false;
   if (a.kind === "none") return true;
   if (a.kind === "choice" && b.kind === "choice") {

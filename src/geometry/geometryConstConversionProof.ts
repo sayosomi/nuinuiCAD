@@ -162,7 +162,9 @@ export const proveGeometryConstConversion = async (
     // silently coalescing duplicate or incomplete runtime publications.
     const decoded=inspectRuntimePublication(await transport(prepared.input));
     if(decoded.status!=="decoded")return "runtime-proof-failed";
-    const result=decoded.result,census=nativeRuntimePublicationCensus(document,prepared,result);
+    const result=decoded.result;
+    const diagnosticFrame=result.errors.length>0||!!result.geometryValueErrors?.length;
+    const census=diagnosticFrame?{status:"unsupported-runtime-control" as const}:nativeRuntimePublicationCensus(document,prepared,result);
     if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication")return "runtime-proof-failed";
     const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
       ? verifyStaticRuntimePublicationCensus(census.census,result).status==="static-census-matches"
@@ -175,7 +177,7 @@ export const proveGeometryConstConversion = async (
     // prior independent witness until their own native census is available.
     // A diagnostic-bearing frame retains the existing attributed diagnostic
     // contract and the independently checked unconditional subset.
-    if(census.status==="unsupported-runtime-control"&&!result.errors.length&&!result.geometryValueErrors?.length&&
+    if(census.status==="unsupported-runtime-control"&&!diagnosticFrame&&
       verifyRuntimeScheduleCensus(document,prepared,result).status!=="independent-schedule-matches")return "runtime-proof-failed";
     return result;
   };
