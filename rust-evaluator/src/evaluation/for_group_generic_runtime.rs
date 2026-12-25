@@ -264,12 +264,15 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
                 .or(self.fallback_scalar_binding_resolver);
             if let Some(resolver) = document_resolver {
-                self.record_fields
-                    .extend(resolver.resolve_generic_record_fields(
-                        &template_for_group_id,
-                        variable_value,
-                        state,
-                    ));
+                let fields = resolver.resolve_generic_record_fields(
+                    &template_for_group_id,
+                    variable_value,
+                    state,
+                );
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.record_fields(&fields);
+                }
+                self.record_fields.extend(fields);
             }
             let (generated, rows, iteration_variable, occurrence_path) =
                 expand_for_group_iteration_from_template(
@@ -285,6 +288,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .into_iter()
                 .filter(|row| owned_template_ids.contains(&row.template_element_id))
             {
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.generated_row(&row);
+                }
                 state.for_group_generated_rows.push(row);
             }
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();

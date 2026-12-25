@@ -66,5 +66,8 @@ export const verifyNativeLoopReceiptCensus=(input:{
   if(consumed.size!==enters.size)return {status:"mismatch" as const,reason:"unexpected-invocation"};
   const actual=new Map(rows.map(row=>[row.generatedElementId,row]));
   if(actual.size!==rows.length||!equalFinite(expectedRows,actual))return {status:"mismatch" as const,reason:"generated-roster"};
+  const expectedOrder=receipt.events.flatMap(event=>event.kind==="generatedRow"?[event.generatedElementId]:[]);
+  if(!equalFinite(expectedOrder,rows.map(row=>row.generatedElementId)))return {status:"mismatch" as const,reason:"generated-order"};
+
   return {status:"loop-roster-matches" as const,rows:expectedRows};
 };

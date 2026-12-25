@@ -31,7 +31,7 @@ it("#3046 emits exact invocation evidence only in the opted-in native envelope",
     const journal=receipt.scheduleReceipt!;
     expect(journal.status).toBe("complete");
     expect(nativeFrameLedger(input,journal)).toBeDefined();
-    expect(journal.coverage).toEqual(["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry"]);
+    expect(journal.coverage).toEqual(["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields"]);
     const enters=journal.events.filter(event=>event.kind==="loopEnter");
     expect(enters.map(row=>row.members.map(member=>member.variableValue))).toEqual([[0,1,2],[0],[0,1],[0,1,2]]);
     expect(enters.map(row=>row.ancestorOccurrencePath.length)).toEqual([0,1,1,1]);
@@ -241,5 +241,35 @@ it.each([
     const census=nativeRuntimePublicationCensus(compiled.doc,prepared,decoded.result,undefined,true,wire.scheduleReceipt);
     expect(census.status).toBe("static-census");
     if(census.status==="static-census")expect(verifyStaticRuntimePublicationCensus(census.census,decoded.result).status).toBe("static-census-matches");
+  }finally{process.dispose();}
+});
+
+it.each(["localScalar","geometryControl","generatedOrder","prefix"] as const)("#3046 refuses a jointly invalid %s receipt even before final write",async(kind)=>{
+  const body=kind==="localScalar"||kind==="generatedOrder"?["for i in range(min:1,max:3,step:1) {"," const K:number=i*2"," point P=coordinate(x:K,y:i)","}"]:
+    kind==="geometryControl"?["point A=coordinate(x:2,y:1)","point B=coordinate(x:5,y:1)","const C:point=if(A#x>0) { A } else { B }","point D=from(source:C)","const Yes:boolean=true","if(Yes){"," point Extra=coordinate(x:2,y:3)","}"]:
+    ["const Choice:boolean=true","if(Choice){"," point Active=coordinate(x:20,y:30)","}","line Rail=segment(start:(0,0),end:(10,0))","move Rail(from:(0,0),to:(2,0))"];
+  const compiled=compileFreshCanonicalText(["nui 1",...body].join("\n"),true);
+  if(!compiled.doc||!isLastGoodDslDocument(compiled.doc)||compiled.diagnostics.some(row=>row.severity==="error"))throw Error(JSON.stringify(compiled.diagnostics));
+  const prepared=prepareRustEvaluation(compiled.doc.document.elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),journal=wire.scheduleReceipt!;
+    const decoded=inspectRuntimePublication(wire.payload as EvaluationPayload);
+    if(decoded.status!=="decoded")throw Error(decoded.status);
+    const census=(receipt:typeof journal,result=decoded.result)=>nativeRuntimePublicationCensus(compiled.doc!,prepared,result,undefined,true,receipt);
+    expect(census(journal).status).toBe("static-census");
+    if(kind==="localScalar"||kind==="geometryControl"){
+      const changed={...journal,events:journal.events.filter(event=>event.kind!==kind)};
+      expect(journal.events.length).toBeGreaterThan(changed.events.length);
+      expect(census(changed).status).not.toBe("static-census");
+    }else if(kind==="generatedOrder"){
+      const reversed={...decoded.result,forGroupGeneratedRows:[...decoded.result.forGroupGeneratedRows??[]].reverse()};
+      expect(census(journal,reversed).status).not.toBe("static-census");
+    }else{
+      const executed=journal.events.find(event=>event.kind==="transformation");
+      if(executed?.kind!=="transformation"||!executed.checkpoints.length)throw Error("missing recipe");
+      const bad={...executed,status:"prefix" as const,targets:[{...executed.targets[0]!,ownerId:"wrong-owner",stagePath:["wrong-stage"]}],checkpoints:[executed.checkpoints[0]!]};
+      expect(census({...journal,events:[...journal.events,bad]}).status).not.toBe("static-census");
+    }
   }finally{process.dispose();}
 });

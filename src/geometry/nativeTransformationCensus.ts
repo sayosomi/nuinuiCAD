@@ -27,6 +27,7 @@ export const nativeTransformationCensus=(input:{
   }
   const expected=new Map<string,{status:"executed"|"skipped";keys:readonly string[]}>();
   const stageOwners=new Map<string,string>();
+  const expectedPrefixes=new Map<string,string>();
   const key=(recipeId:string,ownerId:string,runtimeOwnerId:string,stagePath:readonly string[],endpointKey:string|null)=>
     JSON.stringify([recipeId,ownerId,runtimeOwnerId,stagePath,endpointKey]);
   const guardFor=(recipe:TransformationRecipe,runtimeId:string)=>{
@@ -57,6 +58,19 @@ export const nativeTransformationCensus=(input:{
       const generatedRows=rowsByTemplate.get(target.ownerId);
       const selected=target.occurrenceIndex!==undefined?generatedRows?.[Number(target.occurrenceIndex)]:undefined;
       if(target.occurrenceIndex!==undefined&&!selected)return {status:"unsupported" as const};
+      if(selected&&recipe.stageName&&generatedRows){
+        // A scoped occurrence that isn't selected still publishes its own
+        // unchanged prefix. This is distinct from executing a recipe or
+        // skipping a conditional guard. Multi-target indexed scopes require
+        // a coupled frame join rather than treating each target independently.
+        if(recipe.targets.length!==1)return {status:"unsupported" as const};
+        for(const row of generatedRows){
+          if(row.generatedElementId===selected.generatedElementId||!enabled.has(row.generatedElementId))continue;
+          const identity=key(recipe.id,target.ownerId,row.generatedElementId,[],target.endpointKey??null);
+          const checkpoint=transformationStageKey(row.generatedElementId,undefined,[recipe.stageName]);
+          expectedPrefixes.set(identity,checkpoint);stageOwners.set(checkpoint,row.generatedElementId);
+        }
+      }
       const owners=selected?[selected.generatedElementId]:generatedRows?.map(row=>row.generatedElementId)??[target.ownerId];
       for(const runtimeId of owners){
         if(!enabled.has(runtimeId))continue;
@@ -72,15 +86,18 @@ export const nativeTransformationCensus=(input:{
       }
     }
   }
-  const seen=new Set<string>(),observedStages=new Set<string>();
+  const seen=new Set<string>(),seenPrefixes=new Set<string>(),observedStages=new Set<string>();
   for(const event of receipt.events){
     if(event.kind!=="transformation")continue;
     const recipe=recipesById.get(event.recipeId);
     if(!recipe||event.status==="failed")return {status:"mismatch" as const};
     if(event.status==="prefix"){
-      if(event.checkpoints.some(checkpoint=>!stageOwners.has(checkpoint)))return {status:"mismatch" as const};
-      for(const checkpoint of event.checkpoints)observedStages.add(checkpoint);
-      continue;
+      if(event.invocationId===null||event.ordinal===null||event.targets.length!==1)return {status:"mismatch" as const};
+      const target=event.targets[0]!,identity=key(recipe.id,target.ownerId,target.runtimeOwnerId,target.stagePath,target.endpointKey);
+      const checkpoint=expectedPrefixes.get(identity),invocation=ledger.byId.get(event.invocationId),row=rowById.get(target.runtimeOwnerId);
+      if(!checkpoint||seenPrefixes.has(identity)||!equalFinite([checkpoint],event.checkpoints)||!invocation||!row||
+        row.forGroupId!==invocation.enter.runtimeForGroupId||row.iterationIndex!==event.ordinal)return {status:"mismatch" as const};
+      seenPrefixes.add(identity);observedStages.add(checkpoint);continue;
     }
     const checkpoints=new Set<string>();
     for(const target of event.targets){
@@ -102,7 +119,7 @@ export const nativeTransformationCensus=(input:{
     if(!equalFinite(new Set(event.checkpoints),checkpoints))return {status:"mismatch" as const};
     for(const checkpoint of checkpoints)observedStages.add(checkpoint);
   }
-  if(!equalFinite(seen,new Set(expected.keys()))||!equalFinite(observedStages,new Set(stageOwners.keys()))||
+  if(!equalFinite(seen,new Set(expected.keys()))||!equalFinite(seenPrefixes,new Set(expectedPrefixes.keys()))||!equalFinite(observedStages,new Set(stageOwners.keys()))||
     !equalFinite(new Set(native.transformationStageGeometry?.keys()??[]),observedStages))return {status:"mismatch" as const};
   for(const [stageId,id] of stageOwners){
     const row=native.transformationStageGeometry?.get(stageId),element=generated.get(id)??elements.get(id);

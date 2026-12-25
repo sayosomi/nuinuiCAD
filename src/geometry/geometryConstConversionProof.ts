@@ -171,6 +171,7 @@ export const proveGeometryConstConversion = async (
     // silently coalescing duplicate or incomplete runtime publications.
     const payload=await transport(prepared.input);
     const custody=isCurrent()&&nativeCustody?.(prepared.input,payload)===true;
+    if(nativeSchedule&&!custody)return "runtime-proof-failed";
     const journal=custody?nativeSchedule?.(prepared.input,payload):undefined;
     const decoded=inspectRuntimePublication(payload);
     if(decoded.status!=="decoded")return "runtime-proof-failed";
@@ -178,7 +179,7 @@ export const proveGeometryConstConversion = async (
     const diagnosticFrame=result.errors.length>0||!!result.geometryValueErrors?.length;
     const census=diagnosticFrame?{status:"unsupported-runtime-control" as const}:
       nativeRuntimePublicationCensus(document,prepared,result,undefined,custody,journal?.status==="complete"?journal:undefined);
-    if(census.status==="static-census"&&journal?.status==="complete")scheduledProofUsed=true;
+    if(census.status==="static-census"&&census.census.nativeScheduleCoverage&&journal?.status==="complete")scheduledProofUsed=true;
     if(census.status==="static-census"&&journal?.status==="complete")verifiedSchedules.set(document,journal);
     if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication")return "runtime-proof-failed";
     const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
@@ -186,14 +187,17 @@ export const proveGeometryConstConversion = async (
       : verifyUnconditionalRuntimePublicationSubset(document,prepared,result);
     if(!inventoryMatches||!generatedOccurrenceTemplateIndex(document,result)||
       !verifyGeneratedRuntimePublicationMembership(result))return "runtime-proof-failed";
-    // The compiler-owned census can now validate condition-only schedules
-    // from official native condition/activation receipts, without repeating
-    // geometry evaluation. Remaining unsupported control frames keep the
-    // prior independent witness until their own native census is available.
-    // A diagnostic-bearing frame retains the existing attributed diagnostic
-    // contract and the independently checked unconditional subset.
-    if(census.status==="unsupported-runtime-control"&&!diagnosticFrame&&
-      verifyRuntimeScheduleCensus(document,prepared,result).status!=="independent-schedule-matches")return "runtime-proof-failed";
+    // Registered production conversion never reruns TypeScript geometry.
+    // Exact native input/custody, independently derived compiler rosters and
+    // the operation-specific transition are mandatory. A non-native parity
+    // or raw transport caller cannot mint that evidence; retain the independent
+    // reference witness only for those non-production callers.
+    // Diagnostic-bearing frames retain the attributed diagnostic contract and
+    // independently checked unconditional subset without a second evaluator.
+    if(census.status==="unsupported-runtime-control"&&!diagnosticFrame){
+      if(nativeSchedule||verifyRuntimeScheduleCensus(document,prepared,result).status!=="independent-schedule-matches")
+        return "runtime-proof-failed";
+    }
     return result;
   };
   if(!isCurrent())return {status:"rejected",reason:"stale"};
@@ -208,7 +212,16 @@ export const proveGeometryConstConversion = async (
   if(typeof after==="string")return after==="rust-unavailable"?{status:"rejected",reason:"rust-unavailable"}:fail;
   if(scheduledProofUsed){
     const first=verifiedSchedules.get(plan.before),second=verifiedSchedules.get(plan.candidate);
-    if(!first||!second||!nativeScheduleTransitionMatches(plan,first,second,preparedFrames.get(plan.before)!.input,preparedFrames.get(plan.candidate)!.input))return fail;
+    if(first&&second){
+      if(!nativeScheduleTransitionMatches(plan,first,second,preparedFrames.get(plan.before)!.input,preparedFrames.get(plan.candidate)!.input))return fail;
+    }else{
+      // Registered native writes require complete, symmetric custody for any
+      // dynamic schedule transition. A raw reference-test transport may
+      // still ask for the independent TypeScript oracle.
+      if(nativeSchedule||first&&verifyRuntimeScheduleCensus(plan.before,preparedFrames.get(plan.before)!,before).status!=="independent-schedule-matches"||
+        second&&verifyRuntimeScheduleCensus(plan.candidate,preparedFrames.get(plan.candidate)!,after).status!=="independent-schedule-matches")return fail;
+      scheduledProofUsed=false;
+    }
   }
   const beforeIssues = runtimeIssues(plan.before, before, plan.affectedStatementIndices, plan.header);
   const afterIssues = runtimeIssues(plan.candidate, after, plan.affectedStatementIndices);
@@ -543,10 +556,36 @@ export const proveGeometryConstConversion = async (
   const scalarSuccesses = (result: EvaluationResult) => new Map(
     [...result.computedScalarBindings ?? []].filter(([, value]) => value.status === "ok")
   );
+  const scalarBefore=scalarSuccesses(before),scalarAfter=scalarSuccesses(after);
+  if(scheduledProofUsed){
+    const old=preparedFrames.get(plan.before)!,next=preparedFrames.get(plan.candidate)!;
+    if(!!old.input.bindingVersions!==!!next.input.bindingVersions){
+      const generic=old.input.bindingVersions?next:old,ordered=old.input.bindingVersions?old:next;
+      const genericValues=old.input.bindingVersions?scalarAfter:scalarBefore;
+      const orderedResult=old.input.bindingVersions?before:after;
+      for(const row of generic.input.scalarProgram?.statements??[]){
+        if(row.iterationOwnerBindingId||row.scopeId==="root"||!genericValues.has(row.bindingId))continue;
+        const matches=ordered.input.bindingVersions?.versions.filter(version=>version.bindingId===row.bindingId)??[];
+        if(matches.length!==1)return fail;
+        const version=matches[0]!,control=version.control as {kind?:string;scopeId?:string}|undefined;
+        if(control?.kind!=="conditionalBranch"||control.scopeId!==row.scopeId||
+          !equalFinite(version.declaredType,row.declaration.declaredType)||!equalFinite(version.initializer,row.declaration.initializer)||
+          typeof version.versionId!=="string")return fail;
+        const observed=orderedResult.computedScalarBindingVersions?.get(version.versionId);
+        if(!observed||observed.status==="executed"&&!equalFinite(observed.evaluation,genericValues.get(row.bindingId))||
+          observed.status!=="executed"&&observed.status!=="inactive-control")return fail;
+        // A conditional local is not a root binding. Generic evaluation's
+        // eager cache publishes it while ordered finalization retires it.
+        // Both representations have just been proved from compiler scope
+        // and the reached branch, so compare only the persistent root slots.
+        genericValues.delete(row.bindingId);
+      }
+    }
+  }
   if (!equivalent([...visible(before)].sort(), [...visible(after)].sort()) ||
     !equivalent([...enabled(before)].sort(), [...enabled(after)].sort())) return fail;
   let comparableScalarChanged = false;
-  if (!mapMatches(scalarSuccesses(before), scalarSuccesses(after), (left, right) => {
+  if (!mapMatches(scalarBefore, scalarAfter, (left, right) => {
     const equal = equalFinite(left,right);
     if (!equal && left.status === "ok" && right.status === "ok" && left.value.kind === right.value.kind &&
         equivalent(left.type, right.type)) {

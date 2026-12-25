@@ -68,7 +68,7 @@ export const verifiedNativeScheduleForPayload=(process:RustEvaluationProcess,inp
   if(!(process instanceof RustEvaluationProcess))return undefined;
   const cached=RustEvaluationProcess.prototype.reusableEvaluationWireReceipt.call(process,input,payload);
   if(!cached||cached.receipt.payload!==payload)return undefined;
-  return cached.receipt.scheduleReceipt;
+  return cached.receipt.scheduleReceipt?structuredClone(cached.receipt.scheduleReceipt):undefined;
 };
 
 /** Ordinary static authoring still uses the existing fast census. Request the
@@ -78,9 +78,11 @@ export const needsNativeScheduleReceipt=(value:unknown):boolean=>{
   if(!value||typeof value!=="object")return false;
   const input=value as PreparedRustEvaluation["input"];
   return Array.isArray(input.elements)&&(
-    input.elements.some(element=>["forGroup","conditionalGroup","edge","extendTrim","pathReverse","move","symmetricMove"].includes(element.type))||
+    input.elements.some(element=>["forGroup","edge","extendTrim","pathReverse","move","symmetricMove"].includes(element.type))||
     !!input.bindingVersions?.immutableForGroups?.length||!!input.bindingVersions?.conditionalOwners?.length||
-    !!input.geometryValueProgram?.some(entry=>entry.lazy||entry.frameOwnerIds?.length||entry.occurrence.mappedMemberIndex!==undefined)||
+    !!input.scalarProgram?.statements.some(row=>row.scopeId!=="root")||
+    !!input.geometryValueProgram?.some(entry=>entry.frameOwnerIds?.length||entry.occurrence.mappedMemberIndex!==undefined||entry.occurrence.runtimeGeneration!==undefined)||
+    !!input.geometryCollectionNodes?.some(row=>"value" in row&&row.value.kind==="geometryValueMap")||
     !!input.moduleMaterialization?.parameterOccurrenceRequests?.length||
     !!input.transformationDependencyPlans?.some(plan=>plan.outputStages.some(stage=>stage.occurrenceIndex!==undefined)));
 };

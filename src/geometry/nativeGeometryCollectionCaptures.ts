@@ -119,6 +119,9 @@ export const nativeGeometryCollectionCaptures=(input:EvaluateDocumentInput,recei
     for(const parameter of reader.parameters){
       const targets=Array.isArray(parameter.target)?parameter.target:[parameter.target] as GeometryInputTarget[];
       for(const target of targets){
+        if(target.kind==="geometryValueMap"){
+          demanded.set(geometryValueOccurrenceKey(target.occurrence),target);continue;
+        }
         if(target.kind!=="collectionIndex")continue;
         const node=lookupNode(target.collectionValueId)??target.value;
         if(!node)continue;

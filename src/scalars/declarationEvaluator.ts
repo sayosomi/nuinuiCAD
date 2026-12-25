@@ -77,7 +77,10 @@ export type ScalarProgramCollectionResolver = {
     collectionValueId: string,
     index: number,
     field: { recordStatementId: string; fieldIndex: number; type: ScalarExpressionType; fieldPath?: readonly { recordStatementId: string; fieldIndex: number }[] },
-    sourceOrder: number
+    sourceOrder: number,
+    seen?:ReadonlySet<string>,
+    localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>,
+    collectionCarrySnapshots?:ReadonlyMap<string,ScalarProgramCollectionSnapshot>
   ) => ScalarEvaluation;
 };
 

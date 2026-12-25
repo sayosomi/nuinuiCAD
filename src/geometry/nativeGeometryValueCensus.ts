@@ -1,4 +1,4 @@
-import {geometryValueOccurrenceKey,type GeometryValueOccurrence} from "@nuinuicad/nui-language";
+import {geometryValueControllerId,scopedTypedDependencyControllerId,geometryValueOccurrenceKey,type GeometryValueOccurrence} from "@nuinuicad/nui-language";
 import type {EvaluateDocumentInput} from "./rustEvaluationInput";
 import type {NativeScheduleReceipt} from "../node/nativeScheduleReceipt";
 import type {nativeFrameLedger} from "./nativeFrameLedger";
@@ -10,7 +10,7 @@ type Entry=NonNullable<EvaluateDocumentInput["geometryValueProgram"]>[number];
 type Node=Entry["construction"];
 type GeometryKey=ReturnType<typeof geometryValueOccurrenceKey>;
 type Interface=Entry["declaredInterfaceType"];
-const nodeAt=(node:Node,path:readonly string[]):Node|undefined=>{
+export const geometryValueNodeAtPath=(node:Node,path:readonly string[]):Node|undefined=>{
   let current:Node|undefined=node;
   for(const part of path){
     if(!current)return undefined;
@@ -20,6 +20,23 @@ const nodeAt=(node:Node,path:readonly string[]):Node|undefined=>{
     else return undefined;
   }
   return current;
+};
+
+export const nativeGeometryControllerSelections=(input:EvaluateDocumentInput,receipt:NativeScheduleReceipt)=>{
+  const program=new Map((input.geometryValueProgram??[]).map(entry=>[geometryValueOccurrenceKey(entry.occurrence),entry]));
+  const selections=new Map<string,Set<string>>();
+  for(const event of receipt.events){
+    if(event.kind!=="geometryControl")continue;
+    const entry=program.get(geometryValueOccurrenceKey(event.occurrence));
+    const node=entry&&geometryValueNodeAtPath(entry.construction,event.path);
+    const localController=node&&geometryValueControllerId(event.occurrence,node,event.path);
+    const key=geometryValueOccurrenceKey(event.occurrence);
+    const controller=localController&&scopedTypedDependencyControllerId(`geometry-value:${key}`,localController,key);
+    if(!controller)continue; // runtime map entries checked against their capture/program separately
+    const branches=selections.get(controller)??new Set<string>();
+    branches.add(event.selection);selections.set(controller,branches);
+  }
+  return selections;
 };
 
 /** Independently join the actual value lifecycle to compiler-owned occurrences.
@@ -41,10 +58,36 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
       construction:target.program,lazy:true});
   }
   const completeDemand=new Set([...demanded,...captures.demanded.keys()]);
+  // Iteration preparation materializes compiler-mapped members before the
+  // loop entry. The independently matched member roster is a demand even
+  // if the loop body only commits it to a carry, with no drawable reader.
+  for(const invocation of ledger.byId.values()){
+    for(const member of invocation.enter.members){
+      if(member.value.kind==="geometryValue"&&member.value.occurrence.mappedMemberIndex!==undefined){
+        const key=geometryValueOccurrenceKey(member.value.occurrence);
+        if(!program.has(key))return {status:"unsupported" as const};
+        completeDemand.add(key);
+      }
+    }
+  }
   const values=new Map<string,{occurrence:GeometryValueOccurrence;interface:Interface}>();
   const evaluated=new Set<GeometryKey>();
   const refreshed=new Set<string>();
   const evaluatedFrames=new Set<string>();
+  const pendingControls=new Map<string,Map<string,string>>();
+  const controlsComplete=(node:Node,path:readonly string[],controls:Map<string,string>,used:Set<string>):boolean=>{
+    if(node.kind!=="if"&&node.kind!=="match"&&node.kind!=="coalesce")return true;
+    const key=JSON.stringify(path),branch=controls.get(key);
+    if(!branch||used.has(key))return false;
+    used.add(key);
+    if(node.kind==="coalesce"){
+      if(branch!=="left"&&branch!=="right"||node.left.kind==="none"&&branch!=="right")return false;
+      return controlsComplete(node.left,[...path,"left"],controls,used)&&
+        (branch==="left"||controlsComplete(node.right,[...path,"right"],controls,used));
+    }
+    const selected=geometryValueNodeAtPath(node,[branch]);
+    return !!selected&&controlsComplete(selected,[...path,branch],controls,used);
+  };
   const ownerByBinder=new Map(input.bindingVersions?.forGroupOwners.map(row=>[row.iterationBindingId,row.ownerStatementId]));
   const inactive=(occurrence:GeometryValueOccurrence)=>inactiveInstancePaths.some(path=>path.length&&path.every((part,index)=>occurrence.instancePath[index]===part));
   const frameKey=(invocationId:number,ordinal:number,key:GeometryKey)=>JSON.stringify([invocationId,ordinal,key]);
@@ -53,9 +96,14 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
     const key=geometryValueOccurrenceKey(event.occurrence),entry=program.get(key);
     if(!entry)return {status:"unsupported" as const}; // runtime-only map generation has a separate source/capture proof
     if(!equalFinite(entry.occurrence,event.occurrence))return {status:"mismatch" as const};
+    const controlKey=JSON.stringify([event.invocationId,event.ordinal,key]);
     if(event.kind==="geometryControl"){
-      const node=nodeAt(entry.construction,event.path);
-      if(!node||!nodeAt(entry.construction,[...event.path,event.selection]))return {status:"mismatch" as const};
+      const controls=pendingControls.get(controlKey)??new Map<string,string>();
+      const pathKey=JSON.stringify(event.path);
+      if(controls.has(pathKey))return {status:"mismatch" as const};
+      controls.set(pathKey,event.selection);pendingControls.set(controlKey,controls);
+      const node=geometryValueNodeAtPath(entry.construction,event.path);
+      if(!node||!geometryValueNodeAtPath(entry.construction,[...event.path,event.selection]))return {status:"mismatch" as const};
       const invocation=event.invocationId===null?undefined:ledger.byId.get(event.invocationId);
       const facts=invocation&&event.ordinal!==null?ledger.frameBindings(invocation.enter.runtimeForGroupId,event.ordinal):undefined;
       if(node.kind==="if"||node.kind==="match"){
@@ -68,7 +116,14 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
             evaluation.value.kind==="none"?"match:none":"match:some":undefined;
           if(!expected||expected!==event.selection)return {status:"mismatch" as const};
         }catch{return {status:"unsupported" as const};}
-      }else if(node.kind!=="coalesce")return {status:"mismatch" as const};
+      }else if(node.kind==="coalesce"){
+        const target=node.left.kind==="reference"?node.left.target:undefined;
+        if(target?.kind==="geometryValueForBinder"&&invocation&&event.ordinal!==null){
+          const member=invocation.enter.members[event.ordinal]?.value;
+          if(target.binderId===invocation.enter.iterationBindingId&&(!member||
+            event.selection!==(member.kind==="explicitNone"?"right":"left")))return {status:"mismatch" as const};
+        }
+      }else return {status:"mismatch" as const};
       continue;
     }
     if(event.declaredInterfaceType!==entry.declaredInterfaceType)return {status:"mismatch" as const};
@@ -81,7 +136,11 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
       refreshed.add(frame);values.delete(key);
       continue;
     }
-    if(event.phase==="probe"&&!nodeAt(entry.construction,event.path))return {status:"mismatch" as const};
+    const node=geometryValueNodeAtPath(entry.construction,event.path);
+    if(!node)return {status:"mismatch" as const};
+    const controls=pendingControls.get(controlKey)??new Map<string,string>(),used=new Set<string>();
+    if(!controlsComplete(node,event.path,controls,used)||used.size!==controls.size)return {status:"mismatch" as const};
+    pendingControls.delete(controlKey);
     if(event.phase==="evaluated"){
       evaluated.add(key);
       if(event.invocationId!==null&&event.ordinal!==null)evaluatedFrames.add(frameKey(event.invocationId,event.ordinal,key));
@@ -90,6 +149,7 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
     else values.delete(key);
     if(event.status==="error"||event.status==="unavailable")return {status:"unsupported" as const};
   }
+  if(pendingControls.size)return {status:"mismatch" as const};
   for(const [key,entry] of program){
     if(inactive(entry.occurrence))continue;
     if(completeDemand.has(key)&&!evaluated.has(key))return {status:"mismatch" as const};

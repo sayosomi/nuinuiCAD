@@ -6,7 +6,7 @@ const enter={kind:"loopEnter",invocationId:0,templateForGroupId:"L",runtimeForGr
   ]};
 const frames=[0,1].flatMap(ordinal=>[{kind:"frameEnter",invocationId:0,ordinal},{kind:"frameExit",invocationId:0,ordinal,completed:true}]);
 const exit={kind:"loopExit",invocationId:0,completed:true};
-const complete={schemaVersion:1,status:"complete",coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry"],events:[enter,...frames,exit]};
+const complete={schemaVersion:1,status:"complete",coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields"],events:[enter,...frames,exit]};
 it("#3046 distinguishes a complete receipt from an overflow or an unfinished capture",()=>{
   expect(parseNativeScheduleReceipt(complete)?.status).toBe("complete");
   expect(parseNativeScheduleReceipt({...complete,events:[enter]})).toBeUndefined();

@@ -195,7 +195,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
         const proof = verifyNativeEvaluation
           ? await proveGeometryConstConversion(result.change,exactTransport,current,(input,payload)=>current()&&
               (authority.currentNativeEvaluation?.(input)===payload||verifyNativeEvaluation(input,payload)),
-              (input,payload)=>current()?(authority.currentNativeSchedule?.(input,payload)??verifyNativeSchedule?.(input,payload)):undefined)
+              (verifyNativeSchedule||authority.currentNativeSchedule)?(input,payload)=>current()?(authority.currentNativeSchedule?.(input,payload)??verifyNativeSchedule?.(input,payload)):undefined:undefined)
           : await proveGeometryConstConversion(result.change,exactTransport,current);
         if (proof.status !== "proven") {
           if (proof.reason === "stale" || !await saved()) return staleNotice(ja, changed());

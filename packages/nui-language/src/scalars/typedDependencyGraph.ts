@@ -268,6 +268,9 @@ const scalarMatchArmGuard = (
   };
 };
 
+export const scopedTypedDependencyControllerId=(sourceEndpointId:string,controllerId:string,occurrenceNamespace?:string)=>
+  `${sourceEndpointId}${occurrenceNamespace!==undefined?`\u0000${occurrenceNamespace}`:""}\u0000${controllerId}`;
+
 const scopeActivationToSource = (
   activation: TypedDependencyActivation | undefined,
   source: TypedDependencyEndpoint,
@@ -276,7 +279,7 @@ const scopeActivationToSource = (
   ? {
       guards: activation.guards.map((guard) => ({
         ...guard,
-        controllerId: `${endpointId(source)}${occurrenceNamespace !== undefined ? `\u0000${occurrenceNamespace}` : ""}\u0000${guard.controllerId}`
+        controllerId: scopedTypedDependencyControllerId(endpointId(source),guard.controllerId,occurrenceNamespace)
       }))
     }
   : undefined;
@@ -596,6 +599,14 @@ const geometryScalarDependencyKind=(dependency:Extract<GeometryValueProgramDepen
 /** Walk the compiler-owned geometry-value AST by its declared node shapes.
  * This preserves control-flow activation instead of treating branch payloads
  * as an unconditional structural object graph. */
+/** Canonical controller identity shared by the compiler graph and native
+ * schedule evidence. A coalesce site is structural, not a text/name lookup. */
+export const geometryValueControllerId=(occurrence:GeometryValueOccurrence,node:GeometryValueProgramNode,path:readonly string[]):string|undefined=>{
+  const root=`geometry-value:${geometryValueOccurrenceKey(occurrence)}`;
+  return node.kind==="if"?`${root}:if:${node.condition.span.start}`:node.kind==="match"?`${root}:match:${node.scrutinee.span.start}`:
+    node.kind==="coalesce"?`${root}:coalesce:${JSON.stringify(path)}`:undefined;
+};
+
 export const geometryValueProgramDependencies = (
   entry: GeometryValueProgramEntry
 ): readonly GeometryValueProgramDependency[] => {
@@ -639,7 +650,7 @@ export const geometryValueProgramDependencies = (
     if (node.kind === "if") {
       scalar(node.condition, guards,"control");
       const selection = node.condition.kind === "booleanLiteral" ? node.condition.value : undefined;
-      const controllerId = `geometry-value:${geometryValueOccurrenceKey(entry.occurrence)}:if:${node.condition.span.start}`;
+      const controllerId = geometryValueControllerId(entry.occurrence,node,path)!;
       construction(node.thenBranch, [...guards, {
         controllerId,
         branch: "then",
@@ -659,7 +670,7 @@ export const geometryValueProgramDependencies = (
     if (node.kind === "match") {
       scalar(node.scrutinee, guards,"control");
       const selected = node.scrutinee.kind === "choiceLiteral" ? node.scrutinee.value : undefined;
-      const controllerId = `geometry-value:${geometryValueOccurrenceKey(entry.occurrence)}:match:${node.scrutinee.span.start}`;
+      const controllerId = geometryValueControllerId(entry.occurrence,node,path)!;
       for (const arm of node.arms) construction(arm.expression, [...guards, {
         controllerId,
         branch: `match:${arm.label}`,
@@ -671,7 +682,7 @@ export const geometryValueProgramDependencies = (
     }
     if (node.kind === "coalesce") {
       construction(node.left, guards, [...path, "left"]);
-      const controllerId = `geometry-value:${geometryValueOccurrenceKey(entry.occurrence)}:coalesce:${JSON.stringify(path)}`;
+      const controllerId = geometryValueControllerId(entry.occurrence,node,path)!;
       construction(node.right, [...guards, {
         controllerId,
         controllerKind: "geometry-value-coalesce",
@@ -2718,7 +2729,59 @@ export const buildTypedDependencyGraph = ({
       ...(deferred.activation ? { activation: deferred.activation } : {})
     }, deferred.occurrenceNamespace);
   }
+  // A generated primitive's template stage is not an independently scheduled
+  // root drawable. Every reader outside its actual frame must wait for the
+  // enclosing expansion owner as well as the selected stage. In particular,
+  // a dependency-first schedule must not move a Module consumer before its
+  // caller's loop simply because the leaf template ranks earlier.
+  const loopOwnersOfElement = (id:ElementId):ElementId[] => {
+    const result:ElementId[]=[];
+    const visited=new Set<ElementId>();
+    let current=elementsById.get(id);
+    while(current&&!visited.has(current.id)){
+      visited.add(current.id);
+      if(current.type==="forGroup")result.push(current.id);
+      current=current.parentGroupId?elementsById.get(current.parentGroupId):undefined;
+    }
+    return result.reverse();
+  };
+  const loopElementForOwner=(owner:string)=>rootForGroupElementIdByStatementId.get(owner)??
+    moduleForGroupExecutionStatementByOwnerStatementId.get(owner)?.runtimeElementId??owner;
+  const loopByBinder=new Map<string,ElementId>();
+  for(const [owner,id] of rootForGroupElementIdByStatementId)loopByBinder.set(`binding:iteration:${owner}`,id);
+  for(const [owner,control] of bindingVersions?.moduleForGroupExecutionOwnersByStatementId??[]){
+    if(control.iterationBindingId)loopByBinder.set(control.iterationBindingId,loopElementForOwner(owner));
+  }
+  const valueFrameOwners=new Map((geometryValueProgram??[]).map(entry=>[geometryValueOccurrenceKey(entry.occurrence),entry.frameOwnerIds??[]]));
+  const scalarFrameOwners=new Map((scalarProgram?.statements??[]).flatMap(row=>row.iterationOwnerBindingId?
+    [[row.bindingId,row.iterationOwnerBindingId] as const]:[]));
+  const loopsOfEndpoint=(endpoint:TypedDependencyEndpoint):Set<ElementId>|undefined=>{
+    if(endpoint.kind==="element")return new Set(loopOwnersOfElement(endpoint.id));
+    if(endpoint.kind==="geometry-stage"||endpoint.kind==="transformation-recipe"||endpoint.kind==="style-property")
+      return new Set(loopOwnersOfElement(endpoint.ownerId));
+    if(endpoint.kind==="geometry-value"){
+      const owners=valueFrameOwners.get(endpoint.id as ReturnType<typeof geometryValueOccurrenceKey>);
+      return owners?new Set(owners.flatMap(owner=>loopOwnersOfElement(loopElementForOwner(owner)))):undefined;
+    }
+    if(endpoint.kind==="binding"||endpoint.kind==="version"){
+      const id=endpoint.kind==="binding"?endpoint.id:endpoint.bindingId;
+      const version=endpoint.kind==="version"?bindingVersions?.versionsById.get(endpoint.id):
+        (bindingVersions?.versionIdsByBindingId.get(id)??[]).map(versionId=>bindingVersions?.versionsById.get(versionId)).find(value=>value!==undefined);
+      if(version)return new Set(version.control.ownerChain.flatMap(owner=>owner.kind==="forGroup"?loopOwnersOfElement(loopElementForOwner(owner.ownerStatementId)):[]));
+      const binder=scalarFrameOwners.get(id),owner=binder?loopByBinder.get(binder):undefined;
+      return binder&&!owner?undefined:new Set(owner?loopOwnersOfElement(owner):[]);
+    }
+    return undefined;
+  };
   for (const deferred of deferredStageEdges) {
+    const readerLoops=loopsOfEndpoint(deferred.from);
+    const producerLoop=readerLoops&&loopOwnersOfElement(deferred.ownerId).find(owner=>!readerLoops.has(owner));
+    if(producerLoop&&producerLoop!==deferred.ownerId)add({
+      kind:deferred.kind,from:deferred.from,
+      to:elementEndpoint(elementsById,producerLoop,elementStatementIndex.get(producerLoop)??0),
+      span:deferred.span,requiredness:deferred.requiredness,
+      ...(deferred.activation?{activation:deferred.activation}:{})
+    },deferred.occurrenceNamespace);
     const paint = paintEndpoint(deferred.ownerId, deferred.styleProperty);
     if (paint) add({
       kind: "geometry-property", from: deferred.from, to: paint, span: deferred.span,

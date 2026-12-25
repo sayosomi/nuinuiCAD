@@ -1146,7 +1146,11 @@ impl ScalarMutationResolver<'_> {
                             (binding_id.clone(), value)
                         })
                         .collect();
-                    environment.install_readonly_record_fields(fields)?;
+                    let fields: Vec<_> = fields;
+                    if let Some(journal) = state.schedule_journal.as_mut() {
+                        journal.record_fields(&fields);
+                    }
+                    environment.install_readonly_record_fields(fields.into_iter().collect())?;
                 }
                 // Compiler-projected control owners identify frame templates.
                 // Refresh the existing canonical slots; root values stay cached.

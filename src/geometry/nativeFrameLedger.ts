@@ -12,6 +12,7 @@ type Frame = {
   readonly versions:Map<string,Version["version"]>;
   readonly locals:Map<string,Local["observation"][]>;
   readonly commits:Map<string,Carry>;
+  recordFields?:Extract<NativeScheduleEvent,{kind:"recordFields"}>["values"];
 };
 type Invocation = {
   readonly enter:LoopEnter;
@@ -49,6 +50,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   }
   const byId=new Map<number,Invocation>(),byRuntime=new Map<string,Invocation>();
   const latestVersions=new Map<string,Version["version"]>();
+  const generatedRows:Extract<NativeScheduleEvent,{kind:"generatedRow"}>[]=[];
   for(const event of receipt.events){
     if(event.kind==="loopEnter"){
       if(byId.has(event.invocationId)||byRuntime.has(event.runtimeForGroupId))return undefined;
@@ -58,11 +60,12 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       byId.set(event.invocationId,invocation);byRuntime.set(event.runtimeForGroupId,invocation);
       continue;
     }
+    if(event.kind==="generatedRow"){generatedRows.push(event);continue;}
     if(event.kind==="loopExit"){
       if(!event.completed)return undefined;
       continue;
     }
-    if(event.kind!=="frameEnter"&&event.kind!=="frameExit"&&event.kind!=="bindingVersion"&&event.kind!=="localScalar"&&
+    if(event.kind!=="recordFields"&&event.kind!=="frameEnter"&&event.kind!=="frameExit"&&event.kind!=="bindingVersion"&&event.kind!=="localScalar"&&
       event.kind!=="scalarCarrySeed"&&event.kind!=="scalarCarryCommit"&&event.kind!=="typedCarry")continue;
     const invocation=byId.get(event.invocationId);if(!invocation)return undefined;
     if(event.kind==="frameEnter"){
@@ -76,7 +79,9 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     const ordinal=event.ordinal;
     if(ordinal===null)return undefined;
     const frame=invocation.frames.get(ordinal);if(!frame)return undefined;
-    if(event.kind==="frameExit"){
+    if(event.kind==="recordFields"){
+      if(frame.recordFields)return undefined;frame.recordFields=event.values;
+    }else if(event.kind==="frameExit"){
       if(!event.completed)return undefined;
     }else if(event.kind==="bindingVersion"){
       const version=versionRows.get(event.version.versionId);
@@ -97,6 +102,9 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     }
   }
   for(const invocation of byId.values()){
+    const template=input.elements.find(element=>element.id===invocation.enter.templateForGroupId);
+    if(template?.type!=="forGroup")return undefined;
+    const recordFields=new Map(template.iterationRecordProjection?.fields.map(field=>[field.bindingId,field.type]));
     const owner=owners.get(invocation.enter.templateForGroupId);
     const plan=owner&&plans.get(owner.ownerStatementId);
     const expectedVersions=owner?versionsByOwner.get(owner.ownerStatementId)??new Map():new Map();
@@ -122,6 +130,8 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     };
     if(invocation.frames.size!==invocation.enter.members.length||!carriesMatch(invocation.seeds,true))return undefined;
     for(const [ordinal,frame] of invocation.frames){
+      const fields=frame.recordFields??[];
+      if(fields.length!==recordFields.size||fields.some(field=>!equalFinite(field.evaluation.type,recordFields.get(field.bindingId))))return undefined;
       if(ordinal>=invocation.enter.members.length||!equalFinite(new Set(frame.versions.keys()),new Set(expectedVersions.keys()))||
         !carriesMatch(frame.commits,false))return undefined;
     }
@@ -136,6 +146,7 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     else if(member.value.kind==="scalar")facts.set(invocation.enter.iterationBindingId,member.value.evaluation);
     const seed=ordinal===0?invocation.seeds.get("scalar"):invocation.frames.get(ordinal-1)?.commits.get("scalar");
     if(seed?.kind==="scalarCarrySeed"||seed?.kind==="scalarCarryCommit")for(const row of seed.values)facts.set(row.bindingId,row.evaluation);
+    for(const row of frame.recordFields??[])facts.set(row.bindingId,row.evaluation);
     for(const version of frame.versions.values())if(version.evaluation!==undefined)facts.set(version.bindingId,version.evaluation);
     for(const [id,observations] of frame.locals){
       const last=observations.at(-1);
@@ -155,5 +166,5 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       }
     }
   }
-  return {byId,byRuntime,latestVersions,frameBindings,finalCarries};
+  return {byId,byRuntime,latestVersions,frameBindings,finalCarries,generatedRows};
 };
