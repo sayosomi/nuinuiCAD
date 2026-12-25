@@ -2311,6 +2311,48 @@ impl ConditionalDependencyGraph {
         excluded_instance_id.map(|instance_id| (instance_id, false))
     }
 
+
+    // Snapshot-reader edges include transitive scheduling fences. Only project
+    // direct data inputs into a concrete frame. The scalar evaluator appends
+    // the selected conditional reads before the frame is retired.
+    pub(super) fn generated_inputs(
+        &self,
+        template: &str,
+        frame: &HashMap<ElementId, ElementId>,
+    ) -> HashSet<String> {
+        let mut inputs = HashSet::new();
+        for entry in self
+            .geometry_prerequisite_index_by_key
+            .get(&format!("element:{template}"))
+            .into_iter()
+            .flat_map(|i| &self.geometry_prerequisite_nodes[*i].outgoing)
+        {
+            let edge = &self.edges[entry.edge_index];
+            if edge.to.kind == "module-occurrence"
+                || !edge.generated_occurrence_demands.is_empty()
+                || !edge_is_active(edge, &HashMap::new())
+            {
+                continue;
+            }
+            let owner = match edge.to.kind.as_str() {
+                "geometry-stage" => edge.to.owner_id.as_ref(),
+                "element" => Some(&edge.to.id),
+                _ => None,
+            };
+            if let Some(id) = owner {
+                if !self
+                    .module_demand()
+                    .is_some_and(|scope| scope.sparse_instance_ids.contains(id))
+                {
+                    inputs.insert(format!("element:{}", frame.get(id).unwrap_or(id)));
+                }
+            } else {
+                inputs.insert(endpoint_key(&edge.to));
+            }
+        }
+        inputs
+    }
+
     /// The selected demand graph can grow after a provisional snapshot read.
     /// At publication, withdraw the transitive consumers of every failed
     /// calculation-only occurrence using the canonical active edges.
@@ -2318,6 +2360,7 @@ impl ConditionalDependencyGraph {
         &self,
         failed_sparse_instance_ids: impl Iterator<Item = ElementId>,
         branch_selections: &HashMap<String, String>,
+        generated_readers: impl FnOnce() -> HashMap<String, Vec<ElementId>>,
         allows_endpoint: impl Fn(&str, &str, Option<&str>) -> bool,
     ) -> HashSet<String> {
         let mut pending = failed_sparse_instance_ids
@@ -2330,10 +2373,14 @@ impl ConditionalDependencyGraph {
         for edge in self.edges.iter().filter(|edge| edge_is_active(edge, branch_selections) && allows_endpoint(&edge.from.kind,&edge.from.id,edge.from.owner_id.as_deref())) {
             reverse.entry(endpoint_key(&edge.to)).or_default().push(&edge.from);
         }
+        let readers = generated_readers();
         let mut visited = HashSet::new();
         while let Some(key) = pending.pop() {
             if !visited.insert(key.clone()) {
                 continue;
+            }
+            if let Some(ids) = readers.get(&key) {
+                pending.extend(ids.iter().map(|id| format!("element:{id}")));
             }
             for source in reverse.get(&key).into_iter().flatten() {
                 pending.push(endpoint_key(source));

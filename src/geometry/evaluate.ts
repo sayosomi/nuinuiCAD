@@ -389,6 +389,24 @@ export const evaluateElements = (
   const conditionEvaluationTraces = new Map<ElementId, ConditionEvaluationTrace>();
   const effectiveEnabledIds = new Set<ElementId>();
   const templateDescendantIds = forGroupTemplateDescendantIds(elements);
+  // Publication only. Snapshot-reader edges include transitive scheduling
+  // fences. Project direct inputs into the live frame and append selected
+  // scalar reads at the lookup boundary, without evaluating guards again.
+  const generatedReads = new Map<ElementId, Set<string>>();
+  const generatedInputs = (template: ElementId, id: ElementId, frame: ReadonlyMap<ElementId, ElementId>) => {
+    if (!moduleDemand || !options.typedDependencyGraph) return;
+    const inputs = new Set<string>();
+    for (const edge of options.typedDependencyGraph.directByEndpointId.get(`element:${template}`) ?? []) {
+      const target = edge.to;
+      if (target.kind === "module-occurrence" || edge.requiredness === "conditional" ||
+          !moduleDemand.allowsEdge(edge) || edge.generatedOccurrenceDemands?.length) continue;
+      const owner = target.kind === "geometry-stage" ? target.ownerId : target.kind === "element" ? target.id : undefined;
+      if (owner === undefined) inputs.add(typedDependencyEndpointId(target));
+      else if (!moduleDemand.sparseInstanceIds.has(owner)) inputs.add(`element:${frame.get(owner) ?? owner}`);
+    }
+    generatedReads.set(id, inputs);
+    return inputs;
+  };
   const forGroupGeneratedRows: EvaluationResult["forGroupGeneratedRows"] = [];
   const moduleParameterOccurrences = new Map<string, ElementId>();
   const parameterRequestsByInstance = new Map<ElementId, NonNullable<EvaluateElementsOptions["moduleParameterOccurrenceRequests"]>[number][]>();
@@ -1225,7 +1243,8 @@ export const evaluateElements = (
   const resolveGeometryPropertyForEvaluation = (
     reference: Parameters<typeof resolveDocumentGeometryProperty>[1],
     sourceOrder: number,
-    lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([]),
+    reads?: Set<string>
   ): ScalarEvaluation => {
     if (reference.forGroupInputBindingId !== undefined) {
       return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, undefined,
@@ -1258,7 +1277,7 @@ export const evaluateElements = (
       }
       return unavailable();
     }
-    return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), activeForGroupElementIdMap, scalarBindingResolver?.resolveGeometryCollectionEndpoint);
+    return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), activeForGroupElementIdMap, scalarBindingResolver?.resolveGeometryCollectionEndpoint, reads);
   };
 
   const materializeGeometryValueMapTarget = (
@@ -2776,10 +2795,18 @@ export const evaluateElements = (
       options.sourceExecutionPositionByElementId?.get(sourceElementId) ??
       options.sourceExecutionPositionByElementId?.get(element.id) ??
       Number.POSITIVE_INFINITY;
-    const lookupBinding = scalarBindingLookupFor(ancestorIterationVariables);
+    const reads = sourceElement && generatedInputs(sourceElement.id, element.id, ancestorElementIdMap);
+    const frameLookup = scalarBindingLookupFor(ancestorIterationVariables);
+    const lookupBinding = reads ? (id: BindingId) => {
+      reads.add(`binding:${id}`);
+      return frameLookup(id);
+    } : frameLookup;
     const resolveScalarGeometryProperty = (
       reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>
-    ): ScalarEvaluation => resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding);
+    ): ScalarEvaluation => {
+      if (reads && reference.elementId) reads.add(`element:${ancestorElementIdMap.get(reference.elementId) ?? reference.elementId}`);
+      return resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding, reads);
+    };
 
     if (enabledEntry) {
       if (unavailableModulePrerequisite) {
@@ -5743,12 +5770,29 @@ export const evaluateElements = (
   if(moduleDemand)captureReadyModuleInstanceBases();
   const withdrawnEndpoints = new Set<string>();
   if (moduleDemand && options.typedDependencyGraph) {
+    const readers = new Map<string, Set<ElementId>>();
+    if ([...failedModuleInstanceIds].some(id => moduleDemand.sparseInstanceIds.has(id))) {
+      const memberOwners = new Map(instanceSnapshots.filter(s => moduleDemand.sparseInstanceIds.has(s.instanceId))
+        .flatMap(s => s.descendantIds.map(id => [id, s.instanceId] as const)));
+      const link = (key: string, id: ElementId) => {
+        if (!readers.has(key)) readers.set(key, new Set());
+        readers.get(key)!.add(id);
+      };
+      for (const [id, inputs] of generatedReads) for (const input of inputs) {
+        link(input, id);
+        const owner = input.startsWith("binding:")
+          ? options.typedDependencyGraph.moduleBindingOwnerById?.get(input.slice("binding:".length))
+          : input.startsWith("element:") ? memberOwners.get(input.slice("element:".length)) : undefined;
+        if (owner) link(`module-occurrence:module-occurrence:${owner}`, id);
+      }
+    }
     const graph=options.typedDependencyGraph;
     const withdraw=(pending:string[],visited:Set<string>,documentScope:boolean)=>{
       while (pending.length) {
         const key = pending.pop()!;
         if (visited.has(key)) continue;
         visited.add(key);
+        if (documentScope) for (const id of readers.get(key) ?? []) pending.push(`element:${id}`);
         for (const edge of graph.reverseByEndpointId.get(key) ?? []) {
           if (!graphEdgeIsActive(edge) || (documentScope && !moduleDemand.allowsWithdrawalEndpoint(edge.from))) continue;
           const source = edge.from;
@@ -5762,7 +5806,6 @@ export const evaluateElements = (
     withdraw([...failedModuleInstanceIds].filter(id => moduleDemand.sparseInstanceIds.has(id))
       .map(id => `module-occurrence:module-occurrence:${id}`),withdrawnEndpoints,true);
     const withdrawnIds = new Set([...withdrawnEndpoints].filter(key => key.startsWith("element:")).map(key => key.slice("element:".length)));
-    for (const row of forGroupGeneratedRows) if (withdrawnIds.has(row.templateElementId)) withdrawnIds.add(row.generatedElementId);
     // A generated call has a distinct failure boundary at each occurrence.
     // Never promote its template ID to the document-wide failure set.
     const failedGenerated=new Set(errors.map(error=>error.elementId));

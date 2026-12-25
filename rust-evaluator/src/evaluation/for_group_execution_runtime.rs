@@ -680,6 +680,10 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.effective_enabled_order.push(generated_id.clone());
         }
         let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
+        // Publication only. Never feed these reads back into frame admission.
+        let reads = self.module_demand.zip(self.dependency_graph).map(|(_, graph)| {
+            std::cell::RefCell::new(graph.generated_inputs(&template_id, ancestor_element_id_map))
+        });
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             // These IDs belong only to the enclosing generic occurrence, not to
             // an ordered frame. Give an already-admitted drawable read the same
@@ -717,6 +721,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         resolver.source_order_for_element(&template_id),
                         state,
                         Some(ancestor_element_id_map),
+                        reads.as_ref(),
                         selection,
                     )
                     .map(|(element, projection)| {
@@ -731,6 +736,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         resolver.source_order_for_element(&template_id),
                         state,
                         Some(ancestor_element_id_map),
+                        reads.as_ref(),
                     )
                 }
             } else {
@@ -741,6 +747,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     resolver.source_order_for_element(&template_id),
                     state,
                     Some(ancestor_element_id_map),
+                    reads.as_ref(),
                 )
             };
             match outcome {
@@ -750,6 +757,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     return Ok(ForGroupExecutionRunOutcome::Completed);
                 }
             }
+        }
+        if let (Some(demand), Some(inputs)) = (self.module_demand, reads) {
+            demand.record_generated_reads(&generated_id, inputs.into_inner());
         }
         if GENERATED {
             if let Some(selector) = selected_legacy

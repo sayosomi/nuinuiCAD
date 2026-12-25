@@ -204,6 +204,7 @@ pub(super) struct ModuleDemandExecution {
     requested_instance_ids: HashSet<ElementId>,
     snapshot_members: HashMap<ElementId, Vec<ElementId>>,
     instance_paths: HashMap<ElementId, Vec<String>>,
+    generated_reads: RefCell<HashMap<ElementId, HashSet<String>>>,
     binding_owners: HashMap<String, ElementId>,
     value_owner_paths: Vec<(String, Vec<String>)>,
     frame_demands: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
@@ -433,6 +434,7 @@ impl ModuleDemandExecution {
             requested_instance_ids: HashSet::new(),
             snapshot_members,
             instance_paths,
+            generated_reads: RefCell::default(),
             binding_owners: scope.binding_owners.clone(),
             value_owner_paths,
             frame_demands: HashMap::new(),
@@ -1175,6 +1177,44 @@ impl ModuleDemandExecution {
             .flatten()
             .map(String::as_str)
     }
+
+    pub(super) fn record_generated_reads(&self, id: &str, inputs: HashSet<String>) {
+        self.generated_reads
+            .borrow_mut()
+            .insert(id.to_owned(), inputs);
+    }
+
+    // Build only for late failure. A read of any exported member also
+    // consumes its owning call atomically, even if that member succeeded.
+    pub(super) fn generated_readers(&self) -> HashMap<String, Vec<ElementId>> {
+        let member_owners: HashMap<_, _> = self
+            .snapshot_members
+            .iter()
+            .flat_map(|(owner, ids)| ids.iter().map(move |id| (id.as_str(), owner)))
+            .collect();
+        let mut readers: HashMap<String, Vec<ElementId>> = HashMap::new();
+        for (id, inputs) in self.generated_reads.borrow().iter() {
+            for input in inputs {
+                readers.entry(input.clone()).or_default().push(id.clone());
+                let owner = input
+                    .strip_prefix("binding:")
+                    .and_then(|key| self.binding_owners.get(key))
+                    .or_else(|| {
+                        input
+                            .strip_prefix("element:")
+                            .and_then(|key| member_owners.get(key).copied())
+                    });
+                if let Some(owner) = owner {
+                    readers
+                        .entry(format!("module-occurrence:module-occurrence:{owner}"))
+                        .or_default()
+                        .push(id.clone());
+                }
+            }
+        }
+        readers
+    }
+
     pub(super) fn allows_withdrawal_endpoint(&self, kind: &str, id: &str, owner: Option<&str>) -> bool {
         let key=format!("{kind}:{id}");
         if kind=="module-occurrence" {
@@ -1727,6 +1767,7 @@ impl ModuleDemandExecution {
                 let endpoints = graph.withdrawn_module_consumers(
                     std::iter::once(instance.clone()),
                     branches,
+                    HashMap::new,
                     |_, _, _| true,
                 );
                 for candidate in rows {

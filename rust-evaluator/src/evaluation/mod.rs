@@ -6225,6 +6225,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         current_source_order,
                         &mut state,
                         None,
+                        None,
                         selection,
                     )
                     .map(|(element, projection)| {
@@ -7254,6 +7255,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         (Some(demand), Some(graph)) => graph.withdrawn_module_consumers(
             failed_instance_ids.iter().filter(|id| demand.is_sparse_instance(id)).cloned(),
             &conditional_branch_selections,
+            || demand.generated_readers(),
             |kind,id,owner|demand.allows_withdrawal_endpoint(kind,id,owner),
         ),
         _ => HashSet::new(),
@@ -7274,7 +7276,6 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     };
     if !withdrawn_endpoints.is_empty() || !withdrawn_generated.is_empty() {
         let mut ids = withdrawn_endpoints.iter().filter_map(|key| key.strip_prefix("element:").map(str::to_owned)).collect::<HashSet<_>>();
-        ids.extend(state.for_group_generated_rows.iter().filter(|row| ids.contains(&row.template_element_id)).map(|row| row.generated_element_id.clone()).collect::<Vec<_>>());
         ids.extend(withdrawn_generated);
         let sorted_ids = {let mut rows=ids.iter().collect::<Vec<_>>();rows.sort_unstable();rows};
         for id in sorted_ids {

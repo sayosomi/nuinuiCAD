@@ -652,6 +652,10 @@ impl<'a> GenericForGroupRuntime<'a> {
             .as_ref()
             .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
             .or(fallback_iteration_resolver);
+        // Publication only. Never feed these reads back into frame admission.
+        let reads = self.module_demand.zip(self.dependency_graph).map(|(_, graph)| {
+            std::cell::RefCell::new(graph.generated_inputs(&template_id, ancestor_element_id_map))
+        });
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             let ordinary = active_resolver
                 .expect("scalar_binding_resolver must exist when numeric bindings exist");
@@ -694,6 +698,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         self.source_statement_indices.get(&template_id).copied(),
                         state,
                         Some(ancestor_element_id_map),
+                        reads.as_ref(),
                         selection,
                     )
                     .map(|(element, projection)| {
@@ -708,6 +713,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         self.source_statement_indices.get(&template_id).copied(),
                         state,
                         Some(ancestor_element_id_map),
+                        reads.as_ref(),
                     )
                 }
             } else {
@@ -718,6 +724,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     self.source_statement_indices.get(&template_id).copied(),
                     state,
                     Some(ancestor_element_id_map),
+                    reads.as_ref(),
                 )
             };
             match outcome {
@@ -727,6 +734,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                     return;
                 }
             }
+        }
+        if let (Some(demand), Some(inputs)) = (self.module_demand, reads) {
+            demand.record_generated_reads(&generated_id, inputs.into_inner());
         }
         if GENERATED {
             if let Some(selector) = selected_legacy

@@ -1065,6 +1065,7 @@ pub(crate) fn apply_numeric_bindings(
         current_source_order,
         state,
         None,
+        None,
     )
 }
 
@@ -1075,6 +1076,7 @@ pub(crate) fn apply_numeric_bindings_in_frame(
     current_source_order: Option<usize>,
     state: &mut EvaluationState,
     geometry_element_ids: Option<&HashMap<String, String>>,
+    reads: Option<&std::cell::RefCell<HashSet<String>>>,
 ) -> Result<Value, Vec<DependencyError>> {
     apply_numeric_bindings_with_inspection::<false>(
         element,
@@ -1083,6 +1085,7 @@ pub(crate) fn apply_numeric_bindings_in_frame(
         NumericBindingPosition::ordinary(current_source_order),
         state,
         geometry_element_ids,
+        reads,
         None,
         None,
     )
@@ -1103,6 +1106,7 @@ pub(crate) fn apply_numeric_bindings_for_drawable_inspection(
         resolver,
         NumericBindingPosition::ordinary(current_source_order),
         state,
+        None,
         None,
         Some((NumericInspectionOwner::Drawable(selector), observed)),
         None,
@@ -1133,6 +1137,7 @@ pub(crate) fn apply_numeric_bindings_for_transformation_inspection(
         NumericBindingPosition::ordinary(current_source_order),
         state,
         None,
+        None,
         inspect.then_some((NumericInspectionOwner::Transformation(selector), observed)),
         None,
     )
@@ -1157,6 +1162,7 @@ pub(crate) fn apply_numeric_bindings_at_recipe_position(
             ..NumericBindingPosition::ordinary(current_source_order)
         },
         state,
+        None,
         None,
         None,
         None,
@@ -1194,6 +1200,7 @@ pub(crate) fn legacy_projection_without_bindings<'a>(
     LegacySpliceProjection::new(element, selection)?.finish(element)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_numeric_bindings_for_legacy_observation<'a>(
     element: &Value,
     entries: Option<&Vec<ValidatedNumericBinding>>,
@@ -1201,6 +1208,7 @@ pub(crate) fn apply_numeric_bindings_for_legacy_observation<'a>(
     current_source_order: Option<usize>,
     state: &mut EvaluationState,
     geometry_element_ids: Option<&HashMap<String, String>>,
+    reads: Option<&std::cell::RefCell<HashSet<String>>>,
     selection: LegacyNumericBindingSelection<'a>,
 ) -> Result<(Value, Option<LegacyNumericBindingProjection<'a>>), Vec<DependencyError>> {
     let mut projection = LegacySpliceProjection::new(element, selection);
@@ -1211,6 +1219,7 @@ pub(crate) fn apply_numeric_bindings_for_legacy_observation<'a>(
         NumericBindingPosition::ordinary(current_source_order),
         state,
         geometry_element_ids,
+        reads,
         None,
         projection.as_mut(),
     )?;
@@ -1504,6 +1513,7 @@ fn apply_numeric_bindings_with_inspection<const OBSERVE_LEGACY: bool>(
     position: NumericBindingPosition,
     state: &mut EvaluationState,
     geometry_element_ids: Option<&HashMap<String, String>>,
+    reads: Option<&std::cell::RefCell<HashSet<String>>>,
     mut inspection: Option<(
         NumericInspectionOwner<'_>,
         &mut Option<(InspectionFrame, f64)>,
@@ -1565,6 +1575,7 @@ fn apply_numeric_bindings_with_inspection<const OBSERVE_LEGACY: bool>(
                 position.for_entry(entry),
                 geometry_element_ids,
                 frame.as_mut(),
+                reads,
             );
             let value = match evaluation {
                 ScalarEvaluation::Ok {
@@ -1998,6 +2009,7 @@ mod tests {
                 resolver,
                 None,
                 &mut state(element.clone()),
+                None,
                 None,
                 selection,
             )
