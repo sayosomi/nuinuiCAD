@@ -221,11 +221,12 @@ export const buildRustEvaluationInput = (
             numericBindings: options.numericBindingEntries ?? [],
             ...(options.typedDependencyGraph
               ? { conditionalDependencyGraph: { edges: moduleDemand
-                  ? options.typedDependencyGraph.edges.map(edge=>({
+                  ? [...options.typedDependencyGraph.edges,...(options.typedDependencyGraph.temporalCarryDemandEdges??[])].map(edge=>({
                     ...edge,
                     ...(edge.moduleCompletion?{moduleCompletion:edge.moduleCompletion}:{}),
                     ...(edge.demandIndexAlternatives?{demandIndexAlternatives:edge.demandIndexAlternatives}:{}),
                     ...(edge.generatedSelectionStage?{generatedSelectionStage:true}:{}),
+                    ...(edge.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:edge.moduleCarrySchedulingOwner}:{}),
                     ...(edge.generatedOccurrenceDemands?{generatedOccurrenceDemands:edge.generatedOccurrenceDemands.map(request=>({
                       ...request,selector:moduleGeneratedIndexSelector(edge,request)
                     }))}:{}),

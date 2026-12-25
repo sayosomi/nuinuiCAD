@@ -10497,6 +10497,14 @@ export const compileModuleScalarRuntime = ({
     if (owner === undefined) continue;
     instanceIdByScopeId.set(context.scopeId, owner);
     for (const info of context.iterations.values()) instanceIdByScopeId.set(info.scopeId, owner);
+    // Geometry and collection carries are executable slots even when absent
+    // from the scalar catalog. Join their existing compiled loop plan.
+    for(const body of context.definition.bodyStatements){
+      const plan=immutableForGroups.get(moduleOwnerIdFor(context.path,body.statementId));
+      if(!plan)continue;
+      for(const carry of [...plan.carries,...(plan.geometryCarries??[]),...(plan.collectionCarries??[]),...(plan.geometryCollectionCarries??[])])
+        moduleBindingOwnerById.set(carry.bindingId,owner);
+    }
   }
   for (const info of bindingInfoById.values()) {
     const owner = instanceIdByContextKey.get(info.contextKey);

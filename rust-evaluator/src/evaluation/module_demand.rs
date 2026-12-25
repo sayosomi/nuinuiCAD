@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::conditional_dependency_runtime::{
-    geometry_value_endpoint_id, ConditionalDependencyGraph, ModuleDemandIndex,
+    geometry_value_endpoint_id, ConditionalDependencyGraph, ModuleCarryPhase, ModuleDemandIndex,
     ModuleDemandProjection, ModuleDemandScope,
 };
 use super::geometry_value_runtime::GeometryValueProgramEntry;
@@ -92,6 +92,55 @@ pub(super) fn validate_scope(
     if known != classified {
         return Err("incomplete calculation-only runtime binding partition".into());
     }
+    let mut expected = HashMap::new();
+    let mut optional = HashMap::new();
+    if let Some(versions) = binding_versions {
+        for (element, owner) in &versions.for_group_owners_by_element_id {
+            if let Some(plan) = versions.immutable_for_groups.get(&owner.owner_statement_id) {
+                for binding in plan
+                    .carries
+                    .iter()
+                    .map(|carry| &carry.binding_id)
+                    .chain(plan.geometry_carries.iter().map(|carry| &carry.binding_id))
+                {
+                    if scope.binding_owners.contains_key(binding) {
+                        expected.insert(binding.clone(), element.clone());
+                    }
+                }
+                for binding in plan
+                    .collection_carries
+                    .iter()
+                    .map(|carry| &carry.binding_id)
+                    .chain(
+                        plan.geometry_collection_carries
+                            .iter()
+                            .map(|carry| &carry.binding_id),
+                    )
+                {
+                    if scope.binding_owners.contains_key(binding) {
+                        optional.insert(binding.clone(), element.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut supplied = HashMap::new();
+    for phase in &scope.carry_phases {
+        if expected.get(&phase.binding_id) == Some(&phase.owner_element_id) {
+            if phase.access_endpoint_id != format!("binding:{}", phase.binding_id)
+                || supplied
+                    .insert(phase.binding_id.clone(), phase.owner_element_id.clone())
+                    .is_some()
+            {
+                return Err("invalid scalar or geometry carry phase".into());
+            }
+        } else if optional.get(&phase.binding_id) != Some(&phase.owner_element_id) {
+            return Err("unknown calculation-only collection carry phase".into());
+        }
+    }
+    if supplied != expected {
+        return Err("incomplete calculation-only carry phase ownership".into());
+    }
     Ok(())
 }
 
@@ -136,7 +185,16 @@ pub(super) struct ModuleDemandExecution {
     expanded_frame_demand_owners: Vec<ElementId>,
     frame_selections: HashMap<ElementId, HashMap<usize, HashMap<String, String>>>,
     pending_frame_controllers: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
+    pending_frame_indices: HashMap<ElementId, HashMap<usize, Vec<Arc<ModuleDemandIndex>>>>,
     frame_controller_ids: HashSet<String>,
+    carry_bindings_by_owner: HashMap<ElementId, Vec<String>>,
+    carry_frame_counts: HashMap<ElementId, usize>,
+    carry_phases_by_access: HashMap<String, ModuleCarryPhase>,
+    carry_seed_bindings: HashSet<String>,
+    carry_next_bindings: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
+    carry_seed_prerequisites: HashMap<ElementId, HashSet<String>>,
+    pending_seed_controllers: HashMap<ElementId, HashSet<String>>,
+    pending_seed_indices: HashMap<ElementId, Vec<Arc<ModuleDemandIndex>>>,
     frame_dirty: bool,
     nested_frames: Vec<NestedFrameDemand>,
     frame_receipts: RefCell<Vec<(ElementId, usize, String, String)>>,
@@ -206,6 +264,13 @@ impl ModuleDemandExecution {
             } else if !entry.lazy {
                 ordinary_value_roots.push(id);
             }
+        }
+        let mut carry_bindings_by_owner: HashMap<ElementId, Vec<String>> = HashMap::new();
+        for phase in &scope.carry_phases {
+            carry_bindings_by_owner
+                .entry(phase.owner_element_id.clone())
+                .or_default()
+                .push(phase.access_endpoint_id.clone());
         }
         let mut ordinary_binding_roots = Vec::new();
         let mut versions_by_binding = Vec::new();
@@ -280,7 +345,20 @@ impl ModuleDemandExecution {
             expanded_frame_demand_owners: Vec::new(),
             frame_selections: HashMap::new(),
             pending_frame_controllers: HashMap::new(),
+            pending_frame_indices: HashMap::new(),
             frame_controller_ids: HashSet::new(),
+            carry_bindings_by_owner,
+            carry_frame_counts: HashMap::new(),
+            carry_phases_by_access: scope
+                .carry_phases
+                .iter()
+                .map(|phase| (phase.access_endpoint_id.clone(), phase.clone()))
+                .collect(),
+            carry_seed_bindings: HashSet::new(),
+            carry_next_bindings: HashMap::new(),
+            carry_seed_prerequisites: HashMap::new(),
+            pending_seed_controllers: HashMap::new(),
+            pending_seed_indices: HashMap::new(),
             frame_dirty: false,
             nested_frames: Vec::new(),
             frame_receipts: RefCell::new(Vec::new()),
@@ -349,11 +427,13 @@ impl ModuleDemandExecution {
         self.previous_branches = branch_selections.clone();
         self.previous_conditional_groups = conditional_groups.clone();
         self.frame_dirty = false;
-        let mut projection = match graph.project_module_demand(
+        let mut projection = match graph.project_module_demand_with_temporal(
             &self.sparse_instance_ids,
             &roots,
             &known_leaves,
             branch_selections,
+            false,
+            false,
         ) {
             Ok(value) => value,
             Err(error) => {
@@ -396,91 +476,303 @@ impl ModuleDemandExecution {
         // identity and are handled by their actual expansion owner.
         let previous_frames = std::mem::take(&mut self.frame_demands);
         self.pending_frame_controllers.clear();
+        self.pending_frame_indices.clear();
         self.frame_controller_ids.clear();
         self.nested_frames.clear();
         let mut frame_endpoint_ids = HashSet::new();
-        for request in &projection.generated_occurrences {
-            let Some(owner) = request.generation_endpoint_id.strip_prefix("element:") else {
-                continue;
-            };
-            let mut next = Some(request.template_element_id.clone());
-            let mut nested = false;
-            let mut ancestor_loops = Vec::new();
-            let mut visited = HashSet::new();
-            while let Some(id) = next {
-                if !visited.insert(id.clone()) {
-                    nested = true;
-                    break;
+        let mut final_carry_accesses = self
+            .carry_phases_by_access
+            .keys()
+            .filter(|id| projection.endpoint_ids.contains(*id))
+            .cloned()
+            .collect::<HashSet<_>>();
+        let mut incoming_carry_accesses: HashMap<ElementId, HashMap<usize, HashSet<String>>> =
+            HashMap::new();
+        let mut generated_request_keys = HashSet::new();
+        macro_rules! process_generated_requests {
+            ($requests:expr) => {{
+                let mut changed = false;
+                for request in $requests {
+                    let key = (
+                        request.template_element_id.clone(),
+                        request.stage_path.clone(),
+                        request.ordinal,
+                        request.generation_endpoint_id.clone(),
+                    );
+                    if !generated_request_keys.insert(key) {
+                        continue;
+                    }
+                    changed = true;
+                    let Some(owner) = request.generation_endpoint_id.strip_prefix("element:")
+                    else {
+                        continue;
+                    };
+                    let mut next = Some(request.template_element_id.clone());
+                    let mut nested = false;
+                    let mut ancestor_loops = Vec::new();
+                    let mut visited = HashSet::new();
+                    while let Some(id) = next {
+                        if !visited.insert(id.clone()) {
+                            nested = true;
+                            break;
+                        }
+                        if id == owner {
+                            break;
+                        }
+                        let element = state
+                            .elements_by_id
+                            .get(&id)
+                            .and_then(|index| state.elements.get(*index));
+                        if id != request.template_element_id
+                            && element.and_then(|e| e.get("type")).and_then(|v| v.as_str())
+                                == Some("forGroup")
+                        {
+                            nested = true;
+                            ancestor_loops.push(id.clone());
+                        }
+                        next = element
+                            .and_then(|e| e.get("parentGroupId"))
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned);
+                    }
+                    let stage = format!(
+                        "geometry-stage:{}\0*\0{}",
+                        request.template_element_id,
+                        request.stage_path.join(".")
+                    );
+                    let facts =
+                        self.frame_branch_selections(owner, request.ordinal, branch_selections);
+                    let mut frame_seeds = vec![stage];
+                    frame_seeds.extend(ancestor_loops.iter().map(|id| format!("element:{id}")));
+                    let frame = graph.project_module_demand(
+                        &self.sparse_instance_ids,
+                        &frame_seeds,
+                        &known_leaves,
+                        &facts,
+                    )?;
+                    frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
+                    for endpoint in &frame.endpoint_ids {
+                        if let Some(phase) = self.carry_phases_by_access.get(endpoint) {
+                            if phase.owner_element_id == owner && !nested {
+                                incoming_carry_accesses
+                                    .entry(owner.to_owned())
+                                    .or_default()
+                                    .entry(request.ordinal)
+                                    .or_default()
+                                    .insert(endpoint.clone());
+                            } else if !visited.contains(&phase.owner_element_id) {
+                                final_carry_accesses.insert(endpoint.clone());
+                            }
+                        }
+                    }
+                    self.frame_controller_ids
+                        .extend(frame.pending_controller_ids.iter().cloned());
+                    if let Some(local) = self
+                        .frame_selections
+                        .get(owner)
+                        .and_then(|frames| frames.get(&request.ordinal))
+                    {
+                        self.frame_controller_ids.extend(local.keys().cloned());
+                    }
+                    if nested {
+                        if let Some(leaf_owner) = ancestor_loops.first() {
+                            self.nested_frames.push(NestedFrameDemand {
+                                template: request.template_element_id.clone(),
+                                leaf_owner: leaf_owner.clone(),
+                                root_owner: owner.to_owned(),
+                                ordinal: request.ordinal,
+                                controllers: frame.pending_controller_ids,
+                                ancestors: visited,
+                                endpoints: frame.endpoint_ids,
+                            });
+                        }
+                        continue;
+                    }
+                    self.pending_frame_controllers
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .entry(request.ordinal)
+                        .or_default()
+                        .extend(frame.pending_controller_ids);
+                    self.pending_frame_indices
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .entry(request.ordinal)
+                        .or_default()
+                        .extend(frame.pending_indices.into_values());
+                    self.frame_demands
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .entry(request.ordinal)
+                        .or_default()
+                        .extend(frame.endpoint_ids);
                 }
-                if id == owner {
-                    break;
+                changed
+            }};
+        }
+        process_generated_requests!(&projection.generated_occurrences);
+        self.carry_seed_bindings.clear();
+        self.carry_next_bindings.clear();
+        self.carry_seed_prerequisites.clear();
+        self.pending_seed_controllers.clear();
+        self.pending_seed_indices.clear();
+        let mut propagated = true;
+        while propagated {
+            propagated = false;
+            for (owner, bindings) in &self.carry_bindings_by_owner.clone() {
+                let Some(count) = self.carry_frame_counts.get(owner).copied() else {
+                    continue;
+                };
+                let mut needed = bindings
+                    .iter()
+                    .filter(|id| final_carry_accesses.contains(*id))
+                    .cloned()
+                    .collect::<HashSet<_>>();
+                let incoming = incoming_carry_accesses.get(owner).cloned();
+                if needed.is_empty() && incoming.is_none() {
+                    continue;
                 }
-                let element = state
-                    .elements_by_id
-                    .get(&id)
-                    .and_then(|index| state.elements.get(*index));
-                if id != request.template_element_id
-                    && element.and_then(|e| e.get("type")).and_then(|v| v.as_str())
-                        == Some("forGroup")
-                {
-                    nested = true;
-                    ancestor_loops.push(id.clone());
+                let mut external_prerequisites = HashSet::new();
+                macro_rules! include_endpoint {
+                    ($endpoint:expr) => {{
+                        let endpoint = $endpoint;
+                        frame_endpoint_ids.insert(endpoint.clone());
+                        if self
+                            .carry_phases_by_access
+                            .get(endpoint)
+                            .is_some_and(|phase| phase.owner_element_id != *owner)
+                            && final_carry_accesses.insert(endpoint.clone())
+                        {
+                            propagated = true;
+                        }
+                        if let Some(id) = endpoint.strip_prefix("element:") {
+                            if id != owner && !template_descendant_ids.contains(id) {
+                                external_prerequisites.insert(id.to_owned());
+                            }
+                        }
+                    }};
                 }
-                next = element
-                    .and_then(|e| e.get("parentGroupId"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned);
+                for ordinal in (0..count).rev() {
+                    let body_reads = incoming
+                        .as_ref()
+                        .and_then(|frames| frames.get(&ordinal))
+                        .cloned()
+                        .unwrap_or_default();
+                    if needed.is_empty() {
+                        needed = body_reads;
+                        continue;
+                    }
+                    self.carry_next_bindings
+                        .entry(owner.clone())
+                        .or_default()
+                        .insert(
+                            ordinal,
+                            needed
+                                .iter()
+                                .filter_map(|id| {
+                                    self.carry_phases_by_access
+                                        .get(id)
+                                        .map(|phase| phase.binding_id.clone())
+                                })
+                                .collect(),
+                        );
+                    let seeds = needed
+                        .iter()
+                        .filter_map(|id| {
+                            self.carry_phases_by_access
+                                .get(id)
+                                .map(|phase| phase.next_endpoint_id.clone())
+                        })
+                        .collect::<Vec<_>>();
+                    let facts = self.frame_branch_selections(owner, ordinal, branch_selections);
+                    let frame = graph.project_module_demand_with_temporal(
+                        &self.sparse_instance_ids,
+                        &seeds,
+                        &known_leaves,
+                        &facts,
+                        true,
+                        false,
+                    )?;
+                    if process_generated_requests!(&frame.generated_occurrences) {
+                        propagated = true;
+                    }
+                    for endpoint in &frame.endpoint_ids {
+                        include_endpoint!(endpoint);
+                    }
+                    needed = bindings
+                        .iter()
+                        .filter(|id| frame.endpoint_ids.contains(*id))
+                        .cloned()
+                        .chain(body_reads)
+                        .collect();
+                    self.frame_demands
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(frame.endpoint_ids);
+                    let controllers = graph
+                        .controller_candidates(&facts)
+                        .into_iter()
+                        .filter(|candidate| {
+                            frame
+                                .pending_controller_ids
+                                .contains(&candidate.controller_id)
+                        })
+                        .map(|candidate| candidate.controller_id)
+                        .collect::<HashSet<_>>();
+                    self.frame_controller_ids
+                        .extend(controllers.iter().cloned());
+                    self.pending_frame_controllers
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(controllers);
+                    self.pending_frame_indices
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(frame.pending_indices.into_values());
+                }
+                self.carry_seed_bindings
+                    .extend(needed.iter().filter_map(|id| {
+                        self.carry_phases_by_access
+                            .get(id)
+                            .map(|phase| phase.binding_id.clone())
+                    }));
+                let seeds = needed
+                    .iter()
+                    .filter_map(|id| {
+                        self.carry_phases_by_access
+                            .get(id)
+                            .map(|phase| phase.initializer_endpoint_id.clone())
+                    })
+                    .collect::<Vec<_>>();
+                let seed = graph.project_module_demand_with_temporal(
+                    &self.sparse_instance_ids,
+                    &seeds,
+                    &known_leaves,
+                    branch_selections,
+                    false,
+                    false,
+                )?;
+                if process_generated_requests!(&seed.generated_occurrences) {
+                    propagated = true;
+                }
+                for endpoint in &seed.endpoint_ids {
+                    include_endpoint!(endpoint);
+                }
+                self.frame_controller_ids
+                    .extend(seed.pending_controller_ids.iter().cloned());
+                self.pending_seed_controllers
+                    .insert(owner.clone(), seed.pending_controller_ids);
+                self.pending_seed_indices
+                    .insert(owner.clone(), seed.pending_indices.into_values().collect());
+                self.carry_seed_prerequisites
+                    .insert(owner.clone(), external_prerequisites);
             }
-            let stage = format!(
-                "geometry-stage:{}\0*\0{}",
-                request.template_element_id,
-                request.stage_path.join(".")
-            );
-            let facts = self.frame_branch_selections(owner, request.ordinal, branch_selections);
-            let mut frame_seeds = vec![stage];
-            frame_seeds.extend(ancestor_loops.iter().map(|id| format!("element:{id}")));
-            let frame = graph.project_module_demand(
-                &self.sparse_instance_ids,
-                &frame_seeds,
-                &known_leaves,
-                &facts,
-            )?;
-            frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
-            self.frame_controller_ids
-                .extend(frame.pending_controller_ids.iter().cloned());
-            if let Some(local) = self
-                .frame_selections
-                .get(owner)
-                .and_then(|frames| frames.get(&request.ordinal))
-            {
-                self.frame_controller_ids.extend(local.keys().cloned());
-            }
-            if nested {
-                if let Some(leaf_owner) = ancestor_loops.first() {
-                    self.nested_frames.push(NestedFrameDemand {
-                        template: request.template_element_id.clone(),
-                        leaf_owner: leaf_owner.clone(),
-                        root_owner: owner.to_owned(),
-                        ordinal: request.ordinal,
-                        controllers: frame.pending_controller_ids,
-                        ancestors: visited,
-                        endpoints: frame.endpoint_ids,
-                    });
-                }
-                continue;
-            }
-            self.pending_frame_controllers
-                .entry(owner.to_owned())
-                .or_default()
-                .entry(request.ordinal)
-                .or_default()
-                .extend(frame.pending_controller_ids);
-            self.frame_demands
-                .entry(owner.to_owned())
-                .or_default()
-                .entry(request.ordinal)
-                .or_default()
-                .extend(frame.endpoint_ids);
         }
         self.expanded_frame_demand_owners = self
             .frame_demands
@@ -560,6 +852,69 @@ impl ModuleDemandExecution {
         }
         facts
     }
+    pub(crate) fn allows_carry_seed(&self, id: &str) -> bool {
+        !self.sparse_bindings.contains(id) || self.carry_seed_bindings.contains(id)
+    }
+    pub(crate) fn allows_carry_next(&self, owner: &str, ordinal: usize, id: &str) -> bool {
+        !self.sparse_bindings.contains(id)
+            || self
+                .carry_next_bindings
+                .get(owner)
+                .and_then(|frames| frames.get(&ordinal))
+                .is_some_and(|ids| ids.contains(id))
+    }
+    pub(super) fn carry_seed_prerequisites(&self, owner: &str) -> Option<&HashSet<String>> {
+        self.carry_seed_prerequisites.get(owner)
+    }
+    pub(super) fn pending_seed_controllers(&self, owner: &str) -> HashSet<String> {
+        self.pending_seed_controllers
+            .get(owner)
+            .cloned()
+            .unwrap_or_default()
+    }
+    pub(super) fn pending_seed_indices(&self, owner: &str) -> Vec<Arc<ModuleDemandIndex>> {
+        self.pending_seed_indices
+            .get(owner)
+            .cloned()
+            .unwrap_or_default()
+    }
+    pub(super) fn register_carry_frames(&mut self, owner: &str, count: usize) -> bool {
+        if !self.carry_bindings_by_owner.contains_key(owner)
+            || self.carry_frame_counts.get(owner) == Some(&count)
+        {
+            return false;
+        }
+        self.carry_frame_counts.insert(owner.to_owned(), count);
+        self.frame_dirty = true;
+        true
+    }
+    pub(super) fn is_carry_controller_source(&self, owner: &str, source: &str) -> bool {
+        self.carry_bindings_by_owner
+            .get(owner)
+            .is_some_and(|bindings| {
+                bindings.iter().any(|id| {
+                    self.carry_phases_by_access
+                        .get(id)
+                        .is_some_and(|phase| phase.next_endpoint_id == source)
+                })
+            })
+    }
+    pub(super) fn pending_frame_indices(
+        &self,
+        owner: &str,
+    ) -> Vec<(usize, Arc<ModuleDemandIndex>)> {
+        self.pending_frame_indices
+            .get(owner)
+            .into_iter()
+            .flat_map(|frames| {
+                frames.iter().flat_map(|(ordinal, indices)| {
+                    indices
+                        .iter()
+                        .map(|selector| (*ordinal, Arc::clone(selector)))
+                })
+            })
+            .collect()
+    }
     pub(super) fn pending_frame_controllers(&self, owner: &str) -> Vec<(usize, String)> {
         self.pending_frame_controllers
             .get(owner)
@@ -600,6 +955,93 @@ impl ModuleDemandExecution {
         for (owner, ordinal, controller, branch) in receipts {
             self.record_frame_selection(&owner, ordinal, controller, branch);
         }
+    }
+    pub(super) fn has_frame_receipts(&self) -> bool {
+        !self.frame_receipts.borrow().is_empty()
+    }
+    pub(crate) fn carry_frame_receipts(
+        &self,
+        owner: &str,
+        ordinal: usize,
+        graph: &ConditionalDependencyGraph,
+        global: &HashMap<String, String>,
+        resolver: &dyn ScalarDocumentBindingResolver,
+        state: &EvaluationState,
+    ) -> bool {
+        let Some(bindings) = self.carry_bindings_by_owner.get(owner) else {
+            return false;
+        };
+        let pending = self
+            .pending_frame_controllers
+            .get(owner)
+            .and_then(|frames| frames.get(&ordinal));
+        let facts = self.frame_branch_selections(owner, ordinal, global);
+        let mut defer = false;
+        for selector in self
+            .pending_frame_indices
+            .get(owner)
+            .and_then(|frames| frames.get(&ordinal))
+            .into_iter()
+            .flatten()
+        {
+            if !self.is_carry_controller_source(owner, &selector.source_endpoint_id) {
+                continue;
+            }
+            let evaluation = super::evaluate_scalar_expression_with_document_resolver(
+                &selector.expression,
+                resolver,
+                state,
+            );
+            if let ScalarEvaluation::Ok {
+                value: super::scalars::ScalarValue::Number(value),
+                ..
+            } = evaluation
+            {
+                if selector.accepts(value) {
+                    let receipt = (
+                        owner.to_owned(),
+                        ordinal,
+                        selector.fact_key(),
+                        format!("{value}"),
+                    );
+                    let mut receipts = self.frame_receipts.borrow_mut();
+                    if !receipts.contains(&receipt) {
+                        receipts.push(receipt);
+                    }
+                    defer = true;
+                }
+            }
+        }
+        for candidate in graph.controller_candidates(&facts) {
+            if !pending.is_some_and(|ids| ids.contains(&candidate.controller_id))
+                || !bindings.iter().any(|id| {
+                    self.carry_phases_by_access
+                        .get(id)
+                        .is_some_and(|phase| phase.next_endpoint_id == candidate.source_endpoint_id)
+                })
+            {
+                continue;
+            }
+            let Some(expression) = candidate.expression else {
+                continue;
+            };
+            let evaluation = super::evaluate_scalar_expression_with_document_resolver(
+                expression, resolver, state,
+            );
+            if let ScalarEvaluation::Ok { value, r#type } = evaluation {
+                let branches = candidate.branches.iter().cloned().collect::<HashSet<_>>();
+                if let Some(branch) = super::branch_for_controller_value(&value, &r#type, &branches)
+                {
+                    let receipt = (owner.to_owned(), ordinal, candidate.controller_id, branch);
+                    let mut receipts = self.frame_receipts.borrow_mut();
+                    if !receipts.contains(&receipt) {
+                        receipts.push(receipt);
+                    }
+                    defer = true;
+                }
+            }
+        }
+        defer
     }
     /// Late nested-frame control facts come from the existing generated
     /// iteration resolver. The document scheduler receives them after the

@@ -52,6 +52,15 @@ impl ForGroupExecutionStatement {
     }
 }
 
+struct CarryCommitContext<'a> {
+    owner_statement_id: &'a str,
+    owner_element_id: &'a str,
+    graph_carry: Option<(&'a str, &'a str, Option<&'a str>)>,
+    current_occurrence: Option<(&'a str, usize, &'a HashSet<ElementId>)>,
+    module_demand: Option<&'a crate::evaluation::module_demand::ModuleDemandExecution>,
+    ordinal: usize,
+}
+
 impl ScalarMutationResolver<'_> {
     pub(crate) fn for_group_binding_resolver<'resolver, 'environment>(
         &'resolver self,
@@ -262,9 +271,15 @@ impl ScalarMutationResolver<'_> {
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
         _current_source_order: f64,
+        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
     ) -> Result<(), ForGroupExecutionError> {
         let mut seed_receipt = state.schedule_journal.is_some().then(Vec::new);
         for carry in self.immutable_carries_for(owner_statement_id) {
+            if !self.module_binding_is_demanded(&carry.binding_id)
+                || module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+            {
+                continue;
+            }
             let initial = self.evaluate_for_group(
                 &carry.initializer,
                 &carry.declared_type,
@@ -288,6 +303,10 @@ impl ScalarMutationResolver<'_> {
             let mut geometry_receipt = Vec::new();
             let mut geometry_collection_receipt = Vec::new();
             for carry in &plan.collection_carries {
+                if module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+                {
+                    continue;
+                }
                 if observing {
                     collection_receipt.push(json!({"bindingId":carry.binding_id,"valueId":carry.collection_value_id,
                         "selectedValueId":carry.initializer_value_id,"localBindings":[],"status":"value"}));
@@ -304,6 +323,12 @@ impl ScalarMutationResolver<'_> {
             }
             let resolver = self.for_group_binding_resolver(environment);
             for carry in &plan.geometry_carries {
+                if !self.module_binding_is_demanded(&carry.binding_id)
+                    || module_demand
+                        .is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+                {
+                    continue;
+                }
                 let mut target = None;
                 let resolved = resolve_for_group_geometry_carry_target_with_receipt(
                     state,
@@ -321,6 +346,10 @@ impl ScalarMutationResolver<'_> {
                 }
             }
             for carry in &plan.geometry_collection_carries {
+                if module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+                {
+                    continue;
+                }
                 let captured = self.geometry_collection_source_node(
                     &carry.initializer,
                     &state.geometry_collection_nodes,
@@ -355,13 +384,18 @@ impl ScalarMutationResolver<'_> {
 
     fn commit_for_group_carries<const OBSERVE_GRAPH_CARRY: bool>(
         &mut self,
-        owner_statement_id: &str,
-        owner_element_id: &str,
-        graph_carry: Option<(&str, &str, Option<&str>)>,
+        context: CarryCommitContext<'_>,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
-        current_occurrence: Option<(&str, usize, &HashSet<ElementId>)>,
     ) -> Result<(), ForGroupExecutionError> {
+        let CarryCommitContext {
+            owner_statement_id,
+            owner_element_id,
+            graph_carry,
+            current_occurrence,
+            module_demand,
+            ordinal,
+        } = context;
         // Re-entering an inner owner must not reuse its previous captured ID.
         // Existing Node snapshots retain their identity during capture.
         let geometry_generation = self
@@ -381,6 +415,13 @@ impl ScalarMutationResolver<'_> {
         let carries = self.immutable_carries_for(owner_statement_id);
         let mut next_values = Vec::with_capacity(carries.len());
         for carry in carries {
+            if !self.module_binding_is_demanded(&carry.binding_id)
+                || module_demand.is_some_and(|demand| {
+                    !demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                })
+            {
+                continue;
+            }
             let next = self.evaluate_for_group(
                 &carry.next_expression,
                 &carry.declared_type,
@@ -414,6 +455,11 @@ impl ScalarMutationResolver<'_> {
             let resolver = self.for_group_binding_resolver(environment);
             plan.collection_carries
                 .iter()
+                .filter(|carry| {
+                    module_demand.map_or(true, |demand| {
+                        demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                    })
+                })
                 .map(|carry| {
                     (
                         carry.collection_value_id.clone(),
@@ -463,6 +509,30 @@ impl ScalarMutationResolver<'_> {
             resolver: &resolver,
             local_bindings: &iteration_bindings,
         };
+        let current_geometry_ids = current_occurrence
+            .filter(|_| {
+                plan.geometry_carries
+                    .iter()
+                    .any(|carry| self.module_binding_is_sparse(&carry.binding_id))
+            })
+            .map(|(group, ordinal, owned)| {
+                owned
+                    .iter()
+                    .map(|template| {
+                        (
+                            template.clone(),
+                            crate::evaluation::for_group::generated_for_element_id(
+                                group, template, ordinal,
+                            ),
+                        )
+                    })
+                    .collect::<HashMap<_, _>>()
+            });
+        // Replayed sparse iterations must resolve a local unindexed target to
+        // this frame, not the most recently appended later row. Reuse the
+        // existing exact iteration resolver for geometry value expressions.
+        let snapshot_resolver=crate::evaluation::for_group::IterationScalarBindingResolver::from_exact_iteration_bindings(&snapshot_resolver,&[],&[],&[])
+            .with_geometry_element_ids(current_geometry_ids.as_ref());
         let iteration_binding_id = self
             .program
             .for_group_owners_by_element_id
@@ -481,7 +551,7 @@ impl ScalarMutationResolver<'_> {
         let mut selected_generated_occurrence = false;
         let geometry_next_values = plan
             .geometry_carries
-            .iter()
+            .iter().filter(|carry|self.module_binding_is_demanded(&carry.binding_id)&&module_demand.map_or(true,|demand|demand.allows_carry_next(owner_element_id,ordinal,&carry.binding_id)))
             .map(|carry| {
                 let selected_plan = self.select_geometry_carry_target(
                     &carry.next,
@@ -714,6 +784,11 @@ impl ScalarMutationResolver<'_> {
         let geometry_collection_next_values = plan
             .geometry_collection_carries
             .iter()
+            .filter(|carry| {
+                module_demand.map_or(true, |demand| {
+                    demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                })
+            })
             .map(|carry| {
                 (
                     carry,
@@ -752,6 +827,7 @@ impl ScalarMutationResolver<'_> {
                 state.errors.push(error);
             }
         }
+        drop(snapshot_resolver);
         if OBSERVE_GRAPH_CARRY {
             if let (Some(next), Some(witness)) =
                 (selected_next, self.graph_carry_inspection.as_mut())
@@ -930,6 +1006,7 @@ impl ScalarMutationResolver<'_> {
         branch_selections: &HashMap<String, String>,
         generated_owner: Option<(&str, &HashSet<ElementId>)>,
         frame_demands: Option<&HashMap<usize, HashSet<String>>>,
+        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
         mut execute_statement: F,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>
     where
@@ -953,16 +1030,7 @@ impl ScalarMutationResolver<'_> {
             .expect("validated forGroup mutation payload must contain the owner")
             .clone();
         let loop_versions = self.loop_versions_for(&owner.owner_statement_id);
-        let frame_demands = frame_demands.filter(|_| {
-            self.program
-                .immutable_for_groups
-                .get(&owner.owner_statement_id)
-                .map_or(true, |plan| {
-                    plan.carries.is_empty()
-                        && plan.geometry_carries.is_empty()
-                        && plan.collection_carries.is_empty()
-                })
-        });
+
         if let Some(request) = state.local_loop_inspection.as_mut() {
             if let Some(address) = request.ordered_const_address(&owner.owner_statement_id) {
                 let proven = loop_versions
@@ -1053,6 +1121,7 @@ impl ScalarMutationResolver<'_> {
             environment,
             state,
             loop_source_order,
+            module_demand,
         )?;
         self.push_loop_conditional_results();
         let geometry_binding_id = self
@@ -1282,14 +1351,31 @@ impl ScalarMutationResolver<'_> {
                 }
             }
             if matches!(context.statement, ForGroupExecutionStatement::Exit { .. }) {
+                if let (Some(demand), Some(graph)) = (module_demand, dependency_graph) {
+                    let resolver = self.for_group_binding_resolver(environment);
+                    if demand.carry_frame_receipts(
+                        element_id,
+                        context.iteration_index,
+                        graph,
+                        branch_selections,
+                        &resolver,
+                        state,
+                    ) {
+                        return Ok(ForGroupExecutionRunOutcome::Stopped);
+                    }
+                }
                 self.commit_for_group_carries::<GRAPH_CARRY>(
-                    &owner.owner_statement_id,
-                    element_id,
-                    graph_carry,
+                    CarryCommitContext {
+                        owner_statement_id: &owner.owner_statement_id,
+                        owner_element_id: element_id,
+                        graph_carry,
+                        current_occurrence: generated_owner
+                            .map(|(group_id, owned)| (group_id, context.iteration_index, owned)),
+                        module_demand,
+                        ordinal: context.iteration_index,
+                    },
                     environment,
                     state,
-                    generated_owner
-                        .map(|(group_id, owned)| (group_id, context.iteration_index, owned)),
                 )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     let projected_field = request

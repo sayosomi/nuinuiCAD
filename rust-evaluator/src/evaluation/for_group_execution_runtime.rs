@@ -325,6 +325,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.module_demand
                 .and_then(|demand| demand.frame_demands(&template_for_group_id))
                 .or(nested_frames.as_ref()),
+            self.module_demand,
             |resolver, environment, context, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,

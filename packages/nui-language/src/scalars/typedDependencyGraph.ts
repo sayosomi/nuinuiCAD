@@ -142,6 +142,11 @@ export type TypedDependencyEdge = {
    * stage readiness is retained for ordinary scheduling/refactor proof, but
    * demand reaches that template only via the selected occurrence receipt. */
   generatedSelectionStage?:true;
+  /** A recurrence read is a prior-frame dependency, never a same-frame cycle. */
+  temporalCarryDemand?:true;
+  moduleCarryDemandOnly?:true;
+  moduleCarrySchedulingOwner?:ElementId;
+  moduleCarryPhaseIdentity?:{bindingId:BindingId;accessEndpointId:string;role:"access"|"initializer"|"next"};
 };
 
 export type TypedTransformationDependency = {
@@ -170,6 +175,9 @@ export type TypedTransformationDependencyPlan = {
   outputStages: readonly TypedTransformationDependency[];
 };
 
+/** Compiler identity of a temporal operand root. The binding endpoint is
+ * incoming state; phase endpoints are distinct execution demands. */
+export type ModuleCarryPhase = {bindingId:BindingId;ownerElementId:ElementId;instanceId:ElementId;accessEndpointId:string;initializerEndpointId:string;nextEndpointId:string};
 export type TypedDependencyGraph = {
   edges: readonly TypedDependencyEdge[];
   directByEndpointId: ReadonlyMap<string, readonly TypedDependencyEdge[]>;
@@ -191,6 +199,8 @@ export type TypedDependencyGraph = {
   /** Direct call ownership supplied by scalar lowering (not inferred from
    * runtime binding ID syntax, and not the transitive edit-impact membership). */
   readonly moduleBindingOwnerById?: ReadonlyMap<BindingId, ElementId>;
+  readonly temporalCarryDemandEdges?: readonly TypedDependencyEdge[];
+  readonly moduleCarryPhases?:readonly ModuleCarryPhase[];
 };
 
 export type TypedDependencyBranchSelection = ReadonlyMap<string, string>;
@@ -330,6 +340,8 @@ const scopeActivationToSource = (
   : undefined;
 
 type CollectionExpressionProjection = (expression: TypedScalarExpression, activation?: TypedDependencyActivation) => void;
+type ScalarCollectionRead = {valueId:string;index?:TypedScalarExpression;field?:ScalarProgramRecordField};
+type CollectionReadProjection=(read:ScalarCollectionRead,activation?:TypedDependencyActivation)=>void;
 
 const replaceScalarBindingReference=(expression:TypedScalarExpression,bindingId:BindingId,replacement:TypedScalarExpression):TypedScalarExpression=>{
   const replace=(node:TypedScalarExpression):TypedScalarExpression=>{
@@ -358,7 +370,9 @@ const referencesInSelectedCollections = (
   expression: TypedScalarExpression,
   collections: ReadonlyMap<string, ScalarProgramCollection>,
   canonicalRootText: boolean,
-  projectCollectionExpression?: CollectionExpressionProjection
+  projectCollectionExpression?: CollectionExpressionProjection,
+  projectCollectionRead?:CollectionReadProjection,
+  rootCollectionRead?:ScalarCollectionRead
 ): readonly TypedDependencyReferenceNode[] => {
   const result: TypedDependencyReferenceNode[] = [];
   const visit = (
@@ -445,6 +459,7 @@ const referencesInSelectedCollections = (
     seen: ReadonlySet<string>, field?: ScalarProgramRecordField
   ): void => {
     if (seen.has(valueId)) return;
+    projectCollectionRead?.({valueId,index,field},activation);
     const value = collections.get(valueId);
     if (!value) return;
     const nextSeen = new Set([...seen, valueId]);
@@ -488,7 +503,7 @@ const referencesInSelectedCollections = (
       value.members.forEach((member, ordinal) => {
         if (index.kind === "numberLiteral" && index.value !== ordinal) return;
         const memberActivation = index.kind === "numberLiteral" ? activation : appendActivationGuard(activation, {
-          controllerId: `collection:${valueId}:index:${index.span.start}:${index.span.end}`, branch: "then",
+          controllerId: `collection:${valueId}:index:${index.span.start}:${index.span.end}${rootCollectionRead?`:${ordinal}`:""}`, branch: "then",
           controllerExpression: { kind: "binary", span: index.span, operator: "==", type: { kind: "boolean" },
             left: index, right: { kind: "numberLiteral", span: index.span, value: ordinal, type: { kind: "number" } } }
         });
@@ -503,7 +518,8 @@ const referencesInSelectedCollections = (
       });
     }
   };
-  visit(expression);
+  if(rootCollectionRead)visitCollection(rootCollectionRead.valueId,rootCollectionRead.index,false,undefined,new Set(),new Set(),rootCollectionRead.field);
+  else visit(expression);
   return result;
 };
 
@@ -990,7 +1006,8 @@ const geometryInputTargetsInCollectionNode = (
     node: Extract<GeometryInputCollectionNode, { kind: "geometryValueMap" }>,
     guards: readonly TypedDependencyActivationGuard[]
   ) => void,
-  visitController?:(expression:TypedScalarExpression,ancestorGuards:readonly TypedDependencyActivationGuard[])=>void
+  visitController?:(expression:TypedScalarExpression,ancestorGuards:readonly TypedDependencyActivationGuard[])=>void,
+  visitCarry?:(valueId:string,guards:readonly TypedDependencyActivationGuard[],index?:number)=>void
 ): readonly GeometryInputTargetDependency[] => {
   const dependencies: GeometryInputTargetDependency[] = [];
   const activeValues = new Set<string>();
@@ -1031,7 +1048,7 @@ const geometryInputTargetsInCollectionNode = (
       // itself absent: coalesce never substitutes a different member.
       return {present:[guards],absent:[]};
     }
-    if (current.kind === "carryReference") return visitSource(current.collectionValueId,guards,index);
+    if (current.kind === "carryReference") {visitCarry?.(current.collectionValueId,guards,index);return visitSource(current.collectionValueId,guards,index);}
     if (current.kind === "geometryValueMap") {
       const paths=current.source.kind==="node"?visit(current.source.node,guards,index):
         current.source.kind==="value"?visitSource(current.source.valueId,guards,index):{present:[guards],absent:[]};
@@ -1470,7 +1487,12 @@ export const buildTypedDependencyGraph = ({
   const edges: TypedDependencyEdge[] = [];
   // Scope demand provenance to the same compiler traversal that emits edges.
   // Capture it on deferred edges before leaving the current selection.
-  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands">;
+  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands" | "temporalCarryDemand" | "moduleCarryDemandOnly" | "moduleCarrySchedulingOwner">;
+  const temporalEdges:TypedDependencyEdge[]=[];
+  const temporalSeen=new Set<string>();
+  let temporalCarryDemand=false;
+  let moduleCarryDemandOnly=false;
+  let moduleCarrySchedulingOwner:ElementId|undefined;
   let demandRequirements: readonly ModuleDemandIndexRequirement[] = [];
   const withDemandRequirements = <T>(requirements:readonly ModuleDemandIndexRequirement[],run:()=>T):T=>{
     if(!requirements.length)return run();
@@ -1480,8 +1502,8 @@ export const buildTypedDependencyGraph = ({
   };
   const withDemandIndex=<T>(requirement:ModuleDemandIndexRequirement|undefined,run:()=>T):T=>
     withDemandRequirements(requirement?[requirement]:[],run);
-  const demandMetadata = (): DemandMetadata => demandRequirements.length
-    ? {demandIndexAlternatives:[demandRequirements]} : {};
+  const demandMetadata = (): DemandMetadata => ({...(demandRequirements.length
+    ? {demandIndexAlternatives:[demandRequirements]} : {}),...(temporalCarryDemand?{temporalCarryDemand:true as const}:{}),...(moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),...(moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner}:{})});
   const indexSelector = (from: TypedDependencyEndpoint, valueId: string, length:number|null,expression: TypedScalarExpression | null | undefined, namespace?: string): ModuleDemandIndex | undefined =>
     expression ? {
       id: encodeIdentityTuple([endpointId(from),namespace??"",valueId,String(expression.span.start),String(expression.span.end)]),
@@ -1515,11 +1537,26 @@ export const buildTypedDependencyGraph = ({
   } & DemandMetadata> = [];
   const seen = new Map<string, number>();
   const add = (edge: TypedDependencyEdge, occurrenceNamespace?: string, activationIsScoped = false) => {
-    if(demandRequirements.length)edge = {...demandMetadata(),...edge};
+    if(demandRequirements.length||temporalCarryDemand||moduleCarryDemandOnly||moduleCarrySchedulingOwner)edge = {...demandMetadata(),...edge};
+    const carryTarget=(edge.to as TypedDependencyEndpoint&{carryBindingId?:string}).carryBindingId;
+    if(carryTarget){
+      const owner={...edge.to} as TypedDependencyEndpoint&{carryBindingId?:string};delete owner.carryBindingId;
+      // Preserve the ordinary loop-owner readiness edge, and supply the
+      // exact binding read only to selective execution.
+      add({...edge,to:{kind:"binding",id:carryTarget,name:carryTarget,statementIndex:owner.statementIndex,span:null},moduleCarryDemandOnly:true},occurrenceNamespace,activationIsScoped);
+      edge={...edge,to:owner};
+    }
     const scopedEdge = edge.activation && !activationIsScoped
       ? { ...edge, activation: scopeActivationToSource(edge.activation, edge.from, occurrenceNamespace) }
       : edge;
     const key=typedDependencyEdgeIdentity(scopedEdge);
+    if(scopedEdge.temporalCarryDemand||scopedEdge.moduleCarryDemandOnly){
+      // Preserve alternative occurrence selectors as distinct rows. Temporal
+      // edges must not enter the ordinary graph's SCC or readiness census.
+      const temporalKey=encodeIdentityTuple([key,JSON.stringify(scopedEdge.demandIndexAlternatives??[]),JSON.stringify(scopedEdge.generatedOccurrenceDemands??[])]);
+      if(!temporalSeen.has(temporalKey)){temporalSeen.add(temporalKey);temporalEdges.push(scopedEdge);}
+      return;
+    }
     const existingIndex = seen.get(key);
     if (existingIndex !== undefined) {
       // A required path dominates a conditional path when both compiler
@@ -1529,6 +1566,8 @@ export const buildTypedDependencyGraph = ({
         ? "required" : existing.requiredness;
       const moduleCompletion = existing.moduleCompletion === scopedEdge.moduleCompletion
         ? existing.moduleCompletion : undefined;
+      const moduleCarrySchedulingOwner=existing.moduleCarrySchedulingOwner===scopedEdge.moduleCarrySchedulingOwner
+        ?existing.moduleCarrySchedulingOwner:undefined;
       const demandIndexAlternatives = existing.demandIndexAlternatives && scopedEdge.demandIndexAlternatives
         ? dedupe([...existing.demandIndexAlternatives,...scopedEdge.demandIndexAlternatives],alternative=>
             encodeIdentityTuple(alternative.flatMap(({selector,ordinal,afterGuardCount})=>[selector.id,String(ordinal),String(afterGuardCount)]))) : undefined;
@@ -1539,7 +1578,7 @@ export const buildTypedDependencyGraph = ({
             encodeIdentityTuple([request.templateElementId,...request.stagePath,String(request.index.span.start),
               String(request.index.span.end),...(request.requirements??[]).flatMap(({selector,ordinal})=>[selector.id,String(ordinal)])]))
         : existing.generatedOccurrenceDemands;
-      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion ||
+      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion || moduleCarrySchedulingOwner!==existing.moduleCarrySchedulingOwner ||
           existing.demandIndexAlternatives!==demandIndexAlternatives || scopedEdge.generatedOccurrenceDemands||existing.generatedSelectionStage!==generatedSelectionStage) {
         const replacement = { ...existing, requiredness };
         if(demandIndexAlternatives)replacement.demandIndexAlternatives=demandIndexAlternatives;
@@ -1547,6 +1586,7 @@ export const buildTypedDependencyGraph = ({
         if(generatedOccurrenceDemands?.length)replacement.generatedOccurrenceDemands=generatedOccurrenceDemands;
         if(generatedSelectionStage===undefined)delete replacement.generatedSelectionStage;
         if (moduleCompletion === undefined) delete replacement.moduleCompletion;
+        if(moduleCarrySchedulingOwner===undefined)delete replacement.moduleCarrySchedulingOwner;
         edges[existingIndex] = replacement;
       }
       return;
@@ -1771,6 +1811,7 @@ export const buildTypedDependencyGraph = ({
     if(id)textTemplatesByRuntimeElementId.set(id,template);
   }
   for(const {elementId,template} of materializedTextTemplates??[])textTemplatesByRuntimeElementId.set(elementId,template);
+  const directGeometryCarryReaders:Array<{from:TypedDependencyEndpoint;target:Extract<GeometryInputTarget,{kind:"geometryCarry"}>;namespace:string}>=[];
   const indexedGeometryInputReaders:Array<{from:TypedDependencyEndpoint;target:Extract<GeometryInputTarget,{kind:"collectionIndex"|"forGroupOccurrence"}>;namespace:string}>=[];
   const lineListCollections: {
     from: TypedDependencyEndpoint;
@@ -1815,6 +1856,8 @@ export const buildTypedDependencyGraph = ({
       const structuredDependencies: StructuredGeometryDependency[] = [];
       for (const [parameterKey, target] of targetMap) {
         if (scalarOwnedParameterKeys.has(parameterKey)) continue;
+        for(const input of Array.isArray(target)?target:[target])if(input.kind==="geometryCarry")
+          directGeometryCarryReaders.push({from,target:input,namespace:`${element.id}:${parameterKey}`});
         // The compiler's indexed input is authoritative. Use the same typed
         // member/branch graph walk as scalar measurements rather than the
         // legacy whole-array dependency collector.
@@ -2138,6 +2181,12 @@ export const buildTypedDependencyGraph = ({
       ...(guards.length ? { activation: { guards } } : {})
     }, occurrenceNamespace);
   };
+  const moduleCarryPhases:ModuleCarryPhase[]=[];
+  const phaseEndpoint=(bindingId:string,phase:"initializer"|"next",owner:TypedDependencyEndpoint):TypedDependencyEndpoint=>
+    ({kind:"binding",id:encodeIdentityTuple(["module-carry-phase",bindingId,phase]),name:bindingId,statementIndex:owner.statementIndex,span:null});
+  const phaseByBinding=new Map<string,{initializer:TypedDependencyEndpoint;next:TypedDependencyEndpoint}>();
+  const scalarCollectionCarryByValueId=new Map<string,{carry:NonNullable<ImmutableForGroupPlan["collectionCarries"]>[number];owner:TypedDependencyEndpoint;instanceId:ElementId}>();
+  const geometryCollectionCarryByValueId=new Map<string,{carry:NonNullable<ImmutableForGroupPlan["geometryCollectionCarries"]>[number];owner:TypedDependencyEndpoint;instanceId:ElementId}>();
   const geometryCarryOwnerByBindingId = new Map<string, TypedDependencyEndpoint>();
   const scalarCarryOwnerByBindingId = new Map<string, { endpoint: TypedDependencyEndpoint; ownerStatementId: string }>();
   const geometryCollectionOwnerByValueId = new Map<string, TypedDependencyEndpoint>();
@@ -2149,6 +2198,24 @@ export const buildTypedDependencyGraph = ({
       moduleStatement?.executionUnitStatementIndex ?? elementStatementIndex.get(ownerId) ?? 0);
     for (const carry of plan.carries) scalarCarryOwnerByBindingId.set(carry.bindingId, { endpoint, ownerStatementId: plan.ownerStatementId });
     for (const carry of plan.geometryCarries ?? []) geometryCarryOwnerByBindingId.set(carry.bindingId, endpoint);
+    for(const carry of plan.collectionCarries??[]){
+      const instanceId=moduleBindingOwnerById?.get(carry.bindingId);
+      if(instanceId)scalarCollectionCarryByValueId.set(carry.collectionValueId,{carry,owner:endpoint,instanceId});
+    }
+    for(const carry of plan.geometryCollectionCarries??[]){
+      const instanceId=moduleBindingOwnerById?.get(carry.bindingId);
+      if(instanceId)geometryCollectionCarryByValueId.set(carry.collectionValueId,{carry,owner:endpoint,instanceId});
+    }
+    for(const carry of [...plan.carries,...(plan.geometryCarries??[])]){
+      const instanceId=moduleBindingOwnerById?.get(carry.bindingId);
+      if(!instanceId)continue;
+      const initializer=phaseEndpoint(carry.bindingId,"initializer",endpoint),next=phaseEndpoint(carry.bindingId,"next",endpoint);
+      phaseByBinding.set(carry.bindingId,{initializer,next});
+      moduleCarryPhases.push({bindingId:carry.bindingId,instanceId,ownerElementId:ownerId,accessEndpointId:`binding:${carry.bindingId}`,initializerEndpointId:endpointId(initializer),nextEndpointId:endpointId(next)});
+      const binding:TypedDependencyEndpoint={kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:endpoint.statementIndex,span:null};
+      for(const [from,role] of [[binding,"access"],[initializer,"initializer"],[next,"next"]] as const)add({kind:"geometry",from,to:endpoint,span:null,requiredness:"required",moduleCarryDemandOnly:true,
+        moduleCarryPhaseIdentity:{bindingId:carry.bindingId,accessEndpointId:endpointId(binding),role}});
+    }
     // Module collection owners already use materialized execution events. This
     // join supplies the missing root collection boundary without reordering
     // Module-local conditional binding events.
@@ -2186,8 +2253,15 @@ export const buildTypedDependencyGraph = ({
     add({ kind: "geometry", from, to, span: null, requiredness: guards.length ? "conditional" : "required",
       ...(guards.length ? { activation: { guards } } : {}) }, namespace);
   };
-  const geometryBindingEndpoint = (bindingId: string) => geometryCarryOwnerByBindingId.get(bindingId) ??
-    (bindingAnalysis?.catalog.bindingsById.has(bindingId) ? bindingEndpoint(bindingAnalysis, bindingId) : undefined);
+  const geometryBindingEndpoint = (bindingId: string) => {
+    const owner=geometryCarryOwnerByBindingId.get(bindingId);
+    if(owner&&moduleBindingOwnerById?.has(bindingId))return {...owner,carryBindingId:bindingId};
+    return owner??(bindingAnalysis?.catalog.bindingsById.has(bindingId) ? bindingEndpoint(bindingAnalysis, bindingId) : undefined);
+  };
+  for(const reader of directGeometryCarryReaders){
+    if(!phaseByBinding.has(reader.target.bindingId))continue;
+    add({kind:"geometry",from:reader.from,to:{kind:"binding",id:reader.target.bindingId,name:reader.target.bindingId,statementIndex:reader.from.statementIndex,span:null},span:null,requiredness:"required",moduleCarryDemandOnly:true},reader.namespace);
+  }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     for (const reference of geometryPropertiesIn(statement.declaration.initializer, { collections: scalarCollectionsById })) {
@@ -2214,6 +2288,9 @@ export const buildTypedDependencyGraph = ({
       moduleExecutionStatement?.executionUnitStatementIndex ?? elementStatementIndex.get(ownerElementId) ?? 0
     );
     for (const carry of plan.geometryCarries ?? []) {
+      const call=moduleBindingOwnerById?.get(carry.bindingId);
+      const carryEndpoint=phaseByBinding.get(carry.bindingId)?.initializer;
+      const addSeed=(from:TypedDependencyEndpoint)=>{
       const target = carry.initializerTarget;
       const namespace = `${plan.ownerStatementId}:${carry.bindingId}:initializer`;
       if (target.kind === "geometryValue") {
@@ -2249,8 +2326,61 @@ export const buildTypedDependencyGraph = ({
           occurrenceNamespace: namespace
         });
       }
+      };
+      moduleCarrySchedulingOwner=call;
+      try{addSeed(from);}finally{moduleCarrySchedulingOwner=undefined;}
+      if(call&&carryEndpoint){
+        moduleCarryDemandOnly=true;
+        try{addSeed(carryEndpoint);}
+        finally{moduleCarryDemandOnly=false;}
+      }
     }
   }
+  type CollectionCarryAccessPhase={access:TypedDependencyEndpoint;initializer:TypedDependencyEndpoint;next:TypedDependencyEndpoint};
+  const collectionAccessByKey=new Map<string,CollectionCarryAccessPhase>();
+  type CarryAccessPath=ReadonlyMap<string,string>;
+  let activeCarryAccessPath:CarryAccessPath=new Map();
+  const pendingScalarCarryAccesses:Array<{read:ScalarCollectionRead;initializer:TypedDependencyEndpoint;next:TypedDependencyEndpoint;carry:NonNullable<ImmutableForGroupPlan["collectionCarries"]>[number];path:CarryAccessPath}>=[];
+  const pendingGeometryCarryAccesses:Array<{index?:TypedScalarExpression;initializer:TypedDependencyEndpoint;next:TypedDependencyEndpoint;carry:NonNullable<ImmutableForGroupPlan["geometryCollectionCarries"]>[number];path:CarryAccessPath}>=[];
+  const joinCollectionCarryRead=(from:TypedDependencyEndpoint,slot:{carry:{bindingId:BindingId};owner:TypedDependencyEndpoint;instanceId:ElementId},
+    index:TypedScalarExpression|undefined,accessKind:string,guards:readonly TypedDependencyActivationGuard[],namespace:string|undefined,
+    onNew:(phase:CollectionCarryAccessPhase,path:CarryAccessPath)=>void)=>{
+    const {carry,owner,instanceId}=slot;
+    const indexKey=index?.kind==="numberLiteral"?`literal:${index.value}`:index?JSON.stringify(index):"all";
+    const key=encodeIdentityTuple([carry.bindingId,indexKey,accessKind]);
+    let phase=collectionAccessByKey.get(key);
+    if(!phase){
+      // A changing symbolic index on a recurrence path needs the actual
+      // frame index receipt, not exponential compiler AST expansion. A
+      // stable access reuses its existing phase. Reject only this unproved
+      // selective path; ordinary compilation and execution are untouched.
+      const occurrence=index&&index.kind!=="numberLiteral"?encodeIdentityTuple([carry.bindingId,accessKind,String(index.span.start),String(index.span.end)]):undefined;
+      if(occurrence&&activeCarryAccessPath.has(occurrence)&&activeCarryAccessPath.get(occurrence)!==indexKey){
+        add({kind:"initializer",from,to:{kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:owner.statementIndex,span:null},span:index!.span,requiredness:guards.length?"conditional":"required",reason:"invalid",...(guards.length?{activation:{guards}}:{}),moduleCarryDemandOnly:true},namespace);return;
+      }
+      const path=occurrence?new Map([...activeCarryAccessPath,[occurrence,indexKey] as const]):activeCarryAccessPath;
+      const endpoint=(role:string):TypedDependencyEndpoint=>({kind:"binding",id:encodeIdentityTuple(["module-collection-carry",key,role]),name:carry.bindingId,statementIndex:owner.statementIndex,span:null});
+      phase={access:endpoint("access"),initializer:endpoint("initializer"),next:endpoint("next")};collectionAccessByKey.set(key,phase);
+      moduleCarryPhases.push({bindingId:carry.bindingId,instanceId,ownerElementId:owner.id,accessEndpointId:endpointId(phase.access),initializerEndpointId:endpointId(phase.initializer),nextEndpointId:endpointId(phase.next)});
+      const binding:TypedDependencyEndpoint={kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:owner.statementIndex,span:null};
+      add({kind:"initializer",from:phase.access,to:binding,span:null,requiredness:"required",moduleCarryDemandOnly:true,moduleCarryPhaseIdentity:{bindingId:carry.bindingId,accessEndpointId:endpointId(phase.access),role:"access"}});
+      add({kind:"geometry",from:binding,to:owner,span:null,requiredness:"required",moduleCarryDemandOnly:true});
+      for(const [root,role] of [[phase.initializer,"initializer"],[phase.next,"next"]] as const)add({kind:"geometry",from:root,to:owner,span:null,requiredness:"required",moduleCarryDemandOnly:true,moduleCarryPhaseIdentity:{bindingId:carry.bindingId,accessEndpointId:endpointId(phase.access),role}});
+      onNew(phase,path);
+    }
+    add({kind:"initializer",from,to:phase.access,span:index?.span??null,requiredness:guards.length?"conditional":"required",
+      ...(guards.length?{activation:{guards}}:{}),moduleCarryDemandOnly:true},namespace);
+  };
+  const addScalarCollectionRead=(from:TypedDependencyEndpoint,read:ScalarCollectionRead,guards:readonly TypedDependencyActivationGuard[],namespace?:string)=>{
+    const slot=scalarCollectionCarryByValueId.get(read.valueId);if(!slot)return;
+    joinCollectionCarryRead(from,slot,read.index,read.field?JSON.stringify([read.field.recordStatementId,read.field.fieldIndex,read.field.fieldPath]):read.index?"member":"length",guards,namespace,
+      (phase,path)=>pendingScalarCarryAccesses.push({read,initializer:phase.initializer,next:phase.next,carry:slot.carry,path}));
+  };
+  const addGeometryCollectionCarryRead=(from:TypedDependencyEndpoint,valueId:string,index:TypedScalarExpression|undefined,guards:readonly TypedDependencyActivationGuard[],namespace?:string)=>{
+    const slot=geometryCollectionCarryByValueId.get(valueId);if(!slot)return;
+    joinCollectionCarryRead(from,slot,index,index?"geometry-member":"geometry-whole",guards,namespace,
+      (phase,path)=>pendingGeometryCarryAccesses.push({index,initializer:phase.initializer,next:phase.next,carry:slot.carry,path}));
+  };
   const addScalarProgramDependencies = (
     from: TypedDependencyEndpoint,
     expression: TypedScalarExpression,
@@ -2259,7 +2389,8 @@ export const buildTypedDependencyGraph = ({
     ignoredBindingIds: ReadonlySet<BindingId> = new Set(),
     bindingEdgeKind:TypedDependencyKind="initializer"
   ) => {
-    for (const reference of referencesIn(expression, scalarCollectionsById)) {
+    for (const reference of referencesInSelectedCollections(expression, scalarCollectionsById,false,undefined,(read,activation)=>
+      addScalarCollectionRead(from,read,[...guards,...(activation?.guards??[])],occurrenceNamespace))) {
       if (!reference.bindingId || ignoredBindingIds.has(reference.bindingId) || !bindingAnalysis?.catalog.bindingsById.has(reference.bindingId)) continue;
       const mergedGuards = [...guards, ...(reference.activation?.guards ?? [])];
       add({
@@ -2324,6 +2455,27 @@ export const buildTypedDependencyGraph = ({
       }
     }
   };
+  // Same compiler traversal, distinct phase root: a next operand that
+  // reads a carry reaches the incoming binding, not that binding's next.
+  if(bindingAnalysis)for(const plan of bindingVersions?.immutableForGroups?.values()??[]){
+    for(const carry of plan.carries){
+      const phase=phaseByBinding.get(carry.bindingId);if(!phase)continue;
+      moduleCarryDemandOnly=true;
+      try{addScalarProgramDependencies(phase.initializer,carry.initializer,[],`${plan.ownerStatementId}:${carry.bindingId}:initializer`);}
+      finally{moduleCarryDemandOnly=false;}
+      temporalCarryDemand=true;
+      try{addScalarProgramDependencies(phase.next,carry.nextExpression,[],`${plan.ownerStatementId}:${carry.bindingId}:next`);}
+      finally{temporalCarryDemand=false;}
+    }
+  }
+  if(bindingAnalysis)for(const statement of scalarProgram?.statements??[]){
+    const from=bindingEndpoint(bindingAnalysis,statement.bindingId);
+    referencesInSelectedCollections(statement.declaration.initializer,scalarCollectionsById,false,undefined,(read,activation)=>addScalarCollectionRead(from,read,activation?.guards??[]));
+  }
+  for(const {elementId,source,namespace} of numericOccurrences.values())if(source.typedExpression){
+    const from=elementEndpoint(elementsById,elementId,elementStatementIndex.get(elementId)??0);
+    referencesInSelectedCollections(source.typedExpression,scalarCollectionsById,false,undefined,(read,activation)=>addScalarCollectionRead(from,read,activation?.guards??[],namespace));
+  }
   // The same cascade that owns paint presentation selects the winning read.
   // A Style cell is independent of its recipient's computed geometry.
   const styleRuntime = drawingModifiers?.some(modifier => modifier.paintReads)
@@ -2457,6 +2609,7 @@ export const buildTypedDependencyGraph = ({
       addGeometryCollectionNodeDependencies(from, target.value, undefined, guards, occurrenceNamespace);
     } else if (target.kind === "collectionIndex") {
       addGeometryCollectionOwnerDependency(from, target.collectionValueId, guards, occurrenceNamespace);
+      addGeometryCollectionCarryRead(from,target.collectionValueId,target.index,guards,occurrenceNamespace);
       addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace,ignoredBindingIds);
       const index = target.index.kind === "numberLiteral" ? target.index.value : undefined;
       const members = index === undefined ? target.members : [target.members[index]].filter((member) => member !== undefined);
@@ -2534,6 +2687,9 @@ export const buildTypedDependencyGraph = ({
       // available only under the active outer branch, even for maps or an
       // empty collection: leaf visitation is not the authority to demand it.
       addScalarProgramDependencies(from,expression,[...guards,...ancestorGuards],occurrenceNamespace);
+    },(valueId,branchGuards,index)=>{
+      const read=selector?.expression??(index===undefined?undefined:{kind:"numberLiteral" as const,span:{start:0,end:0},value:index,type:{kind:"number" as const}});
+      addGeometryCollectionCarryRead(from,valueId,read,[...guards,...branchGuards],occurrenceNamespace);
     })) {
       const mergedGuards = [...guards, ...dependency.guards];
       withDemandIndex(selector?{selector,ordinal:dependency.ordinal}:undefined,
@@ -2549,6 +2705,7 @@ export const buildTypedDependencyGraph = ({
   ): void => {
     if (target.kind === "geometryCollectionIndex") {
       addGeometryCollectionOwnerDependency(from, target.collectionValueId, guards, occurrenceNamespace);
+      addGeometryCollectionCarryRead(from,target.collectionValueId,target.index??undefined,guards,occurrenceNamespace);
       if (target.index) addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace, ignoredBindingIds);
       const collectionNode = geometryCollectionNodesByValueId?.get(target.collectionValueId);
       if (collectionNode) {
@@ -2681,9 +2838,10 @@ export const buildTypedDependencyGraph = ({
   const addImmutableGeometryCarryPlanDependencies = (
     plan: ImmutableForGroupPlan,
     ownerElementId: ElementId,
-    carry: NonNullable<ImmutableForGroupPlan["geometryCarries"]>[number]
+    carry: NonNullable<ImmutableForGroupPlan["geometryCarries"]>[number],
+    precise=false
   ) => {
-    const from = elementEndpoint(
+    const from:TypedDependencyEndpoint = precise?phaseByBinding.get(carry.bindingId)!.next:elementEndpoint(
       elementsById,
       ownerElementId,
       elementStatementIndex.get(ownerElementId) ?? 0
@@ -2711,12 +2869,12 @@ export const buildTypedDependencyGraph = ({
       }
       if (target.kind === "geometryCarry" || target.kind === "geometryValueForBinder") {
         const bindingId = target.kind === "geometryCarry" ? target.bindingId : target.binderId;
-        if (loopCarryBindingIds.has(bindingId)) return;
+        if (loopCarryBindingIds.has(bindingId)&&!precise) return;
         const to = geometryBindingEndpoint(bindingId);
         if (!to) return;
         // Nested body carries are produced inside this loop; enclosing carries
         // are its incoming immutable views. Neither waits for the whole owner.
-        if (to.kind === "element" && (to.id === ownerElementId ||
+        if (!precise&&to.kind === "element" && (to.id === ownerElementId ||
             targetIsOwnedByLoop(to.id) || targetIsOwnedByLoop(ownerElementId, to.id))) return;
         add({
           kind: "geometry",
@@ -2741,7 +2899,7 @@ export const buildTypedDependencyGraph = ({
             span: null, requiredness: guards.length ? "conditional" : "required",
             ...(guards.length ? { activation: { guards } } : {}) }, namespace);
         }
-        if (!targetIsOwnedByLoop(target.templateElementId)) deferredStageEdges.push({...demandMetadata(),
+        if (precise||!targetIsOwnedByLoop(target.templateElementId)) deferredStageEdges.push({...demandMetadata(),
           kind: "geometry",
           from,
           ownerId: target.templateElementId,
@@ -2754,7 +2912,7 @@ export const buildTypedDependencyGraph = ({
         if (target.index) addScalarProgramDependencies(from, target.index, guards, namespace);
         return;
       }
-      if (targetIsOwnedByLoop(target.statementId)) return;
+      if (!precise&&targetIsOwnedByLoop(target.statementId)) return;
       deferredStageEdges.push({...demandMetadata(),
         kind: "geometry",
         from,
@@ -2818,11 +2976,11 @@ export const buildTypedDependencyGraph = ({
         for (const dependency of geometryValueProgramDependencies(entry)) {
           const mergedGuards = [...guards, ...dependency.guards];
           if (dependency.kind === "scalar") {
-            addScalarProgramDependencies(from, dependency.expression, mergedGuards, namespace, loopCarryBindingIds,geometryScalarDependencyKind(dependency));
+            addScalarProgramDependencies(from, dependency.expression, mergedGuards, namespace, precise?new Set():loopCarryBindingIds,geometryScalarDependencyKind(dependency));
           } else if (dependency.kind === "collection") {
             addGeometryInputTargetDependency(from, dependency.target, mergedGuards, namespace);
           } else {
-            addProgramTargetDependency(from, dependency.target, mergedGuards, namespace, loopCarryBindingIds);
+            addProgramTargetDependency(from, dependency.target, mergedGuards, namespace, precise?new Set():loopCarryBindingIds);
           }
         }
         return;
@@ -2857,7 +3015,13 @@ export const buildTypedDependencyGraph = ({
       }
     }
     for (const carry of plan.geometryCarries ?? []) {
-      addImmutableGeometryCarryPlanDependencies(plan, ownerElementId, carry);
+      const call=moduleBindingOwnerById?.get(carry.bindingId);
+      moduleCarrySchedulingOwner=call;
+      try{addImmutableGeometryCarryPlanDependencies(plan,ownerElementId,carry);}finally{moduleCarrySchedulingOwner=undefined;}
+      if(call){
+        temporalCarryDemand=true;
+        try{addImmutableGeometryCarryPlanDependencies(plan,ownerElementId,carry,true);}finally{temporalCarryDemand=false;}
+      }
     }
   }
   for (const entry of geometryValueProgram ?? []) {
@@ -2887,6 +3051,44 @@ export const buildTypedDependencyGraph = ({
       }
     }
   }
+  // Recurrence reads enqueue a phase access, and the existing collection
+  // visitor follows that exact member/length through source descriptors.
+  // Identical accesses share phase roots, including self/mutual recurrence.
+  const processScalarCarryAccess=({read,initializer,next,carry,path}:(typeof pendingScalarCarryAccesses)[number])=>{
+    activeCarryAccessPath=path;
+    for(const [from,valueId,temporal] of [[initializer,carry.initializerValueId,false],[next,carry.nextValueId,true]] as const){
+      moduleCarryDemandOnly=!temporal;temporalCarryDemand=temporal;
+      try{
+        const span={start:0,end:0},placeholder:TypedScalarExpression={kind:"numberLiteral",span,value:0,type:{kind:"number"}};
+        for(const reference of referencesInSelectedCollections(placeholder,scalarCollectionsById,false,
+          (expression,activation)=>addScalarProgramDependencies(from,expression,activation?.guards??[],carry.bindingId),
+          (child,activation)=>addScalarCollectionRead(from,child,activation?.guards??[],carry.bindingId),{...read,valueId})){
+          if(reference.bindingId&&bindingAnalysis?.catalog.bindingsById.has(reference.bindingId))add({kind:"initializer",from,to:bindingEndpoint(bindingAnalysis,reference.bindingId),span:reference.span,
+            requiredness:reference.lazy?"conditional":"required",...(reference.activation?{activation:reference.activation}:{})},carry.bindingId);
+        }
+      }finally{moduleCarryDemandOnly=false;temporalCarryDemand=false;}
+    }
+  };
+  const processGeometryCarryAccess=({index,initializer,next,carry,path}:(typeof pendingGeometryCarryAccesses)[number])=>{
+    activeCarryAccessPath=path;
+    for(const [from,source,temporal] of [[initializer,carry.initializer,false],[next,carry.next,true]] as const){
+      moduleCarryDemandOnly=!temporal;temporalCarryDemand=temporal;
+      try{
+        if(source.kind==="value")addGeometryCollectionCarryRead(from,source.valueId,index,[],carry.bindingId);
+        const node=source.kind==="node"?source.node:geometryCollectionNodesByValueId?.get(source.valueId);
+        if(node){
+          const selected=index?.kind==="numberLiteral"?index.value:undefined;
+          addGeometryCollectionNodeDependencies(from,node,selected,[],carry.bindingId,index&&selected===undefined?indexSelector(from,carry.collectionValueId,null,index,carry.bindingId):undefined);
+        }
+      }finally{moduleCarryDemandOnly=false;temporalCarryDemand=false;}
+    }
+  };
+  let scalarCursor=0,geometryCursor=0;
+  while(scalarCursor<pendingScalarCarryAccesses.length||geometryCursor<pendingGeometryCarryAccesses.length){
+    if(scalarCursor<pendingScalarCarryAccesses.length)processScalarCarryAccess(pendingScalarCarryAccesses[scalarCursor++]!);
+    if(geometryCursor<pendingGeometryCarryAccesses.length)processGeometryCarryAccess(pendingGeometryCarryAccesses[geometryCursor++]!);
+  }
+  activeCarryAccessPath=new Map();
   for (const deferred of deferredGeometryValueEdges) {
     const to = geometryValueEndpointsByOccurrence.get(geometryValueOccurrenceKey(deferred.occurrence));
     if (!to) continue;
@@ -2897,6 +3099,9 @@ export const buildTypedDependencyGraph = ({
       span: deferred.span,
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
+      ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
+      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
@@ -2956,6 +3161,9 @@ export const buildTypedDependencyGraph = ({
       to:elementEndpoint(elementsById,producerLoop,elementStatementIndex.get(producerLoop)??0),
       span:null,requiredness:deferred.requiredness,
       ...(deferred.activation?{activation:deferred.activation}:{}),
+      ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
+      ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
+      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives?{demandIndexAlternatives:deferred.demandIndexAlternatives}:{}),
       ...(deferred.generatedOccurrenceDemands?{generatedOccurrenceDemands:deferred.generatedOccurrenceDemands.flatMap(request=>
         (deferred.demandIndexAlternatives??[[]]).map(requirements=>({...request,requirements})))}:{})
@@ -2970,6 +3178,9 @@ export const buildTypedDependencyGraph = ({
       kind: "geometry-property", from: deferred.from, to: paint, span: deferred.span,
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
+      ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
+      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
     add({
@@ -2980,6 +3191,9 @@ export const buildTypedDependencyGraph = ({
       span: deferred.span,
       requiredness: deferred.requiredness,
       ...(deferred.activation ? { activation: deferred.activation } : {}),
+      ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
+      ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
+      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
@@ -3491,6 +3705,12 @@ export const buildTypedDependencyGraph = ({
     }
   }
 
+  for(const edge of edges){
+    if(edge.from.kind==="binding"&&phaseByBinding.has(edge.from.id)&&!edge.moduleCarrySchedulingOwner){
+      const owner=moduleBindingOwnerById?.get(edge.from.id);
+      if(owner)edge.moduleCarrySchedulingOwner=owner;
+    }
+  }
   directByEndpointId.clear();
   reverseByEndpointId.clear();
   for (const edge of edges) {
@@ -3499,7 +3719,7 @@ export const buildTypedDependencyGraph = ({
     // explicit calculation-only request will transport this role separately.
     if (edge.moduleCompletion !== undefined)
       Object.defineProperty(edge, "moduleCompletion", { value: edge.moduleCompletion, enumerable: false });
-    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands","generatedSelectionStage"] as const)
+    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands","generatedSelectionStage","moduleCarrySchedulingOwner"] as const)
       if(edge[field]!==undefined)Object.defineProperty(edge,field,{value:edge[field],enumerable:false});
     const direct = directByEndpointId.get(endpointId(edge.from)) ?? [];
     direct.push(edge); directByEndpointId.set(endpointId(edge.from), direct);
@@ -3530,6 +3750,8 @@ export const buildTypedDependencyGraph = ({
     Object.defineProperty(result, "scalarCollectionOccurrences", { value: scalarCollectionsById });
   if(moduleOccurrenceOwnedEndpoints.size)
     Object.defineProperty(result,"moduleOccurrenceOwnedEndpoints",{value:moduleOccurrenceOwnedEndpoints});
+  if(temporalEdges.length)Object.defineProperty(result,"temporalCarryDemandEdges",{value:temporalEdges});
+  if(moduleCarryPhases.length)Object.defineProperty(result,"moduleCarryPhases",{value:moduleCarryPhases});
   if(moduleBindingOwnerById?.size)
     Object.defineProperty(result,"moduleBindingOwnerById",{value:moduleBindingOwnerById});
   return result;

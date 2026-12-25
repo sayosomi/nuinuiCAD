@@ -9,6 +9,7 @@ import {
   typedGeometryStageEndpointId,
   walkTypedDependencyPrerequisites,
   type ModuleDemandIndex,
+  type ModuleCarryPhase,
   type ModuleGeneratedOccurrenceDemand,
   type TypedDependencyBranchSelection,
   type TypedDependencyEdge,
@@ -52,6 +53,7 @@ export const moduleDemandScope = (
 export type ModuleDemandWire = {
   sparseInstanceIds: readonly ElementId[];
   bindingOwners: readonly { bindingId: string; instanceId: ElementId }[];
+  carryPhases:readonly ModuleCarryPhase[];
 };
 
 export const moduleDemandWireFor = (
@@ -61,7 +63,7 @@ export const moduleDemandWireFor = (
 ): ModuleDemandWire | null => {
   const sparse=moduleDemandScope(snapshots,calculationOnlyIds);
   if(!sparse)return null;
-  return {sparseInstanceIds:[...sparse],
+  return {sparseInstanceIds:[...sparse],carryPhases:(graph.moduleCarryPhases??[]).filter(phase=>sparse.has(phase.instanceId)),
     bindingOwners:[...(graph.moduleBindingOwnerById??[])].flatMap(([bindingId,instanceId])=>
       sparse.has(instanceId)?[{bindingId,instanceId}]:[])};
 };
@@ -110,6 +112,24 @@ export type ModuleDemandProjection = {
 /** Forward dependency projection only: no new resolver, evaluator, scheduling
  * order, or eager execution. The compiler's full graph remains the static
  * validation graph for both demanded and unused branches. */
+const temporalGraphCache=new WeakMap<TypedDependencyGraph,TypedDependencyGraph>();
+export const moduleDemandGraphWithTemporal=(graph:TypedDependencyGraph):TypedDependencyGraph=>{
+  const cached=temporalGraphCache.get(graph);if(cached)return cached;
+  // Recurrence edges extend demand adjacency only, not the static SCC or
+  // evaluator readiness graph. The same canonical forward walker owns both.
+  if(graph.temporalCarryDemandEdges?.length){
+    const direct=new Map(graph.directByEndpointId),reverse=new Map(graph.reverseByEndpointId);
+    for(const edge of graph.temporalCarryDemandEdges){
+      const from=typedDependencyEndpointId(edge.from),to=typedDependencyEndpointId(edge.to);
+      direct.set(from,[...(direct.get(from)??[]),edge]);reverse.set(to,[...(reverse.get(to)??[]),edge]);
+    }
+    const combined={...graph,edges:[...graph.edges,...graph.temporalCarryDemandEdges],directByEndpointId:direct,reverseByEndpointId:reverse,
+      moduleBindingOwnerById:graph.moduleBindingOwnerById,moduleCarryPhases:graph.moduleCarryPhases};
+    temporalGraphCache.set(graph,combined);return combined;
+  }
+  return graph;
+};
+
 export const projectModuleDemand = (
   graph: TypedDependencyGraph,
   snapshots: readonly ModuleMaterializationSnapshot[],
@@ -117,10 +137,13 @@ export const projectModuleDemand = (
   seeds: readonly string[],
   branchSelections: TypedDependencyBranchSelection = new Map(),
   indexSelections: ReadonlyMap<string,number> = new Map(),
-  knownLeafEndpointIds:ReadonlySet<string>=new Set()
+  knownLeafEndpointIds:ReadonlySet<string>=new Set(),
+  includeTemporalCarry=false,
+  expandGenerated=true
 ): ModuleDemandProjection => {
   const sparse = moduleDemandScope(snapshots, calculationOnlyIds);
   if (!sparse) return {status:"unproved-scope"};
+  graph=moduleDemandGraphWithTemporal(graph);
   for(const endpointId of seeds) {
     if(knownLeafEndpointIds.has(endpointId)||graph.directByEndpointId.has(endpointId)||graph.reverseByEndpointId.has(endpointId)||
       (endpointId.startsWith("binding:")&&graph.moduleBindingOwnerById?.has(endpointId.slice("binding:".length))))continue;
@@ -151,7 +174,7 @@ export const projectModuleDemand = (
   }
   const demandedSeeds=new Set(seeds);
   const decide=(edge:TypedDependencyEdge):"follow"|"skip"|"reject"=>{
-    if(edge.generatedSelectionStage)return "skip";
+    if(edge.generatedSelectionStage||edge.temporalCarryDemand&&!includeTemporalCarry||edge.moduleCarrySchedulingOwner&&sparse.has(edge.moduleCarrySchedulingOwner))return "skip";
     const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
     if(isSparseCompletion){
       if(!typedDependencyEdgeIsActive(edge,branchSelections))return "skip";
@@ -205,7 +228,7 @@ export const projectModuleDemand = (
   // Selected generated templates join the same canonical stage graph. The
   // concrete iteration ordinal travels with the request; sibling templates
   // and other iterations are not roots of this projection.
-  while(walk.status==="reached") {
+  while(expandGenerated&&walk.status==="reached") {
     let changed=false;
     for(const request of generatedOccurrenceDemands) {
       const endpointId=typedGeometryStageEndpointId(request.templateElementId,request.stagePath);

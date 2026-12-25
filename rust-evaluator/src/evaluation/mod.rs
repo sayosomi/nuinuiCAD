@@ -6249,6 +6249,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             // binder from the existing loop runtime. Compose only their
             // selected external prerequisites before entering that scheduler.
             if let Some(graph) = conditional_dependency_graph.as_ref() {
+                let mut registered = module_demand_execution.as_mut().is_some_and(|demand| {
+                    demand.register_carry_frames(&id, prepared_iterations.iteration_values.len())
+                });
+                if registered {
+                    refresh_module_demand!();
+                }
                 let iteration_binding = scalar_mutation_resolver
                     .as_ref()
                     .and_then(|resolver| resolver.for_group_iteration_binding_id(&id))
@@ -6256,7 +6262,118 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .unwrap_or_else(|| format!("binding:iteration:{id}"));
                 while let Some(demand) = module_demand_execution.as_ref() {
                     let pending = demand.pending_frame_controllers(&id);
-                    let mut changed = false;
+                    let pending_indices_for_frame = demand.pending_frame_indices(&id);
+                    let seed_controllers = demand.pending_seed_controllers(&id);
+                    let seed_indices = demand.pending_seed_indices(&id);
+                    let mut changed = registered;
+                    registered = false;
+                    if let Some(base) = scalar_mutation_resolver
+                        .as_ref()
+                        .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                        .or_else(|| {
+                            scalar_binding_resolver
+                                .as_ref()
+                                .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                        })
+                    {
+                        for selector in seed_indices {
+                            let value = evaluate_scalar_expression_with_document_resolver(
+                                &selector.expression,
+                                base,
+                                &state,
+                            );
+                            if let ScalarEvaluation::Ok {
+                                value: ScalarValue::Number(value),
+                                ..
+                            } = value
+                            {
+                                if selector.accepts(value)
+                                    && !conditional_branch_selections
+                                        .contains_key(&selector.fact_key())
+                                {
+                                    conditional_branch_selections
+                                        .insert(selector.fact_key(), format!("{value}"));
+                                    changed = true;
+                                }
+                            }
+                        }
+                        for candidate in graph.controller_candidates(&conditional_branch_selections)
+                        {
+                            if !seed_controllers.contains(&candidate.controller_id)
+                                || conditional_branch_selections
+                                    .contains_key(&candidate.controller_id)
+                            {
+                                continue;
+                            }
+                            let Some(expression) = candidate.expression else {
+                                continue;
+                            };
+                            let value = evaluate_scalar_expression_with_document_resolver(
+                                expression, base, &state,
+                            );
+                            if let ScalarEvaluation::Ok { r#type, value } = value {
+                                let branches =
+                                    candidate.branches.iter().cloned().collect::<HashSet<_>>();
+                                if let Some(branch) =
+                                    branch_for_controller_value(&value, &r#type, &branches)
+                                {
+                                    conditional_branch_selections
+                                        .insert(candidate.controller_id, branch);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    for (ordinal, selector) in pending_indices_for_frame {
+                        if module_demand_execution.as_ref().is_some_and(|demand| {
+                            demand.is_carry_controller_source(&id, &selector.source_endpoint_id)
+                        }) {
+                            continue;
+                        }
+                        let Some(value) =
+                            prepared_iterations.iteration_values.get(ordinal).copied()
+                        else {
+                            continue;
+                        };
+                        let base = scalar_mutation_resolver
+                            .as_ref()
+                            .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                            .or_else(|| {
+                                scalar_binding_resolver
+                                    .as_ref()
+                                    .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                            });
+                        let Some(base) = base else {
+                            continue;
+                        };
+                        let variables = [serde_json::json!({"value":value})];
+                        let binding_ids = [iteration_binding.clone()];
+                        let overrides = [prepared_iterations
+                            .iteration_value_overrides
+                            .get(ordinal)
+                            .cloned()
+                            .unwrap_or(None)];
+                        let frame=for_group::IterationScalarBindingResolver::from_exact_iteration_bindings(base,&variables,&binding_ids,&overrides);
+                        if let ScalarEvaluation::Ok {
+                            value: ScalarValue::Number(value),
+                            ..
+                        } = evaluate_scalar_expression_with_document_resolver(
+                            &selector.expression,
+                            &frame,
+                            &state,
+                        ) {
+                            if selector.accepts(value) {
+                                if let Some(demand) = module_demand_execution.as_mut() {
+                                    changed |= demand.record_frame_selection(
+                                        &id,
+                                        ordinal,
+                                        selector.fact_key(),
+                                        format!("{value}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     for (ordinal, controller_id) in pending {
                         let Some(value) =
                             prepared_iterations.iteration_values.get(ordinal).copied()
@@ -6278,6 +6395,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         else {
                             continue;
                         };
+                        if demand.is_carry_controller_source(&id, &candidate.source_endpoint_id) {
+                            continue;
+                        }
                         let Some(expression) = candidate.expression else {
                             continue;
                         };
@@ -6362,6 +6482,25 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 }
             }
 
+            if let Some(prerequisites) = module_demand_execution
+                .as_ref()
+                .and_then(|demand| demand.carry_seed_prerequisites(&id))
+            {
+                let ready = pending_indices
+                    .iter()
+                    .copied()
+                    .filter(|index| {
+                        element_id(&state.elements[*index])
+                            .is_some_and(|id| prerequisites.contains(&id))
+                    })
+                    .collect::<Vec<_>>();
+                if !ready.is_empty() {
+                    pending_indices.retain(|index| !ready.contains(index));
+                    pending_indices.insert(0, index);
+                    pending_indices.splice(0..0, ready);
+                    continue 'elements;
+                }
+            }
             if scalar_mutation_resolver
                 .as_ref()
                 .is_some_and(|resolver| resolver.has_for_group_owner(&id))
@@ -6418,6 +6557,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         &mut state,
                     )
                     .expect("validated forGroup scheduler must not mutate an iteration binding");
+                // A real frame discovered a recurrence controller. Do not
+                // publish partial carry state. Re-enter the existing scheduler
+                // once the selected prerequisites have joined demand.
+                if outcome == ForGroupExecutionRunOutcome::Stopped
+                    && module_demand_execution
+                        .as_ref()
+                        .is_some_and(|demand| demand.has_frame_receipts())
+                {
+                    pending_indices.insert(0, index);
+                    continue 'elements;
+                }
                 resolver.commit_for_group_environment(&environment);
                 if let Some(batch) = module_loop_inspection_batch.as_mut() {
                     if let Some(group) = runtime.sibling_inspection.take() {
