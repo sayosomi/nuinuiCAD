@@ -354,7 +354,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const values=kind==="ordinary"?["A","B"]:["A","L"];
     const raw=ordinaryConstructionFixture(form,false);
     const order=reverse?[1,0]:[0,1];
-    await setupNative(raw,raw.indexOf("<?>",raw.indexOf(" Work")),"<?>",async({doc,editor,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo,acknowledge})=>{
+    await setupNative(raw,raw.indexOf("<?>",raw.indexOf(" Work")),"<?>",async({doc,editor,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo,acknowledge})=>{
       let expected=raw,previous=-1;
       for(let step=0;step<2;step++){
         const ordinal=order[step]!;
@@ -363,9 +363,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const anchor=doc.positionAt(from),active=doc.positionAt(from+3);
         Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
         await currentDraftAt(from);await acknowledge();
-        const idle=pickListenerCount();await run();
-        const req=await vi.waitFor(()=>{
-          const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const idle=pickListenerCount();
+        const req=await runAndWaitForPickStart().then(m=>{
           if(!m?.graphSnapshot||m.requestId===previous)throw Error("Missing current construction draft");return m;
         });
         previous=req.requestId;
@@ -390,13 +389,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const key=kind==="ordinary"?"start":"axis1";
     const raw=ordinaryConstructionFixture(form,false);
     const from=raw.indexOf(key+":A",raw.indexOf(" Work"))+key.length+1;
-    await setupNative(raw,from,"A",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
+    await setupNative(raw,from,"A",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,rust,undo})=>{
       const graph=await currentDraftAt(from);
       const {ordinaryConstructionDraftSource,queryDslReferencePickTarget}=await import("@nuinuicad/nui-language");
       const target=queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:graph.sourceRevision},position:from,semantic:graph});
       expect(target).toBeDefined();expect(ordinaryConstructionDraftSource(graph.compiled,target!)).toMatchObject({label:key,state:"occupied"});
-      const idle=pickListenerCount();await run();
-      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+      const idle=pickListenerCount();
+      const request=await runAndWaitForPickStart().then(m=>{
         if(!m?.graphSnapshot)throw Error("Missing Pick on occupied argument");return m;});
       const pick=request.graphSnapshot!.result;
       const selected=pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");
@@ -498,9 +497,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const form=draft?"point Work=offset(from:<?>,dx:3,dy:2)":"point Work=offset(from:A,dx:3,dy:2)";
     const raw=ordinaryOccurrenceFixture(form,"module").replace("point C=coordinate(x:dx+0,y:20)","if(dx < 40) {\npoint C=coordinate(x:dx+0,y:20)\n}").replace("line Upper=segment(start:C,end:D)","line Upper=segment(start:(dx,20),end:D)").replace("arc Circle3=arc(center:C,","arc Circle3=arc(center:(dx,20),");
     const old=draft?"<?>":"A",from=raw.indexOf("from:"+old,raw.indexOf(" Work"))+5;
-    await setupNative(raw,from,old,async({run,replies,patches,doc})=>{
-      await run();
-      const message=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,from,old,async({runAndWaitForPickStart,patches,doc})=>{
+      const message=await runAndWaitForPickStart().then(m=>{
         if(!m?.graphSnapshot)throw Error("Missing shared construction Pick");return m;});
       expect(message.graphSnapshot!.result.candidateReferences).toContainEqual({base:"A"});
       expect(message.graphSnapshot!.result.candidateReferences).not.toContainEqual({base:"C"});

@@ -63,14 +63,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "line Work=mirrorCopy(axis1:A,axis2:B,baseLines:[Seed])","point Keep=coordinate(x:99,y:8)",
         "}","example {","instance First=Part(dx:0)","instance Other=Part(dx:40)","instance Saved=lib::Mark()","}"].join("\n");
       const from=raw.indexOf("[Seed]"),selected="[Seed, Seam::Extra]";
-      await setupNative(raw,from,"[Seed]",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(raw,from,"[Seed]",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
         const compiled=await currentCompleted(raw),options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
         const {evaluateElements}=await import("../../src/geometry/evaluate"),{equalFinite}=await import("../../src/geometry/staticSegmentMoveEvidence");
         const reference=evaluateElements(compiled.document.elements,options),native=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,options));
         expect(native.errors).toEqual([]);
         expect(equalFinite(reference.computedGeometryValues,native.computedGeometryValues)).toBe(false);
-        const idle=pickListenerCount();await run();
-        const pick=await vi.waitFor(()=>{const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing mirror list Pick");return result;});
+        const idle=pickListenerCount();
+        const pick=await runAndWaitForPickStart().then(publication=>{const result=publication.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing mirror list Pick");return result;});
         const refs=["Seed","Seam::Extra"].map(name=>pick.candidateReferences.find(ref=>sourceReferenceText(ref,true)===name));
         expect(refs.every(Boolean)).toBe(true);
         const retired=waitForPickRetirement(idle);await emit(pick);
@@ -114,13 +114,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "point Reader=from(source:Work#end)","point Keep=coordinate(x:99,y:8)",
         "}","example {","instance First=Part(dx:0)","instance Other=Part(dx:80)",...(saved?["instance Saved=lib::Mark()"]:[]),"}"].join("\n");
       const from=raw.indexOf("end:B")+4;
-      await setupNative(raw,from,"B",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(raw,from,"B",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
         const compiled=await currentCompleted(raw);
         expect(compiled.runtimeTransformationRecipes?.length).toBeGreaterThan(0);
         const old=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
         expect(old.errors).toEqual([]);
-        const idle=pickListenerCount();await run();
-        const pick=await vi.waitFor(()=>{const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing recipe-bearing ordinary Pick");return result;});
+        const idle=pickListenerCount();
+        const pick=await runAndWaitForPickStart().then(publication=>{const result=publication.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing recipe-bearing ordinary Pick");return result;});
         const ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="D");expect(ref).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
         const expected=raw.slice(0,from)+"D"+raw.slice(from+1);expect(doc.getText()).toBe(expected);expect(patches).toEqual([{from,to:from+1,text:"D"}]);
@@ -166,12 +166,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "point Reader=from(source:Work#end)","point Keep=coordinate(x:99,y:8)",
         "}","example {","instance First=Part(dx:0)","instance Other=Part(dx:80)",...(saved?["instance Saved=lib::Mark()"]:[]),"}"].join("\n");
       const from=raw.indexOf("<?>");
-      await setupNative(raw,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+      await setupNative(raw,from,"<?>",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
         const draft=await currentDraftAt(from),lang=await import("@nuinuicad/nui-language");
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:raw,sourceRevision:draft.compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled:draft.compiled,sourceRevision:draft.compiled.spans.sourceMap.sourceRevision}});
         expect(target&&lang.ordinaryConstructionDraftSource(draft.compiled,target)).toMatchObject({label:"end"});
-        const idle=pickListenerCount();await run();
-        const pick=await vi.waitFor(()=>{const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing recipe-bearing draft Pick");return result;});
+        const idle=pickListenerCount();
+        const pick=await runAndWaitForPickStart().then(publication=>{const result=publication.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing recipe-bearing draft Pick");return result;});
         const ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="D");expect(ref).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(pick);
         const original=mocks.evaluateRust;let forged=false;
@@ -206,7 +206,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "move [Work, Spare](from:A,to:C)","point Reader=from(source:Work#end)","point ExtraReader=from(source:Spare#end)",
         "point Keep=coordinate(x:99,y:8)","}","example {","instance First=Part(dx:0)","instance Other=Part(dx:80)",...(saved?["instance Saved=lib::Mark()"]:[]),"}"].join("\n");
       const first=order==="reverse"?raw.lastIndexOf("<?>"):raw.indexOf("<?>");
-      await setupNative(raw,first,"<?>",async({doc,editor,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo,acknowledge})=>{
+      await setupNative(raw,first,"<?>",async({doc,editor,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo,acknowledge})=>{
         let text=raw,previous:number|undefined;
         const edits=order==="single"?[["Work","D"]]:order==="reverse"?[["Spare","E"],["Work","D"]]:[["Work","D"],["Spare","E"]];
         for(const [name,replacement] of edits){
@@ -215,8 +215,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           await acknowledge();const draft=await currentDraftAt(from);
           const projected=draft.compiled.unassignedReferenceDraft!.compiled;
           expect(projected.document?.elements.filter(element=>["Work","Spare","Reader","ExtraReader"].includes(element.name))).toEqual([]);
-          const idle=pickListenerCount();await run();
-          const req=await vi.waitFor(()=>{const m=replies().findLast(message=>message.type==="referencePickStartRequest");if(m?.requestId===previous||m?.graphSnapshot?.result.status!=="started")throw Error("Missing multi-target recipe draft Pick");return m;});
+          const idle=pickListenerCount();
+          const req=await runAndWaitForPickStart().then(m=>{if(m?.requestId===previous||m?.graphSnapshot?.result.status!=="started")throw Error("Missing multi-target recipe draft Pick");return m;});
           previous=req.requestId;
           const pick=req.graphSnapshot!.result,ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)===replacement);expect(ref).toBeDefined();
           const retired=waitForPickRetirement(idle);await emit(pick);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[ref!]});await retired;
@@ -237,9 +237,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         `point C=coordinate(x:${tiny?"0.00000000104":"0.00000001"},y:0)`,"line Work=segment(start:A,end:B)",
         "point Keep=coordinate(x:99,y:8)","export { Keep }","}","example {","instance First=Part()","instance Other=Part()","instance Saved=lib::Mark()","}"].join("\n");
       const from=raw.indexOf("end:B")+4;
-      await setupNative(raw,from,"B",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted,undo})=>{
-        const idle=pickListenerCount();await run();
-        const pick=await vi.waitFor(()=>{const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing Pick");return result;});
+      await setupNative(raw,from,"B",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted,undo})=>{
+        const idle=pickListenerCount();
+        const pick=await runAndWaitForPickStart().then(publication=>{const result=publication.graphSnapshot?.result;if(result?.status!=="started")throw Error("Missing Pick");return result;});
         const ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="C");expect(ref).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(pick);
         const original=mocks.evaluateRust;let calls=0,forged=false;
@@ -384,8 +384,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line L=segment(start:(0,0),end:(10,0))","line R=segment(start:(0,20),end:(10,20))","move [L](from:A,to:B)",
       "point Keep=coordinate(x:99,y:8)","}","example {","instance First=Part()","instance Other=Part()","instance Saved=lib::Mark()","}"].join("\n");
     const from=raw.indexOf("[L]");
-    await setupNative(raw,from,"[L]",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,savedPath})=>{
-      const idle=pickListenerCount();await run();const req=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(m?.graphSnapshot?.result.status!=="started")throw Error("No completed stage header Pick");return m;});
+    await setupNative(raw,from,"[L]",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,rust,savedPath})=>{
+      const idle=pickListenerCount();const req=await runAndWaitForPickStart().then(m=>{if(m?.graphSnapshot?.result.status!=="started")throw Error("No completed stage header Pick");return m;});
       const pick=req.graphSnapshot!.result,ref=pick.candidateReferences.find(candidate=>sourceReferenceText(candidate,true)==="R");expect(ref).toBeDefined();
       const retired=waitForPickRetirement(idle);await emit(pick);
       const original=mocks.evaluateRust;let calls=0,exercised=false;
@@ -569,7 +569,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       form, ...(kind === "polyline" && saved ? ["point Reader=onLine(from:Work#start,distance:1)"] : []),
       "point Keep=coordinate(x:17,y:19)"].join("\n");
     await setupNative(raw, reverse ? raw.lastIndexOf("<?>") : raw.indexOf("<?>"), "<?>", async ({
-      doc, editor, run, replies, emit, patches, pickListenerCount, waitForPickRetirement, currentDraftAt,
+      doc, editor, runAndWaitForPickStart, emit, patches, pickListenerCount, waitForPickRetirement, currentDraftAt,
       acknowledge, currentCompleted, rust, undo
     }) => {
       const { queryDslReferencePickTarget } = await import("@nuinuicad/nui-language");
@@ -616,9 +616,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(query(from + 1, { ...compiled, graphUnassignedReferenceTargets: new Map([[index, changed]]) })).toBeNull();
         }
         const idle = pickListenerCount();
-        await run();
-        const request = await vi.waitFor(() => {
-          const latest = replies().findLast(message => message.type === "referencePickStartRequest");
+        const request = await runAndWaitForPickStart().then(latest=>{
           if (!latest?.graphSnapshot || latest.requestId === previous) throw Error("Missing structured member Pick");
           return latest;
         });
@@ -697,12 +695,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       partial ? form : form.replace("<?>", first), "point Keep=coordinate(x:17,y:19)",
       ...(mode === "reader" ? ["point Reader=onLine(from:Work#start,distance:1)"] : [])].join("\n");
     await setupNative(raw, raw.indexOf("<?>"), "<?>", async ({
-      doc, run, replies, emit, patches, pickListenerCount, waitForPickRetirement, rust, host, savedPath
+      doc, runAndWaitForPickStart, emit, patches, pickListenerCount, waitForPickRetirement, rust, host, savedPath
     }) => {
       const idle = pickListenerCount();
-      await run();
-      const pick = await vi.waitFor(() => {
-        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+      const pick = await runAndWaitForPickStart().then(publication=>{
+        const result = publication.graphSnapshot?.result;
         if (result?.status !== "started") throw Error("Missing structured Pick");
         return result;
       });
@@ -797,14 +794,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const chosen=key==="knot"?["New"]:key==="polyline"?mode==="shorter"?["A","B"]:["A",mode==="noop"?"Mid":"New","B"]:["Seed","Third"];
     const from=raw.indexOf(old,raw.indexOf(" Work"));
     expect(from).toBeGreaterThan(0);
-    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted,savedPath})=>{
+    await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted,savedPath})=>{
       const compiled=await currentCompleted(raw);
       const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
       expect(evaluation.errors).toEqual([]);
       const idle=pickListenerCount();
-      await run();
-      const request=await vi.waitFor(()=>{
-        const result=replies().findLast(message=>message.type==="referencePickStartRequest");
+      const request=await runAndWaitForPickStart().then(result=>{
         if(!result)throw Error("Missing completed structured Pick: "+JSON.stringify(mocks.showErrorMessage.mock.calls));
         return result;
       });
@@ -874,14 +869,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const chosen=key==="knot"?["New"]:key==="polyline"?["A","New","B"]:["Seed","Third"];
     const from=raw.indexOf(old,raw.indexOf(" Work"));
     expect(from).toBeGreaterThan(0);
-    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted})=>{
+    await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,rust,undo,currentCompleted})=>{
       const compiled=await currentCompleted(raw);
       const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
       expect(evaluation.errors).toEqual([]);
       const idle=pickListenerCount();
-      await run();
-      const request=await vi.waitFor(()=>{
-        const result=replies().findLast(message=>message.type==="referencePickStartRequest");
+      const request=await runAndWaitForPickStart().then(result=>{
         if(!result)throw Error("Missing scoped structured Pick");
         return result;
       });
@@ -940,12 +933,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const expected=raw.replace("      Base,\n","      Extract.top_line,\n      face::head_dart_upper.upper,\n      Extract.side_lower_line,\n      face::Other,\n");
     const library="nui 1\nexport module Panel(value:number) {\n point P=coordinate(x:value,y:0)\n}";
     const from=raw.indexOf("Base,",raw.indexOf("baseLines:"));
-    await setupNative(raw,from,"Base",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,host,undo})=>{
+    await setupNative(raw,from,"Base",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,host,undo})=>{
       const idle=pickListenerCount();
       const verify=trackMock(vi.spyOn(host,"verifyOccupiedConstructionReferencePickCompletion"));
-      await run();
-      const pick=await vi.waitFor(()=>{
-        const result=replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;
+      const pick=await runAndWaitForPickStart().then(publication=>{
+        const result=publication.graphSnapshot?.result;
         if(result?.status!=="started")throw Error("Missing generated Member Pick");
         return result;
       });
@@ -968,11 +960,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:40,y:0)","if(false) {", "point C=coordinate(x:15,y:7)", "}",
       kind==="ordinary"?"point Work=offset(from:A,dx:3,dy:2)":"line Work=polyline(points:[A, B])"].join("\n");
     const old=kind==="ordinary"?"A":"[A, B]", from=raw.indexOf(old,raw.indexOf(" Work"));
-    await setupNative(raw,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted})=>{
+    await setupNative(raw,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,rust,currentCompleted})=>{
       const compiled=await currentCompleted(raw);
       const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
-      const idle=pickListenerCount(); await run();
-      const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest"); if(!m)throw Error("Missing Pick");return m;});
+      const idle=pickListenerCount();
+      const request=await runAndWaitForPickStart().then(m=>{if(!m)throw Error("Missing Pick");return m;});
       expect(request.graphSnapshot?.localCompletedFrame).toBeDefined();
       expect(evaluation.computedGeometry.has(compiled.document.elements.find(e=>e.name==="C")!.id)).toBe(false);
       const pick=request.graphSnapshot!.result;
