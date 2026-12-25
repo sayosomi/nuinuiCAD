@@ -1,6 +1,6 @@
 import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration,requiredRevealCopySourceHostCases,verifyRevealCopySourceHostRegistration,requiredRevealLifecycleHostCases,verifyRevealLifecycleHostRegistration,verifyImmutableGeometryRevealHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
-import { proveIntegratedRevealCopy,provePrivateAndLayerPlacement } from "../../test/revealCopyIntegratedFixture";
+import { proveIntegratedRevealCopy,provePrivateAndLayerPlacement,proveSavedGeneratedPublicCopy } from "../../test/revealCopyIntegratedFixture";
 import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity,proveRetainedRootPublicCopy,proveBuiltinEndpointCopy } from "../../test/revealCopyRuntimeOwnershipProof";
 import { afterAll, describe, expect, it } from "vitest";
 import { withRegisteredHostProof } from "../../test/registeredHostProof";
@@ -36,7 +36,7 @@ type Stage=2|3|4|5|6|7;
 type Disposition=(
   |{status:"migration-needed";stage:Stage;reason:string;issue:2947}
   |{status:"not-applicable";reason:string}
-  |{status:"known-unsupported";reason:string;issue:3025|3027;evidence:string}
+  |{status:"known-unsupported";reason:string;issue:3027;evidence:string}
   |{status:"existing-proof";reason:string;evidence:string}
   |{status:"registered-proof";reason:string;evidence:string}
 )&{partialEvidence?:readonly string[]};
@@ -198,7 +198,7 @@ const conditionDispositions={
   selectionChanged:crossCondition(conditions.selectionChanged),cancellation:crossCondition(conditions.cancellation),
   multiplePlacements:placementOnly(conditions.multiplePlacements),unplaced:placementOnly(conditions.unplaced),
   privateMember:crossCondition(conditions.privateMember),
-  importedGeneratedPublicCopy:cells(proved("combined-real-runtime","Exact imported generated part Reveal."),proved("combined-real-runtime","Exact placed imported generated part."),proved("combined-real-runtime","Legal public reference and endpoint."),{status:"known-unsupported",issue:3025,evidence:"combined-real-runtime",reason:"Existing copy availability gap, outside #2947 supported-position migration; observed no candidate."})
+  importedGeneratedPublicCopy:cells(proved("combined-real-runtime","Exact imported generated part Reveal."),proved("combined-real-runtime","Exact placed imported generated part."),proved("combined-real-runtime","Legal public reference and endpoint."),proved("combined-real-runtime","Exact public generated alias and endpoints round-trip to the selected call occurrence."))
 } satisfies Record<keyof typeof conditions,Row["operations"]>;
 const conditionRows:Row[]=Object.entries(conditions).map(([id,shape])=>({id:"condition."+id,shape,operations:conditionDispositions[id as keyof typeof conditions]}));
 const baselineRows:Row[]=[
@@ -870,7 +870,7 @@ const proofCases=[
   {id:"retired-mutation-syntax",roles:authoredInventory().filter(row=>row.id.startsWith("argument.mutation.")).flatMap(row=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>"authored."+row.id+"/"+operation)),run:()=>{for(const [,form] of retiredMutationForms){
     expect(parseDslCallStatement(form).diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"malformed-transformation-target"})]));
   }}},
-  {id:"combined-real-runtime",roles:[...["rootVsExample","generatedPart","endpoint","processingStage","savedGraph","multipleInstances","importedGeneratedPublicCopy"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),"condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"],run:proveIntegratedRevealCopy},
+  {id:"combined-real-runtime",roles:[...["rootVsExample","generatedPart","endpoint","processingStage","savedGraph","multipleInstances","importedGeneratedPublicCopy"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),"condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"],run:async()=>{await proveIntegratedRevealCopy();await proveSavedGeneratedPublicCopy();}},
   {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
     "cadElement.materializedPath/canvasReveal","computed.offsetLine/canvasReveal"],run:proveGeneratedRuntimeStageOwnership},
   {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal",

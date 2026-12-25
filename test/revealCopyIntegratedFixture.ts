@@ -37,25 +37,31 @@ export const integratedRevealSource=[
  "example {","namespace Face {","point Tip=coordinate(x:90,y:80)","point Use=offset(from:Tip,dx:0,dy:1)","}","}"
 ].join("\n");
 const rootId=documentIdFromHost("file:///integrated-reveal/root.nui"),libraryId=documentIdFromHost("file:///integrated-reveal/lib.nui");
-export const compileIntegratedReveal=async(text=integratedRevealSource)=>{
+const integratedGraph=async(text:string,library:string)=>{
  const source={kind:"root-current" as const,documentId:rootId,normalizedSource:text,sourceRevision:8};
  const graph=await buildMultiDocumentImportGraph({root:source,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
   loader:{loadSavedDependency:async()=>({status:"loaded" as const,snapshot:{kind:"dependency-saved" as const,documentId:libraryId,
-   normalizedSource:integratedRevealLibrary,savedSourceFingerprint:savedSourceFingerprintFromHost(integratedRevealLibrary)}})}});
+   normalizedSource:library,savedSourceFingerprint:savedSourceFingerprintFromHost(library)}})}});
+ return {source,graph,semantics:analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true})};
+};
+export const compileIntegratedReveal=async(text=integratedRevealSource,library=integratedRevealLibrary)=>{
+ const {source,graph,semantics}=await integratedGraph(text,library);
  const artifact=graph.nodes.get(rootId)!.artifact;
  const compiled=compileDslDocument(text,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:8,
-   stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+   stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,semantics)});
  expect(compiled.diagnostics).toEqual([]);
  if(!isLastGoodDslDocument(compiled))throw Error("Expected complete integrated source");
  return{source,compiled};
 };
-const provePastedReference=async(choice:string,expectedId:string,compiled:Awaited<ReturnType<typeof compileIntegratedReveal>>["compiled"],example=false)=>{
+const provePastedReference=async(choice:string,expectedId:string,compiled:Awaited<ReturnType<typeof compileIntegratedReveal>>["compiled"],example=false,
+ fixture?:{text:string;library:string;rust:ReturnType<typeof createRustStdioParityClient>;expected:import("../src/types/geometry").ComputedGeometry})=>{
  const endpoint=choice.endsWith("#start")?"start":choice.endsWith("#end")?"end":undefined;
  const line=example||endpoint?"point PasteProof=offset(from: "+choice+",dx:0,dy:0)":"path PasteProof=from(source: "+choice+")";
- const anchor=example?integratedRevealSource.indexOf("\n}\n}",integratedRevealSource.indexOf("point Use=offset(from:Tip")):integratedRevealSource.indexOf("\nexample {");
+ const text=fixture?.text??integratedRevealSource;
+ const anchor=example?text.indexOf("\n}\n}",text.indexOf("point Use=offset(from:Tip")):text.indexOf("\nexample {");
  expect(anchor).toBeGreaterThan(0);
- const modified=integratedRevealSource.slice(0,anchor)+"\n"+line+integratedRevealSource.slice(anchor);
- const rerun=await compileIntegratedReveal(modified);
+ const modified=text.slice(0,anchor)+"\n"+line+text.slice(anchor);
+ const rerun=await compileIntegratedReveal(modified,fixture?.library);
  const position=modified.indexOf(choice,anchor+line.indexOf(choice));
  expect(position).toBeGreaterThan(anchor);
  const query=queryDslCanvasRevealSourceTarget({source:rerun.source,compiled:rerun.compiled,position:position+choice.length-1});
@@ -74,12 +80,28 @@ const provePastedReference=async(choice:string,expectedId:string,compiled:Awaite
  expect(actual).toMatchObject({kind:expected.kind,sourceStatementIndex:expected.sourceStatementIndex});
  expect(actual.sourceDocumentId).toBe(expected.sourceDocumentId);
  expect(actual.sourceLocation?.range??actual.statement.range).toEqual(expected.sourceLocation?.range??expected.statement.range);
- const instanceSites=(document:typeof compiled,owner:typeof expected)=>(owner.origin?.instancePath??[]).map(id=>{
-  const instance=document.moduleSemanticAnalysis?.instancesByStatementId.get(id);
-  if(!instance)throw Error("Missing independently resolved caller statement");
-  return {statementIndex:instance.statementIndex,name:instance.name};
- });
+ const instanceSites=(document:typeof compiled,owner:typeof expected)=>{
+  let sourceDocumentId=document.moduleRuntimeContext?.rootDocumentId;
+  return (owner.origin?.instancePath??[]).map(id=>{
+   const instance=sourceDocumentId&&document.moduleRuntimeContext?.instanceFor({documentId:sourceDocumentId,localIdentity:id});
+   if(!instance?.callee?.definitionIdentity)throw Error("Missing independently resolved caller statement");
+   sourceDocumentId=instance.callee.definitionIdentity.documentId;
+   return {statementIndex:instance.statementIndex,name:instance.name};
+  });
+ };
  expect(instanceSites(rerun.compiled,actual)).toEqual(instanceSites(compiled,expected));
+ if(fixture){
+  const prepared=prepareRustEvaluation(rerun.compiled.document.elements,buildEvaluationOptions({compiledDocument:rerun.compiled,evaluationLimitIndex:undefined}));
+  expect(prepared.rustEligible).toBe(true);
+  const evaluation=evaluationPayloadToResult(await fixture.rust.evaluateInput(prepared.input));
+  expect(evaluation.errors).toEqual([]);
+  const original=fixture.expected;
+  if(original.kind!=="offsetLine"||!original.start||!original.end)throw Error("Expected generated path");
+  const pasted=[...evaluation.computedGeometry.values()].find(row=>row.name==="PasteProof");
+  const coords=({x,y}:{x:number;y:number})=>({x,y});
+  if(endpoint)expect(pasted).toMatchObject({kind:"point",...coords(endpoint==="start"?original.start:original.end)});
+  else expect(pasted).toMatchObject({start:coords(original.start),end:coords(original.end)});
+ }
 };
 export const proveIntegratedRevealCopy=async()=>{
  const {source,compiled}=await compileIntegratedReveal();
@@ -120,9 +142,9 @@ export const proveIntegratedRevealCopy=async()=>{
    for(const choice of choices)await provePastedReference(choice.text,id,compiled);
    const candidate=referencePickCandidateForSelectedElement({compiled,evaluation,selectedElementId:id,canvasEligibleElementIds:new Set([id]),stagedAuthoredMembers:true,singleCanvasCopy:true});
    const leaves=canvasReferenceCopyLeavesForCandidate(candidate,true);
-   // External generated public members are a documented pre-existing
-   // unsupported copy position (#3025), not a successful #2947 migration.
-   expect(leaves).toEqual([]);
+   const alias=id===a?"A.Edge":"B.Edge";
+   expect(leaves.map(leaf=>leaf.sourceText)).toEqual([alias,alias+"#start",alias+"#end"]);
+   for(const leaf of leaves)await provePastedReference(leaf.sourceText,id,compiled,false,{text:integratedRevealSource,library:integratedRevealLibrary,rust,expected:evaluation.computedGeometry.get(id)!});
   }
   const rail=(x:number)=>[...evaluation.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Rail"&&row.start.x===x)!.elementId;
   const rootGenerated=[...evaluation.computedGeometry.values()].find(row=>row.kind==="offsetLine"&&row.name==="LocalEdge")!;
@@ -206,5 +228,91 @@ export const provePrivateAndLayerPlacement=async()=>{
     }
    }
   }
+ }finally{rust.dispose();}
+};
+
+/** Independent saved graph of the same source with an aliased, reversed
+ * public path and a geometrically overlapping, unexported generated sibling. */
+export const reversedGeneratedPublicLibrary=integratedRevealLibrary.replace("parts:[Edge:Rail]","parts:[Edge:Rail, Hidden:Rail]")
+ .replace("export { Edge: Copy.Edge, Rail }","reverse Copy.Edge()\nreverse Copy.Hidden()\nexport { Hem: Copy.Edge, Rail }");
+export const proveSavedGeneratedPublicCopy=async()=>{
+ const library=reversedGeneratedPublicLibrary;
+ const text=integratedRevealSource.replaceAll('.Edge','.Hem');
+ const {compiled}=await compileIntegratedReveal(text,library);
+ const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+ expect(prepared.rustEligible).toBe(true);
+ const binary=inject('rustStdioParityBinaryPath' as never) as unknown;
+ if(typeof binary!=='string')throw Error('Missing Rust');
+ const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+ try{
+  const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+  expect(evaluation.errors).toEqual([]);
+  for(const [alias,start,end] of [['A.Hem',20,10],['B.Hem',60,50]] as const){
+   const rows=[...evaluation.computedGeometry.values()].filter(row=>row.kind==='offsetLine'&&row.start?.x===start&&row.end?.x===end);
+   const edge=rows.find(row=>row.name==='Edge')!,hidden=rows.find(row=>row.name==='Hidden')!;
+   expect(edge).toBeDefined();expect(hidden).toBeDefined();expect(edge.elementId).not.toBe(hidden.elementId);
+   const leaves=(id:string,singleCanvasCopy=true)=>canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({compiled,evaluation,selectedElementId:id,canvasEligibleElementIds:new Set([id]),stagedAuthoredMembers:true,singleCanvasCopy}),true);
+   expect(leaves(hidden.elementId)).toEqual([]);
+   expect(leaves(edge.elementId,false)).toEqual([]); // no batch scope expansion
+   expect(leaves(edge.elementId).map(leaf=>leaf.sourceText)).toEqual([alias,alias+'#start',alias+'#end']);
+   for(const leaf of leaves(edge.elementId))await provePastedReference(leaf.sourceText,edge.elementId,compiled,false,{text,library,rust,expected:edge});
+  }
+  // An earlier exported Base has the same coordinates after two reversals,
+  // but is a different stage: equality of shape must not authorize copying.
+  const earlier=integratedRevealLibrary.replace('export { Edge: Copy.Edge, Rail }',
+    'export { Hem: Copy.Edge, Rail }\nreverse Copy.Edge()\nreverse Copy.Edge()');
+  const prior=await compileIntegratedReveal(text,earlier);
+  const priorPrepared=prepareRustEvaluation(prior.compiled.document.elements,buildEvaluationOptions({compiledDocument:prior.compiled,evaluationLimitIndex:undefined}));
+  expect(priorPrepared.rustEligible).toBe(true);
+  const priorEval=evaluationPayloadToResult(await rust.evaluateInput(priorPrepared.input));
+  expect(priorEval.errors).toEqual([]);
+  const priorEdges=[...priorEval.computedGeometry.values()].filter(row=>row.kind==='offsetLine'&&row.name==='Edge');
+  expect(priorEdges).toHaveLength(2);
+  for(const row of priorEdges){
+   if(row.kind!=='offsetLine'||!row.start||!row.end)throw Error('Expected path');
+   expect(runtimeGeometryStagePublication(priorEval,row.elementId,['base'])).toMatchObject({start:{x:row.start.x,y:row.start.y},end:{x:row.end.x,y:row.end.y}});
+   const candidate=referencePickCandidateForSelectedElement({compiled:prior.compiled,evaluation:priorEval,selectedElementId:row.elementId,
+    canvasEligibleElementIds:new Set([row.elementId]),stagedAuthoredMembers:true,singleCanvasCopy:true});
+   expect(canvasReferenceCopyLeavesForCandidate(candidate,true)).toEqual([]);
+   // Negative authority control: even byte-for-byte equal published rows do
+   // not authorize copying a different compiler stage of this same owner.
+   const equalRows={...priorEval,preMutationGeometry:new Map(priorEval.preMutationGeometry).set(row.elementId,row)};
+   expect(canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({compiled:prior.compiled,evaluation:equalRows,selectedElementId:row.elementId,
+     canvasEligibleElementIds:new Set([row.elementId]),stagedAuthoredMembers:true,singleCanvasCopy:true}),true)).toEqual([]);
+  }
+  const pointOnly=await compileIntegratedReveal(text,library.replace('export { Hem: Copy.Edge, Rail }','export { Hem: Copy.Edge, Tip: Copy.Hidden#start, Rail }'));
+  const pointPrepared=prepareRustEvaluation(pointOnly.compiled.document.elements,buildEvaluationOptions({compiledDocument:pointOnly.compiled,evaluationLimitIndex:undefined}));
+  expect(pointPrepared.rustEligible).toBe(true);
+  const pointEval=evaluationPayloadToResult(await rust.evaluateInput(pointPrepared.input));
+  expect(pointEval.errors).toEqual([]);
+  const pointHidden=[...pointEval.computedGeometry.values()].filter(row=>row.name==='Hidden'&&row.kind==='offsetLine');
+  expect(pointHidden).toHaveLength(2);
+  for(const row of pointHidden)expect(canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({compiled:pointOnly.compiled,evaluation:pointEval,selectedElementId:row.elementId,
+    canvasEligibleElementIds:new Set([row.elementId]),stagedAuthoredMembers:true,singleCanvasCopy:true}),true)).toEqual([]);
+  // Forward through a saved Module call and a multi-level caller namespace.
+  // Neither the internal generated name nor the inner receiver is public.
+  const forwardedLibrary=integratedRevealLibrary.replace('export module Panel','module Leaf')+
+    '\nexport module Panel(base:point) {\ninstance Nested=Leaf(base:base)\nexport { Hem: Nested.Edge }\n}';
+  const forwardedSource=['nui 1','import "./lib.nui" as lib','namespace G {','namespace H {','namespace J {',
+    'instance A=lib::Panel(base:(0,0))','}','}','}','instance B=lib::Panel(base:(40,0))','example {','}'].join('\n');
+  const forwarded=await compileIntegratedReveal(forwardedSource,forwardedLibrary);
+  const forwardedPrepared=prepareRustEvaluation(forwarded.compiled.document.elements,buildEvaluationOptions({compiledDocument:forwarded.compiled,evaluationLimitIndex:undefined}));
+  expect(forwardedPrepared.rustEligible).toBe(true);
+  const forwardedEval=evaluationPayloadToResult(await rust.evaluateInput(forwardedPrepared.input));
+  expect(forwardedEval.errors).toEqual([]);
+  for(const [alias,x] of [['G::H::J::A.Hem',10],['B.Hem',50]] as const){
+   const row=[...forwardedEval.computedGeometry.values()].find(row=>row.kind==='offsetLine'&&row.name==='Edge'&&row.start?.x===x)!;
+   expect(row).toBeDefined();
+   const candidate=referencePickCandidateForSelectedElement({compiled:forwarded.compiled,evaluation:forwardedEval,selectedElementId:row.elementId,
+    canvasEligibleElementIds:new Set([row.elementId]),stagedAuthoredMembers:true,singleCanvasCopy:true});
+   const leaves=canvasReferenceCopyLeavesForCandidate(candidate,true);
+   expect(leaves.map(leaf=>leaf.sourceText)).toEqual([alias,alias+'#start',alias+'#end']);
+   for(const leaf of leaves)await provePastedReference(leaf.sourceText,row.elementId,forwarded.compiled,false,{text:forwardedSource,library:forwardedLibrary,rust,expected:row});
+  }
+  const duplicate=await integratedGraph(text,library.replace('Hem: Copy.Edge, Rail','Hem: Copy.Edge, OtherAlias: Copy.Edge, Rail'));
+  const duplicateDiagnostics=[...duplicate.graph.nodes.get(libraryId)!.artifact.parsed.diagnostics.map(row=>row.code),
+    ...duplicate.semantics.diagnostics.map(row=>row.authoredDiagnostic?.code??row.code)];
+  expect(duplicateDiagnostics).toContain('module-export-target-duplicate');
+  expect(createModuleRuntimeContext(duplicate.graph,duplicate.semantics).valid).toBe(false);
  }finally{rust.dispose();}
 };
