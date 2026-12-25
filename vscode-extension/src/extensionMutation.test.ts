@@ -7039,6 +7039,96 @@ it.each(["pick", "cancel", "version", "selection", "dependency"])(
   }
 }));
 
+it.each(["index-pick","field-pick","endpoint-pick","whole-pick","index-cancel","field-cancel","index-version","field-selection","index-dependency","field-dependency"])(
+  "#3071 registered typed receiver with saved suppliers (%s)", withRegisteredHostProof(async mode => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-3071-saved-"));
+  const path = join(folder, "pattern.nui");
+  const library = join(folder, "library.nui");
+  const provider = ["nui 1","export module Producer(Origin:point) {",
+    "line Edge=segment(start:Origin,end:(20,0))","export { Edge }","}"].join("\n");
+  const source = ["nui 1",'import "./library.nui" as lib',"record R(l:line)","namespace G {",
+    "point AOrigin=coordinate(x:0,y:0)","point BOrigin=coordinate(x:40,y:0)",
+    "instance A=lib::Producer(Origin:AOrigin)","instance B=lib::Producer(Origin:BOrigin)",
+    "line LA=from(source:A.Edge)","line LB=from(source:B.Edge)",
+    "const Lines:line[]=[LA,LB]","const Rec:R=R(l:LA)",
+    "path Read=from(source: Lines[1])","path FieldRead=from(source: Rec.l)",
+    "point EndRead=offset(from: Lines[0]#end,dx:1,dy:0)","}"].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path,source);
+    await writeFile(library,provider);
+    const doc=documentFor(path,`file://${path}`,source);
+    doc.languageId="nui";
+    const editor=editorFor(doc);
+    const field=mode.startsWith("field"), endpoint=mode.startsWith("endpoint")||mode.startsWith("whole");
+    const token=field?"Rec.l":endpoint?"Lines[0]#end":"Lines[1]";
+    const full="::G::"+token;
+    const whole="::G::Lines[0]";
+    const chosen=mode.startsWith("whole")?whole:full;
+    const at=doc.positionAt(source.indexOf(token)+Math.floor(token.length/2));
+    editor.selection={anchor:at,active:at,start:at,end:at};
+    editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument))
+      .toMatchObject({ status: "current", owner: "multi-document", documentVersion: doc.version }));
+    const initialState=await waitForRegisteredSourceDiagnostics(host,doc,source);
+    expect(initialState.owner==="multi-document" ? initialState.snapshot.diagnostics : initialState).toEqual([]);
+    const initialSnapshot=await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+    const initialCompiled=initialSnapshot!.compiled;
+    expect(initialCompiled.diagnostics).toEqual([]);
+    const ids=initialCompiled.statementMap!.statementIdByStatementIndex!;
+    const initialId=ids.get(field?11:10);
+    const version=doc.version;
+    const commands=mocks.executeCommand.mock.calls.length;
+    mocks.writeReferenceClipboard.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(x=>x.text?[x.text]:[])).toEqual([full,"G::"+token,token,...(endpoint?[whole]:[])]);
+      if(mode.endsWith("dependency")) await writeFile(library,provider.replace("20,0","22,0"));
+      if(mode.endsWith("version")) doc.version++;
+      if(mode.endsWith("selection")) {
+        const start=doc.positionAt(0);
+        editor.selection={anchor:start,active:start,start,end:start};
+        editor.selections=[editor.selection];
+      }
+      return mode.endsWith("cancel")?undefined:items.find(item=>item.text===chosen);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(mode.endsWith("pick")?[[chosen]]:[]);
+    expect(doc.version).toBe(version+Number(mode.endsWith("version")));
+    expect(doc.getText()).toBe(source);
+    expect(await readFile(path,"utf8")).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    const invoked=mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name);
+    expect(invoked).not.toContain("undo");
+    expect(invoked).not.toContain("redo");
+    if(mode.endsWith("pick")){
+      // Independently reinsert the copied spelling in its valid source
+      // context, not as part of the clipboard operation. A whole-line choice
+      // belongs to a line/path consumer, not the original point consumer.
+      const pasted=source.replace(mode.startsWith("whole")?"Lines[1]":token,mocks.writeReferenceClipboard.mock.calls[0][0]);
+      doc.setSourceText(pasted);doc.version++;emitDocumentChange(doc,1);
+      await waitForRegisteredSourceDiagnostics(host,doc,pasted);
+      const next=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))!.compiled;
+      expect(next.diagnostics).toEqual([]);
+      const analysis=next.moduleSemanticAnalysis??next.sourceSemanticAnalysis!;
+      const nextIds=next.statementMap!.statementIdByStatementIndex!;
+      expect(nextIds.get(field?11:10)).toBe(initialId);
+      const target=analysis.rootGeometryReferencesByStatementId.get(nextIds.get(field?13:endpoint&&!mode.startsWith("whole")?14:12)!)
+        ?.find(site=>site.reference.source===chosen)?.reference.target;
+      if(field)expect(target).toMatchObject({kind:"recordFieldValue",record:{kind:"recordValue",statementId:initialId},
+        field:{fieldIndex:0},fieldName:"l",valueType:{kind:"line"}});
+      else expect(target).toMatchObject({kind:"collectionIndex",collectionValueId:initialId,elementInterfaceType:"line",
+        index:{ast:{kind:"numberLiteral",value:endpoint?0:1}},...(endpoint&&!mode.startsWith("whole")?{pointKey:"end"}:{})});
+    }
+  } finally {
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rm(folder,{recursive:true,force:true});
+  }
+}));
+
 it("#2682 R1 registered labels, geometry-array members and symbolic parameter endpoint", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-r1-"));
   const path = join(folder, "source.nui");

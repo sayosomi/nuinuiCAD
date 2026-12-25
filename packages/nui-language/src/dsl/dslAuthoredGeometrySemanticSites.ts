@@ -55,9 +55,9 @@ export const authoredGeometryOperandTarget = (
   if(!authoredEndpoint)return target;
   if(!target)return null;
   const copyCarrier=target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
-    target.kind==="deferredModuleExport";
+    target.kind==="deferredModuleExport"||target.kind==="collectionIndex"||target.kind==="recordFieldValue";
   if(copyCarrier||(purpose==="reveal"&&(target.kind==="instanceViewMember"||
-    target.kind==="collectionIndex"||target.kind==="forGroupOccurrence"||target.kind==="recordFieldValue"||
+    target.kind==="forGroupOccurrence"||
     target.kind==="geometryCarry"))){
     return !target.pointKey||target.pointKey===authoredEndpoint.key?{...target,pointKey:authoredEndpoint.key}:null;
   }

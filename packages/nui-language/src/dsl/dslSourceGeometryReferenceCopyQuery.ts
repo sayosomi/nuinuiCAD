@@ -5,12 +5,14 @@ import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { relativeReferenceSpellingPaths } from "./dslReferenceSpellingCandidates";
-import { formatDslSourceReference, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference } from "./dslReferenceTokens";
+import { formatDslSourceReference, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredIndexedGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourcePublicModuleMemberReceiver, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { transformationPrefixName } from "./transformationRecipes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
-import { isDslGeometryValueType } from "./dslValueTypes";
+import { isDslGeometryValueType, dslValueTypesEqual } from "./dslValueTypes";
+import { collectionLengthForValueId } from "./geometryArraySemanticAnalysis";
+import { readableRecordFields } from "./recordSemanticAnalysis";
 import type { ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 
 export type DslSourceGeometryReferenceCopyChoice = { text: string; kind: "full" | "equivalent" | "whole" };
@@ -92,12 +94,15 @@ export const queryDslSourceGeometryReferenceCopy = (
 
   const target = hit.operand?.target;
   const input = target?.kind === "constructionInput" ? target : undefined;
+  const indexed = target?.kind === "collectionIndex" ? target : undefined;
+  const field = target?.kind === "recordFieldValue" ? target : undefined;
   const simple = !input && hit.operand ? parseDslSourceReference(hit.operand.text) : null;
   const parsed = hit.operand && (input ? parseDslAuthoredConstructionInputReference(hit.operand.text)
+    : indexed ? parseDslAuthoredIndexedGeometryOperandReference(hit.operand.text)
     : parseDslAuthoredGeometryOperandReference(hit.operand.text) ??
     (simple?.kind === "valid" && !simple.reference.postfix?.length ? simple.reference : null));
-  if (hit.operand && (!target || !parsed || parsed.occurrenceIndex !== null ||
-      parsed.postfix?.some(step => step.kind === "index" || step.optional))) return [];
+  if (hit.operand && (!target || !parsed || !indexed && parsed.occurrenceIndex !== null ||
+      parsed.postfix?.some(step => step.kind === "index" ? !indexed : step.optional))) return [];
   if (input && (parsed?.property !== "input." + input.argument || !input.sourceTarget && !input.coordinate)) return [];
   const property = input ? null : parsed?.property ?? null;
   if (property && property !== "start" && property !== "end") return [];
@@ -131,6 +136,80 @@ export const queryDslSourceGeometryReferenceCopy = (
   }
 
   const member = parsed?.postfix?.[0]?.kind === "member" ? parsed.postfix[0].name : undefined;
+  const siteIndex = hit.index;
+  const resolveOwner = (path: DslReferencePath, generatedMember = !!member) => {
+    if (lexicalModule && path.absolute && !namespace.namespaceTransition) return null;
+    const resolved = path.moduleBody
+      ? lexicalModule && !generatedMember && !property && target?.kind === "sourceGeometry"
+        ? resolveSourceLexicalPath(namespace, siteIndex, path, { moduleBodyGeometry: true }) : null
+      : lexicalModule && !generatedMember ? resolveModuleLexicalPath(lexicalModule, siteIndex, path)
+        : resolveSourceLexicalPath(namespace, siteIndex, path, { authoredRolePath: true });
+    if (lexicalModule && generatedMember && !path.absolute && resolveModuleLexicalPath(lexicalModule, siteIndex,
+      { absolute: false, segments: path.segments.slice(0, 1) }).kind !== "resolved") return null;
+    return resolved?.kind === "resolved" ? resolved.declaration : null;
+  };
+
+  // The whole typed receiver + selector is the symbolic target. Never replace
+  // it with the current stored geometry (aliases can intentionally differ).
+  if (indexed || field) {
+    if (!parsed || parsed.path.moduleBody) return [];
+    const postfix = parsed.postfix ?? [];
+    let statementId: string;
+    let statementIndex: number;
+    if (indexed) {
+      const slot = postfix[0], ast = indexed.index.ast;
+      const arrays = namespace.geometryArraySemanticAnalysis;
+      const value = arrays?.valuesByStatementId.get(indexed.collectionValueId);
+      if (slot?.kind !== "index" || postfix.length !== (property ? 2 : 1) ||
+          ast.kind !== "numberLiteral" || indexed.index.type?.kind !== "number" ||
+          !Number.isSafeInteger(ast.value) || ast.value < 0 ||
+          !arrays || !value?.value || indexed.collectionLength === null ||
+          ast.value >= indexed.collectionLength ||
+          collectionLengthForValueId(arrays, indexed.collectionValueId) !== indexed.collectionLength ||
+          value.statementIndex !== indexed.targetSourceOrder ||
+          value.declaredValueType.kind !== "array" || !isDslGeometryValueType(value.declaredValueType.elementType) ||
+          value.declaredValueType.elementType.kind !== indexed.elementInterfaceType ||
+          value.type.elementType !== indexed.elementInterfaceType ||
+          property && indexed.elementInterfaceType === "point") return [];
+      statementId = value.statementId;
+      statementIndex = value.statementIndex;
+    } else {
+      if (!field || field.record.kind !== "recordValue" || field.fieldPath || field.collectionIndex !== undefined ||
+          postfix[0]?.kind !== "member" || postfix[0].name !== field.fieldName ||
+          postfix.length !== (property ? 2 : 1) || !isDslGeometryValueType(field.valueType) ||
+          property && field.valueType.kind === "point") return [];
+      const records = namespace.recordSemanticAnalysis;
+      const record = records?.valuesByStatementId.get(field.record.statementId);
+      const definition = records?.definitionsByStatementId.get(field.record.typeIdentity);
+      const fields = definition && readableRecordFields(definition).filter(item => item.name === field.fieldName);
+      const selected = fields?.length === 1 ? fields[0] : undefined;
+      if (!record || !record.constructor && !record.reference && !record.valueExpression ||
+          record.valueExpression?.kind === "none" || record.typeReference.resolution !== "resolved" ||
+          record.declaredValueType?.kind !== "record" || record.typeIdentity !== field.record.typeIdentity ||
+          record.constructor && record.constructor.targetTypeIdentity !== record.typeIdentity ||
+          record.reference && record.reference.targetTypeIdentity !== record.typeIdentity ||
+          record.statementIndex !== field.record.statementIndex ||
+          field.record.identity && (field.record.identity.localIdentity !== record.statementId ||
+            field.record.identity.documentId !== analysis?.documentId) ||
+          !selected || selected.identity.recordStatementId !== field.field.recordStatementId ||
+          selected.identity.fieldIndex !== field.field.fieldIndex || !dslValueTypesEqual(selected.type, field.valueType)) return [];
+      statementId = record.statementId;
+      statementIndex = record.statementIndex;
+    }
+    if (map.statementIdByStatementIndex?.get(statementIndex) !== statementId ||
+        map.statementIndexByStatementId?.get(statementId) !== statementIndex) return [];
+    const resolveValue = (path: DslReferencePath) => {
+      const declaration = resolveOwner(path, false);
+      return declaration?.kind === (indexed ? "typedDeclaration" : "recordValue") &&
+        declaration.statementId === statementId && declaration.statementIndex === statementIndex ? declaration : null;
+    };
+    const receiver = resolveValue(parsed.path);
+    const provider = receiver && closedOwner(receiver.statementIndex);
+    const groups = receiver && provider && referenceSpellingGroupPath(compiled, namespace, receiver.scopeId, provider.id);
+    if (!receiver || !provider || !groups ||
+        ((owner.kind === "module" || provider.kind !== "root") && provider.id !== owner.id)) return [];
+    return provedSpellings([...groups, receiver.name], absoluteOwner(provider), parsed, path => resolveValue(path) !== null);
+  }
   if (target?.kind === "deferredModuleExport") {
     if (!analysis || !parsed || member !== target.exportName) return [];
     const graph = compiled.moduleRuntimeContext;
@@ -198,18 +277,6 @@ export const queryDslSourceGeometryReferenceCopy = (
       property && (target?.kind === "sourceGeometry" ? target.geometryKind !== "line"
         : target?.kind !== "geometryValue" || target.declaredInterfaceType === "point")) return [];
 
-  const siteIndex = hit.index;
-  const resolveOwner = (path: DslReferencePath) => {
-    if (lexicalModule && path.absolute && !namespace.namespaceTransition) return null;
-    const resolved = path.moduleBody
-      ? lexicalModule && !member && !property && target?.kind === "sourceGeometry"
-        ? resolveSourceLexicalPath(namespace, siteIndex, path, { moduleBodyGeometry: true }) : null
-      : lexicalModule && !member ? resolveModuleLexicalPath(lexicalModule, siteIndex, path)
-        : resolveSourceLexicalPath(namespace, siteIndex, path, { authoredRolePath: true });
-    if (lexicalModule && member && !path.absolute && resolveModuleLexicalPath(lexicalModule, siteIndex,
-      { absolute: false, segments: path.segments.slice(0, 1) }).kind !== "resolved") return null;
-    return resolved?.kind === "resolved" ? resolved.declaration : null;
-  };
   const resolve = (path: DslReferencePath) => {
     if (!member) return resolveOwner(path);
     const receiver = resolveOwner(path);
