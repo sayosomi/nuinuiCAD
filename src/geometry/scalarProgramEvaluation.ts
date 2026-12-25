@@ -300,7 +300,8 @@ export const resolveDocumentGeometryProperty = (
     target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
     index: number,
     sourceOrder: number
-  ) => GeometryCollectionEndpointLookupResult
+  ) => GeometryCollectionEndpointLookupResult,
+  reads?: Set<string>
  ): ScalarEvaluation => {
   currentFrameElementIds ??= geometry.currentFrameElementIds?.();
   if(reference.elementId&&currentFrameElementIds?.has(reference.elementId))reference={...reference,elementId:currentFrameElementIds.get(reference.elementId)!};
@@ -440,6 +441,7 @@ export const resolveDocumentGeometryProperty = (
       resolveOccurrenceIndex
     );
     if (!row) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+    reads?.add(`element:${row.generatedElementId}`);
     const computed = geometrySnapshotFor(geometry, row.generatedElementId, reference.stagePath);
     if (!computed) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     if (reference.type.kind === "number") {

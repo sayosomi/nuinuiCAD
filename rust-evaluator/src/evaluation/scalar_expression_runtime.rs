@@ -19,9 +19,11 @@ use super::types::{
 use crate::evaluation::line_geometry_input::resolve_geometry_collection_endpoint_member;
 use crate::evaluation::scalars::geometry_builtin_runtime;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 struct ResolverEnvironment<'a> {
+    reads: Option<&'a RefCell<HashSet<String>>>,
     resolver: &'a dyn ScalarDocumentBindingResolver,
     state: &'a EvaluationState,
     current_source_order: Option<f64>,
@@ -34,6 +36,7 @@ pub(super) fn text_scalar_environment<'a>(
     state: &'a EvaluationState,
 ) -> impl ScalarEvaluationEnvironment + 'a {
     ResolverEnvironment {
+        reads: None,
         resolver,
         state,
         current_source_order: None,
@@ -133,6 +136,7 @@ fn for_group_occurrence_row<'a, 'node>(
             evaluate_typed_expression_internal(
                 index,
                 &ResolverEnvironment {
+                    reads: None,
                     resolver,
                     state,
                     current_source_order,
@@ -183,6 +187,16 @@ pub(crate) fn lookup_for_group_geometry_property_observed<'node>(
     resolver: &dyn ScalarDocumentBindingResolver,
     request: ForGroupGeometryPropertyRequest<'_, 'node>,
     observer: Option<&mut ExpressionObserver<'node, '_>>,
+) -> ScalarEvaluation {
+    lookup_generated_property(state, resolver, request, observer, None)
+}
+
+fn lookup_generated_property<'node>(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    request: ForGroupGeometryPropertyRequest<'_, 'node>,
+    observer: Option<&mut ExpressionObserver<'node, '_>>,
+    reads: Option<&RefCell<HashSet<String>>>,
 ) -> ScalarEvaluation {
     if request
         .property
@@ -238,6 +252,9 @@ pub(crate) fn lookup_for_group_geometry_property_observed<'node>(
             }
         }
     };
+    if let Some(reads) = reads {
+        reads.borrow_mut().insert(format!("element:{generated_id}"));
+    }
     if request.point_key.is_some() {
         let Some(geometry) =
             geometry_builtin_runtime::selected_geometry(state, &generated_id, request.stage_path)
@@ -1488,6 +1505,9 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         self.resolver.defer_geometry_materialization(demand);
     }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        if let Some(reads) = self.reads {
+            reads.borrow_mut().insert(format!("binding:{binding_id}"));
+        }
         if let Some(GeometryInputTarget::RangeNumber(value)) =
             self.state.geometry_value_binders.get(binding_id)
         {
@@ -1511,6 +1531,9 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
             .and_then(|ids| ids.get(element_id))
             .map(String::as_str)
             .unwrap_or(element_id);
+        if let Some(reads) = self.reads {
+            reads.borrow_mut().insert(format!("element:{element_id}"));
+        }
         lookup_geometry_property(
             self.state,
             element_id,
@@ -1534,6 +1557,9 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
             .and_then(|ids| ids.get(element_id))
             .map(String::as_str)
             .unwrap_or(element_id);
+        if let Some(reads) = self.reads {
+            reads.borrow_mut().insert(format!("element:{element_id}"));
+        }
         lookup_geometry_property_with_resolver(
             self.state,
             Some(self.resolver),
@@ -1592,7 +1618,7 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        lookup_for_group_geometry_property(
+        lookup_generated_property(
             self.state,
             self.resolver,
             ForGroupGeometryPropertyRequest {
@@ -1606,6 +1632,8 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
                 current_source_order: self.current_source_order,
                 property_type,
             },
+            None,
+            self.reads,
         )
     }
 
@@ -1734,6 +1762,7 @@ pub(crate) fn evaluate_document_typed_expression_in_frame(
     evaluate_typed_expression(
         expression,
         &ResolverEnvironment {
+            reads: None,
             resolver,
             state,
             current_source_order,
@@ -1780,6 +1809,7 @@ pub(crate) fn evaluate_document_typed_expression_with_geometry_demands(
         current_source_order,
         geometry_element_ids,
         None,
+        None,
     )
 }
 
@@ -1790,10 +1820,12 @@ pub(crate) fn evaluate_document_typed_expression_with_optional_observer(
     current_source_order: Option<f64>,
     geometry_element_ids: Option<&HashMap<String, String>>,
     mut frame: Option<&mut super::scalars::inspection::InspectionFrame>,
+    reads: Option<&RefCell<HashSet<String>>>,
 ) -> ScalarEvaluation {
     let mut expression = super::scalars::ExpressionEvaluation::new(expression);
     drive_expression_geometry_demands(resolver, state, |state| {
         let environment = ResolverEnvironment {
+            reads,
             resolver,
             state,
             current_source_order,
