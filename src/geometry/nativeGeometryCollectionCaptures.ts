@@ -5,7 +5,7 @@ import type {NativeScheduleReceipt} from "../node/nativeScheduleReceipt";
 import type {nativeFrameLedger} from "./nativeFrameLedger";
 import {createScalarProgramCollectionResolver} from "../scalars/declarationEvaluator";
 import {evaluateTypedExpression,type ScalarEvaluationEnvironment} from "../scalars/expressionEvaluator";
-import {resolveGeometryCollectionMemberForNode,geometryCollectionLengthForNode} from "./scalarProgramEvaluation";
+import {resolveGeometryCollectionMemberForNode} from "./scalarProgramEvaluation";
 import {nativeGeometryTargetIdentity} from "./nativeGeometryTargetIdentity";
 import {equalFinite} from "./runtimePublicationEquality";
 
@@ -114,7 +114,7 @@ export const nativeGeometryCollectionCaptures=(input:EvaluateDocumentInput,recei
     }
     for(const [id,node] of next)snapshots.set(id,node);
   }
-  const demanded=new Map<string,MappedTarget>();
+  const demanded=new Map<ReturnType<typeof geometryValueOccurrenceKey>,MappedTarget>();
   for(const reader of input.geometryInputTargets??[]){
     for(const parameter of reader.parameters){
       const targets=Array.isArray(parameter.target)?parameter.target:[parameter.target] as GeometryInputTarget[];

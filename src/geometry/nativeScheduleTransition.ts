@@ -68,7 +68,7 @@ export const nativeScheduleTransitionMatches=(plan:GeometryConstConversionSemant
       const owner=event.invocationId===null?null:invocations.get(event.invocationId);
       if(owner===undefined)return undefined;
       const ordinal="ordinal" in event?event.ordinal:null;
-      const {invocationId: _invocationId,...rest}=event;
+      const rest=Object.fromEntries(Object.entries(event).filter(([key])=>key!=="invocationId"));
       if(event.kind==="loopEnter"){
         push([owner,"invocation"],{...rest,members:event.members.map(member=>({...member,value:normalizeTarget(member.value)}))});
       }else if(event.kind==="loopExit"||event.kind==="frameEnter"||event.kind==="frameExit"){
