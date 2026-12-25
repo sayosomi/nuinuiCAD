@@ -7474,7 +7474,7 @@ export const activate = (
       }
       const targetCurrent=()=>isCurrent()&&document.version===target.documentVersion&&
         normalizedOffsetFromRaw(document.getText(),document.offsetAt(editor.selection.active))===target.normalizedSourceOffset;
-      const graphAuthority=target.graphRevision!==null?activeVscodeMultiDocumentHost()?.captureGraphScalarEvaluation(document):undefined;
+      const graphAuthority=target.graphRevision!==null?activeVscodeMultiDocumentHost()?.captureGraphScalarEvaluation?.(document):undefined;
       const localSnapshot=sessionForDocument.runtimeEvaluationSnapshot();
       const compiled=target.graphRevision===null?localSnapshot?.compiled:
         graphAuthority?.snapshot.graphRevision===target.graphRevision?graphAuthority.compiled:undefined;
@@ -7482,10 +7482,10 @@ export const activate = (
       let calculationOnlyReveal:import("../../src/vscode/canvasImmutableGeometryReveal").ImmutableGeometryReveal|undefined;
       if(compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
         compiled.spans.sourceMap.sourceRevision===target.sourceRevision){
-        if(graphAuthority&&!await graphAuthority.verifySaved(queryCurrent))return;
         const query=await resolveCalculationOnlyReveal(compiled,target.target,
-          input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,queryCurrent);
-        if(!queryCurrent()||graphAuthority&&!await graphAuthority.verifySaved(queryCurrent)||!queryCurrent())return;
+          input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,queryCurrent,
+          graphAuthority?()=>graphAuthority.verifySaved(queryCurrent):undefined);
+        if(!queryCurrent())return;
         if(query.status==="unavailable"){
           presentRevealInCanvasOutcome({status:"failed",reason:"no-revealable-runtime-target"});return;
         }

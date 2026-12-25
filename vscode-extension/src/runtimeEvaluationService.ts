@@ -1,4 +1,4 @@
-import {calculationOnlyInspectionEndpoint} from "../../src/geometry/calculationOnlyQuery";
+import {calculationOnlyInspectionEndpoint,calculationOnlyQueryEndpointFor} from "../../src/geometry/calculationOnlyQuery";
 import { queryDslGeneratedLegacyRangeTarget } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, parseGeneratedLegacyRangeSelector, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
 import { forGroupGeneratedElementId } from "../../src/geometry/forGroupExpansion";
@@ -353,7 +353,9 @@ export class NuiRuntimeEvaluationService {
 
   private async evaluateCaptured(captured: CapturedDocument): Promise<EvaluationAttempt | undefined> {
     const elements = captured.compiled.document.elements;
-    const inspectionEndpoint=calculationOnlyInspectionEndpoint(captured.compiled,captured.inspectionSelector);
+    const loopSelection=captured.localLoopInspectionSelector?.selected;
+    const loopEndpoint=loopSelection&&"bindingId" in loopSelection?calculationOnlyQueryEndpointFor(captured.compiled,{kind:"binding",bindingId:loopSelection.bindingId}):undefined;
+    const inspectionEndpoint=calculationOnlyInspectionEndpoint(captured.compiled,captured.inspectionSelector)??loopEndpoint;
     if(inspectionEndpoint&&captured.calculationOnlyQueryEndpointId&&inspectionEndpoint!==captured.calculationOnlyQueryEndpointId)return undefined;
     const queryEndpoint=captured.calculationOnlyQueryEndpointId??inspectionEndpoint;
     const ordinaryOptions = buildEvaluationOptions({

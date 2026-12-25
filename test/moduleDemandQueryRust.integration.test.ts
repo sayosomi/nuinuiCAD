@@ -1,3 +1,5 @@
+import {queryDslLocalRangeInspectionSite} from "@nuinuicad/nui-language";
+import {localLoopInspectionSelectorFor} from "../src/scalars/localLoopInspectionCapture";
 import {createLanguageAnalysisSession} from "../vscode-extension/src/languageAnalysisSession";
 import {createNuiRuntimeEvaluationService} from "../vscode-extension/src/runtimeEvaluationService";
 import {calculationOnlyInspectionEndpoint} from "../src/geometry/calculationOnlyQuery";
@@ -87,6 +89,12 @@ point Reader=coordinate(x:8,y:0)`;
    if(result.status!=="resolved")throw Error("unresolved Source target");
    return result.target;
  };
+ let checks=0;
+ const denied=async()=>{checks++;return false;};
+ expect(await resolveCalculationOnlyReveal(marked,target("Reader=coordinate"),rust.evaluateInput,()=>true,denied)).toEqual({status:"ordinary"});
+ expect(checks).toBe(0);
+ expect(await resolveCalculationOnlyReveal(marked,target("P=coordinate"),rust.evaluateInput,()=>true,denied)).toEqual({status:"unavailable"});
+ expect(checks).toBe(1);
  const reveal=await resolveCalculationOnlyReveal(marked,target("P=coordinate"),rust.evaluateInput,()=>true);
  expect(reveal).toEqual({status:"ready",shape:{kind:"point",point:{x:7,y:0}}});
  const immutable=await resolveCalculationOnlyReveal(marked,target("V:point"),rust.evaluateInput,()=>true);
@@ -127,5 +135,25 @@ it("#2941 production Source runtime service keeps an inspection request separate
    const after=await service.evaluateCurrent(request);expect(after?.evaluation.inspectionResult).toBeUndefined();
    expect(after?.evaluation.computedScalarBindings).toEqual(before?.evaluation.computedScalarBindings);
    current=false;expect(await service.evaluateCurrent({...request,inspectionSelector:target!.selector})).toBeUndefined();
+ }finally{service.dispose();}
+});
+
+
+it("#2941 existing Source inspection can demand just a selected local range scalar",async()=>{
+ const source="nui 1\nmodule Mark(){\n for i in range(min:0,max:1,step:1){\n  const selected:number=i+12\n  point P=coordinate(x:selected,y:0)\n  point Unused=coordinate(x:1/0,y:0)\n }\n}\ninstance One=Mark()";
+ const session=createLanguageAnalysisSession(source);
+ const compiled=session.runtimeEvaluationSnapshot()!.compiled;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+ expect(compiled.diagnostics).toEqual([]);
+ const instance=compiled.document.elements.find(element=>element.name==="One")!.id;
+ compiled.moduleMaterialization!.calculationOnlyInstanceIds=new Set([instance]);
+ const caret={line:3,character:9};
+ const target=queryDslLocalRangeInspectionSite(compiled,caret);expect(target).not.toBeNull();
+ const selector=localLoopInspectionSelectorFor(target!);
+ const service=createNuiRuntimeEvaluationService({rustProcessOwner:{get:()=>({request:rust.evaluateInput})} as never,isDocumentCurrent:()=>true});
+ try{
+   const request={documentKey:"file:///pattern.nui",documentVersion:1,source:{sourceRevision:session.getSourceRevision(),normalizedSource:source},session};
+   const result=await service.evaluateCurrent({...request,localLoopInspection:{caret,selector}});
+   expect(result?.evaluation.localLoopInspectionResult?.rows.map(row=>row.value)).toEqual([{kind:"number",value:12},{kind:"number",value:13}]);
+   expect(result?.evaluation.errors).toEqual([]);
  }finally{service.dispose();}
 });
