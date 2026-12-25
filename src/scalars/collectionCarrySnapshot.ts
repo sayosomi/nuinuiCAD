@@ -166,4 +166,3 @@ export const materializeCollectionCarrySnapshot = (
     }
     return { valueId: current, localBindings };
   };
-

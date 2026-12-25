@@ -15,4 +15,3 @@ export const nativeGeometryTargetIdentity=(target:GeometryInputTarget|{kind:"ran
   }
   return undefined;
 };
-
