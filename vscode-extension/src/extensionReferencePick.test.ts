@@ -7629,13 +7629,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       .replace("point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)",
         "if(false) {\npoint AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)\n}\n" +
         "line Preview = mirrorCopy(axis1: From, axis2: To, baseLines: [Copy.Top])"));
-    await setupNative(draft, "Top", "<?>", async ({ run, replies, emit, patches, proof, rust }) => {
-      await run();
-      const started = await vi.waitFor(() => {
-        const result = replies().findLast(reply => reply.type === "referencePickStartRequest")?.graphSnapshot?.result;
-        if (!result) throw new Error("No registered final slot with ordinary dependent drawables");
-        return result;
-      });
+    await setupNative(draft, "Top", "<?>", async ({ runAndWaitForPickStart, emit, patches, proof, rust, pickListenerCount, waitForPickRetirement }) => {
+      const idle=pickListenerCount();
+      const started=(await runAndWaitForPickStart()).graphSnapshot?.result;
+      if(!started)throw Error("No registered final slot with ordinary dependent drawables");
       await emit(started);
       let completedRuntime = false;
       mocks.evaluateRust = async input => {
@@ -7651,8 +7648,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(result.mirrorCopyPreviews?.some(item => item.elementId === preview.id)).toBe(true);
         return result;
       };
+      const retired=waitForPickRetirement(idle);
       await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+      await retired;
+      expect(patches).toEqual([{ ...proof, text: "A" }]);
       expect(completedRuntime).toBe(true);
     });
   });

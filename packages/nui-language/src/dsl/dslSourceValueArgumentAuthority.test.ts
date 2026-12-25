@@ -1,6 +1,8 @@
 import { expect,it } from "vitest";
-import { compileDslDocument,parseDslSnapshot,queryDslSourceValueStepIntent } from "@nuinuicad/nui-language";
-import { currentSourceValueOwnerAtIndex } from "../../packages/nui-language/src/dsl/dslSourceValueArgumentAuthority";
+import { compileDslDocument } from "./dslDocument";
+import { parseDslSnapshot } from "./dslParser";
+import { queryDslSourceValueStepIntent } from "./dslSourceValueStepQuery";
+import { currentSourceValueOwnerAtIndex } from "./dslSourceValueArgumentAuthority";
 
 it("#2949 binds each equal-valued coordinate to the compiler owner's own physical argument",()=>{
   const normalizedSource="nui 1\nnamespace N {\n point P = coordinate(\n   x: 8, // left\n   y: 8)\n}";
