@@ -329,18 +329,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "module Outer(dx:number) {", "instance Left=Inner(dx:dx)","namespace G {","instance Right=Inner(dx:dx+40)","}","export { Keep: Left.Keep }","}",
         "example {", "instance Demo=Outer(dx:0)",`instance Sibling=Outer(dx:${mode==="failed occurrence"?"100/0":"100"})`,"}","instance Formal=Outer(dx:200)"].join("\n");
       const start=source.indexOf(old,source.indexOf(statement));
-      await setupNative(source,start,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+      await setupNative(source,start,old,async({doc,run,runAndWaitForPickStart,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
         const compiled=mode==="draft"?(await currentDraftAt(start)).compiled:await currentCompleted(source);
         const lang=await import("@nuinuicad/nui-language");const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:start,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target).not.toBeNull();
         const scope=lang.structuredAuthoredPickScope(compiled.moduleRuntimeContext!,target!.sourceAnchor.statementIndex,target!.sourceAnchor.statementId);
         expect(scope).toMatchObject({kind:"module",runtimePaths:expect.arrayContaining([expect.any(Array)])});
-        const idle=pickListenerCount();await run();
+        const idle=pickListenerCount();
         if(mode==="failed occurrence"){
+          await run();
           await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());expect(replies().some(item=>item.type==="referencePickStartRequest"&&item.graphSnapshot?.result.status==="started")).toBe(false);
           expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
         }
-        const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No nested construction Pick");return m;});
+        const request=await runAndWaitForPickStart().then(m=>{if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No nested construction Pick");return m;});
         const result=request.graphSnapshot!.result;
         const wholeList=kind==="structured"&&mode==="completed";
         const names=wholeList?["Start","New","End"]:["New"];
@@ -431,11 +432,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           mode==="conditional"?["if (true) {",trial,"point Keep=coordinate(x:7,y:50)","} else {","point Other=coordinate(x:9,y:60)","}"]:
           [trial,"for i in range(min:0,max:2,step:1) {","point Keep=coordinate(x:i,y:50)","}"])].join("\n");
       const from=source.indexOf("from:A")+5;
-      await setupNative(source,from,"A",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+      await setupNative(source,from,"A",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
         const compiled=await currentCompleted(source),lang=await import("@nuinuicad/nui-language");
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target&&lang.occupiedConstructionPickSource(compiled,target)).toMatchObject({label:"from",slotKind:"ordinary"});
-        const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable control Pick");return m;});
+        const idle=pickListenerCount();const request=await runAndWaitForPickStart().then(m=>{if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable control Pick");return m;});
         const result=request.graphSnapshot!.result,selected=result.candidateReferences.find(ref=>ref.base==="B");expect(selected).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
         const filled=source.slice(0,from)+"B"+source.slice(from+1);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+1,text:"B"}]);
@@ -457,11 +458,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           mode==="conditional"?["if (true) {",trial,"point Keep=coordinate(x:7,y:50)","} else {","point Other=coordinate(x:9,y:60)","}"]:
           [trial,"for i in range(min:0,max:2,step:1) {","point Keep=coordinate(x:i,y:50)","}"])].join("\n");
       const from=source.indexOf("<?>");
-      await setupNative(source,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+      await setupNative(source,from,"<?>",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
         const compiled=(await currentDraftAt(from)).compiled,lang=await import("@nuinuicad/nui-language");
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target&&lang.ordinaryConstructionDraftSource(compiled,target)).toMatchObject({label:"from",state:"marker"});
-        const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable control Pick");return m;});
+        const idle=pickListenerCount();const request=await runAndWaitForPickStart().then(m=>{if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable control Pick");return m;});
         const result=request.graphSnapshot!.result,selected=result.candidateReferences.find(ref=>ref.base==="B");expect(selected).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
         const filled=source.slice(0,from)+"B"+source.slice(from+3);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+3,text:"B"}]);
@@ -484,11 +485,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         ...(scope==="module"?["module Inner() {",...body,"point Anchor=coordinate(x:2,y:70)","export { Anchor }","}",
           "example {","instance Demo=Inner()","instance Sibling=Inner()","}","instance Formal=Inner()"]:["example {",...body,"}"])].join("\n");
       const from=source.indexOf("from:")+5;
-      await setupNative(source,from,old,async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
+      await setupNative(source,from,old,async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,undo})=>{
         const compiled=draft?(await currentDraftAt(from)).compiled:await currentCompleted(source),lang=await import("@nuinuicad/nui-language");
         const target=lang.queryDslReferencePickTarget({source:{normalizedSource:source,sourceRevision:compiled.spans.sourceMap.sourceRevision},position:from,semantic:{compiled,sourceRevision:compiled.spans.sourceMap.sourceRevision}});
         expect(target&&(draft?lang.ordinaryConstructionDraftSource(compiled,target):lang.occupiedConstructionPickSource(compiled,target))).toMatchObject({label:"from"});
-        const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No scoped stable control Pick");return m;});
+        const idle=pickListenerCount();const request=await runAndWaitForPickStart().then(m=>{if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No scoped stable control Pick");return m;});
         const result=request.graphSnapshot!.result,selected=result.candidateReferences.find(ref=>ref.base==="B");expect(selected).toBeDefined();
         const retired=waitForPickRetirement(idle);await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
         const filled=source.slice(0,from)+"B"+source.slice(from+old.length);expect(doc.getText()).toBe(filled);expect(patches).toEqual([{from,to:from+old.length,text:"B"}]);
@@ -505,8 +506,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)",
       "for i in range(min:0,max:2,step:1) {","point Trial=offset(from:<?>,dx:i,dy:4)","point Keep=coordinate(x:i,y:50)","}"].join("\n");
     const from=source.indexOf("<?>");
-    await setupNative(source,from,"<?>",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust})=>{
-      const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable draft control Pick");return m;});
+    await setupNative(source,from,"<?>",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,rust})=>{
+      const idle=pickListenerCount();const request=await runAndWaitForPickStart().then(m=>{if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable draft control Pick");return m;});
       const result=request.graphSnapshot!.result,selected=result.candidateReferences.find(ref=>ref.base==="B");expect(selected).toBeDefined();
       const retired=waitForPickRetirement(idle);await emit(result);
       const original=mocks.evaluateRust;let calls=0;
@@ -529,8 +530,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(mode==="changed control"?["point Trial=offset(from:A,dx:1,dy:4)","if (Trial#x < 10) {","point Keep=coordinate(x:3,y:50)","} else {","point Other=coordinate(x:9,y:50)","}"]:
         ["for i in range(min:0,max:2,step:1) {","point Trial=offset(from:A,dx:i,dy:4)","point Keep=coordinate(x:i,y:50)","}"])].join("\n");
     const from=source.indexOf("from:A")+5;
-    await setupNative(source,from,"A",async({doc,run,replies,emit,patches,pickListenerCount,waitForPickRetirement,rust})=>{
-      const idle=pickListenerCount();await run();const request=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable control Pick");return m;});
+    await setupNative(source,from,"A",async({doc,runAndWaitForPickStart,emit,patches,pickListenerCount,waitForPickRetirement,rust})=>{
+      const idle=pickListenerCount();const request=await runAndWaitForPickStart().then(m=>{if(!m?.graphSnapshot||m.graphSnapshot.result.status!=="started")throw Error("No stable control Pick");return m;});
       const result=request.graphSnapshot!.result,selected=result.candidateReferences.find(ref=>ref.base==="B");expect(selected).toBeDefined();
       const retired=waitForPickRetirement(idle);await emit(result);
       const original=mocks.evaluateRust;let calls=0;

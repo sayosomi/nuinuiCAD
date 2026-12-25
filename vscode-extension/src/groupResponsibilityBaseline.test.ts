@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import * as vscode from "vscode";
 import { mocks,emitDocumentChange,commandHandlerFor } from "./extensionTestFixture";
-import { afterAll, describe, expect, inject, it, vi } from "vitest";
+import { afterAll, describe, expect, inject, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setupNative } from "./extensionReferencePickNativeFixture";
@@ -33,7 +33,7 @@ const expected = [
 
 describe("#2963 preserved behavior through the public namespace and collection cutover", () => {
   it("matches a hand-authored declaration and coordinate oracle through registered Host, real Rust, Canvas and formal outputs", async () => {
-    await setupNative(root, position, "P", async ({ currentCompleted, rust, run, replies, emit, pickListenerCount, waitForPickRetirement, patches, doc, savedPath }) => {
+    await setupNative(root, position, "P", async ({ currentCompleted, rust, runAndWaitForPickStart, emit, pickListenerCount, waitForPickRetirement, patches, doc, savedPath }) => {
       const compiled = await currentCompleted(root);
       expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
       const elements = compiled.document.elements;
@@ -148,9 +148,8 @@ describe("#2963 preserved behavior through the public namespace and collection c
       } finally { process.dispose(); }
       // A registered existing operation at a supported ordinary root slot.
       const idle = pickListenerCount();
-      await run();
-      const pick = await vi.waitFor(() => {
-        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+      const pick = await runAndWaitForPickStart().then(publication=>{
+        const result = publication.graphSnapshot?.result;
         if (result?.status !== "started") throw Error("Missing registered Pick");
         return result;
       });
