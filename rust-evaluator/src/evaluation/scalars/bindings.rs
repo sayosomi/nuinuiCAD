@@ -963,9 +963,17 @@ impl<'a> ScalarBindingResolver<'a> {
     /// implementation did - independent of whatever order (if any) the
     /// caller's own per-element loop resolved bindings in beforehand.
     pub(crate) fn finalize(&self, state: &mut EvaluationState) -> Vec<Value> {
+        self.finalize_with_demand(state, |_| true)
+    }
+
+    pub(crate) fn finalize_with_demand(
+        &self,
+        state: &mut EvaluationState,
+        demanded: impl Fn(&str) -> bool,
+    ) -> Vec<Value> {
         let mut output = Vec::new();
         for statement in &self.program.statements {
-            if statement.iteration_owner_binding_id.is_some() {
+            if statement.iteration_owner_binding_id.is_some() || !demanded(&statement.binding_id) {
                 continue;
             }
             let evaluation =

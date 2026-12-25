@@ -47,6 +47,25 @@ export const moduleDemandScope = (
   return sparse;
 };
 
+/** Transport of compiler-owned scope and direct scalar slot ownership.
+ * Runtime branch selections and scheduling remain evaluator-owned. */
+export type ModuleDemandWire = {
+  sparseInstanceIds: readonly ElementId[];
+  bindingOwners: readonly { bindingId: string; instanceId: ElementId }[];
+};
+
+export const moduleDemandWireFor = (
+  graph: TypedDependencyGraph,
+  snapshots: readonly ModuleMaterializationSnapshot[],
+  calculationOnlyIds: ReadonlySet<ElementId>
+): ModuleDemandWire | null => {
+  const sparse=moduleDemandScope(snapshots,calculationOnlyIds);
+  if(!sparse)return null;
+  return {sparseInstanceIds:[...sparse],
+    bindingOwners:[...(graph.moduleBindingOwnerById??[])].flatMap(([bindingId,instanceId])=>
+      sparse.has(instanceId)?[{bindingId,instanceId}]:[])};
+};
+
 const sparseCompletion = (edge: TypedDependencyEdge, sparse: ReadonlySet<ElementId>, sparseMembers: ReadonlySet<string>) => {
   // An ordinary parent snapshot includes nested instance descendants. Its
   // completion fence waits for the sparse child's requested work, not every
@@ -57,6 +76,13 @@ const sparseCompletion = (edge: TypedDependencyEdge, sparse: ReadonlySet<Element
     : edge.moduleCompletion === "eager-export" && edge.from.kind === "element" ? edge.from.id : undefined;
   return owner !== undefined && sparse.has(owner);
 };
+
+export const moduleGeneratedIndexSelector=(edge:TypedDependencyEdge,request:ModuleGeneratedOccurrenceDemand):ModuleDemandIndex=>({
+    id:encodeIdentityTuple([typedDependencyEndpointId(edge.from),request.templateElementId,...request.stagePath,
+      String(request.index.span.start),String(request.index.span.end)]),
+    sourceEndpointId:typedDependencyEndpointId(edge.from),expression:request.index,
+    target:{kind:"generated",templateElementId:request.templateElementId,stagePath:request.stagePath}
+  });
 
 export type ModuleDemandProjection = {
   status: "projected";
@@ -90,12 +116,13 @@ export const projectModuleDemand = (
   calculationOnlyIds: ReadonlySet<ElementId>,
   seeds: readonly string[],
   branchSelections: TypedDependencyBranchSelection = new Map(),
-  indexSelections: ReadonlyMap<string,number> = new Map()
+  indexSelections: ReadonlyMap<string,number> = new Map(),
+  knownLeafEndpointIds:ReadonlySet<string>=new Set()
 ): ModuleDemandProjection => {
   const sparse = moduleDemandScope(snapshots, calculationOnlyIds);
   if (!sparse) return {status:"unproved-scope"};
   for(const endpointId of seeds) {
-    if(graph.directByEndpointId.has(endpointId)||graph.reverseByEndpointId.has(endpointId)||
+    if(knownLeafEndpointIds.has(endpointId)||graph.directByEndpointId.has(endpointId)||graph.reverseByEndpointId.has(endpointId)||
       (endpointId.startsWith("binding:")&&graph.moduleBindingOwnerById?.has(endpointId.slice("binding:".length))))continue;
     return {status:"unproved-seed",endpointId};
   }
@@ -108,17 +135,11 @@ export const projectModuleDemand = (
   const selectedOrdinal=(selector:ModuleDemandIndex)=>selector.expression.kind==="numberLiteral"
     ? selector.expression.value:indexSelections.get(selector.id);
   const generatedOccurrenceDemands: Array<ModuleGeneratedOccurrenceDemand & {sourceEndpointId:string; generationEndpointId:string; selectedIndex:number}>=[];
-  const generatedIndex=(edge:TypedDependencyEdge,request:ModuleGeneratedOccurrenceDemand):ModuleDemandIndex=>({
-    id:encodeIdentityTuple([typedDependencyEndpointId(edge.from),request.templateElementId,...request.stagePath,
-      String(request.index.span.start),String(request.index.span.end)]),
-    sourceEndpointId:typedDependencyEndpointId(edge.from),expression:request.index,
-    target:{kind:"generated",templateElementId:request.templateElementId,stagePath:request.stagePath}
-  });
   if(indexSelections.size){
     const compilerSelectors=new Map(graph.edges.flatMap(edge=>[
       ...(edge.demandIndexAlternatives?.flatMap(alternative=>alternative.map(requirement=>[requirement.selector.id,requirement.selector] as const))??[]),
       ...(edge.generatedOccurrenceDemands?.filter(request=>request.index.kind!=="numberLiteral").map(request=>{
-        const selector=generatedIndex(edge,request);return [selector.id,selector] as const;
+        const selector=moduleGeneratedIndexSelector(edge,request);return [selector.id,selector] as const;
       })??[])
     ]));
     for(const [selectorId,index] of indexSelections){
@@ -170,7 +191,7 @@ export const projectModuleDemand = (
       for(const request of edge.generatedOccurrenceDemands??[]) {
         if(request.requirements?.some(({selector,ordinal})=>selectedOrdinal(selector)===undefined||
           (ordinal!==undefined&&selectedOrdinal(selector)!==ordinal)))continue;
-        const selector=generatedIndex(edge,request);
+        const selector=moduleGeneratedIndexSelector(edge,request);
         const selectedIndex=request.index.kind==="numberLiteral"?request.index.value:indexSelections.get(selector.id);
         if(selectedIndex===undefined){pendingIndices.set(selector.id,selector);continue;}
         if(!Number.isSafeInteger(selectedIndex)||selectedIndex<0)return "reject";

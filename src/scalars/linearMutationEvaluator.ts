@@ -52,6 +52,7 @@ export type LinearMutationEvaluation = {
 };
 
 export type IncrementalLinearMutationEvaluator = {
+  setModuleDemand: (sparseBindingIds:ReadonlySet<BindingId>,demandedBindingIds:ReadonlySet<BindingId>)=>void;
   advanceTo: (
     position: BindingReadPosition,
     dependencyExecutionPositionByVersionId?: ReadonlyMap<BindingVersionId, number>,
@@ -86,6 +87,7 @@ export type ForGroupExecutionStatement = {
 };
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
+  frameDemands?:ReadonlyMap<number,ReadonlySet<string>>;
   activeBindingPrerequisites?: (
     endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
   ) => { bindings: readonly BindingId[]; pending: boolean };
@@ -224,6 +226,12 @@ export const createIncrementalLinearMutationEvaluator = (
   const collectionValuesById = new Map((collectionValues ?? []).map((value) => [value.valueId, value] as const));
   let nextVersionIndex = 0;
   const pendingDependencyVersions = new Map<BindingVersionId, BindingVersion>();
+  let moduleDemand: {sparse:ReadonlySet<BindingId>;demanded:ReadonlySet<BindingId>}|undefined;
+  const moduleBindingIsDemanded=(id:BindingId)=>!moduleDemand?.sparse.has(id)||moduleDemand.demanded.has(id);
+  const setModuleDemand:IncrementalLinearMutationEvaluator["setModuleDemand"]=(sparse,demanded)=>{
+    moduleDemand={sparse,demanded};
+  };
+
   const retainedDependencyScopes = new Set<string>();
   const queueDependencyVersion = (version: BindingVersion) => {
     if (historyByVersionId.has(version.id)) return;
@@ -301,7 +309,7 @@ export const createIncrementalLinearMutationEvaluator = (
   };
 
   const execute = (version: BindingVersion) => {
-    if (historyByVersionId.has(version.id)) return;
+    if (!moduleBindingIsDemanded(version.bindingId)||historyByVersionId.has(version.id)) return;
     const control = activeControl(version);
     if (control !== "active") {
       historyByVersionId.set(version.id, {
@@ -374,6 +382,7 @@ export const createIncrementalLinearMutationEvaluator = (
       const prerequisitesExecuted = (dependencyScheduledPrerequisiteVersionIdsByVersionId?.get(version.id) ?? [])
         .every((prerequisiteVersionId) => historyByVersionId.has(prerequisiteVersionId));
       return rank !== undefined && rank <= executionPosition &&
+        moduleBindingIsDemanded(version.bindingId) &&
         (!dependencyReadyVersionIds || dependencyReadyVersionIds.has(version.id)) && prerequisitesExecuted &&
         activeControl(version) === "active" && dependencyScopeIsLive(version)
         ? [{ version, rank }]
@@ -405,7 +414,7 @@ export const createIncrementalLinearMutationEvaluator = (
       );
       pendingDependencyVersions.clear();
       for (const version of remaining) {
-        if (historyByVersionId.has(version.id)) continue;
+        if (!moduleBindingIsDemanded(version.bindingId)||historyByVersionId.has(version.id)) continue;
         if (activeControl(version) === "active" && !dependencyScopeIsLive(version)) {
           historyByVersionId.set(version.id, {
             versionId: version.id, statementId: statementIdFor(version), bindingId: version.bindingId,
@@ -461,6 +470,7 @@ export const createIncrementalLinearMutationEvaluator = (
   const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>,
     inspectionDeclaration?: ForGroupExecutionExecutionPlan["inspectionDeclaration"]
   ) => {
+    if(!moduleBindingIsDemanded(version.bindingId))return;
     const control = activeControl(version, true);
     if (control !== "active") {
       historyByVersionId.set(version.id, {
@@ -505,7 +515,8 @@ export const createIncrementalLinearMutationEvaluator = (
       nextVersionIndex += 1;
       if (dependencyScheduleActive &&
         isDocumentDependencyScheduledVersion(version) &&
-        dependencyExecutionPositionByVersionId!.has(version.id)) {
+        (dependencyExecutionPositionByVersionId!.has(version.id)||
+          (moduleDemand?.sparse.has(version.bindingId)&&!moduleBindingIsDemanded(version.bindingId)))) {
         queueDependencyVersion(version);
         continue;
       }
@@ -573,6 +584,8 @@ export const createIncrementalLinearMutationEvaluator = (
 
   const runForGroup: IncrementalLinearMutationEvaluator["runForGroup"] = (plan, executeStatement) => {
     const loopVersions = loopVersionsFor(plan.ownerStatementId);
+    const carryPlan=graph.immutableForGroups?.get(plan.ownerStatementId);
+    const frameDemands=carryPlan&&(carryPlan.carries.length||carryPlan.geometryCarries?.length||carryPlan.collectionCarries?.length)?undefined:plan.frameDemands;
     const outerEnvironment = activeLoopEnvironment;
     const environment = outerEnvironment ?? createForGroupExecutionEnvironment(currentByBindingId);
     const immutableCarryPlan: ImmutableForGroupPlan | undefined = graph.immutableForGroups?.get(plan.ownerStatementId);
@@ -681,7 +694,7 @@ export const createIncrementalLinearMutationEvaluator = (
       while (versionIndex < loopVersions.length && loopVersions[versionIndex].sourceOrder < sourceOrder) {
         const version = loopVersions[versionIndex];
         versionIndex += 1;
-        if (executed.has(version.id)) continue;
+        if (executed.has(version.id)||(frameDemands&&!frameDemands.get(activeIterationIndex)?.has(`binding:${version.bindingId}`))) continue;
         prepareFrameInputs(`binding:${version.bindingId}`, version.sourceOrder, frame);
         executeOnce(version, frame);
       }
@@ -791,7 +804,8 @@ export const createIncrementalLinearMutationEvaluator = (
           iterationConditionalResults.clear();
         }
         runVersionsBefore(context.statement.sourceOrder, _frame);
-        if (context.statement.templateElementId) prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
+        if (context.statement.templateElementId&&(!frameDemands||frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
+          prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);
       });
       if (!outerEnvironment) {
@@ -805,6 +819,7 @@ export const createIncrementalLinearMutationEvaluator = (
   };
 
   return {
+    setModuleDemand,
     advanceTo,
     registerConditionalResult,
     resolveCurrent,

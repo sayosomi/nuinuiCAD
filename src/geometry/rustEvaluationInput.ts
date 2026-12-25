@@ -6,7 +6,7 @@ import { isScalarInspectionSelector } from "../scalars/scalarInspection";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import type { CadElement, DrawingModifierDefinition, ElementId } from "../types/geometry";
 import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator";
-import type { TypedScalarExpression, TypedDependencyGraph } from "@nuinuicad/nui-language";
+import { moduleDemandWireFor,moduleGeneratedIndexSelector, type ModuleDemandWire, type TypedScalarExpression, type TypedDependencyGraph } from "@nuinuicad/nui-language";
 import { buildRustBindingMutationPayload, type RustBindingMutationPayload } from "./bindingVersionPayload";
 import type { EvaluateElementsOptions } from "./evaluate";
 import type { PropertyBindingRuntimeEntry } from "./propertyBindingRuntime";
@@ -65,7 +65,7 @@ export type EvaluateDocumentInput = {
   scalarProgram?: EvaluateElementsOptions["scalarProgram"];
   scalarExpressionPayload?: {
     numericBindings: readonly NumericBindingRuntimeEntry[];
-    conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges">;
+    conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges"> & { moduleDemand?: ModuleDemandWire & { ordinaryBindingIds: readonly string[] } };
   };
   bindingVersions?: RustBindingMutationPayload;
   propertyBindings?: readonly PropertyBindingRuntimeEntry[];
@@ -102,6 +102,11 @@ export const buildRustEvaluationInput = (
     includeBindingVersions = true
   }: { includeBindingVersions?: boolean } = {}
 ): EvaluateDocumentInput => {
+  const requested=options.calculationOnlyModuleIds;
+  const moduleDemand=requested?.size&&options.typedDependencyGraph
+    ? moduleDemandWireFor(options.typedDependencyGraph,options.moduleMaterialization?.instanceBaseGeometrySnapshots??[],requested)
+    : undefined;
+  if(requested?.size&&!moduleDemand)throw Error("Unproved calculation-only Module scope");
   const mutationPayload = includeBindingVersions && options.bindingVersions && isRustLinearMutationEligible(options.bindingVersions)
     ? buildRustBindingMutationPayload(
         options.bindingVersions,
@@ -115,6 +120,21 @@ export const buildRustEvaluationInput = (
         options.scalarProgram?.collectionValues
       )
     : undefined;
+  // Explicitly classify every runtime slot. Native validates this complete
+  // partition against the decoded program; a missing sparse owner is not
+  // silently reinterpreted as an ordinary declaration.
+  const executionBindingIds=moduleDemand?new Set<string>(mutationPayload
+    ? [...mutationPayload.versions.map(row=>String(row.bindingId)),
+      ...mutationPayload.forGroupOwners.map(owner=>owner.iterationBindingId),
+      ...(mutationPayload.immutableForGroups??[]).flatMap(plan=>[
+        ...plan.carries.flatMap(carry=>[carry.bindingId,carry.nextBindingId??carry.bindingId]),
+        ...(plan.geometryCarries??[]).map(carry=>carry.bindingId),
+        ...(plan.collectionCarries??[]).map(carry=>carry.bindingId),
+        ...(plan.geometryCollectionCarries??[]).map(carry=>carry.bindingId)])]
+    : (options.scalarProgram?.statements??[]).flatMap(row=>[row.bindingId,...(row.iterationOwnerBindingId?[row.iterationOwnerBindingId]:[])])):undefined;
+  const sparseBindingIds=new Set(moduleDemand?.bindingOwners.map(owner=>owner.bindingId));
+  const moduleDemandWithCensus=moduleDemand&&executionBindingIds?{...moduleDemand,
+    ordinaryBindingIds:[...executionBindingIds].filter(id=>!sparseBindingIds.has(id))}:undefined;
   const generated = options.generatedLegacyRangeSelector &&
     parseGeneratedLegacyRangeSelector(options.generatedLegacyRangeSelector);
   const admittedGenerated = generated && !options.inspectionSelector && !options.localLoopInspectionSelector &&
@@ -200,7 +220,17 @@ export const buildRustEvaluationInput = (
           scalarExpressionPayload: {
             numericBindings: options.numericBindingEntries ?? [],
             ...(options.typedDependencyGraph
-              ? { conditionalDependencyGraph: { edges: options.typedDependencyGraph.edges } }
+              ? { conditionalDependencyGraph: { edges: moduleDemand
+                  ? options.typedDependencyGraph.edges.map(edge=>({
+                    ...edge,
+                    ...(edge.moduleCompletion?{moduleCompletion:edge.moduleCompletion}:{}),
+                    ...(edge.demandIndexAlternatives?{demandIndexAlternatives:edge.demandIndexAlternatives}:{}),
+                    ...(edge.generatedSelectionStage?{generatedSelectionStage:true}:{}),
+                    ...(edge.generatedOccurrenceDemands?{generatedOccurrenceDemands:edge.generatedOccurrenceDemands.map(request=>({
+                      ...request,selector:moduleGeneratedIndexSelector(edge,request)
+                    }))}:{}),
+                  }))
+                  : options.typedDependencyGraph.edges, ...(moduleDemandWithCensus?{moduleDemand:moduleDemandWithCensus}:{}) } }
               : {})
           }
         }

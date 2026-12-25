@@ -974,6 +974,96 @@ fn geometry_length_reference(element_name: &str, element_id: &str) -> TypedScala
 }
 
 #[test]
+fn issue2941_module_demand_retains_dormant_versions_without_executing_them() {
+    let mut program = binding_versions(Vec::new());
+    let ids = ["first", "later", "unused", "ordinary"];
+    program.versions = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let mut version = mutation_version(
+                id,
+                index + 1,
+                TypedScalarExpression::NumberLiteral {
+                    span: SPAN,
+                    value: (index + 1) as f64,
+                    r#type: ScalarType::Number,
+                },
+            );
+            version.control = serde_json::json!({"kind":"linear","ownerChain":[]});
+            version
+        })
+        .collect();
+    program.binding_ids = ids.iter().map(|id| id.to_string()).collect();
+    program.declared_types = ids
+        .iter()
+        .map(|id| (id.to_string(), ScalarType::Number))
+        .collect();
+    let ranks = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.to_string(), i as f64))
+        .collect();
+    let ready = program.binding_ids.clone();
+    let empty = HashSet::new();
+    let prerequisites = HashMap::new();
+    let initial_ranks = HashMap::from([("ordinary".to_owned(), 3.0)]);
+    let initial_schedule = DependencyBindingSchedule {
+        early_binding_ids: &empty,
+        execution_positions: &initial_ranks,
+        prerequisites: &prerequisites,
+    };
+    let schedule = DependencyBindingSchedule {
+        early_binding_ids: &empty,
+        execution_positions: &ranks,
+        prerequisites: &prerequisites,
+    };
+    let sparse = HashSet::from(["first".to_owned(), "later".to_owned(), "unused".to_owned()]);
+    let mut resolver = ScalarMutationResolver::new(&program);
+    let mut state = evaluation_state();
+    resolver.set_module_demand(sparse.clone(), HashSet::from(["first".to_owned()]));
+    resolver.advance_before_with_execution_position(
+        5,
+        Some(10.0),
+        &initial_schedule,
+        &ready,
+        true,
+        &mut state,
+    );
+    let executed = |resolver: &ScalarMutationResolver<'_>| {
+        resolver
+            .history()
+            .iter()
+            .filter_map(|row| row["bindingId"].as_str().map(str::to_owned))
+            .collect::<HashSet<_>>()
+    };
+    assert_eq!(
+        executed(&resolver),
+        HashSet::from(["first".to_owned(), "ordinary".to_owned()])
+    );
+    resolver.set_module_demand(
+        sparse,
+        HashSet::from(["first".to_owned(), "later".to_owned()]),
+    );
+    resolver.finalize(&mut state, &schedule, &ready, true);
+    assert_eq!(
+        executed(&resolver),
+        HashSet::from([
+            "first".to_owned(),
+            "ordinary".to_owned(),
+            "later".to_owned()
+        ])
+    );
+    assert_eq!(
+        resolver.lookup_current("later"),
+        ScalarEvaluation::Ok {
+            r#type: ScalarType::Number,
+            value: ScalarValue::Number(2.0)
+        }
+    );
+}
+
+#[test]
 fn dependency_scheduled_module_exports_remain_available_through_nested_forwarding_per_instance() {
     let binding_ids = [
         "binding:inner-20",

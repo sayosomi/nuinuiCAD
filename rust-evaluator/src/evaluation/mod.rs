@@ -84,6 +84,7 @@ mod local_loop_inspection;
 #[cfg(test)]
 mod materialized_tests;
 mod math;
+mod module_demand;
 mod numeric_binding_runtime;
 mod numeric_expression;
 mod offset_bezier;
@@ -217,7 +218,7 @@ use scalars::{
     validate_text_templates_payload, validate_typed_expression_payload, DependencyBindingSchedule,
     ForGroupExecutionRunOutcome, ForGroupExecutionStatement, GeometryValueReleaseContext,
     ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver,
-    TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
+    ScalarValue, TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
     ValidatedPropertyBinding, ValidatedScalarProgram, ValidatedTextTemplate,
 };
 use split_line_evaluator::evaluate_split_line;
@@ -1130,6 +1131,26 @@ fn evaluate_document_with_schedule_capture(
         code: "conditional-dependency-graph-invalid".to_owned(),
         message,
     })?;
+    if let Some(scope) = conditional_dependency_graph
+        .as_ref()
+        .and_then(|graph| graph.module_demand())
+    {
+        module_demand::validate_scope(
+            scope,
+            input
+                .module_materialization
+                .as_ref()
+                .map(|m| m.instances.as_slice())
+                .unwrap_or(&[]),
+            &input.elements,
+            binding_versions.as_ref(),
+            scalar_program.as_ref(),
+        )
+        .map_err(|message| EvaluationCommandError {
+            code: "module-demand-unproved".into(),
+            message,
+        })?;
+    }
     Ok(evaluate_document_input_with_scalar_program(
         input,
         DecodedScalarPayloads {
@@ -2476,6 +2497,7 @@ impl TransformationInspection {
 #[derive(Default)]
 struct TransformationDispatch<'a> {
     candidate_recipe_indices: Option<&'a HashSet<usize>>,
+    module_demand: Option<&'a module_demand::ModuleDemandExecution>,
     scope: Option<&'a HashMap<ElementId, ElementId>>,
     conditional_group_states: Option<&'a HashMap<ElementId, Option<&'static str>>>,
     inspection: Option<&'a mut TransformationInspection>,
@@ -2950,6 +2972,7 @@ fn execute_transformation_invocation_observed(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_transformation_recipes_through(
     recipes: &[Value],
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
@@ -2958,6 +2981,7 @@ fn execute_transformation_recipes_through(
     state: &mut EvaluationState,
     scope: Option<&HashMap<ElementId, ElementId>>,
     conditional_group_states: &HashMap<ElementId, Option<&'static str>>,
+    module_demand: Option<&module_demand::ModuleDemandExecution>,
 ) {
     execute_transformation_recipes_selected(
         recipes,
@@ -2967,6 +2991,7 @@ fn execute_transformation_recipes_through(
         state,
         TransformationDispatch {
             scope,
+            module_demand,
             conditional_group_states: Some(conditional_group_states),
             ..TransformationDispatch::default()
         },
@@ -2985,10 +3010,13 @@ fn execute_transformation_recipes_selected(
         candidate_recipe_indices,
         scope,
         conditional_group_states,
+        module_demand,
         ..
     } = dispatch;
     for (recipe_index, recipe) in recipes.iter().enumerate() {
-        if candidate_recipe_indices.is_some_and(|indices| !indices.contains(&recipe_index)) {
+        if candidate_recipe_indices.is_some_and(|indices| !indices.contains(&recipe_index))
+            || module_demand.is_some_and(|demand| !demand.allows_recipe(recipe))
+        {
             continue;
         }
         if state
@@ -4193,6 +4221,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
          failed_element_ids: &HashSet<ElementId>,
          evaluation_limit_excluded_element_ids: &HashSet<ElementId>,
          evaluated_geometry_value_entries: &[bool],
+         module_demand: Option<&module_demand::ModuleDemandExecution>,
          completion_event_id: Option<&ElementId>| {
             #[cfg(test)]
             let issue1519_capture_probe_started =
@@ -4253,7 +4282,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         }
                     }
                 }
-                if captured_instance_ids.contains(&snapshot.instance_id) {
+                if captured_instance_ids.contains(&snapshot.instance_id)
+                    || module_demand
+                        .is_some_and(|demand| !demand.requests_instance(&snapshot.instance_id))
+                {
                     continue;
                 }
                 #[cfg(test)]
@@ -4298,22 +4330,24 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         if issue1519_capture_probe_started.is_some() {
                             issue1519_descendant_completion_checks += 1;
                         }
-                        completed_element_ids.contains(id)
+                        module_demand.is_some_and(|demand| !demand.allows_element(id))
+                            || completed_element_ids.contains(id)
                     });
                     if !completion_ids_ready {
                         continue;
                     }
                 }
                 #[cfg(not(test))]
-                if !completion_ids
-                    .iter()
-                    .all(|id| completed_element_ids.contains(id))
-                {
+                if !completion_ids.iter().all(|id| {
+                    module_demand.is_some_and(|demand| !demand.allows_element(id))
+                        || completed_element_ids.contains(id)
+                }) {
                     continue;
                 }
                 let runtime_descendant_ids = snapshot
                     .descendant_ids
                     .iter()
+                    .filter(|id| module_demand.map_or(true, |demand| demand.allows_element(id)))
                     .flat_map(|id| {
                         if template_descendant_ids.contains(id) {
                             state
@@ -4331,6 +4365,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 let mut failed_body_move = false;
                 let pending_body_move = !instance_path.is_empty()
                     && transformation_recipes.iter().enumerate().any(|(index, recipe)| {
+                        if module_demand.is_some_and(|demand|!demand.allows_recipe(recipe)){return false;}
                         if recipe.get("construction").and_then(Value::as_str) != Some("move")
                             || recipe.get("enabled").and_then(Value::as_bool) == Some(false)
                             || !recipe.get("runtimeInstancePath").and_then(Value::as_array).is_some_and(|path| {
@@ -4367,6 +4402,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                     .iter()
                                     .zip(&entry.occurrence.instance_path)
                                     .all(|(left, right)| left == right)
+                                && module_demand
+                                    .map_or(true, |demand| demand.allows_geometry_value(entry))
                                 && !evaluated_geometry_value_entries
                                     .get(index)
                                     .copied()
@@ -4446,6 +4483,45 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             })
     });
     let mut conditional_branch_selections = HashMap::<String, String>::new();
+    let mut module_demand_execution = conditional_dependency_graph
+        .as_ref()
+        .and_then(|graph| graph.module_demand())
+        .map(|scope| {
+            module_demand::ModuleDemandExecution::new(
+                scope,
+                &instance_snapshots,
+                &state.elements,
+                &geometry_value_program,
+                binding_versions.as_ref(),
+                scalar_program.as_ref(),
+            )
+        });
+    if let (Some(demand), Some(graph)) = (
+        module_demand_execution.as_mut(),
+        conditional_dependency_graph.as_ref(),
+    ) {
+        if let Err(message) = demand.refresh(
+            graph,
+            &state,
+            &evaluated_ids,
+            &template_descendant_ids,
+            &conditional_group_states,
+            &conditional_branch_selections,
+        ) {
+            for id in &demand.sparse_instance_ids {
+                failed_instance_ids.insert(id.clone());
+                state.errors.push(DependencyError {
+                    code: Some("module-demand-unproved".into()),
+                    element_id: id.clone(),
+                    generated_template_element_id: None,
+                    element_name: "const instance".to_owned(),
+                    missing_dependency_id: id.clone(),
+                    missing_dependency_name: None,
+                    message: message.clone(),
+                });
+            }
+        }
+    }
     let has_geometry_property_timeline = binding_versions.as_ref().is_some_and(|versions| {
         let geometry_dependent_binding_ids = conditional_dependency_graph
             .as_ref()
@@ -4474,6 +4550,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 .filter(|selector| selector.mode == InspectionMode::Ordered),
         )
     });
+    if let (Some(demand), Some(resolver)) = (
+        module_demand_execution.as_ref(),
+        scalar_mutation_resolver.as_mut(),
+    ) {
+        resolver.set_module_demand(demand.sparse_binding_ids(), demand.demanded_binding_ids());
+    }
     // Ordered gates must read the version current at the consumer. Only
     // ordinary drawable enabled gates move out of prepass admission here.
     let bound_enabled_ids = scalar_mutation_resolver
@@ -4754,6 +4836,16 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 &binding_source_order_by_id,
                             ),
                         );
+                    }
+                    // Sparse slots may have crossed their authored declaration
+                    // before an index chooses them. Keep them in the existing
+                    // dependency schedule so newly demanded inputs can release
+                    // before evaluating their selected member.
+                    if let Some(scope) = conditional_dependency_graph
+                        .as_ref()
+                        .and_then(|graph| graph.module_demand())
+                    {
+                        scheduled_binding_ids.extend(scope.binding_owners.keys().cloned());
                     }
                     scheduled_binding_ids.extend(project_early_binding_ids(branch_selections));
                     versions
@@ -5044,6 +5136,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .flatten()
                     .filter_map(|plan| {
                         let index = plan.get("recipeIndex")?.as_u64()? as usize;
+                        if module_demand_execution.as_ref().is_some_and(|demand| {
+                            transformation_recipes
+                                .get(index)
+                                .is_some_and(|recipe| !demand.allows_recipe(recipe))
+                        }) {
+                            return None;
+                        }
                         if state
                             .completed_transformation_recipe_indices
                             .contains(&index)
@@ -5113,6 +5212,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     TransformationDispatch {
                         inspection: transformation_inspection.as_mut(),
                         conditional_group_states: Some(&conditional_group_states),
+                        module_demand: module_demand_execution.as_ref(),
                         ..TransformationDispatch::default()
                     },
                 );
@@ -5126,6 +5226,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         &failed_element_ids,
                         &evaluation_limit_excluded_element_ids,
                         &evaluated_geometry_value_entries,
+                        module_demand_execution.as_ref(),
                         None,
                     );
                 }
@@ -5139,7 +5240,84 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         }};
     }
 
-    'elements: while !pending_indices.is_empty() {
+    macro_rules! refresh_module_demand {
+        () => {{
+            if let (Some(demand), Some(graph)) = (
+                module_demand_execution.as_mut(),
+                conditional_dependency_graph.as_ref(),
+            ) {
+                demand.drain_frame_receipts();
+                match demand.refresh(
+                    graph,
+                    &state,
+                    &evaluated_ids,
+                    &template_descendant_ids,
+                    &conditional_group_states,
+                    &conditional_branch_selections,
+                ) {
+                    Ok(true) => {
+                        if let Some(resolver) = scalar_mutation_resolver.as_mut() {
+                            resolver.set_module_demand(
+                                demand.sparse_binding_ids(),
+                                demand.demanded_binding_ids(),
+                            );
+                        }
+                        for owner in demand.expanded_frame_demand_owners() {
+                            if completed_element_ids.remove(owner) {
+                                if let Some(index) = element_index_by_id.get(owner) {
+                                    if !pending_indices.contains(index) {
+                                        pending_indices.insert(0, *index);
+                                    }
+                                }
+                            }
+                        }
+                        // A newly selected branch may add work to a previously
+                        // completed sparse call. Re-use the existing snapshot
+                        // completion gate rather than granting stale completion.
+                        for snapshot in &instance_snapshots {
+                            if demand.sparse_instance_ids.contains(&snapshot.instance_id) {
+                                captured_instance_ids.remove(&snapshot.instance_id);
+                                completed_instance_ids.remove(&snapshot.instance_id);
+                                state.instance_base_geometry.remove(&snapshot.instance_id);
+                            }
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(message) => {
+                        for id in &demand.sparse_instance_ids {
+                            if failed_instance_ids.insert(id.clone()) {
+                                state.errors.push(DependencyError {
+                                    code: Some("module-demand-unproved".into()),
+                                    element_id: id.clone(),
+                                    generated_template_element_id: None,
+                                    element_name: "const instance".to_owned(),
+                                    missing_dependency_id: id.clone(),
+                                    missing_dependency_name: None,
+                                    message: message.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }};
+    }
+    'elements: loop {
+        refresh_module_demand!();
+        if pending_indices.is_empty() {
+            break;
+        }
+        if let Some(demand) = module_demand_execution.as_ref() {
+            let Some(next) = pending_indices.iter().position(|index| {
+                element_id(&state.elements[*index]).is_some_and(|id| demand.allows_element(&id))
+            }) else {
+                break;
+            };
+            if next != 0 {
+                let index = pending_indices.remove(next);
+                pending_indices.insert(0, index);
+            }
+        }
         let pending_element_index = pending_indices[0];
         let pending_element = &state.elements[pending_element_index];
         let pending_element_id = element_id(pending_element);
@@ -5154,7 +5332,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             .and_then(|id| dependency_rank_by_endpoint_id.get(&format!("element:{id}")))
             .copied()
             .unwrap_or(scheduled_indices.len()) as f64;
-        let mut release_allowed = vec![true; geometry_value_program.len()];
+        let mut release_allowed = geometry_value_program
+            .iter()
+            .map(|entry| {
+                module_demand_execution
+                    .as_ref()
+                    .map_or(true, |demand| demand.allows_geometry_value(entry))
+            })
+            .collect::<Vec<_>>();
         if let Some(graph) = conditional_dependency_graph.as_ref() {
             for candidate in graph.controller_candidates(&conditional_branch_selections) {
                 if !conditional_branch_selections.contains_key(&candidate.controller_id) {
@@ -5246,7 +5431,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         if let (Some(graph), Some(_)) = (
             conditional_dependency_graph
                 .as_ref()
-                .filter(|graph| graph.has_activation()),
+                .filter(|graph| graph.has_activation() || module_demand_execution.is_some()),
             scalar_mutation_resolver
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
@@ -5272,7 +5457,55 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     })
                     .unwrap_or(usize::MAX)
                     as f64;
+                if let Some(demand) = module_demand_execution.as_ref() {
+                    let pending = demand.pending_indices();
+                    for selector in pending {
+                        let resolver = scalar_mutation_resolver
+                            .as_ref()
+                            .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                            .or_else(|| {
+                                scalar_binding_resolver
+                                    .as_ref()
+                                    .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                            });
+                        let Some(resolver) = resolver else {
+                            continue;
+                        };
+                        let evaluation = evaluate_scalar_expression_with_document_resolver(
+                            &selector.expression,
+                            resolver,
+                            &state,
+                        );
+                        let ScalarEvaluation::Ok {
+                            value: ScalarValue::Number(value),
+                            ..
+                        } = evaluation
+                        else {
+                            continue;
+                        };
+                        if !selector.accepts(value) {
+                            continue;
+                        }
+                        if conditional_branch_selections
+                            .insert(selector.fact_key(), value.to_string())
+                            .is_none()
+                        {
+                            refresh_module_demand!();
+                            changed = true;
+                            non_style_activated = true;
+                            progressed = true;
+                        }
+                    }
+                }
                 for candidate in graph.controller_candidates(&conditional_branch_selections) {
+                    if module_demand_execution.as_ref().is_some_and(|demand| {
+                        !demand.allows_controller(
+                            &candidate.controller_id,
+                            &candidate.source_endpoint_id,
+                        )
+                    }) {
+                        continue;
+                    }
                     if conditional_branch_selections.contains_key(&candidate.controller_id) {
                         continue;
                     }
@@ -5422,6 +5655,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         branch
                     };
                     conditional_branch_selections.insert(candidate.controller_id, branch);
+                    refresh_module_demand!();
                     changed = true;
                     non_style_activated |=
                         !candidate.source_endpoint_id.starts_with("style-property:");
@@ -5485,6 +5719,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 }
             }
         }
+        if let Some(demand) = module_demand_execution.as_ref() {
+            let Some(next) = pending_indices.iter().position(|index| {
+                element_id(&state.elements[*index]).is_some_and(|id| demand.allows_element(&id))
+            }) else {
+                break;
+            };
+            if next != 0 {
+                let index = pending_indices.remove(next);
+                pending_indices.insert(0, index);
+            }
+        }
         let index = pending_indices.remove(0);
         let evaluation_position = scheduled_indices.len();
         scheduled_indices.push(index);
@@ -5506,7 +5751,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             .copied()
             .unwrap_or(evaluation_position)
             as f64;
-        let mut geometry_value_release_allowed = vec![true; geometry_value_program.len()];
+        let mut geometry_value_release_allowed = geometry_value_program
+            .iter()
+            .map(|entry| {
+                module_demand_execution
+                    .as_ref()
+                    .map_or(true, |demand| demand.allows_geometry_value(entry))
+            })
+            .collect::<Vec<_>>();
         if let Some(graph) = conditional_dependency_graph.as_ref() {
             for candidate in graph.controller_candidates(&conditional_branch_selections) {
                 if conditional_branch_selections.contains_key(&candidate.controller_id) {
@@ -5675,6 +5927,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     &failed_element_ids,
                     &evaluation_limit_excluded_element_ids,
                     &evaluated_geometry_value_entries,
+                    module_demand_execution.as_ref(),
                     Some(&id),
                 );
                 run_ready_transformation_recipes!();
@@ -5992,6 +6245,123 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 complete_attempt_and_continue!();
             };
 
+            // Frame-local compiler controllers use the prepared iteration
+            // binder from the existing loop runtime. Compose only their
+            // selected external prerequisites before entering that scheduler.
+            if let Some(graph) = conditional_dependency_graph.as_ref() {
+                let iteration_binding = scalar_mutation_resolver
+                    .as_ref()
+                    .and_then(|resolver| resolver.for_group_iteration_binding_id(&id))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("binding:iteration:{id}"));
+                while let Some(demand) = module_demand_execution.as_ref() {
+                    let pending = demand.pending_frame_controllers(&id);
+                    let mut changed = false;
+                    for (ordinal, controller_id) in pending {
+                        let Some(value) =
+                            prepared_iterations.iteration_values.get(ordinal).copied()
+                        else {
+                            continue;
+                        };
+                        let Some(demand) = module_demand_execution.as_ref() else {
+                            break;
+                        };
+                        let facts = demand.frame_branch_selections(
+                            &id,
+                            ordinal,
+                            &conditional_branch_selections,
+                        );
+                        let Some(candidate) = graph
+                            .controller_candidates(&facts)
+                            .into_iter()
+                            .find(|candidate| candidate.controller_id == controller_id)
+                        else {
+                            continue;
+                        };
+                        let Some(expression) = candidate.expression else {
+                            continue;
+                        };
+                        let result = {
+                            let base = scalar_mutation_resolver
+                                .as_ref()
+                                .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                                .or_else(|| {
+                                    scalar_binding_resolver
+                                        .as_ref()
+                                        .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                                });
+                            let Some(base) = base else {
+                                continue;
+                            };
+                            let variables = [serde_json::json!({"value":value})];
+                            let binding_ids = [iteration_binding.clone()];
+                            let overrides = [prepared_iterations
+                                .iteration_value_overrides
+                                .get(ordinal)
+                                .cloned()
+                                .unwrap_or(None)];
+                            let frame=for_group::IterationScalarBindingResolver::from_exact_iteration_bindings(base,&variables,&binding_ids,&overrides);
+                            evaluate_scalar_expression_with_document_resolver(
+                                expression, &frame, &state,
+                            )
+                        };
+                        let ScalarEvaluation::Ok { value, r#type } = result else {
+                            continue;
+                        };
+                        let branches = candidate.branches.iter().cloned().collect::<HashSet<_>>();
+                        if let Some(branch) =
+                            branch_for_controller_value(&value, &r#type, &branches)
+                        {
+                            if let Some(demand) = module_demand_execution.as_mut() {
+                                changed |= demand.record_frame_selection(
+                                    &id,
+                                    ordinal,
+                                    controller_id,
+                                    branch,
+                                );
+                            }
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                    refresh_module_demand!();
+                    if let Some(resolver) = scalar_mutation_resolver.as_mut() {
+                        let source_order =
+                            resolver.source_order_for_element(&id).unwrap_or_default();
+                        let ready = ready_binding_ids_for_source_order(
+                            source_order,
+                            &conditional_branch_selections,
+                            &state,
+                            &binding_execution_positions,
+                            &early_binding_ids,
+                            &evaluated_geometry_value_entries,
+                            Some(resolver),
+                            &completed_element_ids,
+                        );
+                        let rank = execution_position_for_source_order(
+                            source_order,
+                            dependency_rank_by_endpoint_id
+                                .get(&format!("element:{id}"))
+                                .map(|r| *r as f64),
+                            &binding_execution_positions,
+                        );
+                        resolver.advance_before_with_execution_position(
+                            source_order,
+                            rank,
+                            &DependencyBindingSchedule {
+                                early_binding_ids: &early_binding_ids,
+                                execution_positions: &binding_execution_positions,
+                                prerequisites: &binding_prerequisites_by_id,
+                            },
+                            &ready,
+                            true,
+                            &mut state,
+                        );
+                    }
+                }
+            }
+
             if scalar_mutation_resolver
                 .as_ref()
                 .is_some_and(|resolver| resolver.has_for_group_owner(&id))
@@ -6027,7 +6397,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     &mut conditional_group_states,
                     &mut condition_inactive_ids,
                     generated_visibility_admissions.as_mut(),
-                );
+                )
+                .with_module_demand(module_demand_execution.as_ref());
                 if let Some(batch) = module_loop_inspection_batch.as_mut() {
                     runtime.sibling_inspection = batch.begin_siblings(&id);
                     if runtime.sibling_inspection.is_none() {
@@ -6066,6 +6437,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         &failed_element_ids,
                         &evaluation_limit_excluded_element_ids,
                         &evaluated_geometry_value_entries,
+                        module_demand_execution.as_ref(),
                         Some(&id),
                     );
                     break 'elements;
@@ -6094,7 +6466,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &mut conditional_group_states,
                 &mut condition_inactive_ids,
                 generated_visibility_admissions.as_mut(),
-            );
+            )
+            .with_module_demand(module_demand_execution.as_ref());
             generic_runtime.run::<GRAPH_REQUEST>(
                 &mut scalar_mutation_resolver,
                 &element,
@@ -6263,6 +6636,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             &failed_element_ids,
             &evaluation_limit_excluded_element_ids,
             &evaluated_geometry_value_entries,
+            module_demand_execution.as_ref(),
             Some(&id),
         );
         run_ready_transformation_recipes!();
@@ -6273,15 +6647,25 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .keys()
         .cloned()
         .collect::<HashSet<_>>();
-    while evaluated_geometry_value_entries
+    while geometry_value_program
         .iter()
-        .any(|evaluated| !evaluated)
+        .zip(&evaluated_geometry_value_entries)
+        .any(|(entry, evaluated)| {
+            !evaluated
+                && module_demand_execution
+                    .as_ref()
+                    .map_or(true, |demand| demand.allows_geometry_value(entry))
+        })
     {
         let source_order = geometry_value_program
             .iter()
             .zip(&evaluated_geometry_value_entries)
             .filter_map(|(entry, evaluated)| {
-                (!evaluated).then_some(entry.source_execution_position)
+                (!evaluated
+                    && module_demand_execution
+                        .as_ref()
+                        .map_or(true, |demand| demand.allows_geometry_value(entry)))
+                .then_some(entry.source_execution_position)
             })
             .fold(0.0_f64, f64::max)
             .ceil() as usize;
@@ -6322,7 +6706,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     dependency_execution_position: conditional_dependency_graph
                         .as_ref()
                         .map(|_| f64::INFINITY),
-                    release_allowed: &vec![true; geometry_value_program.len()],
+                    release_allowed: &geometry_value_program
+                        .iter()
+                        .map(|entry| {
+                            module_demand_execution
+                                .as_ref()
+                                .map_or(true, |demand| demand.allows_geometry_value(entry))
+                        })
+                        .collect::<Vec<_>>(),
                     source_position_fence: linear_mutation_ordering_active,
                     prerequisites_ready: &|entry, _state, evaluated| {
                         conditional_dependency_graph.as_ref().map_or(true, |graph| {
@@ -6346,7 +6737,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             });
             for geometry_value_index in geometry_value_indices {
                 let entry = &geometry_value_program[geometry_value_index];
-                if evaluated_geometry_value_entries[geometry_value_index] {
+                if evaluated_geometry_value_entries[geometry_value_index]
+                    || module_demand_execution
+                        .as_ref()
+                        .is_some_and(|demand| !demand.allows_geometry_value(entry))
+                {
                     continue;
                 }
                 if !entry.lazy {
@@ -6372,13 +6767,16 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             let terminal_release_allowed = geometry_value_program
                 .iter()
                 .map(|entry| {
-                    conditional_dependency_graph.as_ref().is_some_and(|graph| {
-                        graph.geometry_value_has_evaluated_element_consumer(
-                            &geometry_value_endpoint_id(&entry.occurrence),
-                            &conditional_branch_selections,
-                            &eligible_element_ids,
-                        )
-                    })
+                    module_demand_execution
+                        .as_ref()
+                        .map_or(true, |demand| demand.allows_geometry_value(entry))
+                        && conditional_dependency_graph.as_ref().is_some_and(|graph| {
+                            graph.geometry_value_has_evaluated_element_consumer(
+                                &geometry_value_endpoint_id(&entry.occurrence),
+                                &conditional_branch_selections,
+                                &eligible_element_ids,
+                            )
+                        })
                 })
                 .collect::<Vec<_>>();
             if let Some(resolver) = scalar_mutation_resolver.as_ref() {
@@ -6417,11 +6815,16 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     },
                 );
             }
-            for (evaluated, release_allowed) in evaluated_geometry_value_entries
+            for ((evaluated, release_allowed), entry) in evaluated_geometry_value_entries
                 .iter_mut()
                 .zip(&terminal_release_allowed)
+                .zip(&geometry_value_program)
             {
-                if !release_allowed {
+                if !release_allowed
+                    && module_demand_execution
+                        .as_ref()
+                        .map_or(true, |demand| demand.allows_geometry_value(entry))
+                {
                     *evaluated = true;
                 }
             }
@@ -6489,6 +6892,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             TransformationDispatch {
                 candidate_recipe_indices: Some(&terminally_unblocked_recipe_indices),
                 conditional_group_states: Some(&conditional_group_states),
+                module_demand: module_demand_execution.as_ref(),
                 inspection: transformation_inspection.as_mut(),
                 ..TransformationDispatch::default()
             },
@@ -6504,6 +6908,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             &failed_element_ids,
             &evaluation_limit_excluded_element_ids,
             &evaluated_geometry_value_entries,
+            module_demand_execution.as_ref(),
             None,
         );
     }
@@ -6541,9 +6946,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             (Some(resolver.computed_bindings()), Some(resolver.history()))
         } else {
             (
-                scalar_binding_resolver
-                    .as_ref()
-                    .map(|resolver| resolver.finalize(&mut state)),
+                scalar_binding_resolver.as_ref().map(|resolver| {
+                    if let Some(demand) = module_demand_execution.as_ref() {
+                        let sparse = demand.sparse_binding_ids();
+                        let required = demand.demanded_binding_ids();
+                        resolver.finalize_with_demand(&mut state, |id| {
+                            !sparse.contains(id) || required.contains(id)
+                        })
+                    } else {
+                        resolver.finalize(&mut state)
+                    }
+                }),
                 None,
             )
         };
@@ -7081,6 +7494,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
 
     let mut dependency_activation_selections = conditional_branch_selections
         .into_iter()
+        .filter(|(id, _)| !id.starts_with("module-index:"))
         .collect::<Vec<_>>();
     dependency_activation_selections.sort_by(|left, right| left.0.cmp(&right.0));
 
