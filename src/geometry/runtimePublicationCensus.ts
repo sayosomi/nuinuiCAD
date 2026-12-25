@@ -1,7 +1,7 @@
 import { isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape } from "./evaluationPayload";
 import {
   effectiveEvaluationElementIds, effectiveDrawElementIds, effectiveDrawingModifierRuntimeById, runtimeElementPublicationContract,
-  geometryValueOccurrenceKey, transformationStageKey, typedDependencyEndpointId, typedDependencyEdgeIsActive, typedDependencyControllerCandidates, checkRuntimeDependencyActivationSelections, typedDependencyScalarControllerBranch, type GeometryValueOccurrence, type RuntimeDrawablePublicationKind
+  geometryValueOccurrenceKey, transformationStageKey, typedDependencyEndpointId, typedDependencyEdgeIsActive, typedDependencyControllerCandidates, checkRuntimeDependencyActivationSelections, typedDependencyScalarControllerBranch, scalarValueMatchesType, type ScalarEvaluation, type TypedScalarExpression, type ScalarExpressionType, type GeometryValueOccurrence, type RuntimeDrawablePublicationKind
 } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
@@ -80,8 +80,38 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     const environment:ScalarEvaluationEnvironment={lookupBinding:id=>native.computedScalarBindings?.get(id)??
       {status:"error",type:{kind:"number"},issueCode:"evaluation-binding-unavailable"},lookupGeometryProperty:lookupProperty,
       lookupGeometryTarget:target=>resolveDocumentGeometryTarget(geometry,target,0)};
-    const controllerEvaluation=(expression:Parameters<typeof evaluateTypedExpression>[0])=>{
-      try{return evaluateTypedExpression(expression,environment);}catch{return undefined;}
+    // Resolve only scalar prerequisites *actually reached by control* from
+    // their typed compiler initializers, with native geometry as leaf input.
+    // A derived number in the response is not itself authority for deciding
+    // which rows should exist. Memoize this scalar-only graph, and compare
+    // discrete control decisions rather than unrelated numeric roundoff.
+    const initializers=new Map<string,{initializer:TypedScalarExpression|undefined;type:ScalarExpressionType}>();
+    if(input.bindingVersions){
+      for(const row of compiled.bindingVersions?.versions??[]){
+        if(row.control.kind!=="linear"||initializers.has(row.bindingId))return {status:"unsupported-runtime-control"};
+        initializers.set(row.bindingId,{initializer:row.initializer,type:row.declaredType});
+      }
+    }else for(const row of input.scalarProgram?.statements??[]){
+      if(row.kind!=="declare"||!row.declaration.declaredType||initializers.has(row.bindingId))return {status:"unsupported-runtime-control"};
+      initializers.set(row.bindingId,{initializer:row.declaration.initializer,type:row.declaration.declaredType});
+    }
+    const controlValues=new Map<string,ScalarEvaluation>(),reading=new Set<string>();
+    const lookupControlBinding=(id:string):ScalarEvaluation=>{
+      const cached=controlValues.get(id);if(cached)return cached;
+      const declaration=initializers.get(id);
+      const unavailable:ScalarEvaluation={status:"error",type:declaration?.type??{kind:"number"},issueCode:"evaluation-binding-unavailable"};
+      if(!declaration?.initializer||reading.has(id))return unavailable;
+      reading.add(id);
+      let value:ScalarEvaluation;
+      try{
+        const result=evaluateTypedExpression(declaration.initializer,controlEnvironment);
+        value=result.status==="ok"&&scalarValueMatchesType(declaration.type,result.value)?{...result,type:declaration.type}:unavailable;
+      }catch{value=unavailable;}finally{reading.delete(id);}
+      controlValues.set(id,value);return value;
+    };
+    const controlEnvironment={...environment,lookupBinding:lookupControlBinding};
+    const controllerEvaluation=(expression:TypedScalarExpression)=>{
+      try{return evaluateTypedExpression(expression,controlEnvironment);}catch{return undefined;}
     };
     const decisions=new Map<string,"then"|"else">();
     const missed=new Set<string>();
@@ -129,7 +159,7 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     const checkInitializer=(initializer:Parameters<typeof evaluateTypedExpression>[0]|undefined,actual:import("@nuinuicad/nui-language").ScalarEvaluation|undefined)=>{
       if(!initializer||actual?.status!=="ok")return "unsupported" as const;
       if(actual.value.kind==="number"&&initializer.kind!=="numberLiteral"&&initializer.kind!=="reference")return "match" as const;
-      const expected=controllerEvaluation(initializer);
+      const expected=actual.value.kind==="number"?evaluateTypedExpression(initializer,environment):controllerEvaluation(initializer);
       if(!expected||expected.status!=="ok")return "unsupported" as const;
       return equalFinite(expected.value,actual.value)?"match" as const:"mismatch" as const;
     };
@@ -168,7 +198,7 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     if(!equalFinite(scalarSeeds,new Set(native.computedScalarBindings?.keys()??[])))
       return {status:"ambiguous-compiler-publication"};
     if(hasRangeLoops){
-      const expansion=runtimeRangePublicationCensus(input,native,environment,enabled,visible,compiled.scalarProgram);
+      const expansion=runtimeRangePublicationCensus(input,native,controlEnvironment,enabled,visible,compiled.scalarProgram);
       if(expansion.status!=="matched")return {status:expansion.status==="unsupported"?"unsupported-runtime-control":"ambiguous-compiler-publication"};
       range=expansion;enabled=range.enabled;visible=range.visible;
       for(const id of range.inactive)missed.add(id);
@@ -253,7 +283,7 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     const resolutions=effectiveDrawingModifierResolutionsFromResult(native);
     if(!equalFinite(new Set(modifiers.keys()),new Set(resolutions.keys()))||
        !equalFinite(strokes,new Set(native.effectiveDrawingModifierStrokes?.keys()??[])))return {status:"ambiguous-compiler-publication"};
-    const paintGeometry={...geometry,resolveEffectiveStyle:(id:string)=>modifiers.get(id),resolveStyleBinding:environment.lookupBinding};
+    const paintGeometry={...geometry,resolveEffectiveStyle:(id:string)=>modifiers.get(id),resolveStyleBinding:controlEnvironment.lookupBinding};
     for(const [id,expected] of modifiers){
       const actual=resolutions.get(id)!;
       for(const key of Object.keys(expected.resolution) as (keyof typeof expected.resolution)[]){

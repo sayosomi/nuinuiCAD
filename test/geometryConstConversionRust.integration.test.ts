@@ -1088,6 +1088,25 @@ it("#3040 enumerates concrete Module loop instances with independent bounds",asy
   }finally{spy.mockRestore();}
 });
 
+it.each(["conditional","range"] as const)("#3040 rejects otherwise complete native %s roster from a different computed scalar initializer",async mode=>{
+  const source=["nui 1","point Subject=coordinate(x:3,y:4)","const N:number=1+1",
+    ...(mode==="conditional"?["if (N>1) {"," point Active=coordinate(x:20,y:30)","}"]:
+      ["for i in range(min:0,max:N,step:1){"," point Active=coordinate(x:i,y:30)","}"])].join("\n");
+  const plan=planFor(source,"to-const"),different=planFor(source.replace("1+1","1+0"),"to-const");
+  const spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
+  try{
+    expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+    expect(spy).not.toHaveBeenCalled();
+    const proof=await proveGeometryConstConversion(plan,async input=>{
+      const compiled=input.elements.some(row=>row.name==="Subject")?different.before:different.candidate;
+      return rust.evaluateInput(prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+        compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex})).input);
+    },()=>true);
+    expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+    expect(spy).not.toHaveBeenCalled();
+  }finally{spy.mockRestore();}
+});
+
 it.each(["unconditional","generated","jointly missing generated roster"] as const)("#2948 independently verifies %s publications in a dynamic document",async mode=>{
   const source="nui 1\npoint Other = coordinate(x: 20, y: 30)\npoint Subject = coordinate(x: 3, y: 4)\nfor i in range(min: 0, max: 1, step: 1) {\n point Repeated = coordinate(x: i, y: 9)\n}";
   const plan=planFor(source,"to-const");
