@@ -1258,3 +1258,79 @@ for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",
  expect(result.computedGeometry.get(id("Read")),engine).toMatchObject({kind:"point",x:9,y:0});
 }
 });
+
+it.each([
+  ["if (i>5) { I.Good } else { 9 }", [9, 9]],
+  ["if (i>0) { I.P#x } else { 9 }", [9, null]],
+  ["if (i>0) { I.Good } else { 9 }", [9, null]],
+  ["if (i>0) { 9 } else { I.Good }", [null, 9]],
+  ["I.Good", [null, null]],
+  ["3", [3, 3]],
+] as const)("#2941 exact withdrawal for %s", async (expression, expected) => {
+  // Demand the geometry export before the loop only for the geometry case.
+  const geometry = expression.includes("I.P");
+  const source = `nui 1
+module M(good:number,bad:number){
+ point P=coordinate(x:good,y:0)
+ const Good:number=good
+ const Wrong:number=bad
+ export {P,Good,Wrong}
+}
+instance I=M(good:3,bad:1/0)
+instance J=M(good:11,bad:0)
+${geometry ? "point Early=offset(from:I.P,dx:2,dy:0)" : ""}
+for i in range(min:0,max:1,step:1){
+ point Read=coordinate(x:${expression},y:0)
+ point Next=coordinate(x:Read#x+1,y:i)
+ point Select=coordinate(x:if (i>0) { 21 } else { Next#x },y:i)
+ point Peer=coordinate(x:J.Good,y:i)
+ ${geometry ? "point Direct=offset(from:I.P,dx:1,dy:i)" : ""}
+}
+point Other=coordinate(x:J.Good,y:0)
+point Control=coordinate(x:I.Good+4,y:0)
+const Choose:boolean=Control#x>0
+if (Choose){
+ point Fails=coordinate(x:I.Wrong,y:0)
+}`;
+  const compiled = compileFreshCanonicalText(source, true, true).doc;
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  const elements = compiled.document.elements;
+  const id = (name: string) => elements.find(e => e.name === name)!.id;
+  const options = { ...buildEvaluationOptions({ compiledDocument: compiled }),
+    calculationOnlyModuleIds: new Set([id("I"), id("J")]) };
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  for (const [engine, result] of [
+    ["TS", evaluateElements(elements, options)],
+    ["Rust", await evaluatePreparedRust(prepared, rust.evaluateInput)]
+  ] as const) {
+    const errors = new Set(result.errors.map(error => error.elementId));
+    expect(errors.has(id("I")), engine).toBe(true);
+    expect(result.computedGeometry.has(id("Control")), engine).toBe(false);
+    expect(result.computedGeometry.has(id("Fails")), engine).toBe(false);
+    expect(result.computedGeometry.get(id("Other")), engine).toMatchObject({ kind: "point", x: 11, y: 0 });
+    const next = expected.map(x => x === null ? null : x + 1);
+    const coordinates = {
+      Read: expected, Next: next, Select: [next[0], 21], Peer: [11, 11],
+      ...(geometry ? { Direct: [null, null] } : {})
+    };
+    for (const [name, xs] of Object.entries(coordinates)) {
+      const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === id(name));
+      expect(rows.map(row => row.iterationIndex), engine).toEqual([0, 1]);
+      for (const { iterationIndex, generatedElementId } of rows) {
+        const x = xs[iterationIndex];
+        const point = result.computedGeometry.get(generatedElementId);
+        const label = `${engine} ${name}[${iterationIndex}]`;
+        expect.soft(errors.has(generatedElementId), label).toBe(x === null);
+        if (x === null) {
+          expect.soft(point, label).toBeUndefined();
+          expect.soft(result.errors.find(e => e.elementId === generatedElementId)?.message, label)
+            .toContain("参照先の計算専用Module");
+        } else expect.soft(point, label).toMatchObject({
+          kind: "point", x, y: name === "Read" ? 0 : iterationIndex
+        });
+      }
+    }
+  }
+});
