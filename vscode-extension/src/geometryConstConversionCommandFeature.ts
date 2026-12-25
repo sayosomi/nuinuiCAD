@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { verifyGeometryConstConversionSemantics, type GeometryConstConversionDirection, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
+import { createSourceRefactorInteractionEpoch } from "./sourceRefactorInteractionEpoch";
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 
@@ -129,11 +130,13 @@ export const registerVscodeGeometryConstConversionFeature = ({
   activeSourceEditor, readAuthority, transport, displayLanguageFor = () => vscode.env.language
 }: Host): vscode.Disposable => {
   let latest = 0;
+  const interactions = createSourceRefactorInteractionEpoch(activeSourceEditor);
   const commands = (["to-const", "to-drawable"] as const).map(direction => vscode.commands.registerCommand(
     geometryConstConversionCommands[direction], async (ticket?: GeometryConstConversionTicket) => {
       const editor = activeSourceEditor();
       if (!writable(editor)) return;
       const request = ++latest;
+      const interaction = interactions.capture();
       const { document } = editor;
       const raw = document.getText();
       let normalized: string | undefined;
@@ -144,7 +147,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
       const sameEditor = () => latest === request && activeSourceEditor() === editor &&
         editor.document === document && writable(editor) && document.uri.toString() === captured.uri;
       const changed = () => sameEditor() && (document.version !== captured.version || document.getText() !== raw);
-      const sameSelection = () => sameEditor() && !changed() && editor.selections.length === 1 &&
+      const sameSelection = () => sameEditor() && interactions.isCurrent(interaction) && !changed() && editor.selections.length === 1 &&
         document.offsetAt(editor.selection.active) === captured.caret && document.offsetAt(editor.selection.anchor) === anchor;
       const showPlain = (notice: Notice) => {
         if (latest !== request) return;
@@ -176,10 +179,10 @@ export const registerVscodeGeometryConstConversionFeature = ({
           { normalizedSource: source(), sourceRevision: authority.sourceRevision },
           authority.compiled, normalizedCaret, direction,normalizedOffsetFromRaw(raw,anchor)
         );
-        if (result.status !== "candidate") return coreNotice(direction, ja, result);
+        if (result.status !== "candidate") return await saved() ? coreNotice(direction, ja, result) : staleNotice(ja, changed());
         const proof = await proveGeometryConstConversion(result.change, transport, current);
         if (proof.status !== "proven") {
-          if (proof.reason === "stale") return staleNotice(ja, changed());
+          if (proof.reason === "stale" || !await saved()) return staleNotice(ja, changed());
           if (proof.reason === "rust-unavailable") return { reason: proof.reason,
             message: ja ? "計算エンジンで変換結果を検証できませんでした。ソースは変更されていません。"
               : "The calculation engine could not verify the conversion. Source was not changed.",
@@ -248,5 +251,5 @@ export const registerVscodeGeometryConstConversionFeature = ({
       })().catch(() => {});
     }
   ));
-  return { dispose: () => { latest += 1; commands.forEach(command => command.dispose()); } };
+  return { dispose: () => { latest += 1; interactions.dispose(); commands.forEach(command => command.dispose()); } };
 };

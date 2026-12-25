@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   choose: vi.fn(),
   writeText: vi.fn(),
   executeCommand: vi.fn(),
+  activeListeners: new Set<()=>void>(),
+  selectionListeners: new Set<(event:{textEditor:unknown})=>void>(),
   token: { isCancellationRequested: false }
 }));
 
@@ -19,6 +21,8 @@ vi.mock("vscode", () => ({
   } },
   ProgressLocation: { Notification: 15 },
   window: {
+    onDidChangeActiveTextEditor:(listener:()=>void)=>{mocks.activeListeners.add(listener);return {dispose:()=>mocks.activeListeners.delete(listener)};},
+    onDidChangeTextEditorSelection:(listener:(event:{textEditor:unknown})=>void)=>{mocks.selectionListeners.add(listener);return {dispose:()=>mocks.selectionListeners.delete(listener)};},
     withProgress: (_options: unknown, body: (progress: unknown, token: typeof mocks.token) => Promise<void>) => body({}, mocks.token),
     showInformationMessage: mocks.information,
     showQuickPick: mocks.choose
@@ -549,5 +553,23 @@ it("#2948 refuses a declaration-spanning selection from Palette or a stale Refac
     expect(state.edit).not.toHaveBeenCalled();
     expect(mocks.proof).not.toHaveBeenCalled();
     expect(state.document.getText()).toBe(source);
+  }finally{state.feature.dispose();}
+});
+
+it.each(["selection","editor"] as const)("#2948 refuses a departed-and-returned %s during native evaluation",async mode=>{
+  const state=setup();
+  try{
+    const raw=state.document.getText(), at=state.editor.selection.active;
+    mocks.proof.mockImplementationOnce(async()=>{
+      if(mode==="selection"){
+        Object.assign(state.editor.selection,{active:0,anchor:0});
+        for(const listener of mocks.selectionListeners)listener({textEditor:state.editor});
+        Object.assign(state.editor.selection,{active:at,anchor:at});
+        for(const listener of mocks.selectionListeners)listener({textEditor:state.editor});
+      }else for(const listener of mocks.activeListeners){listener();listener();}
+      return {status:"proven"};
+    });
+    await state.execute();
+    expect(state.edit).not.toHaveBeenCalled();expect(state.document.getText()).toBe(raw);
   }finally{state.feature.dispose();}
 });

@@ -6,6 +6,7 @@ import { buildOutputPlan } from "../output/outputCore";
 import { inspectRuntimePublication } from "./runtimePublicationEvidence";
 import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus } from "./runtimePublicationCensus";
 import { generatedOccurrenceTemplateIndex } from "./runtimePublicationOwners";
+import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { equalFinite } from "./runtimePublicationEquality";
 import { EPSILON } from "./offsetPathMath";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
@@ -246,7 +247,7 @@ export const proveGeometryConstConversion = async (
   // Paint on the converted declaration itself is intentionally removed or
   // reinstated; the actual paint of every other element must stay put.
   if(!equalFinite(withoutConverted(before.effectiveDrawingModifierStrokes),withoutConverted(after.effectiveDrawingModifierStrokes))||
-    !equalFinite(withoutConverted(before.effectiveDrawingModifierResolutions),withoutConverted(after.effectiveDrawingModifierResolutions))||
+    !equalFinite(withoutConverted(effectiveDrawingModifierResolutionsFromResult(before)),withoutConverted(effectiveDrawingModifierResolutionsFromResult(after)))||
     !equalFinite(before.geometryMutationExecutions,after.geometryMutationExecutions)||
     !equalFinite(before.dependencyActivationSelections,after.dependencyActivationSelections))return fail;
   // Explicit Group/Layout selection has already been proved by the compiler.

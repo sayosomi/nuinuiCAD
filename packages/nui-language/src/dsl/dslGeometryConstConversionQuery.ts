@@ -8,6 +8,7 @@ import { compileAuthoredSourceOperationCandidate } from "../document/sourceSeman
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { OutputLayerSelector } from "../model/cadDocumentTypes";
 import type { TypedDependencyEdge, TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
+import type { CompiledDslDocument } from "./dslDocument";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";

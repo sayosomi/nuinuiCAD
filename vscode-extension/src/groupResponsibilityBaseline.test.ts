@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import * as vscode from "vscode";
 import { mocks,emitDocumentChange,commandHandlerFor } from "./extensionTestFixture";
-import { describe, expect, inject, it, vi } from "vitest";
+import { afterAll, describe, expect, inject, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setupNative } from "./extensionReferencePickNativeFixture";
@@ -680,4 +680,86 @@ it("#2968 registered direct backing F2 preserves canonical identity after reloca
     }
     doc.setSourceText(raw);doc.version++;emitDocumentChange(doc,1);expect(id(await currentCompleted(raw),"Points")).toBe(backing);
   },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});
+
+
+describe("#2948 registered geometry/const conversion with saved dependencies",()=>{
+  const receipts=new Set<string>();
+  const cases = [
+    ["point", "point", "coordinate(x: 3, y: 4)", "line Edge = segment(start: Origin, end: Subject)"],
+    ["point", "point", "offset(from: Tip, dx: 2, dy: 3)", ""],
+    ["point", "point", "polar(from: Origin, angle: 35, distance: 4)", ""],
+    ["point", "point", "between(start: Origin, end: Tip, ratio: 0.5)", ""],
+    ["point", "point", "onLine(from: Baseline#start, ratio: 0.5)", ""],
+    ["point", "point", "intersection(line1: Baseline, line2: Cross, index: 0)", ""],
+    ["point", "point", "tangentOffset(line: Baseline, base: Origin, angle: 90, distance: 2)", ""],
+    ["point", "point", "bezierExtremePoint(source: Guide, direction: 90, segmentIndex: 0)", ""],
+    ["point", "point", "bezierBulgePoint(source: Guide, segmentIndex: 0)", ""],
+    ["line", "line", "segment(start: Origin, end: Tip)", ""],
+    ["line", "line", "polar(start: Origin, angle: 0, length: 5)", ""],
+    ["line", "line", "commonTangent(first: CircleOne, second: CircleTwo, kind: @external, side: @left)", ""],
+    ["line", "path", "offset(sources: [Baseline], distance: 1, side: @right, closed: false)", ""],
+    ["line", "path", "join(paths: [Baseline, Continuation], closed: false)", ""],
+    ["line", "path", "polyline(points: [Origin, Tip, Third], closed: false)", ""],
+    ["curve", "path", "bezier(start: Origin, end: Tip, startAngle: 0, startLength: 1, endAngle: 90, endLength: 1)", ""],
+    ["arc", "path", "arc(center: Origin, radius: 5, start: 0, end: 90)", ""],
+    ["arc", "path", "through(point1: Origin, point2: Tip, point3: Third, start: 0, end: 90)", ""]
+  ] as const;
+  it.each(cases.flatMap(([category,type,call,consumer])=>
+    ["to-const","to-drawable"].map(direction=>({category,type,call,consumer,direction})))
+  )("$category $call $direction",async ({category,type,call,consumer,direction})=>{
+    const drawable=category+" Subject";
+    const constant="const Subject: "+type;
+    const from=direction==="to-const"?drawable:constant;
+    const to=direction==="to-const"?constant:drawable;
+    const declaration=from+" = "+call;
+    const raw=[
+  "nui 1", 'import "./lib.nui" as lib', "instance Foreign = lib::External()", "point Origin = coordinate(x: 0, y: 0)", "point Tip = coordinate(x: 3, y: 4)",
+  "point Third = coordinate(x: 5, y: 1)",
+  "line Baseline = segment(start: Origin, end: (10, 0))",
+  "line Cross = segment(start: (4, -3), end: (4, 6))",
+  "line Continuation = segment(start: (10, 0), end: (14, 3))",
+  "curve Guide = bezier(start: Origin, end: (10, 0), startAngle: 90, startLength: 8, endAngle: -90, endLength: 8)",
+  "arc CircleOne = arc(center: Origin, radius: 2, start: 0, end: 360)",
+  "arc CircleTwo = arc(center: (10, 0), radius: 2, start: 0, end: 360)", declaration, consumer
+].join("\n");
+    const library="nui 1\nexport module External(){\n point Independent=coordinate(x:100,y:200)\n export {Independent}\n}\n";
+    const at=raw.indexOf("Subject");
+    await setupNative(raw,at,"Subject",async ({doc,editor,currentCompleted,rust,patches,undo,redo,savedPath})=>{
+      const read=doc.getText.bind(doc);
+      doc.getText=(range?:vscode.Range)=>{
+        const text=read();return range?text.slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):text;
+      };
+      mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+      const caret=doc.positionAt(at);
+      Object.assign(editor.selection,{anchor:caret,active:caret,start:caret,end:caret,isEmpty:true});editor.selections=[editor.selection];
+      const observe=async(text:string,drawn:boolean)=>{
+        const compiled=await currentCompleted(text);
+        const ev=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(ev.errors).toEqual([]);expect(ev.geometryValueErrors??[]).toEqual([]);
+        const rows=[...ev.computedGeometry.values()];
+        expect(rows.filter(row=>row.name==="Subject")).toHaveLength(drawn?1:0);
+        expect(rows.find(row=>row.name==="Independent")).toMatchObject({kind:"point",x:100,y:200});
+        const edge=rows.find(row=>row.name==="Edge");
+        if(consumer)expect(edge).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:3,y:4},length:5});
+        // The consumer endpoint switches representation, while its owner and
+        // actual coordinates remain. Unrelated identities and values are exact.
+        return rows.filter(row=>row.name!=="Subject").sort((a,b)=>a.elementId.localeCompare(b.elementId))
+          .map(row=>row.name==="Edge"?{id:row.elementId,name:row.name}:row);
+      };
+      const before=await observe(raw,direction==="to-const");
+      const command=direction==="to-const"?"nuinuiCAD.convertGeometryToConst":"nuinuiCAD.convertConstToDrawableGeometry";
+      await commandHandlerFor(command)!();
+      expect(doc.getText()).toBe(raw.replace(from,to));expect(patches).toHaveLength(1);
+      expect(await observe(doc.getText(),direction!=="to-const")).toEqual(before);
+      await undo();expect(doc.getText()).toBe(raw);expect(await observe(raw,direction==="to-const")).toEqual(before);
+      await redo();expect(doc.getText()).toBe(raw.replace(from,to));
+      expect(await observe(doc.getText(),direction!=="to-const")).toEqual(before);
+      expect(readFileSync(savedPath,"utf8")).toBe(library);
+      receipts.add(category+"."+call.slice(0,call.indexOf("("))+"/"+direction);
+    },undefined,undefined,library,undefined,{namespaceTransition:true});
+  },60000);
+  afterAll(()=>{
+    expect(receipts.size).toBe(36);
+  });
 });
