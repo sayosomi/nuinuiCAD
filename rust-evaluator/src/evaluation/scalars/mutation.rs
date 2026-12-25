@@ -78,6 +78,7 @@ pub(crate) struct ScalarMutationResolver<'a> {
     frames: Vec<ScopeFrame>,
     collection_carry_snapshots: HashMap<String, CollectionCarrySnapshot>,
     active_whole_record_iteration_aliases: HashMap<String, String>,
+    active_frame_geometry_ids: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -129,6 +130,7 @@ impl<'a> ScalarMutationResolver<'a> {
             frames: Vec::new(),
             collection_carry_snapshots: HashMap::new(),
             active_whole_record_iteration_aliases: HashMap::new(),
+            active_frame_geometry_ids: HashMap::new(),
         }
     }
     pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {

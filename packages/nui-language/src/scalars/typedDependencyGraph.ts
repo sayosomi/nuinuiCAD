@@ -145,7 +145,9 @@ export type TypedDependencyEdge = {
   /** A recurrence read is a prior-frame dependency, never a same-frame cycle. */
   temporalCarryDemand?:true;
   moduleCarryDemandOnly?:true;
-  moduleCarrySchedulingOwner?:ElementId;
+  /** Conservative ordinary scheduler prerequisite, replaced by precise
+   * typed conditional or temporal dependencies in a selectively evaluated Module. */
+  moduleConservativeSchedulingOwner?:ElementId;
   moduleCarryPhaseIdentity?:{bindingId:BindingId;accessEndpointId:string;role:"access"|"initializer"|"next"};
 };
 
@@ -1338,7 +1340,8 @@ export type TypedDependencyControllerCandidate = {
  */
 export const typedDependencyControllerCandidates = (
   graph: TypedDependencyGraph,
-  branchSelections: TypedDependencyBranchSelection
+  branchSelections: TypedDependencyBranchSelection,
+  allowsPrerequisite: (edge:TypedDependencyEdge)=>boolean = ()=>true
 ): readonly TypedDependencyControllerCandidate[] => {
   const candidates = new Map<string, {
     sourceEndpointId: string;
@@ -1371,7 +1374,7 @@ export const typedDependencyControllerCandidates = (
         if (endpointId(prerequisite.from) !== endpointId(edge.from)) continue;
         const prerequisiteGuards = prerequisite.activation?.guards ?? [];
         if (!activationPathMatches(prerequisiteGuards, prefix)) continue;
-        if (!typedDependencyEdgeIsActive(prerequisite, branchSelections)) continue;
+        if (!allowsPrerequisite(prerequisite)||!typedDependencyEdgeIsActive(prerequisite, branchSelections)) continue;
         candidate.prerequisites.add(endpointId(prerequisite.to));
       }
       candidates.set(guard.controllerId, candidate);
@@ -1487,12 +1490,12 @@ export const buildTypedDependencyGraph = ({
   const edges: TypedDependencyEdge[] = [];
   // Scope demand provenance to the same compiler traversal that emits edges.
   // Capture it on deferred edges before leaving the current selection.
-  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands" | "temporalCarryDemand" | "moduleCarryDemandOnly" | "moduleCarrySchedulingOwner">;
+  type DemandMetadata = Pick<TypedDependencyEdge, "demandIndexAlternatives" | "generatedOccurrenceDemands" | "temporalCarryDemand" | "moduleCarryDemandOnly" | "moduleConservativeSchedulingOwner">;
   const temporalEdges:TypedDependencyEdge[]=[];
   const temporalSeen=new Set<string>();
   let temporalCarryDemand=false;
   let moduleCarryDemandOnly=false;
-  let moduleCarrySchedulingOwner:ElementId|undefined;
+  let moduleConservativeSchedulingOwner:ElementId|undefined;
   let demandRequirements: readonly ModuleDemandIndexRequirement[] = [];
   const withDemandRequirements = <T>(requirements:readonly ModuleDemandIndexRequirement[],run:()=>T):T=>{
     if(!requirements.length)return run();
@@ -1503,7 +1506,7 @@ export const buildTypedDependencyGraph = ({
   const withDemandIndex=<T>(requirement:ModuleDemandIndexRequirement|undefined,run:()=>T):T=>
     withDemandRequirements(requirement?[requirement]:[],run);
   const demandMetadata = (): DemandMetadata => ({...(demandRequirements.length
-    ? {demandIndexAlternatives:[demandRequirements]} : {}),...(temporalCarryDemand?{temporalCarryDemand:true as const}:{}),...(moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),...(moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner}:{})});
+    ? {demandIndexAlternatives:[demandRequirements]} : {}),...(temporalCarryDemand?{temporalCarryDemand:true as const}:{}),...(moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),...(moduleConservativeSchedulingOwner?{moduleConservativeSchedulingOwner}:{})});
   const indexSelector = (from: TypedDependencyEndpoint, valueId: string, length:number|null,expression: TypedScalarExpression | null | undefined, namespace?: string): ModuleDemandIndex | undefined =>
     expression ? {
       id: encodeIdentityTuple([endpointId(from),namespace??"",valueId,String(expression.span.start),String(expression.span.end)]),
@@ -1537,7 +1540,7 @@ export const buildTypedDependencyGraph = ({
   } & DemandMetadata> = [];
   const seen = new Map<string, number>();
   const add = (edge: TypedDependencyEdge, occurrenceNamespace?: string, activationIsScoped = false) => {
-    if(demandRequirements.length||temporalCarryDemand||moduleCarryDemandOnly||moduleCarrySchedulingOwner)edge = {...demandMetadata(),...edge};
+    if(demandRequirements.length||temporalCarryDemand||moduleCarryDemandOnly||moduleConservativeSchedulingOwner)edge = {...demandMetadata(),...edge};
     const carryTarget=(edge.to as TypedDependencyEndpoint&{carryBindingId?:string}).carryBindingId;
     if(carryTarget){
       const owner={...edge.to} as TypedDependencyEndpoint&{carryBindingId?:string};delete owner.carryBindingId;
@@ -1566,8 +1569,8 @@ export const buildTypedDependencyGraph = ({
         ? "required" : existing.requiredness;
       const moduleCompletion = existing.moduleCompletion === scopedEdge.moduleCompletion
         ? existing.moduleCompletion : undefined;
-      const moduleCarrySchedulingOwner=existing.moduleCarrySchedulingOwner===scopedEdge.moduleCarrySchedulingOwner
-        ?existing.moduleCarrySchedulingOwner:undefined;
+      const moduleConservativeSchedulingOwner=existing.moduleConservativeSchedulingOwner===scopedEdge.moduleConservativeSchedulingOwner
+        ?existing.moduleConservativeSchedulingOwner:undefined;
       const demandIndexAlternatives = existing.demandIndexAlternatives && scopedEdge.demandIndexAlternatives
         ? dedupe([...existing.demandIndexAlternatives,...scopedEdge.demandIndexAlternatives],alternative=>
             encodeIdentityTuple(alternative.flatMap(({selector,ordinal,afterGuardCount})=>[selector.id,String(ordinal),String(afterGuardCount)]))) : undefined;
@@ -1578,7 +1581,7 @@ export const buildTypedDependencyGraph = ({
             encodeIdentityTuple([request.templateElementId,...request.stagePath,String(request.index.span.start),
               String(request.index.span.end),...(request.requirements??[]).flatMap(({selector,ordinal})=>[selector.id,String(ordinal)])]))
         : existing.generatedOccurrenceDemands;
-      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion || moduleCarrySchedulingOwner!==existing.moduleCarrySchedulingOwner ||
+      if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion || moduleConservativeSchedulingOwner!==existing.moduleConservativeSchedulingOwner ||
           existing.demandIndexAlternatives!==demandIndexAlternatives || scopedEdge.generatedOccurrenceDemands||existing.generatedSelectionStage!==generatedSelectionStage) {
         const replacement = { ...existing, requiredness };
         if(demandIndexAlternatives)replacement.demandIndexAlternatives=demandIndexAlternatives;
@@ -1586,7 +1589,7 @@ export const buildTypedDependencyGraph = ({
         if(generatedOccurrenceDemands?.length)replacement.generatedOccurrenceDemands=generatedOccurrenceDemands;
         if(generatedSelectionStage===undefined)delete replacement.generatedSelectionStage;
         if (moduleCompletion === undefined) delete replacement.moduleCompletion;
-        if(moduleCarrySchedulingOwner===undefined)delete replacement.moduleCarrySchedulingOwner;
+        if(moduleConservativeSchedulingOwner===undefined)delete replacement.moduleConservativeSchedulingOwner;
         edges[existingIndex] = replacement;
       }
       return;
@@ -1651,11 +1654,28 @@ export const buildTypedDependencyGraph = ({
     return true;
   };
 
+  // The binding-analysis graph is intentionally conservative for ordinary
+  // readiness. Selective evaluation can instead follow the canonical typed
+  // references when all authored reads of a target are guarded. Never infer
+  // laziness from names or suppress a coincident unconditional typed read.
+  const typedInitializerReferences = new Map<BindingId, Map<BindingId, boolean>>();
+  for (const statement of scalarProgram?.statements ?? []) {
+    const targets = typedInitializerReferences.get(statement.bindingId) ?? new Map<BindingId, boolean>();
+    for (const reference of referencesIn(statement.declaration.initializer, scalarCollectionsById)) {
+      if (!reference.bindingId) continue;
+      const guarded = Boolean(reference.lazy && reference.activation?.guards.length);
+      targets.set(reference.bindingId, (targets.get(reference.bindingId) ?? true) && guarded);
+    }
+    typedInitializerReferences.set(statement.bindingId, targets);
+  }
   if (bindingAnalysis) for (const binding of bindingAnalysis.catalog.bindings) {
     if (binding.kind !== "typed") continue;
     const from = bindingEndpoint(bindingAnalysis, binding.id);
     for (const edge of bindingAnalysis.graph.edgesByFromBindingId.get(binding.id) ?? []) {
-      add({ kind: "initializer", from, to: bindingEndpoint(bindingAnalysis, edge.toBindingId), span: edge.reference.span, reason: reasonFor(edge.toBindingId), requiredness: "required" });
+      const owner = typedInitializerReferences.get(binding.id)?.get(edge.toBindingId) === true
+        ? moduleBindingOwnerById?.get(binding.id) : undefined;
+      add({ kind: "initializer", from, to: bindingEndpoint(bindingAnalysis, edge.toBindingId), span: edge.reference.span, reason: reasonFor(edge.toBindingId), requiredness: "required",
+        ...(owner ? { moduleConservativeSchedulingOwner:owner } : {}) });
     }
   }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
@@ -2327,8 +2347,8 @@ export const buildTypedDependencyGraph = ({
         });
       }
       };
-      moduleCarrySchedulingOwner=call;
-      try{addSeed(from);}finally{moduleCarrySchedulingOwner=undefined;}
+      moduleConservativeSchedulingOwner=call;
+      try{addSeed(from);}finally{moduleConservativeSchedulingOwner=undefined;}
       if(call&&carryEndpoint){
         moduleCarryDemandOnly=true;
         try{addSeed(carryEndpoint);}
@@ -2455,27 +2475,6 @@ export const buildTypedDependencyGraph = ({
       }
     }
   };
-  // Same compiler traversal, distinct phase root: a next operand that
-  // reads a carry reaches the incoming binding, not that binding's next.
-  if(bindingAnalysis)for(const plan of bindingVersions?.immutableForGroups?.values()??[]){
-    for(const carry of plan.carries){
-      const phase=phaseByBinding.get(carry.bindingId);if(!phase)continue;
-      moduleCarryDemandOnly=true;
-      try{addScalarProgramDependencies(phase.initializer,carry.initializer,[],`${plan.ownerStatementId}:${carry.bindingId}:initializer`);}
-      finally{moduleCarryDemandOnly=false;}
-      temporalCarryDemand=true;
-      try{addScalarProgramDependencies(phase.next,carry.nextExpression,[],`${plan.ownerStatementId}:${carry.bindingId}:next`);}
-      finally{temporalCarryDemand=false;}
-    }
-  }
-  if(bindingAnalysis)for(const statement of scalarProgram?.statements??[]){
-    const from=bindingEndpoint(bindingAnalysis,statement.bindingId);
-    referencesInSelectedCollections(statement.declaration.initializer,scalarCollectionsById,false,undefined,(read,activation)=>addScalarCollectionRead(from,read,activation?.guards??[]));
-  }
-  for(const {elementId,source,namespace} of numericOccurrences.values())if(source.typedExpression){
-    const from=elementEndpoint(elementsById,elementId,elementStatementIndex.get(elementId)??0);
-    referencesInSelectedCollections(source.typedExpression,scalarCollectionsById,false,undefined,(read,activation)=>addScalarCollectionRead(from,read,activation?.guards??[],namespace));
-  }
   // The same cascade that owns paint presentation selects the winning read.
   // A Style cell is independent of its recipient's computed geometry.
   const styleRuntime = drawingModifiers?.some(modifier => modifier.paintReads)
@@ -2750,6 +2749,27 @@ export const buildTypedDependencyGraph = ({
       });
     }
   };
+  // Same compiler traversal, distinct phase root: a next operand that
+  // reads a carry reaches the incoming binding, not that binding's next.
+  if(bindingAnalysis)for(const plan of bindingVersions?.immutableForGroups?.values()??[]){
+    for(const carry of plan.carries){
+      const phase=phaseByBinding.get(carry.bindingId);if(!phase)continue;
+      moduleCarryDemandOnly=true;
+      try{addScalarProgramDependencies(phase.initializer,carry.initializer,[],`${plan.ownerStatementId}:${carry.bindingId}:initializer`);}
+      finally{moduleCarryDemandOnly=false;}
+      temporalCarryDemand=true;
+      try{addScalarProgramDependencies(phase.next,carry.nextExpression,[],`${plan.ownerStatementId}:${carry.bindingId}:next`);}
+      finally{temporalCarryDemand=false;}
+    }
+  }
+  if(bindingAnalysis)for(const statement of scalarProgram?.statements??[]){
+    const from=bindingEndpoint(bindingAnalysis,statement.bindingId);
+    referencesInSelectedCollections(statement.declaration.initializer,scalarCollectionsById,false,undefined,(read,activation)=>addScalarCollectionRead(from,read,activation?.guards??[]));
+  }
+  for(const {elementId,source,namespace} of numericOccurrences.values())if(source.typedExpression){
+    const from=elementEndpoint(elementsById,elementId,elementStatementIndex.get(elementId)??0);
+    referencesInSelectedCollections(source.typedExpression,scalarCollectionsById,false,undefined,(read,activation)=>addScalarCollectionRead(from,read,activation?.guards??[],namespace));
+  }
   for(const {from,target,namespace} of indexedGeometryInputReaders)
     addGeometryInputTargetDependency(from,target,[],namespace);
   for (const { from, target, occurrenceNamespace } of lineListCollections) {
@@ -3016,8 +3036,8 @@ export const buildTypedDependencyGraph = ({
     }
     for (const carry of plan.geometryCarries ?? []) {
       const call=moduleBindingOwnerById?.get(carry.bindingId);
-      moduleCarrySchedulingOwner=call;
-      try{addImmutableGeometryCarryPlanDependencies(plan,ownerElementId,carry);}finally{moduleCarrySchedulingOwner=undefined;}
+      moduleConservativeSchedulingOwner=call;
+      try{addImmutableGeometryCarryPlanDependencies(plan,ownerElementId,carry);}finally{moduleConservativeSchedulingOwner=undefined;}
       if(call){
         temporalCarryDemand=true;
         try{addImmutableGeometryCarryPlanDependencies(plan,ownerElementId,carry,true);}finally{temporalCarryDemand=false;}
@@ -3101,7 +3121,7 @@ export const buildTypedDependencyGraph = ({
       ...(deferred.activation ? { activation: deferred.activation } : {}),
       ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
       ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
-      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
+      ...(deferred.moduleConservativeSchedulingOwner?{moduleConservativeSchedulingOwner:deferred.moduleConservativeSchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
@@ -3163,7 +3183,7 @@ export const buildTypedDependencyGraph = ({
       ...(deferred.activation?{activation:deferred.activation}:{}),
       ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
       ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
-      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
+      ...(deferred.moduleConservativeSchedulingOwner?{moduleConservativeSchedulingOwner:deferred.moduleConservativeSchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives?{demandIndexAlternatives:deferred.demandIndexAlternatives}:{}),
       ...(deferred.generatedOccurrenceDemands?{generatedOccurrenceDemands:deferred.generatedOccurrenceDemands.flatMap(request=>
         (deferred.demandIndexAlternatives??[[]]).map(requirements=>({...request,requirements})))}:{})
@@ -3180,7 +3200,7 @@ export const buildTypedDependencyGraph = ({
       ...(deferred.activation ? { activation: deferred.activation } : {}),
       ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
       ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
-      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
+      ...(deferred.moduleConservativeSchedulingOwner?{moduleConservativeSchedulingOwner:deferred.moduleConservativeSchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
     add({
@@ -3193,7 +3213,7 @@ export const buildTypedDependencyGraph = ({
       ...(deferred.activation ? { activation: deferred.activation } : {}),
       ...(deferred.temporalCarryDemand?{temporalCarryDemand:true as const}:{}),
       ...(deferred.moduleCarryDemandOnly?{moduleCarryDemandOnly:true as const}:{}),
-      ...(deferred.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:deferred.moduleCarrySchedulingOwner}:{}),
+      ...(deferred.moduleConservativeSchedulingOwner?{moduleConservativeSchedulingOwner:deferred.moduleConservativeSchedulingOwner}:{}),
       ...(deferred.demandIndexAlternatives ? {demandIndexAlternatives:deferred.demandIndexAlternatives}:{})
     }, deferred.occurrenceNamespace);
   }
@@ -3706,9 +3726,9 @@ export const buildTypedDependencyGraph = ({
   }
 
   for(const edge of edges){
-    if(edge.from.kind==="binding"&&phaseByBinding.has(edge.from.id)&&!edge.moduleCarrySchedulingOwner){
+    if(edge.from.kind==="binding"&&phaseByBinding.has(edge.from.id)&&!edge.moduleConservativeSchedulingOwner){
       const owner=moduleBindingOwnerById?.get(edge.from.id);
-      if(owner)edge.moduleCarrySchedulingOwner=owner;
+      if(owner)edge.moduleConservativeSchedulingOwner=owner;
     }
   }
   directByEndpointId.clear();
@@ -3719,7 +3739,7 @@ export const buildTypedDependencyGraph = ({
     // explicit calculation-only request will transport this role separately.
     if (edge.moduleCompletion !== undefined)
       Object.defineProperty(edge, "moduleCompletion", { value: edge.moduleCompletion, enumerable: false });
-    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands","generatedSelectionStage","moduleCarrySchedulingOwner"] as const)
+    for(const field of ["demandIndexAlternatives","generatedOccurrenceDemands","generatedSelectionStage","moduleConservativeSchedulingOwner"] as const)
       if(edge[field]!==undefined)Object.defineProperty(edge,field,{value:edge[field],enumerable:false});
     const direct = directByEndpointId.get(endpointId(edge.from)) ?? [];
     direct.push(edge); directByEndpointId.set(endpointId(edge.from), direct);
