@@ -70,9 +70,6 @@ export const calculationOnlyLoopEndpoints = (
   for (const selector of selectors) {
     const instance = selector.moduleInstanceId;
     if (!instance || !sparse.has(instance)) continue;
-    // A generated call needs the outer iteration to admit its arguments
-    // selectively before the inner loop can establish its inspection proof.
-    if (selector.ancestor) return undefined;
     const selected = selector.selected;
     if (selected.kind === "binder") {
       endpoints.push(`element:${selector.ownerElementId}`);
