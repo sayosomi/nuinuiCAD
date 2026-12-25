@@ -228,8 +228,11 @@ point Read=offset(from:I.P,dx:1,dy:0)`;
 });
 
 it.each([
-  {count:0}, {count:1}, {count:2}, {count:2, binder:true}, {count:1, generated:true}, {count:2, generated:true}
-])("#2941 Source batch retains actual rows %#", async ({count, binder, generated}) => {
+  {count:0}, {count:1}, {count:2}, {count:2, binder:true}, {count:1, generated:true}, {count:2, generated:true},
+  {count:2, generated:true, authored:true}, {count:1, generated:true, authored:true},
+  {count:2, generated:true, authored:true, sibling:true}, {count:2, binder:true, authored:true}
+])("#2941 Source batch retains actual rows %#", async ({count, binder, generated, authored, sibling}) => {
+  const directSparse = authored ? count === 2 : count > 0;
   const source = `nui 1
 module Mark(tag:number,bad:number){
  for i in range(min:5,max:6,step:1){
@@ -238,9 +241,11 @@ module Mark(tag:number,bad:number){
   point Unused=coordinate(x:bad,y:0)
  }
 }
-instance One=Mark(tag:3,bad:${count ? "1/0" : "0"})
-${generated ? "for j in range(min:1,max:2,step:1){\n instance Two=Mark(tag:j,bad:0)\n}" :
-  `instance Two=Mark(tag:1,bad:${count === 2 ? "1/0" : "0"})`}`;
+${authored && directSparse ? "const " : ""}instance One=Mark(tag:3,bad:${directSparse ? "1/0" : "0"})
+${generated ? `for j in range(min:1,max:2,step:1){
+ ${authored ? "const " : ""}instance Two=Mark(tag:j,bad:${authored ? "1/0" : "0"})${sibling ? "\n instance Three=Mark(tag:j+10,bad:0)" : ""}
+}` :
+  `${authored ? "const " : ""}instance Two=Mark(tag:1,bad:${count === 2 ? "1/0" : "0"})`}`;
   const session = createLanguageAnalysisSession(source);
   const compiled = session.runtimeEvaluationSnapshot()!.compiled;
   if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
@@ -250,9 +255,10 @@ ${generated ? "for j in range(min:1,max:2,step:1){\n instance Two=Mark(tag:j,bad
   const selector = parseModuleLoopInspectionBatchSelector({
     kind:"module-instances", instances:sites.map(localLoopInspectionSelectorFor)
   })!;
-  expect(selector.instances).toHaveLength(2);
+  expect(selector.instances).toHaveLength(sibling ? 3 : 2);
   const ids = selector.instances.map(instance => instance.moduleInstanceId);
-  if (count) compiled.moduleMaterialization!.calculationOnlyInstanceIds = new Set(ids.slice(0, count));
+  if (authored) expect(compiled.moduleMaterialization!.calculationOnlyInstanceIds).toEqual(new Set(ids.slice(2-count,2)));
+  else if (count) compiled.moduleMaterialization!.calculationOnlyInstanceIds = new Set(ids.slice(0, count));
   let calls = 0;
   let current = true;
   const service = createNuiRuntimeEvaluationService({
@@ -265,13 +271,8 @@ ${generated ? "for j in range(min:1,max:2,step:1){\n instance Two=Mark(tag:j,bad
     source:{sourceRevision:session.getSourceRevision(),normalizedSource:source},session};
   const request = {...base,moduleLoopInspection:{caret,selector}};
   try {
-    if (generated && count === 2) {
-      // No partial direct result or speculative outer-frame evaluation.
-      expect(await service.evaluateCurrent(request)).toBeUndefined();
-      expect(calls).toBe(0);
-      return;
-    }
     const expected = binder ? [[5,6],[5,6]] : [[42,43],generated ? [22,23,32,33] : [22,23]];
+    if (sibling) expected.push([122,123,132,133]);
     const pending = service.evaluateCurrent(request);
     let cancelled = false;
     const joined = service.evaluateCurrent({...request,isCancelled:()=>cancelled});
@@ -288,16 +289,30 @@ ${generated ? "for j in range(min:1,max:2,step:1){\n instance Two=Mark(tag:j,bad
     expect(calls).toBe(1);
 
     const elements = compiled.document.elements;
-    const calculationOnlyQueryEndpointIds = selector.instances.slice(0,count).map(instance =>
-      instance.selected.kind === "binder" ? `element:${instance.ownerElementId}` : `binding:${instance.selected.bindingId}`);
+    const calculationOnlyQueryEndpointIds = selector.instances
+      .filter(instance => compiled.moduleMaterialization!.calculationOnlyInstanceIds?.has(instance.moduleInstanceId))
+      .map(instance => instance.selected.kind === "binder" ? `element:${instance.ownerElementId}` : `binding:${instance.selected.bindingId}`);
     const options = {...buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}),
       moduleLoopInspectionBatchSelector:selector, calculationOnlyQueryEndpointIds};
     const reference = evaluateElements(elements,options);
     expect(reference.moduleLoopInspectionBatchResult?.results.map(child =>
       child.rows.map(row => row.value.value))).toEqual(expected);
+    if (generated) {
+      for (const evaluation of [result!.evaluation, reference]) {
+        const child = evaluation.moduleLoopInspectionBatchResult!.results[1]!;
+        expect(child.rows.map(row => row.path?.map(step => [step.ordinal,step.binder]))).toEqual([
+          [[0,1],[0,5]], [[0,1],[1,6]], [[1,2],[0,5]], [[1,2],[1,6]]
+        ]);
+      }
+    }
     expect(reference.errors).toEqual([]);
     expect([...reference.computedScalarBindingVersions?.values() ?? []]
       .some(version => version.status === "poisoned")).toBe(false);
+    if (generated) {
+      const wrongCaret = {line:2, character:5};
+      expect(await service.evaluateCurrent({...base,moduleLoopInspection:{caret:wrongCaret,selector}})).toBeUndefined();
+      expect(calls).toBe(1);
+    }
     if (count !== 2 || binder) return;
 
     const forged = {...selector,instances:[...selector.instances].reverse()};

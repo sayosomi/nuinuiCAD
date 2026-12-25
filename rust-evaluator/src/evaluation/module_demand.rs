@@ -194,6 +194,7 @@ pub(super) struct ModuleDemandExecution {
     atomic_demand_by_instance: HashMap<ElementId, BTreeSet<String>>,
     ordinary_value_roots: Vec<String>,
     query_endpoint_ids: Vec<String>,
+    generated_query_frames: HashMap<ElementId, Vec<String>>,
     ordinary_binding_roots: Vec<(String, Vec<(ElementId, String)>)>,
     known_leaves: HashSet<String>,
     versions_by_binding: Vec<(String, String)>,
@@ -423,6 +424,7 @@ impl ModuleDemandExecution {
             atomic_demand_by_instance: HashMap::new(),
             ordinary_value_roots,
             query_endpoint_ids: scope.query_endpoint_ids.clone(),
+            generated_query_frames: HashMap::new(),
             ordinary_binding_roots,
             known_leaves,
             versions_by_binding,
@@ -490,6 +492,7 @@ impl ModuleDemandExecution {
             .collect::<Vec<_>>();
         roots.extend(self.ordinary_value_roots.iter().cloned());
         let mut query_frames = HashMap::<ElementId, Vec<String>>::new();
+        self.generated_query_frames.clear();
         for endpoint in &self.query_endpoint_ids {
             let binding = endpoint.strip_prefix("binding:").is_some_and(|id| {
                 self.sparse_bindings.contains(id) && self.known_leaves.contains(endpoint)
@@ -518,19 +521,19 @@ impl ModuleDemandExecution {
             }
             roots.push(endpoint.clone());
             // A binder still needs a frame filter, even with no body reads.
-            if let Some(owner) = endpoint.strip_prefix("element:") {
-                query_frames
-                    .entry(owner.to_owned())
-                    .or_default()
-                    .push(endpoint.clone());
-                continue;
-            }
-            let Some(owner) = self.binding_frame_owner.get(endpoint) else {
+            let Some(owner) = endpoint
+                .strip_prefix("element:")
+                .map(str::to_owned)
+                .or_else(|| self.binding_frame_owner.get(endpoint).cloned())
+            else {
                 continue;
             };
             let frame_roots = query_frames.entry(owner.clone()).or_default();
             frame_roots.push(endpoint.clone());
             if frame_roots.len() > 1 {
+                if let Some(selected) = self.generated_query_frames.get_mut(&owner) {
+                    selected.push(endpoint.clone());
+                }
                 continue;
             }
             let mut current = Some(owner.clone());
@@ -541,6 +544,13 @@ impl ModuleDemandExecution {
                     .and_then(|index| state.elements.get(*index));
                 if element.and_then(super::types::element_type) == Some("forGroup") {
                     roots.push(format!("element:{id}"));
+                    if id != owner
+                        && !self.sparse_elements.contains(&id)
+                        && !self.carry_bindings_by_owner.contains_key(&owner)
+                    {
+                        self.generated_query_frames
+                            .insert(owner.clone(), frame_roots.clone());
+                    }
                 }
                 current = element.and_then(super::types::parent_group_id);
             }
@@ -1369,7 +1379,10 @@ impl ModuleDemandExecution {
         parent: ElementId,
         ordinal: usize,
     ) -> bool {
+        // A carry-free query is projected at actual frame entry. Stopping to
+        // register a carry scope here would replay its enclosing inspection.
         if !self.sparse_elements.contains(template)
+            || self.generated_query_frames.contains_key(template)
             || self
                 .carry_scopes
                 .get(owner)
@@ -1756,10 +1769,12 @@ impl ModuleDemandExecution {
         resolver: Option<&dyn ScalarDocumentBindingResolver>,
         conditions: &HashMap<ElementId, super::scalars::TypedScalarExpression>,
     ) -> Option<HashSet<String>> {
-        if self.sparse_elements.contains(owner)
-            || !templates
-                .iter()
-                .any(|id| self.sparse_instance_ids.contains(id))
+        let selected_loop = self.generated_query_frames.get(owner);
+        if selected_loop.is_none()
+            && (self.sparse_elements.contains(owner)
+                || !templates
+                    .iter()
+                    .any(|id| self.sparse_instance_ids.contains(id)))
         {
             return None;
         }
@@ -1794,6 +1809,16 @@ impl ModuleDemandExecution {
                 *selections.entry(id).or_insert_with_key(select) == Some(branch)
             }) {
                 seeds.push(format!("element:{id}"));
+            }
+        }
+        if let Some(endpoints) = selected_loop {
+            seeds.extend(endpoints.iter().cloned());
+        } else {
+            for (id, endpoints) in &self.generated_query_frames {
+                if templates.contains(id) {
+                    seeds.push(format!("element:{id}"));
+                    seeds.extend(endpoints.iter().cloned());
+                }
             }
         }
         let leaves = seeds.iter().cloned().collect();

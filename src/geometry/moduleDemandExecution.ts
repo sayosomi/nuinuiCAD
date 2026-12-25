@@ -136,7 +136,11 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   let pendingSeedControllers=new Map<ElementId,FrameController[]>();
   let pendingSeedIndices=new Map<ElementId,ModuleDemandIndex[]>();
   let frameRevision=0,previousFrameRevision=-1;
+  // Project carry-free generated queries at actual frame entry. Registering a
+  // carry scope would stop and replay the enclosing inspection.
+  const generatedQueryFrames = new Map<ElementId, string[]>();
   const registerCarryFrames=(owner:ElementId,count:number,template=owner,parent?:CarryScope["parent"])=>{
+    if (parent && generatedQueryFrames.has(template)) return false;
     if(carryScopes.get(owner)?.count===count)return false;
     carryScopes.set(owner,{template,count,parent});frameRevision++;
     let root=owner;while(carryScopes.get(root)?.parent)root=carryScopes.get(root)!.parent!.owner;
@@ -170,6 +174,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     if(projection&&sameMap(prevGroups,groups)&&sameMap(prevBranches,branches)&&sameMap(previousIndices,indexSelections)&&previousFrameRevision===frameRevision)return false;
     const seedSet=new Set([...ordinaryBindingRoots.filter(root=>root.controls.every(({owner,branch})=>groups.get(owner)===branch))
       .map(root=>root.key),...ordinaryValueRoots,...queryEndpoints]);
+    generatedQueryFrames.clear();
     const queryFrames = new Map<ElementId, string[]>();
     for (const endpoint of queryEndpoints) {
       // A binder still needs a frame filter, even with no body reads.
@@ -178,8 +183,15 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       const frameRoots = queryFrames.get(owner) ?? [];
       frameRoots.push(endpoint);
       queryFrames.set(owner, frameRoots);
-      while(owner){const element=elements.find(element=>element.id===owner);
-        if(element?.type==="forGroup")seedSet.add(`element:${owner}`);
+      const target = owner;
+      while (owner) {
+        const element = byId.get(owner);
+        if (element?.type === "forGroup") {
+          seedSet.add(`element:${owner}`);
+          if (owner !== target && !sparseElements.has(owner) && !carryBindingsByOwner.has(target)) {
+            generatedQueryFrames.set(target, frameRoots);
+          }
+        }
         owner=element?.parentGroupId;
       }
     }
@@ -480,7 +492,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     // The canonical projection follows value edges and skips sparse completion waits.
     ordinaryFrame:(owner:ElementId,templates:ReadonlySet<ElementId>,branches:ReadonlyMap<string,string>,
       evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
-      if(sparseElements.has(owner)||![...templates].some(id=>sparse.has(id)))return;
+      const selectedLoop = generatedQueryFrames.get(owner);
+      if (!selectedLoop && (sparseElements.has(owner) || ![...templates].some(id => sparse.has(id)))) return;
       const seeds:string[]=[];
       const selected=new Map<ElementId,string|null|undefined>();
       for(const id of templates){
@@ -500,6 +513,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
           }
           return selected.get(guard.id)===guard.branch;
         }))seeds.push(`element:${id}`);
+      }
+      if (selectedLoop) seeds.push(...selectedLoop);
+      else for (const [id, endpoints] of generatedQueryFrames) {
+        if (templates.has(id)) seeds.push(`element:${id}`, ...endpoints);
       }
       const facts=new Map(branches);
       for(;;){
