@@ -806,11 +806,12 @@ export const createLazyScalarProgramEvaluator = (
  */
 export const finalizeScalarProgramEvaluation = (
   program: ScalarProgram,
-  evaluator: LazyScalarProgramEvaluator
+  evaluator: LazyScalarProgramEvaluator,
+  demanded:(bindingId:BindingId)=>boolean=()=>true
 ): ScalarProgramEvaluation => {
   const resultsByBindingId = new Map<BindingId, ScalarEvaluation>();
   for (const statement of program.statements) {
-    if (statement.iterationOwnerBindingId) continue;
+    if (statement.iterationOwnerBindingId||!demanded(statement.bindingId)) continue;
     resultsByBindingId.set(statement.bindingId, evaluator.resolve(statement.bindingId));
   }
   return { resultsByBindingId };

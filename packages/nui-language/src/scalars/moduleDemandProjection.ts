@@ -109,12 +109,13 @@ export const projectModuleDemand = (
   calculationOnlyIds: ReadonlySet<ElementId>,
   seeds: readonly string[],
   branchSelections: TypedDependencyBranchSelection = new Map(),
-  indexSelections: ReadonlyMap<string,number> = new Map()
+  indexSelections: ReadonlyMap<string,number> = new Map(),
+  knownLeafEndpointIds:ReadonlySet<string>=new Set()
 ): ModuleDemandProjection => {
   const sparse = moduleDemandScope(snapshots, calculationOnlyIds);
   if (!sparse) return {status:"unproved-scope"};
   for(const endpointId of seeds) {
-    if(graph.directByEndpointId.has(endpointId)||graph.reverseByEndpointId.has(endpointId)||
+    if(knownLeafEndpointIds.has(endpointId)||graph.directByEndpointId.has(endpointId)||graph.reverseByEndpointId.has(endpointId)||
       (endpointId.startsWith("binding:")&&graph.moduleBindingOwnerById?.has(endpointId.slice("binding:".length))))continue;
     return {status:"unproved-seed",endpointId};
   }

@@ -85,10 +85,11 @@ export type ScalarBindingResolver = {
     sourceOrder: number
   ) => ScalarEvaluation;
   resolveGeometryCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined;
-  finalize: () => ScalarProgramEvaluation;
+  finalize: (demanded?:(bindingId:BindingId)=>boolean) => ScalarProgramEvaluation;
 };
 
 export type LinearScalarBindingResolver = {
+  setModuleDemand:(sparse:ReadonlySet<BindingId>,demanded:ReadonlySet<BindingId>)=>void;
   advanceTo: (
     position: BindingReadPosition,
     dependencyReadyVersionIds?: ReadonlySet<BindingVersionId>,
@@ -938,7 +939,7 @@ export const createDocumentScalarBindingResolver = (
         collectionResolver.environmentFor(sourceOrder).lookupOptionalMember!(target, type)
     } : {}),
     ...(resolveGeometryCollectionLength ? { resolveGeometryCollectionLength } : {}),
-    finalize: () => finalizeScalarProgramEvaluation(program, evaluator)
+    finalize: demanded => finalizeScalarProgramEvaluation(program,evaluator,demanded)
   };
 };
 
@@ -1034,6 +1035,7 @@ export const createDocumentLinearScalarBindingResolver = (
     } : {})
   });
   return {
+    setModuleDemand:evaluator.setModuleDemand,
     advanceTo: (position, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId) => evaluator.advanceTo(
       position,
       getDependencyExecutionPositionByVersionId?.(),
