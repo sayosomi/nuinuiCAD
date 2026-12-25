@@ -1,3 +1,5 @@
+import { matchingSquareClose } from "./dslCallParser";
+import { instanceCompletionLine } from "./dslStatementKeywords";
 import { parseDslSourceReferenceAt, qualifiedDslCompletionPrefix } from "./dslReferenceTokens";
 import { scanCallArgs } from "./dslArgScanner";
 import { isBareDslIdentifierChar } from "./dslTokens";
@@ -137,6 +139,7 @@ export const authoredModuleMemberCompletionContextAt = (
 };
 
 export const dslModuleCompletionContextAt = (code: string, pos: number, authored?: true): DslCompletionContext => {
+  code = instanceCompletionLine(code);
   let cursor = 0;
   while (/\s/.test(code[cursor] ?? "")) cursor += 1;
   const keyword = (["module", "instance"] as const).find((candidate) =>
@@ -151,6 +154,12 @@ export const dslModuleCompletionContextAt = (code: string, pos: number, authored
   while (identifierPart(code[cursor])) cursor += 1;
   if (cursor === instanceStart) return null;
   while (/\s/.test(code[cursor] ?? "")) cursor += 1;
+  if (keyword === "instance" && code[cursor] === "[") {
+    const close = matchingSquareClose(code, cursor);
+    if (close < 0) return null;
+    cursor = close + 1;
+    while (/\s/.test(code[cursor] ?? "")) cursor += 1;
+  }
   if (code[cursor] === "(") {
     const optionClose = matchingCloseParen(code, cursor);
     if (optionClose < 0) return null;

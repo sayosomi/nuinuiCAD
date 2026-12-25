@@ -61,23 +61,40 @@ scope, import, export and read-only instance-parameter rules as `instance`.
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
+style Guide {
+  width: 1px,
+}
+layer Draft
 module Upper(width: number) {
   line Edge = segment(start: (0, 0), end: (width, 0))
   const Size: number = width
   export { Edge, Size }
 }
-const instance Previous = Upper(width: 60)
+const instance Previous[Guide] in Draft = Upper(width: 60)
 line Current = from(source: Previous.Edge)
 ```
 
-Only `Current` is drawn. The previous piece is evaluated only as needed for
-its actual exported values. Unused runtime calculations do not execute; all
-syntax, name and type checks still apply. If a needed value fails, all exports
-from that particular call are unavailable. A separate call is independent.
-Style-property reads work normally, but the calculation-only figures do not
-participate in Layers, Canvas selection or printed/SVG output. Existing Source
-value inspection and Reveal can request one unambiguous omitted value and show
-it temporarily, without adding ordinary drawables.
+Only `Current` is drawn. It uses the 60 mm edge. The call does not compute
+`Previous.Size` unless another expression reads it. Unused arguments and
+defaults also skip evaluation. Syntax, name, type and cycle checks still apply.
+If a needed value fails, all exports from that particular call are unavailable.
+A separate call is independent.
+
+Both `Guide` and `Draft` must resolve in the caller's scope.
+`Previous.Edge#style#width` uses the usual Style inheritance and overrides.
+Showing `Draft` does not draw the upstream edge. Use `if` or `for` to control
+calls. The instance head accepts neither `enabled` nor `visible`.
+
+For an imported definition, use the same qualified spelling as an ordinary
+call, for example `const instance Previous = lib::Upper(width: 60)`.
+Passing `Previous` to a parameter of type `instance lib::Upper` requests only
+the public geometry that the receiving Module uses. Another definition with
+the same name and exports cannot satisfy that parameter.
+
+Calculation-only figures stay out of Layers, Canvas selection and SVG/PDF
+output. Source value inspection and Reveal in Canvas can request an omitted
+value when the target is unambiguous. The temporary result leaves the normal
+drawing and output unchanged.
 
 A namespace inside a Module can use a definition-root reference `::Name`
 to avoid a nearer shadow. It works through arbitrarily many namespace segments
