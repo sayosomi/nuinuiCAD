@@ -226,7 +226,7 @@ export {
 } from "./dsl/dslMoveElementToGroup";
 
 export {
-  sourcePointConversionAvailabilityAt, constantPointNumericAst, canConvertOffsetToCoordinateAt,
+  sourcePointConversionAvailabilityAt, constantPointNumericAst, pointConversionNumericDefault, canConvertOffsetToCoordinateAt,
   planCoordinateOffsetConversion,
   moduleCoordinatePointStatementAt,
   planAbsolutePointConversion,

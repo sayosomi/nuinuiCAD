@@ -15,7 +15,7 @@ import { referencePickCandidates,referencePickSourceIdentityAtTarget,type Refere
 import { anchorReferenceElementId } from "../model/pointAnchors";
 import { sourceReferenceText, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import { normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { constantPointNumericAst } from "@nuinuicad/nui-language";
+import { constantPointNumericAst, pointConversionNumericDefault } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
 import { parseScalarExpression } from "@nuinuicad/nui-language";
 import { typecheckScalarExpression } from "@nuinuicad/nui-language";
@@ -218,15 +218,20 @@ const constantCoordinateArgumentsFor = (logicalText: string, targetId: ElementId
   const parsedCall = parseDslCallStatement(logicalText);
   const xSpan = parsedCall.statement?.payloadSpans.x;
   const ySpan = parsedCall.statement?.payloadSpans.y;
-  if (!parsedCall.statement || parsedCall.diagnostics.length > 0 || parsedCall.statement.construction !== "coordinate" || !xSpan || !ySpan) {
+  if (!parsedCall.statement || parsedCall.diagnostics.length > 0 || parsedCall.statement.construction !== "coordinate") {
     return {
       eligible: false as const,
       targetId,
       reason: { code: "target-not-eligible" as const, message: "coordinate の x / y 引数を正確に解析できません。" }
     };
   }
-  const x = evaluateConstantNumber(logicalText, xSpan);
-  const y = evaluateConstantNumber(logicalText, ySpan);
+  const axisValue=(key:"x"|"y",span:typeof xSpan)=>{
+    if(span)return evaluateConstantNumber(logicalText,span);
+    if(parsedCall.statement?.args.some(arg=>arg.key===key))return {ok:false as const};
+    const value=pointConversionNumericDefault("coordinate",key);
+    return value===undefined?{ok:false as const}:{ok:true as const,value};
+  };
+  const x=axisValue("x",xSpan),y=axisValue("y",ySpan);
   if (!x.ok || !y.ok) {
     return {
       eligible: false as const,

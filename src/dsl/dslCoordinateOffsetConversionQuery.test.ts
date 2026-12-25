@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planCoordinateOffsetConversion,sourcePointConversionAvailabilityAt } from "@nuinuicad/nui-language";
+import { planAbsolutePointConversion,planCoordinateOffsetConversion,sourcePointConversionAvailabilityAt } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -301,4 +301,44 @@ it.each([
   expect(result.status).toBe("planned");
   if(result.status!=="planned")throw Error(JSON.stringify(result));
   for(const part of [first,second,"// adjacent"])expect(result.plan.candidate.spans.sourceMap.source).toContain(part);
+});
+
+it.each([
+  ["coordinate(x: 3)","offset","offset(from: Base, dx: 3, dy: 0)"],
+  ["coordinate(y: 4)","offset","offset(from: Base, dy: 4, dx: 0)"],
+  ["coordinate()","offset","offset(from: Base, dx: 0, dy: 0)"],
+  ["coordinate(x: 3)","polar","polar(from: Base, angle: 0, distance: 3)"],
+  ["coordinate(y: 4)","polar","polar(from: Base, distance: 4, angle: 90)"],
+  ["coordinate()","polar","polar(from: Base, angle: 0, distance: 0)"]
+] as const)("#2918 absolute omitted coordinates %s -> %s",(form,to,expected)=>{
+  const raw=["nui 1","point Base=coordinate(x:0,y:0)",`point Target=${form}`,"// adjacent"].join("\n");
+  const result=compileFreshCanonicalText(raw,true);if(result.status==="fatal")throw Error("Expected valid form");
+  const source={normalizedSource:raw,sourceRevision:result.doc.spans.sourceMap.sourceRevision},caret=raw.indexOf("Target");
+  expect(sourcePointConversionAvailabilityAt(source,result.doc,caret)).toMatchObject({absolute:true,toOffset:true,toPolar:true});
+  const plan=planAbsolutePointConversion(source,result.doc,caret,caret,to,"Base",form.includes("x:")?3:0,form.includes("y:")?4:0);
+  expect(plan.status).toBe("planned");
+  if(plan.status==="planned")expect(plan.plan.candidate.spans.sourceMap.source).toBe(raw.replace(form,expected));
+});
+
+it("#2918 inserts missing inputs without moving the original multiline argument comment",()=>{
+  const raw=["nui 1","point Base=coordinate(x:0,y:0)","point Target=offset(",
+    "  from: Base, // base comment","  dy: 4, // Y comment",")","// adjacent"].join("\n");
+  const change=at(raw,"to-polar");
+  expect(change.status).toBe("planned");
+  if(change.status==="planned")expect(change.plan.candidate.spans.sourceMap.source).toContain(
+    "  angle: 90,\n  from: Base, // base comment\n  distance: 4, // Y comment");
+  const absolute=raw.replace("offset(\n  from: Base, // base comment\n  dy: 4, // Y comment","coordinate(\n  x: 3, // X comment");
+  const result=compileFreshCanonicalText(absolute,true);if(result.status==="fatal")throw Error("Expected valid coordinate");
+  const source={normalizedSource:absolute,sourceRevision:result.doc.spans.sourceMap.sourceRevision},caret=absolute.indexOf("Target");
+  const planned=planAbsolutePointConversion(source,result.doc,caret,caret,"offset","Base",3,0);
+  expect(planned.status).toBe("planned");
+  if(planned.status==="planned")expect(planned.plan.candidate.spans.sourceMap.source).toContain(
+    "  from: Base,\n  dy: 0,\n  dx: 3, // X comment");
+});
+
+it("#2918 uses the compiler's omitted positive-zero base component for a proven bare axis",()=>{
+  const raw=["nui 1","point Base=coordinate()","point Target=coordinate(x: Base#x,y: Base#y + 3)"].join("\n");
+  const result=at(raw,"to-offset");
+  expect(result.status).toBe("planned");
+  if(result.status==="planned")expect(result.plan.candidate.spans.sourceMap.source).toContain("offset(from: Base, dx: 0,dy: 3)");
 });

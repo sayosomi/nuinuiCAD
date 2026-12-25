@@ -9985,8 +9985,22 @@ it.each([
     {from:"offset",to:"polar",form:"offset(from: Base)",expected:"polar(from: Base, angle: 0, distance: 0)",x:2,y:7,approximate:false},
     {from:"polar",to:"offset",form:"polar(from: Base, distance: 3)",expected:"offset(from: Base, dx: 3, dy: 0)",x:5,y:7,approximate:false},
     {from:"polar",to:"offset",form:"polar(from: Base, angle: 0)",expected:"offset(from: Base, dy: 0, dx: 0)",x:2,y:7,approximate:false},
-    {from:"polar",to:"offset",form:"polar(from: Base)",expected:"offset(from: Base, dx: 0, dy: 0)",x:2,y:7,approximate:false}
-  ].flatMap(row=>["root","module"].map(scope=>({...row,scope,absolute:false,cancel:false,omitted:true})))
+    {from:"polar",to:"offset",form:"polar(from: Base)",expected:"offset(from: Base, dx: 0, dy: 0)",x:2,y:7,approximate:false},
+    {from:"offset",to:"coordinate",form:"offset(from: Base, dy: 4)",expected:"coordinate(x: Base#x + 0, y: Base#y + 4)",x:2,y:11,approximate:false},
+    {from:"offset",to:"coordinate",form:"offset(from: Base, dx: 3)",expected:"coordinate(y: Base#y + 0, x: Base#x + 3)",x:5,y:7,approximate:false},
+    {from:"offset",to:"coordinate",form:"offset(from: Base)",expected:"coordinate(x: Base#x + 0, y: Base#y + 0)",x:2,y:7,approximate:false},
+    {from:"polar",to:"coordinate",form:"polar(from: Base, distance: 3)",expected:"coordinate(x: Base#x + 3, y: Base#y + 0)",x:5,y:7,approximate:false},
+    {from:"polar",to:"coordinate",form:"polar(from: Base, angle: 0)",expected:"coordinate(y: Base#y + 0, x: Base#x + 0)",x:2,y:7,approximate:false},
+    {from:"polar",to:"coordinate",form:"polar(from: Base)",expected:"coordinate(x: Base#x + 0, y: Base#y + 0)",x:2,y:7,approximate:false}
+  ].flatMap(row=>["root","module"].map(scope=>({...row,scope,absolute:false,cancel:false,omitted:true}))),
+  ...[
+    {to:"offset",form:"coordinate(x: 3)",expected:"offset(from: Base, dx: 3, dy: 0)",x:3,y:0,approximate:false},
+    {to:"offset",form:"coordinate(y: 4)",expected:"offset(from: Base, dy: 4, dx: 0)",x:0,y:4,approximate:false},
+    {to:"offset",form:"coordinate()",expected:"offset(from: Base, dx: 0, dy: 0)",x:0,y:0,approximate:false},
+    {to:"polar",form:"coordinate(x: 3)",expected:"polar(from: Base, angle: 0, distance: 3)",x:3,y:0,approximate:false},
+    {to:"polar",form:"coordinate(y: 4)",expected:"polar(from: Base, distance: 4, angle: 90)",x:0,y:4,approximate:true},
+    {to:"polar",form:"coordinate()",expected:"polar(from: Base, angle: 0, distance: 0)",x:0,y:0,approximate:false}
+  ].flatMap(row=>["root","namespace","module","example"].map(scope=>({...row,from:"coordinate",scope,absolute:true,cancel:false,omitted:true,zeroBase:true})))
 ])("#2918 registered $scope $from -> $to absolute=$absolute approx=$approximate cancel=$cancel",async entry=>{
   const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-2918-native-"))),path=join(folder,"root.nui"),libPath=join(folder,"lib.nui");
   const library="nui 1\nexport module External(){\n point Independent=coordinate(x:100,y:200)\n export {Independent}\n}\n";
@@ -9994,7 +10008,7 @@ it.each([
   const start=entry.scope==="root"?header:entry.scope==="module"?[...header,"module Pattern() {","namespace Shape {"]:
     entry.scope==="namespace"?[...header,"namespace Shape {"]:[...header,"example {"];
   const end=entry.scope==="root"?[]:entry.scope==="module"?["}","}","instance One=Pattern()","instance Two=Pattern()"]:["}"];
-  const raw=[...start,"point Base=coordinate(x: 2, y: 7)",`point Target=${entry.form}`,"// adjacent text","point Reader=offset(from: Target,dx:1,dy:2)",...end,""].join("\n");
+  const raw=[...start,"zeroBase" in entry?"point Base=coordinate(x: 0, y: 0)":"point Base=coordinate(x: 2, y: 7)",`point Target=${entry.form}`,"// adjacent text","point Reader=offset(from: Target,dx:1,dy:2)",...end,""].join("\n");
   const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";
   const get=doc.getText;doc.getText=(range?:vscode.Range)=>range?get().slice(doc.offsetAt(range.start),doc.offsetAt(range.end)):get();
   const editor=editorFor(doc),caret=doc.positionAt(raw.indexOf("point Target")+6);editor.selection={active:caret,anchor:caret,start:caret,end:caret};editor.selections=[editor.selection];
@@ -10070,8 +10084,11 @@ afterAll(()=>{
   const expectedScopes=["example","module","namespace","root"];
   expect([...omittedPointReceipts].sort()).toEqual(["root","module"].flatMap(scope=>[
     ["offset(from: Base, dy: 4)","polar"],["offset(from: Base, dx: 3)","polar"],["offset(from: Base)","polar"],
-    ["polar(from: Base, distance: 3)","offset"],["polar(from: Base, angle: 0)","offset"],["polar(from: Base)","offset"]
-  ].map(([form,to])=>[scope,form,to].join("/"))).sort());
+    ["polar(from: Base, distance: 3)","offset"],["polar(from: Base, angle: 0)","offset"],["polar(from: Base)","offset"],
+    ["offset(from: Base, dy: 4)","coordinate"],["offset(from: Base, dx: 3)","coordinate"],["offset(from: Base)","coordinate"],
+    ["polar(from: Base, distance: 3)","coordinate"],["polar(from: Base, angle: 0)","coordinate"],["polar(from: Base)","coordinate"]
+  ].map(([form,to])=>[scope,form,to].join("/"))).concat(["root","namespace","module","example"].flatMap(scope=>
+    ["coordinate(x: 3)","coordinate(y: 4)","coordinate()"].flatMap(form=>["offset","polar"].map(to=>[scope,form,to].join("/"))))).sort());
   expect([...absolutePointReceipts].sort()).toEqual([
     "example/offset/exact/accept","example/polar/exact/accept","namespace/offset/exact/accept","namespace/polar/exact/accept",
     "root/offset/exact/accept","root/polar/exact/accept","root/polar/approximate/accept","root/polar/approximate/cancel"

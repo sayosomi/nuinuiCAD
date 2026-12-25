@@ -377,9 +377,8 @@ const termFor = (call: PointCall, key: string, ast: ScalarExpressionAst, sign: "
   return { sign, text: call.logical.slice(ast.span.start, ast.span.end), wrapped: ast.kind === "group",
     syntax: unwrap(ast), identities };
 };
-const implicitPointNumericArgument=(call:PointCall,key:string):number|undefined=>{
-  if(call.args.has(key))return undefined;
-  const spec=constructionFor("point",call.construction),arg=spec?.args.find(arg=>arg.arg===key);
+export const pointConversionNumericDefault=(construction:PointCall["construction"],key:string):number|undefined=>{
+  const spec=constructionFor("point",construction),arg=spec?.args.find(arg=>arg.arg===key);
   if(!spec||!arg||arg.required)return undefined;
   // The compiler creates the same canonical element seed before binding
   // authored inputs. Use that default, not a guessed evaluated coordinate.
@@ -387,6 +386,8 @@ const implicitPointNumericArgument=(call:PointCall,key:string):number|undefined=
   const value=(seed as unknown as Record<string,unknown>)[arg.parameterKey??arg.arg];
   return typeof value==="number"&&Number.isFinite(value)?value:undefined;
 };
+
+const implicitPointNumericArgument=(call:PointCall,key:string)=>call.args.has(key)?undefined:pointConversionNumericDefault(call.construction,key);
 
 const offsetTerm = (call: PointCall, key: string, ast: ScalarExpressionAst | null): Term | null => {
   if (!ast){
@@ -428,6 +429,10 @@ const bareAxisCanAddZero = (call: PointCall, base: PointBase, axis: Axis): boole
     recipes?.some(recipe => recipe.targets.some(target => target.ownerId === anchorId)))) return false;
   const owner = functionCall(doc, base.index,call.listing);
   if (!owner || owner.statement.enclosing || owner.construction !== "coordinate") return false;
+  if(!owner.args.has(axis)){
+    const value=implicitPointNumericArgument(owner,axis);
+    return value!==undefined&&!Object.is(value,-0);
+  }
   const ast = expression(owner, axis);
   const literal = ast && unwrap(ast);
   return literal?.kind === "numberLiteral" && Number.isFinite(literal.value) && !Object.is(literal.value, -0);
@@ -527,16 +532,28 @@ const editsFor = (
   const keyFor=(axis:Axis)=>destination==="polar"?(axis==="x"?"angle":"distance"):destination==="offset"?"d"+axis:axis;
   const sourceKey=(axis:Axis)=>coordinate?axis:call.construction==="polar"?(axis==="x"?"angle":"distance"):"d"+axis;
   if (coordinate) {
-    const x = call.args.get("x"), y = call.args.get("y");
-    if (!x || !y) return null;
-    const firstAxis = x.key.start < y.key.start ? "x" : "y";
-    for (const [axis, arg] of [["x", x], ["y", y]] as const) {
-      if (!add(arg.key, from => {
-        if (axis !== firstAxis) return keyFor(axis);
-        const prefix = text.slice(text.lastIndexOf("\n", from - 1) + 1, from);
-        const separator = /^[ \t]+$/.test(prefix) ? "\n" + prefix : " ";
-        return "from: " + relative.base.spelling + "," + separator + keyFor(axis);
-      }) || !add(arg.value,valueFor(axis))) return null;
+    const axes=["x","y"] as const;
+    const existing=axes.flatMap(axis=>{
+      const arg=call.args.get(axis);return arg?[{axis,arg}]:[];
+    }).sort((a,b)=>a.arg.key.start-b.arg.key.start);
+    const missing=axes.filter(axis=>!call.args.has(axis)).map(axis=>keyFor(axis)+": "+valueFor(axis));
+    const baseArgument="from: "+relative.base.spelling;
+    if(!existing.length){
+      let open=call.nameSpan.end;
+      while(/\s/.test(call.logical[open]??""))open++;
+      if(call.logical[open]!=="("||!add({start:open,end:open+1},
+        "("+[baseArgument,...missing].join(", ")+(call.args.size?", ":"")))return null;
+    }else{
+      for(const [index,{axis,arg}] of existing.entries()){
+        const keyPiece=exactPhysicalSpan(compiled.spans,call.statement,arg.key)?.segments;
+        if(keyPiece?.length!==1)return null;
+        const start=keyPiece[0]!.from,prefix=text.slice(text.lastIndexOf("\n",start-1)+1,start);
+        const multiline=/^[ \t]+$/.test(prefix),separator=multiline?",\n"+prefix:", ";
+        const inserted=index===0?[baseArgument,...(multiline?missing:[])].join(separator)+separator:"";
+        // A trailing line comment still annotates the rewritten input.
+        if(!add(arg.key,inserted+keyFor(axis))||
+          !add(arg.value,valueFor(axis)+(!multiline&&index===existing.length-1&&missing.length?separator+missing.join(separator):"")))return null;
+      }
     }
   } else if(destination!=="coordinate"){
     const missing:string[]=[];
@@ -550,9 +567,11 @@ const editsFor = (
       const keyPiece=from&&exactPhysicalSpan(compiled.spans,call.statement,from.key)?.segments;
       if(!from||keyPiece?.length!==1||from.value.end<=from.value.start)return null;
       const keyStart=keyPiece[0]!.from,prefix=text.slice(text.lastIndexOf("\n",keyStart-1)+1,keyStart);
-      const separator=/^[ \t]+$/.test(prefix)?",\n"+prefix:", ";
+      const multiline=/^[ \t]+$/.test(prefix),separator=multiline?",\n"+prefix:", ";
       const final={start:from.value.end-1,end:from.value.end};
-      if(!add(final,call.logical.slice(final.start,final.end)+separator+missing.join(separator)))return null;
+      if(multiline){
+        if(!add(from.key,missing.join(separator)+separator+"from"))return null;
+      }else if(!add(final,call.logical.slice(final.start,final.end)+separator+missing.join(separator)))return null;
     }
   } else {
     const from = call.args.get("from");
@@ -866,6 +885,7 @@ const exactPointSelection=(source:SourceSnapshot,compiled:CompiledDslDocument,ca
   return call?{status:"ready",call}:{status:"rejected",reason:"unsupported"};
 };
 const absoluteCoordinate=(call:PointCall)=>call.construction==="coordinate"&&["x","y"].every(key=>{
+  if(!call.args.has(key))return implicitPointNumericArgument(call,key)!==undefined;
   const sites=call.scalar.filter(site=>site.parameterKey===key);
   const site=sites.length===1?sites[0]?.expression:undefined;
   return !!site&&site.type?.kind==="number"&&!!site.ast&&constantPointNumericAst(site.ast)&&
