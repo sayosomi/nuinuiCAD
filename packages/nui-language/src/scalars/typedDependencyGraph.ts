@@ -146,6 +146,7 @@ export type TypedDependencyEdge = {
   temporalCarryDemand?:true;
   moduleCarryDemandOnly?:true;
   moduleCarrySchedulingOwner?:ElementId;
+  moduleCarryPhaseIdentity?:{bindingId:BindingId;accessEndpointId:string;role:"access"|"initializer"|"next"};
 };
 
 export type TypedTransformationDependency = {
@@ -502,7 +503,7 @@ const referencesInSelectedCollections = (
       value.members.forEach((member, ordinal) => {
         if (index.kind === "numberLiteral" && index.value !== ordinal) return;
         const memberActivation = index.kind === "numberLiteral" ? activation : appendActivationGuard(activation, {
-          controllerId: `collection:${valueId}:index:${index.span.start}:${index.span.end}`, branch: "then",
+          controllerId: `collection:${valueId}:index:${index.span.start}:${index.span.end}:${ordinal}`, branch: "then",
           controllerExpression: { kind: "binary", span: index.span, operator: "==", type: { kind: "boolean" },
             left: index, right: { kind: "numberLiteral", span: index.span, value: ordinal, type: { kind: "number" } } }
         });
@@ -2212,7 +2213,8 @@ export const buildTypedDependencyGraph = ({
       phaseByBinding.set(carry.bindingId,{initializer,next});
       moduleCarryPhases.push({bindingId:carry.bindingId,instanceId,ownerElementId:ownerId,accessEndpointId:`binding:${carry.bindingId}`,initializerEndpointId:endpointId(initializer),nextEndpointId:endpointId(next)});
       const binding:TypedDependencyEndpoint={kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:endpoint.statementIndex,span:null};
-      for(const from of [binding,initializer,next])add({kind:"geometry",from,to:endpoint,span:null,requiredness:"required",moduleCarryDemandOnly:true});
+      for(const [from,role] of [[binding,"access"],[initializer,"initializer"],[next,"next"]] as const)add({kind:"geometry",from,to:endpoint,span:null,requiredness:"required",moduleCarryDemandOnly:true,
+        moduleCarryPhaseIdentity:{bindingId:carry.bindingId,accessEndpointId:endpointId(binding),role}});
     }
     // Module collection owners already use materialized execution events. This
     // join supplies the missing root collection boundary without reordering
@@ -2359,8 +2361,9 @@ export const buildTypedDependencyGraph = ({
       phase={access:endpoint("access"),initializer:endpoint("initializer"),next:endpoint("next")};collectionAccessByKey.set(key,phase);
       moduleCarryPhases.push({bindingId:carry.bindingId,instanceId,ownerElementId:owner.id,accessEndpointId:endpointId(phase.access),initializerEndpointId:endpointId(phase.initializer),nextEndpointId:endpointId(phase.next)});
       const binding:TypedDependencyEndpoint={kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:owner.statementIndex,span:null};
-      add({kind:"initializer",from:phase.access,to:binding,span:null,requiredness:"required",moduleCarryDemandOnly:true});
-      for(const root of [binding,phase.initializer,phase.next])add({kind:"geometry",from:root,to:owner,span:null,requiredness:"required",moduleCarryDemandOnly:true});
+      add({kind:"initializer",from:phase.access,to:binding,span:null,requiredness:"required",moduleCarryDemandOnly:true,moduleCarryPhaseIdentity:{bindingId:carry.bindingId,accessEndpointId:endpointId(phase.access),role:"access"}});
+      add({kind:"geometry",from:binding,to:owner,span:null,requiredness:"required",moduleCarryDemandOnly:true});
+      for(const [root,role] of [[phase.initializer,"initializer"],[phase.next,"next"]] as const)add({kind:"geometry",from:root,to:owner,span:null,requiredness:"required",moduleCarryDemandOnly:true,moduleCarryPhaseIdentity:{bindingId:carry.bindingId,accessEndpointId:endpointId(phase.access),role}});
       onNew(phase);
     }
     add({kind:"initializer",from,to:phase.access,span:index?.span??null,requiredness:guards.length?"conditional":"required",

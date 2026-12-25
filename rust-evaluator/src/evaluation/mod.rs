@@ -6262,8 +6262,118 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .unwrap_or_else(|| format!("binding:iteration:{id}"));
                 while let Some(demand) = module_demand_execution.as_ref() {
                     let pending = demand.pending_frame_controllers(&id);
+                    let pending_indices_for_frame = demand.pending_frame_indices(&id);
+                    let seed_controllers = demand.pending_seed_controllers(&id);
+                    let seed_indices = demand.pending_seed_indices(&id);
                     let mut changed = registered;
                     registered = false;
+                    if let Some(base) = scalar_mutation_resolver
+                        .as_ref()
+                        .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                        .or_else(|| {
+                            scalar_binding_resolver
+                                .as_ref()
+                                .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                        })
+                    {
+                        for selector in seed_indices {
+                            let value = evaluate_scalar_expression_with_document_resolver(
+                                &selector.expression,
+                                base,
+                                &state,
+                            );
+                            if let ScalarEvaluation::Ok {
+                                value: ScalarValue::Number(value),
+                                ..
+                            } = value
+                            {
+                                if selector.accepts(value)
+                                    && !conditional_branch_selections
+                                        .contains_key(&selector.fact_key())
+                                {
+                                    conditional_branch_selections
+                                        .insert(selector.fact_key(), format!("{value}"));
+                                    changed = true;
+                                }
+                            }
+                        }
+                        for candidate in graph.controller_candidates(&conditional_branch_selections)
+                        {
+                            if !seed_controllers.contains(&candidate.controller_id)
+                                || conditional_branch_selections
+                                    .contains_key(&candidate.controller_id)
+                            {
+                                continue;
+                            }
+                            let Some(expression) = candidate.expression else {
+                                continue;
+                            };
+                            let value = evaluate_scalar_expression_with_document_resolver(
+                                expression, base, &state,
+                            );
+                            if let ScalarEvaluation::Ok { r#type, value } = value {
+                                let branches =
+                                    candidate.branches.iter().cloned().collect::<HashSet<_>>();
+                                if let Some(branch) =
+                                    branch_for_controller_value(&value, &r#type, &branches)
+                                {
+                                    conditional_branch_selections
+                                        .insert(candidate.controller_id, branch);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    for (ordinal, selector) in pending_indices_for_frame {
+                        if module_demand_execution.as_ref().is_some_and(|demand| {
+                            demand.is_carry_controller_source(&id, &selector.source_endpoint_id)
+                        }) {
+                            continue;
+                        }
+                        let Some(value) =
+                            prepared_iterations.iteration_values.get(ordinal).copied()
+                        else {
+                            continue;
+                        };
+                        let base = scalar_mutation_resolver
+                            .as_ref()
+                            .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                            .or_else(|| {
+                                scalar_binding_resolver
+                                    .as_ref()
+                                    .map(|r| r as &dyn ScalarDocumentBindingResolver)
+                            });
+                        let Some(base) = base else {
+                            continue;
+                        };
+                        let variables = [serde_json::json!({"value":value})];
+                        let binding_ids = [iteration_binding.clone()];
+                        let overrides = [prepared_iterations
+                            .iteration_value_overrides
+                            .get(ordinal)
+                            .cloned()
+                            .unwrap_or(None)];
+                        let frame=for_group::IterationScalarBindingResolver::from_exact_iteration_bindings(base,&variables,&binding_ids,&overrides);
+                        if let ScalarEvaluation::Ok {
+                            value: ScalarValue::Number(value),
+                            ..
+                        } = evaluate_scalar_expression_with_document_resolver(
+                            &selector.expression,
+                            &frame,
+                            &state,
+                        ) {
+                            if selector.accepts(value) {
+                                if let Some(demand) = module_demand_execution.as_mut() {
+                                    changed |= demand.record_frame_selection(
+                                        &id,
+                                        ordinal,
+                                        selector.fact_key(),
+                                        format!("{value}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     for (ordinal, controller_id) in pending {
                         let Some(value) =
                             prepared_iterations.iteration_values.get(ordinal).copied()

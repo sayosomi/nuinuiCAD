@@ -3169,6 +3169,26 @@ export const evaluateElements = (
         let changed=true;
         while(changed){
           changed=registered;registered=false;
+          for(const selector of moduleDemand.pendingSeedIndices(sourceForGroup.id)){
+            const value=evaluateOccurrenceIndexForEvaluation(selector.expression,sourceOrder,scalarBindingLookupFor(ancestorIterationVariables));
+            if(value.status==="ok"&&value.value.kind==="number"&&moduleDemand.recordIndex(selector,value.value.value))changed=true;
+          }
+          for(const controller of moduleDemand.pendingSeedControllers(sourceForGroup.id)){
+            if(!controller.expression||conditionalBranchSelections.has(controller.controllerId))continue;
+            const value=evaluateOccurrenceIndexForEvaluation(controller.expression,sourceOrder,scalarBindingLookupFor(ancestorIterationVariables));
+            const branch=value.status==="ok"?typedDependencyScalarControllerBranch(value,controller.branches):undefined;
+            if(branch){conditionalBranchSelections.set(controller.controllerId,branch);changed=true;}
+          }
+          for(const [ordinal,selectors] of moduleDemand.pendingFrameIndices(sourceForGroup.id)??[]){
+            const value=iterationValues[ordinal];if(value===undefined)continue;
+            const override=iterationValueOverrides?.[ordinal];
+            const lookup=(id:BindingId):ScalarEvaluation=>id===iterationBindingId?override??{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:scalarBindingLookupFor(ancestorIterationVariables)(id);
+            for(const selector of selectors){
+              if(moduleDemand.isCarryControllerSource(sourceForGroup.id,selector.sourceEndpointId))continue;
+              const result=evaluateOccurrenceIndexForEvaluation(selector.expression,sourceOrder,lookup);
+              if(result.status==="ok"&&result.value.kind==="number"&&moduleDemand.recordFrameIndex(sourceForGroup.id,ordinal,selector,result.value.value))changed=true;
+            }
+          }
           for(const [ordinal,controllers] of moduleDemand.pendingFrameControllers(sourceForGroup.id)??[]){
             const value=iterationValues[ordinal];
             if(value===undefined)continue;

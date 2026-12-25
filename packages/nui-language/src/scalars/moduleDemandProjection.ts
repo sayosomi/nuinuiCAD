@@ -138,7 +138,8 @@ export const projectModuleDemand = (
   branchSelections: TypedDependencyBranchSelection = new Map(),
   indexSelections: ReadonlyMap<string,number> = new Map(),
   knownLeafEndpointIds:ReadonlySet<string>=new Set(),
-  includeTemporalCarry=false
+  includeTemporalCarry=false,
+  expandGenerated=true
 ): ModuleDemandProjection => {
   const sparse = moduleDemandScope(snapshots, calculationOnlyIds);
   if (!sparse) return {status:"unproved-scope"};
@@ -227,7 +228,7 @@ export const projectModuleDemand = (
   // Selected generated templates join the same canonical stage graph. The
   // concrete iteration ordinal travels with the request; sibling templates
   // and other iterations are not roots of this projection.
-  while(walk.status==="reached") {
+  while(expandGenerated&&walk.status==="reached") {
     let changed=false;
     for(const request of generatedOccurrenceDemands) {
       const endpointId=typedGeometryStageEndpointId(request.templateElementId,request.stagePath);

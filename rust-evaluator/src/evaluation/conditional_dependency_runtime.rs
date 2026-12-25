@@ -59,6 +59,20 @@ struct RawModuleDemandBindingOwner {
     instance_id: ElementId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ModuleCarryPhaseRole {
+    Access,
+    Initializer,
+    Next,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModuleCarryPhaseIdentity {
+    binding_id: String,
+    access_endpoint_id: String,
+    role: ModuleCarryPhaseRole,
+}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModuleCarryPhase {
@@ -203,6 +217,7 @@ struct RawConditionalDependencyEdge {
     #[serde(default)]
     module_carry_demand_only: bool,
     module_carry_scheduling_owner: Option<ElementId>,
+    module_carry_phase_identity: Option<ModuleCarryPhaseIdentity>,
     #[serde(default)]
     generated_occurrence_demands: Vec<RawModuleGeneratedDemand>,
     reason: Option<String>,
@@ -259,6 +274,7 @@ struct ConditionalDependencyEdge {
     temporal_carry_demand: bool,
     module_carry_demand_only: bool,
     module_carry_scheduling_owner: Option<ElementId>,
+    module_carry_phase_identity: Option<ModuleCarryPhaseIdentity>,
     generated_occurrence_demands: Vec<ModuleGeneratedDemand>,
 }
 
@@ -494,7 +510,8 @@ pub(crate) fn decode_conditional_dependency_graph(
                 || raw_edge.generated_selection_stage
                 || raw_edge.temporal_carry_demand
                 || raw_edge.module_carry_demand_only
-                || raw_edge.module_carry_scheduling_owner.is_some())
+                || raw_edge.module_carry_scheduling_owner.is_some()
+                || raw_edge.module_carry_phase_identity.is_some())
         {
             return Err("module demand metadata without calculation-only scope".into());
         }
@@ -545,6 +562,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             generated_selection_stage: raw_edge.generated_selection_stage,
             temporal_carry_demand: raw_edge.temporal_carry_demand,
             module_carry_demand_only: raw_edge.module_carry_demand_only,
+            module_carry_phase_identity: raw_edge.module_carry_phase_identity,
             module_carry_scheduling_owner: raw_edge.module_carry_scheduling_owner.filter(|id| {
                 raw.module_demand
                     .as_ref()
@@ -654,6 +672,49 @@ pub(crate) fn decode_conditional_dependency_graph(
             {
                 return Err("unproved calculation-only carry phase identity".into());
             }
+        }
+        // Every transported phase root has an independent compiler edge
+        // receipt for its exact access, role and originating runtime slot.
+        let by_access = raw_demand
+            .carry_phases
+            .iter()
+            .map(|phase| (phase.access_endpoint_id.as_str(), phase))
+            .collect::<HashMap<_, _>>();
+        let mut proved = HashSet::new();
+        for edge in &graph.edges {
+            let Some(receipt) = edge.module_carry_phase_identity.as_ref() else {
+                continue;
+            };
+            if !binding_owners.contains_key(&receipt.binding_id) {
+                continue;
+            }
+            let Some(phase) = by_access.get(receipt.access_endpoint_id.as_str()) else {
+                return Err("missing calculation-only carry phase receipt".into());
+            };
+            let expected = match receipt.role {
+                ModuleCarryPhaseRole::Access => &phase.access_endpoint_id,
+                ModuleCarryPhaseRole::Initializer => &phase.initializer_endpoint_id,
+                ModuleCarryPhaseRole::Next => &phase.next_endpoint_id,
+            };
+            let target_matches = match receipt.role {
+                ModuleCarryPhaseRole::Access
+                    if phase.access_endpoint_id != format!("binding:{}", phase.binding_id) =>
+                {
+                    edge.to.kind == "binding" && edge.to.id == phase.binding_id
+                }
+                _ => edge.to.kind == "element" && edge.to.id == phase.owner_element_id,
+            };
+            if !edge.module_carry_demand_only
+                || phase.binding_id != receipt.binding_id
+                || endpoint_key(&edge.from) != *expected
+                || !target_matches
+                || !proved.insert((receipt.access_endpoint_id.clone(), receipt.role))
+            {
+                return Err("unproved calculation-only carry phase receipt identity".into());
+            }
+        }
+        if proved.len() != raw_demand.carry_phases.len() * 3 {
+            return Err("incomplete calculation-only carry phase receipts".into());
         }
         graph.module_demand = Some(ModuleDemandScope {
             sparse_instance_ids,
@@ -1073,6 +1134,7 @@ impl ConditionalDependencyGraph {
             known_leaf_endpoint_ids,
             branch_selections,
             false,
+            true,
         )
     }
     pub(crate) fn project_module_demand_with_temporal(
@@ -1082,6 +1144,7 @@ impl ConditionalDependencyGraph {
         known_leaf_endpoint_ids: &HashSet<String>,
         branch_selections: &HashMap<String, String>,
         include_temporal: bool,
+        expand_generated: bool,
     ) -> Result<ModuleDemandProjection, String> {
         let mut queue = Vec::new();
         let mut endpoint_ids = HashSet::new();
@@ -1261,7 +1324,7 @@ impl ConditionalDependencyGraph {
                         ordinal,
                         generation_endpoint_id: endpoint_key(&edge.to),
                     });
-                    if endpoint_ids.insert(template_stage.clone()) {
+                    if expand_generated && endpoint_ids.insert(template_stage.clone()) {
                         queue.push(template_stage);
                     }
                 }
@@ -3092,6 +3155,7 @@ mod tests {
                 temporal_carry_demand: false,
                 module_carry_demand_only: false,
                 module_carry_scheduling_owner: None,
+                module_carry_phase_identity: None,
                 reason: None,
                 from: endpoint("element", "b", "B"),
                 to: endpoint("element", "a", "A"),
@@ -3424,6 +3488,7 @@ mod tests {
             temporal_carry_demand: false,
             module_carry_demand_only: false,
             module_carry_scheduling_owner: None,
+            module_carry_phase_identity: None,
             reason: None,
             from,
             to,
@@ -3446,6 +3511,7 @@ mod tests {
             temporal_carry_demand: false,
             module_carry_demand_only: false,
             module_carry_scheduling_owner: None,
+            module_carry_phase_identity: None,
             reason: None,
             from,
             to,
@@ -3621,6 +3687,7 @@ mod tests {
                     temporal_carry_demand: false,
                     module_carry_demand_only: false,
                     module_carry_scheduling_owner: None,
+                    module_carry_phase_identity: None,
                     reason: None,
                     from: endpoint("geometry-value", from_id, from_id),
                     to: endpoint("binding", to_id, to_id),
@@ -4010,6 +4077,7 @@ mod tests {
             temporal_carry_demand: false,
             module_carry_demand_only: false,
             module_carry_scheduling_owner: None,
+            module_carry_phase_identity: None,
             reason: None,
             from,
             to: endpoint("binding", "selected", "selected"),
@@ -4074,6 +4142,7 @@ mod tests {
                 temporal_carry_demand: false,
                 module_carry_demand_only: false,
                 module_carry_scheduling_owner: None,
+                module_carry_phase_identity: None,
                 reason: None,
                 from: endpoint("geometry-value", "chosen", "chosen"),
                 to: endpoint("binding", "nestedFlag", "nested flag"),
@@ -4290,6 +4359,7 @@ mod tests {
                 temporal_carry_demand: false,
                 module_carry_demand_only: false,
                 module_carry_scheduling_owner: None,
+                module_carry_phase_identity: None,
                 reason: None,
                 from: endpoint("binding", outer, "Outer.Forwarded"),
                 to: endpoint("binding", child, "Nested.Value"),
