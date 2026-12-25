@@ -248,3 +248,100 @@ it("copies Module-root line and path operands without copying their shadowing Gr
     expect(at(token, "::".length)).toEqual([{ text: token, kind: "full" }]);
   }
 });
+
+it.each(["point", "line", "path"] as const)("#3075 rebinds %s inputs without narrowing", type => {
+  const point = type === "point";
+  const key = point ? "from" : "source";
+  const call = (value: string) => point ? `offset(from: ${value},dx:1,dy:0)` : `from(source: ${value})`;
+  for (const declaration of point ? ["point B", "const B: point"] : [`${type} B`]) {
+    const read = (supplier: string, operand: string) => view(["nui 1",
+      ...["A", "Other"].map((name, i) => point ? `point ${name}=coordinate(x:${i},y:0)`
+        : `line ${name}=segment(start:(0,0),end:(10,${i}))`),
+      `${declaration} = ${call(supplier)}`, `${type} C = ${call(operand)}`]);
+    const token = `B#input#${key}`;
+    const initial = read("A", token);
+    expect(initial.compiled.diagnostics).toEqual([]);
+    const choices = [{text:"::" + token,kind:"full"}, {text:token,kind:"equivalent"}];
+    expect(initial.at(key + ": " + token)).toEqual(choices);
+    for (const offset of [0, 3, token.length]) expect(initial.at(token, offset)).toEqual(choices);
+    for (const {text} of choices) for (const supplier of ["A", "Other"]) {
+      const {compiled} = read(supplier, text);
+      expect(compiled.diagnostics).toEqual([]);
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis!;
+      const reference = analysis.rootGeometryReferencesByStatementId.get("copy:4")?.find(site =>
+        site.reference.source === text)?.reference;
+      expect(reference?.target).toMatchObject({kind:"constructionInput", ownerStatementId:"copy:3",
+        argument:key, parameterKey:point ? "fromPoint" : "source", interfaceType:type,
+        sourceTarget:{kind:"sourceGeometry",statementId:supplier === "A" ? "copy:1" : "copy:2"}});
+    }
+  }
+});
+
+it("#3075 keeps the qualified receiver despite a same-name local and an inline supplier", () => {
+  const {compiled,at} = view(["nui 1", "namespace G {", "line B=segment(start:(0,0),end:(1,0))", "}",
+    "namespace H {", "line B=segment(start:(2,0),end:(3,0))",
+    "point Read=offset(from: G::B#input#start,dx:1,dy:0)", "}"]);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(at("G::B#input#start")).toEqual([{text:"::G::B#input#start",kind:"full"},
+    {text:"G::B#input#start",kind:"equivalent"}]);
+});
+
+it.each(["B#input", "B#input#missing", "B#input#dx", "Alias#input#from", "B[0]#input#from", "B[i]#input#from",
+  "B#input#from#x", "One.B#input#from"])("#3075 refuses %s", token => {
+  const {at} = view(["nui 1","point A=coordinate(x:1,y:2)","point B=offset(from:A,dx:1,dy:0)",
+    "const Alias: point=B","module M() {","point P=coordinate(x:0,y:0)","point B=offset(from:P,dx:1,dy:0)","export { B }","}","instance One=M()",
+    `point Read=offset(from: ${token},dx:1,dy:0)`]);
+  for (const delta of [0, token.length]) expect(at(token, delta)).toEqual([]);
+});
+
+it.each([
+  ["line", "segment(start:A,end:(4,0))", "start"],
+  ["path", "arc(center:A,radius:5,start:0,end:90)", "center"]
+])("#3075 resolves a Module-local pure %s owner and excludes the root namesake", (type, call, key) => {
+  const token = `B#input#${key}`;
+  const rows = ["nui 1", "point A=coordinate(x:1,y:1)", `const B: ${type}=${call}`,
+    "module M() {", "namespace G {", "point A=coordinate(x:2,y:2)", `const B: ${type}=${call}`,
+    `point C=offset(from: ${token},dx:1,dy:0)`, "}", "}", "instance One=M()"];
+  const {compiled,at} = view(rows);
+  expect(compiled.diagnostics).toEqual([]);
+  const choices = at(token);
+  expect(choices.map(choice => choice.text)).toEqual(["::G::"+token,"G::"+token,token]);
+  for (const {text} of choices) {
+    const next = view(rows.map(row => row.replace(token, text))).compiled;
+    expect(next.diagnostics).toEqual([]);
+    const body = next.moduleSemanticAnalysis!.definitions[0].bodyStatements.find(statement => statement.statementIndex === 7);
+    expect(body?.geometryReferences.find(site => site.reference.source === text)?.reference.target)
+      .toMatchObject({kind:"constructionInput",ownerStatementId:"copy:6",argument:key,interfaceType:"point"});
+  }
+});
+
+it("#3075 retains the declared path slot of a pure construction across processing stages", () => {
+  const read = (token: string) => view(["nui 1", "line L=segment(start:(0,0),end:(10,0))",
+    "reverse L ()", "line Axis=segment(start:(5,-1),end:(5,1))",
+    "const Cross: point=intersection(line1:L,line2:Axis,index:0,extensions:false)",
+    `path Read=from(source: ${token})`]);
+  const token = "Cross#input#line1";
+  const initial = read(token);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(initial.at(token).map(choice => choice.text)).toEqual(["::"+token,token]);
+  for (const {text} of initial.at(token)) {
+    const {compiled} = read(text);
+    const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis!;
+    expect(analysis.rootGeometryReferencesByStatementId.get("copy:5")?.[0].reference.target)
+      .toMatchObject({kind:"constructionInput",ownerStatementId:"copy:4",interfaceType:"path",parameterKey:"line1Id",
+        sourceTarget:{kind:"sourceGeometry",statementId:"copy:1",stagePath:["$prefix:2"]}});
+  }
+});
+
+it("#3075 drops an invalidated supplier and rejects stale snapshots", () => {
+  const token = "B#input#from";
+  const read = (supplier: string) => view(["nui 1", "point A=coordinate(x:1,y:2)",
+    `point B=offset(from:${supplier},dx:1,dy:0)`, `const C: point=offset(from: ${token},dx:1,dy:0)`]);
+  const {source,compiled,at} = read("A");
+  expect(at(token).map(choice => choice.text)).toEqual(["::"+token,token]);
+  const invalid = read("Z");
+  expect(invalid.at(token)).toEqual([]);
+  for (const stale of [invalid.source, {...source,sourceRevision:2}]) {
+    expect(queryDslSourceGeometryReferenceCopy(stale,compiled,source.normalizedSource.indexOf(token))).toEqual([]);
+  }
+});
