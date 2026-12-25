@@ -1,4 +1,4 @@
-import {calculationOnlyInspectionEndpoint,calculationOnlyQueryEndpointFor} from "../../src/geometry/calculationOnlyQuery";
+import {calculationOnlyInspectionEndpoint,calculationOnlyLoopEndpoints} from "../../src/geometry/calculationOnlyQuery";
 import { queryDslGeneratedLegacyRangeTarget } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, parseGeneratedLegacyRangeSelector, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
 import { forGroupGeneratedElementId } from "../../src/geometry/forGroupExpansion";
@@ -77,7 +77,7 @@ type CapturedDocument = {
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
-  calculationOnlyQueryEndpointId?: string;
+  calculationOnlyQueryEndpointIds: readonly string[];
   graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
   graphIndexedInspection?: true;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
@@ -118,7 +118,7 @@ const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): 
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
   left.allowRustFallback === right.allowRustFallback &&
   left.graphIndexedInspection === right.graphIndexedInspection &&
-  left.calculationOnlyQueryEndpointId === right.calculationOnlyQueryEndpointId &&
+  sameSelectedModuleInstances(left.calculationOnlyQueryEndpointIds, right.calculationOnlyQueryEndpointIds) &&
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
   sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector) &&
@@ -311,6 +311,16 @@ export class NuiRuntimeEvaluationService {
       }
     }
 
+    const loops = moduleLoopInspectionBatchSelector?.instances ?? (localLoopInspectionSelector ? [localLoopInspectionSelector] : undefined);
+    const explicit = request.calculationOnlyQueryEndpointId;
+    if (loops && explicit !== undefined) return undefined;
+    const inspection = calculationOnlyInspectionEndpoint(compiled, request.inspectionSelector);
+    if (inspection && explicit !== undefined && explicit !== inspection) return undefined;
+    const endpoint = explicit ?? inspection;
+    const calculationOnlyQueryEndpointIds = loops ? calculationOnlyLoopEndpoints(compiled, loops)
+      : endpoint !== undefined ? [endpoint] : [];
+    if (!calculationOnlyQueryEndpointIds) return undefined;
+
     return {
       proof: {
         documentKey: request.documentKey,
@@ -326,7 +336,7 @@ export class NuiRuntimeEvaluationService {
       session: request.session,
       allowRustFallback: !graph && !generatedLegacyRangeSelector && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
-      ...(request.calculationOnlyQueryEndpointId?{calculationOnlyQueryEndpointId:request.calculationOnlyQueryEndpointId}:{}),
+      calculationOnlyQueryEndpointIds,
       ...(graphLineInspection ? { graphLineInspection } : {}),
       ...(graphIndexedInspection ? { graphIndexedInspection } : {}),
       ...(localLoopInspectionSelector ? { localLoopInspectionSelector } : {}),
@@ -353,16 +363,12 @@ export class NuiRuntimeEvaluationService {
 
   private async evaluateCaptured(captured: CapturedDocument): Promise<EvaluationAttempt | undefined> {
     const elements = captured.compiled.document.elements;
-    const loopSelection=captured.localLoopInspectionSelector?.selected;
-    const loopEndpoint=loopSelection&&"bindingId" in loopSelection?calculationOnlyQueryEndpointFor(captured.compiled,{kind:"binding",bindingId:loopSelection.bindingId}):undefined;
-    const inspectionEndpoint=calculationOnlyInspectionEndpoint(captured.compiled,captured.inspectionSelector)??loopEndpoint;
-    if(inspectionEndpoint&&captured.calculationOnlyQueryEndpointId&&inspectionEndpoint!==captured.calculationOnlyQueryEndpointId)return undefined;
-    const queryEndpoint=captured.calculationOnlyQueryEndpointId??inspectionEndpoint;
+    const { calculationOnlyQueryEndpointIds } = captured;
     const ordinaryOptions = buildEvaluationOptions({
       compiledDocument: captured.compiled,
       evaluationLimitIndex: captured.compiled.document.evaluationLimitIndex
     });
-    const baseOptions={...ordinaryOptions,...(queryEndpoint?{calculationOnlyQueryEndpointId:queryEndpoint}:{})};
+    const baseOptions={...ordinaryOptions,...(calculationOnlyQueryEndpointIds.length ? {calculationOnlyQueryEndpointIds} : {})};
     const selector = captured.inspectionSelector;
     const loop = captured.localLoopInspectionSelector;
     const batch = captured.moduleLoopInspectionBatchSelector;
@@ -398,7 +404,7 @@ export class NuiRuntimeEvaluationService {
         !evaluation.conditionInactiveElementIds?.has(id)));
 
     if (!prepared.rustEligible) {
-      if (queryEndpoint || generated || captured.graphLineInspection || captured.graphIndexedInspection) return undefined;
+      if (calculationOnlyQueryEndpointIds.length || generated || captured.graphLineInspection || captured.graphIndexedInspection) return undefined;
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
       if (selector && !transformation && selector.mode !== mode) return undefined;
       const evaluation = evaluateElementsReference(elements, options);
@@ -444,7 +450,7 @@ export class NuiRuntimeEvaluationService {
       // failures may use the TypeScript reference path, while scalar-program
       // or scalar-output failures must fail closed rather than inventing
       // current runtime values.
-      if (queryEndpoint || !captured.allowRustFallback || selector || loop || batch || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
+      if (calculationOnlyQueryEndpointIds.length || !captured.allowRustFallback || selector || loop || batch || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
       return {
         evaluation: evaluateElementsReference(elements, options),
         source: "fallback",

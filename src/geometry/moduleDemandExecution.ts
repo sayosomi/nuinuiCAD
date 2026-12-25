@@ -1,3 +1,4 @@
+import { queryEndpointsForEvaluation } from "./calculationOnlyQuery";
 import {
   geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,moduleDemandGraphWithTemporal,typedDependencyEndpointId,typedGeometryStageEndpointId,moduleGeneratedIndexSelector,typedDependencyControllerCandidates,
   type ModuleDemandProjection,type TypedDependencyEdge,type ModuleDemandIndex,type TypedScalarExpression,typedDependencyScalarControllerBranch
@@ -15,9 +16,10 @@ const valueEndpoint=(entry:GeometryValueEntry)=>`geometry-value:${geometryValueO
  * reference path consumes the same compiler projection and exact call owners
  * as native execution, and never resolves reference spellings again. */
 export const createModuleDemandExecution=(options:EvaluateElementsOptions,elements:readonly CadElement[])=>{
+  const queryEndpoints = queryEndpointsForEvaluation(options);
   const roots=options.calculationOnlyModuleIds;
   if(!roots?.size){
-    if(options.calculationOnlyQueryEndpointId)throw Error("Calculation-only query without scope");
+    if(queryEndpoints.length)throw Error("Calculation-only query without scope");
     return undefined;
   }
   const sourceGraph=options.typedDependencyGraph;
@@ -75,13 +77,14 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     const key=`binding:${statement.bindingId}`;knownLeaves.add(key);
     if(!sparseBindings.has(statement.bindingId)&&!statement.iterationOwnerBindingId)ordinaryBindingRoots.push({key,controls:[]});
   }
-  const queryEndpoint=options.calculationOnlyQueryEndpointId;
-  if(queryEndpoint){
+  for (const queryEndpoint of queryEndpoints) {
     const binding=queryEndpoint.startsWith("binding:")&&sparseBindings.has(queryEndpoint.slice("binding:".length))&&knownLeaves.has(queryEndpoint);
     const value=valuePaths.has(queryEndpoint);
-    const element=elements.some(element=>sparseSnapshots.some(snapshot=>snapshot.descendantIds.includes(element.id))&&!sparse.has(element.id)&&
+    const element=queryEndpoint.startsWith("geometry-stage:") && elements.some(element=>sparseSnapshots.some(snapshot=>snapshot.descendantIds.includes(element.id))&&!sparse.has(element.id)&&
       queryEndpoint===typedGeometryStageEndpointId(element.id,["final"])&&graph.directByEndpointId.has(queryEndpoint));
-    if(!binding&&!value&&!element)throw Error("Unproved calculation-only query endpoint");
+    const range = queryEndpoint.startsWith("element:") && elements.some(element =>
+      element.type === "forGroup" && sparseElements.has(element.id) && queryEndpoint === `element:${element.id}`);
+    if(!binding&&!value&&!element&&!range)throw Error("Unproved calculation-only query endpoint");
   }
   let projection:Projection|undefined;
   const indexSelections=new Map<string,number>();
@@ -165,10 +168,15 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     active:(element:CadElement)=>boolean):boolean=>{
     if(projection&&sameMap(prevGroups,groups)&&sameMap(prevBranches,branches)&&sameMap(previousIndices,indexSelections)&&previousFrameRevision===frameRevision)return false;
     const seedSet=new Set([...ordinaryBindingRoots.filter(root=>root.controls.every(({owner,branch})=>groups.get(owner)===branch))
-      .map(root=>root.key),...ordinaryValueRoots,...(queryEndpoint?[queryEndpoint]:[])]);
-    const queryFrameOwner=queryEndpoint?bindingFrameOwner.get(queryEndpoint):undefined;
-    if(queryFrameOwner){
-      let owner:ElementId|undefined=queryFrameOwner;
+      .map(root=>root.key),...ordinaryValueRoots,...queryEndpoints]);
+    const queryFrames = new Map<ElementId, string[]>();
+    for (const endpoint of queryEndpoints) {
+      // A binder still needs a frame filter, even with no body reads.
+      let owner = endpoint.startsWith("element:") ? endpoint.slice("element:".length) : bindingFrameOwner.get(endpoint);
+      if (!owner) continue;
+      const frameRoots = queryFrames.get(owner) ?? [];
+      frameRoots.push(endpoint);
+      queryFrames.set(owner, frameRoots);
       while(owner){const element=elements.find(element=>element.id===owner);
         if(element?.type==="forGroup")seedSet.add(`element:${owner}`);
         owner=element?.parentGroupId;
@@ -342,12 +350,13 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     }
     // A definition-local range query requests its actual lexical loop and
     // selected value in every admitted frame, not the other body statements.
-    if(queryFrameOwner&&queryEndpoint){
+    if (queryFrames.size) {
       for(const [owner,scope] of carryScopes){
-        if(scope.template!==queryFrameOwner)continue;
+        const frameRoots = queryFrames.get(scope.template);
+        if (!frameRoots) continue;
         for(let ordinal=0;ordinal<scope.count;ordinal++){
           const facts=new Map([...branches,...(frameSelections.get(owner)?.get(ordinal)??[])]);
-          const frame=projectModuleDemand(graph,snapshots,roots,[queryEndpoint],facts,frameIndexFacts(owner,ordinal),knownLeaves);
+          const frame=projectModuleDemand(graph,snapshots,roots,frameRoots,facts,frameIndexFacts(owner,ordinal),knownLeaves);
           if(frame.status!=="projected")throw Error(`Unproved query frame: ${frame.status}`);
           const frames=frameDemands.get(owner)??new Map<number,Set<string>>();
           frames.set(ordinal,new Set([...(frames.get(ordinal)??[]),...frame.endpointIds]));frameDemands.set(owner,frames);

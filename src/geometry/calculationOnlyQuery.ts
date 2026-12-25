@@ -44,3 +44,42 @@ export const calculationOnlyInspectionEndpoint=(compiled:CompiledDslDocument,sel
   if("elementId" in selector)return calculationOnlyQueryEndpointFor(compiled,{kind:"drawable",elementId:selector.elementId});
   return undefined;
 };
+
+// Reveal and non-loop callers supply a singleton. Both evaluators consume
+// the same snapshot of the request's exact roots.
+export const queryEndpointsForEvaluation = (options: {
+  calculationOnlyQueryEndpointId?: string;
+  calculationOnlyQueryEndpointIds?: readonly string[];
+}): readonly string[] => {
+  const single = options.calculationOnlyQueryEndpointId;
+  const batch = options.calculationOnlyQueryEndpointIds;
+  if (single !== undefined && batch !== undefined) throw Error("Conflicting calculation-only query roots");
+  return single !== undefined ? [single] : [...new Set(batch)];
+};
+
+export const calculationOnlyLoopEndpoints = (
+  compiled: CompiledDslDocument,
+  selectors: readonly import("../scalars/localLoopInspectionCapture").LocalLoopInspectionSelector[]
+): string[] | undefined => {
+  const materialization = compiled.moduleMaterialization;
+  const roots = materialization?.calculationOnlyInstanceIds;
+  if (!materialization || !roots?.size) return [];
+  const sparse = moduleDemandScope(materialization.instanceBaseGeometrySnapshots, roots);
+  if (!sparse) return undefined;
+  const endpoints: string[] = [];
+  for (const selector of selectors) {
+    const instance = selector.moduleInstanceId;
+    if (!instance || !sparse.has(instance)) continue;
+    // A generated call needs the outer iteration to admit its arguments
+    // selectively before the inner loop can establish its inspection proof.
+    if (selector.ancestor) return undefined;
+    const selected = selector.selected;
+    if (selected.kind === "binder") {
+      endpoints.push(`element:${selector.ownerElementId}`);
+    } else if ("bindingId" in selected) {
+      if (compiled.typedDependencyGraph?.moduleBindingOwnerById?.get(selected.bindingId) !== instance) return undefined;
+      endpoints.push(`binding:${selected.bindingId}`);
+    } else return undefined;
+  }
+  return endpoints;
+};
