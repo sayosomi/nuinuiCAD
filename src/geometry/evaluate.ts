@@ -6068,7 +6068,26 @@ export const evaluateElements = (
     if (geometry) instanceBaseGeometryInSnapshotOrder.set(snapshot.instanceId, geometry);
   }
 
+  // Captures can retire before a different demanded member fails. Keep
+  // the spent budget, but publish no values from an unavailable owner.
+  const publishLoop = (result: LocalLoopInspectionResult): LocalLoopInspectionResult => {
+    const id = result.selector.moduleInstanceId;
+    return id && moduleDemand?.sparseInstanceIds.has(id) && unavailableModuleSnapshots.some(snapshot => snapshot.instanceId === id)
+      ? { ...result, failed: true, rows: [] } : result;
+  };
+  if (localLoopInspectionResult) localLoopInspectionResult = publishLoop(localLoopInspectionResult);
   const moduleLoopInspectionBatchResult = batchCapture?.finish();
+  if (moduleLoopInspectionBatchResult && moduleDemand) {
+    const batch = moduleLoopInspectionBatchResult;
+    batch.results = batch.results.map(child => {
+      const published = publishLoop(child);
+      if (published !== child && !child.selector.ancestor && batch.siblingGroup) {
+        batch.siblingGroup.terminals[0].retained = 0;
+      }
+      return published;
+    });
+    batch.failed = batch.results.some(child => child.failed);
+  }
   const calculationOnlyElementIds=moduleDemand?.calculationOnlyElementIds(forGroupGeneratedRows);
   if(calculationOnlyElementIds)for(const id of calculationOnlyElementIds)effectiveVisibleIds.delete(id);
   return {
