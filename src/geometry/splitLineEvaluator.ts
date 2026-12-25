@@ -12,7 +12,7 @@ import type {
 } from "../types/geometry";
 import { anchorReferenceElementId } from "../model/pointAnchors";
 import { approximateBezierSegmentLength, degreesToRadians, normalizeDegrees, radiansToDegrees } from "./evaluateGeometryPrimitives";
-import { dependencyError, geometryError, getPointAnchorOrError } from "./evaluationContext";
+import { dependencyError, geometryError, pointAnchorFromEvaluationContext } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import type { LineLikeGeometry } from "./linePaths";
 import { resolveLineGeometryInput } from "./lineGeometryInput";
@@ -535,8 +535,7 @@ export const evaluateSplitLineElement = (element: CadElement, context: ElementEv
     computedGeometry,
     elementsById,
     errors,
-    disabledByGroupId,
-    localVariables: { localVariableValues, localVariableNames }
+    disabledByGroupId
   } = context;
 
   const selectedBaseGeometry = resolveLineGeometryInput(context, "baseLineId", element.baseLineId);
@@ -549,19 +548,7 @@ export const evaluateSplitLineElement = (element: CadElement, context: ElementEv
   // valid here.
   const baseGeometry = selectedBaseGeometry as LineLikeGeometry;
 
-  const splitPoint = getPointAnchorOrError(
-    element,
-    element.splitPoint,
-    "splitPoint",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    context.computedGeometryValues
-  );
+  const splitPoint = pointAnchorFromEvaluationContext(element, element.splitPoint, "splitPoint", context);
   if (!splitPoint) return true;
 
   const result = splitGeometry(

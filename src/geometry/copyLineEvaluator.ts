@@ -3,7 +3,7 @@ import type {
   ComputedOffsetLine,
   ComputedOffsetLineSegment,
 } from "../types/geometry";
-import { dependencyError, geometryError, getPointAnchorOrError, numericError } from "./evaluationContext";
+import { dependencyError, geometryError, pointAnchorFromEvaluationContext, numericError } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import type { ComputedGeometryValueOffsetLineSegment } from "./evaluationTypes";
 import { computedPoint } from "./offsetPathMath";
@@ -53,32 +53,8 @@ export const evaluateCopyLineElement = (element: CadElement, context: ElementEva
     localVariables: { localVariableValues, localVariableNames }
   } = context;
 
-  const startPoint = getPointAnchorOrError(
-    element,
-    element.startPoint,
-    "start",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    context.computedGeometryValues
-  );
-  const endPoint = getPointAnchorOrError(
-    element,
-    element.endPoint,
-    "end",
-    computedGeometry,
-    elementsById,
-    errors,
-    localVariableValues,
-    localVariableNames,
-    disabledByGroupId,
-    undefined,
-    context.computedGeometryValues
-  );
+  const startPoint = pointAnchorFromEvaluationContext(element, element.startPoint, "start", context);
+  const endPoint = pointAnchorFromEvaluationContext(element, element.endPoint, "end", context);
   const angleDeg = numericError(
     element,
     element.angleDeg,

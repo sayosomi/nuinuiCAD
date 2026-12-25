@@ -1,6 +1,6 @@
 import type { CadElement, ElementId, GeometryInputTarget, PointAnchor } from "../types/geometry";
-import { anchorReferenceElementId, pointAnchorForElement } from "../model/pointAnchors";
-import { geometryValueOccurrenceKey, getDirectParentIds } from "@nuinuicad/nui-language";
+import { anchorReferenceElementId } from "../model/pointAnchors";
+import { geometryValueOccurrenceKey, getDirectParentIds, getParameterDefinitions, getPointAnchor } from "@nuinuicad/nui-language";
 import type { EvaluateElementsOptions } from "./evaluate";
 import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator";
 import { hasCanonicalForGroupExecutionOwners } from "../scalars/forGroupMutationControl";
@@ -258,67 +258,18 @@ const hasRustSupportedDeferredPointTarget = (
   );
 };
 
-const pointAnchorInputsForElement = (element: CadElement): { parameterKey: string; anchor: PointAnchor }[] => {
-  switch (element.type) {
-    case "offsetPoint":
-    case "polarOffsetPoint": {
-      const fromPoint = pointAnchorForElement(element);
-      return fromPoint ? [{ parameterKey: "fromPoint", anchor: fromPoint }] : [];
+/** Derive the runtime slot from the existing parameter schema/accessor, not
+ * a second list of element-type-specific anchor spellings. Point-list
+ * members are canonical indexed slots of the typed list parameter. */
+const pointAnchorInputsForElement=(element:CadElement):{parameterKey:string;anchor:PointAnchor}[]=>
+  getParameterDefinitions(element).flatMap(definition=>{
+    if(definition.kind==="pointReferenceList"&&element.type==="polyline"&&definition.key==="points"){
+      return element.points.map((anchor,index)=>({parameterKey:`points:${index}`,anchor}));
     }
-    case "divisionPoint":
-      return [
-        { parameterKey: "startPoint", anchor: element.startPoint },
-        { parameterKey: "endPoint", anchor: element.endPoint }
-      ];
-    case "lineTangentOffsetPoint":
-      return [{ parameterKey: "basePoint", anchor: element.basePoint }];
-    case "angleLengthLine":
-      return [{ parameterKey: "startPoint", anchor: element.startPoint }];
-    case "line":
-      return [
-        { parameterKey: "startPoint", anchor: element.startPoint },
-        { parameterKey: "endPoint", anchor: element.endPoint }
-      ];
-    case "polyline":
-      return element.points.map((anchor, index) => ({ parameterKey: `points:${index}`, anchor }));
-    case "arcLine":
-      return [{ parameterKey: "centerPoint", anchor: element.centerPoint }];
-    case "threePointArcLine":
-      return [
-        { parameterKey: "point1", anchor: element.point1 },
-        { parameterKey: "point2", anchor: element.point2 },
-        { parameterKey: "point3", anchor: element.point3 }
-      ];
-    case "extendTrim":
-      return [{ parameterKey: "point", anchor: element.point }];
-    case "bezierCurve":
-      return [
-        { parameterKey: "startPoint", anchor: element.startPoint },
-        ...element.intermediatePoints.map((point) => ({ parameterKey: "intermediatePoints", anchor: point.point })),
-        { parameterKey: "endPoint", anchor: element.endPoint }
-      ];
-    case "splitLine":
-      return [{ parameterKey: "splitPoint", anchor: element.splitPoint }];
-    case "copyLine":
-    case "move":
-      return [
-        { parameterKey: "startPoint", anchor: element.startPoint },
-        ...(element.endPoint === undefined ? [] : [{ parameterKey: "endPoint", anchor: element.endPoint }])
-      ];
-    case "symmetricCopyLine":
-    case "symmetricMove":
-      return [
-        { parameterKey: "axisPoint1", anchor: element.axisPoint1 },
-        { parameterKey: "axisPoint2", anchor: element.axisPoint2 }
-      ];
-    case "image":
-      return [{ parameterKey: "originPoint", anchor: element.originPoint }];
-    case "text":
-      return element.anchor ? [{ parameterKey: "anchor", anchor: element.anchor }] : [];
-    default:
-      return [];
-  }
-};
+    if(definition.kind!=="reference")return [];
+    const anchor=getPointAnchor(element,definition.key);
+    return anchor?[{parameterKey:definition.key,anchor}]:[];
+  });
 
 const textElementHasRequiredCompiledData = (
   element: CadElement,

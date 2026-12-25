@@ -2551,6 +2551,29 @@ pub(crate) fn materialize_geometry_input_targets_for_runtime(
                         {
                             *point = anchor;
                         }
+                    } else if let Some(knot_id) = parameter_key
+                        .strip_prefix("intermediate:")
+                        .and_then(|key| key.strip_suffix(":point"))
+                    {
+                        // Runtime parameter keys use a stable authored knot ID,
+                        // never an ordinal guessed from the current geometry.
+                        let knots = element
+                            .get_mut("intermediatePoints")
+                            .and_then(Value::as_array_mut)
+                            .ok_or_else(|| "evaluation-invalid-geometry-input-slot".to_owned())?;
+                        let mut matches = knots
+                            .iter_mut()
+                            .filter(|knot| knot.get("id").and_then(Value::as_str) == Some(knot_id));
+                        let knot = matches
+                            .next()
+                            .ok_or_else(|| "evaluation-invalid-geometry-input-slot".to_owned())?;
+                        if matches.next().is_some() {
+                            return Err("evaluation-invalid-geometry-input-slot".to_owned());
+                        }
+                        let point = knot
+                            .get_mut("point")
+                            .ok_or_else(|| "evaluation-invalid-geometry-input-slot".to_owned())?;
+                        *point = anchor;
                     } else if let Some(object) = element.as_object_mut() {
                         object.insert(parameter_key.clone(), anchor);
                     }

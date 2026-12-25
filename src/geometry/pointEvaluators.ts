@@ -2,7 +2,7 @@ import type { CadElement, NumericValue } from "../types/geometry";
 import { pointAnchorForElement } from "../model/pointAnchors";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
 import { EPSILON } from "./bezierMath";
-import { dependencyError, geometryError, getComputedPointOrError, getPointAnchorOrError, numericError, numericErrorWithObservation } from "./evaluationContext";
+import { dependencyError, geometryError, getComputedPointOrError, pointAnchorFromEvaluationContext, numericError, numericErrorWithObservation } from "./evaluationContext";
 import { pointAtDistanceFromEndpoint, isLineLikeGeometryInput, tangentAtPointOnLineLikeGeometry } from "./linePaths";
 import { findLineIntersections } from "./lineIntersections";
 import { resolveLineGeometryInput } from "./lineGeometryInput";
@@ -56,20 +56,8 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
       elements,
       computedGeometryValues
     );
-  const evaluatePointAnchor = (anchor: Parameters<typeof getPointAnchorOrError>[1], key: string) =>
-    getPointAnchorOrError(
-      element,
-      anchor,
-      key,
-      computedGeometry,
-      elementsById,
-      errors,
-      localVariableValues,
-      localVariableNames,
-      disabledByGroupId,
-      elements,
-      computedGeometryValues
-    );
+  const evaluatePointAnchor = (anchor: Parameters<typeof pointAnchorFromEvaluationContext>[1], key: string) =>
+    pointAnchorFromEvaluationContext(element, anchor, key, context);
 
   switch (element.type) {
       case "freePoint": {

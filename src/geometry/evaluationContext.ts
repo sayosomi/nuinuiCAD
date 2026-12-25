@@ -1,3 +1,4 @@
+import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import type {
   CadElement,
   ComputedGeometry,
@@ -252,6 +253,17 @@ const createPointAnchorEvaluator = (evaluateX: typeof numericError, evaluateY: t
 };
 
 export const getPointAnchorOrError = createPointAnchorEvaluator(numericError, numericError);
+
+/** Bind every geometry reader to the same current evaluator context. The
+ * geometry-value store, authored frame, diagnostics and numeric observation
+ * cannot be accidentally omitted by one constructor's positional arguments. */
+export const pointAnchorFromEvaluationContext=(
+  element:CadElement, anchor:PointAnchor, key:string, context:ElementEvaluationContext,
+  evaluate:typeof getPointAnchorOrError=getPointAnchorOrError
+)=>evaluate(element,anchor,key,context.computedGeometry,context.elementsById,context.errors,
+  context.localVariables.localVariableValues,context.localVariables.localVariableNames,
+  context.disabledByGroupId,context.elements,context.computedGeometryValues);
+
 
 export const pointAnchorOrErrorWithObservation = (
   { axis, ...observation }: SelectedNumericObservation & { axis: "x" | "y" }

@@ -420,7 +420,7 @@ export const analyzeModuleBody = ({
             geometryPropertyResolver: (reference) => resolveBodyGeometryProperty(statementIndex, reference)
           }
         );
-        addGeometry(bodySemantic, "intermediates:point", pointSpan, reference);
+        addGeometry(bodySemantic, `intermediates:${recordIndex}:point`, pointSpan, reference);
       }
       const slots = bezierKnotScalarArguments(knot.args);
       const earlier = slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, input.stagedRootScalarReferenceRoles)))

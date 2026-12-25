@@ -5,7 +5,7 @@ import type {
   ComputedPoint
 } from "./evaluationTypes";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
-import { geometryError, getPointAnchorOrError } from "./evaluationContext";
+import { geometryError, pointAnchorFromEvaluationContext } from "./evaluationContext";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 
@@ -161,19 +161,7 @@ const sourceGeometry = (
   target: GeometryInputTarget
 ): ComputedGeometry | ComputedGeometryValue | undefined => {
   if (element.type === "materializedPoint" && target.kind === "coordinate") {
-    const point = getPointAnchorOrError(
-      element,
-      target.anchor,
-      "source",
-      context.computedGeometry,
-      context.elementsById,
-      context.errors,
-      context.localVariables.localVariableValues,
-      context.localVariables.localVariableNames,
-      context.disabledByGroupId,
-      context.elements,
-      context.computedGeometryValues
-    );
+    const point = pointAnchorFromEvaluationContext(element, target.anchor, "source", context);
     return point ? { kind: "point", x: point.x, y: point.y } : undefined;
   }
   if (target.kind === "drawable") {

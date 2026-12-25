@@ -1,6 +1,6 @@
 import { isTextAnchorPosition } from "@nuinuicad/nui-language";
 import type { CadElement, ComputedText } from "../types/geometry";
-import { geometryError, getPointAnchorOrError, numericError } from "./evaluationContext";
+import { geometryError, pointAnchorFromEvaluationContext, numericError } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import { evaluateElementTextTemplate } from "./textTemplateRuntime";
 
@@ -88,19 +88,7 @@ export const evaluateTextElement = (
   }
 
   const anchor = element.anchor
-    ? getPointAnchorOrError(
-        element,
-        element.anchor,
-        "anchor",
-        context.computedGeometry,
-        context.elementsById,
-        context.errors,
-        context.localVariables.localVariableValues,
-        context.localVariables.localVariableNames,
-        context.disabledByGroupId,
-        context.elements,
-        context.computedGeometryValues
-      )
+    ? pointAnchorFromEvaluationContext(element, element.anchor, "anchor", context)
     : null;
   if (element.anchor && !anchor) return true;
 
