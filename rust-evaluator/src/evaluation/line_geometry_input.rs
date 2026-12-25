@@ -2359,9 +2359,11 @@ fn materialize_target(
                 return Err("evaluation-collection-index-invalid".to_owned());
             }
             match &selected {
-                GeometryInputTarget::Drawable { element_id, .. } => {
-                    state.actual_reads.read("element", element_id)
-                }
+                GeometryInputTarget::Drawable {
+                    element_id,
+                    stage_path,
+                    ..
+                } => state.actual_reads.stage(element_id, stage_path.as_deref()),
                 GeometryInputTarget::GeometryValue { occurrence, .. } => {
                     state.actual_reads.geometry(occurrence)
                 }

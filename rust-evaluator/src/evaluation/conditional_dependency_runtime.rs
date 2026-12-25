@@ -2342,7 +2342,14 @@ impl ConditionalDependencyGraph {
                     .module_demand()
                     .is_some_and(|scope| scope.sparse_instance_ids.contains(id))
                 {
-                    inputs.insert(format!("element:{}", frame.get(id).unwrap_or(id)));
+                    let runtime = frame.get(id).unwrap_or(id);
+                    inputs.insert(format!("element:{runtime}"));
+                    if edge.to.kind == "geometry-stage" {
+                        inputs.insert(format!(
+                            "geometry-stage:{}",
+                            super::transformation_stage_key(runtime, &edge.to.stage_path)
+                        ));
+                    }
                 }
             } else {
                 inputs.insert(endpoint_key(&edge.to));
@@ -2370,6 +2377,13 @@ impl ConditionalDependencyGraph {
         let mut reverse: HashMap<String, Vec<&ConditionalDependencyEndpoint>> = HashMap::new();
         for edge in self.edges.iter().filter(|edge| {
             edge.module_completion != Some(ModuleCompletionDependency::SnapshotReader)
+                // Concrete publications carry output and predecessor edges,
+                // including unchanged checkpoints of skipped invocations.
+                && !(edge.to.kind == "transformation-recipe"
+                    && matches!(edge.from.kind.as_str(), "geometry-stage" | "transformation-recipe"))
+                // Static prerequisites include unselected recipe arguments.
+                // The invocation records executed scalar lookups.
+                && !(edge.from.kind == "transformation-recipe" && edge.to.kind == "binding")
                 && edge_is_active(edge, branch_selections)
                 && allows_endpoint(
                     &edge.from.kind,
@@ -2393,10 +2407,7 @@ impl ConditionalDependencyGraph {
             }
             for source in reverse.get(&key).into_iter().flatten() {
                 pending.push(endpoint_key(source));
-                if matches!(
-                    source.kind.as_str(),
-                    "geometry-stage" | "style-property" | "transformation-recipe"
-                ) {
+                if source.kind == "style-property" {
                     if let Some(owner) = &source.owner_id {
                         pending.push(format!("element:{owner}"));
                     }

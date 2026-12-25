@@ -1811,6 +1811,7 @@ impl ModuleDemandExecution {
 pub(crate) struct ActualReads(Option<std::rc::Rc<RefCell<ReadGraph>>>);
 #[derive(Default)]
 struct ReadGraph {
+    last_publication: HashMap<String, String>,
     owner: Option<String>,
     inputs: HashMap<String, HashSet<String>>,
     current: HashMap<String, String>,
@@ -2026,6 +2027,49 @@ impl ActualReads {
         }
         self.enter("local", &frame.to_string())
     }
+    pub(crate) fn stage(&self, id: &str, path: Option<&[String]>) {
+        if self.0.is_none() {
+            return;
+        }
+        self.read("element", id);
+        let key = match path {
+            Some(path) if !path.is_empty() => super::transformation_stage_key(id, path),
+            _ => format!("{id}\0*\0final"),
+        };
+        self.read("geometry-stage", &key);
+    }
+
+    pub(super) fn previous_publication(&self, id: &str) {
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        if let (Some(owner), Some(previous)) =
+            (graph.owner.clone(), graph.last_publication.get(id).cloned())
+        {
+            graph.inputs.entry(owner).or_default().insert(previous);
+        }
+    }
+
+    pub(super) fn publish_stage(&self, key: &str) {
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        if let Some(owner) = graph.owner.clone() {
+            graph
+                .inputs
+                .entry(format!("geometry-stage:{key}"))
+                .or_default()
+                .insert(owner);
+        }
+    }
+
+    pub(super) fn publish_current(&self, id: &str) {
+        let Some(graph) = &self.0 else { return };
+        self.publish_stage(&format!("{id}\0*\0final"));
+        let mut graph = graph.borrow_mut();
+        if let Some(owner) = graph.owner.clone() {
+            graph.last_publication.insert(id.into(), owner);
+        }
+    }
+
     pub(crate) fn read(&self, kind: &str, id: &str) {
         let Some(graph) = &self.0 else { return };
         let mut g = graph.borrow_mut();

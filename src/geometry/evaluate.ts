@@ -400,7 +400,12 @@ export const evaluateElements = (
           !moduleDemand.allowsEdge(edge) || edge.generatedOccurrenceDemands?.length) continue;
       const owner = target.kind === "geometry-stage" ? target.ownerId : target.kind === "element" ? target.id : undefined;
       if (owner === undefined) inputs.add(actualReads!.frameInput(typedDependencyEndpointId(target)));
-      else if (!moduleDemand.sparseInstanceIds.has(owner)) inputs.add(`element:${frame.get(owner) ?? owner}`);
+      else if (!moduleDemand.sparseInstanceIds.has(owner)) {
+        const runtimeId = frame.get(owner) ?? owner;
+        inputs.add(`element:${runtimeId}`);
+        if (target.kind === "geometry-stage")
+          inputs.add(ActualReads.stageEndpoint(runtimeId, target.stagePath));
+      }
     }
     actualReads!.inputs.set(`element:${id}`, inputs);
   };
@@ -504,6 +509,7 @@ export const evaluateElements = (
     elementId: ElementId,
     stagePath: readonly string[] | undefined
   ): ComputedGeometry | undefined => {
+    actualReads?.stage(elementId, stagePath);
     if (!stagePath || stagePath.length === 0 || (stagePath.length === 1 && stagePath[0] === "final")) {
       return computedGeometry.get(elementId);
     }
@@ -1450,7 +1456,7 @@ export const evaluateElements = (
     const materialize = (target: GeometryInputTarget, parameterKey?: string): GeometryInputTarget | null => {
       if (target.kind === "drawable") {
         const elementId = activeForGroupElementIdMap.get(target.elementId) ?? target.elementId;
-        actualReads?.read(`element:${elementId}`);
+        actualReads?.stage(elementId, target.stagePath);
         return { ...target, elementId };
       }
       if (target.kind === "geometryValue" && target.occurrence.mappedMemberIndex === undefined) {
@@ -1554,8 +1560,8 @@ export const evaluateElements = (
             return null;
           }
           elementId = rows[ordinal]!.generatedElementId;
-          actualReads?.read(`element:${elementId}`);
         }
+        actualReads?.stage(elementId, target.stagePath);
         return {
           kind: "drawable",
           elementId,
@@ -3466,7 +3472,7 @@ export const evaluateElements = (
           if(exact)return {kind:"drawable",elementId:exact,geometryType:selected.geometryType,...(selected.pointKey?{pointKey:selected.pointKey}:{}),...(selected.stagePath?{stagePath:selected.stagePath}:{})};
           const row = generatedOccurrenceRowFor(geometryRuntime, selected.templateElementId, selected.index, sourceOrder,
             expression => evaluateTypedExpression(expression, { lookupBinding: scalarBindingLookupFor(ancestorIterationVariables) }));
-          if (row) actualReads?.read(`element:${row.generatedElementId}`);
+          if (row) actualReads?.stage(row.generatedElementId, selected.stagePath);
           return row ? { kind: "drawable", elementId: row.generatedElementId, geometryType: selected.geometryType,
             ...(selected.pointKey ? { pointKey: selected.pointKey } : {}),
             ...(selected.stagePath ? { stagePath: selected.stagePath } : {}) } : undefined;
@@ -4701,14 +4707,21 @@ export const evaluateElements = (
 
   // An inactive recipe publishes exactly the same checkpoints as an active
   // one, but with its input instead of reading arguments or invoking a kernel.
+  const lastPublication = new Map<ElementId, string>();
   const publishTransformationTarget = (
     recipe: TransformationRecipe, recipeIndex: number, target: RuntimeRecipeTarget, output: ComputedGeometry,
     observe?: (key: string, geometry: ComputedGeometry) => void
   ) => {
+    const invocation = actualReads?.owner;
+    if (actualReads && invocation && !target.stagePath.length) {
+      lastPublication.set(target.runtimeOwnerId, invocation);
+      actualReads.within(ActualReads.stageEndpoint(target.runtimeOwnerId), () => actualReads.read(invocation));
+    }
     const publish = (stagePath: readonly string[], observable = true) => {
       const key = transformationStageKey(target.runtimeOwnerId, undefined, stagePath);
       const geometry = structuredClone(output);
       transformationStageGeometry.set(key, geometry);
+      if (invocation) actualReads?.within(`geometry-stage:${key}`, () => actualReads.read(invocation));
       if (observable) observe?.(key, geometry);
     };
     if (recipe.stageName) {
@@ -4749,11 +4762,6 @@ export const evaluateElements = (
       [...targetIds].map((id) => [id, computedGeometry.get(id)])
     );
     for (const [id, input] of inputByRuntimeId) computedGeometry.set(id, input);
-    const selectedSnapshotFor = (elementId: ElementId, stagePath: readonly string[] | undefined) => {
-      if (!stagePath || stagePath.length === 0 || (stagePath.length === 1 && stagePath[0] === "final")) return computedGeometry.get(elementId);
-      if (stagePath.length === 1 && stagePath[0] === "base") return baseTransformationGeometry.get(elementId);
-      return transformationStageGeometry.get(transformationStageKey(elementId, undefined, stagePath));
-    };
     const materializeTransformationValue = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(materializeTransformationValue);
       if (!value || typeof value !== "object") return value;
@@ -4771,14 +4779,14 @@ export const evaluateElements = (
       }
       if (candidate.mode === "derived" && typeof candidate.elementId === "string" && typeof candidate.pointKey === "string") {
         const point = resolveDerivedPoint(
-          selectedSnapshotFor(candidate.elementId, candidate.stagePath as readonly string[] | undefined),
+          selectedTransformationGeometry(candidate.elementId, candidate.stagePath as readonly string[] | undefined),
           candidate.pointKey,
           runtimeElementsById
         );
         return point ? { mode: "coordinate", x: point.x, y: point.y } : value;
       }
       if (candidate.mode === "reference" && typeof candidate.pointId === "string") {
-        const point = selectedSnapshotFor(candidate.pointId, candidate.stagePath as readonly string[] | undefined);
+        const point = selectedTransformationGeometry(candidate.pointId, candidate.stagePath as readonly string[] | undefined);
         return point?.kind === "point" ? { mode: "coordinate", x: point.x, y: point.y } : value;
       }
       return Object.fromEntries(Object.entries(candidate).map(([key, child]) => [key, materializeTransformationValue(child)]));
@@ -4812,7 +4820,10 @@ export const evaluateElements = (
     const numericMaterialization = materializeNumericBindingElement(
       rawSynthetic,
       recipeEntries,
-      bindingLookup,
+      actualReads ? id => {
+        actualReads.read(`binding:${id}`);
+        return bindingLookup(id);
+      } : bindingLookup,
       (reference) => resolveGeometryPropertyForEvaluation(reference, scalarSourceOrder),
       (target) => resolveGeometryTargetForEvaluation(
         target,
@@ -4909,13 +4920,13 @@ export const evaluateElements = (
     }
   };
 
-  const executeTransformationRecipe = (recipe: TransformationRecipe, recipeIndex: number,
+  const executeTransformationRecipe = (recipe: TransformationRecipe, recipeIndex: number, controllers: readonly ElementId[],
     scope?: ReadonlyMap<ElementId, ElementId>, bindingLookup?: (bindingId: BindingId) => ScalarEvaluation, skipped = false) => {
     const completed = completedTransformationTargets.get(recipeIndex) ?? new Set<ElementId>();
     const expandedTargets = recipe.targets.map((target) => runtimeTargetsFor(recipe, target, scope)
       .filter(target => !completed.has(target.runtimeOwnerId)));
     if (expandedTargets.some((targets) => targets.length === 0)) return;
-    const invoke = (targets: readonly RuntimeRecipeTarget[]) => {
+    const apply = (targets: readonly RuntimeRecipeTarget[]) => {
       if (!skipped) {
         executeTransformationInvocation(recipe, recipeIndex, targets, bindingLookup, scope);
       } else {
@@ -4927,7 +4938,24 @@ export const evaluateElements = (
       for (const target of targets) completed.add(target.runtimeOwnerId);
       completedTransformationTargets.set(recipeIndex, completed);
     };
-    if (recipe.operation.kind === "reverse") {
+    const invoke = (targets: readonly RuntimeRecipeTarget[]) => {
+      if (!actualReads) return apply(targets);
+      // A template can run once per row. Couple only the targets of this
+      // invocation, retaining the previous publication even for no-op kernels.
+      const invocation = `local:${actualReads.frame()}`;
+      actualReads.within(invocation, () => {
+        for (const controller of controllers) actualReads.read(`element:${controller}`);
+        if (!skipped) actualReads.read(`transformation-recipe:recipe:${recipe.id}`);
+        for (const target of targets) {
+          actualReads.read(`element:${target.runtimeOwnerId}`);
+          const prior = lastPublication.get(target.runtimeOwnerId);
+          if (prior) actualReads.read(prior);
+        }
+        apply(targets);
+      });
+    };
+    // Skipped targets publish their own unchanged prefix independently.
+    if ((skipped && actualReads) || recipe.operation.kind === "reverse") {
       for (const targets of expandedTargets) {
         for (const target of targets) invoke([target]);
       }
@@ -5092,6 +5120,8 @@ export const evaluateElements = (
             const completed = completedTransformationTargets.get(recipeIndex) ?? new Set<ElementId>();
             for (const target of recipe.targets) {
               const runtimeId = scope.get(target.ownerId)!;
+              const prior = lastPublication.get(runtimeId);
+              if (prior) actualReads?.within(ActualReads.stageEndpoint(runtimeId, [recipe.stageName]), () => actualReads.read(prior));
               transformationStageGeometry.set(transformationStageKey(runtimeId, undefined, [recipe.stageName]), structuredClone(computedGeometry.get(runtimeId)!));
               completed.add(runtimeId);
             }
@@ -5102,10 +5132,12 @@ export const evaluateElements = (
         if (scope && (recipe.targets.some(target => !scope.has(target.ownerId)) ||
           recipe.targets.some(target => runtimeTargetsFor(recipe, target, scope).length === 0) ||
           recipe.targets.every(target => completedTransformationTargets.get(recipeIndex)?.has(scope.get(target.ownerId)!)))) continue;
+        const controllers: ElementId[] = [];
         let skipped = false;
         let waiting = false;
         for (const guard of recipe.runtimeConditionalGuards ?? []) {
           const id = scope?.get(guard.controllerId) ?? guard.controllerId;
+          if (actualReads) controllers.push(id);
           const branch = conditionalGroupStates.get(id);
           if (branch === undefined || branch === null) {
             waiting = true;
@@ -5147,7 +5179,7 @@ export const evaluateElements = (
           }, dependencyReadyVersionIdsForSourceOrder(Number.NEGATIVE_INFINITY), dependencyScheduledPrerequisiteVersionIdsByVersionId);
         }
         if (!transformationRecipeReady(recipeIndex, recipe, scope, bindingLookup, skipped)) continue;
-        executeTransformationRecipe(recipe, recipeIndex, scope, bindingLookup, skipped);
+        executeTransformationRecipe(recipe, recipeIndex, controllers, scope, bindingLookup, skipped);
         if (!scope) {
           pendingTransformationRecipes.delete(recipeIndex);
           completedTransformationRecipeIndices.add(recipeIndex);
@@ -5867,14 +5899,25 @@ export const evaluateElements = (
         // The selected inputs above already identify the actual consumers.
         if (source.kind === "element" && actualReads!.geometryCarryOwners.has(source.id)) continue;
         if (edge.moduleCompletion === "snapshot-reader" || actualReads!.carryInput(endpoint) !== endpoint) continue;
+        // Output and predecessor edges are scheduling summaries. Follow
+        // the concrete publications above, including skipped checkpoints.
+        if (edge.to.kind === "transformation-recipe" &&
+            (source.kind === "geometry-stage" || source.kind === "transformation-recipe")) continue;
+        // Recipe scalar prerequisites include both arms of lazy arguments.
+        // Only the executed lookup belongs to the invocation.
+        if (source.kind === "transformation-recipe" && edge.to.kind === "binding") continue;
         pending.push(endpoint);
         if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
-        if (source.kind === "geometry-stage" || source.kind === "style-property" || source.kind === "transformation-recipe")
+        if (source.kind === "style-property")
           pending.push(`element:${source.ownerId}`);
       }
     }
     const withdrawnIds = new Set([...withdrawnEndpoints].filter(key => key.startsWith("element:")).map(key => key.slice("element:".length)));
-    for (const id of [...withdrawnIds].sort()) {
+    // Final publication is a sink. Feeding it back into construction would
+    // invalidate base and every preceding prefix of the same owner.
+    const unpublished = new Set(withdrawnIds);
+    for (const id of computedGeometry.keys()) if (withdrawnEndpoints.has(ActualReads.stageEndpoint(id))) unpublished.add(id);
+    for (const id of [...unpublished].sort()) {
       if (computedGeometry.delete(id)) {
         errors.push({elementId:id,elementName:runtimeElementsById.get(id)?.name??id,missingDependencyId:id,message:"参照先の計算専用Moduleが評価できません。"});
       }
@@ -5883,12 +5926,15 @@ export const evaluateElements = (
       mirrorCopyPreviews.delete(id);
       failedElementIds.add(id);
     }
-    for (const key of transformationStageGeometry.keys()) if (withdrawnIds.has(key.split("\u0000",1)[0]!)) transformationStageGeometry.delete(key);
+    for (const key of transformationStageGeometry.keys()) {
+      if (withdrawnEndpoints.has(`geometry-stage:${key}`) || withdrawnIds.has(key.split("\u0000", 1)[0]!))
+        transformationStageGeometry.delete(key);
+    }
     for (const key of computedGeometryValues.keys()) if (withdrawnEndpoints.has(`geometry-value:${key}`)) computedGeometryValues.delete(key);
     for (const key of explicitNoneGeometryValues.keys()) if (withdrawnEndpoints.has(`geometry-value:${key}`)) explicitNoneGeometryValues.delete(key);
     for(let i=geometryMutationExecutions.length-1;i>=0;i--){
       const execution=geometryMutationExecutions[i]!;
-      if(withdrawnIds.has(execution.mutationElementId)||execution.targetElementIds.some(id=>withdrawnIds.has(id)))geometryMutationExecutions.splice(i,1);
+      if(unpublished.has(execution.mutationElementId)||execution.targetElementIds.some(id=>unpublished.has(id)))geometryMutationExecutions.splice(i,1);
     }
   }
   const unavailableModuleScalarBindingIds = new Set<BindingId>([...withdrawnEndpoints].filter(key=>key.startsWith("binding:")).map(key=>key.slice("binding:".length)));

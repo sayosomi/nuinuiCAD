@@ -152,6 +152,7 @@ const geometrySnapshotFor = (
   elementId: ElementId,
   stagePath: readonly string[] | undefined
 ): ComputedGeometry | undefined => {
+  geometry.actualReads?.stage(elementId, stagePath);
   if (!stagePath || stagePath.length === 0 || (stagePath.length === 1 && stagePath[0] === "final")) {
     return geometry.computedGeometry.get(elementId);
   }
