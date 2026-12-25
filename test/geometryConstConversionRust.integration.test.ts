@@ -12,10 +12,10 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
-import { verifyNativeEvaluationPayload } from "../src/node/nativeRuntimePublication";
+import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../src/geometry/extractFailureIsolation";
 import * as scheduleCensus from "../src/geometry/runtimeScheduleCensus";
-import { proveGeometryConstConversion } from "../src/geometry/geometryConstConversionProof";
+import { proveGeometryConstConversion as runGeometryConstConversion } from "../src/geometry/geometryConstConversionProof";
 import { evaluateOutputPlan } from "../src/output/outputCore";
 import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
@@ -25,6 +25,12 @@ import {
   completedGeometryConstLedger, geometryConstConstructionInventory, geometryConstRustEvidence,
   verifyGeometryConstConversionLedger
 } from "../packages/nui-language/test-support/geometryConstConversionLedger";
+const successfulNativeCandidates=new Set<Parameters<typeof runGeometryConstConversion>[0]>();
+const proveGeometryConstConversion:typeof runGeometryConstConversion=async(...args)=>{
+  const result=await runGeometryConstConversion(...args);
+  if(result.status==="proven")successfulNativeCandidates.add(args[0]);
+  return result;
+};
 const conversionReceipts = new Set<string>();
 afterAll(() => verifyGeometryConstConversionLedger(geometryConstConstructionInventory(),
   completedGeometryConstLedger, new Map([[geometryConstRustEvidence, conversionReceipts]]), true));
@@ -1194,3 +1200,61 @@ it.each(["stage","mirror","instance"] as const)("#2948 retains the independent %
   expect(mutations).toBe(1);
   expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
 });
+
+it.each([
+  ["const seed:point=coordinate(x:1,y:2)","const side:choice(left,right)=@right","for i in range(min:0,max:1,step:1) carry prev:point=seed {"," next prev=match side { @left => coordinate(x:1/0,y:9) @right => coordinate(x:i,y:8) }","}","point Q=from(source:prev)"],
+  ["point Seed=coordinate(x:0,y:0)","for i in range(min:0,max:2,step:1) carry last:point=Seed {"," point P=coordinate(x:i,y:0)"," next last=last","}","point Out=from(source:last)"],
+  ["for i in range(min:0,max:2,step:1) {"," line L=segment(start:(i*100,0),end:(i*100+10,0))"," line K=segment(start:(i*100,20),end:(i*100+10,20))"," move [L[1],K[1]](from:(0,0),to:(0,10))","}"],
+  ["module M(dx:number) {"," point P=coordinate(x:dx,y:0)"," export { P }","}","for i in range(min:0,max:2,step:1) {"," instance One=M(dx:i)","}"],
+  ["module M(dx:number) {"," const C:number=dx*2"," point P=coordinate(x:C,y:0)"," export { P }","}","for i in range(min:0,max:2,step:1) {"," for j in range(min:0,max:i,step:1) {","  instance One=M(dx:i*10+j)"," }","}"],
+  ["for i in range(min:0,max:2,step:1) {"," line L=segment(start:(i*100,0),end:(i*100+10,0))"," line K=segment(start:(i*100,20),end:(i*100+10,20))"," move [L[1],K[2]](from:(0,0),to:(0,10))","}"],
+  ['const Thread:string="#6F2F00"',"style Ink {"," fill: Thread,","}","for i in range(min:0,max:1,step:1) {"," line Edge[Ink]=segment(start:(0,i),end:(20,i))","}","style Derived {",' color: Edge[1]#style#fill ?? "#000000",',"}","line Relay[Derived]=segment(start:(0,3),end:(20,3))"],
+  ["for i in range(min:1,max:3,step:1) carry sum:number=0 {"," const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"],
+  ["for i in range(min:0,max:2,step:1) carry x:number=0 {"," const K:number=i*2"," for j in range(min:0,max:1,step:1) carry a:number=x {","  next a=K+a+j"," }"," next x=a","}","point Q=coordinate(x:x,y:0)"],
+  ["for i in range(min:0,max:2,step:1) carry sum:number=0 {"," if(i>0) {","  const K:number=i*2","  point P=coordinate(x:K,y:i)"," } else {","  const V:number=7","  point Q=coordinate(x:V,y:i)"," }"," next sum=sum+i","}"],
+  ["for i in range(min:1,max:3,step:1) {"," const K:number=i*2"," for j in range(min:0,max:K,step:1) {"," point P=coordinate(x:i,y:j)"," }","}"],
+  ["point A=coordinate(x:99,y:0)","for i in range(min:1,max:3,step:1) carry prev:point=A {"," const Snapshot:point=prev"," point P=coordinate(x:i,y:2)"," point Q=from(source:Snapshot)"," next prev=P","}"],
+  ["const seed:point[]=[(99,0)]","for i in range(min:0,max:2,step:1) carry a:point[]=seed carry b:point[]=seed {"," const mapped:point[]=for n in range(min:i*10,max:i*10,step:1) { coordinate(x:n,y:0) }"," next a=mapped"," next b=a","}","line Selected=segment(start:a[0],end:b[0])"],
+  ["module M(dx:number,flip:boolean=false) {"," for i in range(min:1,max:2,step:1) {"," line L=segment(start:(dx+20*i,0),end:(dx+20*i,8))"," if (flip && i==2) {"," reverse L()"," }"," }","}","instance Off=M(dx:0)","instance On=M(dx:100,flip:true)"],
+  ["const Values:number[]=[2,4,6]","for i in Values carry sum:number=0 {"," const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"],
+  ["for i in range(min:1,max:3,step:1) {"," line L=segment(start:(i,0),end:(i,5))"," line Mirrored=mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[L[i-1]])","}"],
+  ["for i in range(min:0,max:2,step:1) {"," point P=coordinate(x:i,y:i)","}","module M(p:point) {"," point A=from(source:p)"," export { A }","}","instance One=M(p:P[1])"],
+  ["const Yes:boolean=true","if(Yes){"," const K:number=2"," point Q=coordinate(x:K,y:1)","} else {"," const M:number=4"," point R=coordinate(x:M,y:2)","}"],
+  ["record Sample(value:number)","const items:Sample[]=[Sample(value:7),Sample(value:23)]","for item in items carry count:number=0 {"," point Out=coordinate(x:item.value,y:2)"," next count=count+1","}"],
+  ["const sides:choice(left,right)[]=[@left,@right]","for side in sides carry a:number[]=[0] {"," const selected:number[]=match side { @left => [11,12] @right => [21,22,23] }"," next a=selected","}","const Value:number=a[0]","point Q=coordinate(x:Value,y:1)"],
+  ["for i in range(min:0,max:1,step:1) carry outer:number[]=[1] {"," for j in range(min:0,max:0,step:1) carry inner:number[]=outer {"," next inner=[2]"," }"," next outer=inner","}","const Value:number=outer[0]","point Q=coordinate(x:Value,y:1)"],
+  ["const points:point[]=[(1,2),(3,4)]","const mapped:point[]=for item in points { coordinate(x:item#x+10,y:item#y) }","line Selected=segment(start:mapped[0],end:mapped[1])"],
+  ["point Seed=coordinate(x:0,y:0)","const points:point[]=[(1,2)]","const mapped:point[]=for p in points { p }","for p in mapped carry last:point=Seed {"," next last=p","}","point Out=from(source:last)"],
+  ["for i in range(min:0,max:2,step:1) {"," line L=segment(start:(i*100,0),end:(i*100+10,0))"," const saved:line=L[i]"," move L[1](from:(0,0),to:(0,10))"," line A=from(source:saved)"," line B=from(source:L[i])"," move L(from:(0,0),to:(0,20))","}"],
+  ["point A=coordinate(x:0,y:0)","point B=coordinate(x:2,y:0)","const items:point?[]=[A,none,B]","for item in items {"," const selected:point=item ?? B"," point Mark=from(source:selected)","}"]
+])("#3046 converts through verified dynamic frame receipts instead of whole TS geometry",async(...body)=>{
+  const source=["nui 1","point Subject=coordinate(x:3,y:4)",...body].join("\n");
+  const plan=planFor(source,"to-const");
+  const spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    expect(await proveGeometryConstConversion(plan,input=>process.request(input) as Promise<EvaluationPayload>,()=>true,
+      (input,payload)=>verifyNativeEvaluationPayload(process,input,payload),
+      (input,payload)=>verifiedNativeScheduleForPayload(process,input,payload)),body.join("\n")).toEqual({status:"proven"});
+    expect(spy,body.join("\n")).not.toHaveBeenCalled();
+  }finally{spy.mockRestore();process.dispose();}
+});
+
+it("#3046 replays the successful const conversion ledger through the genuine native schedule path",async()=>{
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:needsNativeScheduleReceipt});
+  const spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
+  const failures:{index:number;direction:string;source:string;result:unknown;fallback:number}[]=[];
+  try{
+    let index=0;
+    for(const plan of successfulNativeCandidates){
+      spy.mockClear();
+      const result=await runGeometryConstConversion(plan,input=>process.request(input) as Promise<EvaluationPayload>,()=>true,
+        (input,payload)=>verifyNativeEvaluationPayload(process,input,payload),(input,payload)=>verifiedNativeScheduleForPayload(process,input,payload));
+      if(result.status!=="proven"||spy.mock.calls.length)failures.push({index,direction:plan.direction,
+        source:plan.before.spans.sourceMap.source,result,fallback:spy.mock.calls.length});
+      index++;
+    }
+    expect(successfulNativeCandidates.size).toBeGreaterThan(60);
+    expect(failures).toEqual([]);
+  }finally{spy.mockRestore();process.dispose();}
+},120_000);

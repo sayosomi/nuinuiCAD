@@ -473,6 +473,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             .find(|row| row.template_element_id == template_id)
             .cloned()
         {
+            if let Some(journal) = state.schedule_journal.as_mut() {
+                journal.generated_row(&row);
+            }
             state.for_group_generated_rows.push(row);
         }
         let Some(generated_id) = element_id(&generated_element) else {

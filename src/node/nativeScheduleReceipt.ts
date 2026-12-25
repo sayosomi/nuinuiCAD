@@ -30,9 +30,11 @@ type Transformation={kind:"transformation";invocationId:number|null;ordinal:numb
 type LocalScalar={kind:"localScalar";invocationId:number;ordinal:number;observation:{bindingId:string;ownerBindingId:string;sourceOrder:number;evaluation:ScalarEvaluation;transient:boolean}};
 type TypedCarryValue={bindingId:string;status:"value"|"unavailable";valueId?:string;selectedValueId?:string|null;localBindings?:{bindingId:string;evaluation:ScalarEvaluation}[];target?:unknown;node?:unknown};
 type TypedCarry={kind:"typedCarry";invocationId:number;ordinal:number|null;ownerStatementId:string;phase:"seed"|"commit";carryType:"geometry"|"collection"|"geometryCollection";values:TypedCarryValue[]};
-export type NativeScheduleEvent = GeometryValue|GeometryControl|Transformation|LocalScalar|TypedCarry| LoopEnter|LoopExit|FrameEnter|FrameExit|Version|ScalarCarrySeed|ScalarCarryCommit;
+type GeneratedRow={kind:"generatedRow";invocationId:number;ordinal:number;generatedElementId:string;templateElementId:string};
+type RecordFields={kind:"recordFields";invocationId:number;ordinal:number;values:{bindingId:string;evaluation:ScalarEvaluation}[]};
+export type NativeScheduleEvent = RecordFields|GeneratedRow| GeometryValue|GeometryControl|Transformation|LocalScalar|TypedCarry| LoopEnter|LoopExit|FrameEnter|FrameExit|Version|ScalarCarrySeed|ScalarCarryCommit;
 export type NativeScheduleReceipt = {schemaVersion:1;status:"complete"|"overflow"|"incomplete";
-  coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry"];events:NativeScheduleEvent[]};
+  coverage:["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields"];events:NativeScheduleEvent[]};
 
 const record=(value:unknown):Record<string,unknown>|undefined=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 const keys=(row:Record<string,unknown>,required:readonly string[],optional:readonly string[]=[])=>
@@ -126,14 +128,25 @@ export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|un
   if(!isRuntimePublicationData(value,false))return undefined;
   const root=record(value);if(!root||!keys(root,["schemaVersion","status","coverage","events"])||root.schemaVersion!==1||
     !oneOf(root.status,["complete","overflow","incomplete"])||!Array.isArray(root.events)||root.events.length>100_000)return undefined;
-  const geometry=equalFinite(root.coverage,["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry"]);
+  const geometry=equalFinite(root.coverage,["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields"]);
   const frames=geometry;
   if(!frames)return undefined;
   type Open={enter:LoopEnter;next:number;active?:number;failed:boolean;seedOwner?:string;seedValues?:{bindingId:string;evaluation:ScalarEvaluation}[];committed:boolean;typedSeeds:Map<string,{owner:string;ids:string[]}>;typedCommits:Set<string>;versions:Set<string>};
-  const stack:Open[]=[],seen=new Set<string>();let totalMembers=0;
+  const stack:Open[]=[],seen=new Set<string>(),generatedRows=new Set<string>();let totalMembers=0;
   for(const [eventIndex,event] of root.events.entries()){
     const row=record(event);if(!row)return undefined;
     const open=stack.at(-1);
+    if(row.kind==="recordFields"){
+      if(!open||row.invocationId!==open.enter.invocationId||!index(row.ordinal)||row.ordinal!==open.active||
+        !keys(row,["kind","invocationId","ordinal","values"])||!carryValues(row.values))return undefined;
+      continue;
+    }
+    if(row.kind==="generatedRow"){
+      if(!open||row.invocationId!==open.enter.invocationId||!index(row.ordinal)||row.ordinal!==open.active||
+        !keys(row,["kind","invocationId","ordinal","generatedElementId","templateElementId"])||
+        !id(row.generatedElementId)||!id(row.templateElementId)||generatedRows.has(row.generatedElementId))return undefined;
+      generatedRows.add(row.generatedElementId);continue;
+    }
     if(row.kind==="typedCarry"){
       if(!geometry||!open||row.invocationId!==open.enter.invocationId||row.ordinal!==(open.active??null)||
         !keys(row,["kind","invocationId","ordinal","ownerStatementId","phase","carryType","values"])||

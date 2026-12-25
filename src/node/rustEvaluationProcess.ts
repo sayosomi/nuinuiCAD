@@ -28,7 +28,7 @@ export type RustEvaluationProcessDependencies = {
   reportDiagnostic?: (message: string) => void;
   onTerminated?: () => void;
   localLabelPresentation?: boolean;
-  scheduleReceipt?:boolean;
+  scheduleReceipt?:boolean|((input:unknown)=>boolean);
 };
 
 export class RustEvaluationProcess {
@@ -37,7 +37,7 @@ export class RustEvaluationProcess {
   private readonly lines: Interface;
   private readonly onTerminated: () => void;
   private readonly localLabelPresentation: boolean;
-  private readonly scheduleReceipt:boolean;
+  private readonly scheduleReceipt:boolean|((input:unknown)=>boolean);
   private killed = false;
   private nextRequestId = 1;
   private disposed = false;
@@ -53,7 +53,7 @@ export class RustEvaluationProcess {
     const reportDiagnostic = dependencies.reportDiagnostic ?? ((message) => console.error(message));
     this.onTerminated = dependencies.onTerminated ?? (() => undefined);
     this.localLabelPresentation = dependencies.localLabelPresentation === true;
-    this.scheduleReceipt=dependencies.scheduleReceipt===true;
+    this.scheduleReceipt=dependencies.scheduleReceipt??false;
     this.child = spawnProcess(binaryPath, [], { stdio: ["pipe", "pipe", "pipe"] });
     this.lines = createInterface({ input: this.child.stdout });
     const fail = (error: Error) => this.terminate(error);
@@ -79,9 +79,13 @@ export class RustEvaluationProcess {
     });
   }
 
+  private requestsScheduleReceipt(input:unknown):boolean {
+    return typeof this.scheduleReceipt==="function"?this.scheduleReceipt(input):this.scheduleReceipt;
+  }
+
   private evaluationEnvelope(input: unknown) {
     return { input, ...(this.localLabelPresentation ? { localLabelPresentation: true as const } : {}),
-      ...(this.scheduleReceipt?{scheduleReceipt:true as const}:{}) };
+      ...(this.requestsScheduleReceipt(input)?{scheduleReceipt:true as const}:{}) };
   }
 
   private checkLabelPresentation(payload: unknown): unknown {
@@ -101,8 +105,9 @@ export class RustEvaluationProcess {
     return this.attestEvaluation(input,invocation);
   }
 
-  reusableEvaluationWireReceipt(input:unknown){
+  reusableEvaluationWireReceipt(input:unknown,expectedPayload?:unknown){
     return this.recentEvaluationReceipts.find(({receipt,invocation})=>
+      (expectedPayload===undefined||receipt.payload===expectedPayload)&&
       RustEvaluationProcess.prototype.verifyWireReceipt.call(this,receipt,input,invocation).status==="correlated-native-response");
   }
 
@@ -113,10 +118,11 @@ export class RustEvaluationProcess {
       throw new Error("Native wire invocation must be fresh");
     this.dispatchedInvocations.add(invocation);
     let receipt: NativeEvaluationWireReceipt | undefined;
+    const requestsSchedule=this.requestsScheduleReceipt(input);
     await this.requestEnvelope(this.evaluationEnvelope(input), (id, request, response, payload) => {
       this.checkLabelPresentation(payload);
-      const scheduleReceipt=this.scheduleReceipt?parseNativeScheduleReceipt((JSON.parse(response) as {scheduleReceipt?:unknown}).scheduleReceipt):undefined;
-      if(this.scheduleReceipt&&!scheduleReceipt)throw Error("Native schedule receipt missing or malformed");
+      const scheduleReceipt=requestsSchedule?parseNativeScheduleReceipt((JSON.parse(response) as {scheduleReceipt?:unknown}).scheduleReceipt):undefined;
+      if(requestsSchedule&&!scheduleReceipt)throw Error("Native schedule receipt missing or malformed");
       receipt = Object.freeze({ [nativeReceipt]: true as const, requestId: id, payload,...(scheduleReceipt?{scheduleReceipt}:{}) });
       this.receipts.set(receipt, { invocation, request, response });
     });

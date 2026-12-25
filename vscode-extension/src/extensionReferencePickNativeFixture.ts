@@ -8,6 +8,7 @@ import { expect, inject } from "vitest";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import type { ExtensionToVscodeMessage } from "../../src/vscode/protocol";
+import {needsNativeScheduleReceipt} from "../../src/node/nativeRuntimePublication";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { type VscodeMultiDocumentHost, type VscodeMultiDocumentDiagnosticsState } from "./multiDocumentHost";
@@ -84,7 +85,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true, namespaceTransition: options?.namespaceTransition });
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
-    const nativeProcess=options?.nativeTransition?new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{localLabelPresentation:true}):undefined;
+    const nativeProcess=options?.nativeTransition?new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{localLabelPresentation:true,scheduleReceipt:needsNativeScheduleReceipt}):undefined;
     let panel: TestPanel | undefined;
     const diagnosticsWaiters = new Set<() => void>();
     const cancelDiagnosticsWaiters = () => { for (const stop of diagnosticsWaiters) stop(); };
