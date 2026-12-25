@@ -695,6 +695,42 @@ impl ConditionalDependencyGraph {
         self.module_demand.as_ref()
     }
 
+    pub(crate) fn module_completion_wait_instances(
+        &self,
+        demand: &ModuleDemandProjection,
+    ) -> HashSet<ElementId> {
+        demand
+            .completion_wait_indices
+            .iter()
+            .filter_map(|index| {
+                self.edges
+                    .get(*index)?
+                    .to
+                    .id
+                    .strip_prefix("module-occurrence:")
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    pub(crate) fn style_demand_roots(
+        &self,
+        ordinary_active_elements: &HashSet<ElementId>,
+    ) -> Vec<String> {
+        self.edges
+            .iter()
+            .filter(|edge| {
+                edge.from.kind == "style-property"
+                    && edge
+                        .from
+                        .owner_id
+                        .as_ref()
+                        .is_some_and(|id| ordinary_active_elements.contains(id))
+            })
+            .map(|edge| endpoint_key(&edge.from))
+            .collect()
+    }
+
     /// Project demand through the same dependency adjacency and activation
     /// machinery used by ordinary readiness. Full graph remains the source of
     /// static validation and ordering; this only limits execution demand.
@@ -719,7 +755,27 @@ impl ConditionalDependencyGraph {
                 queue.push(seed.clone());
             }
         }
+        // A normal enclosing snapshot includes nested call descendants as
+        // members. Preserve its completion fence without expanding a sparse
+        // child's unused work through that indirect path.
+        let mut sparse_member_endpoint_ids = HashSet::new();
+        for instance_id in sparse_instance_ids {
+            let key = format!("module-occurrence:module-occurrence:{instance_id}");
+            if let Some(index) = self.geometry_prerequisite_index_by_key.get(&key) {
+                for entry in &self.geometry_prerequisite_nodes[*index].outgoing {
+                    let edge = &self.edges[entry.edge_index];
+                    if edge.module_completion == Some(ModuleCompletionDependency::SnapshotMember) {
+                        sparse_member_endpoint_ids.insert(endpoint_key(&edge.to));
+                    }
+                }
+            }
+        }
         let sparse_completion = |edge: &ConditionalDependencyEdge| {
+            if edge.module_completion == Some(ModuleCompletionDependency::SnapshotMember)
+                && sparse_member_endpoint_ids.contains(&endpoint_key(&edge.to))
+            {
+                return true;
+            }
             let owner = match edge.module_completion {
                 Some(ModuleCompletionDependency::SnapshotMember) => {
                     edge.from.id.strip_prefix("module-occurrence:")
@@ -1992,6 +2048,26 @@ mod tests {
                 &HashMap::new()
             )
             .is_err());
+        let parent = endpoint("module-occurrence", "module-occurrence:parent");
+        let mut nested = input.clone();
+        nested["edges"].as_array_mut().unwrap().extend([
+            serde_json::json!({"from":read,"to":parent,"moduleCompletion":"snapshot-reader"}),
+            serde_json::json!({"from":parent,"to":endpoint("element","unrelated"),"moduleCompletion":"snapshot-member"}),
+            serde_json::json!({"from":parent,"to":endpoint("element","normalSibling"),"moduleCompletion":"snapshot-member"})
+        ]);
+        let nested_graph = decode_conditional_dependency_graph(Some(&nested))
+            .unwrap()
+            .unwrap();
+        let nested_demand = nested_graph
+            .project_module_demand(
+                &sparse,
+                &seeds,
+                &leaves,
+                &HashMap::from([("choose".to_owned(), "then".to_owned())]),
+            )
+            .unwrap();
+        assert!(nested_demand.endpoint_ids.contains("element:normalSibling"));
+        assert!(!nested_demand.endpoint_ids.contains("element:unrelated"));
         let mut malformed = input;
         malformed["edges"][1]["moduleCompletion"] = serde_json::json!("snapshot-reader");
         assert!(decode_conditional_dependency_graph(Some(&malformed)).is_err());

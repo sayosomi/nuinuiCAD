@@ -1007,6 +1007,12 @@ fn issue2941_module_demand_retains_dormant_versions_without_executing_them() {
     let ready = program.binding_ids.clone();
     let empty = HashSet::new();
     let prerequisites = HashMap::new();
+    let initial_ranks = HashMap::from([("ordinary".to_owned(), 3.0)]);
+    let initial_schedule = DependencyBindingSchedule {
+        early_binding_ids: &empty,
+        execution_positions: &initial_ranks,
+        prerequisites: &prerequisites,
+    };
     let schedule = DependencyBindingSchedule {
         early_binding_ids: &empty,
         execution_positions: &ranks,
@@ -1019,7 +1025,7 @@ fn issue2941_module_demand_retains_dormant_versions_without_executing_them() {
     resolver.advance_before_with_execution_position(
         5,
         Some(10.0),
-        &schedule,
+        &initial_schedule,
         &ready,
         true,
         &mut state,

@@ -163,6 +163,25 @@ impl<'a> ScalarMutationResolver<'a> {
         self.module_demand = Some((sparse_binding_ids, demanded_binding_ids));
     }
 
+    fn module_binding_is_sparse(&self, binding_id: &str) -> bool {
+        self.module_demand
+            .as_ref()
+            .is_some_and(|(sparse, _)| sparse.contains(binding_id))
+    }
+
+    fn should_queue_dependency_version(
+        &self,
+        version: &ValidatedBindingVersion,
+        schedule: &DependencyBindingSchedule<'_>,
+    ) -> bool {
+        Self::is_dependency_scheduled_version(version)
+            && (schedule
+                .execution_positions
+                .contains_key(&version.binding_id)
+                || (self.module_binding_is_sparse(&version.binding_id)
+                    && !self.module_binding_is_demanded(&version.binding_id)))
+    }
+
     fn module_binding_is_demanded(&self, binding_id: &str) -> bool {
         self.module_demand
             .as_ref()
@@ -211,11 +230,7 @@ impl<'a> ScalarMutationResolver<'a> {
             self.retire_before(version.source_order);
             let version_index = self.next_version_index;
             self.next_version_index += 1;
-            if Self::is_dependency_scheduled_version(version)
-                && binding_schedule
-                    .execution_positions
-                    .contains_key(&version.binding_id)
-            {
+            if self.should_queue_dependency_version(version, binding_schedule) {
                 self.queue_dependency_version(version_index);
             } else {
                 self.advance_pending_dependency_versions_through(
@@ -267,12 +282,7 @@ impl<'a> ScalarMutationResolver<'a> {
                 self.retire_before(version.source_order);
                 let version_index = self.next_version_index;
                 self.next_version_index += 1;
-                if Self::is_dependency_scheduled_version(version)
-                    && geometry_values
-                        .binding_schedule
-                        .execution_positions
-                        .contains_key(&version.binding_id)
-                {
+                if self.should_queue_dependency_version(version, geometry_values.binding_schedule) {
                     self.queue_dependency_version(version_index);
                 } else {
                     let version_geometry_execution_position = geometry_values
