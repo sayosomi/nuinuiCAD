@@ -6426,13 +6426,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const declarationRelated = relatedForDeclaration(lookup.declaration);
     const inputMember = /^input\.([^.]+)$/.exec(reference.property)?.[1];
     let indexedNumericInputParameterKey: string | undefined;
-    // Ordinary root scalar/drawable sites already lower through the document
-    // binding catalog. Only a pure geometry value constructor needs this
-    // semantic slot receipt to bridge into that same catalog.
+    // Root construction consumers, drawable or const, use the same
+    // authored semantic slot receipt and lower into the document catalog.
+    // Ordinary root scalar initializers already have their own exact
+    // document-catalog analysis; do not create a second semantic slot.
     const rootInputScope=ownerIndex===null&&!reference.occurrenceIndex&&
-      (statements[statementIndex]?.kind==="typedDeclaration"&&authoredConstructionInputInterface(statements[statementIndex])||
-       statements[statementIndex]?.kind==="element"&&lookup.kind==="resolved"&&lookup.declaration.kind==="typedDeclaration"&&
-         authoredConstructionInputInterface(lookup.declaration.statement))
+      authoredConstructionInputInterface(statements[statementIndex])
       ?ordinaryInputScopeFor(statementIndex):null;
     const rootInputOwner=rootInputScope&&lookup.kind==="resolved"?ordinaryInputScopeFor(lookup.declaration.statementIndex):null;
     const rootInputEligible=!!rootInputScope&&!!rootInputOwner&&rootInputScope.frameId===rootInputOwner.frameId;
