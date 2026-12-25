@@ -1,6 +1,6 @@
 import {
   geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,typedDependencyEndpointId,
-  type ModuleDemandProjection
+  type ModuleDemandProjection,type TypedDependencyEdge
 } from "@nuinuicad/nui-language";
 import type { CadElement,ElementId } from "../types/geometry";
 import type { EvaluateElementsOptions } from "./evaluate";
@@ -48,7 +48,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     if(!sparseBindings.has(statement.bindingId)&&!statement.iterationOwnerBindingId)ordinaryBindingRoots.push(key);
   }
   let projection:Projection|undefined;
-  let requestedInstances=new Set<ElementId>();
+  let requestedInstances=new Set<ElementId>(),requiredBindingIds=new Set<string>();
   let prevGroups=new Map<ElementId,"then"|"else"|null>(),prevBranches=new Map<string,string>();
   const endpointDemanded=(key:string)=>projection?.endpointIds.has(key)===true;
   const demandedBindings=()=>{
@@ -74,7 +74,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     if(result.status!=="projected"){projection=undefined;requestedInstances.clear();throw Error(`Unproved Module demand: ${result.status}`);}
     projection=result;
     requestedInstances=new Set(result.completionWaits.map(edge=>edge.to.id.slice("module-occurrence:".length)));
-    const neededBindings=demandedBindings();
+    const neededBindings=demandedBindings();requiredBindingIds=neededBindings;
     for(const snapshot of sparseSnapshots){
       const path=paths.get(snapshot.instanceId)!;
       if(snapshot.descendantIds.some(id=>endpointDemanded(`element:${id}`))||
@@ -89,7 +89,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     requestsInstance:(id:ElementId)=>!sparse.has(id)||requestedInstances.has(id),
     allowsElement:(id:ElementId)=>!sparseElements.has(id)||sparse.has(id)||endpointDemanded(`element:${id}`),
     allowsGeometryValue:(entry:GeometryValueEntry)=>!valuePaths.has(valueEndpoint(entry))||endpointDemanded(valueEndpoint(entry)),
-    allowsBinding:(id:string)=>!sparseBindings.has(id)||demandedBindings().has(id),
+    allowsBinding:(id:string)=>!sparseBindings.has(id)||requiredBindingIds.has(id),
+    allowsEdge:(edge:TypedDependencyEdge)=>!projection||projection.endpointIds.has(typedDependencyEndpointId(edge.to))||projection.completionWaits.includes(edge),
     allowsController:(id:string,source:string)=>projection?.pendingControllerIds.has(id)||endpointDemanded(source)
   };
 };

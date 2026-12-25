@@ -1,3 +1,4 @@
+import {evaluateElements} from "../src/geometry/evaluate";
 // @vitest-environment node
 import { afterAll,beforeAll,expect,inject,it } from "vitest";
 import { compileFreshCanonicalText,isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -44,6 +45,11 @@ it("#2941 native demand controls execution, not just geometry publication",async
   const used=wire!.bindingOwners.find(row=>bindings.find(binding=>binding.id===row.bindingId)?.name==="used")!.bindingId;
   const unused=wire!.bindingOwners.find(row=>bindings.find(binding=>binding.id===row.bindingId)?.name==="unused")!.bindingId;
   const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
+  const reference=evaluateElements(elements,options);
+  expect(reference.errors).toEqual([]);
+  expect(reference.computedGeometry.get(instance("Reader"))).toMatchObject({kind:"point",x:5,y:2});
+  expect(reference.computedGeometry.has(member(a,"Other"))).toBe(false);
+  expect([...reference.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused)).toBe(false);
   expect(result.errors).toEqual([]);
   expect(result.computedGeometry.get(instance("Reader"))).toMatchObject({kind:"point",x:5,y:2});
   expect(result.computedGeometry.has(member(a,"Other"))).toBe(false);
@@ -68,14 +74,16 @@ it.each([true,false])("#2941 actual native branch demand only executes the selec
   if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
   const elements=compiled.document.elements;
   const id=(name:string)=>elements.find(element=>element.name===name)!.id;
-  const prepared=prepareRustEvaluation(elements,{
-    ...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("A")])
-  });
+  const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("A")])};
+  const prepared=prepareRustEvaluation(elements,options);
   expect(prepared.rustEligible).toBe(true);
   const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
   expect(result.errors).toEqual([]);
   expect(result.geometryValueErrors??[]).toEqual([]);
   expect(result.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:choose?6:8,y:0});
+  const reference=evaluateElements(elements,options);
+  expect(reference.errors).toEqual([]);
+  expect(reference.computedGeometry.get(id("Reader"))).toMatchObject({kind:"point",x:choose?6:8,y:0});
   const owned=compiled.typedDependencyGraph!.moduleBindingOwnerById!;
   const binding=(name:string)=>compiled.bindingAnalysis!.catalog.bindings.find(binding=>
     owned.get(binding.id)===id("A")&&binding.name===name)!.id;

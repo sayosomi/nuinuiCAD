@@ -1,3 +1,4 @@
+import { createModuleDemandExecution } from "./moduleDemandExecution";
 import { isNumericArithmeticOperator, legacyBezierCoordinate } from "@nuinuicad/nui-language";
 import {
   generatedLegacyRangeTerminalSelector, generatedLegacyRowForPayload, type GeneratedLegacyRangeInspection, type GeneratedLegacyRangeRow, type GeneratedLegacyRangeSelector
@@ -339,6 +340,7 @@ export const evaluateElements = (
   const geometryMutationExecutions: GeometryMutationExecution[] = [];
   const instanceBaseGeometry = new Map<ElementId, ComputedGeometry[]>();
   const instanceSnapshots = [...(options.moduleMaterialization?.instanceBaseGeometrySnapshots ?? [])];
+  const moduleDemand=createModuleDemandExecution(options);
   const capturedInstanceIds = new Set<ElementId>();
   const moduleInstanceIdsWithinEvaluationLimit = new Set(instanceSnapshots
     .filter((snapshot) => evaluatedElementIds.has(snapshot.instanceId) &&
@@ -598,7 +600,8 @@ export const evaluateElements = (
       // Geometry can advance the source cursor past a document branch before
       // its condition runs. Even a literal local must wait for that decision.
       if ((version.control.kind === "conditionalBranch" || hasGeometryPrerequisite ||
-        hasForwardBindingPrerequisite || geometryControllerBindingIds.has(version.bindingId)) &&
+        hasForwardBindingPrerequisite || geometryControllerBindingIds.has(version.bindingId)||
+        moduleDemand?.sparseBindingIds.has(version.bindingId)) &&
         typedDependencyEndpointRankById.has(`binding:${version.bindingId}`)) {
         dependencyScheduledVersionIds.add(version.id);
       }
@@ -2553,6 +2556,7 @@ export const evaluateElements = (
           )
         : false;
       if (evaluatedGeometryValueEntries.has(index) ||
+          (moduleDemand&&!moduleDemand.allowsGeometryValue(entry))||
           geometryValueEntryBlockedByExcludedModulePrerequisite(entry, branchSelections) ||
           releasePosition > executionPosition ||
           (linearMutationOrderingActive &&
@@ -2675,6 +2679,17 @@ export const evaluateElements = (
       parentId = parent.parentGroupId;
     }
     return null;
+  };
+
+  const refreshModuleDemand=()=>{
+    if(!moduleDemand)return false;
+    const changed=moduleDemand.refresh(elements,evaluatedElementIds,templateDescendantIds,conditionalGroupStates,
+      conditionalBranchSelections,element=>!inactiveConditionalGroupId(element));
+    if(changed){
+      linearMutationResolver?.setModuleDemand(moduleDemand.sparseBindingIds,moduleDemand.demandedBindings());
+      for(const id of moduleDemand.sparseInstanceIds){capturedInstanceIds.delete(id);completedModuleInstanceIds.delete(id);instanceBaseGeometry.delete(id);}
+    }
+    return changed;
   };
 
   const iterationLocalVariables = (bindings: readonly ForGroupIterationBinding[]) => {
@@ -5093,7 +5108,8 @@ export const evaluateElements = (
         options.typedDependencyGraph,
         conditionalBranchSelections
       )) {
-        if (conditionalBranchSelections.has(candidate.controllerId)) continue;
+        if (conditionalBranchSelections.has(candidate.controllerId)||
+          (moduleDemand&&!moduleDemand.allowsController(candidate.controllerId,candidate.sourceEndpointId))) continue;
         const entryIndex = geometryValueIndexByEndpointId.get(candidate.sourceEndpointId);
         const entry = entryIndex === undefined ? undefined : geometryValueProgram[entryIndex];
         const entrySourcePosition = entry?.sourceExecutionPosition ?? entry?.executionPosition;
@@ -5138,6 +5154,7 @@ export const evaluateElements = (
           evaluateGeometryValueEntry({ ...entry, construction: coalesce.left });
           const selected = !explicitNoneGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence));
           conditionalBranchSelections.set(candidate.controllerId, selected ? "left" : "right");
+          refreshModuleDemand();
           if (selected && entryIndex !== undefined) evaluatedGeometryValueEntries.add(entryIndex);
           changed = true;
           nonStyleActivated = true;
@@ -5155,6 +5172,7 @@ export const evaluateElements = (
         const branch = typedDependencyScalarControllerBranch(evaluation, candidate.branches);
         if (!branch) continue;
         conditionalBranchSelections.set(candidate.controllerId, branch);
+        refreshModuleDemand();
         changed = true;
         nonStyleActivated ||= !candidate.sourceEndpointId.startsWith("style-property:");
         progressed = true;
@@ -5239,14 +5257,14 @@ export const evaluateElements = (
 
   const captureReadyModuleInstanceBases = () => {
     for (const snapshot of instanceSnapshots) {
-      if (capturedInstanceIds.has(snapshot.instanceId)) continue;
+      if (capturedInstanceIds.has(snapshot.instanceId)||(moduleDemand&&!moduleDemand.requestsInstance(snapshot.instanceId))) continue;
       if (!evaluatedElementIds.has(snapshot.instanceId) ||
           !snapshot.descendantIds.every((id) => evaluatedElementIds.has(id)) ||
           snapshot.descendantIds.some((id) => evaluationLimitExcludedElementIds.has(id))) {
         capturedInstanceIds.add(snapshot.instanceId);
         continue;
       }
-      const completionIds = snapshot.descendantIds.map((id) => {
+      const completionIds = snapshot.descendantIds.filter(id=>!moduleDemand||moduleDemand.allowsElement(id)).map((id) => {
         let completionId = id;
         let parentId = elementsById.get(id)?.parentGroupId;
         while (parentId) {
@@ -5275,7 +5293,7 @@ export const evaluateElements = (
       const hasUnevaluatedGeometryValue = geometryValueProgram.some((entry, index) =>
         entry.occurrence.instancePath.length >= instancePath.length &&
         instancePath.every((part, pathIndex) => entry.occurrence.instancePath[pathIndex] === part) &&
-        !evaluatedGeometryValueEntries.has(index)
+        !evaluatedGeometryValueEntries.has(index)&&(!moduleDemand||moduleDemand.allowsGeometryValue(entry))
       );
       const hasGeometryValueFailure = instancePath.length > 0 && geometryValueErrors.some((error) =>
         error.occurrence.instancePath.length >= instancePath.length &&
@@ -5483,7 +5501,15 @@ export const evaluateElements = (
   } : evaluateGraphOrOrdinaryElement;
 
   let evaluationPosition = 0;
-  while (pendingElements.length > 0) {
+  refreshModuleDemand();
+  const prioritizeDemand=()=>{
+    if(!moduleDemand)return pendingElements.length>0;
+    const selected=pendingElements.findIndex(element=>moduleDemand.allowsElement(element.id));
+    if(selected<0)return false;
+    if(selected>0)pendingElements.unshift(pendingElements.splice(selected,1)[0]!);
+    return true;
+  };
+  while (prioritizeDemand()) {
     let element: CadElement;
     while (true) {
       const nextElement = pendingElements[0]!;
@@ -5493,6 +5519,7 @@ export const evaluateElements = (
       const firstActivation = activateReadyConditionalControllers(nextSourceExecutionPosition);
       if (firstActivation.changed && (firstActivation.nonStyleActivated || !linearMutationOrderingActive)) {
         reorderPendingElements(pendingElements);
+        prioritizeDemand();
       }
       const activeDependencyProjection = options.typedDependencyGraph
         ? resolveTypedDependencyGraphRuntime(options.typedDependencyGraph, conditionalBranchSelections)
@@ -5510,6 +5537,7 @@ export const evaluateElements = (
       if (lastActivation.changed) {
         // Style activation can update the dependency graph without advancing a scoped source timeline.
         if (lastActivation.nonStyleActivated || !linearMutationOrderingActive) reorderPendingElements(pendingElements);
+        prioritizeDemand();
         continue;
       }
       element = pendingElements.shift()!;
@@ -5521,6 +5549,7 @@ export const evaluateElements = (
     // half-step excludes the current declaration itself.
     evaluateReadyTransformationRecipes();
     evaluateScheduledElement(element);
+    refreshModuleDemand();
     evaluateReadyTransformationRecipes();
   }
 
@@ -5535,7 +5564,7 @@ export const evaluateElements = (
         dependencyExecutionPosition: Number.POSITIVE_INFINITY
       }, dependencyScheduledPrerequisiteVersionIdsByVersionId)
     : undefined;
-  const computedScalarBindings = linearFinal?.resultsByBindingId ?? declarationResolver?.finalize().resultsByBindingId;
+  const computedScalarBindings = linearFinal?.resultsByBindingId ?? declarationResolver?.finalize(moduleDemand?.allowsBinding).resultsByBindingId;
   const unavailableModuleScalarBindingIds = new Set<BindingId>();
   const unavailableModuleSnapshots = instanceSnapshots.filter((snapshot) =>
     failedModuleInstanceIds.has(snapshot.instanceId) || conditionInactiveElementIds.has(snapshot.instanceId) ||
