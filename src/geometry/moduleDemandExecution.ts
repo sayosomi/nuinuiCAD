@@ -168,12 +168,17 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     active:(element:CadElement)=>boolean):boolean=>{
     if(projection&&sameMap(prevGroups,groups)&&sameMap(prevBranches,branches)&&sameMap(previousIndices,indexSelections)&&previousFrameRevision===frameRevision)return false;
     const seedSet=new Set([...ordinaryBindingRoots.filter(root=>root.controls.every(({owner,branch})=>groups.get(owner)===branch))
-      .map(root=>root.key),...ordinaryValueRoots,...queryEndpoints]);
+      .map(root=>root.key),...ordinaryValueRoots]);
     const queryFrames = new Map<ElementId, string[]>();
     for (const endpoint of queryEndpoints) {
       // A binder still needs a frame filter, even with no body reads.
       let owner = endpoint.startsWith("element:") ? endpoint.slice("element:".length) : bindingFrameOwner.get(endpoint);
-      if (!owner) continue;
+      // A global projection cannot resolve a loop binder. Project the body
+      // only with actual frame facts, or its pending guard blocks publication.
+      if (!owner) {
+        seedSet.add(endpoint);
+        continue;
+      }
       const frameRoots = queryFrames.get(owner) ?? [];
       frameRoots.push(endpoint);
       queryFrames.set(owner, frameRoots);
