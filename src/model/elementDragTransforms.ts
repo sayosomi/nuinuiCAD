@@ -1,3 +1,4 @@
+import { runtimeDrawableAtStage } from "../geometry/runtimeDrawablePublication";
 import { evaluateElements } from "../geometry/evaluate";
 import {
   isLineLikeGeometry,
@@ -70,10 +71,10 @@ const dragEvaluationContext = (
 
 const polarOffsetDragTarget = (element: Extract<CadElement, { type: "polarOffsetPoint" }>, context: DragEvaluationContext) => {
   const { evaluation, elementsById } = context;
-  const point = evaluation.computedGeometry.get(element.id);
+  const point = runtimeDrawableAtStage(evaluation,element.id);
   const fromAnchor = pointAnchorForElement(element);
   const fromPointId = fromAnchor ? anchorReferenceElementId(fromAnchor) : null;
-  const fromGeometry = fromPointId ? evaluation.computedGeometry.get(fromPointId) : null;
+  const fromGeometry = fromPointId ? runtimeDrawableAtStage(evaluation,fromPointId,fromAnchor&&"stagePath" in fromAnchor?fromAnchor.stagePath:undefined) : null;
   const fromPoint =
     fromAnchor?.mode === "derived"
       ? resolveDerivedPoint(
@@ -162,13 +163,9 @@ const divisionPointDragTarget = ({
   context: DragEvaluationContext;
 }) => {
   const { evaluation, elementsById } = context;
-  const point = evaluation.computedGeometry.get(element.id);
-  const startGeometry = evaluation.computedGeometry.get(
-    anchorReferenceElementId(element.startPoint) ?? ""
-  );
-  const endGeometry = evaluation.computedGeometry.get(
-    anchorReferenceElementId(element.endPoint) ?? ""
-  );
+  const point = runtimeDrawableAtStage(evaluation,element.id);
+  const startGeometry = runtimeDrawableAtStage(evaluation,anchorReferenceElementId(element.startPoint)??"","stagePath" in element.startPoint?element.startPoint.stagePath:undefined);
+  const endGeometry = runtimeDrawableAtStage(evaluation,anchorReferenceElementId(element.endPoint)??"","stagePath" in element.endPoint?element.endPoint.stagePath:undefined);
   const start =
     element.startPoint.mode === "derived"
       ? resolveDerivedPoint(startGeometry ?? undefined, element.startPoint.pointKey, elementsById)
@@ -219,7 +216,7 @@ const computedPointForAnchor = (
   context: DragEvaluationContext
 ) => {
   const { evaluation, elementsById } = context;
-  const geometry = evaluation.computedGeometry.get(anchorReferenceElementId(anchor) ?? "");
+  const geometry = runtimeDrawableAtStage(evaluation,anchorReferenceElementId(anchor)??"",anchor&&"stagePath" in anchor?anchor.stagePath:undefined);
   if (anchor.mode === "derived") {
     return resolveDerivedPoint(geometry ?? undefined, anchor.pointKey, elementsById);
   }
@@ -228,8 +225,8 @@ const computedPointForAnchor = (
 
 const tangentOffsetDragTarget = (element: Extract<CadElement, { type: "lineTangentOffsetPoint" }>, context: DragEvaluationContext) => {
   const { evaluation } = context;
-  const point = evaluation.computedGeometry.get(element.id);
-  const baseLine = evaluation.computedGeometry.get(element.baseLineId);
+  const point = runtimeDrawableAtStage(evaluation,element.id);
+  const baseLine = runtimeDrawableAtStage(evaluation,element.baseLineId);
   const basePoint = computedPointForAnchor(element.basePoint, context);
   if (!isComputedPoint(point) || !isComputedPoint(basePoint) || !isLineLikeGeometry(baseLine)) {
     return null;
@@ -419,7 +416,7 @@ const bezierHandleTarget = ({
   role: BezierHandleRole;
   intermediatePointId?: string;
 }): BezierHandleTarget | null => {
-  const curve = context.evaluation.preMutationGeometry?.get(element.id);
+  const curve = runtimeDrawableAtStage(context.evaluation,element.id,["base"]);
   if (curve?.kind !== "bezierCurve") return null;
   if (!isComputedBezierCurve(curve) || curve.segments.length === 0) return null;
 
@@ -509,7 +506,7 @@ export const elementDragParameterChoicesFor = (elements: CadElement[], evaluatio
       // necessary for either gesture and sufficient for a radial Shift drag.
       return handle ? [[handle.lengthKey]] : [];
     }
-    if (!isComputedPoint(evaluation.computedGeometry.get(element.id))) return [];
+    if (!isComputedPoint(runtimeDrawableAtStage(evaluation,element.id))) return [];
     // Point gestures are dispatched unlocked. Free/offset preserve the
     // unchanged axis, while polar/tangent write their coupled pair.
     switch (element.type) {
