@@ -547,7 +547,7 @@ it.each([false,true])("#3072 preserves namesakes and repeated inputs across part
       const next=view(rows.map(row=>row.replace("$",choice.text)));
       expect(next.compiled.diagnostics).toEqual([]);
       const target=generatedCopyTarget(next.compiled,choice.text);
-      const receiverIndex=next.compiled.statements.findLastIndex(row=>row.kind==="extract"&&row.name==="Other");
+      const receiverIndex=next.compiled.statements.reduce((last,row,index)=>row.kind==="extract"&&row.name==="Other"?index:last,-1);
       const memberIndex=next.compiled.statements.findIndex(row=>row.kind==="element"&&row.extractPart?.declarationIndex===receiverIndex&&row.name===part);
       expect(target).toMatchObject({statementIndex:memberIndex,statementId:next.compiled.statementMap!.statementIdByStatementIndex!.get(memberIndex)});
     }
