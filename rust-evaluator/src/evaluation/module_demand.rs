@@ -488,109 +488,129 @@ impl ModuleDemandExecution {
             .collect::<HashSet<_>>();
         let mut incoming_carry_accesses: HashMap<ElementId, HashMap<usize, HashSet<String>>> =
             HashMap::new();
-        for request in &projection.generated_occurrences {
-            let Some(owner) = request.generation_endpoint_id.strip_prefix("element:") else {
-                continue;
-            };
-            let mut next = Some(request.template_element_id.clone());
-            let mut nested = false;
-            let mut ancestor_loops = Vec::new();
-            let mut visited = HashSet::new();
-            while let Some(id) = next {
-                if !visited.insert(id.clone()) {
-                    nested = true;
-                    break;
-                }
-                if id == owner {
-                    break;
-                }
-                let element = state
-                    .elements_by_id
-                    .get(&id)
-                    .and_then(|index| state.elements.get(*index));
-                if id != request.template_element_id
-                    && element.and_then(|e| e.get("type")).and_then(|v| v.as_str())
-                        == Some("forGroup")
-                {
-                    nested = true;
-                    ancestor_loops.push(id.clone());
-                }
-                next = element
-                    .and_then(|e| e.get("parentGroupId"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_owned);
-            }
-            let stage = format!(
-                "geometry-stage:{}\0*\0{}",
-                request.template_element_id,
-                request.stage_path.join(".")
-            );
-            let facts = self.frame_branch_selections(owner, request.ordinal, branch_selections);
-            let mut frame_seeds = vec![stage];
-            frame_seeds.extend(ancestor_loops.iter().map(|id| format!("element:{id}")));
-            let frame = graph.project_module_demand(
-                &self.sparse_instance_ids,
-                &frame_seeds,
-                &known_leaves,
-                &facts,
-            )?;
-            frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
-            for endpoint in &frame.endpoint_ids {
-                if let Some(phase) = self.carry_phases_by_access.get(endpoint) {
-                    if phase.owner_element_id == owner && !nested {
-                        incoming_carry_accesses
-                            .entry(owner.to_owned())
-                            .or_default()
-                            .entry(request.ordinal)
-                            .or_default()
-                            .insert(endpoint.clone());
-                    } else if !visited.contains(&phase.owner_element_id) {
-                        final_carry_accesses.insert(endpoint.clone());
+        let mut generated_request_keys = HashSet::new();
+        macro_rules! process_generated_requests {
+            ($requests:expr) => {{
+                let mut changed = false;
+                for request in $requests {
+                    let key = (
+                        request.template_element_id.clone(),
+                        request.stage_path.clone(),
+                        request.ordinal,
+                        request.generation_endpoint_id.clone(),
+                    );
+                    if !generated_request_keys.insert(key) {
+                        continue;
                     }
+                    changed = true;
+                    let Some(owner) = request.generation_endpoint_id.strip_prefix("element:")
+                    else {
+                        continue;
+                    };
+                    let mut next = Some(request.template_element_id.clone());
+                    let mut nested = false;
+                    let mut ancestor_loops = Vec::new();
+                    let mut visited = HashSet::new();
+                    while let Some(id) = next {
+                        if !visited.insert(id.clone()) {
+                            nested = true;
+                            break;
+                        }
+                        if id == owner {
+                            break;
+                        }
+                        let element = state
+                            .elements_by_id
+                            .get(&id)
+                            .and_then(|index| state.elements.get(*index));
+                        if id != request.template_element_id
+                            && element.and_then(|e| e.get("type")).and_then(|v| v.as_str())
+                                == Some("forGroup")
+                        {
+                            nested = true;
+                            ancestor_loops.push(id.clone());
+                        }
+                        next = element
+                            .and_then(|e| e.get("parentGroupId"))
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned);
+                    }
+                    let stage = format!(
+                        "geometry-stage:{}\0*\0{}",
+                        request.template_element_id,
+                        request.stage_path.join(".")
+                    );
+                    let facts =
+                        self.frame_branch_selections(owner, request.ordinal, branch_selections);
+                    let mut frame_seeds = vec![stage];
+                    frame_seeds.extend(ancestor_loops.iter().map(|id| format!("element:{id}")));
+                    let frame = graph.project_module_demand(
+                        &self.sparse_instance_ids,
+                        &frame_seeds,
+                        &known_leaves,
+                        &facts,
+                    )?;
+                    frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
+                    for endpoint in &frame.endpoint_ids {
+                        if let Some(phase) = self.carry_phases_by_access.get(endpoint) {
+                            if phase.owner_element_id == owner && !nested {
+                                incoming_carry_accesses
+                                    .entry(owner.to_owned())
+                                    .or_default()
+                                    .entry(request.ordinal)
+                                    .or_default()
+                                    .insert(endpoint.clone());
+                            } else if !visited.contains(&phase.owner_element_id) {
+                                final_carry_accesses.insert(endpoint.clone());
+                            }
+                        }
+                    }
+                    self.frame_controller_ids
+                        .extend(frame.pending_controller_ids.iter().cloned());
+                    if let Some(local) = self
+                        .frame_selections
+                        .get(owner)
+                        .and_then(|frames| frames.get(&request.ordinal))
+                    {
+                        self.frame_controller_ids.extend(local.keys().cloned());
+                    }
+                    if nested {
+                        if let Some(leaf_owner) = ancestor_loops.first() {
+                            self.nested_frames.push(NestedFrameDemand {
+                                template: request.template_element_id.clone(),
+                                leaf_owner: leaf_owner.clone(),
+                                root_owner: owner.to_owned(),
+                                ordinal: request.ordinal,
+                                controllers: frame.pending_controller_ids,
+                                ancestors: visited,
+                                endpoints: frame.endpoint_ids,
+                            });
+                        }
+                        continue;
+                    }
+                    self.pending_frame_controllers
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .entry(request.ordinal)
+                        .or_default()
+                        .extend(frame.pending_controller_ids);
+                    self.pending_frame_indices
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .entry(request.ordinal)
+                        .or_default()
+                        .extend(frame.pending_indices.into_values());
+                    self.frame_demands
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .entry(request.ordinal)
+                        .or_default()
+                        .extend(frame.endpoint_ids);
                 }
-            }
-            self.frame_controller_ids
-                .extend(frame.pending_controller_ids.iter().cloned());
-            if let Some(local) = self
-                .frame_selections
-                .get(owner)
-                .and_then(|frames| frames.get(&request.ordinal))
-            {
-                self.frame_controller_ids.extend(local.keys().cloned());
-            }
-            if nested {
-                if let Some(leaf_owner) = ancestor_loops.first() {
-                    self.nested_frames.push(NestedFrameDemand {
-                        template: request.template_element_id.clone(),
-                        leaf_owner: leaf_owner.clone(),
-                        root_owner: owner.to_owned(),
-                        ordinal: request.ordinal,
-                        controllers: frame.pending_controller_ids,
-                        ancestors: visited,
-                        endpoints: frame.endpoint_ids,
-                    });
-                }
-                continue;
-            }
-            self.pending_frame_controllers
-                .entry(owner.to_owned())
-                .or_default()
-                .entry(request.ordinal)
-                .or_default()
-                .extend(frame.pending_controller_ids);
-            self.pending_frame_indices
-                .entry(owner.to_owned())
-                .or_default()
-                .entry(request.ordinal)
-                .or_default()
-                .extend(frame.pending_indices.into_values());
-            self.frame_demands
-                .entry(owner.to_owned())
-                .or_default()
-                .entry(request.ordinal)
-                .or_default()
-                .extend(frame.endpoint_ids);
+                changed
+            }};
         }
+        process_generated_requests!(&projection.generated_occurrences);
         self.carry_seed_bindings.clear();
         self.carry_next_bindings.clear();
         self.carry_seed_prerequisites.clear();
@@ -599,7 +619,7 @@ impl ModuleDemandExecution {
         let mut propagated = true;
         while propagated {
             propagated = false;
-            for (owner, bindings) in &self.carry_bindings_by_owner {
+            for (owner, bindings) in &self.carry_bindings_by_owner.clone() {
                 let Some(count) = self.carry_frame_counts.get(owner).copied() else {
                     continue;
                 };
@@ -608,29 +628,33 @@ impl ModuleDemandExecution {
                     .filter(|id| final_carry_accesses.contains(*id))
                     .cloned()
                     .collect::<HashSet<_>>();
-                let incoming = incoming_carry_accesses.get(owner);
+                let incoming = incoming_carry_accesses.get(owner).cloned();
                 if needed.is_empty() && incoming.is_none() {
                     continue;
                 }
                 let mut external_prerequisites = HashSet::new();
-                let mut include_endpoint = |endpoint: &String| {
-                    frame_endpoint_ids.insert(endpoint.clone());
-                    if self
-                        .carry_phases_by_access
-                        .get(endpoint)
-                        .is_some_and(|phase| phase.owner_element_id != *owner)
-                        && final_carry_accesses.insert(endpoint.clone())
-                    {
-                        propagated = true;
-                    }
-                    if let Some(id) = endpoint.strip_prefix("element:") {
-                        if id != owner && !template_descendant_ids.contains(id) {
-                            external_prerequisites.insert(id.to_owned());
+                macro_rules! include_endpoint {
+                    ($endpoint:expr) => {{
+                        let endpoint = $endpoint;
+                        frame_endpoint_ids.insert(endpoint.clone());
+                        if self
+                            .carry_phases_by_access
+                            .get(endpoint)
+                            .is_some_and(|phase| phase.owner_element_id != *owner)
+                            && final_carry_accesses.insert(endpoint.clone())
+                        {
+                            propagated = true;
                         }
-                    }
-                };
+                        if let Some(id) = endpoint.strip_prefix("element:") {
+                            if id != owner && !template_descendant_ids.contains(id) {
+                                external_prerequisites.insert(id.to_owned());
+                            }
+                        }
+                    }};
+                }
                 for ordinal in (0..count).rev() {
                     let body_reads = incoming
+                        .as_ref()
                         .and_then(|frames| frames.get(&ordinal))
                         .cloned()
                         .unwrap_or_default();
@@ -667,10 +691,13 @@ impl ModuleDemandExecution {
                         &known_leaves,
                         &facts,
                         true,
-                        true,
+                        false,
                     )?;
+                    if process_generated_requests!(&frame.generated_occurrences) {
+                        propagated = true;
+                    }
                     for endpoint in &frame.endpoint_ids {
-                        include_endpoint(endpoint);
+                        include_endpoint!(endpoint);
                     }
                     needed = bindings
                         .iter()
@@ -723,14 +750,19 @@ impl ModuleDemandExecution {
                             .map(|phase| phase.initializer_endpoint_id.clone())
                     })
                     .collect::<Vec<_>>();
-                let seed = graph.project_module_demand(
+                let seed = graph.project_module_demand_with_temporal(
                     &self.sparse_instance_ids,
                     &seeds,
                     &known_leaves,
                     branch_selections,
+                    false,
+                    false,
                 )?;
+                if process_generated_requests!(&seed.generated_occurrences) {
+                    propagated = true;
+                }
                 for endpoint in &seed.endpoint_ids {
-                    include_endpoint(endpoint);
+                    include_endpoint!(endpoint);
                 }
                 self.frame_controller_ids
                     .extend(seed.pending_controller_ids.iter().cloned());

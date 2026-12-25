@@ -503,7 +503,7 @@ const referencesInSelectedCollections = (
       value.members.forEach((member, ordinal) => {
         if (index.kind === "numberLiteral" && index.value !== ordinal) return;
         const memberActivation = index.kind === "numberLiteral" ? activation : appendActivationGuard(activation, {
-          controllerId: `collection:${valueId}:index:${index.span.start}:${index.span.end}:${ordinal}`, branch: "then",
+          controllerId: `collection:${valueId}:index:${index.span.start}:${index.span.end}${rootCollectionRead?`:${ordinal}`:""}`, branch: "then",
           controllerExpression: { kind: "binary", span: index.span, operator: "==", type: { kind: "boolean" },
             left: index, right: { kind: "numberLiteral", span: index.span, value: ordinal, type: { kind: "number" } } }
         });
