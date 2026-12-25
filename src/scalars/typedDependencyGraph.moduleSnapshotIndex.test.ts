@@ -688,6 +688,45 @@ describe("Module snapshot dependency seed selection", () => {
     }
   });
 
+  it("#2941 coalesce demands a fallback only when the left collection is absent",()=>{
+    for(const empty of [false,true]){
+      const compiled=compileStable("coalesce-demand-"+empty,[
+        "nui 1",
+        "point Ctrl=coordinate(x:1,y:0)",
+        "const Choose:boolean=Ctrl#x>0",
+        "module M(flag:boolean,good:number,bad:number){",
+        "  line A=segment(start:(0,0),end:(good,0))",
+        "  line B=segment(start:(0,0),end:(bad,0))",
+        `  const Maybe:path[]?=if(flag){${empty?"[]":"[A]"}}`,
+        "  const Selected:path[]=Maybe??[B]",
+        "  const idx:number=0",
+        "  const Len:number=Selected[idx]#length",
+        "  export { Len }",
+        "}",
+        "instance I=M(flag:Choose,good:3,bad:1/0)",
+        "point Read=coordinate(x:I.Len,y:0)"
+      ].join("\n"),SOURCE_REVISION_BASE);
+      const graph=compiled.typedDependencyGraph!;
+      const id=(name:string)=>compiled.document!.elements.find(e=>e.name===name)!.id;
+      const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+      const sparse=new Set([id("I")]),seeds=[`element:${id("Read")}`];
+      const initial=projectModuleDemand(graph,snapshots,sparse,seeds);
+      if(initial.status!=="projected")throw Error(JSON.stringify(initial));
+      expect(initial.pendingControllerIds.size).toBe(1);
+      expect(initial.endpointIds.has(`element:${id("B")}`)).toBe(false);
+      for(const branch of ["then","else"]){
+        const branches=new Map([[[...initial.pendingControllerIds][0]!,branch]]);
+        const selected=projectModuleDemand(graph,snapshots,sparse,seeds,branches);
+        if(selected.status!=="projected")throw Error(JSON.stringify(selected));
+        const indices=new Map([...selected.pendingIndices.keys()].map(id=>[id,0]));
+        const member=projectModuleDemand(graph,snapshots,sparse,seeds,branches,indices);
+        if(member.status!=="projected")throw Error(JSON.stringify(member));
+        expect(member.endpointIds.has(`element:${id("A")}`)).toBe(branch==="then"&&!empty);
+        expect(member.endpointIds.has(`element:${id("B")}`)).toBe(branch==="else");
+      }
+    }
+  });
+
   it("#2941 requests the selected generated template and ordinal instead of its unused sibling",()=>{
     for(const dynamic of [false,true]){
       const compiled=compileStable("generated-demand-"+dynamic,[

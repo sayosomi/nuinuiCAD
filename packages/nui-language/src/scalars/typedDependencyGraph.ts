@@ -990,76 +990,88 @@ const geometryInputTargetsInCollectionNode = (
 ): readonly GeometryInputTargetDependency[] => {
   const dependencies: GeometryInputTargetDependency[] = [];
   const activeValues = new Set<string>();
+  type GuardPath=readonly TypedDependencyActivationGuard[];
+  type PresencePaths={present:readonly GuardPath[];absent:readonly GuardPath[]};
+  const merge=(paths:readonly PresencePaths[]):PresencePaths=>({
+    present:paths.flatMap(path=>path.present),absent:paths.flatMap(path=>path.absent)
+  });
+  // An unresolved carry has a runtime collection identity. Use the same
+  // optional-length presence test as an authored optional collection match
+  // instead of assuming absence (or eagerly demanding the fallback).
+  const runtimePresence=(valueId:string,guards:GuardPath):PresencePaths=>{
+    const span={start:0,end:0};
+    const expression:TypedScalarExpression={kind:"optionalMember",span,receiverSpan:span,operatorSpan:span,
+      memberSpan:span,member:"length",type:{kind:"optional",valueType:{kind:"number"}},
+      target:{kind:"collectionLength",collectionValueId:valueId,collectionLength:null,targetSourceOrder:-1}};
+    visitController?.(expression,guards);
+    const controllerId=`geometry-input:presence:${valueId}`;
+    return {present:[[...guards,{controllerId,branch:"match:some",controllerExpression:expression}]],
+      absent:[[...guards,{controllerId,branch:"match:none",controllerExpression:expression}]]};
+  };
+  const visitSource=(valueId:string,guards:GuardPath,index?:number):PresencePaths=>{
+    const source=nodesByValueId.get(valueId);
+    if(!source||activeValues.has(valueId))return runtimePresence(valueId,guards);
+    activeValues.add(valueId);
+    try{return visit(source,guards,index);}finally{activeValues.delete(valueId);}
+  };
   const visit = (
     current: GeometryInputCollectionNode,
-    guards: readonly TypedDependencyActivationGuard[],
+    guards: GuardPath,
     index?: number
-  ): void => {
-    if (current.kind === "none") return;
+  ): PresencePaths => {
+    if (current.kind === "none") return {present:[],absent:[guards]};
     if (current.kind === "leaf") {
       const targets = index === undefined ? current.targets : [current.targets[index]].filter((target) => target !== undefined);
       targets.forEach((target, ordinal) => dependencies.push({ target, guards, ordinal: index ?? ordinal }));
-      return;
+      // Empty collection or an absent ordinal does not make the collection
+      // itself absent: coalesce never substitutes a different member.
+      return {present:[guards],absent:[]};
     }
-    if (current.kind === "carryReference") {
-      if (!activeValues.has(current.collectionValueId)) {
-        const sourceNode = nodesByValueId.get(current.collectionValueId);
-        if (sourceNode) {
-          activeValues.add(current.collectionValueId);
-          visit(sourceNode, guards, index);
-          activeValues.delete(current.collectionValueId);
-        }
-      }
-      return;
-    }
+    if (current.kind === "carryReference") return visitSource(current.collectionValueId,guards,index);
     if (current.kind === "geometryValueMap") {
-      visitMap?.(current, guards);
-      if (current.source.kind === "node") visit(current.source.node, guards, index);
-      else if (current.source.kind === "value" && !activeValues.has(current.source.valueId)) {
-        const sourceNode = nodesByValueId.get(current.source.valueId);
-        if (sourceNode) {
-          activeValues.add(current.source.valueId);
-          visit(sourceNode, guards, index);
-          activeValues.delete(current.source.valueId);
-        }
-      }
-      return;
+      const paths=current.source.kind==="node"?visit(current.source.node,guards,index):
+        current.source.kind==="value"?visitSource(current.source.valueId,guards,index):{present:[guards],absent:[]};
+      for(const path of paths.present)visitMap?.(current,path);
+      return paths;
     }
     if (current.kind === "if") {
       visitController?.(current.condition,guards);
       const selection = current.condition.kind === "booleanLiteral" ? current.condition.value : undefined;
       const controllerId = `geometry-input:if:${current.condition.span.start}`;
-      visit(current.thenBranch, [...guards, {
+      return merge([visit(current.thenBranch, [...guards, {
         controllerId,
         branch: "then",
         ...(selection === undefined
           ? { controllerExpression: current.condition }
           : { staticSelection: selection ? "selected" as const : "unselected" as const })
-      }], index);
-      visit(current.elseBranch, [...guards, {
+      }], index),visit(current.elseBranch, [...guards, {
         controllerId,
         branch: "else",
         ...(selection === undefined
           ? { controllerExpression: current.condition }
           : { staticSelection: selection ? "unselected" as const : "selected" as const })
-      }], index);
-      return;
+      }], index)]);
     }
     if (current.kind === "match") {
       visitController?.(current.scrutinee,guards);
       const selected = current.scrutinee.kind === "choiceLiteral" ? current.scrutinee.value : undefined;
       const controllerId = `geometry-input:match:${current.scrutinee.span.start}`;
-      current.arms.forEach((arm) => visit(arm.value, [...guards, {
+      return merge(current.arms.map((arm) => visit(arm.value, [...guards, {
         controllerId,
         branch: `match:${arm.label}`,
         ...(selected === undefined
           ? { controllerExpression: current.scrutinee }
           : { staticSelection: arm.label === selected ? "selected" as const : "unselected" as const })
-      }], index));
-      return;
+      }], index)));
     }
-    visit(current.leftBranch, guards, index);
-    visit(current.rightBranch, guards, index);
+    const left=visit(current.leftBranch,guards,index);
+    // Every right-hand candidate inherits the exact path on which the left
+    // collection is absent. This single recursive traversal also handles
+    // nested coalesce, if, match, empty and mapped collection producers.
+    const right=merge((left.absent.length?left.absent:[[...guards,{
+      controllerId:"geometry-input:coalesce:present",branch:"right",staticSelection:"unselected" as const
+    }]]).map(path=>visit(current.rightBranch,path,index)));
+    return {present:[...left.present,...right.present],absent:right.absent};
   };
   visit(node, [], selectedIndex);
   return dependencies;
