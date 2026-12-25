@@ -493,7 +493,7 @@ const proveGroupOperands=()=>{
  }
 };
 const generatedDeclarationRoles=["authored.statement.extract.name","authored.lexical.extract","authored.statement.extract.member-name","authored.statement.element.generated-member","authored.intervalPartField.name","authored.sourcePartField.name","authored.intervalPartField.left"] as const;
-const extraCopyGapLinks=new Set([...generatedDeclarationRoles,"geometryTarget.constructionInput","geometryTarget.instanceViewMember","geometryTarget.forGroupOccurrence","geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
+const extraCopyGapLinks=new Set([...generatedDeclarationRoles,"geometryTarget.instanceViewMember","geometryTarget.forGroupOccurrence","geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
 const proveGeneratedDeclarationAndInput=()=>{
  const {source,compiled,at}=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:25,y:0)","line L=segment(start:A,end:B)","extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])","transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L])","move L(from:A,to:Mid)"]);
  const elements=compiled.document!.elements;
@@ -529,7 +529,9 @@ const proveConstructionInputOwners=()=>{
   const projection=projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
   if(expected[0]===null)expect(projection).toEqual({status:"failed",reason:"no-runtime-target"});
   else expect(projection).toMatchObject({status:"resolved",target:{runtimeElementIds:expected}});
-  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+  expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual(kind==="constructionInput"?[
+   {text:"::B#input#from",kind:"full"},{text:"B#input#from",kind:"equivalent"}
+  ]:[]);
  }
 };
 const proveInstanceView=()=>{

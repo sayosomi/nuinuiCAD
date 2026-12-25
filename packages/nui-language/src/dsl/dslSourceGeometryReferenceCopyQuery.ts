@@ -1,10 +1,11 @@
 import type { CompiledDslDocument } from "./dslDocument";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { authoredGeometrySemanticCandidates, authoredGeometryReadOnlyAuthority, authoredGeometryDeclarationCandidates, authoredGeometrySiteOwner, authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { relativeReferenceSpellingPaths } from "./dslReferenceSpellingCandidates";
-import { formatDslSourceReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference } from "./dslReferenceTokens";
+import { formatDslSourceReference, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourcePublicModuleMemberReceiver, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { transformationPrefixName } from "./transformationRecipes";
@@ -64,7 +65,11 @@ export const queryDslSourceGeometryReferenceCopy = (
     for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
       if (site.kind !== "geometry-reference" || site.exactOccurrence === "export-entry") continue;
       const { reference,authoredEndpoint } = site;
-      const target=authoredGeometryOperandTarget(site);
+      // Inline coordinates have no drawable target, but their input slot does.
+      const target = authoredGeometryOperandTarget(site) ?? (
+        !authoredEndpoint && reference.resolution === "resolved" && reference.target?.kind === "constructionInput" &&
+        reference.target.coordinate ? reference.target : null
+      );
       hits.push({ index: site.sourceStatementIndex, range: site.range, operand: {
         text: authoredEndpoint?.text??reference.source,target
       } });
@@ -86,12 +91,15 @@ export const queryDslSourceGeometryReferenceCopy = (
   if (!owner) return [];
 
   const target = hit.operand?.target;
-  const simple = hit.operand && parseDslSourceReference(hit.operand.text);
-  const parsed = hit.operand && (parseDslAuthoredGeometryOperandReference(hit.operand.text) ??
+  const input = target?.kind === "constructionInput" ? target : undefined;
+  const simple = !input && hit.operand ? parseDslSourceReference(hit.operand.text) : null;
+  const parsed = hit.operand && (input ? parseDslAuthoredConstructionInputReference(hit.operand.text)
+    : parseDslAuthoredGeometryOperandReference(hit.operand.text) ??
     (simple?.kind === "valid" && !simple.reference.postfix?.length ? simple.reference : null));
   if (hit.operand && (!target || !parsed || parsed.occurrenceIndex !== null ||
       parsed.postfix?.some(step => step.kind === "index" || step.optional))) return [];
-  const property = parsed?.property ?? null;
+  if (input && (parsed?.property !== "input." + input.argument || !input.sourceTarget && !input.coordinate)) return [];
+  const property = input ? null : parsed?.property ?? null;
   if (property && property !== "start" && property !== "end") return [];
   // An implicit compiler prefix is tied to the original use site and owner,
   // not to how the receiver is written. Explicit stage selectors are excluded.
@@ -169,13 +177,22 @@ export const queryDslSourceGeometryReferenceCopy = (
     return provedSpellings([...groups, receiver.name], absoluteOwner(provider), parsed,
       path => resolveInstance(path) !== null);
   }
-  if (target && target.kind !== "sourceGeometry" && target.kind !== "geometryValue") return [];
-  if (target?.identity && (target.identity.localIdentity !== target.statementId ||
-      target.identity.documentId !== analysis?.documentId)) return [];
-  const targetId = target?.statementId ?? hit.declaration;
+  if (target && target.kind !== "constructionInput" && target.kind !== "sourceGeometry" && target.kind !== "geometryValue") return [];
+  const direct = target?.kind === "constructionInput" ? null : target;
+  if (direct?.identity && (direct.identity.localIdentity !== direct.statementId ||
+      direct.identity.documentId !== analysis?.documentId)) return [];
+  const targetId = input?.ownerStatementId ?? direct?.statementId ?? hit.declaration;
+  const expectedIndex = input?.ownerStatementIndex ?? direct?.statementIndex;
   const targetIndex = targetId && map.statementIndexByStatementId?.get(targetId);
-  if (typeof targetIndex !== "number" || (target && target.statementIndex !== targetIndex)) return [];
+  if (typeof targetIndex !== "number" || (target && expectedIndex !== targetIndex)) return [];
   const destination = compiled.statements[targetIndex];
+  // Re-resolving the same declaration with an unchanged selector preserves
+  // the supplier's stage at the owner's argument, even for a narrower value.
+  if (input) {
+    const slot = constructionInputMetadata(destination, input.argument);
+    if (slot.kind !== "geometry" || !slot.authored || slot.parameterKey !== input.parameterKey ||
+        slot.interfaceType !== input.interfaceType) return [];
+  }
   const geometryValue = destination?.kind === "typedDeclaration" && isDslGeometryValueType(destination.valueType);
   if (!destination || !geometryValue && !moduleGeometryInterfaceTypeOfElement(destination) ||
       property && (target?.kind === "sourceGeometry" ? target.geometryKind !== "line"
