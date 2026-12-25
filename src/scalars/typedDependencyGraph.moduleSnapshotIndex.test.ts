@@ -6,7 +6,8 @@ import {
   compileDslDocument,
   parseDslSnapshot,
   type TypedDependencyGraph,
-  type TypedDependencyGraphInput
+  type TypedDependencyGraphInput,
+  typedDependencyEndpointId
 } from "@nuinuicad/nui-language";
 import { canonicalRegressionSource } from "../../test/canonicalRegressionSource";
 import { moduleRuntimeAggregateSource } from "../dsl/__fixtures__/moduleRuntimeAggregate";
@@ -194,6 +195,119 @@ describe("Module snapshot dependency seed selection", () => {
     }
     expect([...instancesByParentPath.values()].some((siblings) => siblings.size > 1), "sibling Module instances").toBe(true);
     expect(snapshotPaths.some(({ path }) => path.length > 1), "nested Module instance").toBe(true);
+  });
+
+  it("#2941 distinguishes full-instance completion from resolved member reads", () => {
+    const compiled = compileStable("member-demand", [
+      "nui 1",
+      "module Producer(used: number, unused: number) {",
+      "  point Tip = coordinate(x: used, y: 0)",
+      "  point Other = coordinate(x: unused, y: 1)",
+      "  const PublicEdge: line = segment(start: Tip, end: (10, 5))",
+      "  const Amount: number = used + 2",
+      "  export { Tip, Other, PublicEdge, Amount }",
+      "}",
+      "instance A = Producer(used: 2, unused: 9)",
+      "instance B = Producer(used: 3, unused: 8)",
+      "point ARead = offset(from: A.Tip, dx: 1, dy: 0)",
+      "point BRead = offset(from: B.PublicEdge#end, dx: 1, dy: 0)",
+      "point ScalarRead = coordinate(x: B.Amount, y: 0)",
+      "const choose: boolean = A.Amount > 3",
+      "const selected: number = if (choose) { A.Amount } else { B.Amount }",
+      "point ConditionalRead = coordinate(x: selected, y: 0)"
+    ].join("\n"), SOURCE_REVISION_BASE);
+    const graph = compiled.typedDependencyGraph!;
+    const elements = compiled.document!.elements;
+    const byName = (name: string) => elements.find(element => element.name === name)!.id;
+    const a = byName("A"), b = byName("B");
+    const snapshots = compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+    const members = (id: string) => snapshots.find(snapshot => snapshot.instanceId === id)!.descendantIds;
+    const member = (id: string, name: string) =>
+      elements.find(element => members(id).includes(element.id) && element.name === name)!.id;
+    const dataFor = (name: string) => graph.directByEndpointId.get(`element:${byName(name)}`)!
+      .filter(edge => !edge.moduleCompletion);
+    const completionFor = (name: string) => graph.directByEndpointId.get(`element:${byName(name)}`)!
+      .filter(edge => edge.moduleCompletion === "snapshot-reader").map(edge => edge.to.id);
+    expect(completionFor("ARead")).toEqual([`module-occurrence:${a}`]);
+    expect(completionFor("BRead")).toEqual([`module-occurrence:${b}`]);
+    expect(completionFor("ScalarRead")).toEqual([`module-occurrence:${b}`]);
+    // The two identical source member names are distinct runtime identities.
+    expect(dataFor("ARead")).toEqual(expect.arrayContaining([expect.objectContaining({
+      to: expect.objectContaining({kind: "geometry-stage", ownerId: member(a,"Tip"), stagePath: ["final"]})
+    })]));
+    expect(dataFor("ARead").some(edge => edge.to.kind === "geometry-stage" &&
+      [member(a,"Other"), member(b,"Tip"), member(b,"Other")].includes(edge.to.ownerId))).toBe(false);
+    const aExport = graph.directByEndpointId.get(`element:${a}`)!.find(edge => edge.moduleCompletion === "eager-export")!;
+    const bExport = graph.directByEndpointId.get(`element:${b}`)!.find(edge => edge.moduleCompletion === "eager-export")!;
+    expect(aExport.to.kind).toBe("geometry-value");
+    expect(bExport.to.kind).toBe("geometry-value");
+    expect(typedDependencyEndpointId(aExport.to)).not.toBe(typedDependencyEndpointId(bExport.to));
+    expect(dataFor("BRead").map(edge => typedDependencyEndpointId(edge.to))).toContain(typedDependencyEndpointId(bExport.to));
+    expect(dataFor("BRead").map(edge => typedDependencyEndpointId(edge.to))).not.toContain(typedDependencyEndpointId(aExport.to));
+    expect(dataFor("ScalarRead")).toEqual(expect.arrayContaining([expect.objectContaining({
+      to: expect.objectContaining({kind: "binding", name: "B::Amount"})
+    })]));
+    for (const id of [a,b]) {
+      const completion = graph.directByEndpointId.get(`module-occurrence:module-occurrence:${id}`)!;
+      expect(completion.every(edge => edge.moduleCompletion === "snapshot-member")).toBe(true);
+      expect(completion.filter(edge => edge.to.kind === "element").map(edge => edge.to.id))
+        .toEqual(expect.arrayContaining([member(id,"Tip"), member(id,"Other")]));
+      expect(completion.some(edge => edge.to.kind === "geometry-value")).toBe(true);
+    }
+    // Dynamic control remains part of the same compiler edge. A completion
+    // prerequisite may be branch-specific; the real scalar read is retained.
+    const conditional = graph.directByEndpointId.get(`element:${byName("ConditionalRead")}`)!
+      .filter(edge => edge.moduleCompletion === "snapshot-reader");
+    expect(conditional.some(edge => edge.to.id === `module-occurrence:${b}` &&
+      edge.requiredness === "conditional" && edge.activation?.guards.some(guard => guard.branch === "else"))).toBe(true);
+    // Ordinary instance evaluation still includes both sets of members.
+    expect(graph.evaluationOrder).toEqual(expect.arrayContaining([
+      member(a,"Tip"), member(a,"Other"), member(b,"Tip"), member(b,"Other")
+    ]));
+    expect(graph.cycles).toEqual([]);
+  });
+
+  it("#2941 preserves exact nested and instance-view member demand", () => {
+    const compiled = compileStable("view-demand", [
+      "nui 1",
+      "module Producer(x: number) {",
+      "  point Tip = coordinate(x: x, y: 0)",
+      "  point Unused = coordinate(x: x, y: 99)",
+      "  export { Tip, Unused }",
+      "}",
+      "module Wrapper(x: number) {",
+      "  instance Nested = Producer(x: x)",
+      "  point NestedRead = offset(from: Nested.Tip, dx: 1, dy: 0)",
+      "  export { NestedRead }",
+      "}",
+      "module Consumer(shape: instance Producer) {",
+      "  point ThroughView = offset(from: shape.Tip, dx: 2, dy: 0)",
+      "}",
+      "instance A = Producer(x: 2)",
+      "instance B = Producer(x: 9)",
+      "instance View = Consumer(shape: A)",
+      "instance W = Wrapper(x: 3)",
+      "point ReadWrapper = offset(from: W.NestedRead, dx: 3, dy: 0)"
+    ].join("\n"), SOURCE_REVISION_BASE);
+    const graph = compiled.typedDependencyGraph!;
+    const elements = compiled.document!.elements;
+    const byName = (name: string) => elements.find(element => element.name === name)!.id;
+    const snapshots = compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+    const a = byName("A"), b = byName("B"), nested = byName("Nested"), wrapper = byName("W");
+    const member = (id: string, name: string) => elements.find(element => element.name === name &&
+      snapshots.find(snapshot => snapshot.instanceId === id)!.descendantIds.includes(element.id))!.id;
+    const inspectReader = (name: string, owner: string, expectedTarget: string, unrelatedTarget: string) => {
+      const readEdges = graph.directByEndpointId.get(`element:${byName(name)}`)!;
+      expect(readEdges.some(edge => edge.moduleCompletion === "snapshot-reader" &&
+        edge.to.id === `module-occurrence:${owner}`)).toBe(true);
+      expect(readEdges.some(edge => !edge.moduleCompletion && edge.to.kind === "geometry-stage" &&
+        edge.to.ownerId === expectedTarget)).toBe(true);
+      expect(readEdges.some(edge => !edge.moduleCompletion && edge.to.kind === "geometry-stage" &&
+        edge.to.ownerId === unrelatedTarget)).toBe(false);
+    };
+    inspectReader("ThroughView", a, member(a,"Tip"), member(b,"Tip"));
+    inspectReader("NestedRead", nested, member(nested,"Tip"), member(nested,"Unused"));
+    inspectReader("ReadWrapper", wrapper, member(wrapper,"NestedRead"), member(nested,"Unused"));
   });
 
   it("matches the conditional dependency graph including ordered activation guards", () => {
