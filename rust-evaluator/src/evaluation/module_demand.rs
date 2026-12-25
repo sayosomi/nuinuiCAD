@@ -192,6 +192,7 @@ pub(super) struct ModuleDemandExecution {
     scalar_carry_ids: HashSet<String>,
     atomic_demand_by_instance: HashMap<ElementId, BTreeSet<String>>,
     ordinary_value_roots: Vec<String>,
+    query_endpoint_ids: Vec<String>,
     ordinary_binding_roots: Vec<(String, Vec<(ElementId, String)>)>,
     known_leaves: HashSet<String>,
     versions_by_binding: Vec<(String, String)>,
@@ -421,6 +422,7 @@ impl ModuleDemandExecution {
             scalar_carry_ids,
             atomic_demand_by_instance: HashMap::new(),
             ordinary_value_roots,
+            query_endpoint_ids: scope.query_endpoint_ids.clone(),
             ordinary_binding_roots,
             known_leaves,
             versions_by_binding,
@@ -489,6 +491,62 @@ impl ModuleDemandExecution {
             .map(|(root, _)| root.clone())
             .collect::<Vec<_>>();
         roots.extend(self.ordinary_value_roots.iter().cloned());
+        let mut query_frames = HashMap::<ElementId, Vec<String>>::new();
+        for endpoint in &self.query_endpoint_ids {
+            let binding = endpoint.strip_prefix("binding:").is_some_and(|id| {
+                self.sparse_bindings.contains(id) && self.known_leaves.contains(endpoint)
+            });
+            let value = self.sparse_values.contains(endpoint);
+            let element = endpoint
+                .strip_prefix("geometry-stage:")
+                .and_then(|key| key.strip_suffix("\0*\0final"))
+                .is_some_and(|id| {
+                    self.snapshot_members
+                        .values()
+                        .any(|members| members.iter().any(|member| member == id))
+                        && !self.sparse_instance_ids.contains(id)
+                });
+            let range = endpoint.strip_prefix("element:").is_some_and(|id| {
+                self.sparse_elements.contains(id)
+                    && state
+                        .elements_by_id
+                        .get(id)
+                        .and_then(|index| state.elements.get(*index))
+                        .and_then(super::types::element_type)
+                        == Some("forGroup")
+            });
+            if !(binding || value || element || range) {
+                return Err("Unproved calculation-only query endpoint".into());
+            }
+            roots.push(endpoint.clone());
+            // A binder still needs a frame filter, even with no body reads.
+            if let Some(owner) = endpoint.strip_prefix("element:") {
+                query_frames
+                    .entry(owner.to_owned())
+                    .or_default()
+                    .push(endpoint.clone());
+                continue;
+            }
+            let Some(owner) = self.binding_frame_owner.get(endpoint) else {
+                continue;
+            };
+            let frame_roots = query_frames.entry(owner.clone()).or_default();
+            frame_roots.push(endpoint.clone());
+            if frame_roots.len() > 1 {
+                continue;
+            }
+            let mut current = Some(owner.clone());
+            while let Some(id) = current {
+                let element = state
+                    .elements_by_id
+                    .get(&id)
+                    .and_then(|index| state.elements.get(*index));
+                if element.and_then(super::types::element_type) == Some("forGroup") {
+                    roots.push(format!("element:{id}"));
+                }
+                current = element.and_then(super::types::parent_group_id);
+            }
+        }
         let mut ordinary_active_elements = HashSet::new();
         let mut known_leaves = self.known_leaves.clone();
         for element in &state.elements {
@@ -1008,6 +1066,50 @@ impl ModuleDemandExecution {
                         .entry(root)
                         .or_default()
                         .extend(external_prerequisites);
+                }
+            }
+        }
+        if !query_frames.is_empty() {
+            for (owner, scope) in &self.carry_scopes {
+                let Some(frame_roots) = query_frames.get(&scope.template) else {
+                    continue;
+                };
+                for ordinal in 0..scope.count {
+                    let mut facts = branch_selections.clone();
+                    if let Some(selected) = self
+                        .frame_selections
+                        .get(owner)
+                        .and_then(|frames| frames.get(&ordinal))
+                    {
+                        facts.extend(selected.clone());
+                    }
+                    let frame = graph.project_module_demand(
+                        &self.sparse_instance_ids,
+                        frame_roots,
+                        &known_leaves,
+                        &facts,
+                    )?;
+                    frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
+                    self.frame_demands
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(frame.endpoint_ids);
+                    self.frame_controller_ids
+                        .extend(frame.pending_controller_ids.iter().cloned());
+                    self.pending_frame_controllers
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(frame.pending_controller_ids);
+                    self.pending_frame_indices
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(ordinal)
+                        .or_default()
+                        .extend(frame.pending_indices.into_values());
                 }
             }
         }

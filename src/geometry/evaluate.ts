@@ -181,6 +181,9 @@ export type EvaluateElementsOptions = {
   /** Exact compiler-admitted calculation-only call IDs. Empty/absent keeps
    * ordinary instance evaluation. The actual DSL cutover supplies this later. */
   calculationOnlyModuleIds?: ReadonlySet<ElementId>;
+  /** A request-local, exact compiler endpoint admitted by Source inspection/Reveal. */
+  calculationOnlyQueryEndpointId?: string;
+  calculationOnlyQueryEndpointIds?: readonly string[];
   moduleParameterOccurrenceRequests?: readonly import("@nuinuicad/nui-language").ModuleParameterOccurrenceRequest[];
   /** Compiler-resolved read-only line/path consumer targets. */
   /** Ordered authored join slots captured from the currently compiled document. */
@@ -6196,7 +6199,26 @@ export const evaluateElements = (
     if (geometry) instanceBaseGeometryInSnapshotOrder.set(snapshot.instanceId, geometry);
   }
 
+  // Captures can retire before a different demanded member fails. Keep
+  // the spent budget, but publish no values from an unavailable owner.
+  const publishLoop = (result: LocalLoopInspectionResult): LocalLoopInspectionResult => {
+    const id = result.selector.moduleInstanceId;
+    return id && moduleDemand?.sparseInstanceIds.has(id) && unavailableModuleSnapshots.some(snapshot => snapshot.instanceId === id)
+      ? { ...result, failed: true, rows: [] } : result;
+  };
+  if (localLoopInspectionResult) localLoopInspectionResult = publishLoop(localLoopInspectionResult);
   const moduleLoopInspectionBatchResult = batchCapture?.finish();
+  if (moduleLoopInspectionBatchResult && moduleDemand) {
+    const batch = moduleLoopInspectionBatchResult;
+    batch.results = batch.results.map(child => {
+      const published = publishLoop(child);
+      if (published !== child && !child.selector.ancestor && batch.siblingGroup) {
+        batch.siblingGroup.terminals[0].retained = 0;
+      }
+      return published;
+    });
+    batch.failed = batch.results.some(child => child.failed);
+  }
   const calculationOnlyElementIds=moduleDemand?.calculationOnlyElementIds(forGroupGeneratedRows);
   if(calculationOnlyElementIds)for(const id of calculationOnlyElementIds)effectiveVisibleIds.delete(id);
   return {

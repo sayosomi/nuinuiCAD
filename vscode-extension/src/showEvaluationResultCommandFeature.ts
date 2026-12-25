@@ -1,3 +1,4 @@
+import {calculationOnlyInspectionEndpoint,calculationOnlyQueryEndpointFor} from "../../src/geometry/calculationOnlyQuery";
 import { queryDslGeneratedLegacyRangeTarget, prepareSelectedGeneratedLegacyCoordinateExcerpt, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
 import { isSavedModuleRangeConstCaret, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
@@ -218,6 +219,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let closeActive: (() => void) | undefined;
   let flight: {
     captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
+    calculationOnlyQueryEndpointId?: string;
     loop?: LocalLoopInspectionSelector;
     batch?: ModuleLoopInspectionBatchSelector;
     generated?: GeneratedLegacyRangeSelector;
@@ -268,7 +270,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     moduleLoopInspection?: NonNullable<Parameters<ReturnType<typeof createNuiRuntimeEvaluationService>["evaluateCurrent"]>[0]["moduleLoopInspection"]>,
     externalDocument?: vscode.TextDocument,
     graphSelectedCaret?: { line: number; character: number },
-    generatedLegacyRange?: { caret: { line: number; character: number }; selector: GeneratedLegacyRangeSelector }
+    generatedLegacyRange?: { caret: { line: number; character: number }; selector: GeneratedLegacyRangeSelector },
+    calculationOnlyQueryEndpointId?: string
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -299,6 +302,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(graph ? { graphAuthority: graph } : {}),
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
         ...(selector ? { inspectionSelector: selector } : {}),
+        ...(calculationOnlyQueryEndpointId?{calculationOnlyQueryEndpointId}:{}),
         ...(graphSelectedCaret ? { graphSelectedCaret } : {}),
         ...(localLoopInspection ? { localLoopInspection } : {}),
         ...(moduleLoopInspection ? { moduleLoopInspection } : {}),
@@ -319,7 +323,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       if (flight?.result === result) flight = undefined;
     });
     const active = {
-      captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds,
+      captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds, calculationOnlyQueryEndpointId,
       loop: localLoopInspection?.selector, batch: moduleLoopInspection?.selector, generated: generatedLegacyRange?.selector, externalDocument
     };
     flight = active;
@@ -611,9 +615,16 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const selector = geometryTarget || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
+    const calculationOnlyQueryEndpointId=target.kind==="immutablePoint"
+      ?calculationOnlyQueryEndpointFor(semantic,{kind:"geometry-value",occurrence:target.value.occurrence})
+      :geometryTarget
+        ?calculationOnlyQueryEndpointFor(semantic,{kind:"drawable",elementId:target.value.elementId})
+        :calculationOnlyInspectionEndpoint(semantic,selector)??(target.kind==="declaration"
+          ?calculationOnlyQueryEndpointFor(semantic,{kind:"binding",bindingId:(target.value.moduleExport??target.value.reference??target.value.owner).bindingId})
+          :undefined);
 
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
-      flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector) ||
+      flight.allowRustFallback !== allowRustFallback || flight.calculationOnlyQueryEndpointId!==calculationOnlyQueryEndpointId || !sameScalarInspectionSelector(flight.selector, selector) ||
       !sameLocalLoopInspectionSelector(flight.loop, loop) ||
       !sameModuleLoopInspectionBatchSelector(flight.batch, batch) ||
       !sameGeneratedLegacyRangeSelector(flight.generated, generatedSelector) ||
@@ -632,7 +643,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       batch ? { caret, selector: batch,
         ...(selectedRoot ? {external:{artifact:selectedRoot.artifact,isCurrent:selectedRoot.isCurrent}} : {}) } : undefined,
       selectedRoot ? document : undefined, declaration?.graphLineRead || declaration?.graphMappedRead || declaration?.graphGeneratedRead ? caret : undefined,
-      generatedSelector ? { caret, selector: generatedSelector } : undefined);
+      generatedSelector ? { caret, selector: generatedSelector } : undefined, calculationOnlyQueryEndpointId);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();

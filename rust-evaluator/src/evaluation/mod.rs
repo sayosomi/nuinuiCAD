@@ -7983,6 +7983,49 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .as_ref()
         .and_then(|request| request.generated_legacy_result(&state));
 
+    // Preserve the capture budget even if final instance completion
+    // invalidates rows collected earlier in the same request.
+    let publish_loop = |result: &mut Value| {
+        if result["selector"]["moduleInstanceId"]
+            .as_str()
+            .is_some_and(|id| {
+                module_demand_execution
+                    .as_ref()
+                    .is_some_and(|demand| demand.is_sparse_instance(id))
+                    && unavailable_module_instance_ids.contains(id)
+            })
+        {
+            result["failed"] = json!(true);
+            result["rows"] = json!([]);
+            return true;
+        }
+        false
+    };
+    let mut local_loop_inspection_result = state
+        .local_loop_inspection
+        .take()
+        .and_then(local_loop_inspection::LocalLoopInspection::result);
+    if let Some(result) = &mut local_loop_inspection_result {
+        publish_loop(result);
+    }
+    let mut module_loop_inspection_batch_result = module_loop_inspection_batch
+        .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result);
+    if let Some(batch) = &mut module_loop_inspection_batch_result {
+        let mut withdrew_direct = false;
+        if let Some(results) = batch["results"].as_array_mut() {
+            for child in results.iter_mut() {
+                if publish_loop(child) && child["selector"].get("ancestor").is_none() {
+                    withdrew_direct = true;
+                }
+            }
+            let failed = results.iter().any(|child| child["failed"] == true);
+            batch["failed"] = json!(failed);
+        }
+        if withdrew_direct && batch.get("siblingGroup").is_some() {
+            batch["siblingGroup"]["terminals"][0]["retained"] = json!(0);
+        }
+    }
+
     let mut dependency_activation_selections = conditional_branch_selections
         .into_iter()
         .filter(|(id, _)| !id.starts_with("module-index:"))
@@ -8049,11 +8092,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         computed_scalar_binding_versions,
         inspection_result,
         generated_legacy_range_inspection_result,
-        module_loop_inspection_batch_result: module_loop_inspection_batch
-            .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result),
-        local_loop_inspection_result: state
-            .local_loop_inspection
-            .and_then(local_loop_inspection::LocalLoopInspection::result),
+        module_loop_inspection_batch_result,
+        local_loop_inspection_result,
     }
 }
 

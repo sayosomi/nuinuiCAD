@@ -93,6 +93,8 @@ export type ModuleMaterialization = {
   runtimeIdentityByElementId: ReadonlyMap<ElementId, MaterializedRuntimeIdentity>;
   /** Concrete-instance boundaries derived from the same execution plan. */
   instanceBaseGeometrySnapshots: readonly ModuleMaterializationSnapshot[];
+  /** Authored calculation-only call identities, propagated by the compiler cutover. */
+  calculationOnlyInstanceIds?: ReadonlySet<ElementId>;
   /** Scalar execution order is separate from the outer atomic call unit. */
   scalarExecutionPositionByRuntimeElementId?: ReadonlyMap<ElementId, number>;
   evaluationLimitIndex: number | undefined;
