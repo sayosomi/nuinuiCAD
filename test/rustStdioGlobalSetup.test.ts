@@ -1,4 +1,5 @@
 import { dirname, relative, resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { TestProject, TestSpecification } from "vitest/node";
@@ -13,7 +14,9 @@ const existingTargetFiles = [
   targetFile("vscode-extension/src/multiDocumentHost.test.ts"),
   targetFile("src/model/referencePickCandidateScopes.test.ts")
 ];
+const constReaderTargetFile=targetFile("test/constReaderRust.integration.test.ts");
 const migratedTargetFiles = [
+  constReaderTargetFile,
   targetFile("test/sourcePositionReferences.integration.test.ts"),
   targetFile("test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
   targetFile("test/issue1649ConstExtend.integration.test.ts"),
@@ -782,4 +785,8 @@ describe("Rust stdio global prebuild selection", () => {
       errorLog.mockRestore();
     }
   });
+});
+
+it("#3039 the independently enrolled const-reader native receipt suite exists",()=>{
+  expect(existsSync(constReaderTargetFile)).toBe(true);
 });
