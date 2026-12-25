@@ -2900,6 +2900,7 @@ export const evaluateElements = (
       !numericEntriesForElement?.some(entry => entry.parameterKey === selectedCoordinate.parameterKey) &&
       inspection?.canObserveLiteral();
 
+    let rangeRead: string | undefined;
     if (numericEntriesForElement?.length && !hasFailedGeometryPrerequisite((sourceElement ?? element).id)) {
       const numericSourceId = (sourceElement ?? element).id;
       const numericSourceOrder = options.scalarExecutionPositionByElementId?.get(numericSourceId) ??
@@ -2915,7 +2916,7 @@ export const evaluateElements = (
         }
         return lookupBinding(bindingId);
       };
-      const materialized = materializeRuntimeNumeric(
+      const applyNumeric = () => materializeRuntimeNumeric(
         element,
         numericEntriesForElement,
         numericLookupBinding,
@@ -2941,6 +2942,13 @@ export const evaluateElements = (
           applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
         } : undefined
       );
+      // The numeric slots consume the selected range controls before expansion.
+      // Keep that invocation as an input to both the loop and its binders.
+      if (actualReads && isForGroupElement(element) && !element.iterationSourceValueId) {
+        rangeRead = `local:${actualReads.frame()}`;
+        actualReads.read(rangeRead);
+      }
+      const materialized = actualReads && rangeRead ? actualReads.within(rangeRead, applyNumeric) : applyNumeric();
       if (!materialized.ok) {
         errors.push(...materialized.errors);
         return;
@@ -3372,8 +3380,9 @@ export const evaluateElements = (
             record.fields.length === 0 ? memberId : undefined;
         });
       })();
+      const rangeBindings = rangeRead ? new Map([[`binding:${iterationBindingId}`, rangeRead]]) : undefined;
       const installIterationBindings = (ordinal: number): void => {
-        actualReads?.bindMembers(memberReads[ordinal]);
+        actualReads?.bindMembers(rangeBindings ?? memberReads[ordinal]);
         if (!wholeRecord) return;
         activeIterationRecordValues.delete(wholeRecord.aliasValueId);
         const member = wholeRecordMembers?.[ordinal];

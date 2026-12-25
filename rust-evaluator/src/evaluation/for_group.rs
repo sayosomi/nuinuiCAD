@@ -71,6 +71,28 @@ impl PreparedGeometryMembers {
     }
 }
 
+// Numeric binding materialization consumes the actual controls before range
+// expansion. Keep the loop's dependency and share that invocation's receipt
+// across its values. Collection members instead have individual producers.
+pub(super) fn range_control_scope(
+    element: &Value,
+    state: &EvaluationState,
+    receipt: &mut Option<usize>,
+) -> Option<super::module_demand::ReadScope> {
+    if element_type(element) != Some("forGroup") || element.get("iterationSourceValueId").is_some()
+    {
+        return None;
+    }
+    let frame = state.actual_reads.frame();
+    if frame == 0 {
+        return None;
+    }
+    *receipt = Some(frame);
+    let id = frame.to_string();
+    state.actual_reads.read("local", &id);
+    Some(state.actual_reads.enter("local", &id))
+}
+
 /// Selects one of the two compiled statement-for sources and prepares the
 /// iteration data shared by mutation and generic execution. Collection member
 /// values never replace numeric occurrence indexes.
@@ -79,6 +101,7 @@ pub(crate) fn prepare_for_group_iterations(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     resolver: Option<&dyn ScalarDocumentBindingResolver>,
     current_source_order: Option<f64>,
+    range_read: Option<usize>,
     state: &mut EvaluationState,
 ) -> Option<PreparedForGroupIterations> {
     let has_collection_metadata = [
@@ -93,7 +116,8 @@ pub(crate) fn prepare_for_group_iterations(
     if !has_collection_metadata {
         return prepare_for_group_range(element, local_variables, state).map(
             |(range_bounds, iteration_values)| PreparedForGroupIterations {
-                member_reads: vec![],
+                member_reads: range_read
+                    .map_or_else(Vec::new, |frame| vec![frame; iteration_values.len()]),
                 range_bounds: Some(range_bounds),
                 iteration_value_overrides: vec![None; iteration_values.len()],
                 geometry_members: PreparedGeometryMembers::Ordinary(
@@ -1098,6 +1122,7 @@ mod tests {
             &(HashMap::new(), HashMap::new()),
             None,
             None,
+            None,
             &mut state,
         )
         .unwrap();
@@ -1122,6 +1147,7 @@ mod tests {
         assert!(prepare_for_group_iterations(
             &element,
             &(HashMap::new(), HashMap::new()),
+            None,
             None,
             None,
             &mut state
