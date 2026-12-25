@@ -216,7 +216,7 @@ struct RawConditionalDependencyEdge {
     temporal_carry_demand: bool,
     #[serde(default)]
     module_carry_demand_only: bool,
-    module_carry_scheduling_owner: Option<ElementId>,
+    module_conservative_scheduling_owner: Option<ElementId>,
     module_carry_phase_identity: Option<ModuleCarryPhaseIdentity>,
     #[serde(default)]
     generated_occurrence_demands: Vec<RawModuleGeneratedDemand>,
@@ -273,7 +273,7 @@ struct ConditionalDependencyEdge {
     generated_selection_stage: bool,
     temporal_carry_demand: bool,
     module_carry_demand_only: bool,
-    module_carry_scheduling_owner: Option<ElementId>,
+    module_conservative_scheduling_owner: Option<ElementId>,
     module_carry_phase_identity: Option<ModuleCarryPhaseIdentity>,
     generated_occurrence_demands: Vec<ModuleGeneratedDemand>,
 }
@@ -335,6 +335,7 @@ pub(crate) struct ModuleDemandProjection {
     pub(crate) endpoint_ids: HashSet<String>,
     pub(crate) completion_wait_indices: Vec<usize>,
     pub(crate) pending_controller_ids: HashSet<String>,
+    pub(crate) pending_controller_sources: HashSet<String>,
     pub(crate) pending_indices: HashMap<String, Arc<ModuleDemandIndex>>,
     pub(crate) generated_occurrences: HashSet<SelectedGeneratedOccurrence>,
     pub(crate) pending_generation_endpoints: HashSet<String>,
@@ -510,7 +511,7 @@ pub(crate) fn decode_conditional_dependency_graph(
                 || raw_edge.generated_selection_stage
                 || raw_edge.temporal_carry_demand
                 || raw_edge.module_carry_demand_only
-                || raw_edge.module_carry_scheduling_owner.is_some()
+                || raw_edge.module_conservative_scheduling_owner.is_some()
                 || raw_edge.module_carry_phase_identity.is_some())
         {
             return Err("module demand metadata without calculation-only scope".into());
@@ -563,7 +564,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             temporal_carry_demand: raw_edge.temporal_carry_demand,
             module_carry_demand_only: raw_edge.module_carry_demand_only,
             module_carry_phase_identity: raw_edge.module_carry_phase_identity,
-            module_carry_scheduling_owner: raw_edge.module_carry_scheduling_owner.filter(|id| {
+            module_conservative_scheduling_owner: raw_edge.module_conservative_scheduling_owner.filter(|id| {
                 raw.module_demand
                     .as_ref()
                     .is_some_and(|scope| scope.sparse_instance_ids.contains(id))
@@ -823,7 +824,7 @@ fn edge_is_active(
     if edge.generated_selection_stage
         || edge.temporal_carry_demand
         || edge.module_carry_demand_only
-        || edge.module_carry_scheduling_owner.is_some()
+        || edge.module_conservative_scheduling_owner.is_some()
     {
         return false;
     }
@@ -1207,7 +1208,7 @@ impl ConditionalDependencyGraph {
                 let edge = &self.edges[entry.edge_index];
                 if edge.generated_selection_stage
                     || edge.temporal_carry_demand && !include_temporal
-                    || edge.module_carry_scheduling_owner.is_some()
+                    || edge.module_conservative_scheduling_owner.is_some()
                 {
                     continue;
                 }
@@ -1334,8 +1335,8 @@ impl ConditionalDependencyGraph {
                 }
             }
         }
-        let pending_controller_ids: HashSet<String> = if unresolved.is_empty() {
-            HashSet::new()
+        let pending_controllers: Vec<_> = if unresolved.is_empty() {
+            Vec::new()
         } else {
             self.controller_candidates(branch_selections)
                 .into_iter()
@@ -1343,9 +1344,10 @@ impl ConditionalDependencyGraph {
                     unresolved.contains(&candidate.controller_id)
                         && endpoint_ids.contains(&candidate.source_endpoint_id)
                 })
-                .map(|candidate| candidate.controller_id)
                 .collect()
         };
+        let pending_controller_sources = pending_controllers.iter().map(|candidate|candidate.source_endpoint_id.clone()).collect();
+        let pending_controller_ids = pending_controllers.into_iter().map(|candidate|candidate.controller_id).collect();
         if let Some(controller) = unresolved.difference(&pending_controller_ids).next() {
             return Err(format!("unproved module demand controller: {controller}"));
         }
@@ -1353,6 +1355,7 @@ impl ConditionalDependencyGraph {
             endpoint_ids,
             completion_wait_indices,
             pending_controller_ids,
+            pending_controller_sources,
             pending_indices,
             generated_occurrences,
             pending_generation_endpoints,
@@ -3154,7 +3157,7 @@ mod tests {
                 generated_selection_stage: false,
                 temporal_carry_demand: false,
                 module_carry_demand_only: false,
-                module_carry_scheduling_owner: None,
+                module_conservative_scheduling_owner: None,
                 module_carry_phase_identity: None,
                 reason: None,
                 from: endpoint("element", "b", "B"),
@@ -3487,7 +3490,7 @@ mod tests {
             generated_selection_stage: false,
             temporal_carry_demand: false,
             module_carry_demand_only: false,
-            module_carry_scheduling_owner: None,
+            module_conservative_scheduling_owner: None,
             module_carry_phase_identity: None,
             reason: None,
             from,
@@ -3510,7 +3513,7 @@ mod tests {
             generated_selection_stage: false,
             temporal_carry_demand: false,
             module_carry_demand_only: false,
-            module_carry_scheduling_owner: None,
+            module_conservative_scheduling_owner: None,
             module_carry_phase_identity: None,
             reason: None,
             from,
@@ -3686,7 +3689,7 @@ mod tests {
                     generated_selection_stage: false,
                     temporal_carry_demand: false,
                     module_carry_demand_only: false,
-                    module_carry_scheduling_owner: None,
+                    module_conservative_scheduling_owner: None,
                     module_carry_phase_identity: None,
                     reason: None,
                     from: endpoint("geometry-value", from_id, from_id),
@@ -4076,7 +4079,7 @@ mod tests {
             generated_selection_stage: false,
             temporal_carry_demand: false,
             module_carry_demand_only: false,
-            module_carry_scheduling_owner: None,
+            module_conservative_scheduling_owner: None,
             module_carry_phase_identity: None,
             reason: None,
             from,
@@ -4141,7 +4144,7 @@ mod tests {
                 generated_selection_stage: false,
                 temporal_carry_demand: false,
                 module_carry_demand_only: false,
-                module_carry_scheduling_owner: None,
+                module_conservative_scheduling_owner: None,
                 module_carry_phase_identity: None,
                 reason: None,
                 from: endpoint("geometry-value", "chosen", "chosen"),
@@ -4358,7 +4361,7 @@ mod tests {
                 generated_selection_stage: false,
                 temporal_carry_demand: false,
                 module_carry_demand_only: false,
-                module_carry_scheduling_owner: None,
+                module_conservative_scheduling_owner: None,
                 module_carry_phase_identity: None,
                 reason: None,
                 from: endpoint("binding", outer, "Outer.Forwarded"),

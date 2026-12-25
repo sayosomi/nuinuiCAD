@@ -103,6 +103,14 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   }
   type CarryScope={template:ElementId;count:number;parent?:{owner:ElementId;ordinal:number}};
   const carryScopes=new Map<ElementId,CarryScope>();
+  const ownerElementByStatement=new Map<string,ElementId>([...(options.forGroupMutationOwnerByElementId??[]),...(options.moduleForGroupExecutionOwnerByElementId??[])].map(([id,owner])=>[owner.ownerStatementId,id]));
+  const bindingFrameOwner=new Map<string,ElementId>();
+  for(const version of options.bindingVersions?.versions??[]){
+    const frame=[...version.control.ownerChain].reverse().find(owner=>owner.kind==="forGroup");
+    const element=frame&&ownerElementByStatement.get(frame.ownerStatementId);
+    if(element)bindingFrameOwner.set(`binding:${version.bindingId}`,element);
+  }
+
   let carrySeedBindings=new Map<ElementId,Set<string>>();
   let carryNextBindings=new Map<ElementId,Map<number,Set<string>>>();
   let carrySeedPrerequisites=new Map<ElementId,Set<string>>();
@@ -132,7 +140,9 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   const demandedBindings=()=>{
     const ids=new Set([...sparseBindings].filter(id=>endpointDemanded(`binding:${id}`)));
     for(const [version,id] of versionByBinding)if(sparseBindings.has(id)&&endpointDemanded(version))ids.add(id);
-    for(const id of ids)if(pendingIndexSource(`binding:${id}`))ids.delete(id);
+    const pendingSources=new Set(typedDependencyControllerCandidates(graph,prevBranches)
+      .filter(candidate=>projection?.pendingControllerIds.has(candidate.controllerId)).map(candidate=>candidate.sourceEndpointId));
+    for(const id of ids)if(pendingIndexSource(`binding:${id}`)||pendingSources.has(`binding:${id}`))ids.delete(id);
     return ids;
   };
   const refresh=(elements:readonly CadElement[],evaluated:ReadonlySet<ElementId>,templates:ReadonlySet<ElementId>,
@@ -254,6 +264,21 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
           }
           if(!joined&&!finalCarryAccesses.has(endpoint)){finalCarryAccesses.add(endpoint);propagated=true;}
         }
+        let lexicalOwner=bindingFrameOwner.get(endpoint);
+        if(endpoint.startsWith("element:")){
+          let cursor=byId.get(endpoint.slice("element:".length))?.parentGroupId;
+          while(cursor){if(byId.get(cursor)?.type==="forGroup"){lexicalOwner=cursor;break;}cursor=byId.get(cursor)?.parentGroupId;}
+        }
+        let parentFrame=scope.parent;
+        while(lexicalOwner&&parentFrame){
+          const ancestor=carryScopes.get(parentFrame.owner);if(!ancestor)break;
+          if(ancestor.template===lexicalOwner){
+            const frames=frameDemands.get(parentFrame.owner)??new Map<number,Set<string>>();const ids=frames.get(parentFrame.ordinal)??new Set<string>();
+            if(!ids.has(endpoint)){ids.add(endpoint);frames.set(parentFrame.ordinal,ids);frameDemands.set(parentFrame.owner,frames);}
+            break;
+          }
+          parentFrame=ancestor.parent;
+        }
         if(endpoint.startsWith("element:")&&endpoint!==`element:${scope.template}`&&!templates.has(endpoint.slice("element:".length)))externalPrerequisites.add(endpoint.slice("element:".length));
       };
       for(let ordinal=count-1;ordinal>=0;ordinal--){
@@ -278,11 +303,12 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       }
       carrySeedBindings.set(owner,new Set([...needed].map(id=>phasesByAccess.get(id)!.bindingId)));
       const seeds=[...needed].map(id=>phasesByAccess.get(id)?.initializerEndpointId).filter((id):id is string=>id!==undefined);
-      const seed=projectModuleDemand(graph,snapshots,roots,seeds,branches,indexSelections,knownLeaves,false,false);
+      const seedFacts=new Map([...branches,...(frameSelections.get(owner)?.get(-1)??[])]);
+      const seed=projectModuleDemand(graph,snapshots,roots,seeds,seedFacts,frameIndexFacts(owner,-1),knownLeaves,false,false);
       if(seed.status!=="projected")throw Error(`Unproved carry seed: ${seed.status}`);
       if(processGeneratedRequests(seed.generatedOccurrenceDemands))propagated=true;
       for(const endpoint of seed.endpointIds)includeEndpoint(endpoint);
-      const seedControllers=typedDependencyControllerCandidates(graph,branches).filter(candidate=>seed.pendingControllerIds.has(candidate.controllerId));
+      const seedControllers=typedDependencyControllerCandidates(graph,seedFacts).filter(candidate=>seed.pendingControllerIds.has(candidate.controllerId));
       pendingSeedControllers.set(owner,seedControllers);
       for(const controller of seedControllers)frameControllerIds.add(controller.controllerId);
       pendingSeedIndices.set(owner,[...seed.pendingIndices.values()]);
@@ -388,7 +414,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     allowsGeometryValue:(entry:GeometryValueEntry)=>(!valuePaths.has(valueEndpoint(entry))||endpointDemanded(valueEndpoint(entry)))&&!pendingIndexSource(valueEndpoint(entry)),
     allowsBinding:(id:string)=>!sparseBindings.has(id)||requiredBindingIds.has(id),
     pendingIndices:()=>[...(projection?.pendingIndices.values()??[])],recordIndex,
-    allowsEdge:(edge:TypedDependencyEdge)=>!edge.generatedSelectionStage&&!(edge.moduleCarrySchedulingOwner&&sparse.has(edge.moduleCarrySchedulingOwner))&&(!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
+    allowsEdge:(edge:TypedDependencyEdge)=>!edge.generatedSelectionStage&&!(edge.moduleConservativeSchedulingOwner&&sparse.has(edge.moduleConservativeSchedulingOwner))&&(!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
       alternative.every(({selector,ordinal})=>selectedOrdinal(selector)!==undefined&&(ordinal===undefined||selectedOrdinal(selector)===ordinal)))),
     allowsController:(id:string,source:string)=>!frameControllerIds.has(id)&&(projection?.pendingControllerIds.has(id)||
       (!pendingIndexSource(source)&&!valuePaths.has(source)&&!sparseBindings.has(source.replace(/^binding:/,""))&&endpointDemanded(source)))

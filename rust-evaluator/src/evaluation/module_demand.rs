@@ -195,6 +195,7 @@ pub(super) struct ModuleDemandExecution {
     frame_controller_ids: HashSet<String>,
     carry_bindings_by_owner: HashMap<ElementId, Vec<String>>,
     carry_scopes: HashMap<ElementId, CarryExecutionScope>,
+    binding_frame_owner: HashMap<String, ElementId>,
     carry_scope_receipts: RefCell<Vec<(ElementId, CarryExecutionScope)>>,
     carry_phases_by_access: HashMap<String, ModuleCarryPhase>,
     carry_seed_bindings: HashMap<ElementId, HashSet<String>>,
@@ -279,6 +280,34 @@ impl ModuleDemandExecution {
                 .or_default()
                 .push(phase.access_endpoint_id.clone());
         }
+        let mut binding_frame_owner = HashMap::new();
+        if let Some(versions) = binding_versions {
+            let owners = versions
+                .for_group_owners_by_element_id
+                .iter()
+                .map(|(id, owner)| (owner.owner_statement_id.as_str(), id))
+                .collect::<HashMap<_, _>>();
+            for version in &versions.versions {
+                if let Some(owner) = version
+                    .control
+                    .get("ownerChain")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .find(|owner| owner.get("kind").and_then(|v| v.as_str()) == Some("forGroup"))
+                {
+                    if let Some(id) = owner
+                        .get("ownerStatementId")
+                        .and_then(|v| v.as_str())
+                        .and_then(|owner| owners.get(owner))
+                    {
+                        binding_frame_owner
+                            .insert(format!("binding:{}", version.binding_id), (*id).clone());
+                    }
+                }
+            }
+        }
         let mut ordinary_binding_roots = Vec::new();
         let mut versions_by_binding = Vec::new();
         if let Some(versions) = binding_versions {
@@ -356,6 +385,7 @@ impl ModuleDemandExecution {
             frame_controller_ids: HashSet::new(),
             carry_bindings_by_owner,
             carry_scopes: HashMap::new(),
+            binding_frame_owner,
             carry_scope_receipts: RefCell::new(Vec::new()),
             carry_phases_by_access: scope
                 .carry_phases
@@ -738,6 +768,43 @@ impl ModuleDemandExecution {
                                 }
                             }
                         }
+                        let mut lexical_owner = self.binding_frame_owner.get(endpoint).cloned();
+                        if let Some(element) = endpoint.strip_prefix("element:") {
+                            let mut cursor = state
+                                .elements_by_id
+                                .get(element)
+                                .and_then(|i| state.elements.get(*i))
+                                .and_then(super::types::parent_group_id);
+                            while let Some(id) = cursor {
+                                let parent = state
+                                    .elements_by_id
+                                    .get(&id)
+                                    .and_then(|i| state.elements.get(*i));
+                                if parent.and_then(super::types::element_type) == Some("forGroup") {
+                                    lexical_owner = Some(id);
+                                    break;
+                                }
+                                cursor = parent.and_then(super::types::parent_group_id);
+                            }
+                        }
+                        let mut parent_frame = scope.parent.clone();
+                        while let (Some(lexical), Some((parent, ordinal))) =
+                            (lexical_owner.as_ref(), parent_frame)
+                        {
+                            let Some(ancestor) = self.carry_scopes.get(&parent) else {
+                                break;
+                            };
+                            if ancestor.template == *lexical {
+                                self.frame_demands
+                                    .entry(parent)
+                                    .or_default()
+                                    .entry(ordinal)
+                                    .or_default()
+                                    .insert(endpoint.clone());
+                                break;
+                            }
+                            parent_frame = ancestor.parent.clone();
+                        }
                         if let Some(id) = endpoint.strip_prefix("element:") {
                             if id != scope.template && !template_descendant_ids.contains(id) {
                                 external_prerequisites.insert(id.to_owned());
@@ -845,11 +912,12 @@ impl ModuleDemandExecution {
                             .map(|phase| phase.initializer_endpoint_id.clone())
                     })
                     .collect::<Vec<_>>();
+                let seed_facts = self.frame_branch_selections(owner, usize::MAX, branch_selections);
                 let seed = graph.project_module_demand_with_temporal(
                     &self.sparse_instance_ids,
                     &seeds,
                     &known_leaves,
-                    branch_selections,
+                    &seed_facts,
                     false,
                     false,
                 )?;
@@ -1012,6 +1080,72 @@ impl ModuleDemandExecution {
         );
         self.frame_dirty = true;
         true
+    }
+    pub(super) fn nested_seed_receipts(
+        &self,
+        owner: &str,
+        graph: &ConditionalDependencyGraph,
+        global: &HashMap<String, String>,
+        resolver: &dyn ScalarDocumentBindingResolver,
+        state: &EvaluationState,
+    ) -> bool {
+        let facts = self.frame_branch_selections(owner, usize::MAX, global);
+        let mut changed = false;
+        for selector in self.pending_seed_indices(owner) {
+            if let ScalarEvaluation::Ok {
+                value: super::scalars::ScalarValue::Number(value),
+                ..
+            } = super::evaluate_scalar_expression_with_document_resolver(
+                &selector.expression,
+                resolver,
+                state,
+            ) {
+                if selector.accepts(value) {
+                    let receipt = (
+                        owner.to_owned(),
+                        usize::MAX,
+                        selector.fact_key(),
+                        format!("{value}"),
+                    );
+                    let mut receipts = self.frame_receipts.borrow_mut();
+                    if !receipts.contains(&receipt) {
+                        receipts.push(receipt);
+                    }
+                    changed = true;
+                }
+            }
+        }
+        let pending = self.pending_seed_controllers(owner);
+        for candidate in graph.controller_candidates(&facts) {
+            if !pending.contains(&candidate.controller_id) {
+                continue;
+            }
+            let Some(expression) = candidate.expression else {
+                continue;
+            };
+            if let ScalarEvaluation::Ok { r#type, value } =
+                super::evaluate_scalar_expression_with_document_resolver(
+                    expression, resolver, state,
+                )
+            {
+                let branches = candidate.branches.iter().cloned().collect::<HashSet<_>>();
+                if let Some(branch) = super::branch_for_controller_value(&value, &r#type, &branches)
+                {
+                    let receipt = (
+                        owner.to_owned(),
+                        usize::MAX,
+                        candidate.controller_id,
+                        branch,
+                    );
+                    let mut receipts = self.frame_receipts.borrow_mut();
+                    if !receipts.contains(&receipt) {
+                        receipts.push(receipt);
+                    }
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
     pub(super) fn register_nested_carry_frames(
         &self,
@@ -1425,7 +1559,10 @@ impl ModuleDemandExecution {
                 })
                 .map(|(id, _)| id.clone()),
         );
-        required.retain(|id| !self.pending_index_source(&format!("binding:{id}")));
+        required.retain(|id| {
+            let key=format!("binding:{id}");
+            !self.pending_index_source(&key)&&!self.projection.as_ref().is_some_and(|p|p.pending_controller_sources.contains(&key))
+        });
         required
     }
     pub(super) fn sparse_binding_ids(&self) -> HashSet<String> {

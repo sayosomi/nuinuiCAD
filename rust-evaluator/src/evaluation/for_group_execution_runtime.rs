@@ -213,6 +213,18 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             ) {
                 return Ok(ForGroupExecutionRunOutcome::Stopped);
             }
+            if let Some(graph) = self.dependency_graph {
+                let binding_resolver = resolver.for_group_binding_resolver(environment);
+                if demand.nested_seed_receipts(
+                    &runtime_id,
+                    graph,
+                    self.branch_selections,
+                    &binding_resolver,
+                    state,
+                ) {
+                    return Ok(ForGroupExecutionRunOutcome::Stopped);
+                }
+            }
         }
         let iteration_binding_id = resolver
             .for_group_iteration_binding_id(&template_for_group_id)

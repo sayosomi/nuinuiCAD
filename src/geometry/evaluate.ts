@@ -3180,13 +3180,13 @@ export const evaluateElements = (
           changed=registered;registered=false;
           for(const selector of moduleDemand.pendingSeedIndices(carryRuntimeOwner)){
             const value=evaluateOccurrenceIndexForEvaluation(selector.expression,sourceOrder,scalarBindingLookupFor(ancestorIterationVariables));
-            if(value.status==="ok"&&value.value.kind==="number"&&moduleDemand.recordIndex(selector,value.value.value))changed=true;
+            if(value.status==="ok"&&value.value.kind==="number"&&moduleDemand.recordFrameIndex(carryRuntimeOwner,-1,selector,value.value.value))changed=true;
           }
           for(const controller of moduleDemand.pendingSeedControllers(carryRuntimeOwner)){
             if(!controller.expression||conditionalBranchSelections.has(controller.controllerId))continue;
             const value=evaluateOccurrenceIndexForEvaluation(controller.expression,sourceOrder,scalarBindingLookupFor(ancestorIterationVariables));
             const branch=value.status==="ok"?typedDependencyScalarControllerBranch(value,controller.branches):undefined;
-            if(branch){conditionalBranchSelections.set(controller.controllerId,branch);changed=true;}
+            if(branch&&moduleDemand.recordFrameSelection(carryRuntimeOwner,-1,controller.controllerId,branch))changed=true;
           }
           for(const [ordinal,selectors] of moduleDemand.pendingFrameIndices(carryRuntimeOwner)??[]){
             const value=iterationValues[ordinal];if(value===undefined)continue;
@@ -3215,6 +3215,7 @@ export const evaluateElements = (
             }
           }
           if(changed){
+            if(ancestorOccurrencePath.length){nestedCarryReplayRequested=true;deferredCarryOwners.add(element.id);return;}
             refreshModuleDemand();
             const rank=typedDependencyEndpointRankById.get(`element:${sourceForGroup.id}`);
             linearMutationResolver?.advanceTo({kind:"beforeStatement",sourceOrder,
@@ -3355,7 +3356,7 @@ export const evaluateElements = (
       };
       const initializeGeometryCarries = () => {
         for (const carry of immutableForGroupPlan?.geometryCarries ?? []) {
-          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId))continue;
+          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId)){geometryCarryValues.delete(carry.bindingId);continue;}
           const initial = resolveGeometryTargetForEvaluation(
             carry.initializerTarget,
             sourceOrder,
@@ -3496,7 +3497,7 @@ export const evaluateElements = (
       const initializeGeometryCollectionCarries = () => {
         const snapshot = new Map(geometryCollectionNodesByValueId);
         for (const carry of immutableForGroupPlan?.geometryCollectionCarries ?? []) {
-          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId))continue;
+          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId)){geometryCollectionNodesByValueId.delete(carry.collectionValueId);continue;}
           const node = geometryCollectionSource(carry.initializer, snapshot);
           if (node) geometryCollectionNodesByValueId.set(carry.collectionValueId, node);
         }
@@ -5242,7 +5243,8 @@ export const evaluateElements = (
       }
       for (const candidate of typedDependencyControllerCandidates(
         options.typedDependencyGraph,
-        conditionalBranchSelections
+        conditionalBranchSelections,
+        edge=>!moduleDemand||moduleDemand.allowsEdge(edge)
       )) {
         if (conditionalBranchSelections.has(candidate.controllerId)||
           (moduleDemand&&!moduleDemand.allowsController(candidate.controllerId,candidate.sourceEndpointId))) continue;

@@ -598,7 +598,7 @@ export const createIncrementalLinearMutationEvaluator = (
       // surrounding slot map before the first iteration (also covering the
       // zero-iteration case).
       for (const carry of immutableCarryPlan.carries) {
-        if(!moduleBindingIsDemanded(carry.bindingId)||plan.allowsCarrySeed?.(carry.bindingId)===false)continue;
+        if(!moduleBindingIsDemanded(carry.bindingId)||plan.allowsCarrySeed?.(carry.bindingId)===false){environment.seed(carry.bindingId,unavailable(carry.bindingId));continue;}
         const lookupBinding = (bindingId: BindingId): ScalarEvaluation => {
           const local = environment.read(bindingId);
           if (typeof local === "number") {
@@ -620,7 +620,7 @@ export const createIncrementalLinearMutationEvaluator = (
         environment.seed(carry.bindingId, resultForDeclaredType(evaluation, carry.declaredType));
       }
       for (const carry of immutableCarryPlan.collectionCarries ?? []) {
-        if(plan.allowsCarrySeed?.(carry.bindingId)===false)continue;
+        if(plan.allowsCarrySeed?.(carry.bindingId)===false){collectionCarrySnapshots.delete(carry.collectionValueId);continue;}
         collectionCarrySnapshots.set(carry.collectionValueId, {
           valueId: carry.initializerValueId,
           localBindings: new Map()

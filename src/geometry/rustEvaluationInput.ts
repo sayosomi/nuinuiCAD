@@ -226,7 +226,7 @@ export const buildRustEvaluationInput = (
                     ...(edge.moduleCompletion?{moduleCompletion:edge.moduleCompletion}:{}),
                     ...(edge.demandIndexAlternatives?{demandIndexAlternatives:edge.demandIndexAlternatives}:{}),
                     ...(edge.generatedSelectionStage?{generatedSelectionStage:true}:{}),
-                    ...(edge.moduleCarrySchedulingOwner?{moduleCarrySchedulingOwner:edge.moduleCarrySchedulingOwner}:{}),
+                    ...(edge.moduleConservativeSchedulingOwner?{moduleConservativeSchedulingOwner:edge.moduleConservativeSchedulingOwner}:{}),
                     ...(edge.generatedOccurrenceDemands?{generatedOccurrenceDemands:edge.generatedOccurrenceDemands.map(request=>({
                       ...request,selector:moduleGeneratedIndexSelector(edge,request)
                     }))}:{}),
