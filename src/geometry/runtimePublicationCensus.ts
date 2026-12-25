@@ -60,7 +60,17 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
   const expected=prepareRustEvaluation(compiled.document.elements,options);
   if(!prepared.rustEligible||!expected.rustEligible||!equalFinite(expected.input,prepared.input))return {status:"input-mismatch"};
   const input=prepared.input;
-  const ledger=scheduleReceipt&&nativeCustody?nativeFrameLedger(input,scheduleReceipt,compiled.bindingVersions):undefined;
+  const templates=forGroupTemplateDescendantIds(input.elements);
+  let demand:ReturnType<typeof createModuleDemandExecution>;
+  try{
+    if(options.calculationOnlyModuleIds?.size)demand=createModuleDemandExecution(options,compiled.document.elements);
+  }catch{return {status:"ambiguous-compiler-publication"};}
+  const generatedInstance=(id:string)=>templates.has(id)&&demand?.sparseInstanceIds.has(id)===true;
+  const generatedBinding=(id:string)=>{
+    const owner=demand?.bindingOwner(id);
+    return owner!==undefined&&generatedInstance(owner);
+  };
+  const ledger=scheduleReceipt&&nativeCustody?nativeFrameLedger(input,scheduleReceipt,compiled.bindingVersions,generatedBinding):undefined;
   if(scheduleReceipt&&(!ledger||!options.calculationOnlyModuleIds?.size&&scheduleReceipt.events.some(event=>event.kind==="moduleDemand")))return {status:"ambiguous-compiler-publication"};
   const unsupported=(input.evaluationLimitIndex??input.elements.length)!==input.elements.length||
      input.propertyBindings?.some(entry=>["activity","enabled","visible"].includes(entry.parameterKey))||
@@ -83,19 +93,16 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
   let enabled:ReadonlySet<string>=evaluated;
   // Reuse the compiler projection only. No geometry or scalar evaluation.
   // A dynamic selector needs additional evidence before it can justify omission.
-  let demand:ReturnType<typeof createModuleDemandExecution>;
   let calculationOnly:ReadonlySet<string>|undefined;
   let omittedBindings:ReadonlySet<string>|undefined;
   if(options.calculationOnlyModuleIds?.size){
     try{
-      const projection=createModuleDemandExecution(options,compiled.document.elements);
+      const projection=demand;
       if(!projection||!options.typedDependencyGraph||!dynamicDemand&&(input.conditionExpressions?.length||
          options.typedDependencyGraph.edges.some(edge=>edge.requiredness==="conditional"||edge.demandIndexAlternatives?.length)))
         return {status:"ambiguous-compiler-publication"};
-      demand=projection;
       const scope=projection.calculationOnlyElementIds([]);
       calculationOnly=scope;
-      const templates=forGroupTemplateDescendantIds(input.elements);
       if(!dynamicDemand&&[...projection.sparseInstanceIds].some(id=>templates.has(id)))
         return {status:"ambiguous-compiler-publication"};
       projection.refresh(compiled.document.elements,evaluated,templates,new Map(),new Map(),()=>true);
@@ -181,7 +188,6 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
     const decisions=new Map<string,"then"|"else">();
     const missed=new Set<string>();
     const expectedTraceIds=new Set<string>();
-    const templates=hasRangeLoops?forGroupTemplateDescendantIds(input.elements):new Set<string>();
     const visited=new Set<string>(),visiting=new Set<string>();
     let unsupportedCondition=false;
     const visit=(id:string):boolean=>{
@@ -251,7 +257,9 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
       if(!expected||expected.status!=="ok")return "unsupported" as const;
       return equalFinite(expected.value,actual.value)?"match" as const:"mismatch" as const;
     };
-    const versions=input.bindingVersions?.versions.filter(row=>typeof row.bindingId!=="string"||!omittedBindings?.has(row.bindingId));
+    // Ordinary caller frames select generated Module parameters independently
+    // of root demand. The range census verifies their exact version slots.
+    const versions=input.bindingVersions?.versions.filter(row=>typeof row.bindingId!=="string"||generatedBinding(row.bindingId)||!omittedBindings?.has(row.bindingId));
     if(versions){
       const canonicalVersions=compiled.bindingVersions?.versionsById;
       if(!canonicalVersions||versions.some(row=>typeof row.versionId!=="string"||row.kind!=="declare"||
@@ -327,6 +335,13 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
       if(controlRows&&!equalFinite(controlRows,range.rows))return {status:"ambiguous-compiler-publication"};
       controlRows=range.rows;
       if(demand){
+        // Caller-local branches are resolved by ordinaryFrame from verified
+        // iteration bindings. Keep each conjunction in its runtime invocation.
+        for(const [key,branches] of range.callerBranches){
+          if(!controls||controls.frames.has(key))return {status:"ambiguous-compiler-publication"};
+          controls.frames.set(key,branches);
+          for(const id of branches.keys())controls.controllerIds.add(id);
+        }
         calculationOnly=demand.calculationOnlyElementIds(range.rows);
         const occurrences=new Map<string,string[]>();
         for(const row of range.rows){
@@ -561,7 +576,9 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
        snapshot.descendantIds.some(id=>!elements.has(id))||new Set(snapshot.descendantIds).size!==snapshot.descendantIds.length){
       return {status:"ambiguous-compiler-publication"};
     }
-    if(!inactive?.has(snapshot.instanceId)&&(!demand||demand.requestsInstance(snapshot.instanceId))){
+    // Generated sparse calls publish their selected geometry, but never
+    // capture a base snapshot for the shared instance template.
+    if(!generatedInstance(snapshot.instanceId)&&!inactive?.has(snapshot.instanceId)&&(!demand||demand.requestsInstance(snapshot.instanceId))){
       const descendants=new Set(snapshot.descendantIds);
       instances.set(snapshot.instanceId,new Set([...snapshot.descendantIds.filter(id=>drawn.has(id)),
         ...[...range?.generated??[]].flatMap(([id,template])=>descendants.has(template.id)&&drawn.has(id)?[id]:[])]));

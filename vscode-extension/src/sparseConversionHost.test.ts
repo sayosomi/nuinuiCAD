@@ -13,7 +13,16 @@ const drawable = "point Subject=" + coordinate;
 const constant = "const Subject: point=" + coordinate;
 const shifted = "point Subject=" + offset;
 
-function fixture(mode: string) {
+function fixture(mode: string): string {
+  if (mode === "local") return fixture("selected").replace("point Base=", `module Local(x:number){
+  point Tip=coordinate(x:x,y:1)
+  export {Tip}
+}
+for i in range(min:0,max:1,step:1){
+  const instance Call=Local(x:i)
+  point LocalReader=coordinate(x:if(i==1){Call.Tip#x}else{4},y:0)
+}
+point Base=`);
   const ordinary = mode === "ordinary";
   const reverse = mode === "reverse";
   const body =
@@ -43,7 +52,7 @@ point Check=offset(from:Subject,dx:1,dy:2)
 `;
 }
 
-it.each(["selected", "reverse", "frame", "ordinary", "stale", "failure", "detached"])(
+it.each(["selected", "local", "reverse", "frame", "ordinary", "stale", "failure", "detached"])(
   "#2941 registered sparse conversion %s",
   async (mode) => {
     const source = fixture(mode);
@@ -80,7 +89,12 @@ it.each(["selected", "reverse", "frame", "ordinary", "stale", "failure", "detach
           expect(rows.find((row) => row.name === "Check")).toMatchObject({ x: 14, y: 26 });
           expect(rows.filter((row) => row.name === "Subject")).toHaveLength(text.includes(constant) ? 0 : 1);
           const hidden = rows.filter((row) => result.calculationOnlyElementIds?.has(row.elementId));
-          expect(hidden.map((row) => row.name)).toEqual(
+          if (mode === "local") {
+            expect(rows.filter(row => row.name.endsWith(" LocalReader"))).toMatchObject([{ x: 4 }, { x: 1 }]);
+            expect(hidden.filter(row => row.kind === "point")).toMatchObject([{ name: "[i=1] Tip", x: 1 }]);
+            expect(result.instanceBaseGeometry?.size).toBe(1);
+          }
+          expect(hidden.filter(row => mode !== "local" || row.kind !== "point").map((row) => row.name)).toEqual(
             mode === "ordinary" ? [] : [mode === "frame" ? "[i=1] P" : mode === "reverse" ? "B" : "A"]
           );
           for (const row of hidden) expect(result.effectiveVisibleElementIds?.has(row.elementId)).toBe(false);

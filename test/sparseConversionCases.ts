@@ -42,8 +42,37 @@ const carry = `for i in range(min:1,max:3,step:1) carry sum:number=0 {
 }
 point End=coordinate(x:sum,y:0)`;
 
+const localScalar = `module M(x:number){
+ const P:number=x
+ export {P}
+}
+for i in range(min:0,max:1,step:1){
+ const instance I=M(x:i)
+ const A:number=I.P
+ point Reader=coordinate(x:A,y:0)
+}`;
+const localGeometry = `module M(x:number){
+ point P=coordinate(x:x,y:1)
+ export {P}
+}
+for i in range(min:0,max:1,step:1){
+ const instance I=M(x:i)
+ point Reader=offset(from:I.P,dx:0,dy:1)
+}`;
+const nestedCaller = (body:string) => body.replace("for i", "for j in range(min:0,max:1,step:1){\nfor i")
+  .replace("M(x:i)", "M(x:i+j*10)")+"\n}";
+
 // Registered by the coordinate conversion suite to reuse its isolated stdio prebuild.
 const cases:string[][]=[
+  ["dynamic local scalar", localScalar, ""],
+  ["dynamic local ordinary", localScalar.replace("const instance","instance"), ""],
+  ["dynamic local geometry", localGeometry, ""],
+  ["dynamic local unused", localGeometry.replace("x:number","x:number,bad:number").replace("x:i)","x:i,bad:1/0)"), ""],
+  ["dynamic local selected", localGeometry.replace("offset(from:I.P,dx:0,dy:1)","coordinate(x:if(i==1){I.P#x}else{4},y:1)"), ""],
+  ["dynamic local full", localGeometry.replace("const instance","instance"), ""],
+  ["dynamic local nested", nestedCaller(localGeometry), ""],
+  ["dynamic local carry", nestedCaller(localScalar.replace("step:1){","step:1) carry sum:number=0 {")
+    .replace("x:A","x:A+sum").replace("y:0)","y:0)\n next sum=sum+A")), ""],
   ["dynamic A", `module M(){
   point P=coordinate(x:1,y:2)
   export {P}
@@ -250,6 +279,61 @@ it.each(cases)("#2941 sparse conversions %s",async (mode,definitions,reader)=>{
       mode==="line"?"line Subject=segment(start:Base,end:(13,24))":"point Subject=coordinate(x:Base#x+3,y:Base#y+4)",
       reader].join("\n");
     const {doc,source,at}=compile(raw);
+    if(mode.startsWith("dynamic local")){
+      const prepared=prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+      const payload=await transport(prepared.input);
+      const result=evaluationPayloadToResult(payload);
+      const receipt=verifiedNativeScheduleForPayload(process,prepared.input,payload);
+      const proof=nativeRuntimePublicationCensus(doc,prepared,result,undefined,true,receipt);
+      if(proof.status!=="static-census"||!receipt)throw Error(proof.status);
+      const check=(frame:typeof result)=>verifyStaticRuntimePublicationCensus(proof.census,frame);
+      expect(check(result)).toEqual({status:"static-census-matches"});
+      const readers=[...result.computedGeometry.values()].filter(row=>row.name.endsWith(" Reader"));
+      const xs=mode.endsWith("carry")?[0,1,10,21]:mode.endsWith("nested")?[0,1,10,11]:mode.endsWith("selected")?[4,1]:[0,1];
+      expect(readers).toMatchObject(xs.map(x=>({x})));
+      const instance=prepared.input.moduleMaterialization!.instances[0]!.instanceId;
+      const ordinary=mode.endsWith("ordinary")||mode.endsWith("full");
+      expect(result.instanceBaseGeometry?.has(instance)??false).toBe(ordinary);
+      expect(check({...result,instanceBaseGeometry:ordinary?new Map():new Map([[instance,[]]])}))
+        .toMatchObject({status:ordinary?"missing-publication":"unexpected-publication",field:"instanceBaseGeometry"});
+      if(mode.endsWith("nested")){
+        // Leave the latest public version intact. Each earlier invocation
+        // still needs its own slot, even at the same inner ordinal.
+        const first=receipt.events.find(event=>event.kind==="bindingVersion")!;
+        expect(first.ordinal).toBe(0);
+        const events=receipt.events.filter(event=>event!==first);
+        expect(nativeRuntimePublicationCensus(doc,prepared,result,undefined,true,{...receipt,events}).status)
+          .toBe("ambiguous-compiler-publication");
+      }
+      if(mode.endsWith("selected")){
+        const points=result.forGroupGeneratedRows!.filter(row=>row.elementName.endsWith(" P"));
+        expect(points).toHaveLength(2);
+        const [unused,selected]=points.map(row=>row.generatedElementId);
+        expect(result.computedGeometry.get(selected!)).toMatchObject({x:1,y:1});
+        expect(result.computedGeometry.has(unused!)).toBe(false);
+        for(const field of ["computedGeometry","preMutationGeometry"] as const){
+          const table=new Map(result[field]);
+          const point=table.get(selected!)!;
+          table.delete(selected!);
+          expect(check({...result,[field]:table})).toMatchObject({status:"missing-publication",field});
+          table.set(selected!,point);
+          table.set(unused!,{...point,elementId:unused!});
+          expect(check({...result,[field]:table})).toMatchObject({status:"unexpected-publication",field});
+        }
+        const version=receipt.events.find(event=>event.kind==="bindingVersion")!;
+        expect(version.ordinal).toBe(1);
+        const without=receipt.events.filter(event=>event!==version);
+        for(const events of [without,[...without,{...version,ordinal:0}],[...receipt.events,{...version,ordinal:0}]]){
+          const frame=events===without?{...result,computedScalarBindingVersions:new Map()}:result;
+          expect(nativeRuntimePublicationCensus(doc,prepared,frame,undefined,true,{...receipt,events}).status)
+            .toBe("ambiguous-compiler-publication");
+        }
+        const fresh=await transport(prepared.input);
+        expect(verifiedNativeScheduleForPayload(process,prepared.input,fresh)).toBeDefined();
+        expect(verifiedNativeScheduleForPayload(process,prepared.input,payload)).toBeUndefined();
+        expect(verifiedNativeScheduleForPayload(process,prepared.input,structuredClone(payload))).toBeUndefined();
+      }
+    }
     if(mode==="read"){
       const prepared=prepareRustEvaluation(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
       const census=staticRuntimePublicationCensus(doc,prepared);
