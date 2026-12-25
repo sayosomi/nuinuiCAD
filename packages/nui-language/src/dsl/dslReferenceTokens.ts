@@ -607,9 +607,16 @@ export const formatDslReferenceToken = (token: string): string => {
   return formatDslSourceReference(parsed.reference);
 };
 
+/** Canonical formatting only needs the selector's semantic spelling, not an
+ * invented source span for a selector projected from a declaration name. */
+export type DslReferenceSpellingPostfix =
+  | Pick<Extract<DslReferencePostfix, { kind: "index" }>, "kind" | "expression">
+  | Pick<Extract<DslReferencePostfix, { kind: "member" | "geometry" }>, "kind" | "optional" | "name">;
+
 /** Formats a canonical, unsigiled source reference. Invalid source identifiers
  * fail closed instead of being made valid by quoting them. */
-export const formatDslSourceReference = (reference: Pick<DslSourceReference, "path" | "property"> & Partial<Pick<DslSourceReference, "occurrenceIndex" | "postfix">>) => {
+export const formatDslSourceReference = (reference: Pick<DslSourceReference, "path" | "property"> & Partial<Pick<DslSourceReference, "occurrenceIndex">> &
+  { postfix?: readonly DslReferenceSpellingPostfix[] }) => {
   if (reference.postfix) {
     const suffix = reference.postfix.map(part => {
       if (part.kind === "index") {

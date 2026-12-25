@@ -130,6 +130,23 @@ export const authoredGeometryDeclarationCandidates=(authority:AuthoredGeometryRe
   });
 };
 
+/** The parser owns each generated part's name span on its authored head.
+ * Synthetic elements share a whole statement range; their source/geometry
+ * IDs are not an independent name site. Prove the selected census only after
+ * caret selection, just as for ordinary declaration names. */
+export const authoredGeneratedPartDeclarationCandidates=(authority:AuthoredGeometryReadOnlyAuthority)=>{
+  const {source,compiled}=authority;
+  return (compiled.sourceLexicalNamespace?.allDeclarations??[]).flatMap(declaration=>{
+    const head=declaration.statement;
+    if(declaration.kind!=="extract"||head.kind!=="extract")return [];
+    return head.parts.flatMap((part,partIndex)=>{
+      const range=part.nameSpan&&exactAuthoredGeometryRange(source,compiled,declaration.statementIndex,part.nameSpan);
+      if(!range||source.normalizedSource.slice(range.from,range.to)!==part.name)return [];
+      return [{range,index:declaration.statementIndex,generatedPart:{headStatementId:declaration.statementId,partIndex,name:part.name}}];
+    });
+  });
+};
+
 export const exactAuthoredGeometryRange = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,

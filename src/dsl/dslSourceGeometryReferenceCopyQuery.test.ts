@@ -479,3 +479,93 @@ it("#3071 preserves the collection member's authored preprocessing stage and dec
   expect(duplicate.at("Points[0]")).toEqual([]);
   expect(duplicate.at("Rec.p")).toEqual([]);
 });
+
+const generatedDeclarationIdentity = (compiled: ReturnType<typeof view>["compiled"], head: string, part: string) => {
+  const headIndex=compiled.statements.findIndex(row=>row.kind==="extract"&&row.name===head);
+  expect(headIndex).toBeGreaterThanOrEqual(0);
+  const memberIndex=compiled.statements.findIndex(row=>row.kind==="element"&&row.extractPart?.declarationIndex===headIndex&&row.name===part);
+  expect(memberIndex).toBeGreaterThan(headIndex);
+  const memberId=compiled.statementMap!.statementIdByStatementIndex!.get(memberIndex);
+  return {statementIndex:memberIndex,statementId:memberId};
+};
+const generatedCopyTarget = (compiled: ReturnType<typeof view>["compiled"], spelling: string) => {
+  const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis!;
+  const refs=[...analysis.rootGeometryReferencesByStatementId.values()].flatMap(x=>x)
+    .concat(analysis.definitions.flatMap(def=>def.bodyStatements.flatMap(body=>body.geometryReferences)));
+  const matches=refs.filter(site=>site.reference.source===spelling&&site.reference.resolution==="resolved");
+  expect(matches).toHaveLength(1);
+  const target=matches[0]!.reference.target;
+  expect(target?.kind).toBe("sourceGeometry");
+  return target;
+};
+
+it.each(["root","module","example"] as const)("#3072 copies a named generated part in nested %s, preserving its owner and stage", scope=>{
+  const rows=["nui 1",...(scope==="root"?[]:[scope==="module"?"module M() {":"example {"]),
+    "namespace G {","namespace Inner {","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
+    "point Mid=coordinate(x:25,y:0)","line L=segment(start:A,end:B)",
+    "extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])",
+    "transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L,Again:L,Dot:A])",
+    "move Work.Lower(from:A,to:Mid)","move Other.Copy(from:A,to:Mid)","$","}","}",...(scope==="root"?[]:["}"])];
+  const initial=view(rows.map(row=>row==="$"?"":row));
+  expect(initial.compiled.diagnostics).toEqual([]);
+  for(const [head,part] of [["Work","Lower"],["Work","Upper"],["Other","Copy"],["Other","Again"],["Other","Dot"]] as const){
+    const token=part+":", spelling=head+"."+part;
+    const full=(scope==="example"?"":"::")+"G::Inner::"+spelling;
+    const choices=[{text:full,kind:"full"},...(scope==="example"?[]:[{text:"G::Inner::"+spelling,kind:"equivalent"}]),
+      {text:"Inner::"+spelling,kind:"equivalent"},{text:spelling,kind:"equivalent"}];
+    for(const caret of [0,Math.floor(part.length/2),part.length])expect(initial.at(token,caret)).toEqual(choices);
+    const id=generatedDeclarationIdentity(initial.compiled,head,part);
+    const compile=(ref:string)=>view(rows.map(row=>row==="$"?(part==="Dot"?"point Read=offset(from: "+ref+",dx:1,dy:0)":"path Read=from(source: "+ref+")"):row));
+    const baseline=compile(spelling);
+    expect(baseline.compiled.diagnostics).toEqual([]);
+    const target=generatedCopyTarget(baseline.compiled,spelling);
+    expect(target).toMatchObject({kind:"sourceGeometry",...id,geometryKind:part==="Dot"?"point":"line"});
+    if(part==="Lower"||part==="Copy")expect(target).toMatchObject({stagePath:[expect.stringMatching(/^\$prefix:/)]});
+    for(const choice of choices){
+      const candidate=compile(choice.text);
+      expect(candidate.compiled.diagnostics).toEqual([]);
+      expect(generatedCopyTarget(candidate.compiled,choice.text)).toEqual(target);
+    }
+  }
+  for(const [token,delta] of [["extract Work",8],["transformCopy Other",14],["source:L",2],["startPoint:A",2],
+    ["Lower:start",6],["Upper:Mid",6],["Copy:L",5],["Dot:A",4],["Mid..end",1],["Again:L",6],["parts:[Copy",2]] as const)
+    expect(initial.at(token,delta)).toEqual([]);
+});
+
+it.each([false,true])("#3072 preserves namesakes and repeated inputs across part order (%s)", reverse=>{
+  const rows=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:25,y:0)",
+    "line L=segment(start:A,end:B)","namespace G {","transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L])","}",
+    "namespace H {","transformCopy Other(startPoint:A,endPoint:B,parts:["+ (reverse?"Again:L,Copy:L":"Copy:L,Again:L")+"])",
+    "path Read=from(source: $)","}"];
+  const initial=view(rows.map(row=>row.replace("$","Other.Copy")));
+  expect(initial.compiled.diagnostics).toEqual([]);
+  for(const part of ["Copy","Again"]){
+    const token=part+":";
+    const choices=initial.at(token);
+    expect(choices.map(choice=>choice.text)).toEqual(["::H::Other."+part,"H::Other."+part,"Other."+part]);
+    for(const choice of choices){
+      const next=view(rows.map(row=>row.replace("$",choice.text)));
+      expect(next.compiled.diagnostics).toEqual([]);
+      const target=generatedCopyTarget(next.compiled,choice.text);
+      const receiverIndex=next.compiled.statements.reduce((last,row,index)=>row.kind==="extract"&&row.name==="Other"?index:last,-1);
+      const memberIndex=next.compiled.statements.findIndex(row=>row.kind==="element"&&row.extractPart?.declarationIndex===receiverIndex&&row.name===part);
+      expect(target).toMatchObject({statementIndex:memberIndex,statementId:next.compiled.statementMap!.statementIdByStatementIndex!.get(memberIndex)});
+    }
+  }
+});
+
+it("#3072 does not treat heads, modifiers, layers, scalar args, or ambiguous/invalid parts as geometry declaration names",()=>{
+  const styled=view(["nui 1","layer Draft","style Ink {","width: 1px,","}","point A=coordinate(x:0,y:0)",
+    "line L=segment(start:A,end:(10,0))","extract One[Ink] in Draft(source:L,parts:[Part[Ink] in Draft:start..end])",
+    "transformCopy Two(startPoint:A,scale:2,parts:[Only[Ink] in Draft:L])"]);
+  expect(styled.compiled.diagnostics).toEqual([]);
+  for(const token of ["Part[Ink]","Only[Ink]"]){
+    expect(styled.at(token).map(choice=>choice.text)).toEqual(token.startsWith("Part")?["::One.Part","One.Part"]:["::Two.Only","Two.Only"]);
+    expect(styled.at(token,token.indexOf("Ink")+1)).toEqual([]);
+  }
+  for(const token of ["One[Ink]","Two(startPoint","in Draft:L","scale:2","parts:[Only"]) expect(styled.at(token,1)).toEqual([]);
+  const duplicate=view(["nui 1","line L=segment(start:(0,0),end:(10,0))","extract Work(source:L,parts:[Part:start..end,Part:start..end])"]);
+  expect(duplicate.compiled.diagnostics.length).toBeGreaterThan(0);expect(duplicate.at("Part:")).toEqual([]);
+  const unresolved=view(["nui 1","line L=segment(start:(0,0),end:(10,0))","extract Work(source:L,parts:[Part:start..Missing])"]);
+  expect(unresolved.compiled.diagnostics.length).toBeGreaterThan(0);expect(unresolved.at("Part:")).toEqual([]);
+});
