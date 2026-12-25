@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterAll,beforeAll,expect,inject,it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext, geometryConstructionReferenceInventory, verifyGeometryConstConversionSemantics } from "@nuinuicad/nui-language";
-import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor } from "@nuinuicad/nui-language/workspace";
+import { analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
@@ -92,6 +92,66 @@ const propertyFamilies=[
     ["intermediatePoints[1]#incomingHandleLength",1],["intermediatePoints[1]#outgoingHandleLength",2],["intermediatePoints[1]#incomingHandleAngleDeg",180],["intermediatePoints[1]#outgoingHandleAngleDeg",0],
     ["start#x",0],["end#x",10]]}
 ] as const;
+it.each(["root","module"].flatMap(scope=>["const Lower:line","line Lower"].map(consumer=>[scope,consumer] as const)))(
+ "#2959 preserves the authored numeric and geometry input slots through both conversions: %s %s",async(scope,consumer)=>{
+  const body=["point Tip=coordinate(x:3,y:5)","line Upper=polar(start:Tip,angle:150+10,length:10)",
+    consumer+"=polar(start:Upper#input#start,angle:-Upper#input#angle,length:10)",
+    "point End=coordinate(x:Lower#end#x,y:Lower#end#y)"].join("\n");
+  const source="nui 1\n"+(scope==="root"?body:"module M(){\n"+body+"\n}\ninstance I=M()\ninstance J=M()");
+  const original=await graphDocument(source);
+  const plan=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:1},original,source.indexOf("Upper"),"to-const");
+  if(plan.status!=="candidate")throw Error(JSON.stringify(plan));
+  expect(await proveGeometryConstConversion(plan.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+  const changed=plan.change.proposedSource;
+  const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:2},plan.change.candidate,
+    changed.indexOf("Upper"),"to-drawable");
+  if(back.status!=="candidate")throw Error(JSON.stringify(back));
+  expect(back.change.proposedSource).toBe(source);
+  expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ });
+it("#2959 reflects private constructor inputs in two saved Module instances without exporting them",async()=>{
+ const rootId=documentIdFromHost("file:///tmp/2959-root.nui"),libraryId=documentIdFromHost("file:///tmp/2959-lib.nui");
+ const library=["nui 1","export module Pattern(turn: number, shift:number) {",
+   "namespace Draft {","point Tip=coordinate(x:shift,y:5)",
+   "const Upper:path=polar(start:Tip,angle:turn,length:10)",
+   "const Lower:path=polar(start:Upper#input#start,angle:-Upper#input#angle,length:10)","}",
+   "path Draw=from(source:Draft::Lower)","export { Draw, Shape: Draft::Lower }","}"].join("\n");
+ const source=["nui 1",'import "./2959-lib.nui" as Lib',
+   "instance I=Lib::Pattern(turn:160,shift:3)","instance J=Lib::Pattern(turn:30,shift:20)"].join("\n");
+ const compile=async(text:string)=>{
+  const graph=await buildMultiDocumentImportGraph({namespaceTransition:true,declarationContributors:[moduleDeclarationContributor],
+    root:{kind:"root-current",documentId:rootId,normalizedSource:text,sourceRevision:1},
+    loader:{async loadSavedDependency(){return {status:"loaded",snapshot:{kind:"dependency-saved",documentId:libraryId,
+      savedSourceFingerprint:savedSourceFingerprintFromHost("2959-exact-saved"),normalizedSource:library}};}}});
+  const semantics=analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true});
+  const runtime=createModuleRuntimeContext(graph,semantics);
+  const artifact=graph.nodes.get(rootId)!.artifact;
+  const compiled=compileDslDocument(text,{namespaceTransition:true,sourceRevision:1,preparsed:artifact.parsed,
+    assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:runtime,stagedRootScalarReferenceRoles:true});
+  return {semantics,runtime,compiled};
+ };
+ const {semantics,runtime,compiled}=await compile(source);
+ expect(semantics.diagnostics).toEqual([]);
+ expect(runtime.valid).toBe(true);
+ expect(compiled.diagnostics).toEqual([]);
+ if(!compiled.document)throw Error("Missing saved graph document");
+ const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+ const prepared=prepareRustEvaluation(compiled.document.elements,options);
+ expect(prepared.rustEligible).toBe(true);
+ for(const result of [await evaluatePreparedRust(prepared,rust.evaluateInput),evaluateElements(compiled.document.elements,options)]){
+   expect(result.errors).toEqual([]);
+   const points=[...result.computedGeometry.values()].filter(row=>row.name==="Draw");
+   expect(points).toHaveLength(2);
+   for(const [shift,angle] of [[3,160],[20,30]]){
+     const draw=points.find(row=>row.kind==="line"&&row.start.x===shift);
+     if(draw?.kind!=="line")throw Error("Missing per-instance geometry");
+     expect(draw.end.x).toBeCloseTo(shift+10*Math.cos(-angle*Math.PI/180),10);
+     expect(draw.end.y).toBeCloseTo(5+10*Math.sin(-angle*Math.PI/180),10);
+   }
+ }
+ const forbidden=await compile(source+"\nconst Bad:number=I.Shape#input#angle");
+ expect(forbidden.semantics.valid&&forbidden.compiled.diagnostics.every(d=>d.severity!=="error")).toBe(false);
+});
 it.each(propertyFamilies.flatMap(family=>["root","module"].map(scope=>[family,scope] as const)))(
  "#3039 preserves the concrete constructor's public numeric properties for %s %s",async(family,scope)=>{
  const body=(immutable:boolean)=>[

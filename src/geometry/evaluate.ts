@@ -630,21 +630,24 @@ export const evaluateElements = (
     for (const input of numericInputs) {
       const pending = [input.bindingId];
       const closure = new Set<string>();
-      let hasForwardPrerequisite = false;
+      let needsEarlierRelease = false;
       while (pending.length) {
         const bindingId = pending.pop()!;
         const versionId = options.bindingVersions?.versionIdsByBindingId.get(bindingId)?.at(-1);
         const version = versionId ? options.bindingVersions?.versionsById.get(versionId) : undefined;
         if (!version || !isDocumentDependencyScheduledVersion(version) || closure.has(version.id)) continue;
         closure.add(version.id);
-        hasForwardPrerequisite ||= version.sourceOrder > input.sourceOrder;
+        // A constructor's reflected argument may share the authored
+        // position with the geometry value consuming it. The exact graph
+        // edge still requires the scalar receipt before geometry release.
+        needsEarlierRelease ||= version.sourceOrder >= input.sourceOrder;
         for (const edge of activePrerequisitesByVersionId.get(version.id) ?? []) {
           if (edge.to.kind === "binding") pending.push(edge.to.id);
         }
       }
       // Keep the whole prerequisite closure together, including earlier
       // parameters: source progression may not have reached them on entry.
-      if (hasForwardPrerequisite) for (const versionId of closure) {
+      if (needsEarlierRelease) for (const versionId of closure) {
         earlyNumericDependencyVersionIds.add(versionId);
         dependencyScheduledVersionIds.add(versionId);
       }

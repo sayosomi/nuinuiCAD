@@ -499,8 +499,10 @@ const resolveAndTypecheck = ({
           type: resolution.type
         };
         resolvedTypes.push(resolvedIndex);
-        resolve(node.index, boundNames, collectionMatchBinders);
-        return node;
+        // Keep the recursively resolved index AST. A reflected numeric input
+        // lowers to a scalar reference, whose type receipt must be consumed
+        // by the very same node (not the pre-resolution authored syntax).
+        return { ...node, index: resolve(node.index, boundNames, collectionMatchBinders) };
       }
       case "recordFieldCollectionIndex": {
         const receiver = node.receiver;

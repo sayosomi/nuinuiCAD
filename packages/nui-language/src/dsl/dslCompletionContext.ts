@@ -1,3 +1,4 @@
+import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { scanScalarLiteral } from "../scalars/literalScanner";
@@ -271,11 +272,12 @@ const numberFieldCompletionContext = (
   pos: number,
   boundaryStart: number,
   parameter: DslCompletionParameter,
-  authoredGeometry?: true
+  authoredGeometry?: true,
+  directGeometryValue = false
 ): DslCompletionContext => {
   // Construction numeric operands use the shared typed call classifier. Other
   // numeric surfaces retain their existing completion boundary.
-  if (/^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
+  if (directGeometryValue || /^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
     const expressionSpan = { start: boundaryStart, end: pos };
     const property = typedGeometryPropertyCompletionContextAt(code, pos, expressionSpan, { kind: "number" }, authoredGeometry);
     if (property) return {
@@ -1010,6 +1012,30 @@ export const dslCompletionContextAt = (
   const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos, authoredGeometry);
   const geometryValueContext = geometryValueInitializerCompletionContextAt(code, pos);
   if (geometryValueContext) {
+    // A direct const constructor has the same typed argument completion
+    // roles as its drawable surface. Use the parser's exact argument spans,
+    // rather than treating every caret inside the call as its constructor head.
+    const raw=code.slice(geometryValueContext.from,geometryValueContext.to);
+    const call=parsePureGeometryConstructionInvocation(raw,geometryValueContext.declaredType,geometryValueContext.from);
+    const active=call?.parsed.invocation?.args.find(arg=>{
+      const span=arg.valueSpan.start===arg.valueSpan.end?arg.rawValueSpan??arg.valueSpan:arg.valueSpan;
+      return arg.key!==null&&pos>=span.start&&pos<=span.end;
+    });
+    if(call&&active){
+      const parameter=dslCompletionMetadataForType(call.spec.elementType).parameters.find(row=>
+        row.source==="attr"&&row.key===active.key);
+      if(parameter?.definition.kind==="number"){
+        const numeric=numberFieldCompletionContext(code,pos,Math.min(active.valueSpan.start,pos),parameter,authoredGeometry,true);
+        if(numeric)return numeric;
+      }
+      if(parameter&&(parameter.definition.kind==="reference"||parameter.definition.kind==="lineReference"||
+          parameter.definition.kind==="lineEndpointReference")){
+        const span={source:"attr" as const,key:active.key!,start:active.valueSpan.start,end:active.valueSpan.end};
+        const coordinate=dslCoordinateLiteralCompletionContext(code,pos,span,parameter);
+        if(coordinate!==undefined)return coordinate;
+        return {kind:"parameter",from:Math.min(active.valueSpan.start,pos),to:pos,parameter};
+      }
+    }
     if (authoredGeometry) {
       const reference = expressionReferenceTokenEndingAt(code, pos, { boundaryStart: geometryValueContext.from, authoredGeometry });
       if (reference?.kind === "elementProperty" && reference.authoredMemberAccess &&

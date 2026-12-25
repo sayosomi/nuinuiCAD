@@ -19,7 +19,7 @@ import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler
 import { inheritedCallLocalArgument, type TypedScalarCallExpressionNode, type TypedScalarExpression, type TypedScalarReferenceNode, type TypedScalarCollectionIndexNode, type TypedScalarGeometryPropertyReferenceNode } from "../scalars/typedExpressionAst";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
-import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { authoredConstructionInputArgument, authoredConstructionInputInterface, constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "./rootNumericConstructionInputs";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -2565,8 +2565,8 @@ const directModuleNumericInputOperandAt = (
       map.statementIndexByStatementId?.get(slot.ownerStatementId) !== slot.statementIndex ||
       moduleOwnerIndexOf(compiled.statements, slot.statementIndex) !== ownerIndex) return null;
   const producer = compiled.statements[slot.statementIndex];
-  if (producer?.kind !== "element" || producer.extractPart ||
-      namespace.scopeIndex.scopeOfStatement.get(slot.statementIndex) !== useScope) return null;
+  if(!producer||!authoredConstructionInputInterface(producer)||(producer.kind==="element"&&producer.extractPart)||
+      namespace.scopeIndex.scopeOfStatement.get(slot.statementIndex)!==useScope)return null;
   const metadata = constructionInputMetadata(producer, argument.name, compiled.sourceElementsByStatementIndex.get(slot.statementIndex));
   if (metadata.kind !== "number" || !metadata.authored || metadata.parameterKey !== slot.parameterKey ||
       !sameSpan(metadata.authored.sourceSpan, slot.authoredSpan)) return null;
@@ -2588,8 +2588,8 @@ const directModuleNumericInputOperandAt = (
     return next.kind === "resolved" ? next.declaration : null;
   };
   const declaration = resolve(parsed.reference.path);
-  if (declaration?.kind !== "geometry" || declaration.scopeId !== useScope ||
-      declaration.statementId !== slot.ownerStatementId || declaration.statementIndex !== slot.statementIndex) return null;
+  if(!declaration||!authoredConstructionInputInterface(declaration.statement)||declaration.scopeId!==useScope||
+      declaration.statementId!==slot.ownerStatementId||declaration.statementIndex!==slot.statementIndex)return null;
   return { reference: parsed.reference, range, declaration, candidateProof: (path: DslReferencePath) => resolve(path) === declaration };
 };
 
@@ -3873,16 +3873,16 @@ const rootNumericConstructionInputSpellingSiteAt = (
       read.reference.property !== null || read.reference.occurrenceIndex !== null) return null;
   const lookup = resolveSourceLexicalPathSegments(namespace, useIndex, read.reference.path);
   const declaration = lookup.segments.at(-1);
-  if (lookup.lookup.kind !== "resolved" || declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
-      declaration.statement.extractPart || map.statementIndexByStatementId?.get(declaration.statementId) !== declaration.statementIndex) return null;
+  if(lookup.lookup.kind!=="resolved"||!declaration||!authoredConstructionInputInterface(declaration.statement)||
+      declaration.statement.kind==="element"&&declaration.statement.extractPart||
+      map.statementIndexByStatementId?.get(declaration.statementId)!==declaration.statementIndex)return null;
   const metadata = constructionInputMetadata(declaration.statement, argument,
     compiled.sourceElementsByStatementIndex.get(declaration.statementIndex));
   if (metadata.kind !== "number" || !metadata.authored || metadata.authored.source !== producer.authoredSource ||
       node.bindingId !== numericConstructionInputBindingIdFor(declaration.statementId, metadata.parameterKey)) return null;
-  const attrs = declaration.statement.attrs.filter(attribute => attribute.key === argument);
-  if (attrs.length !== 1) return null;
-  const key = attrs[0]!.keyStart;
-  const declarationSpan = exactPhysicalSpan(compiled.spans, declaration.statement, { start: key, end: key + argument.length });
+  const authored=authoredConstructionInputArgument(declaration.statement,argument);
+  if(!authored)return null;
+  const declarationSpan=exactPhysicalSpan(compiled.spans,declaration.statement,authored.keySpan);
   if (declarationSpan?.sourceRevision !== source.sourceRevision || declarationSpan.segments.length !== 1 ||
       declarationSpan.segments[0]?.from !== producer.declarationRange.from ||
       declarationSpan.segments[0].to !== producer.declarationRange.to) return null;

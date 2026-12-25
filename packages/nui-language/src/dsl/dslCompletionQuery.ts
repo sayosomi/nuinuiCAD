@@ -1,3 +1,4 @@
+import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { isScalarExpressionTypeAssignable } from "../scalars/scalarAssignability";
 import { styleReadProperties } from "../model/drawingModifierInspection";
@@ -114,7 +115,7 @@ import { isPointElement } from "../model/pointAnchors";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import type { CadElement } from "../types/geometry";
 import { getParameterDefinitions, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
-import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
+import { commonArgSpecs, isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslModifierCompletionContextAt } from "./dslModifierCompletionContext";
 import { modifierConstExpectedType, modifierConstReference, modifierPropertyMetadata, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
@@ -124,7 +125,7 @@ import {
   sourceStyleDeclarationsInScope
 } from "./sourceLexicalNamespaceIndex";
 import { resolveTransformationStageSelection, type TransformationRecipe } from "./transformationRecipes";
-import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { authoredConstructionInputInterface, constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { createOrdinaryConstructionInputOwnerResolver } from "./rootNumericConstructionInputs";
 
 export type DslCompletionCandidateKind =
@@ -597,7 +598,7 @@ const sourceConstructionInputCandidates = (
   const indexedOwner = ownerToken !== ownerPathText;
   const ownerPath = parseDslReferenceToken(ownerPathText);
   const lookup = resolveSourceLexicalPath(namespace, statementIndex, ownerPath, { authoredRolePath: authoredRoles });
-  const declarations = lookup.kind === "resolved" && lookup.declaration.kind === "geometry"
+  const declarations = lookup.kind==="resolved"&&(lookup.declaration.kind==="geometry"||!indexedOwner&&lookup.declaration.kind==="typedDeclaration"&&authoredConstructionInputInterface(lookup.declaration.statement))
     ? [lookup.declaration]
       : ownerPath.segments.length === 1 && indexedOwner
       ? namespace.allDeclarations.filter((candidate) =>
@@ -610,19 +611,21 @@ const sourceConstructionInputCandidates = (
       : [];
   if (indexedOwner && declarations.length !== 1) return [];
   const declaration = declarations.length === 1 ? declarations[0] : null;
-  if (!declaration || declaration.statement.kind !== "element" || !isGeometryDeclarationCategory(declaration.statement.category)) return [];
+  const authored=authoredConstructionInputInterface(declaration?.statement);
+  if(!declaration||!authored)return [];
   if (authoredRoles && moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !==
       moduleOwnerIndexOf(compiled.statements, statementIndex)) return [];
   if (indexedOwner && (
     !isMaterializedForGroupTemplate(compiled.statements, declaration.statementIndex) ||
     moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !== moduleOwnerIndexOf(compiled.statements, statementIndex)
   )) return [];
-  const spec = constructionFor(declaration.statement.category, declaration.statement.construction);
-  if (!spec) return [];
-  const element = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex) ?? ({ type: declaration.statement.type, intermediatePoints: [] } as never);
+  const spec=authored.spec;
+  const element = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex) ?? ({ type: spec.elementType, intermediatePoints: [] } as never);
   const definitions = getParameterDefinitions(element);
   const semanticAnalysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const pure=semanticAnalysis?.geometryValuesByStatementId.get(declaration.statementId)?.construction;
   const ownerSemanticSites = [
+    ...(pure?moduleGeometryConstructionReferenceSites(pure):[]),
     ...(semanticAnalysis?.rootGeometryReferencesByStatementId.get(declaration.statementId) ?? []),
     ...(semanticAnalysis?.definitions.flatMap((definition) =>
       definition.bodyStatements.find((statement) => statement.statementId === declaration.statementId)?.geometryReferences ?? []
@@ -651,12 +654,15 @@ const sourceConstructionInputCandidates = (
       })
     ]
   );
-  const supported = [...spec.args, ...commonArgSpecs].flatMap((argument) => {
+  const supported = [...spec.args,...(authored.allowsCommonArguments?commonArgSpecs:[])].flatMap((argument) => {
     if (argument.special) return [];
     const parameterKey = argument.parameterKey ?? argument.arg;
     const definition = definitions.find((candidate) => candidate.key === parameterKey);
     const valueType = definition ? (definition.valueType ?? (definition.kind === "reference" || definition.kind === "lineEndpointReference" ? { kind: "point" as const } : definition.kind === "lineReference" ? { kind: "path" as const } : null)) : null;
-    return definition && resolvableInputKeys.has(parameterKey) &&
+    const metadata=constructionInputMetadata(declaration.statement,argument.arg,element);
+    const sameSite=metadata.kind==="geometry"&&metadata.authored&&ownerSemanticSites.some(site=>
+      resolvedSite(site)&&site.span.start===metadata.authored!.sourceSpan.start&&site.span.end===metadata.authored!.sourceSpan.end);
+    return definition && (resolvableInputKeys.has(parameterKey)||sameSite) &&
       (definition.kind === "reference" || definition.kind === "lineEndpointReference" || definition.kind === "lineReference") &&
       valueType && (valueType.kind === "point" || valueType.kind === "line" || valueType.kind === "path")
       ? [{ label: argument.arg, identity: `${declaration.statementId}:input:${argument.arg}` }]
@@ -715,11 +721,12 @@ const sourceNumericConstructionInputCandidates = (
         compiled, statementIndex, context.elementToken, context.occurrenceIndex !== undefined
       );
   const declaring = declaration?.statement;
-  if (!declaration || declaring?.kind !== "element" || !isGeometryDeclarationCategory(declaring.category)) {
+  const owner=authoredConstructionInputInterface(declaring);
+  if(!declaration||!owner){
     return memberPrefix.startsWith("input.") ? [] : null;
   }
   const element = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex);
-  const spec = constructionFor(declaring.category, declaring.construction);
+  const spec=owner.spec;
   const authored = (spec?.args ?? []).filter(argument => {
     const input = constructionInputMetadata(declaring, argument.arg, element);
     return input.kind === "number" && input.authored !== undefined;

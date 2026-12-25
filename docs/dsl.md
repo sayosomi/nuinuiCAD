@@ -323,7 +323,13 @@ the existing directional `line -> path` assignability rule, and direct
 identity-free `arcLine` path value from three point inputs. `through` defaults
 `start` and `end` to 0 and 90 degrees and fails duplicate or collinear points
 through the occurrence-owned geometry-value diagnostic channel. These remain
-source-level immutable geometry values, not drawable elements. Pure `bezier(...)`
+source-level immutable geometry values, not drawable elements. A direct pure
+construction also exposes its explicitly supplied number and single-geometry
+arguments via the same `#input#argument` syntax as a drawable. For example,
+`const Upper: path = polar(start: Tip, angle: 160, length: 10)` can be consumed
+through `Upper#input#start` and `Upper#input#angle`. These read the original
+argument expressions, not the computed shape; aliases and conditional results
+do not fabricate construction inputs. Pure `bezier(...)`
 also produces an identity-free `bezierCurve` path value using the drawable
 constructor's endpoint handles and optional ordered `intermediates` array; its runtime
 controls and length are available to existing path-compatible consumers. Pure

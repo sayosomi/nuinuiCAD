@@ -1,14 +1,14 @@
+import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
 import { projectAuthoredConstructionInput, type ScalarExpressionAst } from "../scalars/expressionAst";
 import type { AdditionalRecordScalarPropertyResolution, RecordScalarPropertyIssue } from "../scalars/recordScalarLowering";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionResolvedGeometryProperty } from "../scalars/typedExpressionAst";
 import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
-import type { ScopeId } from "../scalars/lexicalScopeIndex";
 import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAnalysis";
 import { dslValueTypeForParameterDefinition,getParameterDefinitions } from "../parameters/parameterDefinitions";
-import { parameterKeyForArg } from "./dslConstructions";
+import { parameterKeyForArg, type DslConstructionSpec } from "./dslConstructions";
 import type { CadElement } from "../types/geometry";
-import { constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
+import { geometryConstInitializerType, authoredConstructionInputInterface, ordinaryConstructionInputScopeResolver, constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
 import { indexedForGroupTemplateDeclarationsAt } from "./moduleSemanticAnalysis";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -26,47 +26,7 @@ export const createOrdinaryConstructionInputOwnerResolver = (
   namespace: SourceLexicalNamespaceIndex,
   authoredRolePath?: true
 ) => {
-  const { scopeIndex } = namespace;
-  const rootScopeId = scopeIndex.rootScopeId;
-  type InputScope = { frameId: ScopeId | null; conditional: boolean };
-  const inputScopeById = new Map<ScopeId, InputScope | null>([[rootScopeId, { frameId: null, conditional: false }]]);
-  const inputScopeFor = (statementIndex: number) => {
-    const scopeId = scopeIndex.scopeOfStatement.get(statementIndex);
-    if (scopeId === undefined) return null;
-    const pending: { id: ScopeId; startsFrame: boolean; startsCondition: boolean }[] = [];
-    let candidate: ScopeId | null = scopeId;
-    let scopeInfo: InputScope | null = null;
-    while (candidate !== null) {
-      const cached = inputScopeById.get(candidate);
-      if (cached !== undefined) {
-        scopeInfo = cached;
-        break;
-      }
-      const scope = scopeIndex.scopes.get(candidate);
-      if (scope?.kind !== "namespace" && scope?.kind !== "forGroup" &&
-          scope?.kind !== "then" && scope?.kind !== "else" && scope?.kind !== "example") {
-        inputScopeById.set(candidate, null);
-        break;
-      }
-      pending.push({
-        id: candidate,
-        startsFrame: scope.kind === "forGroup",
-        startsCondition: scope.kind === "then" || scope.kind === "else"
-      });
-      candidate = scope.parentId;
-    }
-    // A group or loop in a separate Module, layout, or extract scope may
-    // not enter this document-owned lane through an ordinary inner scope.
-    for (let index = pending.length - 1; index >= 0; index--) {
-      const { id, startsFrame, startsCondition } = pending[index]!;
-      if (scopeInfo && (startsFrame || startsCondition)) scopeInfo = {
-        frameId: startsFrame ? id : scopeInfo.frameId,
-        conditional: startsCondition || scopeInfo.conditional
-      };
-      inputScopeById.set(id, scopeInfo);
-    }
-    return scopeInfo ? { scopeId, ...scopeInfo } : null;
-  };
+  const inputScopeFor=ordinaryConstructionInputScopeResolver(namespace);
   return (elementName: string, indexed: boolean, index: number) => {
     const use = inputScopeFor(index);
     if (!use || (indexed && use.frameId !== null)) return null;
@@ -76,7 +36,8 @@ export const createOrdinaryConstructionInputOwnerResolver = (
       ? indexedForGroupTemplateDeclarationsAt(namespace, statements, index, elementName, null).declarations
       : [];
     const declaration = lookup.kind === "resolved" ? lookup.declaration : candidates.length === 1 ? candidates[0] : undefined;
-    if (!declaration || declaration.kind !== "geometry") return null;
+    if (!declaration || !(declaration.kind==="geometry"||
+      !indexed&&declaration.kind==="typedDeclaration"&&authoredConstructionInputInterface(declaration.statement))) return null;
     const owner = inputScopeFor(declaration.statementIndex);
     if (!owner || (indexed ? owner.frameId === null : owner.frameId !== use.frameId)) return null;
     return { declaration, ownerScopeId: owner.scopeId, frameId: owner.frameId, conditional: owner.conditional };
@@ -184,7 +145,7 @@ export const rootNumericConstructionInputs = ({
     };
     if (ast) visit(ast);
   };
-  const isScalarConst = (statement: DslStatement | undefined): statement is Extract<DslStatement, { kind: "typedDeclaration" }> =>
+  const isScalarConst = (statement: DslStatement | undefined): boolean =>
     statement?.kind === "typedDeclaration" && scalarExpressionTypeOfDslValueType(statement.valueType) !== null;
 
   statements.forEach((statement, index) => {
@@ -202,14 +163,50 @@ export const rootNumericConstructionInputs = ({
         scalarExpressionTypeOfDslValueType(dslValueTypeForParameterDefinition(definition))!==null
       ).map(definition=>definition.key));
       for(const attr of candidates)if(scalarKeys.has(parameterKeyForArg(element.type,attr.key)))recognize(attr.value,index,attr.valueStart);
-    } else if (isScalarConst(statement)) {
+    } else if (statement.kind==="typedDeclaration"&&isScalarConst(statement)) {
       recognize(statement.initializer, index, statement.payloadSpans.initializer?.start);
+    } else {
+      const type=geometryConstInitializerType(statement);
+      if(!type||statement.kind!=="typedDeclaration"||!statement.payloadSpans.initializer||
+         !statement.initializer.includes(inputMarker))return;
+      const raw=statement.initializer, offset=statement.payloadSpans.initializer.start;
+      const inspectArguments=(spec:DslConstructionSpec,args:readonly {name:string;source:string;sourceSpan:{start:number;end:number}}[])=>{
+        const scalarKeys=new Set(getParameterDefinitions({type:spec.elementType,intermediatePoints:[]} as never)
+          .filter(definition=>scalarExpressionTypeOfDslValueType(dslValueTypeForParameterDefinition(definition))!==null)
+          .map(definition=>definition.key));
+        for(const arg of args)if(scalarKeys.has(parameterKeyForArg(spec.elementType,arg.name)))
+          recognize(arg.source,index,arg.sourceSpan.start);
+      };
+      const direct=authoredConstructionInputInterface(statement);
+      if(direct){inspectArguments(direct.spec,direct.authoredArguments);return;}
+      const inspectConstruction=(text:string,start:number)=>{
+        const call=parsePureGeometryConstructionInvocation(text,type,start);
+        if(!call?.parsed.invocation||call.parsed.diagnostics.length)return;
+        inspectArguments(call.spec,call.parsed.invocation.args.flatMap(arg=>arg.key?
+          [{name:arg.key,source:arg.value,sourceSpan:arg.valueSpan}]:[]));
+      };
+      // The same pure call parser handles each selected value expression;
+      // the containing conditional/alias has no input interface of its own.
+      const {ast}=parseScalarExpression(raw,{start:0,end:raw.length},{
+        allowOpaqueNamedCalls:true,allowPointOffsetPair:type==="point",rolePostfix:stagedRootScalarReferenceRoles});
+      const scalar=(node:ScalarExpressionAst)=>recognize(raw.slice(node.span.start,node.span.end),index,offset+node.span.start);
+      const walk=(node:ScalarExpressionAst):void=>{
+        switch(node.kind){
+          case "call":inspectConstruction(raw.slice(node.span.start,node.span.end),offset+node.span.start);break;
+          case "group":walk(node.expression);break;
+          case "valueIf":scalar(node.condition);walk(node.thenBranch);if(node.elseBranch)walk(node.elseBranch);break;
+          case "valueMatch":scalar(node.scrutinee);for(const arm of node.arms)walk(arm.expression);break;
+          case "binary":if(node.operator==="??"){walk(node.left);walk(node.right);}break;
+          case "pointOffset":scalar(node.dx);scalar(node.dy);break;
+        }
+      };
+      if(ast)walk(ast);
     }
   });
 
   const ownerAt = ({ statementIndex, node }: PropertySite) => {
     const statement = statements[statementIndex];
-    if (statement?.kind !== "element" && !isScalarConst(statement)) return null;
+    if (statement?.kind !== "element" && !isScalarConst(statement)&&!geometryConstInitializerType(statement)) return null;
     return resolve(node.elementName, node.property, node.occurrenceIndex !== undefined, statementIndex);
   };
   const bindingFor = (owner: ReturnType<typeof resolve>) => {
@@ -219,7 +216,7 @@ export const rootNumericConstructionInputs = ({
   };
   const resolveUnindexedSlot = (elementName: string, property: string, statementIndex: number) => {
     const statement = statements[statementIndex];
-    if (statement?.kind !== "element" && !isScalarConst(statement)) return null;
+    if (statement?.kind !== "element" && !isScalarConst(statement)&&!geometryConstInitializerType(statement)) return null;
     const owner = resolve(elementName, property, false, statementIndex);
     const bindingId = bindingFor(owner);
     if (!bindingId || owner?.metadata.kind !== "number" || !owner.metadata.authored) return null;
@@ -285,7 +282,7 @@ export const rootNumericConstructionInputs = ({
   const nextOrder = new Map<number, number>();
   const bindings = [...bindingSeeds.values()].sort((a, b) => a.statementIndex - b.statementIndex || a.sourceOrder - b.sourceOrder)
     .map(seed => {
-      const sourceOrder = nextOrder.get(seed.statementIndex) ?? 0;
+      const sourceOrder = nextOrder.get(seed.statementIndex) ?? (statements[seed.statementIndex]?.kind==="typedDeclaration"?1:0);
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
