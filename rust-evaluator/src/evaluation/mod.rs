@@ -3069,6 +3069,13 @@ fn execute_transformation_recipes_selected(
                             .and_then(Value::as_str)
                             .and_then(|owner| scope.get(owner))
                         {
+                            if state
+                                .completed_transformation_targets
+                                .get(&recipe_index)
+                                .is_some_and(|done| done.contains(id))
+                            {
+                                continue;
+                            }
                             if let Some(geometry) = state.computed_geometry.get(id).cloned() {
                                 let key = transformation_stage_key(id, &[prefix.to_owned()]);
                                 if let Some(journal) = state.schedule_journal.as_mut() {

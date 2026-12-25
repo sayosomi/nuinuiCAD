@@ -54,35 +54,54 @@ export const nativeTransformationCensus=(input:{
   };
   for(const [index,recipe] of recipes.entries()){
     const plan=plans[index]!;
-    for(const target of recipe.targets){
-      const generatedRows=rowsByTemplate.get(target.ownerId);
-      const selected=target.occurrenceIndex!==undefined?generatedRows?.[Number(target.occurrenceIndex)]:undefined;
-      if(target.occurrenceIndex!==undefined&&!selected)return {status:"unsupported" as const};
-      if(selected&&recipe.stageName&&generatedRows){
-        // A scoped occurrence that isn't selected still publishes its own
-        // unchanged prefix. This is distinct from executing a recipe or
-        // skipping a conditional guard. Multi-target indexed scopes require
-        // a coupled frame join rather than treating each target independently.
-        if(recipe.targets.length!==1)return {status:"unsupported" as const};
-        for(const row of generatedRows){
-          if(row.generatedElementId===selected.generatedElementId||!enabled.has(row.generatedElementId))continue;
-          const identity=key(recipe.id,target.ownerId,row.generatedElementId,[],target.endpointKey??null);
-          const checkpoint=transformationStageKey(row.generatedElementId,undefined,[recipe.stageName]);
-          expectedPrefixes.set(identity,checkpoint);stageOwners.set(checkpoint,row.generatedElementId);
+    const indexed=recipe.targets.some(target=>target.occurrenceIndex!==undefined);
+    const targets=recipe.targets.map(target=>{
+      const rows=rowsByTemplate.get(target.ownerId);
+      const selected=target.occurrenceIndex!==undefined?rows?.[Number(target.occurrenceIndex)]:undefined;
+      return {target,rows,selected};
+    });
+    if(targets.some(({target,selected})=>target.occurrenceIndex!==undefined&&!selected))return {status:"unsupported" as const};
+    const register=(target:typeof recipe.targets[number],runtimeId:string)=>{
+      if(!enabled.has(runtimeId))return true;
+      const status=guardFor(recipe,runtimeId);
+      if(!status)return false;
+      const identity=key(recipe.id,target.ownerId,runtimeId,target.stagePath,target.endpointKey??null);
+      if(expected.has(identity))return false;
+      const paths=plan.outputStages.filter(stage=>stage.ownerId===target.ownerId&&stage.occurrenceIndex===target.occurrenceIndex&&
+        !(stage.stagePath.length===1&&stage.stagePath[0]==="final"));
+      const keys=paths.map(stage=>transformationStageKey(runtimeId,undefined,stage.stagePath));
+      expected.set(identity,{status,keys});
+      for(const checkpoint of keys)stageOwners.set(checkpoint,runtimeId);
+      return true;
+    };
+    if(indexed&&recipe.stageName&&targets.every(target=>target.rows)){
+      // The scheduler admits the whole recipe within a current occurrence
+      // scope, or publishes an unchanged prefix for every scoped target.
+      // Match the tuple of compiler-owned runtime occurrences, not each
+      // indexed target's selected ordinal in isolation.
+      const frameKey=(row:ForGroupGeneratedRow)=>JSON.stringify(row.occurrencePath);
+      const frames=new Map<string,Map<string,ForGroupGeneratedRow>>();
+      for(const {target,rows} of targets)for(const row of rows!){
+        const key=frameKey(row),scope=frames.get(key)??new Map();
+        scope.set(target.ownerId,row);frames.set(key,scope);
+      }
+      if([...frames.values()].some(scope=>targets.some(({target})=>!scope.has(target.ownerId))))return {status:"unsupported" as const};
+      for(const scope of frames.values()){
+        const noop=targets.some(({target,selected})=>selected&&scope.get(target.ownerId)!.generatedElementId!==selected.generatedElementId);
+        for(const {target} of targets){
+          const row=scope.get(target.ownerId)!;
+          if(!enabled.has(row.generatedElementId))continue;
+          if(noop){
+            const identity=key(recipe.id,target.ownerId,row.generatedElementId,[],target.endpointKey??null);
+            const checkpoint=transformationStageKey(row.generatedElementId,undefined,[recipe.stageName]);
+            expectedPrefixes.set(identity,checkpoint);stageOwners.set(checkpoint,row.generatedElementId);
+          }else if(!register(target,row.generatedElementId))return {status:"unsupported" as const};
         }
       }
-      const owners=selected?[selected.generatedElementId]:generatedRows?.map(row=>row.generatedElementId)??[target.ownerId];
-      for(const runtimeId of owners){
-        if(!enabled.has(runtimeId))continue;
-        const status=guardFor(recipe,runtimeId);
-        if(!status)return {status:"unsupported" as const};
-        const identity=key(recipe.id,target.ownerId,runtimeId,target.stagePath,target.endpointKey??null);
-        if(expected.has(identity))return {status:"unsupported" as const};
-        const paths=plan.outputStages.filter(stage=>stage.ownerId===target.ownerId&&stage.occurrenceIndex===target.occurrenceIndex&&
-          !(stage.stagePath.length===1&&stage.stagePath[0]==="final"));
-        const keys=paths.map(stage=>transformationStageKey(runtimeId,undefined,stage.stagePath));
-        expected.set(identity,{status,keys});
-        for(const checkpoint of keys)stageOwners.set(checkpoint,runtimeId);
+    }else{
+      for(const {target,rows,selected} of targets){
+        const owners=selected?[selected.generatedElementId]:rows?.map(row=>row.generatedElementId)??[target.ownerId];
+        for(const runtimeId of owners)if(!register(target,runtimeId))return {status:"unsupported" as const};
       }
     }
   }

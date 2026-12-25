@@ -1202,6 +1202,12 @@ it.each(["stage","mirror","instance"] as const)("#2948 retains the independent %
 });
 
 it.each([
+  ["const seed:point=coordinate(x:1,y:2)","const side:choice(left,right)=@right","for i in range(min:0,max:1,step:1) carry prev:point=seed {"," next prev=match side { @left => coordinate(x:1/0,y:9) @right => coordinate(x:i,y:8) }","}","point Q=from(source:prev)"],
+  ["point Seed=coordinate(x:0,y:0)","for i in range(min:0,max:2,step:1) carry last:point=Seed {"," point P=coordinate(x:i,y:0)"," next last=last","}","point Out=from(source:last)"],
+  ["for i in range(min:0,max:2,step:1) {"," line L=segment(start:(i*100,0),end:(i*100+10,0))"," line K=segment(start:(i*100,20),end:(i*100+10,20))"," move [L[1],K[1]](from:(0,0),to:(0,10))","}"],
+  ["module M(dx:number) {"," point P=coordinate(x:dx,y:0)"," export { P }","}","for i in range(min:0,max:2,step:1) {"," instance One=M(dx:i)","}"],
+  ["module M(dx:number) {"," const C:number=dx*2"," point P=coordinate(x:C,y:0)"," export { P }","}","for i in range(min:0,max:2,step:1) {"," for j in range(min:0,max:i,step:1) {","  instance One=M(dx:i*10+j)"," }","}"],
+  ["for i in range(min:0,max:2,step:1) {"," line L=segment(start:(i*100,0),end:(i*100+10,0))"," line K=segment(start:(i*100,20),end:(i*100+10,20))"," move [L[1],K[2]](from:(0,0),to:(0,10))","}"],
   ['const Thread:string="#6F2F00"',"style Ink {"," fill: Thread,","}","for i in range(min:0,max:1,step:1) {"," line Edge[Ink]=segment(start:(0,i),end:(20,i))","}","style Derived {",' color: Edge[1]#style#fill ?? "#000000",',"}","line Relay[Derived]=segment(start:(0,3),end:(20,3))"],
   ["for i in range(min:1,max:3,step:1) carry sum:number=0 {"," const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"],
   ["for i in range(min:1,max:3,step:1) {"," const K:number=i*2"," for j in range(min:0,max:K,step:1) {"," point P=coordinate(x:i,y:j)"," }","}"],

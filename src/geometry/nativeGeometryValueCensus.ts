@@ -1,3 +1,4 @@
+import type { nativeGeometryCarryCensus } from "./nativeGeometryCarryCensus";
 import {geometryValueControllerId,scopedTypedDependencyControllerId,geometryValueOccurrenceKey,type GeometryValueOccurrence} from "@nuinuicad/nui-language";
 import type {EvaluateDocumentInput} from "./rustEvaluationInput";
 import type {NativeScheduleReceipt} from "../node/nativeScheduleReceipt";
@@ -46,7 +47,7 @@ export const nativeGeometryControllerSelections=(input:EvaluateDocumentInput,rec
 export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:NativeScheduleReceipt,
   ledger:NonNullable<ReturnType<typeof nativeFrameLedger>>,demanded:ReadonlySet<GeometryKey>,
   inactiveInstancePaths:readonly (readonly string[])[],environment:ScalarEvaluationEnvironment,
-  frameDemand:ReadonlySet<string>)=>{
+  frameDemand:ReadonlySet<string>,carryConstructions:Extract<ReturnType<typeof nativeGeometryCarryCensus>,{status:"matched"}>["constructions"])=>{
   const program=new Map((input.geometryValueProgram??[]).map(entry=>[geometryValueOccurrenceKey(entry.occurrence),entry]));
   if(program.size!==(input.geometryValueProgram?.length??0))return {status:"mismatch" as const};
   const captures=nativeGeometryCollectionCaptures(input,receipt,ledger,environment);
@@ -56,6 +57,12 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
     program.set(key,{sourceStatementId:target.occurrence.sourceStatementId,sourceStatementIndex:-1,
       declaredInterfaceType:target.declaredInterfaceType,occurrence:target.occurrence,executionPosition:target.executionPosition,
       construction:target.program,lazy:true});
+  }
+  for(const [key,{target,sourceOrder}] of carryConstructions){
+    if(program.has(key))return {status:"mismatch" as const};
+    program.set(key,{sourceStatementId:target.sourceStatementId,sourceStatementIndex:target.sourceStatementIndex,
+      declaredInterfaceType:target.geometryType,occurrence:target.occurrence,executionPosition:sourceOrder,
+      construction:target.construction,lazy:true});
   }
   const completeDemand=new Set([...demanded,...captures.demanded.keys()]);
   // Iteration preparation materializes compiler-mapped members before the
@@ -141,6 +148,15 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
     const controls=pendingControls.get(controlKey)??new Map<string,string>(),used=new Set<string>();
     if(!controlsComplete(node,event.path,controls,used)||used.size!==controls.size)return {status:"mismatch" as const};
     pendingControls.delete(controlKey);
+    const carry=carryConstructions.get(key);
+    if(carry){
+      if(event.phase!=="evaluated"||event.invocationId===null||event.ordinal===null)return {status:"mismatch" as const};
+      const frame=frameKey(event.invocationId,event.ordinal,key);
+      if(!carry.frames.has(frame)||evaluatedFrames.has(frame)||event.status!=="value")return {status:"mismatch" as const};
+      // Embedded next-value constructions are transient compiler-owned
+      // carry inputs, not public document geometry values.
+      evaluatedFrames.add(frame);continue;
+    }
     if(event.phase==="evaluated"){
       evaluated.add(key);
       if(event.invocationId!==null&&event.ordinal!==null)evaluatedFrames.add(frameKey(event.invocationId,event.ordinal,key));
@@ -162,7 +178,7 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
       }
     }
   }
-  if([...frameDemand].some(key=>!evaluatedFrames.has(key)))return {status:"mismatch" as const};
+  if([...frameDemand,...[...carryConstructions.values()].flatMap(carry=>[...carry.frames])].some(key=>!evaluatedFrames.has(key)))return {status:"mismatch" as const};
   // An eager/root or actually reached lazy owner, not an arbitrary extra
   // published row. Frame-local demand is independently derived by the caller.
   if([...values.keys()].some(key=>!completeDemand.has(key as GeometryKey)))return {status:"unsupported" as const};

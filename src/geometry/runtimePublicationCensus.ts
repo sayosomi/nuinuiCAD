@@ -16,6 +16,7 @@ import { nativeScalarCollectionCaptures } from "./nativeScalarCollectionCaptures
 import { nativeModuleParameterCensus } from "./nativeModuleParameterCensus";
 import { nativeTransformationCensus } from "./nativeTransformationCensus";
 import { nativeGeometryValueCensus, nativeGeometryControllerSelections } from "./nativeGeometryValueCensus";
+import { nativeGeometryCarryCensus } from "./nativeGeometryCarryCensus";
 import { nativeFrameLedger } from "./nativeFrameLedger";
 import type { NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
 import { runtimeRangePublicationCensus } from "./runtimeRangePublicationCensus";
@@ -352,7 +353,9 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
           }
         }
       }
-      runtimeValueCensus=nativeGeometryValueCensus(input,scheduleReceipt,ledger,demanded,inactiveInstancePaths,controlEnvironment,frameDemand);
+      const carryCensus=nativeGeometryCarryCensus(input,scheduleReceipt,ledger,range?.rows??[],native,controlEnvironment);
+      if(typeof carryCensus==="string")return {status:carryCensus==="unsupported"?"unsupported-runtime-control":"ambiguous-compiler-publication"};
+      runtimeValueCensus=nativeGeometryValueCensus(input,scheduleReceipt,ledger,demanded,inactiveInstancePaths,controlEnvironment,frameDemand,carryCensus.constructions);
       if(runtimeValueCensus.status!=="matched")return {status:runtimeValueCensus.status==="unsupported"?"unsupported-runtime-control":"ambiguous-compiler-publication"};
     }
     // The graph owns recorded checkpoints. The root final alias is served

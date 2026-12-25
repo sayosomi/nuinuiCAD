@@ -26,7 +26,7 @@ export const runtimeRangePublicationCensus=(input:EvaluateDocumentInput,native:E
   const loops=elements.filter((element):element is ForGroupElement=>element.type==="forGroup");
   const unsupported={status:"unsupported" as const};
   if(loops.some(loop=>!ledger&&loop.carries?.length||loop.iterationSource&&!loop.iterationSourceValueId)||
-    elements.some(element=>templates.has(element.id)&&(element.type==="moduleInstance"||!ledger&&element.type==="symmetricCopyLine")))return unsupported;
+    elements.some(element=>templates.has(element.id)&&!ledger&&(element.type==="moduleInstance"||element.type==="symmetricCopyLine")))return unsupported;
   const generated=new Map<string,CadElement>();
   const frameByElementId=new Map<string,{runtimeForGroupId:string;ordinal:number}>();
   const rows:ForGroupGeneratedRow[]=[];

@@ -273,3 +273,55 @@ it.each(["localScalar","geometryControl","generatedOrder","prefix"] as const)("#
     }
   }finally{process.dispose();}
 });
+
+it("#3046 rejects coincident geometry carry seed substitution and earlier-frame borrowing",async()=>{
+  const source=["nui 1","point A=coordinate(x:99,y:0)","point B=coordinate(x:99,y:0)",
+    "for i in range(min:1,max:3,step:1) carry prev:point=A {"," const Snapshot:point=prev",
+    " point P=coordinate(x:0,y:2)"," point Q=from(source:Snapshot)"," next prev=P","}"].join("\n");
+  const compiled=compileFreshCanonicalText(source,true);
+  if(!compiled.doc||!isLastGoodDslDocument(compiled.doc))throw Error(JSON.stringify(compiled.diagnostics));
+  const prepared=prepareRustEvaluation(compiled.doc.document.elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),journal=wire.scheduleReceipt!;
+    const decoded=inspectRuntimePublication(wire.payload as EvaluationPayload);
+    if(decoded.status!=="decoded")throw Error(decoded.status);
+    const census=(receipt:typeof journal)=>nativeRuntimePublicationCensus(compiled.doc!,prepared,decoded.result,undefined,true,receipt);
+    expect(census(journal).status).toBe("static-census");
+    const seed=structuredClone(journal);
+    const seedEvent=seed.events.find(event=>event.kind==="typedCarry"&&event.carryType==="geometry"&&event.phase==="seed");
+    if(seedEvent?.kind!=="typedCarry")throw Error("missing geometry carry seed");
+    const b=prepared.input.elements.find(element=>element.name==="B")!;
+    (seedEvent.values[0]!.target as {statementId:string}).statementId=b.id;
+    expect(parseNativeScheduleReceipt(seed)).toBeDefined();
+    expect(census(seed).status).not.toBe("static-census");
+    const borrowed=structuredClone(journal);
+    const commits=borrowed.events.flatMap(event=>event.kind==="typedCarry"&&event.carryType==="geometry"&&event.phase==="commit"?[event]:[]);
+    (commits[1]!.values[0]!.target as {statementId:string}).statementId=(commits[0]!.values[0]!.target as {statementId:string}).statementId;
+    expect(parseNativeScheduleReceipt(borrowed)).toBeDefined();
+    expect(census(borrowed).status).not.toBe("static-census");
+  }finally{process.dispose();}
+});
+
+it("#3046 independently requires every selected transient carry construction",async()=>{
+  const source=["nui 1","const seed:point=coordinate(x:1,y:2)","const side:choice(left,right)=@right",
+    "for i in range(min:0,max:1,step:1) carry prev:point=seed {",
+    " next prev=match side { @left => coordinate(x:1/0,y:9) @right => coordinate(x:i,y:8) }","}",
+    "point Q=from(source:prev)"].join("\n");
+  const compiled=compileFreshCanonicalText(source,true);
+  if(!compiled.doc||!isLastGoodDslDocument(compiled.doc))throw Error(JSON.stringify(compiled.diagnostics));
+  const prepared=prepareRustEvaluation(compiled.doc.document.elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),journal=wire.scheduleReceipt!;
+    const decoded=inspectRuntimePublication(wire.payload as EvaluationPayload);
+    if(decoded.status!=="decoded")throw Error(decoded.status);
+    const census=(receipt:typeof journal)=>nativeRuntimePublicationCensus(compiled.doc!,prepared,decoded.result,undefined,true,receipt);
+    expect(census(journal).status).toBe("static-census");
+    const events=journal.events.filter(event=>event.kind==="geometryValue"&&event.invocationId!==null);
+    expect(events).toHaveLength(2);
+    const omission={...journal,events:journal.events.filter(event=>event!==events[1])};
+    expect(parseNativeScheduleReceipt(omission)).toBeDefined();
+    expect(census(omission).status).not.toBe("static-census");
+  }finally{process.dispose();}
+});
