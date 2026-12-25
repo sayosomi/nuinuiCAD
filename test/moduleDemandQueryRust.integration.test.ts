@@ -1,4 +1,5 @@
-import {queryDslLocalRangeInspectionSite} from "@nuinuicad/nui-language";
+import {queryDslLocalModuleRangeConstInstances,queryDslLocalRangeInspectionSite} from "@nuinuicad/nui-language";
+import {parseModuleLoopInspectionBatchSelector} from "../src/scalars/localLoopInspectionPayload";
 import {localLoopInspectionSelectorFor} from "../src/scalars/localLoopInspectionCapture";
 import {createLanguageAnalysisSession} from "../vscode-extension/src/languageAnalysisSession";
 import {createNuiRuntimeEvaluationService} from "../vscode-extension/src/runtimeEvaluationService";
@@ -188,5 +189,139 @@ it("#2941 existing Source inspection can demand just a selected local range scal
    const result=await service.evaluateCurrent({...request,localLoopInspection:{caret,selector}});
    expect(result?.evaluation.localLoopInspectionResult?.rows.map(row=>row.value)).toEqual([{kind:"number",value:12},{kind:"number",value:13}]);
    expect(result?.evaluation.errors).toEqual([]);
+   if(selector.selected.kind!=="const-name"&&selector.selected.kind!=="const-expression")throw Error("expected selected local const");
+   const reference=evaluateElements(compiled.document.elements,{...buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}),
+      localLoopInspectionSelector:selector,calculationOnlyQueryEndpointId:`binding:${selector.selected.bindingId}`});
+   expect(reference.localLoopInspectionResult?.rows.map(row=>row.value)).toEqual([{kind:"number",value:12},{kind:"number",value:13}]);
+   expect(reference.errors).toEqual([]);
  }finally{service.dispose();}
+});
+
+
+it("#2941 a failing additional Reveal does not invalidate the ordinary frame or choose an ambiguous instance",async()=>{
+ const source=`nui 1
+module M(x:number,bad:number){
+ point P=coordinate(x:x,y:0)
+ point Broken=coordinate(x:bad,y:0)
+ export {P,Broken}
+}
+instance I=M(x:3,bad:1/0)
+point Read=offset(from:I.P,dx:1,dy:0)`;
+ const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+ const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+ const marked={...compiled,moduleMaterialization:{...compiled.moduleMaterialization!,calculationOnlyInstanceIds:new Set([id("I")])}};
+ const base=buildEvaluationOptions({compiledDocument:marked,evaluationLimitIndex:marked.document.evaluationLimitIndex});
+ const ordinary=()=>evaluatePreparedRust(prepareRustEvaluation(elements,base),rust.evaluateInput);
+ const before=await ordinary();expect(before.computedGeometry.get(id("Read"))).toMatchObject({kind:"point",x:4,y:0});
+ const selected=queryDslCanvasRevealSourceTarget({compiled:marked,source:{normalizedSource:source,sourceRevision:marked.spans.sourceMap.sourceRevision},position:source.indexOf("Broken=coordinate")+1});
+ if(selected.status!=="resolved")throw Error("expected current target");
+ expect(await resolveCalculationOnlyReveal(marked,selected.target,rust.evaluateInput,()=>true)).toEqual({status:"unavailable"});
+ const after=await ordinary();expect(after.computedGeometry).toEqual(before.computedGeometry);expect(after.errors).toEqual([]);
+ const multipleSource=source+"\ninstance J=M(x:8,bad:1/0)";
+ const many=compileFreshCanonicalText(multipleSource,true,true).doc;if(!isLastGoodDslDocument(many))throw Error("invalid fixture");
+ many.moduleMaterialization!.calculationOnlyInstanceIds=new Set(many.document.elements.filter(element=>element.name==="I"||element.name==="J").map(element=>element.id));
+ const ambiguous=queryDslCanvasRevealSourceTarget({compiled:many,source:{normalizedSource:multipleSource,sourceRevision:many.spans.sourceMap.sourceRevision},position:multipleSource.indexOf("P=coordinate")+1});
+ if(ambiguous.status!=="resolved")return; // the existing Source selector may reject ambiguity before projection.
+ let calls=0;
+ expect(await resolveCalculationOnlyReveal(many,ambiguous.target,async input=>{calls++;return rust.evaluateInput(input)},()=>true)).toEqual({status:"ordinary"});
+ expect(calls).toBe(0);
+});
+
+it.each([
+  {count:0}, {count:1}, {count:2}, {count:2, binder:true}, {count:1, generated:true}, {count:2, generated:true}
+])("#2941 Source batch retains actual rows %#", async ({count, binder, generated}) => {
+  const source = `nui 1
+module Mark(tag:number,bad:number){
+ for i in range(min:5,max:6,step:1){
+  const selected:number=i+tag*10+7
+  point P=coordinate(x:selected,y:0)
+  point Unused=coordinate(x:bad,y:0)
+ }
+}
+instance One=Mark(tag:3,bad:${count ? "1/0" : "0"})
+${generated ? "for j in range(min:1,max:2,step:1){\n instance Two=Mark(tag:j,bad:0)\n}" :
+  `instance Two=Mark(tag:1,bad:${count === 2 ? "1/0" : "0"})`}`;
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  expect(compiled.diagnostics).toEqual([]);
+  const caret = binder ? {line:2,character:5} : {line:3, character:9};
+  const sites = queryDslLocalModuleRangeConstInstances(compiled, caret)!;
+  const selector = parseModuleLoopInspectionBatchSelector({
+    kind:"module-instances", instances:sites.map(localLoopInspectionSelectorFor)
+  })!;
+  expect(selector.instances).toHaveLength(2);
+  const ids = selector.instances.map(instance => instance.moduleInstanceId);
+  if (count) compiled.moduleMaterialization!.calculationOnlyInstanceIds = new Set(ids.slice(0, count));
+  let calls = 0;
+  let current = true;
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner:{get:()=>({request:(input:Parameters<typeof rust.evaluateInput>[0])=>{
+      calls++;
+      return rust.evaluateInput(input);
+    }})} as never, isDocumentCurrent:()=>current
+  });
+  const base = {documentKey:"file:///batch.nui",documentVersion:1,
+    source:{sourceRevision:session.getSourceRevision(),normalizedSource:source},session};
+  const request = {...base,moduleLoopInspection:{caret,selector}};
+  try {
+    if (generated && count === 2) {
+      // No partial direct result or speculative outer-frame evaluation.
+      expect(await service.evaluateCurrent(request)).toBeUndefined();
+      expect(calls).toBe(0);
+      return;
+    }
+    const expected = binder ? [[5,6],[5,6]] : [[42,43],generated ? [22,23,32,33] : [22,23]];
+    const pending = service.evaluateCurrent(request);
+    let cancelled = false;
+    const joined = service.evaluateCurrent({...request,isCancelled:()=>cancelled});
+    cancelled = true;
+    const result = await pending;
+    expect(await joined).toBeUndefined();
+    expect(result?.source).toBe("rust");
+    expect(result?.evaluation.moduleLoopInspectionBatchResult?.results.map(child =>
+      child.rows.map(row => row.value.value))).toEqual(expected);
+    expect(result?.evaluation.errors).toEqual([]);
+    expect([...result!.evaluation.computedScalarBindingVersions?.values() ?? []]
+      .some(version => version.status === "poisoned")).toBe(false);
+    expect(await service.evaluateCurrent(request)).toBe(result);
+    expect(calls).toBe(1);
+
+    const elements = compiled.document.elements;
+    const calculationOnlyQueryEndpointIds = selector.instances.slice(0,count).map(instance =>
+      instance.selected.kind === "binder" ? `element:${instance.ownerElementId}` : `binding:${instance.selected.bindingId}`);
+    const options = {...buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}),
+      moduleLoopInspectionBatchSelector:selector, calculationOnlyQueryEndpointIds};
+    const reference = evaluateElements(elements,options);
+    expect(reference.moduleLoopInspectionBatchResult?.results.map(child =>
+      child.rows.map(row => row.value.value))).toEqual(expected);
+    expect(reference.errors).toEqual([]);
+    expect([...reference.computedScalarBindingVersions?.values() ?? []]
+      .some(version => version.status === "poisoned")).toBe(false);
+    if (count !== 2 || binder) return;
+
+    const forged = {...selector,instances:[...selector.instances].reverse()};
+    expect(await service.evaluateCurrent({...base,moduleLoopInspection:{caret,selector:forged}})).toBeUndefined();
+    expect(await service.evaluateCurrent({...request,calculationOnlyQueryEndpointId:calculationOnlyQueryEndpointIds[0]})).toBeUndefined();
+    expect(calls).toBe(1);
+    const ordinary = await service.evaluateCurrent(base);
+    expect(ordinary?.source).toBe("rust");
+    expect(ordinary?.evaluation.moduleLoopInspectionBatchResult).toBeUndefined();
+    expect(ordinary?.evaluation.computedGeometry).toEqual(result?.evaluation.computedGeometry);
+    expect(calls).toBe(2);
+    const stale = service.evaluateCurrent(request);
+    current = false;
+    expect(await stale).toBeUndefined();
+    current = true;
+    expect((await service.evaluateCurrent(request))?.evaluation.moduleLoopInspectionBatchResult).toBeDefined();
+    expect(calls).toBe(4);
+
+    const invalid = {...options,calculationOnlyQueryEndpointIds:[calculationOnlyQueryEndpointIds[0]!, "binding:missing"]};
+    expect(()=>evaluateElements(elements,invalid)).toThrow(/Unproved calculation-only query endpoint/);
+    const rejected = await evaluatePreparedRust(prepareRustEvaluation(elements,invalid),rust.evaluateInput);
+    expect(rejected.moduleLoopInspectionBatchResult).toBeUndefined();
+    expect(rejected.errors).toContainEqual(expect.objectContaining({
+      code:"module-demand-unproved", message:"Unproved calculation-only query endpoint"
+    }));
+  } finally { service.dispose(); }
 });

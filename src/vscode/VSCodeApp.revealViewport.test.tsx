@@ -28,8 +28,8 @@ vi.mock("../geometry/useEvaluationEngine", () => ({
 }));
 
 vi.mock("./VSCodeDrawingCanvas", () => ({
-  VSCodeDrawingCanvas: ({ canvasFocusRef }: { canvasFocusRef: RefObject<HTMLDivElement | null> }) =>
-    <div ref={canvasFocusRef} data-testid="canvas" tabIndex={-1} />
+  VSCodeDrawingCanvas: ({ canvasFocusRef,immutableGeometryReveal }: { canvasFocusRef: RefObject<HTMLDivElement | null>;immutableGeometryReveal?: import("./canvasImmutableGeometryReveal").ImmutableGeometryReveal|null }) =>
+    <div ref={canvasFocusRef} data-testid="canvas" tabIndex={-1} data-query-reveal={immutableGeometryReveal?.kind} />
 }));
 
 vi.mock("./VSCodeBenchmarkCaptureRunner", () => ({
@@ -122,6 +122,44 @@ describe("VSCodeApp Reveal viewport fitting", () => {
       panX: -168,
       panY: 84
     });
+  });
+
+  it("#2941 the host query shape is a temporary overlay and cannot enter normal selection or survive a stale request",async()=>{
+    const source="nui 1\npoint A=coordinate(x:0,y:0)\npoint B=coordinate(x:4,y:0)";
+    const api={postMessage:vi.fn()};
+    render(<VSCodeAppForTest api={api}/>);setViewportRect();
+    await act(async()=>window.dispatchEvent(new MessageEvent("message",{data:{type:"replaceTextDocument",sourceText:source,documentVersion:61}})));
+    const elements=useCadDocumentStore.getState().elements;
+    const a=elements.find(element=>element.name==="A")!;
+    const b=elements.find(element=>element.name==="B")!;
+    drawingCanvasProps.evaluation.computedGeometry.set(b.id,pointGeometry(b.id,b.name,4,0));
+    drawingCanvasProps.evaluation.effectiveVisibleElementIds=new Set([b.id]);
+    drawingCanvasProps.evaluation.effectiveEnabledElementIds=new Set([b.id]);
+    drawingCanvasProps.evaluation.evaluatedElementIds=new Set([b.id]);
+    await act(async()=>useCadUiStore.getState().setSelectedElementId(b.id));
+    const priorSelected=useCadUiStore.getState().selectedElementId;
+    const request={type:"canvasNavigationRequest",requestId:900,documentVersion:61,normalizedSourceOffset:source.indexOf("A=coordinate"),
+      calculationOnlyReveal:{kind:"point",point:{x:7,y:2}}};
+    const send=async(data:unknown)=>act(async()=>window.dispatchEvent(new MessageEvent("message",{data})));
+    await send(request);
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("point");
+    expect(useCadUiStore.getState().selectedElementId).toBe(priorSelected);
+    expect(useCadUiStore.getState().selectedElementId).not.toBe(a.id);
+    expect(drawingCanvasProps.evaluation.computedGeometry.has(a.id)).toBe(false);
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({type:"canvasNavigationResult",requestId:900,status:"resolved"}));
+    await act(async()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"})));
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:901});
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("point");
+    await send({type:"canvasRevealStarted",requestId:902});
+    await send({...request,requestId:901});
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:902});
+    expect(screen.getByTestId("canvas").getAttribute("data-query-reveal")).toBe("point");
+    await send({type:"replaceTextDocument",sourceText:source.replace("x:0","x:1"),documentVersion:62});
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
+    await send({...request,requestId:903});
+    expect(screen.getByTestId("canvas").hasAttribute("data-query-reveal")).toBe(false);
   });
 
   it("keeps the exact active Pick session while Reveal applies normal selection and framing", async () => {

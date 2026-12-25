@@ -50,7 +50,8 @@ struct RawModuleDemand {
     ordinary_binding_ids: Vec<String>,
     #[serde(default)]
     carry_phases: Vec<ModuleCarryPhase>,
-    query_endpoint_id: Option<String>,
+    #[serde(default)]
+    query_endpoint_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,7 +107,7 @@ pub(crate) struct ModuleDemandScope {
     pub(crate) binding_owners: HashMap<String, ElementId>,
     pub(crate) ordinary_binding_ids: HashSet<String>,
     pub(crate) carry_phases: Vec<ModuleCarryPhase>,
-    pub(crate) query_endpoint_id: Option<String>,
+    pub(crate) query_endpoint_ids: Vec<String>,
     carry_member_phases: HashMap<(String, String, usize), String>,
 }
 
@@ -846,7 +847,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             binding_owners,
             ordinary_binding_ids,
             carry_phases: raw_demand.carry_phases,
-            query_endpoint_id: raw_demand.query_endpoint_id,
+            query_endpoint_ids: raw_demand.query_endpoint_ids,
             carry_member_phases,
         });
     }

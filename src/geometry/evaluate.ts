@@ -182,6 +182,7 @@ export type EvaluateElementsOptions = {
   calculationOnlyModuleIds?: ReadonlySet<ElementId>;
   /** A request-local, exact compiler endpoint admitted by Source inspection/Reveal. */
   calculationOnlyQueryEndpointId?: string;
+  calculationOnlyQueryEndpointIds?: readonly string[];
   moduleParameterOccurrenceRequests?: readonly import("@nuinuicad/nui-language").ModuleParameterOccurrenceRequest[];
   /** Compiler-resolved read-only line/path consumer targets. */
   /** Ordered authored join slots captured from the currently compiled document. */
