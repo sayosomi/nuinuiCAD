@@ -145,7 +145,7 @@ export const rootNumericConstructionInputs = ({
     };
     if (ast) visit(ast);
   };
-  const isScalarConst = (statement: DslStatement | undefined): statement is Extract<DslStatement, { kind: "typedDeclaration" }> =>
+  const isScalarConst = (statement: DslStatement | undefined): boolean =>
     statement?.kind === "typedDeclaration" && scalarExpressionTypeOfDslValueType(statement.valueType) !== null;
 
   statements.forEach((statement, index) => {
@@ -163,7 +163,7 @@ export const rootNumericConstructionInputs = ({
         scalarExpressionTypeOfDslValueType(dslValueTypeForParameterDefinition(definition))!==null
       ).map(definition=>definition.key));
       for(const attr of candidates)if(scalarKeys.has(parameterKeyForArg(element.type,attr.key)))recognize(attr.value,index,attr.valueStart);
-    } else if (isScalarConst(statement)) {
+    } else if (statement.kind==="typedDeclaration"&&isScalarConst(statement)) {
       recognize(statement.initializer, index, statement.payloadSpans.initializer?.start);
     } else {
       const type=geometryConstInitializerType(statement);
