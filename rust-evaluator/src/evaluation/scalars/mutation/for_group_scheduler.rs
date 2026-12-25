@@ -472,6 +472,30 @@ impl ScalarMutationResolver<'_> {
             resolver: &resolver,
             local_bindings: &iteration_bindings,
         };
+        let current_geometry_ids = current_occurrence
+            .filter(|_| {
+                plan.geometry_carries
+                    .iter()
+                    .any(|carry| self.module_binding_is_sparse(&carry.binding_id))
+            })
+            .map(|(group, ordinal, owned)| {
+                owned
+                    .iter()
+                    .map(|template| {
+                        (
+                            template.clone(),
+                            crate::evaluation::for_group::generated_for_element_id(
+                                group, template, ordinal,
+                            ),
+                        )
+                    })
+                    .collect::<HashMap<_, _>>()
+            });
+        // Replayed sparse iterations must resolve a local unindexed target to
+        // this frame, not the most recently appended later row. Reuse the
+        // existing exact iteration resolver for geometry value expressions.
+        let snapshot_resolver=crate::evaluation::for_group::IterationScalarBindingResolver::from_exact_iteration_bindings(&snapshot_resolver,&[],&[],&[])
+            .with_geometry_element_ids(current_geometry_ids.as_ref());
         let iteration_binding_id = self
             .program
             .for_group_owners_by_element_id
@@ -761,6 +785,7 @@ impl ScalarMutationResolver<'_> {
                 state.errors.push(error);
             }
         }
+        drop(snapshot_resolver);
         if OBSERVE_GRAPH_CARRY {
             if let (Some(next), Some(witness)) =
                 (selected_next, self.graph_carry_inspection.as_mut())
