@@ -12,6 +12,7 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
+import { verifyNativeEvaluationPayload } from "../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../src/geometry/extractFailureIsolation";
 import * as scheduleCensus from "../src/geometry/runtimeScheduleCensus";
 import { proveGeometryConstConversion } from "../src/geometry/geometryConstConversionProof";
@@ -1105,6 +1106,34 @@ it.each(["conditional","range"] as const)("#3040 rejects otherwise complete nati
     expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
     expect(spy).not.toHaveBeenCalled();
   }finally{spy.mockRestore();}
+});
+
+it.each(["conditional","range"] as const)("#3040 permits geometry-dependent %s control only from the actual native request",async mode=>{
+  const source=["nui 1","point Subject=coordinate(x:3,y:4)","point Ref=coordinate(x:2,y:0)",
+    ...(mode==="conditional"?["if (Ref#x>1) {"," point Active=coordinate(x:20,y:30)","}"]:
+      ["for i in range(min:0,max:Ref#x,step:1){"," point Active=coordinate(x:i,y:30)","}"])].join("\n");
+  const plan=planFor(source,"to-const"),different=planFor(source.replace("x:2,y:0","x:1,y:0"),"to-const");
+  const spy=vi.spyOn(scheduleCensus,"verifyRuntimeScheduleCensus");
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  const custody=(input:Parameters<typeof rust.evaluateInput>[0],payload:EvaluationPayload)=>verifyNativeEvaluationPayload(process,input,payload);
+  try{
+    expect(await proveGeometryConstConversion(plan,async input=>process.request(input) as Promise<EvaluationPayload>,()=>true,custody)).toEqual({status:"proven"});
+    expect(spy).not.toHaveBeenCalled();
+    const proof=await proveGeometryConstConversion(plan,async input=>{
+      const compiled=input.elements.some(row=>row.name==="Subject")?different.before:different.candidate;
+      return process.request(prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+        compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex})).input) as Promise<EvaluationPayload>;
+    },()=>true,custody);
+    expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+    expect(spy).toHaveBeenCalled();
+    const prepared=prepareRustEvaluation(plan.before.document.elements,buildEvaluationOptions({compiledDocument:plan.before,
+      evaluationLimitIndex:plan.before.document.evaluationLimitIndex}));
+    const valid=await process.request(prepared.input) as EvaluationPayload;
+    expect(custody(prepared.input,valid)).toBe(true);
+    expect(custody(prepared.input,structuredClone(valid))).toBe(false);
+    valid.computedGeometry=[];
+    expect(custody(prepared.input,valid)).toBe(false);
+  }finally{process.dispose();spy.mockRestore();}
 });
 
 it.each(["unconditional","generated","jointly missing generated roster"] as const)("#2948 independently verifies %s publications in a dynamic document",async mode=>{

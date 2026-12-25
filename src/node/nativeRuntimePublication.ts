@@ -51,3 +51,13 @@ export const observeCurrentNativeRuntimeRequest=async({
       census:census.status==="static-census"?verifyStaticRuntimePublicationCensus(census.census,decoded.observation.result):census};
   }catch{return {status:"evaluation-failed"};}
 };
+
+/** Verify the exact payload object retained by this native process for this
+ * input. Ordinary transport callbacks cannot attest a substitute response.
+ * The caller separately proves live Source/Graph and process ownership. */
+export const verifyNativeEvaluationPayload = (process: RustEvaluationProcess, input:unknown, payload:EvaluationPayload):boolean => {
+  if(!(process instanceof RustEvaluationProcess))return false;
+  const cached=RustEvaluationProcess.prototype.reusableEvaluationWireReceipt.call(process,input);
+  return !!cached&&cached.receipt.payload===payload&&
+    RustEvaluationProcess.prototype.verifyWireReceipt.call(process,cached.receipt,input,cached.invocation).status==="correlated-native-response";
+};

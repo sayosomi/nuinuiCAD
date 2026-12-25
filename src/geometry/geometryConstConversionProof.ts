@@ -145,10 +145,13 @@ type ProofResult = { status: "proven" } | {
   changed?: true;
 };
 
+export type GeometryConstNativeCustody = (input: PreparedRustEvaluation["input"], payload: Awaited<ReturnType<RustEvaluationTransport>>) => boolean;
+
 export const proveGeometryConstConversion = async (
   plan: GeometryConstConversionSemanticCandidate,
   transport: RustEvaluationTransport,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  nativeCustody?: GeometryConstNativeCustody
 ): Promise<ProofResult> => {
   const fail = { status: "rejected", reason: "runtime-proof-failed" } as const;
   const preparedFrames=new Map<LastGoodDslDocument,PreparedRustEvaluation>();
@@ -160,11 +163,13 @@ export const proveGeometryConstConversion = async (
     preparedFrames.set(document,prepared);
     // Use the shared lossless native transport/census proof instead of
     // silently coalescing duplicate or incomplete runtime publications.
-    const decoded=inspectRuntimePublication(await transport(prepared.input));
+    const payload=await transport(prepared.input);
+    const custody=isCurrent()&&nativeCustody?.(prepared.input,payload)===true;
+    const decoded=inspectRuntimePublication(payload);
     if(decoded.status!=="decoded")return "runtime-proof-failed";
     const result=decoded.result;
     const diagnosticFrame=result.errors.length>0||!!result.geometryValueErrors?.length;
-    const census=diagnosticFrame?{status:"unsupported-runtime-control" as const}:nativeRuntimePublicationCensus(document,prepared,result);
+    const census=diagnosticFrame?{status:"unsupported-runtime-control" as const}:nativeRuntimePublicationCensus(document,prepared,result,undefined,custody);
     if(census.status==="input-mismatch"||census.status==="ambiguous-compiler-publication")return "runtime-proof-failed";
     const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
       ? verifyStaticRuntimePublicationCensus(census.census,result).status==="static-census-matches"

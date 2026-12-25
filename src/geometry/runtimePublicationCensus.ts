@@ -37,7 +37,7 @@ export type StaticRuntimeCensusResult =
   | {status:"static-census";census:StaticCensus}
   | {status:"input-mismatch"|"unsupported-runtime-control"|"ambiguous-compiler-publication"};
 
-const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,purpose?:"canvas-authoring",native?:EvaluationResult):StaticRuntimeCensusResult => {
+const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,purpose?:"canvas-authoring",native?:EvaluationResult,nativeCustody=false):StaticRuntimeCensusResult => {
   const expected=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
     compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex,purpose
   }));
@@ -109,7 +109,11 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
       }catch{value=unavailable;}finally{reading.delete(id);}
       controlValues.set(id,value);return value;
     };
-    const controlEnvironment={...environment,lookupBinding:lookupControlBinding};
+    // Geometry leaves can control roster admission only with the genuine
+    // current native wire receipt. An ordinary callback that supplies matching
+    // result shape cannot authorize its own branch/loop membership. The old
+    // independent witness remains for unproved geometry control.
+    const controlEnvironment:ScalarEvaluationEnvironment={...(nativeCustody?environment:{}),lookupBinding:lookupControlBinding};
     const controllerEvaluation=(expression:TypedScalarExpression)=>{
       try{return evaluateTypedExpression(expression,controlEnvironment);}catch{return undefined;}
     };
@@ -350,8 +354,8 @@ export const staticRuntimePublicationCensus = (compiled:LastGoodDslDocument,prep
 
 /** Use the official native control receipts against the compiler roster.
  * Only supported, independently enumerated frame forms earn this proof. */
-export const nativeRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult,purpose?:"canvas-authoring")=>
-  compilerRuntimePublicationCensus(compiled,prepared,purpose,native);
+export const nativeRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:PreparedRustEvaluation,native:EvaluationResult,purpose?:"canvas-authoring",nativeCustody=false)=>
+  compilerRuntimePublicationCensus(compiled,prepared,purpose,native,nativeCustody);
 
 type CensusField = "computedGeometry"|"preMutationGeometry"|"mirrorCopyPreviews"|"computedGeometryValues"|
   "evaluatedElementIds"|"effectiveEnabledElementIds"|"effectiveVisibleElementIds"|"instanceBaseGeometry"|

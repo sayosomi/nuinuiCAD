@@ -1,3 +1,4 @@
+import { verifyNativeEvaluationPayload } from "../../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
@@ -6471,7 +6472,8 @@ export const activate = (
             !successfulFormalFrameMatchesAuthoring(input, current.canvasRuntime.preparedRustEvaluation.input, request.copyResult.payload) ||
             terminatedRustProcesses.has(request.copyResult.process) ||
             rustProcessOwner.get() !== request.copyResult.process || request.copyResult.payload.errors.length ||
-            request.copyResult.payload.geometryValueErrors?.length) return undefined;
+            request.copyResult.payload.geometryValueErrors?.length||
+            !verifyNativeEvaluationPayload(request.copyResult.process,current.canvasRuntime.preparedRustEvaluation.input,request.copyResult.payload)) return undefined;
         return request.copyResult.payload;
       } } : {}),
       savedDependenciesAreCurrent: async () => graph ? host.isSavedGraphSnapshotCurrent(document, graph) : true
@@ -6872,6 +6874,7 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
+    verifyNativeEvaluation: (input,payload)=>verifyNativeEvaluationPayload(rustProcessOwner.get(),input,payload),
     readAuthority: (document, caret, direction) => readSourceConversionAuthority(document, direction === "to-const" &&
       ((compiled, source) => usesLocalModuleGraphForGeometryConstConversion(source, compiled, caret)))
   });
