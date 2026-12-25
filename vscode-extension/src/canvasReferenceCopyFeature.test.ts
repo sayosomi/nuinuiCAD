@@ -15,19 +15,20 @@ const setup = async (checkGraph = vi.fn(async () => true)) => {
   const leafKey = JSON.stringify([referencePickReferenceKey(root), null]);
   const current = vi.fn(() => true);
   const post = vi.fn<(message: unknown) => Promise<boolean>>().mockResolvedValue(true);
-  const feature = createCanvasReferenceCopyFeature({ current, checkGraph, post, availabilityChanged: vi.fn() });
+  const active = vi.fn(() => true);
+  const feature = createCanvasReferenceCopyFeature({ current, active, checkGraph, post, availabilityChanged: vi.fn() });
   const publish = (next: CanvasReferenceCopyIdentity, moduleDefinitionScope?: string) => feature.publish(next.generation, next, [
     { key: leafKey, optionKey: "body", kind: "geometry", reference: root, presentation: { kind: "geometry", label: "Straight", reference: root }, sourceText: "not clipboard authority",
       ...(moduleDefinitionScope ? { moduleDefinitionScope } : {}) }
   ]);
   const select = { type: "canvasReferenceCopyLeaf", generation: 1, requestId: 1, leafKey } as const;
   const confirm = { ...select, type: "canvasReferenceCopyConfirmed" } as const;
-  return { feature, post, current, publish, select, confirm };
+  return { feature, post, current, active, checkGraph, publish, select, confirm };
 };
 
 beforeEach(() => write.mockClear());
 it("rejects stale menu and premature confirmation, then consumes the exact leaf once", async () => {
-  const { feature, post, publish, select, confirm } = await setup();
+  const { feature, post, publish, select, confirm, checkGraph } = await setup();
   publish(identity);
   await feature.open(0);
   expect(post).not.toHaveBeenCalled();
@@ -39,6 +40,50 @@ it("rejects stale menu and premature confirmation, then consumes the exact leaf 
   expect(write).not.toHaveBeenCalled();
   await Promise.all([feature.receive(confirm), feature.receive(confirm), feature.open()]);
   expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
+  expect(checkGraph).not.toHaveBeenCalled();
+});
+
+const external = { ...identity, graph: {
+  rootDocumentId: identity.hostDocumentUri, graphRevision: 3, sourceRevision: 4, evaluationRequestId: 5,
+  sourceDocumentId: "file:///library.nui", instancePath: ["G"], sourceStatementId: "line1"
+} };
+const chooseExternal = async (checkGraph = vi.fn(async () => true)) => {
+  const context = await setup(checkGraph);
+  context.publish(external);
+  await context.feature.open();
+  await context.feature.receive(context.select);
+  expect(context.post).toHaveBeenLastCalledWith({ ...context.confirm, type: "canvasReferenceCopyConfirm" });
+  return context;
+};
+
+it.each(["changed", "exception"])("#3070 rejects a late saved dependency %s without notification", async failure => {
+  let saved = true;
+  const checkGraph = vi.fn(async () => {
+    if (!saved && failure === "exception") throw Error("read failed");
+    return saved;
+  });
+  const { feature, confirm } = await chooseExternal(checkGraph);
+  saved = false;
+  await feature.receive(confirm);
+  expect(write).not.toHaveBeenCalled();
+  expect(checkGraph.mock.calls).toEqual([[external], [external], [external]]);
+});
+
+it.each(["success", "cancel", "selection", "context", "focus"])("#3070 handles %s during final validation", async outcome => {
+  const { feature, confirm, current, active, publish, checkGraph } = await chooseExternal();
+  let complete!: (ok: boolean) => void;
+  checkGraph.mockImplementationOnce(() => new Promise<boolean>(resolve => { complete = resolve; }));
+  const pending = feature.receive(confirm);
+  const duplicate = feature.receive(confirm);
+  expect(write).not.toHaveBeenCalled();
+  expect(checkGraph).toHaveBeenCalledTimes(3);
+  if (outcome === "cancel") await feature.receive({ ...confirm, type: "canvasReferenceCopyCancel" });
+  if (outcome === "selection") publish({ ...external, generation: 2 });
+  if (outcome === "context") current.mockReturnValue(false);
+  if (outcome === "focus") active.mockReturnValue(false);
+  complete(true);
+  await Promise.all([pending, duplicate]);
+  expect(write.mock.calls).toEqual(outcome === "success" ? [["G::Straight"]] : []);
 });
 
 it("#2540 rechecks an associated saved graph after the local definition-copy choice", async () => {
