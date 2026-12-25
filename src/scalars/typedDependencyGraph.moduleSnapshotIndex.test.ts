@@ -241,6 +241,10 @@ describe("Module snapshot dependency seed selection", () => {
     const bExport = graph.directByEndpointId.get(`element:${b}`)!.find(edge => edge.moduleCompletion === "eager-export")!;
     expect(aExport.to.kind).toBe("geometry-value");
     expect(bExport.to.kind).toBe("geometry-value");
+    // The current native evaluation input is deliberately unchanged.
+    // Compiler consumers may read provenance without changing existing graph JSON.
+    expect(JSON.parse(JSON.stringify(aExport))).not.toHaveProperty("moduleCompletion");
+    expect(aExport.moduleCompletion).toBe("eager-export");
     expect(typedDependencyEndpointId(aExport.to)).not.toBe(typedDependencyEndpointId(bExport.to));
     expect(dataFor("BRead").map(edge => typedDependencyEndpointId(edge.to))).toContain(typedDependencyEndpointId(bExport.to));
     expect(dataFor("BRead").map(edge => typedDependencyEndpointId(edge.to))).not.toContain(typedDependencyEndpointId(aExport.to));

@@ -3354,6 +3354,11 @@ export const buildTypedDependencyGraph = ({
   directByEndpointId.clear();
   reverseByEndpointId.clear();
   for (const edge of edges) {
+    // Compiler-only provenance at this integration boundary. Ordinary graph
+    // serialization and native input stay byte-for-byte compatible; a later
+    // explicit calculation-only request will transport this role separately.
+    if (edge.moduleCompletion !== undefined)
+      Object.defineProperty(edge, "moduleCompletion", { value: edge.moduleCompletion, enumerable: false });
     const direct = directByEndpointId.get(endpointId(edge.from)) ?? [];
     direct.push(edge); directByEndpointId.set(endpointId(edge.from), direct);
     const reverse = reverseByEndpointId.get(endpointId(edge.to)) ?? [];
