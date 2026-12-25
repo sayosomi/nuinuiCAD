@@ -52,6 +52,33 @@ be declared as a parameter. Definitions and instances are resolved in their
 legal lexical scopes, and runtime dependencies use the document dependency
 graph.
 
+### Calculation-only instances
+
+Use `const instance` when you want exported dimensions, points or paths from
+another pattern piece without drawing that piece. It has the same argument,
+scope, import, export and read-only instance-parameter rules as `instance`.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module Upper(width: number) {
+  line Edge = segment(start: (0, 0), end: (width, 0))
+  const Size: number = width
+  export { Edge, Size }
+}
+const instance Previous = Upper(width: 60)
+line Current = from(source: Previous.Edge)
+```
+
+Only `Current` is drawn. The previous piece is evaluated only as needed for
+its actual exported values. Unused runtime calculations do not execute; all
+syntax, name and type checks still apply. If a needed value fails, all exports
+from that particular call are unavailable. A separate call is independent.
+Style-property reads work normally, but the calculation-only figures do not
+participate in Layers, Canvas selection or printed/SVG output. Existing Source
+value inspection and Reveal can request one unambiguous omitted value and show
+it temporarily, without adding ordinary drawables.
+
 A namespace inside a Module can use a definition-root reference `::Name`
 to avoid a nearer shadow. It works through arbitrarily many namespace segments
 without capturing the caller's scope. The old `module::Name` syntax is invalid.

@@ -270,6 +270,7 @@ export const materializeModuleExecution = ({
   const originByRuntimeElementId = new Map<ElementId, ModuleOrigin>();
   const runtimeIdentityByElementId = new Map<ElementId, MaterializedRuntimeIdentity>();
   const instanceBaseGeometrySnapshots: ModuleMaterializationSnapshot[] = [];
+  const calculationOnlyInstanceIds=new Set<ElementId>();
 
   const emitInstance = (
     instance: ModuleInstanceSemantic,
@@ -309,6 +310,7 @@ export const materializeModuleExecution = ({
       throw new Error(`moduleMaterialization: missing instance statement ${instance.statementId}`);
     }
 
+    if(instanceStatement.kind==="moduleInstance"&&instanceStatement.calculationOnly)calculationOnlyInstanceIds.add(runtimeElementId);
     executionStatements.push({
       statement: instanceStatement,
       sourceStatementId: instance.statementId,
@@ -502,6 +504,7 @@ export const materializeModuleExecution = ({
     originByRuntimeElementId,
     runtimeIdentityByElementId,
     instanceBaseGeometrySnapshots,
+    ...(calculationOnlyInstanceIds.size?{calculationOnlyInstanceIds}:{}),
     evaluationLimitIndex: undefined
   };
 };

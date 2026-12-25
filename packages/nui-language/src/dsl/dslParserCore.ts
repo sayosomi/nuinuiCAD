@@ -296,6 +296,7 @@ const moduleStatementToDslStatement = (
   return {
     ...base,
     kind: "moduleInstance",
+    ...(parsed.calculationOnly?{calculationOnly:true as const}:{}),
     moduleName: parsed.moduleName,
     moduleNameSpan: parsed.moduleNameSpan,
     options: parsed.options,
@@ -1099,7 +1100,7 @@ const parseLine = (
   if (keyword === dslStatementKeywords.module) {
     return fromModule(parseDslModuleStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
   }
-  if (keyword === dslStatementKeywords.instance) {
+  if (keyword === dslStatementKeywords.instance || /^const\s+instance(?=\s|$)/.test(logicalText)) {
     return fromModule(parseDslModuleStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
   }
   if (keyword === dslStatementKeywords.style) {

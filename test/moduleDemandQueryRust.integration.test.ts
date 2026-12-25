@@ -129,3 +129,37 @@ it("#2941 production Source runtime service keeps an inspection request separate
    current=false;expect(await service.evaluateCurrent({...request,inspectionSelector:target!.selector})).toBeUndefined();
  }finally{service.dispose();}
 });
+
+it.each(["root","namespace","example","module","if","for"])("#2941 public const instance works in the same declaration scope as instance: %s",async scope=>{
+ const body=`const instance I=M(x:4,bad:1/0)
+point Read=offset(from:I.P,dx:1,dy:0)`;
+ const wrapper=scope==="namespace"?`namespace N {\n${body}\n}`:scope==="example"?`example {\n${body}\n}`:
+ scope==="module"?`module Wrap(){\n${body}\n export {Read}\n}\ninstance W=Wrap()\npoint Outside=offset(from:W.Read,dx:2,dy:0)`:
+ scope==="if"?`if (true){\n${body}\n}`:scope==="for"?`for i in range(min:0,max:1,step:1){\n${body}\n}`:body;
+ const source=`nui 1
+module M(x:number,bad:number){
+ point P=coordinate(x:x,y:0)
+ point Bad=coordinate(x:bad,y:0)
+ export {P,Bad}
+}
+${wrapper}`;
+ const compile=compileFreshCanonicalText(source,true,true);
+ const ordinary=compileFreshCanonicalText(source.replace("const instance I","instance I"),true,true);
+ expect(compile.diagnostics).toEqual(ordinary.diagnostics);
+ expect(compile.diagnostics).toEqual([]);
+ const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+ const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+ expect(compiled.moduleMaterialization?.calculationOnlyInstanceIds).toEqual(new Set([id("I")]));
+ const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+ const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+ for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+   expect(result.errors,engine).toEqual([]);
+   if(scope==="for"){
+     const rows=result.forGroupGeneratedRows.filter(row=>row.templateElementId===id("Read"));
+     expect(rows.length,engine).toBe(2);
+     for(const row of rows)expect(result.computedGeometry.get(row.generatedElementId),engine).toMatchObject({kind:"point",x:5,y:0});
+   }else expect(result.computedGeometry.get(id("Read")),engine).toMatchObject({kind:"point",x:5,y:0});
+   expect(result.computedGeometry.has(id("Bad")),engine).toBe(false);
+   expect(result.effectiveVisibleElementIds?.has(id("P")),engine).toBe(false);
+ }
+});
