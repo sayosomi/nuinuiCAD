@@ -294,6 +294,10 @@ impl ScalarMutationResolver<'_> {
             let mut geometry_receipt = Vec::new();
             let mut geometry_collection_receipt = Vec::new();
             for carry in &plan.collection_carries {
+                if module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+                {
+                    continue;
+                }
                 if observing {
                     collection_receipt.push(json!({"bindingId":carry.binding_id,"valueId":carry.collection_value_id,
                         "selectedValueId":carry.initializer_value_id,"localBindings":[],"status":"value"}));
@@ -333,6 +337,10 @@ impl ScalarMutationResolver<'_> {
                 }
             }
             for carry in &plan.geometry_collection_carries {
+                if module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+                {
+                    continue;
+                }
                 let captured = self.geometry_collection_source_node(
                     &carry.initializer,
                     &state.geometry_collection_nodes,
@@ -435,6 +443,11 @@ impl ScalarMutationResolver<'_> {
             let resolver = self.for_group_binding_resolver(environment);
             plan.collection_carries
                 .iter()
+                .filter(|carry| {
+                    module_demand.map_or(true, |demand| {
+                        demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                    })
+                })
                 .map(|carry| {
                     (
                         carry.collection_value_id.clone(),
@@ -759,6 +772,11 @@ impl ScalarMutationResolver<'_> {
         let geometry_collection_next_values = plan
             .geometry_collection_carries
             .iter()
+            .filter(|carry| {
+                module_demand.map_or(true, |demand| {
+                    demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                })
+            })
             .map(|carry| {
                 (
                     carry,

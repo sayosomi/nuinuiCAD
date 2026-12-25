@@ -3467,12 +3467,13 @@ export const evaluateElements = (
       const initializeGeometryCollectionCarries = () => {
         const snapshot = new Map(geometryCollectionNodesByValueId);
         for (const carry of immutableForGroupPlan?.geometryCollectionCarries ?? []) {
+          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carry.bindingId))continue;
           const node = geometryCollectionSource(carry.initializer, snapshot);
           if (node) geometryCollectionNodesByValueId.set(carry.collectionValueId, node);
         }
       };
-      const commitGeometryCollectionCarries = () => {
-        const carries = immutableForGroupPlan?.geometryCollectionCarries ?? [];
+      const commitGeometryCollectionCarries = (ordinal=0) => {
+        const carries = (immutableForGroupPlan?.geometryCollectionCarries ?? []).filter(carry=>!moduleDemand||moduleDemand.allowsCarryNext(sourceForGroup.id,ordinal,carry.bindingId));
         if (carries.length === 0) return;
         const ownerId = immutableForGroupPlan!.ownerStatementId;
         const generation = geometryCollectionGenerationByOwner.get(ownerId) ?? 0;
@@ -3899,7 +3900,7 @@ export const evaluateElements = (
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
           ...(moduleDemand?{allowsCarrySeed:moduleDemand.allowsCarrySeed,allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(sourceForGroup.id,ordinal,id)}:{}),
-          ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length) ? {beforeCarryCommit:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
+          ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {beforeCarryCommit:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
             moduleDemand.carryFrameReceipt(sourceForGroup.id,ordinal,evaluate)}:{}),
           frameDemands:moduleDemand?.frameDemands((sourceElement??element).id)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
             ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),
@@ -4059,7 +4060,7 @@ export const evaluateElements = (
                 generatedInputValues.set(JSON.stringify([element.id, context.iterationIndex]), values);
               }
               return withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
-                commitGeometryCollectionCarries();
+                commitGeometryCollectionCarries(context.iterationIndex);
                 return commitGeometryCarries(incomingBindings,context.iterationIndex);
               }, geometryMemberIsExplicitNone(context.iterationIndex));
             }

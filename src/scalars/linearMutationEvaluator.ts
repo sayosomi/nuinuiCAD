@@ -620,6 +620,7 @@ export const createIncrementalLinearMutationEvaluator = (
         environment.seed(carry.bindingId, resultForDeclaredType(evaluation, carry.declaredType));
       }
       for (const carry of immutableCarryPlan.collectionCarries ?? []) {
+        if(plan.allowsCarrySeed?.(carry.bindingId)===false)continue;
         collectionCarrySnapshots.set(carry.collectionValueId, {
           valueId: carry.initializerValueId,
           localBindings: new Map()
@@ -780,7 +781,7 @@ export const createIncrementalLinearMutationEvaluator = (
               nextValues.set(carry.bindingId, resultForDeclaredType(evaluation, carry.declaredType));
             }
             for (const [bindingId, value] of nextValues) frame.commit(bindingId, value);
-            const collectionNextSnapshots = (immutableCarryPlan.collectionCarries ?? []).map((carry) => [
+            const collectionNextSnapshots = (immutableCarryPlan.collectionCarries ?? []).filter(carry=>plan.allowsCarryNext?.(context.iterationIndex,carry.bindingId)!==false).map((carry) => [
               carry.collectionValueId,
               materializeCollectionSnapshot(carry.nextValueId, collectionSnapshot, incomingBindings)
             ] as const);

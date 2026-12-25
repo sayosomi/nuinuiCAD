@@ -65,6 +65,7 @@ pub(crate) struct ModuleCarryPhase {
     pub(crate) binding_id: String,
     pub(crate) owner_element_id: ElementId,
     pub(crate) instance_id: ElementId,
+    pub(crate) access_endpoint_id: String,
     pub(crate) initializer_endpoint_id: String,
     pub(crate) next_endpoint_id: String,
 }
@@ -637,10 +638,13 @@ pub(crate) fn decode_conditional_dependency_graph(
             }
         }
         let mut phase_ids = HashSet::new();
-        let mut phase_bindings = HashSet::new();
+        let mut phase_accesses = HashSet::new();
         for phase in &raw_demand.carry_phases {
             if binding_owners.get(&phase.binding_id) != Some(&phase.instance_id)
-                || !phase_bindings.insert(phase.binding_id.clone())
+                || !phase_accesses.insert(phase.access_endpoint_id.clone())
+                || !graph
+                    .geometry_prerequisite_index_by_key
+                    .contains_key(&phase.access_endpoint_id)
                 || [&phase.initializer_endpoint_id, &phase.next_endpoint_id]
                     .iter()
                     .any(|id| {

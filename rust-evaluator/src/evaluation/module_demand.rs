@@ -93,6 +93,7 @@ pub(super) fn validate_scope(
         return Err("incomplete calculation-only runtime binding partition".into());
     }
     let mut expected = HashMap::new();
+    let mut optional = HashMap::new();
     if let Some(versions) = binding_versions {
         for (element, owner) in &versions.for_group_owners_by_element_id {
             if let Some(plan) = versions.immutable_for_groups.get(&owner.owner_statement_id) {
@@ -106,14 +107,37 @@ pub(super) fn validate_scope(
                         expected.insert(binding.clone(), element.clone());
                     }
                 }
+                for binding in plan
+                    .collection_carries
+                    .iter()
+                    .map(|carry| &carry.binding_id)
+                    .chain(
+                        plan.geometry_collection_carries
+                            .iter()
+                            .map(|carry| &carry.binding_id),
+                    )
+                {
+                    if scope.binding_owners.contains_key(binding) {
+                        optional.insert(binding.clone(), element.clone());
+                    }
+                }
             }
         }
     }
-    let supplied = scope
-        .carry_phases
-        .iter()
-        .map(|phase| (phase.binding_id.clone(), phase.owner_element_id.clone()))
-        .collect::<HashMap<_, _>>();
+    let mut supplied = HashMap::new();
+    for phase in &scope.carry_phases {
+        if expected.get(&phase.binding_id) == Some(&phase.owner_element_id) {
+            if phase.access_endpoint_id != format!("binding:{}", phase.binding_id)
+                || supplied
+                    .insert(phase.binding_id.clone(), phase.owner_element_id.clone())
+                    .is_some()
+            {
+                return Err("invalid scalar or geometry carry phase".into());
+            }
+        } else if optional.get(&phase.binding_id) != Some(&phase.owner_element_id) {
+            return Err("unknown calculation-only collection carry phase".into());
+        }
+    }
     if supplied != expected {
         return Err("incomplete calculation-only carry phase ownership".into());
     }
@@ -164,7 +188,7 @@ pub(super) struct ModuleDemandExecution {
     frame_controller_ids: HashSet<String>,
     carry_bindings_by_owner: HashMap<ElementId, Vec<String>>,
     carry_frame_counts: HashMap<ElementId, usize>,
-    carry_phases_by_binding: HashMap<String, ModuleCarryPhase>,
+    carry_phases_by_access: HashMap<String, ModuleCarryPhase>,
     carry_seed_bindings: HashSet<String>,
     carry_next_bindings: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
     carry_seed_prerequisites: HashMap<ElementId, HashSet<String>>,
@@ -238,28 +262,16 @@ impl ModuleDemandExecution {
                 ordinary_value_roots.push(id);
             }
         }
-        let mut carry_bindings_by_owner = HashMap::new();
+        let mut carry_bindings_by_owner: HashMap<ElementId, Vec<String>> = HashMap::new();
+        for phase in &scope.carry_phases {
+            carry_bindings_by_owner
+                .entry(phase.owner_element_id.clone())
+                .or_default()
+                .push(phase.access_endpoint_id.clone());
+        }
         let mut ordinary_binding_roots = Vec::new();
         let mut versions_by_binding = Vec::new();
         if let Some(versions) = binding_versions {
-            for (element, owner) in &versions.for_group_owners_by_element_id {
-                if let Some(plan) = versions.immutable_for_groups.get(&owner.owner_statement_id) {
-                    let ids = plan
-                        .carries
-                        .iter()
-                        .map(|carry| carry.binding_id.clone())
-                        .chain(
-                            plan.geometry_carries
-                                .iter()
-                                .map(|carry| carry.binding_id.clone()),
-                        )
-                        .filter(|id| sparse_bindings.contains(id))
-                        .collect::<Vec<_>>();
-                    if !ids.is_empty() {
-                        carry_bindings_by_owner.insert(element.clone(), ids);
-                    }
-                }
-            }
             let groups_by_owner = versions
                 .conditional_owners_by_element_id
                 .iter()
@@ -333,10 +345,10 @@ impl ModuleDemandExecution {
             frame_controller_ids: HashSet::new(),
             carry_bindings_by_owner,
             carry_frame_counts: HashMap::new(),
-            carry_phases_by_binding: scope
+            carry_phases_by_access: scope
                 .carry_phases
                 .iter()
-                .map(|phase| (phase.binding_id.clone(), phase.clone()))
+                .map(|phase| (phase.access_endpoint_id.clone(), phase.clone()))
                 .collect(),
             carry_seed_bindings: HashSet::new(),
             carry_next_bindings: HashMap::new(),
@@ -552,8 +564,7 @@ impl ModuleDemandExecution {
             let mut needed = bindings
                 .iter()
                 .filter(|id| {
-                    let key = format!("binding:{id}");
-                    projection.endpoint_ids.contains(&key) || frame_endpoint_ids.contains(&key)
+                    projection.endpoint_ids.contains(*id) || frame_endpoint_ids.contains(*id)
                 })
                 .cloned()
                 .collect::<HashSet<_>>();
@@ -567,11 +578,21 @@ impl ModuleDemandExecution {
                 self.carry_next_bindings
                     .entry(owner.clone())
                     .or_default()
-                    .insert(ordinal, needed.clone());
+                    .insert(
+                        ordinal,
+                        needed
+                            .iter()
+                            .filter_map(|id| {
+                                self.carry_phases_by_access
+                                    .get(id)
+                                    .map(|phase| phase.binding_id.clone())
+                            })
+                            .collect(),
+                    );
                 let seeds = needed
                     .iter()
                     .filter_map(|id| {
-                        self.carry_phases_by_binding
+                        self.carry_phases_by_access
                             .get(id)
                             .map(|phase| phase.next_endpoint_id.clone())
                     })
@@ -587,7 +608,7 @@ impl ModuleDemandExecution {
                 frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
                 needed = bindings
                     .iter()
-                    .filter(|id| frame.endpoint_ids.contains(&format!("binding:{id}")))
+                    .filter(|id| frame.endpoint_ids.contains(*id))
                     .cloned()
                     .collect();
                 self.frame_demands
@@ -615,11 +636,16 @@ impl ModuleDemandExecution {
                     .or_default()
                     .extend(controllers);
             }
-            self.carry_seed_bindings.extend(needed.iter().cloned());
+            self.carry_seed_bindings
+                .extend(needed.iter().filter_map(|id| {
+                    self.carry_phases_by_access
+                        .get(id)
+                        .map(|phase| phase.binding_id.clone())
+                }));
             let seeds = needed
                 .iter()
                 .filter_map(|id| {
-                    self.carry_phases_by_binding
+                    self.carry_phases_by_access
                         .get(id)
                         .map(|phase| phase.initializer_endpoint_id.clone())
                 })
@@ -720,10 +746,10 @@ impl ModuleDemandExecution {
         facts
     }
     pub(crate) fn allows_carry_seed(&self, id: &str) -> bool {
-        !self.carry_phases_by_binding.contains_key(id) || self.carry_seed_bindings.contains(id)
+        !self.sparse_bindings.contains(id) || self.carry_seed_bindings.contains(id)
     }
     pub(crate) fn allows_carry_next(&self, owner: &str, ordinal: usize, id: &str) -> bool {
-        !self.carry_phases_by_binding.contains_key(id)
+        !self.sparse_bindings.contains(id)
             || self
                 .carry_next_bindings
                 .get(owner)
@@ -748,7 +774,7 @@ impl ModuleDemandExecution {
             .get(owner)
             .is_some_and(|bindings| {
                 bindings.iter().any(|id| {
-                    self.carry_phases_by_binding
+                    self.carry_phases_by_access
                         .get(id)
                         .is_some_and(|phase| phase.next_endpoint_id == source)
                 })
@@ -822,7 +848,7 @@ impl ModuleDemandExecution {
         for candidate in graph.controller_candidates(&facts) {
             if !pending.contains(&candidate.controller_id)
                 || !bindings.iter().any(|id| {
-                    self.carry_phases_by_binding
+                    self.carry_phases_by_access
                         .get(id)
                         .is_some_and(|phase| phase.next_endpoint_id == candidate.source_endpoint_id)
                 })
