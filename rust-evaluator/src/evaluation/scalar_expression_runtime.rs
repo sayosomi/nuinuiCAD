@@ -739,9 +739,16 @@ pub(crate) fn lookup_geometry_value_property(
         return unavailable_geometry_property(property_type);
     };
     let value = if let Some(point_key) = point_key {
-        geometry
-            .get(point_key)
-            .and_then(|point| point.get(property).and_then(Value::as_f64))
+        // Immutable Bézier endpoints live in the segment sequence, not
+        // top-level fields. Use the same exact derived-point resolver as
+        // geometry arguments and drawable endpoint property reads.
+        super::point_anchor::resolve_derived_point(geometry, point_key, state).and_then(|point| {
+            match property {
+                "x" => Some(point.x),
+                "y" => Some(point.y),
+                _ => None,
+            }
+        })
     } else if geometry.get("kind").and_then(Value::as_str) == Some("point") {
         geometry.get(property).and_then(Value::as_f64)
     } else {

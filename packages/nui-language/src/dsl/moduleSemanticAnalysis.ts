@@ -1,3 +1,4 @@
+import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { modifierConstReference, modifierStylePaintRead, modifierOptionalPaintCoalesce } from "./dslModifierAuthoring";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
@@ -2406,7 +2407,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               const valueType = lookup.declaration.statement.valueType;
               if (!isDslGeometryValueType(valueType)) return null;
               const property = sourceNumericGeometryPropertyForStaticTarget(
-                numericGeometryStaticTargetForModuleInterface(valueType.kind), selectors);
+                numericStaticTargetForGeometryValueStatement(lookup.declaration.statement), selectors);
               if (!property) return unsupportedOnKnownGeometry();
               const node = {
                 kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
@@ -6582,7 +6583,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const type = pointPath
         ? { kind: "number" as const }
           : numericGeometryPropertySupportedByStaticTarget(
-            numericGeometryStaticTargetForModuleInterface(value?.declaredInterfaceType ?? declaredGeometryValueType!.kind),
+            numericStaticTargetForGeometryValueStatement(lookup.declaration.statement) ??
+              numericGeometryStaticTargetForModuleInterface(value?.declaredInterfaceType ?? declaredGeometryValueType!.kind),
             reference.property
           )
         ? { kind: "number" as const }

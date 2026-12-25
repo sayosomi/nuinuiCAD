@@ -166,7 +166,9 @@ arcs add radius, signed sweep, radial endpoint angles, and center coordinates;
 Beziers add endpoint handle lengths and, for each statically
 proven authored intermediate point in current traversal order, x/y plus
 incoming/outgoing handle angles and lengths. Intermediate handle values come
-from the current evaluated cubic controls; angles are Y-up degrees, lengths
+from the current evaluated cubic controls. A directly constructed geometry
+const has the same concrete numeric properties as the drawable construction;
+aliases and Module parameters retain their declared interface. Angles are Y-up degrees, lengths
 are millimetres, and both angles are unavailable when both handles are zero.
 Images expose their origin, dimensions, scale, angle, and pixel/DPI
 metadata; text exposes its anchor and font size. Label/text size must be finite

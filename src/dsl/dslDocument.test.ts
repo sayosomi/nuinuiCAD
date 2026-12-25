@@ -1215,7 +1215,7 @@ describe("Task 36 typed dependency graph wiring", () => {
       }
       const occurrenceId = geometryValueOccurrenceKey(expression.geometryValueOccurrence);
       expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
-        kind: "geometry",
+        kind: "geometry-property",
         from: expect.objectContaining({ kind: "element", id: probe.id }),
         to: expect.objectContaining({ kind: "geometry-value", id: occurrenceId }),
         span: expect.any(Object),

@@ -1,3 +1,4 @@
+import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
 import { isOrdinaryBlankReferenceArgument } from "./dslConstructionArgumentSource";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
@@ -2801,7 +2802,7 @@ const compileDslDocumentCore = (
         const property = pointPath ? pointPath[2]! : node.property;
         const pointKey = pointPath?.[1];
         const valid = numericGeometryPropertySupportedByStaticTarget(
-          { kind: "family", family: declaredInterfaceType === "point" ? "point" : "genericPath" },
+          numericStaticTargetForGeometryValueStatement(lookup.declaration.statement),
           property
         ) || (declaredInterfaceType !== "point" && Boolean(pointPath));
         if (!valid) return null;

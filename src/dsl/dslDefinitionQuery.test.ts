@@ -932,3 +932,14 @@ it("#1967 follows typed public scalar, Record and collection selectors to their 
     });
   }
 });
+
+it.each(["root","module"] as const)("#3039 resolves a concrete const property receiver to its exact declaration (%s)",scope=>{
+  const body="const Subject: path = arc(center: (2,3),radius:5,start:0,end:90)\npoint Reader = coordinate(x: Subject#radius,y:Subject#end#y)";
+  const source=scope==="root"?"nui 1\n"+body:"nui 1\nmodule M(){\n"+body+"\n}\ninstance I=M()";
+  for(const property of ["#radius","#end#y"]){
+    const token="Subject"+property;
+    const result=exactQuery(source,token,7,1,true);
+    expect(result?.declarationRange.from).toBe(source.indexOf("Subject"));
+    expect(result&&sourceSlice(source,result.referenceRange)).toBe("Subject");
+  }
+});

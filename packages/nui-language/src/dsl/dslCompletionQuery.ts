@@ -1,3 +1,4 @@
+import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { isScalarExpressionTypeAssignable } from "../scalars/scalarAssignability";
 import { styleReadProperties } from "../model/drawingModifierInspection";
 import { resolveLocalReferenceNameDeclaration } from "./dslReferenceNameSemantics";
@@ -928,6 +929,18 @@ const sourceGeometryPropertyCandidates = (
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || statementIndex < 0) return [];
   const path = parseDslReferenceToken(elementToken);
+  if(!authoredMember&&expectedType?.kind==="number"){
+    const lookup=resolveSourceLexicalPath(namespace,statementIndex,path,{authoredRolePath:true});
+    if(lookup.kind==="resolved"&&lookup.declaration.kind==="typedDeclaration"&&
+        moduleOwnerIndexOf(compiled.statements,lookup.declaration.statementIndex)===moduleOwnerIndexOf(compiled.statements,statementIndex)){
+      const target=numericStaticTargetForGeometryValueStatement(lookup.declaration.statement);
+      if(target)return numericGeometryPropertiesForStaticTarget(target).flatMap(property=>{
+        const identity=`${lookup.declaration.statementId}:${property}`;
+        return authoredSelectors?authoredGeometryPropertyCandidate(property,identity,authoredSelectors):
+          [{kind:"property" as const,label:property,identity}];
+      });
+    }
+  }
   const declaration = authoredSelectors
     ? resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, path, authoredMember)
     : (() => {

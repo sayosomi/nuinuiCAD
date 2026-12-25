@@ -475,7 +475,12 @@ join, and transformCopy produce the generic path surface. polyline
 produces the polyline surface, and join produces the joined path surface. A split preserves a concrete arc or Bezier
 surface only when its source target is statically proven; otherwise it exposes
 the common path surface. Module point parameters expose x/y, while Module line
-and path parameters and exports expose only the common path surface.
+and path parameters and exports expose only the common path surface. A directly
+constructed geometry const exposes the same concrete numeric properties as its
+drawable construction, including the proven authored Bezier intermediate
+points. Its declared point/line/path interface still governs assignability;
+aliases and other expressions expose their declared interface, not a guessed
+concrete runtime kind.
 
 startAngleDeg is the normalized direction from the start endpoint into the
 path, and endAngleDeg is the normalized direction from the end endpoint into

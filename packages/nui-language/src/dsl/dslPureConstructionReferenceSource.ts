@@ -1,8 +1,6 @@
-import { parseDslConstructionInvocation } from "./dslCallParser";
+import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
 import { structuredReferenceSourceForSpec } from "./dslStructuredReferenceSource";
-import { constructionSpecsFor } from "./dslConstructions";
 import { geometryReferenceRoleForConstructionSpec } from "./dslGeometryReferenceRole";
-import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslStatement, DslSpan } from "./dslTypes";
 import { authoredReferenceSlotOwnerFor, referencePickStatementIdentityAt } from "./sourceOwnership";
@@ -22,11 +20,9 @@ export const pureConstructionSyntaxFor=(statement:Extract<DslStatement,{kind:"ty
   if(!span)return null;
   const raw=logicalText.slice(span.start,span.end);
   if(raw!==statement.initializer)return null;
-  const name=raw.match(/^[A-Za-z_][A-Za-z0-9_]*(?=\s*\()/)?.[0];
-  const specs=name?constructionSpecsFor(name).filter(s=>s.pureValueInterface&&isModuleGeometryInterfaceAssignable(s.pureValueInterface,type)):[];
-  if(specs.length!==1)return null;
-  const spec=specs[0]!;
-  const parsed=parseDslConstructionInvocation(raw,{spec,spanOffset:span.start,allowCommonArguments:false});
+  const direct=parsePureGeometryConstructionInvocation(raw,type,span.start);
+  if(!direct)return null;
+  const {spec,parsed}=direct;
   const call=parsed.invocation;
   if(!call||call.callSpan.end!==span.end-1)return null;
   const marked=raw.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
