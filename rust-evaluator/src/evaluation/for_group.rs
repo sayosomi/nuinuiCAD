@@ -409,6 +409,13 @@ impl<'a> IterationScalarBindingResolver<'a> {
         self
     }
 
+    pub(crate) fn take_local_schedule_observations(&self) -> (Vec<Value>, bool) {
+        self.declarations.as_deref().map_or_else(
+            || (Vec::new(), false),
+            ScalarDocumentBindingResolver::take_local_schedule_observations,
+        )
+    }
+
     pub(crate) fn inspect_retired_local(
         &self,
         address: &super::local_loop_inspection::LocalConstAddress,

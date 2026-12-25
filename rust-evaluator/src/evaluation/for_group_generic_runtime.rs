@@ -430,6 +430,10 @@ impl<'a> GenericForGroupRuntime<'a> {
                 }
             }
             if let Some(journal) = state.schedule_journal.as_mut() {
+                if let Some(resolver) = iteration_resolver.as_ref() {
+                    let (observations, overflow) = resolver.take_local_schedule_observations();
+                    journal.local_scalar_observations(observations, overflow);
+                }
                 journal.end_iteration(true);
             }
         }

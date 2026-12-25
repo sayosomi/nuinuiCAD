@@ -2548,9 +2548,56 @@ fn execute_transformation_invocation(
     state: &mut EvaluationState,
     invocation: TransformationInvocation<'_>,
 ) {
+    let skipped = matches!(&invocation, TransformationInvocation::Skipped);
+    let mut checkpoints = state.schedule_journal.is_some().then(Vec::new);
+    let completed = execute_transformation_invocation_observed(
+        recipe,
+        recipe_index,
+        targets,
+        numeric_entries_by_element_id,
+        scalar_binding_resolver,
+        state,
+        invocation,
+        &mut checkpoints,
+    );
+    if let (Some(journal), Some(checkpoints)) = (state.schedule_journal.as_mut(), checkpoints) {
+        let targets = targets
+            .iter()
+            .map(|target| {
+                serde_json::json!({
+                    "ownerId": target.owner_id, "runtimeOwnerId": target.runtime_owner_id,
+                    "stagePath": target.stage_path, "endpointKey": target.endpoint_key,
+                })
+            })
+            .collect();
+        journal.transformation(
+            recipe.get("id").and_then(Value::as_str).unwrap_or_default(),
+            if !completed {
+                "failed"
+            } else if skipped {
+                "skipped"
+            } else {
+                "executed"
+            },
+            targets,
+            checkpoints,
+        );
+    }
+}
+
+fn execute_transformation_invocation_observed(
+    recipe: &Value,
+    recipe_index: usize,
+    targets: &[RuntimeTransformationTarget],
+    numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
+    scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
+    state: &mut EvaluationState,
+    invocation: TransformationInvocation<'_>,
+    stage_receipt: &mut Option<Vec<String>>,
+) -> bool {
     let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
     if targets.is_empty() {
-        return;
+        return false;
     }
     let mut inputs = HashMap::<ElementId, Value>::new();
     for target in targets {
@@ -2585,7 +2632,7 @@ fn execute_transformation_invocation(
                     target.source
                 ),
             );
-            return;
+            return false;
         };
         inputs.insert(target.runtime_owner_id.clone(), input);
     }
@@ -2616,7 +2663,7 @@ fn execute_transformation_invocation(
         });
 
         let Some(raw_synthetic) = transformation_synthetic_element(recipe, targets, scope) else {
-            return;
+            return false;
         };
         let error_count_before = state.errors.len();
         let source_order = recipe
@@ -2706,7 +2753,7 @@ fn execute_transformation_invocation(
                         state.computed_geometry.remove(id);
                     }
                 }
-                return;
+                return false;
             };
             let materialized = if let Some(request) = selection.as_ref() {
                 apply_numeric_bindings_for_transformation_inspection(
@@ -2753,7 +2800,7 @@ fn execute_transformation_invocation(
                             state.computed_geometry.remove(id);
                         }
                     }
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -2796,7 +2843,7 @@ fn execute_transformation_invocation(
                     state.computed_geometry.remove(id);
                 }
             }
-            return;
+            return false;
         }
     }
     let stage_name = recipe.get("stageName").and_then(Value::as_str);
@@ -2839,39 +2886,43 @@ fn execute_transformation_invocation(
                             })
                         })
             }) {
+                let key =
+                    transformation_stage_key(&target.runtime_owner_id, std::slice::from_ref(alias));
+                if let Some(receipt) = stage_receipt.as_mut() {
+                    receipt.push(key.clone());
+                }
                 record_transformation_checkpoint(
                     state,
-                    transformation_stage_key(&target.runtime_owner_id, std::slice::from_ref(alias)),
+                    key,
                     output.clone(),
                     &mut observed_checkpoints,
                 );
             }
             let mut path = target.stage_path.clone();
             path.push(stage_name.to_owned());
-            record_transformation_checkpoint(
-                state,
-                transformation_stage_key(&target.runtime_owner_id, &path),
-                output.clone(),
-                &mut observed_checkpoints,
-            );
+            let key = transformation_stage_key(&target.runtime_owner_id, &path);
+            if let Some(receipt) = stage_receipt.as_mut() {
+                receipt.push(key.clone());
+            }
+            record_transformation_checkpoint(state, key, output.clone(), &mut observed_checkpoints);
             if observed_checkpoints.is_some() && offset_paths::is_line_like_geometry(Some(&output))
             {
                 terminal_targets += 1;
             }
             path.push("final".to_owned());
-            record_transformation_checkpoint(
-                state,
-                transformation_stage_key(&target.runtime_owner_id, &path),
-                output,
-                &mut observed_checkpoints,
-            );
+            let key = transformation_stage_key(&target.runtime_owner_id, &path);
+            if let Some(receipt) = stage_receipt.as_mut() {
+                receipt.push(key.clone());
+            }
+            record_transformation_checkpoint(state, key, output, &mut observed_checkpoints);
         } else if !target.stage_path.is_empty() {
             let mut path = target.stage_path.clone();
             path.push("final".to_owned());
-            state.transformation_stage_geometry.insert(
-                transformation_stage_key(&target.runtime_owner_id, &path),
-                output,
-            );
+            let key = transformation_stage_key(&target.runtime_owner_id, &path);
+            if let Some(receipt) = stage_receipt.as_mut() {
+                receipt.push(key.clone());
+            }
+            state.transformation_stage_geometry.insert(key, output);
         }
     }
     if let (Some(request), Some((frame, value)), Some(checkpoints)) =
@@ -2897,6 +2948,7 @@ fn execute_transformation_invocation(
             }
         }
     }
+    true
 }
 
 fn execute_transformation_recipes_through(
@@ -3019,10 +3071,13 @@ fn execute_transformation_recipes_selected(
                             .and_then(|owner| scope.get(owner))
                         {
                             if let Some(geometry) = state.computed_geometry.get(id).cloned() {
-                                state.transformation_stage_geometry.insert(
-                                    transformation_stage_key(id, &[prefix.to_owned()]),
-                                    geometry,
-                                );
+                                let key = transformation_stage_key(id, &[prefix.to_owned()]);
+                                if let Some(journal) = state.schedule_journal.as_mut() {
+                                    journal.transformation(recipe.get("id").and_then(Value::as_str).unwrap_or_default(), "prefix",
+                                        vec![serde_json::json!({"ownerId": target.get("ownerId"), "runtimeOwnerId": id, "stagePath": [], "endpointKey": target.get("endpointKey")})],
+                                        vec![key.clone()]);
+                                }
+                                state.transformation_stage_geometry.insert(key, geometry);
                                 state
                                     .completed_transformation_targets
                                     .entry(recipe_index)

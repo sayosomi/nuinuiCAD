@@ -10,7 +10,7 @@ import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
 
 const inputFor=(source:string)=>{
   const compiled=compileFreshCanonicalText(source,true);
-  if(!compiled.doc||!isLastGoodDslDocument(compiled.doc))throw Error(JSON.stringify(compiled.diagnostics));
+  if(!compiled.doc||!isLastGoodDslDocument(compiled.doc)||!compiled.doc.document.elements.length||compiled.diagnostics.some(diagnostic=>diagnostic.severity==="error"))throw Error(JSON.stringify(compiled.diagnostics));
   return prepareRustEvaluation(compiled.doc.document.elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined})).input;
 };
 const nativePath=()=>inject("rustStdioParityBinaryPath" as never) as unknown as string;
@@ -25,7 +25,7 @@ it("#3046 emits exact invocation evidence only in the opted-in native envelope",
     expect(explicit.verifyWireReceipt(receipt,input,invocation)).toEqual({status:"correlated-native-response"});
     const journal=receipt.scheduleReceipt!;
     expect(journal.status).toBe("complete");
-    expect(journal.coverage).toEqual(["loopInvocation","iterationFrame","scalarVersion","scalarCarry"]);
+    expect(journal.coverage).toEqual(["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry"]);
     const enters=journal.events.filter(event=>event.kind==="loopEnter");
     expect(enters.map(row=>row.members.map(member=>member.variableValue))).toEqual([[0,1,2],[0],[0,1],[0,1,2]]);
     expect(enters.map(row=>row.ancestorOccurrencePath.length)).toEqual([0,1,1,1]);
@@ -35,8 +35,22 @@ it("#3046 emits exact invocation evidence only in the opted-in native envelope",
     expect(payload.errors).toEqual([]);
     expect(payload.forGroupGeneratedRows).toHaveLength(6);
     const census=(value:typeof journal,rows=payload.forGroupGeneratedRows??[])=>verifyNativeLoopReceiptCensus({elements:input.elements,receipt:value,rows,
-      sourceEnabled:new Set(input.elements.map(element=>element.id)),activeInvocation:()=>true});
+      sourceEnabled:new Set(input.elements.map(element=>element.id)),activeInvocation:()=>true,
+      expectedInvocation:(template,_id,path)=>{
+        const max=path.length?path[0]!.iterationIndex:2;
+        return {iterationBindingId:`binding:iteration:${template.id}`,source:{kind:"range",min:0,max,step:1},
+          members:Array.from({length:max+1},(_,ordinal)=>({ordinal,variableValue:ordinal,value:{kind:"ordinal"}}))};
+      }});
     expect(census(journal).status).toBe("loop-roster-matches");
+    const forged=structuredClone(journal),forgedEntry=forged.events.find(event=>event.kind==="loopEnter");
+    if(forgedEntry?.kind!=="loopEnter"||forgedEntry.source.kind!=="range")throw Error("missing range");
+    forgedEntry.source.max=1;
+    forgedEntry.members.pop();
+    expect(census(forged).status).toBe("mismatch");
+    const forgedBinder=structuredClone(journal),binder=forgedBinder.events.find(event=>event.kind==="loopEnter");
+    if(binder?.kind!=="loopEnter")throw Error("missing range");
+    binder.iterationBindingId="forged";
+    expect(census(forgedBinder).status).toBe("mismatch");
     const missing=structuredClone(journal),child=missing.events.find(event=>event.kind==="loopEnter"&&event.ancestorOccurrencePath.length===1)!;
     if(child.kind!=="loopEnter")throw Error("missing fixture child");
     missing.events=missing.events.filter(event=>event.invocationId!==child.invocationId);
@@ -69,7 +83,9 @@ it("#3046 retains empty collection invocation and actual per-instance Module bou
     expect((zero.payload as EvaluationPayload).forGroupGeneratedRows??[]).toEqual([]);
     expect(zero.scheduleReceipt?.events).toMatchObject([{kind:"loopEnter",source:{kind:"collection"},members:[]},{kind:"loopExit",completed:true}]);
     const zeroCensus=(receipt:NonNullable<typeof zero.scheduleReceipt>)=>verifyNativeLoopReceiptCensus({elements:empty.elements,receipt,rows:[],
-      sourceEnabled:new Set(empty.elements.map(element=>element.id)),activeInvocation:()=>true});
+      sourceEnabled:new Set(empty.elements.map(element=>element.id)),activeInvocation:()=>true,
+      expectedInvocation:(template)=>template.type==="forGroup"&&template.iterationSourceValueId&&template.iterationElementValueType?
+        {iterationBindingId:`binding:iteration:${template.id}`,source:{kind:"collection",valueId:template.iterationSourceValueId,elementValueType:template.iterationElementValueType},members:[]}:undefined});
     expect(zeroCensus(zero.scheduleReceipt!).status).toBe("loop-roster-matches");
     expect(zeroCensus({...zero.scheduleReceipt!,events:[]})).toEqual({status:"mismatch",reason:"invocation-roster"});
     const two=await process.requestWithWireReceipt(module,{});
@@ -109,6 +125,68 @@ it("#3046 records each ordered frame, local binding version and simultaneous sca
     expect(versions.map(row=>row.version.evaluation)).toEqual([1,3,6].map(value=>({status:"ok",type:{kind:"number"},value:{kind:"number",value}})));
     expect(events.find(row=>row.kind==="scalarCarrySeed")).toMatchObject({values:[{evaluation:{value:{value:0}}}]});
     const commits=events.filter(row=>row.kind==="scalarCarryCommit");
+    const journal=receipt.scheduleReceipt!;
+    const withoutCommit={...journal,events:events.filter(event=>event!==commits[0])};
+    expect(parseNativeScheduleReceipt(withoutCommit)).toBeUndefined();
+    const wrongCarry=structuredClone(journal);
+    const commit=wrongCarry.events.find(event=>event.kind==="scalarCarryCommit");
+    if(commit?.kind!=="scalarCarryCommit")throw Error("missing commit");
+    commit.values[0]!.bindingId="forged";
+    expect(parseNativeScheduleReceipt(wrongCarry)).toBeUndefined();
+    expect(parseNativeScheduleReceipt({...journal,status:["complete"]})).toBeUndefined();
+    const invalidKind=structuredClone(journal);
+    const enter=invalidKind.events.find(event=>event.kind==="loopEnter");
+    if(enter?.kind!=="loopEnter")throw Error("missing loop");
+    (enter.members[0]!.value as {kind:unknown}).kind=["ordinal"];
+    expect(parseNativeScheduleReceipt(invalidKind)).toBeUndefined();
     expect(commits.map(row=>row.values.map(value=>value.evaluation))).toEqual([1,3,6].map(value=>[{status:"ok",type:{kind:"number"},value:{kind:"number",value}}]));
+  }finally{process.dispose();}
+});
+
+it("#3046 records demanded local scalar values before the generic iteration cache retires",async()=>{
+  const input=inputFor(["nui 1","for i in range(min:1,max:3,step:1) {",
+    " const K:number=i*2"," point P=coordinate(x:K,y:i)","}"].join("\n"));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const receipt=await process.requestWithWireReceipt(input,{});
+    expect((receipt.payload as EvaluationPayload).errors).toEqual([]);
+    const observations=receipt.scheduleReceipt!.events.filter(event=>event.kind==="localScalar");
+    expect(observations.map(event=>[event.ordinal,event.observation.evaluation])).toEqual([2,4,6].map((value,index)=>[index,{status:"ok",type:{kind:"number"},value:{kind:"number",value}}]));
+  }finally{process.dispose();}
+});
+
+it("#3046 records actual geometry value branch, lifetime and transformation checkpoint owner",async()=>{
+  const input=inputFor(["nui 1","point A=coordinate(x:2,y:1)","point B=coordinate(x:5,y:1)",
+    "const C:point=if (A#x>0) { A } else { B }","point D=from(source:C)",
+    "line Rail=segment(start:(0,0),end:(10,0))","move Rail(from:(0,0),to:(2,0))"].join("\n"));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const receipt=await process.requestWithWireReceipt(input,{}),events=receipt.scheduleReceipt!.events;
+    expect((receipt.payload as EvaluationPayload).errors).toEqual([]);
+    expect(events.filter(event=>event.kind==="geometryControl")).toEqual(expect.arrayContaining([expect.objectContaining({selection:"then",path:[]})]));
+    expect(events.filter(event=>event.kind==="geometryValue")).toEqual(expect.arrayContaining([expect.objectContaining({phase:"evaluated",status:"value"})]));
+    expect(events.filter(event=>event.kind==="transformation")).toEqual(expect.arrayContaining([expect.objectContaining({status:"executed",targets:[expect.objectContaining({runtimeOwnerId:expect.any(String)})]})]));
+  }finally{process.dispose();}
+});
+
+it("#3046 records simultaneous geometry and geometry collection carry captures",async()=>{
+  const input=inputFor(["nui 1","point Seed=coordinate(x:99,y:0)","const seed:point[]=[Seed]",
+    "for i in range(min:0,max:2,step:1) carry last:point=Seed carry a:point[]=seed carry b:point[]=seed {",
+    " point P=coordinate(x:i,y:2)"," const mapped:point[]=for n in range(min:i*10,max:i*10,step:1) { coordinate(x:n,y:0) }",
+    " next last=P"," next a=mapped"," next b=a","}",
+    "line Selected=segment(start:a[0],end:b[0])","point Last=from(source:last)"].join("\n"));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const receipt=await process.requestWithWireReceipt(input,{}),journal=receipt.scheduleReceipt!;
+    expect((receipt.payload as EvaluationPayload).errors).toEqual([]);
+    const geometry=journal.events.filter(event=>event.kind==="typedCarry"&&event.carryType==="geometry");
+    expect(geometry).toHaveLength(4);
+    const captures=journal.events.filter(event=>event.kind==="typedCarry"&&event.carryType==="geometryCollection");
+    expect(captures).toHaveLength(4);
+    expect(captures.map(event=>event.ordinal)).toEqual([null,0,1,2]);
+    expect(captures.at(-1)).toMatchObject({values:[{node:{kind:"geometryValueMap",source:{kind:"scalar",members:[20]}}},
+      {node:{kind:"geometryValueMap",source:{kind:"scalar",members:[10]}}}]});
+    const missing={...journal,events:journal.events.filter(event=>event!==captures[1])};
+    expect(parseNativeScheduleReceipt(missing)).toBeUndefined();
   }finally{process.dispose();}
 });

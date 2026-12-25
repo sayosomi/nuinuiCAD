@@ -2,18 +2,24 @@ import { elementDisplayName, elementTypesWithoutOwnDrawableGeometry, isGroupElem
 import type { ForGroupGeneratedRow } from "./evaluationTypes";
 import { forGroupGeneratedElementId, forGroupIterationLabel, forGroupOwnedTemplateElements, forGroupTemplateDescendantIds } from "./forGroupExpansion";
 import { equalFinite } from "./runtimePublicationEquality";
-import type { NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
+import type { NativeScheduleEvent, NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
 
 /** Loop-only roster proof from the exact compiler template tree and a verified
  * native control receipt. The caller supplies the independently established
  * active root and generated control owners, not the response's own enabled
  * set. Member bounds, branch decisions, carry values and other publication
  * channels have separate proof owners; this function never certifies them. */
+type LoopEnter=Extract<NativeScheduleEvent,{kind:"loopEnter"}>;
+type ExpectedInvocation=Pick<LoopEnter,"iterationBindingId"|"source"|"members">;
 export const verifyNativeLoopReceiptCensus=(input:{
   elements:CadElement[];receipt:NativeScheduleReceipt;rows:readonly ForGroupGeneratedRow[];
   sourceEnabled:ReadonlySet<string>;activeInvocation:(runtimeId:string)=>boolean;
+  // The typed compiler/control owner must supply these independently of the
+  // journal. No default that lets a caller use the published members as an
+  // expected count or silently accept a same-sized different collection.
+  expectedInvocation:(template:CadElement,runtimeId:string,path:ForGroupGeneratedRow["occurrencePath"])=>ExpectedInvocation|undefined;
 })=>{
-  const {elements,receipt,rows,sourceEnabled,activeInvocation}=input;
+  const {elements,receipt,rows,sourceEnabled,activeInvocation,expectedInvocation}=input;
   if(receipt.status!=="complete"||!receipt.coverage.includes("loopInvocation"))return {status:"incomplete" as const};
   const templates=new Map(elements.map(element=>[element.id,element]));
   if(templates.size!==elements.length)return {status:"mismatch" as const,reason:"compiler-identity"};
@@ -26,6 +32,9 @@ export const verifyNativeLoopReceiptCensus=(input:{
     if(!activeInvocation(runtimeId))return !enter;
     if(!enter||consumed.has(runtimeId)||!completed.has(enter.invocationId)||enter.templateForGroupId!==template.id||
       !equalFinite(enter.ancestorOccurrencePath,path)||template.type!=="forGroup")return false;
+    const expected=expectedInvocation(template,runtimeId,path);
+    if(!expected||expected.iterationBindingId!==enter.iterationBindingId||
+      !equalFinite(expected.source,enter.source)||!equalFinite(expected.members,enter.members))return false;
     if(template.iterationSourceValueId){
       if(enter.source.kind!=="collection"||enter.source.valueId!==template.iterationSourceValueId||
          !equalFinite(enter.source.elementValueType,template.iterationElementValueType))return false;

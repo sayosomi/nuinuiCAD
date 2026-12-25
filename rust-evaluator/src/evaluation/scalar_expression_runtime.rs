@@ -286,6 +286,7 @@ pub(crate) fn resolve_for_group_geometry_builtin_target(
         target,
         geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument,
         None,
+        None,
     )
 }
 
@@ -304,6 +305,7 @@ pub(crate) fn resolve_for_group_geometry_builtin_target_observed<'node>(
         target,
         geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument,
         Some((index, observer)),
+        None,
     )
 }
 
@@ -321,6 +323,25 @@ pub(crate) fn resolve_for_group_geometry_carry_target(
         target,
         geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::ImmutableCarryValue,
         None,
+        None,
+    )
+}
+
+pub(crate) fn resolve_for_group_geometry_carry_target_with_receipt(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: f64,
+    target: &super::scalars::ScalarExpressionResolvedGeometryTarget,
+    observed_target: &mut Option<Value>,
+) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+    resolve_for_group_geometry_target_with_mode(
+        state,
+        resolver,
+        current_source_order,
+        target,
+        geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::ImmutableCarryValue,
+        None,
+        Some(observed_target),
     )
 }
 
@@ -334,6 +355,7 @@ fn resolve_for_group_geometry_target_with_mode<'node>(
         &'node TypedScalarExpression,
         &mut ExpressionObserver<'node, '_>,
     )>,
+    observed_target: Option<&mut Option<Value>>,
 ) -> Result<super::scalars::GeometryBuiltinRuntimeTarget, super::scalars::GeometryBuiltinRuntimeError>
 {
     let resolve_target = match mode {
@@ -382,7 +404,21 @@ fn resolve_for_group_geometry_target_with_mode<'node>(
         bound.for_group_template_element_id = None;
         bound.for_group_target_source_order = None;
         bound.for_group_index = None;
+        if let Some(observed) = observed_target {
+            if state.schedule_journal.is_some() {
+                *observed = Some(super::schedule_journal::resolved_geometry_target_receipt(
+                    &bound, state,
+                ));
+            }
+        }
         return resolve_target(state, current_source_order, &bound);
+    }
+    if let Some(observed) = observed_target {
+        if state.schedule_journal.is_some() {
+            *observed = Some(super::schedule_journal::resolved_geometry_target_receipt(
+                target, state,
+            ));
+        }
     }
     resolve_target(state, current_source_order, target)
 }

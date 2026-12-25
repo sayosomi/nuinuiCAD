@@ -13,7 +13,7 @@ use crate::evaluation::scalar_expression_runtime::{
     evaluate_document_typed_expression, lookup_for_group_geometry_property_observed,
     lookup_geometry_property, lookup_geometry_value_binder_property,
     lookup_geometry_value_property, resolve_for_group_geometry_builtin_target,
-    resolve_for_group_geometry_carry_target, ForGroupGeometryPropertyRequest,
+    resolve_for_group_geometry_carry_target_with_receipt, ForGroupGeometryPropertyRequest,
 };
 use crate::evaluation::scalars::for_group_execution_core::{
     ForGroupExecutionEnvironment, ForGroupExecutionError, ForGroupExecutionPlan,
@@ -283,7 +283,15 @@ impl ScalarMutationResolver<'_> {
         }
         let plan = self.program.immutable_for_groups.get(owner_statement_id);
         if let Some(plan) = plan {
+            let observing = state.schedule_journal.is_some();
+            let mut collection_receipt = Vec::new();
+            let mut geometry_receipt = Vec::new();
+            let mut geometry_collection_receipt = Vec::new();
             for carry in &plan.collection_carries {
+                if observing {
+                    collection_receipt.push(json!({"bindingId":carry.binding_id,"valueId":carry.collection_value_id,
+                        "selectedValueId":carry.initializer_value_id,"localBindings":[],"status":"value"}));
+                }
                 self.collection_carry_snapshots.insert(
                     carry.collection_value_id.clone(),
                     CollectionCarrySnapshot {
@@ -296,27 +304,50 @@ impl ScalarMutationResolver<'_> {
             }
             let resolver = self.for_group_binding_resolver(environment);
             for carry in &plan.geometry_carries {
-                if let Ok(value) = resolve_for_group_geometry_carry_target(
+                let mut target = None;
+                let resolved = resolve_for_group_geometry_carry_target_with_receipt(
                     state,
                     &resolver,
                     f64::INFINITY,
                     &carry.initializer,
-                ) {
+                    &mut target,
+                );
+                if observing {
+                    geometry_receipt.push(json!({"bindingId":carry.binding_id,"target":target,
+                        "status":if resolved.is_ok(){"value"}else{"unavailable"}}));
+                }
+                if let Ok(value) = resolved {
                     self.install_geometry_carry(state, carry, &value);
                 }
             }
             for carry in &plan.geometry_collection_carries {
-                if let Some(node) = self.geometry_collection_source_node(
+                let captured = self.geometry_collection_source_node(
                     &carry.initializer,
                     &state.geometry_collection_nodes,
                     None,
                     state,
                     &resolver,
-                ) {
+                );
+                if observing {
+                    geometry_collection_receipt.push(json!({"bindingId":carry.binding_id,"valueId":carry.collection_value_id,
+                        "node":captured.as_ref().map(crate::evaluation::schedule_journal::geometry_collection_receipt),
+                        "status":if captured.is_some(){"value"}else{"unavailable"}}));
+                }
+                if let Some(node) = captured {
                     state
                         .geometry_collection_nodes
                         .insert(carry.collection_value_id.clone(), std::sync::Arc::new(node));
                 }
+            }
+            if let Some(journal) = state.schedule_journal.as_mut() {
+                journal.typed_carry(owner_statement_id, "seed", "collection", collection_receipt);
+                journal.typed_carry(owner_statement_id, "seed", "geometry", geometry_receipt);
+                journal.typed_carry(
+                    owner_statement_id,
+                    "seed",
+                    "geometryCollection",
+                    geometry_collection_receipt,
+                );
             }
         }
         Ok(())
@@ -409,6 +440,16 @@ impl ScalarMutationResolver<'_> {
                 })
                 .collect::<Vec<_>>()
         };
+        if let Some(journal) = state.schedule_journal.as_mut() {
+            let values = collection_next_values.iter().zip(&plan.collection_carries).map(|((id,next),carry)| {
+                let mut local_bindings = next.as_ref().map(|snapshot|snapshot.local_bindings.iter()
+                    .map(|(id,value)|json!({"bindingId":id,"evaluation":scalar_evaluation_json(value)})).collect::<Vec<_>>()).unwrap_or_default();
+                local_bindings.sort_by(|left,right|left["bindingId"].as_str().cmp(&right["bindingId"].as_str()));
+                json!({"bindingId":carry.binding_id,"valueId":id,"selectedValueId":next.as_ref().map(|snapshot|&snapshot.value_id),
+                    "localBindings":local_bindings,"status":if next.as_ref().is_some_and(|snapshot|snapshot.error.is_none()){"value"}else{"unavailable"}})
+            }).collect();
+            journal.typed_carry(owner_statement_id, "commit", "collection", values);
+        }
         for (value_id, next) in collection_next_values {
             if let Some(next) = next {
                 self.collection_carry_snapshots.insert(value_id, next);
@@ -488,6 +529,7 @@ impl ScalarMutationResolver<'_> {
                     Ok(_) => None,
                     Err(_) => None,
                 };
+                let mut observed_target = None;
                 let resolved = match selected_target.as_ref() {
                     Some(target) => {
                         if let Some(occurrence) = target.geometry_value_occurrence.as_ref() {
@@ -559,6 +601,9 @@ impl ScalarMutationResolver<'_> {
                             runtime_target.statement_index = -1.0;
                             runtime_target.for_group_template_element_id = None;
                             runtime_target.for_group_target_source_order = None;
+                            if state.schedule_journal.is_some() {
+                                observed_target = Some(crate::evaluation::schedule_journal::resolved_geometry_target_receipt(&runtime_target,state));
+                            }
                             resolve_geometry_carry_target(state, f64::INFINITY, &runtime_target)
                         } else if let Some(template_element_id) = template_element_id {
                             let row = state
@@ -573,27 +618,32 @@ impl ScalarMutationResolver<'_> {
                                 runtime_target.for_group_template_element_id = None;
                                 runtime_target.for_group_target_source_order = None;
                                 runtime_target.for_group_index = None;
-                                resolve_geometry_carry_target(state, f64::INFINITY, &runtime_target)
+                                if state.schedule_journal.is_some() {
+                                observed_target = Some(crate::evaluation::schedule_journal::resolved_geometry_target_receipt(&runtime_target,state));
+                            }
+                            resolve_geometry_carry_target(state, f64::INFINITY, &runtime_target)
                             } else {
                                 Err(super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError::CollectionIndexUnavailable)
                             }
                         } else {
-                            resolve_for_group_geometry_carry_target(
-                                state,
-                                &snapshot_resolver,
-                                f64::INFINITY,
-                                target,
+                            resolve_for_group_geometry_carry_target_with_receipt(
+                                state,&snapshot_resolver,f64::INFINITY,target,&mut observed_target,
                             )
                         };
                         resolved
                     }
                     None => Err(super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError::InvalidArgument),
                 };
-                (carry, selected_target, resolved)
+                (carry, selected_target, resolved, observed_target)
             })
             .collect::<Vec<_>>();
+        if let Some(journal) = state.schedule_journal.as_mut() {
+            let values = geometry_next_values.iter().map(|(carry,_,resolved,target)|
+                json!({"bindingId":carry.binding_id,"target":target,"status":if resolved.is_ok(){"value"}else{"unavailable"}})).collect();
+            journal.typed_carry(owner_statement_id, "commit", "geometry", values);
+        }
         let mut selected_next = None;
-        for (carry, selected_target, resolved) in geometry_next_values {
+        for (carry, selected_target, resolved, _) in geometry_next_values {
             if OBSERVE_GRAPH_CARRY {
                 if let Some((binding, next, generated)) = graph_carry {
                     if binding == carry.binding_id {
@@ -677,6 +727,13 @@ impl ScalarMutationResolver<'_> {
                 )
             })
             .collect::<Vec<_>>();
+        if let Some(journal) = state.schedule_journal.as_mut() {
+            let values = geometry_collection_next_values.iter().map(|(carry,node)|
+                json!({"bindingId":carry.binding_id,"valueId":carry.collection_value_id,
+                    "node":node.as_ref().map(crate::evaluation::schedule_journal::geometry_collection_receipt),
+                    "status":if node.is_some(){"value"}else{"unavailable"}})).collect();
+            journal.typed_carry(owner_statement_id, "commit", "geometryCollection", values);
+        }
         for (carry, node) in geometry_collection_next_values {
             if let Some(node) = node {
                 state
@@ -1109,6 +1166,28 @@ impl ScalarMutationResolver<'_> {
                     })
                     .collect::<Vec<_>>();
                 for occurrence in occurrences {
+                    if let Some(journal) = state.schedule_journal.as_mut() {
+                        let ty = state
+                            .lazy_geometry_value_programs
+                            .get(&occurrence)
+                            .and_then(|entry| entry.get("declaredInterfaceType"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let status = if state.computed_geometry_values.contains_key(&occurrence) {
+                            "value"
+                        } else if state.explicit_none_geometry_values.contains(&occurrence) {
+                            "none"
+                        } else if state
+                            .geometry_value_errors
+                            .iter()
+                            .any(|error| error.occurrence == occurrence)
+                        {
+                            "error"
+                        } else {
+                            "unavailable"
+                        };
+                        journal.geometry_value(&occurrence, ty, "retired", &[], status);
+                    }
                     state.computed_geometry_values.remove(&occurrence);
                     state.explicit_none_geometry_values.remove(&occurrence);
                     state

@@ -2389,12 +2389,14 @@ pub(crate) fn evaluate_geometry_value_program_parts(
         declared_interface_type,
         occurrence,
     };
-    evaluate_geometry_value_node(
+    evaluate_geometry_value_observed(
         construction,
         &entry,
         resolver,
         state,
         source_execution_position,
+        &[],
+        "evaluated",
     );
 }
 
@@ -2443,12 +2445,19 @@ pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(
         // Loop-owned presence must not be committed by the document controller.
         return None;
     }
-    evaluate_geometry_value_node(
+    let left_path = path
+        .iter()
+        .cloned()
+        .chain(std::iter::once("left".to_owned()))
+        .collect::<Vec<_>>();
+    evaluate_geometry_value_observed(
         left,
         &entry_view,
         resolver,
         state,
         entry.source_execution_position,
+        &left_path,
+        "probe",
     );
     // A failed left evaluation is not a selected fallback.
     Some(
@@ -2490,12 +2499,82 @@ fn geometry_value_target_is_explicit_none(
         .is_some_and(|occurrence| state.explicit_none_geometry_values.contains(occurrence))
 }
 
+// Observe the actual computation before a subsequent frame can replace it.
+fn evaluate_geometry_value_observed(
+    construction: &GeometryValueConstruction,
+    entry: &GeometryValueProgramEntryView<'_>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    source_order: f64,
+    path: &[String],
+    phase: &'static str,
+) {
+    let errors_before = state.geometry_value_errors.len();
+    evaluate_geometry_value_node(construction, entry, resolver, state, source_order, path);
+    if state.schedule_journal.is_some() {
+        let status = if state.geometry_value_errors.len() > errors_before {
+            "error"
+        } else if state
+            .explicit_none_geometry_values
+            .contains(entry.occurrence)
+        {
+            "none"
+        } else if state
+            .computed_geometry_values
+            .contains_key(entry.occurrence)
+        {
+            "value"
+        } else {
+            "unavailable"
+        };
+        if let Some(journal) = state.schedule_journal.as_mut() {
+            journal.geometry_value(
+                entry.occurrence,
+                entry.declared_interface_type,
+                phase,
+                path,
+                status,
+            );
+        }
+    }
+}
+
+fn evaluate_geometry_value_branch(
+    construction: &GeometryValueConstruction,
+    entry: &GeometryValueProgramEntryView<'_>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    source_order: f64,
+    path: &[String],
+    child: &str,
+    record_selection: bool,
+) {
+    if let Some(journal) = state.schedule_journal.as_mut() {
+        if record_selection {
+            journal.geometry_control(entry.occurrence, path, child);
+        }
+        let mut child_path = path.to_vec();
+        child_path.push(child.to_owned());
+        evaluate_geometry_value_node(
+            construction,
+            entry,
+            resolver,
+            state,
+            source_order,
+            &child_path,
+        );
+    } else {
+        evaluate_geometry_value_node(construction, entry, resolver, state, source_order, path);
+    }
+}
+
 fn evaluate_geometry_value_node(
     construction: &GeometryValueConstruction,
     entry: &GeometryValueProgramEntryView<'_>,
     resolver: &dyn ScalarDocumentBindingResolver,
     state: &mut EvaluationState,
     source_order: f64,
+    path: &[String],
 ) {
     // A new evaluation of this occurrence replaces its prior value/absence.
     state.computed_geometry_values.remove(entry.occurrence);
@@ -2549,12 +2628,32 @@ fn evaluate_geometry_value_node(
                 .insert(entry.occurrence.clone(), value);
         }
         GeometryValueConstruction::Coalesce { left, right } => {
-            evaluate_geometry_value_node(left, entry, resolver, state, source_order);
+            evaluate_geometry_value_branch(
+                left,
+                entry,
+                resolver,
+                state,
+                source_order,
+                path,
+                "left",
+                false,
+            );
             if state
                 .explicit_none_geometry_values
                 .contains(entry.occurrence)
             {
-                evaluate_geometry_value_node(right, entry, resolver, state, source_order);
+                evaluate_geometry_value_branch(
+                    right,
+                    entry,
+                    resolver,
+                    state,
+                    source_order,
+                    path,
+                    "right",
+                    true,
+                );
+            } else if let Some(journal) = state.schedule_journal.as_mut() {
+                journal.geometry_control(entry.occurrence, path, "left");
             }
         }
         GeometryValueConstruction::If {
@@ -2571,12 +2670,15 @@ fn evaluate_geometry_value_node(
                 );
                 return;
             };
-            evaluate_geometry_value_node(
+            evaluate_geometry_value_branch(
                 if condition { then_branch } else { else_branch },
                 entry,
                 resolver,
                 state,
                 source_order,
+                path,
+                if condition { "then" } else { "else" },
+                true,
             );
         }
         GeometryValueConstruction::Match { scrutinee, arms } => {
@@ -2610,7 +2712,16 @@ fn evaluate_geometry_value_node(
                 );
                 return;
             };
-            evaluate_geometry_value_node(&arm.expression, entry, resolver, state, source_order);
+            evaluate_geometry_value_branch(
+                &arm.expression,
+                entry,
+                resolver,
+                state,
+                source_order,
+                path,
+                &format!("match:{}", arm.label),
+                true,
+            );
         }
         _ => evaluate_geometry_value_leaf(construction, entry, resolver, state, source_order),
     }

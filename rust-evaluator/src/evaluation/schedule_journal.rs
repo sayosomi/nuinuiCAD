@@ -7,12 +7,25 @@ use serde_json::Value;
 use super::for_group::{PreparedForGroupIterations, PreparedGeometryMembers};
 use super::scalars::scalar_evaluation_json;
 use super::types::{
-    element_id, ForGroupGeneratedOccurrenceStep, GeometryInputTarget, GeometryValueOccurrence,
+    element_id, EvaluationState, ForGroupGeneratedOccurrenceStep, GeometryInputCollectionNode,
+    GeometryInputCollectionSource, GeometryInputTarget, GeometryValueOccurrence,
     OptionalGeometryIterationMember,
 };
 
 const MAX_EVENTS: usize = 100_000;
 const MAX_MEMBERS: usize = 100_000;
+const MAX_RECEIPT_BYTES: usize = 32 * 1024 * 1024;
+
+struct WireSize(usize);
+impl std::io::Write for WireSize {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +77,43 @@ enum ScheduleEvent {
         invocation_id: usize,
         ordinal: usize,
         version: Value,
+    },
+    GeometryValue {
+        invocation_id: Option<usize>,
+        ordinal: Option<usize>,
+        occurrence: GeometryValueOccurrence,
+        declared_interface_type: String,
+        phase: &'static str,
+        path: Vec<String>,
+        status: &'static str,
+    },
+    GeometryControl {
+        invocation_id: Option<usize>,
+        ordinal: Option<usize>,
+        occurrence: GeometryValueOccurrence,
+        path: Vec<String>,
+        selection: String,
+    },
+    TypedCarry {
+        invocation_id: usize,
+        ordinal: Option<usize>,
+        owner_statement_id: String,
+        phase: &'static str,
+        carry_type: &'static str,
+        values: Vec<Value>,
+    },
+    LocalScalar {
+        invocation_id: usize,
+        ordinal: usize,
+        observation: Value,
+    },
+    Transformation {
+        invocation_id: Option<usize>,
+        ordinal: Option<usize>,
+        recipe_id: String,
+        status: &'static str,
+        targets: Vec<Value>,
+        checkpoints: Vec<String>,
     },
     ScalarCarrySeed {
         invocation_id: usize,
@@ -127,6 +177,19 @@ enum MemberValue {
         point_key: Option<String>,
         stage_path: Option<Vec<String>>,
     },
+    GeometryValueMap {
+        occurrence: GeometryValueOccurrence,
+        binder_id: String,
+        geometry_type: String,
+        point_key: Option<String>,
+        source: Box<MemberValue>,
+    },
+    Coordinate {
+        anchor: Value,
+    },
+    Number {
+        value: f64,
+    },
     ExplicitNone,
     Unavailable,
     // No claim of a selected geometry identity for unhandled target forms.
@@ -157,7 +220,85 @@ fn geometry_identity(target: &GeometryInputTarget) -> MemberValue {
             point_key: point_key.clone(),
             stage_path: stage_path.clone(),
         },
+        GeometryInputTarget::GeometryValueMap {
+            occurrence,
+            binder_id,
+            geometry_type,
+            point_key,
+            source,
+            ..
+        } => MemberValue::GeometryValueMap {
+            occurrence: occurrence.clone(),
+            binder_id: binder_id.clone(),
+            geometry_type: geometry_type.clone(),
+            point_key: point_key.clone(),
+            source: Box::new(geometry_identity(source)),
+        },
+        GeometryInputTarget::Coordinate { anchor } => MemberValue::Coordinate {
+            anchor: anchor.clone(),
+        },
+        GeometryInputTarget::RangeNumber(value) => MemberValue::Number { value: *value },
         _ => MemberValue::UnsupportedTarget,
+    }
+}
+
+/// Captured reference/collection identity, not a second geometric calculation.
+pub(crate) fn geometry_target_receipt(target: &GeometryInputTarget) -> Value {
+    serde_json::to_value(geometry_identity(target)).expect("serialized schedule target")
+}
+
+pub(crate) fn resolved_geometry_target_receipt(
+    target: &super::scalars::ScalarExpressionResolvedGeometryTarget,
+    state: &EvaluationState,
+) -> Value {
+    use serde_json::json;
+    let interface = match target.geometry_type {
+        super::scalars::GeometryInterfaceType::Point => "point",
+        super::scalars::GeometryInterfaceType::Line => "line",
+        super::scalars::GeometryInterfaceType::Path => "path",
+    };
+    json!({"statementId":target.statement_id,"geometryType":interface,
+        "pointKey":target.point_key,"stagePath":target.stage_path,
+        "occurrence":target.geometry_value_occurrence,"binderId":target.geometry_value_binder_id,
+        "binderTarget":target.geometry_value_binder_id.as_ref().and_then(|id|state.geometry_value_binders.get(id)).map(geometry_target_receipt)})
+}
+
+pub(crate) fn geometry_collection_receipt(node: &GeometryInputCollectionNode) -> Value {
+    use serde_json::json;
+    match node {
+        GeometryInputCollectionNode::None => json!({"kind":"none"}),
+        GeometryInputCollectionNode::Leaf { targets } => {
+            json!({"kind":"leaf","members":targets.iter().map(geometry_target_receipt).collect::<Vec<_>>()})
+        }
+        GeometryInputCollectionNode::GeometryValueMap {
+            source,
+            source_statement_id,
+            instance_path,
+            binder_id,
+            geometry_type,
+            runtime_generation,
+            ..
+        } => {
+            let source = match source {
+                GeometryInputCollectionSource::Scalar {
+                    value_id,
+                    captured_members,
+                } => {
+                    json!({"kind":"scalar","valueId":value_id,"members":captured_members.as_deref()})
+                }
+                GeometryInputCollectionSource::Value(id) => json!({"kind":"value","valueId":id}),
+                GeometryInputCollectionSource::Node(node) => geometry_collection_receipt(node),
+            };
+            json!({"kind":"geometryValueMap","sourceStatementId":source_statement_id,"instancePath":instance_path,
+                "binderId":binder_id,"geometryType":geometry_type,"runtimeGeneration":runtime_generation,"source":source})
+        }
+        GeometryInputCollectionNode::Coalesce {
+            left_branch,
+            right_branch,
+        } => {
+            json!({"kind":"coalesce","left":geometry_collection_receipt(left_branch),"right":geometry_collection_receipt(right_branch)})
+        }
+        _ => json!({"kind":"unsupportedTarget"}),
     }
 }
 
@@ -207,6 +348,7 @@ pub(crate) struct ScheduleJournal {
     events: Vec<ScheduleEvent>,
     open: Vec<OpenInvocation>,
     members: usize,
+    wire_bytes: usize,
     status: ReceiptStatus,
 }
 
@@ -216,6 +358,7 @@ impl ScheduleJournal {
             events: Vec::new(),
             open: Vec::new(),
             members: 0,
+            wire_bytes: 0,
             status: ReceiptStatus::Complete,
         }
     }
@@ -279,7 +422,7 @@ impl ScheduleJournal {
             })
             .collect();
         self.members += count;
-        self.events.push(ScheduleEvent::LoopEnter {
+        self.push_event(ScheduleEvent::LoopEnter {
             invocation_id,
             template_for_group_id: template_id,
             runtime_for_group_id: runtime_id,
@@ -288,6 +431,9 @@ impl ScheduleJournal {
             source,
             members,
         });
+        if self.status != ReceiptStatus::Complete {
+            return None;
+        }
         self.open.push(OpenInvocation {
             id: invocation_id,
             count,
@@ -302,6 +448,16 @@ impl ScheduleJournal {
             return;
         }
         if self.events.len() >= MAX_EVENTS {
+            self.status = ReceiptStatus::Overflow;
+            return;
+        }
+        let mut size = WireSize(0);
+        if serde_json::to_writer(&mut size, &event).is_err() {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        }
+        self.wire_bytes = self.wire_bytes.saturating_add(size.0).saturating_add(1);
+        if self.wire_bytes > MAX_RECEIPT_BYTES {
             self.status = ReceiptStatus::Overflow;
             return;
         }
@@ -365,6 +521,112 @@ impl ScheduleJournal {
             invocation_id,
             ordinal,
             version,
+        });
+    }
+
+    fn frame_context(&self) -> (Option<usize>, Option<usize>) {
+        self.open
+            .last()
+            .map_or((None, None), |open| (Some(open.id), open.active))
+    }
+
+    pub(crate) fn geometry_value(
+        &mut self,
+        occurrence: &GeometryValueOccurrence,
+        declared_interface_type: &str,
+        phase: &'static str,
+        path: &[String],
+        status: &'static str,
+    ) {
+        let (invocation_id, ordinal) = self.frame_context();
+        self.push_event(ScheduleEvent::GeometryValue {
+            invocation_id,
+            ordinal,
+            occurrence: occurrence.clone(),
+            declared_interface_type: declared_interface_type.to_owned(),
+            phase,
+            path: path.to_vec(),
+            status,
+        });
+    }
+
+    pub(crate) fn geometry_control(
+        &mut self,
+        occurrence: &GeometryValueOccurrence,
+        path: &[String],
+        selection: &str,
+    ) {
+        let (invocation_id, ordinal) = self.frame_context();
+        self.push_event(ScheduleEvent::GeometryControl {
+            invocation_id,
+            ordinal,
+            occurrence: occurrence.clone(),
+            path: path.to_vec(),
+            selection: selection.to_owned(),
+        });
+    }
+
+    pub(crate) fn typed_carry(
+        &mut self,
+        owner_statement_id: &str,
+        phase: &'static str,
+        carry_type: &'static str,
+        values: Vec<Value>,
+    ) {
+        if values.is_empty() {
+            return;
+        }
+        let (Some(invocation_id), ordinal) = self.frame_context() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        if (phase == "seed") != ordinal.is_none() {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        }
+        self.push_event(ScheduleEvent::TypedCarry {
+            invocation_id,
+            ordinal,
+            owner_statement_id: owner_statement_id.to_owned(),
+            phase,
+            carry_type,
+            values,
+        });
+    }
+
+    pub(crate) fn local_scalar_observations(&mut self, observations: Vec<Value>, overflow: bool) {
+        if overflow {
+            self.status = ReceiptStatus::Overflow;
+            return;
+        }
+        let (Some(invocation_id), Some(ordinal)) = self.frame_context() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        for observation in observations {
+            self.push_event(ScheduleEvent::LocalScalar {
+                invocation_id,
+                ordinal,
+                observation,
+            });
+        }
+    }
+
+    pub(crate) fn transformation(
+        &mut self,
+        recipe_id: &str,
+        status: &'static str,
+        targets: Vec<Value>,
+        checkpoints: Vec<String>,
+    ) {
+        let (invocation_id, ordinal) = self.frame_context();
+        self.push_event(ScheduleEvent::Transformation {
+            invocation_id,
+            ordinal,
+            recipe_id: recipe_id.to_owned(),
+            status,
+            targets,
+            checkpoints,
         });
     }
 
@@ -442,6 +704,11 @@ impl ScheduleJournal {
                 "iterationFrame",
                 "scalarVersion",
                 "scalarCarry",
+                "geometryValue",
+                "geometryControl",
+                "transformation",
+                "localScalar",
+                "typedCarry",
             ],
             events: self.events,
         }
