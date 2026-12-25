@@ -3,6 +3,7 @@ import { planCoordinateOffsetConversion, type CompiledDslDocument, type Coordina
 import { proveCoordinateOffsetConversion, type ApproximatePolarProof } from "../../src/geometry/coordinateOffsetConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { conversionTicketFor, type GeometryConstConversionTicket } from "./geometryConstConversionCommandFeature";
+import { createSourceRefactorInteractionEpoch } from "./sourceRefactorInteractionEpoch";
 import { createVscodeRangeForNormalized, normalizedOffsetFromRaw, normalizedSourceFor } from "./sourceOffsetAdapter";
 
 export const VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID = "nuinuiCAD.convertPointToCoordinate";
@@ -73,12 +74,14 @@ const writable = (editor: vscode.TextEditor | undefined): editor is vscode.TextE
 
 export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
   let epoch = 0;
+  const interactions=createSourceRefactorInteractionEpoch(host.activeSourceEditor);
   let disposed = false;
   const execute = async (
     direction: CoordinateOffsetDirection | "to-polar", editor: vscode.TextEditor | undefined, outerCurrent: () => boolean,
     ticket?: GeometryConstConversionTicket | PolarConversionTicket
   ): Promise<Disposition> => {
     const request = ++epoch;
+    const interaction=interactions.capture();
     if (disposed || !writable(editor) || !outerCurrent()) return "rejected";
     const language = host.displayLanguageFor();
     const ja = language.toLowerCase().startsWith("ja");
@@ -87,7 +90,7 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
     const captured = conversionTicketFor(editor);
     const anchor = document.offsetAt(editor.selection.anchor);
     const inform = (reason: "stale" | "no-point" | "selection" | "wrong-construction" | "base" | "cannot-prove" | "runtime-mismatch" | "rust" | "polar-input" | "polar-proof" | "polar-runtime") => {
-      if (epoch !== request || disposed) return;
+      if (epoch !== request || disposed || !interactions.isCurrent(interaction)) return;
       const message = ja ? {
         stale: "現在のソースまたは依存ファイルを確認できません。もう一度お試しください。",
         "no-point": "カーソル位置で変換する点を特定できません。点の名前か引数にカーソルを置いてください。",
@@ -127,7 +130,7 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
     }
     const authority = host.readAuthority(document);
     if (!authority) { inform("stale"); return "rejected"; }
-    const current = () => !disposed && request === epoch && outerCurrent() &&
+    const current = () => !disposed && request === epoch && interactions.isCurrent(interaction) && outerCurrent() &&
       host.activeSourceEditor() === editor && writable(editor) && editor.document === document &&
       document.uri.toString() === captured.uri && document.version === captured.version && document.getText() === raw &&
       editor.selections.length === 1 && document.offsetAt(editor.selection.active) === captured.caret &&
@@ -198,17 +201,11 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
 
   const reverse = vscode.commands.registerCommand(VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID,
     (ticket?: GeometryConstConversionTicket) => execute("to-coordinate", host.activeSourceEditor(), () => true, ticket));
-  // Invalidate on real editor interactions even if the user returns to the
-  // same URI and caret before a pending evaluator request finishes.
-  const activeEditor = vscode.window.onDidChangeActiveTextEditor(() => { epoch += 1; });
-  const selection = vscode.window.onDidChangeTextEditorSelection(event => {
-    if (event.textEditor === host.activeSourceEditor()) epoch += 1;
-  });
   return {
     sourceToOffset: (editor: vscode.TextEditor, stillCurrent: () => boolean) =>
       execute("to-offset", editor, stillCurrent),
     sourceToPolar: (editor: vscode.TextEditor, stillCurrent: () => boolean, ticket?: PolarConversionTicket) =>
       execute("to-polar", editor, stillCurrent, ticket),
-    dispose: () => { disposed = true; epoch += 1; reverse.dispose(); activeEditor.dispose(); selection.dispose(); }
+    dispose: () => { disposed = true; epoch += 1; reverse.dispose(); interactions.dispose(); }
   };
 };

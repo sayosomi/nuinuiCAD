@@ -1,7 +1,6 @@
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
-import { untouchedBezierKnotIdsForCandidate } from "../document/bezierKnotReconciliation";
-import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
+import { compileAuthoredSourceOperationCandidate } from "../document/sourceAuthoredOperationCandidate";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
@@ -10,9 +9,8 @@ import { constructionFor } from "./dslConstructions";
 import { parseDslCallStatement } from "./dslCallParser";
 import { exactAuthoredValuePhysicalSpan,exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { sourceTypedElementSites } from "./dslSourceTypedSites";
-import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
+import type { CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
-import { parseDslSnapshot } from "./dslParser";
 import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
 import { authoredLogicalStatementEnvelopeAtIndex,authoredRuntimeSourceOccurrences,authoredStatementIdentityAt,sourceAndCompiledMatch,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperationAuthority";
@@ -902,22 +900,13 @@ export const canConvertOffsetToCoordinateAt = (
 /** Point rewrites keep the exact graph and the published IDs of provably
  * untouched authored Bézier knots. The runtime comparison stays strict. */
 const compilePointRewriteCandidate = (
-  source: SourceSnapshot, compiled: LastGoodDslDocument, nextSource: string,
+  compiled: LastGoodDslDocument, nextSource: string,
   edits: readonly CoordinateOffsetEdit[]
 ): LastGoodDslDocument | null => {
   const ids = compiled.statementMap.statementIdByStatementIndex;
   if (!ids) return null;
-  const graph = compiled.moduleRuntimeContext ? prepareSourceSemanticGraphCandidate(nextSource, compiled, ids) : null;
-  if (compiled.moduleRuntimeContext && !graph?.context.valid) return null;
-  const sourceRevision = graph?.sourceRevision ?? source.sourceRevision + 1;
-  const interpretation = sourceInterpretationFor(compiled);
-  const preparsed = graph?.parsed ?? parseDslSnapshot({ normalizedSource: nextSource, sourceRevision }, interpretation.stagedRootScalarReferenceRoles, interpretation.namespaceTransition);
-  const next = compileDslDocument(nextSource, {
-    sourceRevision, preparsed, ...interpretation, assignedStatementIds: ids,
-    assignedIntermediateIds: untouchedBezierKnotIdsForCandidate(compiled, nextSource, preparsed.statements, ids, (from, to) =>
-      projectRange(from, to, edits)),
-    ...(graph ? { moduleRuntimeContext: graph.context } : {})
-  });
+  const next = compileAuthoredSourceOperationCandidate(nextSource, compiled, (from, to) =>
+    projectRange(from, to, edits));
   if (!isLastGood(next) || next.statements.length !== compiled.statements.length ||
       !preservesGeometrySetSelections(compiled.sourceLexicalNamespace, next.sourceLexicalNamespace) ||
       [...ids].some(([i, id]) => next.statementMap.statementIdByStatementIndex?.get(i) !== id)) return null;
@@ -945,7 +934,7 @@ export const planCoordinateOffsetConversion = (
   const edits=editsFor(source,current,call,match,destination,polar??undefined);
   if (!edits) return reject("proof");
   const nextSource = rewrite(source.normalizedSource, edits);
-  const next = compilePointRewriteCandidate(source, current, nextSource, edits);
+  const next = compilePointRewriteCandidate(current, nextSource, edits);
   if (!next) return reject("proof");
   const otherCall = functionCall(next, index);
   const other = otherCall && matchingPoint(otherCall);
@@ -1099,7 +1088,7 @@ export const planAbsolutePointConversion=(source:SourceSnapshot,compiled:Compile
   const polar=values?{...values,baseIntroduced:true as const}:undefined;
   const edits=editsFor(source,current,call,relative,destination,polar);
   if(!edits)return reject("proof");
-  const candidate=compilePointRewriteCandidate(source,current,rewrite(source.normalizedSource,edits),edits);
+  const candidate=compilePointRewriteCandidate(current,rewrite(source.normalizedSource,edits),edits);
   const other=candidate&&functionCall(candidate,index),match=other&&matchingPoint(other);
   if(!candidate||!other||other.construction!==destination||other.moduleDefinitionId!==call.moduleDefinitionId||!match||
     match.base.spelling!==baseText||match.base.index===index||candidate.typedDependencyGraph?.cycles.length||

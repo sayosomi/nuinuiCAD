@@ -10042,7 +10042,7 @@ it.each([
       expect(result.errors).toEqual([]);
       const targets=[...result.computedGeometry.values()].filter(row=>row.name==="Target");
       expect(targets).toHaveLength(entry.scope==="module"?2:1);
-      for(const row of targets)expect(row).toMatchObject({kind:"point",x:expect.closeTo("x" in entry?entry.x:5,8),y:expect.closeTo("y" in entry?entry.y:entry.approximate?11:7,8)});
+      for(const row of targets)expect(row).toMatchObject({kind:"point",x:expect.closeTo("x" in entry&&typeof entry.x==="number"?entry.x:5,8),y:expect.closeTo("y" in entry&&typeof entry.y==="number"?entry.y:entry.approximate?11:7,8)});
       return {ids:targets.map(row=>row.elementId),reader:[...result.computedGeometry.values()].filter(row=>row.name==="Reader").map(row=>row.elementId)};
     };
     const before=await evaluate(await settled());

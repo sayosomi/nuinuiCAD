@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument, DEFAULT_SOURCE_LAYER_ID, parseDslSnapshot,
-  verifyGeometryConstConversionSemantics,
+  verifyGeometryConstConversionSemantics, geometryConstConversionDirectionAt,
   type GeometryConstConversionDirection
 } from "@nuinuicad/nui-language";
 
@@ -692,4 +692,32 @@ describe("namespace cutover Geometry/Const membership proof", () => {
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     expect(verifyGeometryConstConversionSemantics(source, compiled, explicit.indexOf("A ="), "to-const").status).toBe("rejected");
   });
+});
+
+it("#2948 applies the same unique Source ownership to listing and confirmation across both selection directions",()=>{
+  const raw=["nui 1","point A=coordinate(x:3,y:4)","point B=coordinate(x:5,y:6)"].join("\n");
+  const {source,compiled}=compile(raw,5),a=raw.indexOf("point A")+6,b=raw.indexOf("point B")+6;
+  expect(geometryConstConversionDirectionAt(source,compiled,a,a+2)).toBe("to-const");
+  expect(verifyGeometryConstConversionSemantics(source,compiled,a,"to-const",a+2).status).toBe("candidate");
+  for(const [active,anchor] of [[a,b],[b,a]]){
+    expect(geometryConstConversionDirectionAt(source,compiled,active,anchor)).toBeNull();
+    expect(verifyGeometryConstConversionSemantics(source,compiled,active,"to-const",anchor).status).toBe("rejected");
+  }
+});
+
+it("#2948 retains the unrelated authored Bezier intermediate identity through a header-only roundtrip",()=>{
+  const raw=["nui 1","point A=coordinate(x:3,y:4)","point B=coordinate(x:5,y:6)","point C=coordinate(x:9,y:7)",
+    "curve Guide=bezier(start:A,end:C,startAngle:0,startLength:2,endAngle:90,endLength:3,intermediates:[knot(point:B,angle:20,incoming:1,outgoing:2)])"].join("\n");
+  const {source,compiled}=compile(raw,5);
+  const forward=verifyGeometryConstConversionSemantics(source,compiled,raw.indexOf("A="),"to-const");
+  if(forward.status!=="candidate")throw Error(JSON.stringify(forward));
+  const knotIds=(doc:typeof compiled)=>doc.document?.elements.find(e=>e.type==="bezierCurve"&&e.name==="Guide")?.type==="bezierCurve"?
+    doc.document.elements.flatMap(e=>e.type==="bezierCurve"&&e.name==="Guide"?e.intermediatePoints.map(k=>k.id):[]):[];
+  expect(knotIds(compiled)).toHaveLength(1);
+  expect(knotIds(forward.change.candidate)).toEqual(knotIds(compiled));
+  const back=verifyGeometryConstConversionSemantics({normalizedSource:forward.change.proposedSource,sourceRevision:6},
+    forward.change.candidate,forward.change.proposedSource.indexOf("A:"),"to-drawable");
+  if(back.status!=="candidate")throw Error(JSON.stringify(back));
+  expect(back.change.proposedSource).toBe(raw);
+  expect(knotIds(back.change.candidate)).toEqual(knotIds(compiled));
 });

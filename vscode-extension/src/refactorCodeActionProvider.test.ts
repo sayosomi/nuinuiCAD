@@ -156,7 +156,7 @@ describe("VS Code Refactor Code Action provider", () => {
     mocks.activeTextEditor = editor;
     const compiled = nuiLanguage.compileDslDocument(rawSource);
     const source = { normalizedSource: rawSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
-    let conversion = { uri: document.uri.toString(), version: 1, caret: 0 };
+    let conversion = { uri: document.uri.toString(), version: 1, caret: 0,anchor:0 };
     const stamp = {owner: "local" as const, host: 1, publication: 1, rootGeneration: 1};
     const proof = {compiled, sourceRevision: source.sourceRevision, stamp, isCurrent: () => true};
     const shorten = { uri: document.uri.toString(), version: 1, caret: 11, anchor: 11, sourceRevision: source.sourceRevision, editorStamp: 1, stamp };
@@ -189,7 +189,7 @@ describe("VS Code Refactor Code Action provider", () => {
     ]) {
       editor.selection = selectionAt(line, character);
       editor.selections = [editor.selection];
-      conversion = { uri: document.uri.toString(), version: 1, caret: document.offsetAt(editor.selection.active) };
+      conversion = { uri: document.uri.toString(), version: 1, caret: document.offsetAt(editor.selection.active),anchor:document.offsetAt(editor.selection.anchor) };
       for (const trigger of [vscode.CodeActionTriggerKind.Automatic, vscode.CodeActionTriggerKind.Invoke]) {
         for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite", "quickfix"]) {
           const explicit = trigger === vscode.CodeActionTriggerKind.Invoke;

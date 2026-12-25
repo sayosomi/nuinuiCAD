@@ -18,6 +18,14 @@ import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation } from "..
 import { evaluatePreparedRust, prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
 
+import {
+  completedGeometryConstLedger, geometryConstConstructionInventory, geometryConstRustEvidence,
+  verifyGeometryConstConversionLedger
+} from "../packages/nui-language/test-support/geometryConstConversionLedger";
+const conversionReceipts = new Set<string>();
+afterAll(() => verifyGeometryConstConversionLedger(geometryConstConstructionInventory(),
+  completedGeometryConstLedger, new Map([[geometryConstRustEvidence, conversionReceipts]]), true));
+
 let rust: ReturnType<typeof createRustStdioParityClient>;
 beforeAll(() => {
   const path = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -395,6 +403,8 @@ describe("geometry/const conversion through production Rust", () => {
     const [before, constant] = await evaluateBoth(forward);
     checkPayload(before, "rust1624:10", true, expected);
     checkPayload(constant, "rust1624:10", false, expected);
+    const role = category + "." + call.slice(0,call.indexOf("("));
+    conversionReceipts.add(role + "/to-const");
     const backward = verifyGeometryConstConversionSemantics(
       { normalizedSource: forward.proposedSource, sourceRevision: 2 },
       forward.candidate, forward.proposedSource.indexOf("Subject"), "to-drawable"
@@ -408,6 +418,7 @@ describe("geometry/const conversion through production Rust", () => {
     if (consumer) for (const payload of [before, constant, reverseBefore, restored]) {
       expect(payload.computedGeometry.find(item => item.elementId === "rust1624:11")).toMatchObject(line(0, 0, 3, 4));
     }
+    conversionReceipts.add(role + "/to-drawable");
   });
 
   it("proves the mandatory B1 round trip without changing published diagnostics", async () => {
@@ -497,7 +508,8 @@ describe("geometry/const conversion through production Rust", () => {
         }
         return payload;
       }, () => true);
-      expect(calls).toBe(2);
+      // Malformed first publication rejects immediately before running a candidate.
+      expect(calls).toBe(mode==="unsupported-shape"?1:2);
       expect(perturbations).toBe(1);
       expect(proof).toEqual({status:"rejected",reason:"runtime-proof-failed"});
     }
@@ -860,3 +872,162 @@ it.each([
     rmSync(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+it.each(["duplicate drawable","missing unrelated drawable","tiny unrelated change","scalar change","nonzero erased","pre-mutation change","downstream tiny change","version change","unrelated consumer identity"] as const)(
+  "#2948 refuses a corrupted or changed native publication: %s",async mode=>{
+    const source=fixture("point Subject = coordinate(x: 0.0000000001, y: 4)")+
+      "\nconst Tiny: number = 1\npoint Mark = coordinate(x: Tiny, y: 0)\npoint Downstream = offset(from: Subject, dx: 1, dy: 2)\nline Consumer = segment(start: Origin, end: Subject)";
+    const plan=planFor(source,"to-const");
+    expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+    let calls=0,perturbations=0;
+    const proof=await proveGeometryConstConversion(plan,async input=>{
+      const payload=await rust.evaluateInput(input);
+      if(++calls!==2)return payload;
+      const point=payload.computedGeometry.find(row=>row.kind==="point"&&row.name==="Origin");
+      if(mode==="duplicate drawable"&&point){payload.computedGeometry.push({...point});perturbations++;}
+      if(mode==="missing unrelated drawable"&&point){payload.computedGeometry=payload.computedGeometry.filter(row=>row!==point);perturbations++;}
+      if(mode==="tiny unrelated change"&&point?.kind==="point"){point.x+=1e-10;perturbations++;}
+      if(mode==="scalar change"){
+        const scalar=payload.computedScalarBindings?.find(row=>row.evaluation.status==="ok"&&row.evaluation.value.kind==="number");
+        if(scalar?.evaluation.status==="ok"&&scalar.evaluation.value.kind==="number"){
+          scalar.evaluation.value.value+=1e-10;perturbations++;
+        }
+      }
+      if(mode==="pre-mutation change"){
+        const row=payload.preMutationGeometry?.find(row=>row.name==="Origin");
+        if(row?.kind==="point"){row.x+=100;perturbations++;}
+      }
+      if(mode==="downstream tiny change"){
+        const row=payload.computedGeometry.find(row=>row.name==="Downstream");
+        if(row?.kind==="point"){row.x+=1e-10;perturbations++;}
+      }
+      if(mode==="version change"){
+        const version=payload.computedScalarBindingVersions?.find(row=>row.evaluation?.status==="ok"&&row.evaluation.value.kind==="number");
+        if(version?.evaluation?.status==="ok"&&version.evaluation.value.kind==="number"){version.evaluation.value.value+=0.0000000001;perturbations++;}
+      }
+      if(mode==="unrelated consumer identity"){
+        const row=payload.computedGeometry.find(row=>row.name==="Consumer");
+        if(row?.kind==="line"){row.startPointId="forged";perturbations++;}
+      }
+      if(mode==="nonzero erased"){
+        const value=payload.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===plan.header.statementId)?.value;
+        if(value?.kind==="point"){value.x=0;perturbations++;}
+      }
+      return payload;
+    },()=>true);
+    expect(perturbations).toBe(1);
+    expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+  }
+);
+
+it("#2948 refuses unrelated paint changes in a formal output", async () => {
+  const source = [
+    "nui 1", "point Subject = coordinate(x: 3, y: 4)", "style Guide {", "  width: 2px,", "}",
+    "layer Ink", "namespace Pattern {", "  line Edge[Guide] in Ink = segment(start: (0, 0), end: (10, 10))", "}",
+    "group Pattern_geometry = Pattern::*", "layout L {", "  place Pattern_geometry(at: (10, 20))", "}",
+    "svg Vector(layout: L, layers: [Ink], margin: 0)"
+  ].join("\n");
+  const change = planFor(source, "to-const");
+  expect(await proveGeometryConstConversion(change, rust.evaluateInput, () => true)).toEqual({status:"proven"});
+  let calls=0, mutations=0;
+  const proof = await proveGeometryConstConversion(change, async input => {
+    const payload=await rust.evaluateInput(input);
+    if (++calls===2) {
+      const edge=payload.computedGeometry.find(row=>row.name==="Edge");
+      const stroke=payload.effectiveDrawingModifierStrokes?.find(row=>row.elementId===edge?.elementId);
+      expect(stroke?.stroke.widthPx).toBe(2);
+      if (stroke) { stroke.stroke.widthPx=3; mutations++; }
+    }
+    return payload;
+  },()=>true);
+  expect(mutations).toBe(1);
+  expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+});
+
+it.each([
+  ["point Subject = coordinate(x: 3, y: 4)","line Consumer = polyline(points: [Origin, Subject, Third], closed: false)"],
+  ["point Subject = coordinate(x: 3, y: 4)","point Consumer = from(source: Subject)"],
+  ["line Subject = segment(start: Origin, end: (10, 0))","line Consumer = from(source: Subject)"],
+  ["line Subject = join(paths: [Baseline], closed: false)","path Consumer = from(source: Subject)"],
+  ["arc Subject = arc(center: Origin, radius: 3, start: 0, end: 90)","path Consumer = from(source: Subject)"],
+  ["arc Subject = through(point1: Origin, point2: Tip, point3: Third, start: 0, end: 90)","path Consumer = from(source: Subject)"],
+  ["line Subject = polyline(points: [Origin, Tip, Third], closed: false)","path Consumer = from(source: Subject)"],
+  ["line Subject = offset(sources: [Baseline], distance: 1, side: @right, closed: false)","path Consumer = from(source: Subject)"],
+  ["point Subject = coordinate(x: 3, y: 4)","curve Consumer = bezier(start: Origin, end: Tip, intermediates: [knot(angle: 0, point: Subject, incoming: 1, outgoing: 2)])"],
+  ["point Subject = coordinate(x: 3, y: 4)","arc Consumer = arc(center: Subject, radius: 2, start: 0, end: 90)"],
+  ["point Subject = coordinate(x: 3, y: 4)","curve Consumer = bezier(start: Origin, end: Subject, startAngle: 0, startLength: 1, endAngle: 90, endLength: 1)"],
+  ["line Subject = segment(start: Origin, end: (10, 0))","line Consumer = join(paths: [Subject, Continuation], closed: false)"],
+  ["line Subject = segment(start: (10, 0), end: Origin)","line Consumer = join(paths: [Subject, Continuation], closed: false)"],
+  ["line Subject = segment(start: Origin, end: (10, 0))","line Consumer = offset(sources: [Subject], distance: 1, side: @right, closed: false)"]
+] as const)("#2948 keeps the converted operand's exact consumer geometry: %s %s",async(declaration,consumer)=>{
+  const source=fixture(declaration,consumer);
+  const forward=planFor(source,"to-const");
+  expect(await proveGeometryConstConversion(forward,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+  const backward=verifyGeometryConstConversionSemantics(
+    {normalizedSource:forward.proposedSource,sourceRevision:2},forward.candidate,
+    forward.proposedSource.indexOf("Subject"),"to-drawable");
+  expect(backward.status).toBe("candidate");
+  if(backward.status!=="candidate")throw Error(backward.reason);
+  expect(backward.change.proposedSource).toBe(source);
+  expect(await proveGeometryConstConversion(backward.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+});
+
+
+it.each(["unconditional","generated","jointly missing generated roster"] as const)("#2948 independently verifies %s publications in a dynamic document",async mode=>{
+  const source="nui 1\npoint Other = coordinate(x: 20, y: 30)\npoint Subject = coordinate(x: 3, y: 4)\nfor i in range(min: 0, max: 1, step: 1) {\n point Repeated = coordinate(x: i, y: 9)\n}";
+  const plan=planFor(source,"to-const");
+  expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+  let mutations=0;
+  const proof=await proveGeometryConstConversion(plan,async input=>{
+    const result=await rust.evaluateInput(input);
+    const generated=result.forGroupGeneratedRows?.at(-1);
+    const other=result.computedGeometry.find(row=>mode==="unconditional"?row.name==="Other":row.elementId===generated?.generatedElementId);
+    if(other){
+      const id=other.elementId;
+      result.computedGeometry=result.computedGeometry.filter(row=>row!==other);
+      result.preMutationGeometry=result.preMutationGeometry?.filter(row=>row.elementId!==id);
+      if(mode==="jointly missing generated roster"){
+        result.forGroupGeneratedRows=result.forGroupGeneratedRows?.filter(row=>row.generatedElementId!==id);
+        result.evaluatedElementIds=result.evaluatedElementIds.filter(key=>key!==id);
+        result.effectiveEnabledElementIds=result.effectiveEnabledElementIds.filter(key=>key!==id);
+        result.effectiveVisibleElementIds=result.effectiveVisibleElementIds.filter(key=>key!==id);
+      }
+      mutations++;
+    }
+    return result;
+  },()=>true);
+  expect(mutations).toBeGreaterThan(0);
+  expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+});
+
+it.each(["stage","mirror","instance"] as const)("#2948 retains the independent %s publication, not only final geometry",async channel=>{
+  const source=[
+    "nui 1","point Subject = coordinate(x: 3, y: 4)",
+    "line Rail = segment(start: (1, 2), end: (10, 2))",
+    "const Earlier: line = Rail",
+    "move Rail(from: (0, 0), to: (5, 0))",
+    "line Mirror = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Rail])",
+    "module Pattern() {","  point Other = coordinate(x: 20, y: 30)","  export { Other }","}",
+    "instance One = Pattern()"
+  ].join("\n");
+  const plan=planFor(source,"to-const");
+  expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+  let calls=0,mutations=0;
+  const proof=await proveGeometryConstConversion(plan,async input=>{
+    const result=await rust.evaluateInput(input);
+    if(++calls!==2)return result;
+    if(channel==="stage"){
+      const row=result.transformationStageGeometry?.find(row=>row.geometry.kind==="line");
+      if(row?.geometry.kind==="line"){row.geometry.start.x+=1;mutations++;}
+    }else if(channel==="mirror"){
+      const row=result.mirrorCopyPreviews?.[0]?.preview.groups[0]?.segments[0];
+      if(row){row.start.x+=1;mutations++;}
+    }else{
+      const row=result.instanceBaseGeometry?.flatMap(row=>row.geometry).find(row=>row.kind==="point"&&row.name==="Other");
+      if(row?.kind==="point"){row.x+=1;mutations++;}
+    }
+    return result;
+  },()=>true);
+  expect(mutations).toBe(1);
+  expect(proof).toMatchObject({status:"rejected",reason:"runtime-proof-failed"});
+});

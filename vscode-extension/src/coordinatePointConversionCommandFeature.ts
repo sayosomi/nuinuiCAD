@@ -8,6 +8,7 @@ import {
   moduleCoordinateConversionFor,
   planCoordinatePointConversion,
   type CoordinatePointConversionPlan,
+  type CoordinatePointConversionMode,
   type CoordinatePointConversionSkip
 } from "../../src/commands/coordinatePointConversion";
 import {
@@ -939,13 +940,6 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       } satisfies import("../../src/vscode/protocol").ExtensionToVscodeMessage);
     }
     presentResult(conversionResultFor(current.request, "applied", applied.plan, documentVersion));
-    if (current.request.origin === "source") {
-      void vscode.window.showTextDocument(current.editor.document, {
-        preserveFocus: false,
-        preview: false,
-        selection: current.selection
-      });
-    }
   };
 
   const handoffToCanvasPick = async (current: ActiveNativeRequest): Promise<void> => {
