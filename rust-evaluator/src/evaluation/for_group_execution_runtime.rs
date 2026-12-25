@@ -185,6 +185,18 @@ impl<'a> ForGroupExecutionRuntime<'a> {
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
         let template_for_group_id = element_id(template_for_group)
             .expect("forGroup template must have a validated element id");
+        let iteration_binding_id = resolver
+            .for_group_iteration_binding_id(&template_for_group_id)
+            .unwrap_or_default();
+        let journal_invocation = state.schedule_journal.as_mut().and_then(|journal| {
+            journal.enter_loop(
+                template_for_group,
+                instance_for_group,
+                ancestor_occurrence_path,
+                iteration_binding_id,
+                &prepared_iterations,
+            )
+        });
         let mut sibling_child = false;
         if let Some(group) = self.sibling_inspection.as_mut() {
             if group.is_outer(&template_for_group_id) {
@@ -422,6 +434,12 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     Ok(ForGroupExecutionRunOutcome::Completed)
                 ));
             }
+        }
+        if let Some(journal) = state.schedule_journal.as_mut() {
+            journal.exit_loop(
+                journal_invocation,
+                matches!(&execution, Ok(ForGroupExecutionRunOutcome::Completed)),
+            );
         }
         execution
     }

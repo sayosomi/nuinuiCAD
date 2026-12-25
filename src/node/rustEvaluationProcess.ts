@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { resolve } from "node:path";
 import { createInterface, type Interface } from "node:readline";
+import { parseNativeScheduleReceipt, type NativeScheduleReceipt } from "./nativeScheduleReceipt";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
 
 const nativeReceipt = Symbol("native-evaluation-wire-receipt");
@@ -8,6 +9,7 @@ export type NativeEvaluationWireReceipt = {
   readonly [nativeReceipt]: true;
   readonly payload: unknown;
   readonly requestId: number;
+  readonly scheduleReceipt?:NativeScheduleReceipt;
 };
 
 export type NativeEvaluationWireVerification =
@@ -26,6 +28,7 @@ export type RustEvaluationProcessDependencies = {
   reportDiagnostic?: (message: string) => void;
   onTerminated?: () => void;
   localLabelPresentation?: boolean;
+  scheduleReceipt?:boolean;
 };
 
 export class RustEvaluationProcess {
@@ -34,6 +37,7 @@ export class RustEvaluationProcess {
   private readonly lines: Interface;
   private readonly onTerminated: () => void;
   private readonly localLabelPresentation: boolean;
+  private readonly scheduleReceipt:boolean;
   private killed = false;
   private nextRequestId = 1;
   private disposed = false;
@@ -49,6 +53,7 @@ export class RustEvaluationProcess {
     const reportDiagnostic = dependencies.reportDiagnostic ?? ((message) => console.error(message));
     this.onTerminated = dependencies.onTerminated ?? (() => undefined);
     this.localLabelPresentation = dependencies.localLabelPresentation === true;
+    this.scheduleReceipt=dependencies.scheduleReceipt===true;
     this.child = spawnProcess(binaryPath, [], { stdio: ["pipe", "pipe", "pipe"] });
     this.lines = createInterface({ input: this.child.stdout });
     const fail = (error: Error) => this.terminate(error);
@@ -75,7 +80,8 @@ export class RustEvaluationProcess {
   }
 
   private evaluationEnvelope(input: unknown) {
-    return { input, ...(this.localLabelPresentation ? { localLabelPresentation: true as const } : {}) };
+    return { input, ...(this.localLabelPresentation ? { localLabelPresentation: true as const } : {}),
+      ...(this.scheduleReceipt?{scheduleReceipt:true as const}:{}) };
   }
 
   private checkLabelPresentation(payload: unknown): unknown {
@@ -109,7 +115,9 @@ export class RustEvaluationProcess {
     let receipt: NativeEvaluationWireReceipt | undefined;
     await this.requestEnvelope(this.evaluationEnvelope(input), (id, request, response, payload) => {
       this.checkLabelPresentation(payload);
-      receipt = Object.freeze({ [nativeReceipt]: true as const, requestId: id, payload });
+      const scheduleReceipt=this.scheduleReceipt?parseNativeScheduleReceipt((JSON.parse(response) as {scheduleReceipt?:unknown}).scheduleReceipt):undefined;
+      if(this.scheduleReceipt&&!scheduleReceipt)throw Error("Native schedule receipt missing or malformed");
+      receipt = Object.freeze({ [nativeReceipt]: true as const, requestId: id, payload,...(scheduleReceipt?{scheduleReceipt}:{}) });
       this.receipts.set(receipt, { invocation, request, response });
     });
     if (!receipt) throw new Error("Native evaluation did not issue a wire receipt");
@@ -135,8 +143,8 @@ export class RustEvaluationProcess {
     }
     if (expected !== evidence.request) return { status: "request-mismatch" };
     try {
-      const response = JSON.parse(evidence.response) as { id: number; payload: unknown };
-      if (response.id !== receipt.requestId || !equalFinite(response.payload, receipt.payload)) return { status: "response-modified" };
+      const response = JSON.parse(evidence.response) as { id: number; payload: unknown;scheduleReceipt?:unknown };
+      if (response.id !== receipt.requestId || !equalFinite(response.payload, receipt.payload)||!equalFinite(response.scheduleReceipt,receipt.scheduleReceipt)) return { status: "response-modified" };
       return { status: "correlated-native-response" };
     } catch {
       return { status: "response-modified" };
@@ -147,7 +155,7 @@ export class RustEvaluationProcess {
     return this.requestEnvelope({ exportOutput, ...(this.localLabelPresentation ? { requireLocalLabelFont: true as const } : {}) });
   }
 
-  private requestEnvelope(envelope: { input: unknown; localLabelPresentation?: true } | { exportOutput: unknown; requireLocalLabelFont?: true },
+  private requestEnvelope(envelope: { input: unknown; localLabelPresentation?: true;scheduleReceipt?:true } | { exportOutput: unknown; requireLocalLabelFont?: true },
     attest?: (id: number, request: string, response: string, payload: unknown) => void): Promise<unknown> {
     if (this.disposed || this.terminated) {
       return Promise.reject(new Error("evaluation_stdio is not available"));

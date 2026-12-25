@@ -213,6 +213,10 @@ fn is_transient_unavailable_evaluation(evaluation: &ScalarEvaluation) -> bool {
 }
 
 pub(crate) trait ScalarDocumentBindingResolver {
+    fn take_local_schedule_observations(&self) -> (Vec<Value>, bool) {
+        (Vec::new(), false)
+    }
+
     fn inspect_retired_local(
         &self,
         _address: &crate::evaluation::local_loop_inspection::LocalConstAddress,
@@ -458,6 +462,8 @@ pub(crate) struct ScalarBindingResolver<'a> {
     iteration_owner_ids: Rc<HashSet<&'a str>>,
     iteration: Option<IterationDeclarationFrame<'a>>,
     cache: RefCell<HashMap<BindingId, ScalarEvaluation>>,
+    local_schedule_observations: RefCell<Vec<Value>>,
+    local_schedule_overflow: std::cell::Cell<bool>,
     in_progress: RefCell<HashSet<BindingId>>,
     deferred_binding: RefCell<Option<BindingId>>,
     // Retryable results are shared only within one resolve call / state view.
@@ -539,6 +545,8 @@ impl<'a> ScalarBindingResolver<'a> {
             iteration_owner_ids,
             iteration,
             cache: RefCell::new(HashMap::new()),
+            local_schedule_observations: RefCell::new(Vec::new()),
+            local_schedule_overflow: std::cell::Cell::new(false),
             in_progress: RefCell::new(HashSet::new()),
             deferred_binding: RefCell::new(None),
             request_results: RefCell::new(HashMap::new()),
@@ -743,6 +751,24 @@ impl<'a> ScalarBindingResolver<'a> {
                 &statement.declared_type,
                 &statement.binding_id,
             );
+            if state.schedule_journal.is_some() {
+                if let Some(owner) = statement
+                    .iteration_owner_binding_id
+                    .as_ref()
+                    .filter(|_| self.iteration.is_some())
+                {
+                    let mut observations = self.local_schedule_observations.borrow_mut();
+                    if observations.len() < 100_000 {
+                        observations.push(json!({
+                            "bindingId": statement.binding_id, "ownerBindingId": owner,
+                            "sourceOrder": statement.source_order, "evaluation": scalar_evaluation_json(&evaluation),
+                            "transient": is_transient_unavailable_evaluation(&evaluation),
+                        }));
+                    } else {
+                        self.local_schedule_overflow.set(true);
+                    }
+                }
+            }
             self.in_progress.borrow_mut().remove(&statement.binding_id);
             if is_transient_unavailable_evaluation(&evaluation) {
                 self.request_results
@@ -1722,6 +1748,13 @@ impl<'a> ScalarBindingResolver<'a> {
 }
 
 impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
+    fn take_local_schedule_observations(&self) -> (Vec<Value>, bool) {
+        (
+            self.local_schedule_observations.take(),
+            self.local_schedule_overflow.replace(false),
+        )
+    }
+
     fn inspect_retired_local(
         &self,
         address: &crate::evaluation::local_loop_inspection::LocalConstAddress,

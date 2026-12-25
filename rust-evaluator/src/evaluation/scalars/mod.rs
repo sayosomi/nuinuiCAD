@@ -74,7 +74,9 @@ mod text_template_payload_tests;
 #[cfg(test)]
 mod text_tests;
 
-pub(crate) use bindings::{ScalarBindingResolver, ScalarDocumentBindingResolver};
+pub(crate) use bindings::{
+    scalar_evaluation_json, ScalarBindingResolver, ScalarDocumentBindingResolver,
+};
 pub(crate) use condition_evaluation_trace::evaluate_condition_expression_with_trace;
 pub(crate) use condition_expression_payload::{
     validate_condition_expressions_payload, ValidatedConditionExpression,

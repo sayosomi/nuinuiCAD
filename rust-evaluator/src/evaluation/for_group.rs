@@ -16,6 +16,7 @@ use super::types::{
 };
 
 pub(crate) struct PreparedForGroupIterations {
+    pub(crate) range_bounds: Option<[f64; 3]>,
     pub(crate) iteration_values: Vec<f64>,
     pub(crate) iteration_value_overrides: Vec<Option<ScalarEvaluation>>,
     pub(crate) geometry_members: PreparedGeometryMembers,
@@ -89,8 +90,9 @@ pub(crate) fn prepare_for_group_iterations(
     .iter()
     .any(|field| element.get(field).is_some());
     if !has_collection_metadata {
-        return for_group_loop_values(element, local_variables, state).map(|iteration_values| {
-            PreparedForGroupIterations {
+        return prepare_for_group_range(element, local_variables, state).map(
+            |(range_bounds, iteration_values)| PreparedForGroupIterations {
+                range_bounds: Some(range_bounds),
                 iteration_value_overrides: vec![None; iteration_values.len()],
                 geometry_members: PreparedGeometryMembers::Ordinary(
                     std::iter::repeat_with(|| None)
@@ -98,8 +100,8 @@ pub(crate) fn prepare_for_group_iterations(
                         .collect(),
                 ),
                 iteration_values,
-            }
-        });
+            },
+        );
     }
 
     let source_id = element
@@ -150,6 +152,7 @@ pub(crate) fn prepare_for_group_iterations(
             .collect::<Vec<_>>();
         let length = geometry_members.len();
         return Some(PreparedForGroupIterations {
+            range_bounds: None,
             iteration_values: (0..length).map(|index| index as f64).collect(),
             iteration_value_overrides: vec![None; length],
             geometry_members: PreparedGeometryMembers::Optional(geometry_members),
@@ -198,6 +201,7 @@ pub(crate) fn prepare_for_group_iterations(
             })
             .collect();
         return Some(PreparedForGroupIterations {
+            range_bounds: None,
             iteration_values,
             iteration_value_overrides,
             geometry_members: PreparedGeometryMembers::Ordinary(
@@ -235,6 +239,7 @@ pub(crate) fn prepare_for_group_iterations(
             .collect()
     };
     Some(PreparedForGroupIterations {
+        range_bounds: None,
         geometry_members: PreparedGeometryMembers::Ordinary(geometry_members),
         iteration_value_overrides: vec![None; iteration_values.len()],
         iteration_values,
@@ -402,6 +407,13 @@ impl<'a> IterationScalarBindingResolver<'a> {
             binders,
         );
         self
+    }
+
+    pub(crate) fn take_local_schedule_observations(&self) -> (Vec<Value>, bool) {
+        self.declarations.as_deref().map_or_else(
+            || (Vec::new(), false),
+            ScalarDocumentBindingResolver::take_local_schedule_observations,
+        )
     }
 
     pub(crate) fn inspect_retired_local(
@@ -578,11 +590,11 @@ pub(crate) fn ascending_range_values(
 /// mutation-scheduler and generic forGroup runtimes - this has no
 /// resolver/environment dependency, so the same validation applies
 /// uniformly regardless of which runtime is driving the loop.
-pub(crate) fn for_group_loop_values(
+fn prepare_for_group_range(
     element: &Value,
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
-) -> Option<Vec<f64>> {
+) -> Option<([f64; 3], Vec<f64>)> {
     let min = evaluate_numeric_or_push(
         element.get("min").unwrap_or(&Value::Null),
         state,
@@ -606,7 +618,7 @@ pub(crate) fn for_group_loop_values(
     );
     let (min, max, step) = min.zip(max).zip(step).map(|((a, b), c)| (a, b, c))?;
     match ascending_range_values(min, max, step) {
-        Ok(values) => Some(values),
+        Ok(values) => Some(([min, max, step], values)),
         Err(reason) => {
             let name = element_name(element);
             let message = match reason {
@@ -641,6 +653,15 @@ pub(crate) fn for_group_loop_values(
             None
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn for_group_loop_values(
+    element: &Value,
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+    state: &mut EvaluationState,
+) -> Option<Vec<f64>> {
+    prepare_for_group_range(element, local_variables, state).map(|(_, values)| values)
 }
 
 pub(super) fn generated_for_element_id(
@@ -1016,6 +1037,7 @@ mod tests {
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+            schedule_journal: None,
             elements: vec![element],
             elements_by_id: HashMap::from([(id, 0)]),
             drawing_modifiers: json!([]),
