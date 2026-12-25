@@ -67,6 +67,10 @@ pub(crate) struct ScalarMutationResolver<'a> {
     current: HashMap<BindingId, ScalarEvaluation>,
     next_version_index: usize,
     pending_dependency_versions: Vec<usize>,
+    // A demand filter is independent of the existing version/order scheduler.
+    // Undemanded call-local versions stay queued until selected, never execute
+    // merely because the document cursor has passed their declaration.
+    module_demand: Option<(HashSet<String>, HashSet<String>)>,
     retained_dependency_scopes: HashSet<String>,
     history: Vec<Value>,
     conditional_results: HashMap<String, Option<String>>,
@@ -117,6 +121,7 @@ impl<'a> ScalarMutationResolver<'a> {
             current: HashMap::new(),
             next_version_index: 0,
             pending_dependency_versions: Vec::new(),
+            module_demand: None,
             retained_dependency_scopes: HashSet::new(),
             history: Vec::new(),
             conditional_results: HashMap::new(),
@@ -148,6 +153,22 @@ impl<'a> ScalarMutationResolver<'a> {
             return None;
         }
         self.inspection.as_ref()?.result(selector, evaluation)
+    }
+
+    pub(crate) fn set_module_demand(
+        &mut self,
+        sparse_binding_ids: HashSet<String>,
+        demanded_binding_ids: HashSet<String>,
+    ) {
+        self.module_demand = Some((sparse_binding_ids, demanded_binding_ids));
+    }
+
+    fn module_binding_is_demanded(&self, binding_id: &str) -> bool {
+        self.module_demand
+            .as_ref()
+            .is_none_or(|(sparse, demanded)| {
+                !sparse.contains(binding_id) || demanded.contains(binding_id)
+            })
     }
 
     pub(crate) fn advance_before_statement(
@@ -561,6 +582,7 @@ impl<'a> ScalarMutationResolver<'a> {
                             .all(|binding_id| self.current.contains_key(binding_id))
                     });
                 (rank <= dependency_execution_position
+                    && self.module_binding_is_demanded(&version.binding_id)
                     && dependency_ready_binding_ids.contains(&version.binding_id)
                     && prerequisites_executed
                     && self.inactive_control_status(version).is_none()
@@ -614,6 +636,7 @@ impl<'a> ScalarMutationResolver<'a> {
                                 .all(|binding_id| self.current.contains_key(binding_id))
                         });
                     (rank <= dependency_execution_position
+                        && self.module_binding_is_demanded(&version.binding_id)
                         && dependency_ready_binding_ids.contains(&version.binding_id)
                         && prerequisites_executed
                         && self.inactive_control_status(version).is_none()
@@ -644,6 +667,9 @@ impl<'a> ScalarMutationResolver<'a> {
             let remaining = std::mem::take(&mut self.pending_dependency_versions);
             for version_index in remaining {
                 let version = &self.program.versions[version_index];
+                if !self.module_binding_is_demanded(&version.binding_id) {
+                    continue;
+                }
                 if let Some(geometry_values) = geometry_values.as_deref_mut() {
                     self.evaluate_geometry_values_through(
                         dependency_execution_position,
@@ -1000,6 +1026,9 @@ impl<'a> ScalarMutationResolver<'a> {
             .or_else(|| self.conditional_results.get(owner_id))
     }
     fn execute(&mut self, version: &ValidatedBindingVersion, state: &mut EvaluationState) {
+        if !self.module_binding_is_demanded(&version.binding_id) {
+            return;
+        }
         // A frame may have executed this version before the document cursor
         // reaches its source position. Preserve that execution and do not
         // append a second, skipped-control record during the later drain.

@@ -176,6 +176,9 @@ export type EvaluateElementsOptions = {
   moduleConditionalOwnerStatementIdByElementId?: ReadonlyMap<ElementId, string>;
   moduleForGroupExecutionOwnerByElementId?: ReadonlyMap<ElementId, ForGroupExecutionOwner>;
   moduleMaterialization?: ModuleMaterialization;
+  /** Exact compiler-admitted calculation-only call IDs. Empty/absent keeps
+   * ordinary instance evaluation. The actual DSL cutover supplies this later. */
+  calculationOnlyModuleIds?: ReadonlySet<ElementId>;
   moduleParameterOccurrenceRequests?: readonly import("@nuinuicad/nui-language").ModuleParameterOccurrenceRequest[];
   /** Compiler-resolved read-only line/path consumer targets. */
   /** Ordered authored join slots captured from the currently compiled document. */

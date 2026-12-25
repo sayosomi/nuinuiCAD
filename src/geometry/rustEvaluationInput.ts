@@ -6,7 +6,7 @@ import { isScalarInspectionSelector } from "../scalars/scalarInspection";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import type { CadElement, DrawingModifierDefinition, ElementId } from "../types/geometry";
 import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator";
-import type { TypedScalarExpression, TypedDependencyGraph } from "@nuinuicad/nui-language";
+import { moduleDemandWireFor, type ModuleDemandWire, type TypedScalarExpression, type TypedDependencyGraph } from "@nuinuicad/nui-language";
 import { buildRustBindingMutationPayload, type RustBindingMutationPayload } from "./bindingVersionPayload";
 import type { EvaluateElementsOptions } from "./evaluate";
 import type { PropertyBindingRuntimeEntry } from "./propertyBindingRuntime";
@@ -65,7 +65,7 @@ export type EvaluateDocumentInput = {
   scalarProgram?: EvaluateElementsOptions["scalarProgram"];
   scalarExpressionPayload?: {
     numericBindings: readonly NumericBindingRuntimeEntry[];
-    conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges">;
+    conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges"> & { moduleDemand?: ModuleDemandWire };
   };
   bindingVersions?: RustBindingMutationPayload;
   propertyBindings?: readonly PropertyBindingRuntimeEntry[];
@@ -102,6 +102,11 @@ export const buildRustEvaluationInput = (
     includeBindingVersions = true
   }: { includeBindingVersions?: boolean } = {}
 ): EvaluateDocumentInput => {
+  const requested=options.calculationOnlyModuleIds;
+  const moduleDemand=requested?.size&&options.typedDependencyGraph
+    ? moduleDemandWireFor(options.typedDependencyGraph,options.moduleMaterialization?.instanceBaseGeometrySnapshots??[],requested)
+    : undefined;
+  if(requested?.size&&!moduleDemand)throw Error("Unproved calculation-only Module scope");
   const mutationPayload = includeBindingVersions && options.bindingVersions && isRustLinearMutationEligible(options.bindingVersions)
     ? buildRustBindingMutationPayload(
         options.bindingVersions,
@@ -200,7 +205,10 @@ export const buildRustEvaluationInput = (
           scalarExpressionPayload: {
             numericBindings: options.numericBindingEntries ?? [],
             ...(options.typedDependencyGraph
-              ? { conditionalDependencyGraph: { edges: options.typedDependencyGraph.edges } }
+              ? { conditionalDependencyGraph: { edges: moduleDemand
+                  ? options.typedDependencyGraph.edges.map(edge => edge.moduleCompletion === undefined
+                    ? edge : { ...edge, moduleCompletion: edge.moduleCompletion })
+                  : options.typedDependencyGraph.edges, ...(moduleDemand?{moduleDemand}:{}) } }
               : {})
           }
         }

@@ -47,6 +47,25 @@ export const moduleDemandScope = (
   return sparse;
 };
 
+/** Transport of compiler-owned scope and direct scalar slot ownership.
+ * Runtime branch selections and scheduling remain evaluator-owned. */
+export type ModuleDemandWire = {
+  sparseInstanceIds: readonly ElementId[];
+  bindingOwners: readonly { bindingId: string; instanceId: ElementId }[];
+};
+
+export const moduleDemandWireFor = (
+  graph: TypedDependencyGraph,
+  snapshots: readonly ModuleMaterializationSnapshot[],
+  calculationOnlyIds: ReadonlySet<ElementId>
+): ModuleDemandWire | null => {
+  const sparse=moduleDemandScope(snapshots,calculationOnlyIds);
+  if(!sparse)return null;
+  return {sparseInstanceIds:[...sparse],
+    bindingOwners:[...(graph.moduleBindingOwnerById??[])].flatMap(([bindingId,instanceId])=>
+      sparse.has(instanceId)?[{bindingId,instanceId}]:[])};
+};
+
 const sparseCompletion = (edge: TypedDependencyEdge, sparse: ReadonlySet<ElementId>, sparseMembers: ReadonlySet<string>) => {
   // An ordinary parent snapshot includes nested instance descendants. Its
   // completion fence waits for the sparse child's requested work, not every
