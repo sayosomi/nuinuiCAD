@@ -3048,6 +3048,16 @@ export const evaluateElements = (
         runtimeElements
       );
       let iterationValues: readonly number[];
+      const mutationOwner = options.forGroupMutationOwnerByElementId?.get((sourceElement ?? element).id);
+      const moduleMutationOwner = options.moduleForGroupExecutionOwnerByElementId?.get((sourceElement ?? element).id);
+      const iterationBindingId = mutationOwner?.iterationBindingId ?? moduleMutationOwner?.iterationBindingId ??
+        `binding:iteration:${(sourceElement ?? element).id}`;
+
+      // Member resolution runs ahead of the frames. Its reads belong to
+      // the selected binder (or projected field), never to the loop size.
+      const memberReads: Map<string, string>[] = [];
+      const resolveMember = <T>(index: number, binding: string, evaluate: () => T) =>
+        actualReads ? actualReads.member(memberReads[index] ??= new Map(), binding, evaluate) : evaluate();
       let iterationValueOverrides: readonly ScalarEvaluation[] | undefined;
       let iterationRecordFieldOverrides: readonly ReadonlyMap<BindingId, ScalarEvaluation>[] | undefined;
       let readOptionalRecordFields: ((index: number) => ReadonlyMap<BindingId, ScalarEvaluation>) | undefined;
@@ -3083,7 +3093,7 @@ export const evaluateElements = (
         }
         iterationValues = Array.from({ length }, (_, index) => index);
         if (forGroupElement.iterationElementType) {
-          iterationValueOverrides = iterationValues.map((index) =>
+          iterationValueOverrides = iterationValues.map((index) => resolveMember(index, iterationBindingId, () =>
             scalarBindingResolver!.resolveCollectionIndex!(
               forGroupElement.iterationSourceValueId!,
               index,
@@ -3092,7 +3102,7 @@ export const evaluateElements = (
               forGroupElement.iterationSourceOrder ?? sourceOrder - 1,
               sourceOrder
             )
-          );
+          ));
         }
         const collections = options.scalarProgram?.collectionValues;
         const collection = collections?.find((candidate) =>
@@ -3119,12 +3129,12 @@ export const evaluateElements = (
           readOptionalRecordFields = index => new Map(recordProjection.fields.map(field => {
             const memberValueId = optionalIds[index];
             const optionalType = field.type;
-            const result = memberValueId && optionalType.kind === "optional" && optionalType.valueType.kind === "number"
+            const result = resolveMember(index, field.bindingId, () => memberValueId && optionalType.kind === "optional" && optionalType.valueType.kind === "number"
               ? scalarBindingResolver?.resolveOptionalMember?.({
                 kind: "recordField", collectionValueId: memberValueId, collectionLength: 1,
                 targetSourceOrder: forGroupElement.iterationSourceOrder ?? sourceOrder - 1,
                 field: { ...field, type: optionalType.valueType }
-              }, optionalType, sourceOrder) : undefined;
+              }, optionalType, sourceOrder) : undefined);
             return [field.bindingId, result ?? unavailableScalarBinding()];
           }));
         } else if (recordCollection?.kind === "literal" && resolveCollectionRecordField) {
@@ -3132,29 +3142,26 @@ export const evaluateElements = (
             const member = recordCollection.members[index];
             if (!member || member.kind !== "record") return new Map<BindingId, ScalarEvaluation>();
             if (moduleRecordValueId && recordProjection) {
-              return new Map(recordProjection.fields.map(field => [field.bindingId, resolveCollectionRecordField(
+              return new Map(recordProjection.fields.map(field => [field.bindingId, resolveMember(index, field.bindingId, () => resolveCollectionRecordField(
                 moduleRecordValueId, index, field, sourceOrder
-              )] as const));
+              ))] as const));
             }
-            return new Map(member.fields.map((field) => [
-              moduleRecordCollectionBinderFieldIdForPath(
+            return new Map(member.fields.map((field) => {
+              const binding = moduleRecordCollectionBinderFieldIdForPath(
                 [],
                 `binding:iteration:${element.id}`,
                 field.fieldPath ?? [{ recordStatementId: field.recordStatementId, fieldIndex: field.fieldIndex }]
-              ),
-              resolveCollectionRecordField(
-                forGroupElement.iterationSourceValueId!,
-                index,
-                field,
-                sourceOrder
-              )
-            ] as const));
+              );
+              return [binding, resolveMember(index, binding, () => resolveCollectionRecordField(
+                forGroupElement.iterationSourceValueId!, index, field, sourceOrder
+              ))] as const;
+            }));
           });
           if (recordMembers.some((fields) => fields.size > 0)) iterationRecordFieldOverrides = recordMembers;
         }
         const geometryCollectionNode = options.geometryCollectionNodesByValueId?.get(forGroupElement.iterationSourceValueId);
         optionalGeometryMembersForLoop = preparedOptional;
-        const iterationGeometryMembers = !preparedOptional && geometryCollectionNode ? iterationValues.map((index) => {
+        const iterationGeometryMembers = !preparedOptional && geometryCollectionNode ? iterationValues.map((index) => resolveMember(index, iterationBindingId, () => {
             const target = resolveGeometryCollectionMemberForNode(
               geometryCollectionNode,
               index,
@@ -3183,7 +3190,7 @@ export const evaluateElements = (
             return computedGeometryValues.has(geometryValueOccurrenceKey(materialized.occurrence))
               ? materialized
               : undefined;
-          })
+          }))
           : undefined;
         if (iterationGeometryMembers) {
           iterationGeometryMembersForLoop = iterationGeometryMembers;
@@ -3213,11 +3220,6 @@ export const evaluateElements = (
       for (const templateElement of forGroupOwnedTemplateElements(elements, sourceForGroup.id)) {
         forGroupExpectedOccurrenceCountByTemplateId.set(templateElement.id, expectedOccurrenceCount);
       }
-
-      const mutationOwner = options.forGroupMutationOwnerByElementId?.get((sourceElement ?? element).id);
-      const moduleMutationOwner = options.moduleForGroupExecutionOwnerByElementId?.get((sourceElement ?? element).id);
-      const iterationBindingId = mutationOwner?.iterationBindingId ?? moduleMutationOwner?.iterationBindingId ??
-        `binding:iteration:${(sourceElement ?? element).id}`;
 
       // Resolve frame-local guards using the already prepared actual
       // iteration values, not a reconstruction of the loop range. Their
@@ -3370,7 +3372,8 @@ export const evaluateElements = (
             record.fields.length === 0 ? memberId : undefined;
         });
       })();
-      const installIterationRecord = (ordinal: number): void => {
+      const installIterationBindings = (ordinal: number): void => {
+        actualReads?.bindMembers(memberReads[ordinal]);
         if (!wholeRecord) return;
         activeIterationRecordValues.delete(wholeRecord.aliasValueId);
         const member = wholeRecordMembers?.[ordinal];
@@ -3996,7 +3999,7 @@ export const evaluateElements = (
           ? observeGeneratedDrawable(localLoopCapture) : evaluateRuntimeElement;
         const startIteration = (iterationIndex: number) => {
             activeForGroupElementIdMap=new Map([...ancestorElementIdMap,...[...ownedTemplateIds].map(templateElementId=>[templateElementId,forGroupGeneratedElementId({forGroupId:element.id,templateElementId,iterationIndex})] as const)]);
-            installIterationRecord(iterationIndex);
+            installIterationBindings(iterationIndex);
             if (hasGeometryMembers()) {
               installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
             }
@@ -4348,7 +4351,7 @@ export const evaluateElements = (
         }
         let checkedGeometryMember = false;
         withIterationRecord(() => {
-          installIterationRecord(iterationIndex);
+          installIterationBindings(iterationIndex);
           evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
