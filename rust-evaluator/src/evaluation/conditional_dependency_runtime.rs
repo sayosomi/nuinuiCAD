@@ -2311,7 +2311,6 @@ impl ConditionalDependencyGraph {
         excluded_instance_id.map(|instance_id| (instance_id, false))
     }
 
-
     // Snapshot-reader edges include transitive scheduling fences. Only project
     // direct data inputs into a concrete frame. The scalar evaluator appends
     // the selected conditional reads before the frame is retired.
@@ -2370,8 +2369,18 @@ impl ConditionalDependencyGraph {
             return HashSet::new();
         }
         let mut reverse: HashMap<String, Vec<&ConditionalDependencyEndpoint>> = HashMap::new();
-        for edge in self.edges.iter().filter(|edge| edge_is_active(edge, branch_selections) && allows_endpoint(&edge.from.kind,&edge.from.id,edge.from.owner_id.as_deref())) {
-            reverse.entry(endpoint_key(&edge.to)).or_default().push(&edge.from);
+        for edge in self.edges.iter().filter(|edge| {
+            edge_is_active(edge, branch_selections)
+                && allows_endpoint(
+                    &edge.from.kind,
+                    &edge.from.id,
+                    edge.from.owner_id.as_deref(),
+                )
+        }) {
+            reverse
+                .entry(endpoint_key(&edge.to))
+                .or_default()
+                .push(&edge.from);
         }
         let readers = generated_readers();
         let mut visited = HashSet::new();
@@ -2384,7 +2393,10 @@ impl ConditionalDependencyGraph {
             }
             for source in reverse.get(&key).into_iter().flatten() {
                 pending.push(endpoint_key(source));
-                if matches!(source.kind.as_str(), "geometry-stage" | "style-property" | "transformation-recipe") {
+                if matches!(
+                    source.kind.as_str(),
+                    "geometry-stage" | "style-property" | "transformation-recipe"
+                ) {
                     if let Some(owner) = &source.owner_id {
                         pending.push(format!("element:{owner}"));
                     }

@@ -218,7 +218,9 @@ export const parseLocalLoopInspectionResult = (value: unknown): LocalLoopInspect
       typeof value.unreached !== "boolean" || typeof value.failed !== "boolean" ||
       !natural(value.nodeCount) || value.nodeCount > maxNodes || !Array.isArray(value.rows) || value.rows.length > maxRows) return undefined;
   const selector = parseLocalLoopInspectionSelector(value.selector);
-  if (!selector || !selector.collection && selector.selected.kind === "binder" && (value.unreached || value.failed)) return undefined;
+  if (!selector) return undefined;
+  if (!selector.collection && selector.selected.kind === "binder" &&
+      (value.unreached || value.failed && (!selector.moduleInstanceId || value.rows.length !== 0))) return undefined;
   let total = bytes({ selector, status: value.status, unreached: value.unreached, failed: value.failed, nodeCount: value.nodeCount, rows: [] });
   if (total > maxBytes) return undefined;
   let rowNodes = 0;

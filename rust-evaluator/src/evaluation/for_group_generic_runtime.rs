@@ -653,9 +653,14 @@ impl<'a> GenericForGroupRuntime<'a> {
             .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
             .or(fallback_iteration_resolver);
         // Publication only. Never feed these reads back into frame admission.
-        let reads = self.module_demand.zip(self.dependency_graph).map(|(_, graph)| {
-            std::cell::RefCell::new(graph.generated_inputs(&template_id, ancestor_element_id_map))
-        });
+        let reads = self
+            .module_demand
+            .zip(self.dependency_graph)
+            .map(|(_, graph)| {
+                std::cell::RefCell::new(
+                    graph.generated_inputs(&template_id, ancestor_element_id_map),
+                )
+            });
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             let ordinary = active_resolver
                 .expect("scalar_binding_resolver must exist when numeric bindings exist");

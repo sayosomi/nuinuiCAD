@@ -4427,7 +4427,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             continue;
                         };
                         let mut evaluation = resolver.peek_binding(binding);
-                        if evaluation.is_none() && scalar_receipts.1 && !has_unevaluated_geometry_value {
+                        if evaluation.is_none()
+                            && scalar_receipts.1
+                            && !has_unevaluated_geometry_value
+                        {
                             let _ = resolver.resolve_binding(binding, state);
                             evaluation = resolver.peek_binding(binding);
                         }
@@ -4447,7 +4450,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             code: Some("module-demand-export-failed".into()),
                             element_id: snapshot.instance_id.clone(),
                             generated_template_element_id: None,
-                            element_name: state.elements_by_id.get(&snapshot.instance_id).and_then(|index|state.elements.get(*index)).map(element_name).unwrap_or_else(||"const instance".to_owned()),
+                            element_name: state
+                                .elements_by_id
+                                .get(&snapshot.instance_id)
+                                .and_then(|index| state.elements.get(*index))
+                                .map(element_name)
+                                .unwrap_or_else(|| "const instance".to_owned()),
                             missing_dependency_id: binding.clone(),
                             missing_dependency_name: None,
                             message: format!("計算専用Moduleの必要な値を評価できません。({issue})"),
@@ -4470,7 +4478,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     failed_instance_ids.insert(snapshot.instance_id.clone());
                 }
                 if (has_unevaluated_geometry_value || pending_scalar)
-                    && (!failed || !module_demand.is_some_and(|demand| demand.is_sparse_template(&snapshot.instance_id))) {
+                    && (!failed
+                        || !module_demand
+                            .is_some_and(|demand| demand.is_sparse_template(&snapshot.instance_id)))
+                {
                     continue;
                 }
                 completed_instance_ids.insert(snapshot.instance_id.clone());
@@ -7241,22 +7252,41 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         };
     if module_demand_execution.is_some() && evaluation_limit_index > 0 {
         capture_completed_instances(
-            &mut state, &completed_element_ids, &mut captured_instance_ids,
-            &mut completed_instance_ids, &mut failed_instance_ids, &failed_element_ids,
-            &evaluation_limit_excluded_element_ids, &evaluated_geometry_value_entries,
+            &mut state,
+            &completed_element_ids,
+            &mut captured_instance_ids,
+            &mut completed_instance_ids,
+            &mut failed_instance_ids,
+            &failed_element_ids,
+            &evaluation_limit_excluded_element_ids,
+            &evaluated_geometry_value_entries,
             module_demand_execution.as_ref(),
-            (scalar_mutation_resolver.as_ref().map(|resolver|resolver as &dyn ScalarDocumentBindingResolver)
-                .or_else(||scalar_binding_resolver.as_ref().map(|resolver|resolver as &dyn ScalarDocumentBindingResolver)),
-                scalar_mutation_resolver.is_none()),
+            (
+                scalar_mutation_resolver
+                    .as_ref()
+                    .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                    .or_else(|| {
+                        scalar_binding_resolver
+                            .as_ref()
+                            .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                    }),
+                scalar_mutation_resolver.is_none(),
+            ),
             None,
         );
     }
-    let withdrawn_endpoints = match (module_demand_execution.as_ref(), conditional_dependency_graph.as_ref()) {
+    let withdrawn_endpoints = match (
+        module_demand_execution.as_ref(),
+        conditional_dependency_graph.as_ref(),
+    ) {
         (Some(demand), Some(graph)) => graph.withdrawn_module_consumers(
-            failed_instance_ids.iter().filter(|id| demand.is_sparse_instance(id)).cloned(),
+            failed_instance_ids
+                .iter()
+                .filter(|id| demand.is_sparse_instance(id))
+                .cloned(),
             &conditional_branch_selections,
             || demand.generated_readers(),
-            |kind,id,owner|demand.allows_withdrawal_endpoint(kind,id,owner),
+            |kind, id, owner| demand.allows_withdrawal_endpoint(kind, id, owner),
         ),
         _ => HashSet::new(),
     };
@@ -7281,10 +7311,18 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         for id in sorted_ids {
             if state.computed_geometry.remove(id).is_some() {
                 state.errors.push(DependencyError {
-                    code: None, element_id: id.clone(), generated_template_element_id: None,
-                    element_name: state.elements_by_id.get(id).and_then(|index| state.elements.get(*index)).map(element_name).unwrap_or_else(||id.clone()),
-                    missing_dependency_id:id.clone(), missing_dependency_name:None,
-                    message:"参照先の計算専用Moduleが評価できません。".to_owned(),
+                    code: None,
+                    element_id: id.clone(),
+                    generated_template_element_id: None,
+                    element_name: state
+                        .elements_by_id
+                        .get(id)
+                        .and_then(|index| state.elements.get(*index))
+                        .map(element_name)
+                        .unwrap_or_else(|| id.clone()),
+                    missing_dependency_id: id.clone(),
+                    missing_dependency_name: None,
+                    message: "参照先の計算専用Moduleが評価できません。".to_owned(),
                 });
             }
             state.pre_mutation_geometry.remove(id);
@@ -7292,11 +7330,29 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             state.mirror_copy_previews.remove(id);
         }
         state.computed_geometry_order.retain(|id| !ids.contains(id));
-        state.mirror_copy_preview_order.retain(|id| !ids.contains(id));
-        state.transformation_stage_geometry.retain(|key,_| !key.split_once('\0').is_some_and(|(id,_)|ids.contains(id)));
-        state.computed_geometry_values.retain(|occurrence,_|!withdrawn_endpoints.contains(&conditional_dependency_runtime::geometry_value_endpoint_id(occurrence)));
-        state.explicit_none_geometry_values.retain(|occurrence|!withdrawn_endpoints.contains(&conditional_dependency_runtime::geometry_value_endpoint_id(occurrence)));
-        state.geometry_mutation_executions.retain(|execution|!ids.contains(&execution.mutation_element_id)&&!execution.target_element_ids.iter().any(|id|ids.contains(id)));
+        state
+            .mirror_copy_preview_order
+            .retain(|id| !ids.contains(id));
+        state
+            .transformation_stage_geometry
+            .retain(|key, _| !key.split_once('\0').is_some_and(|(id, _)| ids.contains(id)));
+        state.computed_geometry_values.retain(|occurrence, _| {
+            !withdrawn_endpoints.contains(
+                &conditional_dependency_runtime::geometry_value_endpoint_id(occurrence),
+            )
+        });
+        state.explicit_none_geometry_values.retain(|occurrence| {
+            !withdrawn_endpoints.contains(
+                &conditional_dependency_runtime::geometry_value_endpoint_id(occurrence),
+            )
+        });
+        state.geometry_mutation_executions.retain(|execution| {
+            !ids.contains(&execution.mutation_element_id)
+                && !execution
+                    .target_element_ids
+                    .iter()
+                    .any(|id| ids.contains(id))
+        });
         failed_element_ids.extend(ids);
     }
     let unavailable_module_instance_ids = instance_snapshots
@@ -7335,7 +7391,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             )
         })
         .unwrap_or_default();
-    unavailable_module_binding_ids.extend(withdrawn_endpoints.iter().filter_map(|key|key.strip_prefix("binding:").map(str::to_owned)));
+    unavailable_module_binding_ids.extend(
+        withdrawn_endpoints
+            .iter()
+            .filter_map(|key| key.strip_prefix("binding:").map(str::to_owned)),
+    );
     if let Some(program) = scalar_program.as_ref() {
         for local_binding_prefix in &unavailable_local_module_binding_prefixes {
             unavailable_module_binding_ids.extend(
@@ -7358,7 +7418,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 return true;
             };
             let unavailable = unavailable_module_binding_ids.contains(binding_id)
-                || entry.get("versionId").and_then(Value::as_str).is_some_and(|id|withdrawn_endpoints.contains(&format!("version:{id}")))
+                || entry
+                    .get("versionId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| withdrawn_endpoints.contains(&format!("version:{id}")))
                 || unavailable_local_module_binding_prefixes
                     .iter()
                     .any(|prefix| binding_id.starts_with(prefix));
@@ -7399,7 +7462,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 return true;
             };
             let unavailable = unavailable_module_binding_ids.contains(binding_id)
-                || entry.get("versionId").and_then(Value::as_str).is_some_and(|id|withdrawn_endpoints.contains(&format!("version:{id}")))
+                || entry
+                    .get("versionId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| withdrawn_endpoints.contains(&format!("version:{id}")))
                 || unavailable_local_module_binding_prefixes
                     .iter()
                     .any(|prefix| binding_id.starts_with(prefix));
@@ -7834,6 +7900,49 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .as_ref()
         .and_then(|request| request.generated_legacy_result(&state));
 
+    // Preserve the capture budget even if final instance completion
+    // invalidates rows collected earlier in the same request.
+    let publish_loop = |result: &mut Value| {
+        if result["selector"]["moduleInstanceId"]
+            .as_str()
+            .is_some_and(|id| {
+                module_demand_execution
+                    .as_ref()
+                    .is_some_and(|demand| demand.is_sparse_instance(id))
+                    && unavailable_module_instance_ids.contains(id)
+            })
+        {
+            result["failed"] = json!(true);
+            result["rows"] = json!([]);
+            return true;
+        }
+        false
+    };
+    let mut local_loop_inspection_result = state
+        .local_loop_inspection
+        .take()
+        .and_then(local_loop_inspection::LocalLoopInspection::result);
+    if let Some(result) = &mut local_loop_inspection_result {
+        publish_loop(result);
+    }
+    let mut module_loop_inspection_batch_result = module_loop_inspection_batch
+        .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result);
+    if let Some(batch) = &mut module_loop_inspection_batch_result {
+        let mut withdrew_direct = false;
+        if let Some(results) = batch["results"].as_array_mut() {
+            for child in results.iter_mut() {
+                if publish_loop(child) && child["selector"].get("ancestor").is_none() {
+                    withdrew_direct = true;
+                }
+            }
+            let failed = results.iter().any(|child| child["failed"] == true);
+            batch["failed"] = json!(failed);
+        }
+        if withdrew_direct && batch.get("siblingGroup").is_some() {
+            batch["siblingGroup"]["terminals"][0]["retained"] = json!(0);
+        }
+    }
+
     let mut dependency_activation_selections = conditional_branch_selections
         .into_iter()
         .filter(|(id, _)| !id.starts_with("module-index:"))
@@ -7900,11 +8009,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         computed_scalar_binding_versions,
         inspection_result,
         generated_legacy_range_inspection_result,
-        module_loop_inspection_batch_result: module_loop_inspection_batch
-            .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result),
-        local_loop_inspection_result: state
-            .local_loop_inspection
-            .and_then(local_loop_inspection::LocalLoopInspection::result),
+        module_loop_inspection_batch_result,
+        local_loop_inspection_result,
     }
 }
 

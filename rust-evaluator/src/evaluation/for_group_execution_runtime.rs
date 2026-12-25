@@ -681,9 +681,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         let loop_binding_resolver = resolver.for_group_binding_resolver(environment);
         // Publication only. Never feed these reads back into frame admission.
-        let reads = self.module_demand.zip(self.dependency_graph).map(|(_, graph)| {
-            std::cell::RefCell::new(graph.generated_inputs(&template_id, ancestor_element_id_map))
-        });
+        let reads = self
+            .module_demand
+            .zip(self.dependency_graph)
+            .map(|(_, graph)| {
+                std::cell::RefCell::new(
+                    graph.generated_inputs(&template_id, ancestor_element_id_map),
+                )
+            });
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             // These IDs belong only to the enclosing generic occurrence, not to
             // an ordered frame. Give an already-admitted drawable read the same

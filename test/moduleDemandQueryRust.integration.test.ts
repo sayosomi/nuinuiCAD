@@ -1,5 +1,5 @@
 import {queryDslLocalModuleRangeConstInstances,queryDslLocalRangeInspectionSite} from "@nuinuicad/nui-language";
-import {parseModuleLoopInspectionBatchSelector} from "../src/scalars/localLoopInspectionPayload";
+import {parseLocalLoopInspectionResult,parseModuleLoopInspectionBatchSelector} from "../src/scalars/localLoopInspectionPayload";
 import {localLoopInspectionSelectorFor} from "../src/scalars/localLoopInspectionCapture";
 import {createLanguageAnalysisSession} from "../vscode-extension/src/languageAnalysisSession";
 import {createNuiRuntimeEvaluationService} from "../vscode-extension/src/runtimeEvaluationService";
@@ -503,4 +503,85 @@ ${fixture.body}
       expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused.bindingId),engine).toBe(false);
     }
   }
+});
+
+it.each([
+  {expression:"i+good", reader:true, expected:[null]},
+  {expression:"i+good", reader:true, expected:[null,[20,21]]},
+  {expression:"i+good", reader:true, binder:true, expected:[null,[0,1]]},
+  {expression:"if(i==0){good}else{good+1}", expected:[[10,11]]},
+  {expression:"if(i==0){good}else{good+1}", expected:[[10,11],[20,21]]},
+  {expression:"if(i<2){good}else{bad}", expected:[[10,10]]},
+  {expression:"if(i<2){good}else{bad}", expected:[[10,10],[20,20]]},
+  {expression:"if(i==0){good}else{bad}", expected:[null,[20,0]]},
+  {expression:"if(i+good<15){good}else{bad}", bothSparse:true, expected:[[10,10],[0,0]]}
+])("#2941 publishes only available actual loop values %#", async ({expression, reader, binder, bothSparse, expected}) => {
+  const batch = expected.length > 1;
+  const failed = expected.includes(null);
+  const source = `nui 1
+module Mark(good:number,bad:number){
+ for i in range(min:0,max:1,step:1){
+  const selected:number=${expression}
+ }
+ point Broken=coordinate(x:bad,y:0)
+ export {Broken}
+}
+instance One=Mark(good:10,bad:1/0)
+${batch ? "instance Two=Mark(good:20,bad:0)" : ""}
+${reader ? "point Reader=offset(from:One.Broken,dx:1,dy:0)" : ""}`;
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  expect(compiled.diagnostics).toEqual([]);
+  const elements = compiled.document.elements;
+  const one = elements.find(element => element.name === "One")!.id;
+  compiled.moduleMaterialization!.calculationOnlyInstanceIds = new Set(
+    bothSparse ? [one, elements.find(element => element.name === "Two")!.id] : [one]);
+  const caret = binder ? {line:2,character:5} : {line:3,character:9};
+  const instances = batch ? queryDslLocalModuleRangeConstInstances(compiled,caret)!.map(localLoopInspectionSelectorFor)
+    : [localLoopInspectionSelectorFor(queryDslLocalRangeInspectionSite(compiled,caret)!)];
+  const local = instances[0]!;
+  expect(local.moduleInstanceId).toBe(one);
+  const selector = parseModuleLoopInspectionBatchSelector({kind:"module-instances",instances});
+  const roots = instances.slice(0,bothSparse ? 2 : 1).map(instance => instance.selected.kind === "binder"
+    ? `element:${instance.ownerElementId}` : `binding:${instance.selected.bindingId}`);
+  const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner:{get:()=>({request:rust.evaluateInput})} as never,isDocumentCurrent:()=>true
+  });
+  const request = {documentKey:"file:///loops.nui",documentVersion:1,session,
+    source:{sourceRevision:session.getSourceRevision(),normalizedSource:source}};
+  try {
+    const before = await service.evaluateCurrent(request);
+    const result = await service.evaluateCurrent({...request,...(batch ? {moduleLoopInspection:{caret,selector:selector!}}
+      : {localLoopInspection:{caret,selector:local}})});
+    expect(result?.source).toBe("rust");
+    const reference = evaluateElements(elements,{...options,...(batch
+      ? {moduleLoopInspectionBatchSelector:selector,calculationOnlyQueryEndpointIds:roots}
+      : {localLoopInspectionSelector:local,calculationOnlyQueryEndpointId:roots[0]})});
+    const inspected = result!.evaluation;
+    expect(batch ? inspected.moduleLoopInspectionBatchResult : inspected.localLoopInspectionResult)
+      .toEqual(batch ? reference.moduleLoopInspectionBatchResult : reference.localLoopInspectionResult);
+    if (binder) {
+      const healthy = inspected.moduleLoopInspectionBatchResult!.results[1]!;
+      expect(parseLocalLoopInspectionResult({...healthy,failed:true})).toBeUndefined();
+    }
+    for (const [engine,evaluation] of [["Rust",result!.evaluation],["TS",reference]] as const) {
+      const group = evaluation.moduleLoopInspectionBatchResult;
+      const children = batch ? group!.results : [evaluation.localLoopInspectionResult!];
+      if (batch) expect.soft(group?.failed,engine).toBe(failed);
+      expect.soft(children.map(child => [child.failed,child.unreached,child.rows.map(row => row.value.value)]),engine)
+        .toEqual(expected.map(values => [values === null,false,values ?? []]));
+      expect.soft(evaluation.errors.length > 0,engine).toBe(failed);
+      if (failed) expect(evaluation.instanceBaseGeometry?.has(one),engine).toBe(false);
+    }
+    const after = await service.evaluateCurrent(request);
+    expect(after?.source).toBe("rust");
+    expect(after?.evaluation.localLoopInspectionResult).toBeUndefined();
+    expect(after?.evaluation.moduleLoopInspectionBatchResult).toBeUndefined();
+    expect(after?.evaluation.effectiveVisibleElementIds).toEqual(before?.evaluation.effectiveVisibleElementIds);
+    expect(after?.evaluation.computedGeometry).toEqual(before?.evaluation.computedGeometry);
+    expect(after?.evaluation.errors).toEqual(before?.evaluation.errors);
+    if (!reader) expect(after?.evaluation.errors).toEqual([]);
+  } finally { service.dispose(); }
 });
