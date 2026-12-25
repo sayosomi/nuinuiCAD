@@ -1807,3 +1807,242 @@ point Escape=coordinate(x:acc,y:0)`;
     expect(result.computedGeometry.get(id("Other")), engine).toMatchObject({ kind: "point", x: 11 });
   }
 });
+
+it.each([
+  ["failed", "Available", true],
+  ["same coordinates", "Available-3", true],
+  ["selected", "if(1>0){Available}else{3}", true],
+  ["unselected", "if(1<0){Available}else{3}", false],
+  ["literal", "3", false],
+  ["healthy", "Available", false],
+  ["ordinary", "Available", false]
+] as const)("#2941 transformation prefix withdrawal %s", async (mode, dx, withdrawn) => {
+  const body = `point Forward=coordinate(x:P#end#x,y:0)
+line P=segment(start:(0,0),end:(7,0))
+point Before=coordinate(x:P#end#x,y:0)
+move P(from:(0,0),to:(2,0))
+point Middle=coordinate(x:P#end#x,y:0)
+const saved:line=P
+move P(from:(0,0),to:(${dx},0))
+point After=coordinate(x:P#end#x,y:0)
+reverse P()
+point Last=coordinate(x:P#start#x,y:0)
+line Preview=from(source:saved)
+group All=[P,Preview]
+layout L {
+ place All(at:(0,0))
+}
+svg S(layout:L,layers:[default])`;
+  for (const { engine, result, id, compiled } of await evaluateCarryFailure(
+    body,
+    mode !== "healthy" && mode !== "ordinary",
+    mode === "ordinary"
+  )) {
+    for (const [name, x] of [
+      ["Forward", 7],
+      ["Before", 7],
+      ["Middle", 9],
+      ["Other", 11]
+    ] as const) {
+      expect.soft(result.computedGeometry.get(id(name)), engine + name).toMatchObject({ x });
+      expect.soft(result.preMutationGeometry?.get(id(name)), engine + name).toMatchObject({ x });
+      expect
+        .soft(
+          result.errors.some((e) => e.elementId === id(name)),
+          engine + name
+        )
+        .toBe(false);
+    }
+    expect.soft(result.computedGeometry.get(id("Preview")), engine).toMatchObject({ end: { x: 9 } });
+    for (const name of ["P", "After", "Last"]) {
+      expect.soft(result.computedGeometry.has(id(name)), engine + name).toBe(!withdrawn);
+      expect.soft(result.preMutationGeometry?.has(id(name)), engine + name).toBe(!withdrawn);
+      expect
+        .soft(
+          result.errors.some((e) => e.elementId === id(name)),
+          engine + name
+        )
+        .toBe(withdrawn);
+    }
+    const stages = [...result.transformationStageGeometry!.values()];
+    expect.soft(stages, engine).toHaveLength(withdrawn ? 2 : 6);
+    if (withdrawn) for (const stage of stages) expect.soft(stage, engine).toMatchObject({ end: { x: 9 } });
+    else {
+      expect.soft(result.computedGeometry.get(id("P")), engine).toMatchObject({ start: { x: 12 }, end: { x: 5 } });
+      for (const name of ["After", "Last"])
+        expect.soft(result.computedGeometry.get(id(name)), engine).toMatchObject({ x: 12 });
+    }
+    const output = () =>
+      buildOutputPlan({ compiledDocument: compiled, output: compiled.document.svgOutputs[0]!, evaluation: result });
+    if (withdrawn) expect.soft(output, engine).toThrow(/Output evaluation failed/);
+    else
+      expect
+        .soft(
+          output().drawables.map((row) => row.elementId),
+          engine
+        )
+        .toEqual([id("P"), id("Preview")]);
+  }
+});
+
+it("#2941 transformation prefix withdrawal indexed", async () => {
+  const body = `for i in range(min:0,max:1,step:1){
+ line Rail=segment(start:(0,0),end:(7,0))
+ point Before=coordinate(x:Rail#end#x,y:0)
+ move Rail[0](from:(0,0),to:(Available,0))
+ point Inside=coordinate(x:Rail#end#x,y:0)
+}
+point Later=coordinate(x:Rail[0]#end#x,y:0)
+point Clean=coordinate(x:Rail[1]#end#x,y:0)`;
+  for (const { engine, result, rows, id } of await evaluateCarryFailure(body)) {
+    expect.soft(rows("Before"), engine).toEqual([7, 7]);
+    expect.soft(rows("Inside"), engine).toEqual([null, 7]);
+    expect.soft(result.computedGeometry.get(id("Clean")), engine).toMatchObject({ x: 7 });
+    expect.soft(result.computedGeometry.has(id("Later")), engine).toBe(false);
+    const ids = result
+      .forGroupGeneratedRows!.filter((r) => r.templateElementId === id("Rail"))
+      .map((r) => r.generatedElementId);
+    expect
+      .soft(
+        ids.map((key) => result.computedGeometry.has(key)),
+        engine
+      )
+      .toEqual([false, true]);
+  }
+});
+
+it.each([
+  ["extend P#end(to:(Available,0))", false],
+  ["mirrorMove P(axis1:(Available,0),axis2:(3,1))", false],
+  ["move [P,Q](from:(0,0),to:(Available,0))", true],
+  ["edge [P#end,Q#start](index:Available-3)", true],
+  ["if (Available>0){\n reverse P()\n}", false]
+] as const)("#2941 transformation prefix withdrawal %s", async (recipe, coupled) => {
+  const body = `line P=segment(start:(0,0),end:(7,0))
+line Q=segment(start:(5,-5),end:(5,5))
+point Before=coordinate(x:P#end#x,y:0)
+point Peer=coordinate(x:Q#start#y,y:0)
+${recipe}
+point After=coordinate(x:P#end#x,y:0)
+point Later=coordinate(x:Q#start#y,y:0)`;
+  for (const fail of [true, false])
+    for (const { engine, result, id } of await evaluateCarryFailure(body, fail)) {
+      expect.soft(result.computedGeometry.get(id("Before")), engine).toMatchObject({ x: 7 });
+      expect.soft(result.computedGeometry.get(id("Peer")), engine).toMatchObject({ x: -5 });
+      for (const name of ["P", "After", "Q", "Later"]) {
+        const valid = !fail || (!coupled && (name === "Q" || name === "Later"));
+        expect.soft(result.computedGeometry.has(id(name)), engine + name).toBe(valid);
+        expect.soft(result.preMutationGeometry?.has(id(name)), engine + name).toBe(valid);
+      }
+    }
+});
+
+it("#2941 transformation prefix withdrawal per generated invocation", async () => {
+  const body = `const Offsets:number[]=[3,Available]
+for i in Offsets{
+ line Rail=segment(start:(0,0),end:(7,0))
+ point Before=coordinate(x:Rail#end#x,y:0)
+ move Rail(from:(0,0),to:(i,0))
+ point Inside=coordinate(x:Rail#end#x,y:0)
+ reverse Rail()
+}
+point Later=coordinate(x:Rail[1]#start#x,y:0)
+point Clean=coordinate(x:Rail[0]#start#x,y:0)`;
+  for (const { engine, result, rows, id } of await evaluateCarryFailure(body)) {
+    expect.soft(rows("Before"), engine).toEqual([7, 7]);
+    expect.soft(rows("Inside"), engine).toEqual([10, null]);
+    expect.soft(result.computedGeometry.get(id("Clean")), engine).toMatchObject({ x: 10 });
+    expect.soft(result.computedGeometry.has(id("Later")), engine).toBe(false);
+  }
+});
+
+it("#2941 transformation prefix withdrawal preserves independent array members", async () => {
+  const body = `line P=segment(start:(0,0),end:(7,0))
+point Before=coordinate(x:P#end#x,y:0)
+const earlier:line[]=[P]
+move P(from:(0,0),to:(Available,0))
+point After=coordinate(x:P#end#x,y:0)
+const later:line[]=[P]
+line CopyBefore=from(source:earlier[idx])
+line CopyAfter=from(source:later[idx])`;
+  for (const { engine, result, id } of await evaluateCarryFailure(body)) {
+    expect.soft(result.computedGeometry.get(id("Before")), engine).toMatchObject({ x: 7 });
+    expect.soft(result.computedGeometry.get(id("CopyBefore")), engine).toMatchObject({ end: { x: 7 } });
+    for (const name of ["P", "After", "CopyAfter"])
+      expect.soft(result.computedGeometry.has(id(name)), engine + name).toBe(false);
+    expect.soft(result.transformationStageGeometry?.size, engine).toBe(0);
+  }
+});
+
+it("#2941 transformation prefix withdrawal skips unexecuted recipe arguments", async () => {
+  const body = `line P=segment(start:(0,0),end:(7,0))
+if (1<0){
+ move P(from:(0,0),to:(Available,0))
+}
+reverse P()
+point After=coordinate(x:P#start#x,y:0)`;
+  for (const { engine, result, id } of await evaluateCarryFailure(body)) {
+    expect.soft(result.computedGeometry.get(id("P")), engine).toMatchObject({ start: { x: 7 } });
+    expect.soft(result.computedGeometry.get(id("After")), engine).toMatchObject({ x: 7 });
+  }
+});
+
+it("#2941 transformation prefix withdrawal preserves a bare base reader", async () => {
+  const body = `line P=segment(start:(0,0),end:(7,0))
+point Before=coordinate(x:P#end#x,y:0)
+move P(from:(0,0),to:(Available,0))
+point After=coordinate(x:P#end#x,y:0)`;
+  for (const { engine, result, id } of await evaluateCarryFailure(body)) {
+    expect.soft(result.computedGeometry.get(id("Before")), engine).toMatchObject({ x: 7 });
+    expect.soft(result.computedGeometry.get(id("Other")), engine).toMatchObject({ x: 11 });
+    for (const name of ["P", "After"]) {
+      expect.soft(result.computedGeometry.has(id(name)), engine).toBe(false);
+      expect.soft(result.preMutationGeometry?.has(id(name)), engine).toBe(false);
+      expect
+        .soft(result.geometryMutationExecutions?.some((e) => e.targetElementIds.includes(id(name))) ?? false, engine)
+        .toBe(false);
+    }
+    expect.soft(result.transformationStageGeometry?.size, engine).toBe(0);
+  }
+});
+
+it("#2941 transformation prefix withdrawal ignores a skipped geometry operand", async () => {
+  const body = `line P=segment(start:(0,0),end:(7,0))
+point Bad=coordinate(x:Available,y:0)
+if (1<0){
+ move P(from:(0,0),to:Bad)
+}
+point After=coordinate(x:P#end#x,y:0)`;
+  for (const { engine, result, id } of await evaluateCarryFailure(body)) {
+    expect.soft(result.computedGeometry.get(id("P")), engine).toMatchObject({ end: { x: 7 } });
+    expect.soft(result.computedGeometry.get(id("After")), engine).toMatchObject({ x: 7 });
+  }
+});
+
+it("#2941 transformation prefix withdrawal follows an active geometry operand", async () => {
+  const body = `line P=segment(start:(0,0),end:(7,0))
+point Bad=coordinate(x:Available,y:0)
+point Before=coordinate(x:P#end#x,y:0)
+move P(from:(0,0),to:Bad)
+point After=coordinate(x:P#end#x,y:0)`;
+  for (const { engine, result, id } of await evaluateCarryFailure(body)) {
+    expect.soft(result.computedGeometry.get(id("Before")), engine).toMatchObject({ x: 7 });
+    expect.soft(result.computedGeometry.has(id("P")), engine).toBe(false);
+    expect.soft(result.computedGeometry.has(id("After")), engine).toBe(false);
+  }
+});
+
+it("#2941 transformation prefix withdrawal leaves skipped targets independent", async () => {
+  const body = `line P=segment(start:(0,0),end:(7,0))
+line Q=segment(start:(0,0),end:(7,0))
+move P(from:(0,0),to:(Available,0))
+if (1<0){
+ move [P,Q](from:(0,0),to:(3,0))
+}
+point After=coordinate(x:Q#end#x,y:0)`;
+  for (const { engine, result, id } of await evaluateCarryFailure(body)) {
+    expect.soft(result.computedGeometry.get(id("Q")), engine).toMatchObject({ end: { x: 7 } });
+    expect.soft(result.computedGeometry.get(id("After")), engine).toMatchObject({ x: 7 });
+    expect.soft(result.computedGeometry.has(id("P")), engine).toBe(false);
+  }
+});
