@@ -8,11 +8,17 @@ export const sameLockedBezierFrame = (a: LockedBezierFrame, b: LockedBezierFrame
   a.graphRevision === b.graphRevision && a.sourceRevision === b.sourceRevision && a.evaluationRequestId === b.evaluationRequestId;
 
 type Wanted = Omit<LockedBezierStartLengthRequest, "type" | "requestId">;
-type Active = { wanted: LockedBezierStartLengthRequest; sent?: LockedBezierStartLengthRequest; drawing: LockedBezierDrawing };
+type Active = {
+  wanted: LockedBezierStartLengthRequest;
+  sent?: LockedBezierStartLengthRequest;
+  pendingMove?: Wanted;
+  sampling?: boolean;
+  commitDrawn?: boolean;
+};
 
-/** Drawing-only client. One request in flight; subsequent pointer moves replace
- * the desired request, never the formal evaluation. An older answer cannot be
- * painted, even if its graph and source revisions match the latest desire. */
+/** The first move after idle is speculative. If overtaken, switch to sampling
+ * at Host completion boundaries. Each sampled position owns one display slot,
+ * while raw moves overwrite a single buffer. Release supersedes both. */
 export class LockedBezierStartLengthClient {
   private active?: Active;
   private nextRequestId = 0;
@@ -30,21 +36,36 @@ export class LockedBezierStartLengthClient {
     }
     if (previous && previous.wanted.gestureId === wanted.gestureId && (!sameLockedBezierFrame(previous.wanted.frame,wanted.frame) ||
       previous.wanted.incarnationId !== wanted.incarnationId || previous.wanted.elementId !== wanted.elementId || previous.wanted.phase === "commit")) return false;
-    if (previous && previous.wanted.gestureId === wanted.gestureId && previous.wanted.dx === wanted.dx &&
-      previous.wanted.dy === wanted.dy && previous.wanted.phase === wanted.phase) return true;
-    const request: LockedBezierStartLengthRequest = { type:"lockedBezierStartLengthRequest", ...wanted, requestId:++this.nextRequestId };
-    if (this.active) this.active.wanted = request;
-    else {
-      this.active = { wanted: request, drawing: { gestureId: request.gestureId, frame: request.frame, evaluation: null } };
-      this.draw(this.active.drawing);
+    const active = this.active;
+    if (active) {
+      const latest = active.pendingMove ?? active.wanted;
+      if (latest.dx === wanted.dx && latest.dy === wanted.dy && latest.phase === wanted.phase) return true;
+      if (wanted.phase === "preview" && active.sent && active.sampling) {
+        active.pendingMove = wanted;
+        return true;
+      }
+    }
+    const request = this.admit(wanted);
+    if (!active) {
+      this.active = { wanted: request };
+      this.draw({ gestureId: request.gestureId, frame: request.frame, evaluation: null });
+    } else {
+      active.wanted = request;
+      active.pendingMove = undefined;
+      if (wanted.phase === "commit") active.sent = undefined;
     }
     this.flush();
     return true;
   }
 
-  private flush() {
+  private admit(wanted: Wanted): LockedBezierStartLengthRequest {
+    return { type: "lockedBezierStartLengthRequest", ...wanted, requestId: ++this.nextRequestId };
+  }
+
+  private flush(sampling = false) {
     const active = this.active;
     if (!active || active.sent) return;
+    active.sampling = sampling;
     active.sent = active.wanted;
     this.post(active.sent);
   }
@@ -54,10 +75,13 @@ export class LockedBezierStartLengthClient {
     if (!active || !sent || message.incarnationId !== sent.incarnationId || message.gestureId !== sent.gestureId || message.requestId !== sent.requestId) return;
     const latest = active.wanted === sent;
     if (message.status === "candidate") {
+      if (active.commitDrawn) return;
       if (latest) {
         try {
-          active.drawing = { gestureId: sent.gestureId, frame: sent.frame, evaluation: evaluationPayloadToResult(message.payload) };
-          this.draw(active.drawing);
+          const evaluation = evaluationPayloadToResult(message.payload);
+          if (evaluation.errors.length || evaluation.geometryValueErrors?.length) throw Error("Invalid preview");
+          active.commitDrawn = sent.phase === "commit";
+          this.draw({ gestureId: sent.gestureId, frame: sent.frame, evaluation });
         } catch {
           this.cancel(sent.gestureId);
           this.rejected();
@@ -66,7 +90,11 @@ export class LockedBezierStartLengthClient {
       }
       if (sent.phase === "commit") return; // wait for the Host edit result
       active.sent = undefined;
-      if (!latest) this.flush();
+      if (active.pendingMove) {
+        active.wanted = this.admit(active.pendingMove);
+        active.pendingMove = undefined;
+      }
+      if (active.wanted !== sent) this.flush(true);
       return;
     }
     // A Host rejection retires the gesture, including any queued desire.
