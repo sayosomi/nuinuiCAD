@@ -55,9 +55,9 @@ export const authoredGeometryOperandTarget = (
   if(!authoredEndpoint)return target;
   if(!target)return null;
   const copyCarrier=target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
-    target.kind==="deferredModuleExport"||target.kind==="collectionIndex"||target.kind==="recordFieldValue";
-  if(copyCarrier||(purpose==="reveal"&&(target.kind==="instanceViewMember"||
-    target.kind==="forGroupOccurrence"||
+    target.kind==="deferredModuleExport"||target.kind==="collectionIndex"||target.kind==="recordFieldValue"||
+    target.kind==="instanceViewMember";
+  if(copyCarrier||(purpose==="reveal"&&(target.kind==="forGroupOccurrence"||
     target.kind==="geometryCarry"))){
     return !target.pointKey||target.pointKey===authoredEndpoint.key?{...target,pointKey:authoredEndpoint.key}:null;
   }
@@ -479,12 +479,26 @@ export const authoredGeometrySemanticCandidates = (
               exported.exportedIdentity.localIdentity !== exported.exportedStatementId))) continue;
         const block = compiled.statements[slot.blockStatementIndex];
         if (block?.kind !== "moduleExportBlock" || block.enclosing?.statementIndex !== definition.statementIndex) continue;
+        const copy = selection === "reference-copy";
+        // Source Copy owns a use of the internal declaration only. The
+        // existing Reveal public-name fallback is a separate display policy.
+        const authored = block.entries[slot.entryIndex];
+        if (copy && (!authored || authored.name !== slot.name || !sameSpan(authored.nameSpan, slot.nameSpan) ||
+            !sameSpan(authored.targetSpan, slot.targetSpan) || authored.shorthand !== slot.shorthand ||
+            authored.referenceOperand !== slot.referenceOperand || slot.conditionalPoint || slot.optionalMarkerSpan)) continue;
+        const addExportReference = (reference: ModuleGeometryReferenceSemantic) => {
+          if (!copy) addReference(slot.blockStatementIndex, reference, slot.nameSpan, "export-entry");
+          // A shorthand is both a public name and an internal use at one
+          // token. In Copy mode offer that internal use exactly once.
+          addReference(slot.blockStatementIndex, reference, slot.targetSpan, "export-entry");
+        };
         if (slot.geometryOperand) {
           // A direct export has a public slot identity, not a drawable. Use its
           // compiler-resolved operand, including any qualified instance path.
-          if (resolvedAuthoredReference(slot.geometryOperand)) {
-            addReference(slot.blockStatementIndex, slot.geometryOperand, slot.nameSpan, "export-entry");
-            addReference(slot.blockStatementIndex, slot.geometryOperand, slot.targetSpan, "export-entry");
+          const range = copy && exactAuthoredGeometryRange(source, compiled, slot.blockStatementIndex, slot.targetSpan);
+          if (resolvedAuthoredReference(slot.geometryOperand) && (!copy ||
+              range && source.normalizedSource.slice(range.from, range.to).trim() === slot.geometryOperand.source.trim())) {
+            addExportReference(slot.geometryOperand);
           }
           continue;
         }
@@ -492,27 +506,34 @@ export const authoredGeometrySemanticCandidates = (
         if (slot.declarationStatementIds.length !== slot.targetSegments.length ||
             slot.targetStatementId !== exported.exportedStatementId ||
             slot.declarationStatementIds.at(-1) !== exported.exportedStatementId ||
-            statementIndexForId(compiled, exported.exportedStatementId) !== slot.targetStatementIndex ||
-            destination?.kind !== "element" || !isGeometryDeclarationCategory(destination.category)) continue;
-        const geometryKind = destination.category === "point" ? "point" : "line";
+            statementIndexForId(compiled, exported.exportedStatementId) !== slot.targetStatementIndex) continue;
+        const category = destination?.kind === "element" && isGeometryDeclarationCategory(destination.category) ? destination.category : null;
+        const immutable = copy && destination?.kind === "typedDeclaration" && isDslGeometryValueType(destination.valueType)
+          ? exported.backingTarget : null;
+        const geometryKind = category === "point" || immutable?.kind === "geometryValue" &&
+          immutable.declaredInterfaceType === "point" ? "point" : "line";
+        const target: ModuleGeometrySourceTarget | null = category ? {
+          kind: "sourceGeometry",
+          statementId: exported.exportedStatementId,
+          statementIndex: slot.targetStatementIndex,
+          geometryKind,
+          category,
+          ...(exported.exportedIdentity ? { identity: exported.exportedIdentity } : {})
+        } : immutable?.kind === "geometryValue" && immutable.statementId === slot.targetStatementId &&
+          immutable.statementIndex === slot.targetStatementIndex && immutable.declaredInterfaceType === exported.interfaceType ? immutable : null;
+        if (!target) continue;
+        const range = copy && exactAuthoredGeometryRange(source, compiled, slot.blockStatementIndex, slot.targetSpan);
+        if (copy && !range) continue;
         const reference: ModuleGeometryReferenceSemantic = {
-          source: slot.name,
+          source: range ? source.normalizedSource.slice(range.from, range.to) : slot.name,
           span: slot.targetSpan,
           expectedGeometryKind: geometryKind,
           role: geometryKind === "point" ? "pointReference" : "lineReference",
-          target: {
-            kind: "sourceGeometry",
-            statementId: exported.exportedStatementId,
-            statementIndex: slot.targetStatementIndex,
-            geometryKind,
-            category: destination.category,
-            ...(exported.exportedIdentity ? { identity: exported.exportedIdentity } : {})
-          },
+          target,
           coordinate: null,
           resolution: "resolved"
         };
-        addReference(slot.blockStatementIndex, reference, slot.nameSpan, "export-entry");
-        addReference(slot.blockStatementIndex, reference, slot.targetSpan, "export-entry");
+        addExportReference(reference);
       }
     }
     for (const body of definition.bodyStatements) {
