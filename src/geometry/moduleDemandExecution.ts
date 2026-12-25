@@ -101,16 +101,19 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   for(const phase of phasesByAccess.values()){
     const list=carryBindingsByOwner.get(phase.ownerElementId)??[];list.push(phase.accessEndpointId);carryBindingsByOwner.set(phase.ownerElementId,list);
   }
-  const carryFrameCounts=new Map<ElementId,number>();
-  let carrySeedBindings=new Set<string>();
+  type CarryScope={template:ElementId;count:number;parent?:{owner:ElementId;ordinal:number}};
+  const carryScopes=new Map<ElementId,CarryScope>();
+  let carrySeedBindings=new Map<ElementId,Set<string>>();
   let carryNextBindings=new Map<ElementId,Map<number,Set<string>>>();
   let carrySeedPrerequisites=new Map<ElementId,Set<string>>();
   let pendingSeedControllers=new Map<ElementId,FrameController[]>();
   let pendingSeedIndices=new Map<ElementId,ModuleDemandIndex[]>();
   let frameRevision=0,previousFrameRevision=-1;
-  const registerCarryFrames=(owner:ElementId,count:number)=>{
-    if(!carryBindingsByOwner.has(owner)||carryFrameCounts.get(owner)===count)return false;
-    carryFrameCounts.set(owner,count);frameRevision++;return true;
+  const registerCarryFrames=(owner:ElementId,count:number,template=owner,parent?:CarryScope["parent"])=>{
+    if(carryScopes.get(owner)?.count===count)return false;
+    carryScopes.set(owner,{template,count,parent});frameRevision++;
+    let root=owner;while(carryScopes.get(root)?.parent)root=carryScopes.get(root)!.parent!.owner;
+    changedFrameOwners.add(root);return true;
   };
   const changedFrameOwners=new Set<ElementId>();
   type FrameController=ReturnType<typeof typedDependencyControllerCandidates>[number];
@@ -209,25 +212,49 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       return changed;
     };
     processGeneratedRequests(result.generatedOccurrenceDemands);
-    carrySeedBindings=new Set();carryNextBindings=new Map();carrySeedPrerequisites=new Map();pendingSeedControllers=new Map();pendingSeedIndices=new Map();
+    carrySeedBindings=new Map();carryNextBindings=new Map();carrySeedPrerequisites=new Map();pendingSeedControllers=new Map();pendingSeedIndices=new Map();
     // A later loop may demand the completed value of an earlier one. Iterate
     // the finite set of access roots, never rely on owner visitation order.
+    const nestedFinalAccesses=new Map<string,Set<string>>();
+    const nestedKey=(parent:{owner:ElementId;ordinal:number},template:ElementId)=>JSON.stringify([parent.owner,parent.ordinal,template]);
+    const isDescendant=(child:ElementId,ancestor:ElementId)=>{let current=byId.get(child)?.parentGroupId;while(current){if(current===ancestor)return true;current=byId.get(current)?.parentGroupId;}return false;};
     let propagated=true;
+    const addNestedAccess=(parent:{owner:ElementId;ordinal:number},template:ElementId,id:string)=>{
+      const key=nestedKey(parent,template),set=nestedFinalAccesses.get(key)??new Set<string>();
+      if(!set.has(id)){set.add(id);nestedFinalAccesses.set(key,set);propagated=true;}
+    };
+    // Independent occurrences of the same inner loop cannot share a count,
+    // a prior carry snapshot, or controller decisions.
     while(propagated){propagated=false;
-    for(const [owner,bindings] of carryBindingsByOwner){
-      let needed=new Set(bindings.filter(id=>finalCarryAccesses.has(id)));
+    for(const [owner,scope] of carryScopes){
+      const bindings=carryBindingsByOwner.get(scope.template)??[];
+      const final=scope.parent?nestedFinalAccesses.get(nestedKey(scope.parent,scope.template))??new Set<string>():finalCarryAccesses;
+      let needed=new Set(bindings.filter(id=>final.has(id)));
       const incoming=incomingCarryAccesses.get(owner);
-      const count=carryFrameCounts.get(owner);
-      if((!needed.size&&!incoming?.size)||count===undefined)continue;
+      const count=scope.count;
+      if(!needed.size&&!incoming?.size)continue;
       const nextByOrdinal=new Map<number,Set<string>>();carryNextBindings.set(owner,nextByOrdinal);
       // The final slot is produced by the last actual frame. A read of a
       // carry in its next expression requests the *incoming* prior frame.
       const externalPrerequisites=new Set<string>();
-      const includeEndpoint=(endpoint:string)=>{
+      const includeEndpoint=(endpoint:string,ordinal?:number)=>{
         allEndpoints.add(endpoint);
         const phase=phasesByAccess.get(endpoint);
-        if(phase&&phase.ownerElementId!==owner&&!finalCarryAccesses.has(endpoint)){finalCarryAccesses.add(endpoint);propagated=true;}
-        if(endpoint.startsWith("element:")&&endpoint!==`element:${owner}`&&!templates.has(endpoint.slice("element:".length)))externalPrerequisites.add(endpoint.slice("element:".length));
+        if(phase&&phase.ownerElementId!==scope.template){
+          let parent=scope.parent,joined=false;
+          if(ordinal!==undefined&&isDescendant(phase.ownerElementId,scope.template)){addNestedAccess({owner,ordinal},phase.ownerElementId,endpoint);joined=true;}
+          while(parent&&!joined){
+            const ancestor=carryScopes.get(parent.owner);if(!ancestor)break;
+            if(ancestor.template===phase.ownerElementId){
+              const prior=incomingCarryAccesses.get(parent.owner)?.get(parent.ordinal)?.has(endpoint);
+              addIncomingAccess(parent.owner,parent.ordinal,endpoint);if(!prior)propagated=true;joined=true;break;
+            }
+            if(isDescendant(phase.ownerElementId,ancestor.template)){addNestedAccess(parent,phase.ownerElementId,endpoint);joined=true;break;}
+            parent=ancestor.parent;
+          }
+          if(!joined&&!finalCarryAccesses.has(endpoint)){finalCarryAccesses.add(endpoint);propagated=true;}
+        }
+        if(endpoint.startsWith("element:")&&endpoint!==`element:${scope.template}`&&!templates.has(endpoint.slice("element:".length)))externalPrerequisites.add(endpoint.slice("element:".length));
       };
       for(let ordinal=count-1;ordinal>=0;ordinal--){
         const bodyReads=incoming?.get(ordinal)??new Set<string>();
@@ -238,7 +265,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         const frame=projectModuleDemand(graph,snapshots,roots,seeds,facts,frameIndexFacts(owner,ordinal),knownLeaves,true,false);
         if(frame.status!=="projected")throw Error(`Unproved carry Module frame: ${frame.status}`);
         if(processGeneratedRequests(frame.generatedOccurrenceDemands))propagated=true;
-        for(const endpoint of frame.endpointIds)includeEndpoint(endpoint);
+        for(const endpoint of frame.endpointIds)includeEndpoint(endpoint,ordinal);
         const frames=frameDemands.get(owner)??new Map<number,Set<string>>();
         frames.set(ordinal,new Set([...(frames.get(ordinal)??[]),...frame.endpointIds]));frameDemands.set(owner,frames);
         const controllers=typedDependencyControllerCandidates(graph,facts).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId));
@@ -249,7 +276,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         for(const controller of controllers)frameControllerIds.add(controller.controllerId);
         needed=new Set([...bindings.filter(id=>frame.endpointIds.has(id)),...bodyReads]);
       }
-      for(const id of needed)carrySeedBindings.add(phasesByAccess.get(id)!.bindingId);
+      carrySeedBindings.set(owner,new Set([...needed].map(id=>phasesByAccess.get(id)!.bindingId)));
       const seeds=[...needed].map(id=>phasesByAccess.get(id)?.initializerEndpointId).filter((id):id is string=>id!==undefined);
       const seed=projectModuleDemand(graph,snapshots,roots,seeds,branches,indexSelections,knownLeaves,false,false);
       if(seed.status!=="projected")throw Error(`Unproved carry seed: ${seed.status}`);
@@ -259,7 +286,9 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       pendingSeedControllers.set(owner,seedControllers);
       for(const controller of seedControllers)frameControllerIds.add(controller.controllerId);
       pendingSeedIndices.set(owner,[...seed.pendingIndices.values()]);
-      carrySeedPrerequisites.set(owner,externalPrerequisites);
+      carrySeedPrerequisites.set(owner,new Set([...(carrySeedPrerequisites.get(owner)??[]),...externalPrerequisites]));
+      let root=owner;while(carryScopes.get(root)?.parent)root=carryScopes.get(root)!.parent!.owner;
+      if(root!==owner)carrySeedPrerequisites.set(root,new Set([...(carrySeedPrerequisites.get(root)??[]),...externalPrerequisites]));
     }
     }
     expandedFrameDemandOwners=[...frameDemands].filter(([owner,frames])=>[...frames].some(([ordinal,endpoints])=>
@@ -297,14 +326,14 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     },
     expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
     pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),pendingFrameIndices:(owner:ElementId)=>pendingFrameIndices.get(owner),recordFrameSelection,recordFrameIndex,registerCarryFrames,
-    isCarryControllerSource:(owner:ElementId,source:string)=>carryBindingsByOwner.get(owner)?.some(id=>source===phasesByAccess.get(id)?.nextEndpointId)??false,
-    allowsCarrySeed:(id:string)=>!sparseBindings.has(id)||carrySeedBindings.has(id),
+    isCarryControllerSource:(owner:ElementId,source:string)=>carryBindingsByOwner.get(carryScopes.get(owner)?.template??owner)?.some(id=>source===phasesByAccess.get(id)?.nextEndpointId)??false,
+    allowsCarrySeed:(owner:ElementId,id:string)=>!sparseBindings.has(id)||carrySeedBindings.get(owner)?.has(id)===true,
     allowsCarryNext:(owner:ElementId,ordinal:number,id:string)=>!sparseBindings.has(id)||carryNextBindings.get(owner)?.get(ordinal)?.has(id)===true,
     carrySeedPrerequisites:(owner:ElementId)=>carrySeedPrerequisites.get(owner)??new Set<string>(),
     pendingSeedControllers:(owner:ElementId)=>pendingSeedControllers.get(owner)??[],
     pendingSeedIndices:(owner:ElementId)=>pendingSeedIndices.get(owner)??[],
     carryFrameReceipt:(owner:ElementId,ordinal:number,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
-      const bindings=carryBindingsByOwner.get(owner);if(!bindings)return false;
+      const bindings=carryBindingsByOwner.get(carryScopes.get(owner)?.template??owner);if(!bindings)return false;
       let changed=false;
       for(const selector of pendingFrameIndices.get(owner)?.get(ordinal)??[]){
         if(!bindings.some(id=>selector.sourceEndpointId===phasesByAccess.get(id)?.nextEndpointId))continue;
@@ -343,8 +372,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         Boolean(recipe.runtimeInstancePath&&[...paths.values()].some(path=>startsWith(recipe.runtimeInstancePath!,path)));
       return !sparse||endpointDemanded(`transformation-recipe:recipe:${recipe.id}`);
     },
-    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[])=>{
-      if(frameDemands.has(owner))return frameDemands.get(owner)!.get(ordinal)?.has(`element:${template}`)===true;
+    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner)=>{
+      if(frameDemands.has(runtimeOwner))return frameDemands.get(runtimeOwner)!.get(ordinal)?.has(`element:${template}`)===true;
       let nestedCandidate=false;
       for(const request of nestedFrames){
         if(request.leafOwner!==owner&&request.ancestors.has(template))return true;
