@@ -1,3 +1,4 @@
+import { isModuleNumericConstructionInputSlotId } from "./dslConstructionInputMetadata";
 import { addModuleGeometryValueExpressionOccurrences } from "./moduleGeometryValueReferenceTraversal";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveAuthoredSourceGeometryDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -285,6 +286,9 @@ export const moduleExportShorthandSlotAt = (
 
 const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | null): ModuleSemanticTarget | null => {
   if (!target) return null;
+  // Numeric construction-input references have a separate verified authored
+  // receiver projection; their lowering slot is not a source declaration.
+  if (target.kind === "moduleLocal" && isModuleNumericConstructionInputSlotId(target.statementId)) return null;
   if (target.kind === "parameter" || target.kind === "parameterProperty") {
     return { kind: "moduleParameter", slot: {
       definitionStatementId: target.definitionStatementId,
@@ -862,6 +866,9 @@ const addGeometryPropertyReference = (
   addSourceTarget: (statementIndex: number, target: ModuleSourceTarget | ModuleRecordSourceTarget | null, span: DslSpan | null | undefined) => void
 ) => {
   const target = reference.target;
+  // The synthetic argument slot is not an authored declaration. Its receiver
+  // is indexed by the verified construction-input occurrence projection.
+  if (target?.kind === "constructionInputScalarSlot") return;
   if (target?.kind === "recordField") {
     const baseSpan = reference.propertySpan
       ? { start: reference.elementNameSpan.start, end: Math.max(reference.elementNameSpan.start, reference.propertySpan.start - 1) }

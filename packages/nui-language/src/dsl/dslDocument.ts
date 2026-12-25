@@ -70,7 +70,7 @@ import { isCompilableDslStatement, isCanonicalValueBindingDeclaration, isInUnlow
 import { compileDslLayerVisibilityValues, compileDslNamedLayerVisibilitySettings, moduleLayerVisibilityControl, compileDslPublicLayerVisibility, findDslLayerBooleanControl, listDslPublicLayerVisibilitySlots, type DslLayerVisibilityValue, type DslNamedLayerVisibilitySetting, type DslPublicLayerVisibilityConfiguration, type DslPublicLayerVisibilitySlot } from "./dslLayerVisibility";
 import { compilePropertyReferenceSyntax } from "./dslPropertyReferenceSyntax";
 import { buildPlacementRefsByStatementIndex } from "./dslPrintLayoutPlacementIndex";
-import { constructionInputMetadata, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
+import { constructionGeometryInputMetadata, authoredConstructionInputInterface, projectNumericConstructionInputReferences, type NumericConstructionInputSourceReference } from "./dslConstructionInputMetadata";
 import { rootNumericConstructionInputs } from "./rootNumericConstructionInputs";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, isDslValueTypeAssignable, nominalRecordTypeOfDslValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
@@ -4325,7 +4325,9 @@ const compileDslDocumentCore = (
       return id ? compiled.elements.find(element => element.id === id) : undefined;
     },
     stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
-    include: includeStatement
+    include:(statement,index)=>includeStatement(statement,index)||
+      !isInUnloweredModuleSubtree(parsed.statements,index)&&statement.kind==="typedDeclaration"&&
+      !!authoredConstructionInputInterface(statement)
   }) : undefined;
   let scalarAnalysisCompilation = stableStatementIdByIndex
     ? analyzeTypedDeclarations({
@@ -4418,17 +4420,7 @@ const compileDslDocumentCore = (
   }) => {
     const ownerElementId = compiled.elementIdsByStatementIndex?.get(ownerStatementIndex);
     const element = ownerElementId ? compiled.elements.find(candidate => candidate.id === ownerElementId) : undefined;
-    const input = constructionInputMetadata(parsed.statements[ownerStatementIndex], argument, element);
-    if (input.kind === "unknown") return input;
-    if (input.kind !== "geometry") return { kind: "unsupported" as const, parameterKey: input.parameterKey };
-    return {
-      kind: "supported" as const,
-      parameterKey: input.parameterKey,
-      interfaceType: input.interfaceType,
-      allowCoordinate: input.allowCoordinate,
-      ...input.authored,
-      ...(ownerElementId ? { ownerElementId } : {})
-    };
+    return constructionGeometryInputMetadata(parsed.statements[ownerStatementIndex],argument,element,ownerElementId);
   };
   const locallyAnalyzedSourceSemanticCompilation = sourceLexicalNamespace && stableStatementIdByIndex
     ? analyzeModuleSemantics({

@@ -3,7 +3,7 @@ import { addModuleGeometryValueExpressionOccurrences,type ModuleGeometryOccurren
 import { moduleParameterByName } from "./geometryArraySemanticAnalysis";
 import { authoredRootStructuredPointListReferences } from "./dslAuthoredGeometrySemanticSites";
 import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
-import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { authoredConstructionInputArgument, constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { authoredLogicalStatementEnvelopeAtIndex,sourceAndCompiledMatch } from "./sourceOwnership";
 import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
@@ -646,8 +646,8 @@ const addConstructionInputReceiverOccurrences = (compiled: CompiledDslDocument, 
     const metadata=constructionInputMetadata(lexical.lookup.declaration.statement,argument);
     if(metadata.kind!=="number"||!metadata.authored||metadata.authored.source!==site.authoredSource)continue;
     const owner=lexical.lookup.declaration.statement;
-    const attr=owner.kind==="element"?owner.attrs.find(row=>row.key===argument):undefined;
-    const declaration=attr&&exactPhysicalSpan(compiled.spans,owner,{start:attr.keyStart,end:attr.keyStart+argument.length});
+    const attr=authoredConstructionInputArgument(owner,argument);
+    const declaration=attr&&exactPhysicalSpan(compiled.spans,owner,attr.keySpan);
     if(declaration?.segments.length!==1||declaration.segments[0]!.from!==site.declarationRange.from||
       declaration.segments[0]!.to!==site.declarationRange.to)continue;
     const bindingId=numericConstructionInputBindingIdFor(lexical.lookup.declaration.statementId,metadata.parameterKey);

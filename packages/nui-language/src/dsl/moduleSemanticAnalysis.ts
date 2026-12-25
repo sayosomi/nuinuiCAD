@@ -8,7 +8,7 @@ import { legacyMirrorCopyGroupSelector } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotScalarArguments, parseBezierKnots, knotSpans, knotField } from "./dslBezierKnots";
-import { constructionInputMetadata, moduleNumericConstructionInputSlotIdFor, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
+import { constructionGeometryInputMetadata, authoredConstructionInputInterface, ordinaryConstructionInputScopeResolver, constructionInputMetadata, moduleNumericConstructionInputSlotIdFor, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { commonArgSpecs, constructionFor, constructionSpecsFor, isGeometryDeclarationCategory, type DslGeometryDeclarationCategory } from "./dslConstructions";
 import {
@@ -3980,11 +3980,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const declaration = lookup.kind === "resolved" ? lookup.declaration : occurrenceOwner!;
       const declarationRelated = relatedForDeclaration(declaration);
       const declarationOwner = moduleOwnerIndexOf(statements, declaration.statementIndex);
-      if (declaration.kind !== "geometry") {
+      if (declaration.kind !== "geometry"&&!(declaration.kind==="typedDeclaration"&&
+          authoredConstructionInputInterface(declaration.statement))) {
         addLocal(statementIndex, issue(
           "module-construction-input-owner-not-geometry",
           baseSpan,
-          `construction input の owner「${base}」は drawable geometry declaration ではありません。`,
+          `construction input の owner「${base}」は直接のgeometry construction declarationではありません。`,
           { relatedSources: declarationRelated, presentation: { key: "diagnostic.module-construction-input-owner-not-geometry", parameters: { name: base } } }
         ));
         return semantic(null, "invalid", null, derivedRole);
@@ -4019,8 +4020,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const metadata = input.resolveConstructionInput?.({
         ownerStatementIndex: declaration.statementIndex,
         argument: inputArgument
-      });
-      if (!metadata || metadata.kind === "unknown") {
+      }) ?? constructionGeometryInputMetadata(declaration.statement,inputArgument);
+      if (metadata.kind === "unknown") {
         addLocal(statementIndex, issue(
           "module-unknown-construction-input",
           inputArgumentSpan,
@@ -5722,6 +5723,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   };
 
   type NumericInputSlot = Extract<ModuleGeometryPropertySourceTarget, { kind: "constructionInputScalarSlot" }>;
+  const ordinaryInputScopeFor=ordinaryConstructionInputScopeResolver(sourceNamespace);
   const numericInputSlotsByDefinition = new Map<number, Map<string, NumericInputSlot>>();
   const numericConstructionInputSites: NumericConstructionInputSourceSite[] = [];
   const ordinaryRootScalarSite = (statementIndex: number): boolean =>
@@ -6424,9 +6426,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const declarationRelated = relatedForDeclaration(lookup.declaration);
     const inputMember = /^input\.([^.]+)$/.exec(reference.property)?.[1];
     let indexedNumericInputParameterKey: string | undefined;
-    if (inputMember && ownerIndex !== null && !reference.allowOptionalTraversal &&
-        lookup.kind === "resolved" && lookup.declaration.kind === "geometry" &&
-        (reference.occurrenceIndex
+    // Ordinary root scalar/drawable sites already lower through the document
+    // binding catalog. Only a pure geometry value constructor needs this
+    // semantic slot receipt to bridge into that same catalog.
+    const rootInputScope=ownerIndex===null&&!reference.occurrenceIndex&&
+      (statements[statementIndex]?.kind==="typedDeclaration"&&authoredConstructionInputInterface(statements[statementIndex])||
+       statements[statementIndex]?.kind==="element"&&lookup.kind==="resolved"&&lookup.declaration.kind==="typedDeclaration"&&
+         authoredConstructionInputInterface(lookup.declaration.statement))
+      ?ordinaryInputScopeFor(statementIndex):null;
+    const rootInputOwner=rootInputScope&&lookup.kind==="resolved"?ordinaryInputScopeFor(lookup.declaration.statementIndex):null;
+    const rootInputEligible=!!rootInputScope&&!!rootInputOwner&&rootInputScope.frameId===rootInputOwner.frameId;
+    if (inputMember && (ownerIndex!==null||rootInputEligible) && !reference.allowOptionalTraversal &&
+        lookup.kind === "resolved" && (lookup.declaration.kind === "geometry"||
+          !reference.occurrenceIndex&&lookup.declaration.kind==="typedDeclaration"&&
+          authoredConstructionInputInterface(lookup.declaration.statement)) &&
+        (ownerIndex===null?rootInputEligible:reference.occurrenceIndex
           ? isIndexedModuleConstructionInputSite(statements, ownerIndex, statementIndex, lookup.declaration.statementIndex)
           : isUnindexedModuleConstructionInputSite(statements, ownerIndex, statementIndex, lookup.declaration.statementIndex))) {
       const declaration = lookup.declaration;
@@ -6458,9 +6472,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         parameterKey: metadata.parameterKey,
         authoredSpan: metadata.authored.sourceSpan
       };
-      const slots = numericInputSlotsByDefinition.get(ownerIndex) ?? new Map<string, NumericInputSlot>();
-      slots.set(statementId, target);
-      numericInputSlotsByDefinition.set(ownerIndex, slots);
+      if(ownerIndex!==null){
+        const slots = numericInputSlotsByDefinition.get(ownerIndex) ?? new Map<string, NumericInputSlot>();
+        slots.set(statementId, target);
+        numericInputSlotsByDefinition.set(ownerIndex, slots);
+      }
       numericConstructionInputSites.push({
         statementIndex,
         memberSpan: { start: reference.propertySpan.end - inputMember.length, end: reference.propertySpan.end },
@@ -10448,10 +10464,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     localScalars: localScalarsByDefinition.get(definition.statementIndex) ?? [],
     numericConstructionInputs: [...(numericInputSlotsByDefinition.get(definition.statementIndex)?.values() ?? [])].flatMap((slot) => {
       const author = bodyStatementsByDefinition.get(definition.statementIndex)?.find(body => body.statementId === slot.ownerStatementId);
-      const argument = author?.scalarExpressions.find(site =>
-        site.parameterKey === slot.parameterKey && site.span.start === slot.authoredSpan.start && site.span.end === slot.authoredSpan.end
-      );
-      if (!argument) return [];
+      const constant=statements[slot.statementIndex]?.kind==="typedDeclaration"&&
+        authoredConstructionInputInterface(statements[slot.statementIndex]);
+      const matches=author?.scalarExpressions.filter(site=>
+        (site.parameterKey===slot.parameterKey||constant&&site.parameterKey?.startsWith("construction:"))&&
+        site.span.start===slot.authoredSpan.start&&site.span.end===slot.authoredSpan.end&&site.expression.type?.kind==="number")??[];
+      if(matches.length!==1)return [];
+      const argument=matches[0]!;
       return [{
         statementId: slot.statementId,
         statementIndex: slot.statementIndex,

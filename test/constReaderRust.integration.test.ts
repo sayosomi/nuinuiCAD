@@ -92,6 +92,23 @@ const propertyFamilies=[
     ["intermediatePoints[1]#incomingHandleLength",1],["intermediatePoints[1]#outgoingHandleLength",2],["intermediatePoints[1]#incomingHandleAngleDeg",180],["intermediatePoints[1]#outgoingHandleAngleDeg",0],
     ["start#x",0],["end#x",10]]}
 ] as const;
+it.each(["root","module"].flatMap(scope=>["const Lower:line","line Lower"].map(consumer=>[scope,consumer] as const)))(
+ "#2959 preserves the authored numeric and geometry input slots through both conversions: %s %s",async(scope,consumer)=>{
+  const body=["point Tip=coordinate(x:3,y:5)","line Upper=polar(start:Tip,angle:150+10,length:10)",
+    consumer+"=polar(start:Upper#input#start,angle:-Upper#input#angle,length:10)",
+    "point End=coordinate(x:Lower#end#x,y:Lower#end#y)"].join("\n");
+  const source="nui 1\n"+(scope==="root"?body:"module M(){\n"+body+"\n}\ninstance I=M()\ninstance J=M()");
+  const original=await graphDocument(source);
+  const plan=verifyGeometryConstConversionSemantics({normalizedSource:source,sourceRevision:1},original,source.indexOf("Upper"),"to-const");
+  if(plan.status!=="candidate")throw Error(JSON.stringify(plan));
+  expect(await proveGeometryConstConversion(plan.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+  const changed=plan.change.proposedSource;
+  const back=verifyGeometryConstConversionSemantics({normalizedSource:changed,sourceRevision:2},plan.change.candidate,
+    changed.indexOf("Upper"),"to-drawable");
+  if(back.status!=="candidate")throw Error(JSON.stringify(back));
+  expect(back.change.proposedSource).toBe(source);
+  expect(await proveGeometryConstConversion(back.change,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
+ });
 it.each(propertyFamilies.flatMap(family=>["root","module"].map(scope=>[family,scope] as const)))(
  "#3039 preserves the concrete constructor's public numeric properties for %s %s",async(family,scope)=>{
  const body=(immutable:boolean)=>[

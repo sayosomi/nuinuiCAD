@@ -41,3 +41,24 @@ describe("compiler construction-input metadata", () => {
     });
   });
 });
+
+it.each([
+ ["const P: point = onLine(from: Center#end, distance: offset + 5)","distance","distance","offset + 5"],
+ ["const P: point = polar(from: A, angle: 30, distance: 1)","angle","angleDeg","30"],
+ ["const L: path = polar(start: A, angle: 160, length: 10)","angle","angleDeg","160"]
+])("#2959 joins const input metadata to the exact original expression: %s",(source,argument,parameterKey,expression)=>{
+ const parsed=parseDslSnapshot({normalizedSource:"nui 1\n"+source,sourceRevision:1},true);
+ const statement=parsed.statements.find(row=>row.kind==="typedDeclaration");
+ const start=source.indexOf(expression,source.indexOf(argument+":"));
+ expect(constructionInputMetadata(statement,argument)).toEqual({kind:"number",parameterKey,
+   authored:{source:expression,sourceSpan:{start,end:start+expression.length}}});
+});
+it("#2959 exposes only direct named inputs, not aliases/branches or omitted defaults",()=>{
+ const get=(source:string)=>parseDslSnapshot({normalizedSource:"nui 1\n"+source,sourceRevision:1},true)
+   .statements.find(row=>row.kind==="typedDeclaration");
+ expect(constructionInputMetadata(get("const L: path = L0"),"angle")).toEqual({kind:"unknown"});
+ expect(constructionInputMetadata(get("const L: path = if(true){polar(start:A,angle:1,length:2)}else{polar(start:A,angle:3,length:4)}"),"angle")).toEqual({kind:"unknown"});
+ expect(constructionInputMetadata(get("const L: path = arc(center: A, radius: 5, start: 0, end:90)"),"direction")).toMatchObject({kind:"unsupported"});
+ expect(constructionInputMetadata(get("const P: point=offset(from:A,dx:1,dy:2)"),"from")).toMatchObject({
+   kind:"geometry",interfaceType:"point",authored:{source:"A"}});
+});

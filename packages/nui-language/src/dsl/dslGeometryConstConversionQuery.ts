@@ -1,3 +1,5 @@
+import { constructionInputMetadata } from "./dslConstructionInputMetadata";
+import { numericConstructionInputBindingIdFor } from "./rootNumericConstructionInputs";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { pairModuleGeometryConstOccurrences } from "./moduleGeometryConstProof";
 import { queryDslAuthoredStatementCaretOwnership } from "./dslNavigationQuery";
@@ -568,6 +570,18 @@ const graphKeys = (
     const pair=pairIndex.endpoint(ep);
     return moduleOccurrences||ep.statementIndex===target?pair:undefined;
   };
+  // A reflected input is a distinct scalar declaration slot, not the
+  // converted drawable/value itself. Only a compiler-proven authored
+  // argument of this exact owner may retain its binding identity.
+  const inputBindings=new Set<string>();
+  const statementId=compiled.statementMap.statementIdByStatementIndex?.get(target);
+  if(statementId)for(const site of compiled.numericConstructionInputReferences?.values()??[]){
+    if(site.ownerStatementIndex!==target)continue;
+    const meta=constructionInputMetadata(compiled.statements[target],site.argument);
+    if(meta.kind!=="number"||!meta.authored||meta.authored.source!==site.authoredSource)continue;
+    const id=numericConstructionInputBindingIdFor(statementId,meta.parameterKey);
+    if(compiled.bindingAnalysis?.catalog.bindingsById.get(id)?.statementIndex===target)inputBindings.add(id);
+  }
   const result: string[] = [];
   for (const e of graph.edges) {
     if (e.reason && (affected.has(e.from.statementIndex)||owner(e.from)||owner(e.to))) {
@@ -578,7 +592,7 @@ const graphKeys = (
     const ownTo = owner(e.to);
     if (ownFrom && ownFrom===ownTo && !e.activation && e.kind === "geometry" && !e.reason) continue;
     const unpaired=(ep:TypedDependencyEndpoint,pair:GeometryConstPair|undefined)=>
-      !pair&&(!moduleOccurrences&&ep.statementIndex===target||
+      !pair&&(!moduleOccurrences&&ep.statementIndex===target&&!(ep.kind==="binding"&&inputBindings.has(ep.id))||
         ep.kind==="geometry-stage"&&pairIndex.byDrawable.has(ep.ownerId));
     if (unpaired(e.from,ownFrom)||unpaired(e.to,ownTo)) return null;
     if (ownTo && e.to.kind === "geometry-stage" && e.to.stagePath[0] !== "final") return null;

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { commitModelBridge, compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
-import { emptyDocument, queryDslDefinition, queryDslFormatting } from "@nuinuicad/nui-language";
+import { emptyDocument, queryDslDefinition, queryDslFormatting, queryDslCompletion, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { createRustStdioParityClient, fixtureFromSource as parityFixtureFromSource, optionsFor } from "./evaluationParitySupport";
@@ -40,6 +40,71 @@ describe("numeric construction inputs", () => {
       errors: [ts.errors, native.errors]
     };
   };
+
+  it.each(["root", "namespace", "module"] as const)(
+    "reads const numeric and geometry construction inputs and keeps authored Source roles: %s", async scope => {
+      const rows = [
+        "point Tip = coordinate(x: 3, y: 5)",
+        "const Upper: path = polar(start: Tip, angle: 150 + 10, length: 10)",
+        "const Lower: path = polar(start: Upper#input#start, angle: -Upper#input#angle, length: 10)",
+        "path Draw = from(source: Lower)"
+      ];
+      const source = ["nui 1", ...(scope === "root" ? rows : [
+        scope === "namespace" ? "namespace Draft {" : "module Pattern() {",
+        ...rows.map(row => "  " + row), "}", ...(scope === "module" ? ["instance First = Pattern()", "instance Second = Pattern()"] : [])
+      ])].join("\n");
+      const fixture = parityFixtureFromSource(source,true,true);
+      const compiled = fixture.compiled!.doc;
+      const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+      const snapshot = {source:{normalizedSource:source,sourceRevision},semantic:{sourceRevision,compiled}};
+      const options = optionsFor(fixture);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluate(fixture.elements,options)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.errors).toEqual([]);
+        const actual = [...result.computedGeometry.values()].filter(value => value.name === "Draw");
+        expect(actual.length).toBe(scope === "module" ? 2 : 1);
+        for (const geometry of actual) {
+          expect(geometry).toMatchObject({kind:"line",start:{x:3,y:5}});
+          if(geometry.kind!=="line")throw new Error("Missing canonical line");
+          expect(geometry.end.x).toBeCloseTo(3 + 10*Math.cos(-160*Math.PI/180),10);
+          expect(geometry.end.y).toBeCloseTo(5 + 10*Math.sin(-160*Math.PI/180),10);
+        }
+        expect([...result.computedGeometry.values()].some(value=>value.name==="Upper"||value.name==="Lower")).toBe(false);
+      }
+      for(const token of ["Upper#input#start","Upper#input#angle"]){
+        const receiver = source.indexOf(token);
+        const definition=queryDslDefinition({...snapshot,position:receiver+1});
+        expect(definition && source.slice(definition.declarationRange.from,definition.declarationRange.to)).toBe("Upper");
+        const completion=queryDslCompletion({...snapshot,position:receiver+"Upper#input#".length,stagedAuthoredReferenceRoles:true});
+        expect(completion?.candidates.map(row=>row.label)).toContain(token.endsWith("start")?"start":"angle");
+      }
+      const angle=source.indexOf("Upper#input#angle")+"Upper#input#".length;
+      const definition=queryDslDefinition({...snapshot,position:angle});
+      expect(definition && source.slice(definition.declarationRange.from,definition.declarationRange.to)).toBe("angle");
+      const rename=planDslRenameEditsResult(snapshot,source.indexOf("Upper")+1,"NewUpper");
+      expect(rename.status).toBe("ok");
+      if(rename.status==="ok")expect(rename.plan.edits).toHaveLength(3);
+    }
+  );
+
+  it.each(["const", "drawable"] as const)("uses a const owner in an ordinary %s scalar consumer", async consumer => {
+    const source = [
+      "nui 1",
+      "const Selector: point = coordinate(x: 1, y: 0)", "const Values: number[] = [10, 20]",
+      ...(consumer === "const" ? [
+        "const Read: number = Values[Selector#input#x]",
+        "point Result = coordinate(x: Read, y: 0)"
+      ] : ["point Result = coordinate(x: Values[Selector#input#x], y: 0)"])
+    ].join("\n");
+    const fixture=fixtureFromSource(source);
+    const id=fixture.elements.find(element=>element.name==="Result")?.id;
+    expect(id).toBeDefined();
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+      const result=evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(id!)).toMatchObject({kind:"point",x:20,y:0});
+    }
+  });
 
   it.each([
     ["xs[Selector#input#x]", 20],

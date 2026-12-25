@@ -342,7 +342,8 @@ identity rather than by its textual position.
 
 ### Construction-input member references
 
-After an accessible drawable geometry owner, `#input` opens the dedicated
+After an accessible drawable geometry owner or a geometry-typed const with an
+explicit direct pure construction, `#input` opens the dedicated
 construction-input selector. The following `#argument` reads the expression
 supplied to that declaration's construction:
 
@@ -353,7 +354,10 @@ Geometry[index]#input#argument
 
 The owner is resolved through the ordinary lexical and Module identity rules
 before its construction interface is inspected. `input` alone is incomplete
-and is not a value. An exposed argument is either one geometry value of the
+and is not a value. A const alias, conditional result, or other expression
+without its own direct construction has no authored inputs to expose.
+The same reflected argument metadata applies to both drawable and direct
+const constructions. An exposed argument is either one geometry value of the
 declared static interface (`point`, strict `line`, or broad `path`), or one
 explicitly supplied `number` construction argument. A `path` input remains
 `path` even when its current geometry is more specific. Omitted numeric

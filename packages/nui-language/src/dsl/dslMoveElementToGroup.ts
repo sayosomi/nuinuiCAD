@@ -7,7 +7,7 @@ import { sourceOperationGraphRootForSnapshot } from "../document/sourceOperation
 import { reconcileStatements,isIdentityStatement } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
-import { constructionInputMetadata,moduleNumericConstructionInputSlotIdFor } from "./dslConstructionInputMetadata";
+import { authoredConstructionInputArgument, constructionInputMetadata,moduleNumericConstructionInputSlotIdFor } from "./dslConstructionInputMetadata";
 import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
@@ -806,8 +806,8 @@ const pathSites = (
           authority.rootDocument.statementIdByStatementIndex.get(ownerStatementIndex)!==identity.statementId)continue;
         const metadata=constructionInputMetadata(owner,site.argument);
         if(metadata.kind!=="number"||!metadata.authored||metadata.authored.source!==site.authoredSource)continue;
-        const arg=owner?.kind==="element"?owner.attrs.find(row=>row.key===site.argument):undefined;
-        const span=arg&&exactPhysicalSpan(compiled.spans,owner!,{start:arg.keyStart,end:arg.keyStart+site.argument.length});
+        const arg=authoredConstructionInputArgument(owner,site.argument);
+        const span=arg&&exactPhysicalSpan(compiled.spans,owner!,arg.keySpan);
         if(span?.segments.length!==1||span.segments[0]!.from!==site.declarationRange.from||span.segments[0]!.to!==site.declarationRange.to)continue;
         const key=JSON.stringify([receiver.from,referenceRange.to,moduleNumericConstructionInputSlotIdFor(identity.statementId,metadata.parameterKey)]);
         const next={statementIndex:sourceStatementIndex,ownerStatementId:identity.statementId,receiver};

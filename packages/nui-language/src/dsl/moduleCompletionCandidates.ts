@@ -1,3 +1,4 @@
+import { authoredConstructionInputInterface } from "./dslConstructionInputMetadata";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { extractOperandLookupIndex } from "./extractSemantic";
@@ -704,7 +705,8 @@ export const moduleNumericConstructionInputCompletionOwner = (
   const path = parseDslReferenceToken(token);
   const lookupIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
   const lookup = resolveModuleLexicalPath(input, lookupIndex, path);
-  if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry") {
+  if (lookup.kind === "resolved" && (lookup.declaration.kind==="geometry"||!indexed&&lookup.declaration.kind==="typedDeclaration"&&
+      authoredConstructionInputInterface(lookup.declaration.statement))) {
     const declarationIndex = lookup.declaration.statementIndex;
     const admitted = indexed
       ? isIndexedModuleConstructionInputSite(compiled.statements, owner.statementIndex, statementIndex, declarationIndex)
