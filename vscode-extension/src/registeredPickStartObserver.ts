@@ -1,5 +1,8 @@
 import type { vi } from "vitest";
 import type { ExtensionToVscodeMessage } from "../../src/vscode/protocol";
+import { isCanonicalReferencePickReference, isValidNumericReferencePickCandidate } from "../../src/vscode/referencePickProtocol";
+import { isNumericComputedGeometryProperty } from "../../src/geometry/numericExpressions";
+import { isComputedGeometryPublicationShape } from "../../src/geometry/evaluationPayload";
 import { referencePickGraphFreshness } from "../../src/vscode/referencePickGraphSnapshot";
 
 type FixtureMock=ReturnType<typeof vi.fn>;
@@ -28,6 +31,75 @@ const isPickPublication=(message:unknown):message is Start|Extract<ExtensionToVs
 const validId=(id:unknown):id is number=>Number.isSafeInteger(id)&&Number(id)>0;
 
 const errorMessage=(error:unknown)=>error instanceof Error?error.message:String(error);
+
+// Structural wire checks only: candidate eligibility and the real Canvas
+// readiness decision remain owned by the product, not this test observer.
+type Graph=NonNullable<Start["graphSnapshot"]>;
+const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
+const text=(value:unknown):value is string=>typeof value==="string"&&value.length>0;
+const validInterface=(value:unknown)=>value==="point"||value==="line"||value==="path";
+const reference=(value:unknown)=>record(value)&&isCanonicalReferencePickReference(value as Parameters<typeof isCanonicalReferencePickReference>[0]);
+const arrayOf=(value:unknown,check:(item:unknown)=>boolean)=>Array.isArray(value)&&Array.from(value).every(check);
+const points=(value:unknown)=>record(value)&&value.kind==="point"&&isComputedGeometryPublicationShape(value);
+const derivedAnchor=(value:unknown)=>record(value)&&value.mode==="derived"&&text(value.elementId)&&text(value.pointKey);
+const numericValue=(value:unknown)=>typeof value==="number"&&Number.isFinite(value)||record(value)&&value.kind==="expression"&&typeof value.expression==="string";
+const pointAnchor=(value:unknown)=>record(value)&&(
+  value.mode==="reference"&&text(value.pointId)||derivedAnchor(value)||
+  value.mode==="coordinate"&&numericValue(value.x)&&numericValue(value.y)||
+  value.mode==="geometryValue"&&record(value.occurrence)&&text(value.occurrence.sourceStatementId)&&arrayOf(value.occurrence.instancePath,text));
+const subgeometry=(value:unknown)=>record(value)&&(value.kind==="body"||value.kind==="point"&&derivedAnchor(value.anchor));
+const properties=(value:unknown)=>arrayOf(value,isNumericComputedGeometryProperty);
+const hover=(value:unknown)=>record(value)&&text(value.candidateElementId)&&reference(value.reference)&&
+  (value.numericSubgeometry===undefined||subgeometry(value.numericSubgeometry));
+const option=(value:unknown)=>record(value)&&typeof value.label==="string"&&reference(value.reference)&&(
+  value.kind==="geometry"||
+  value.kind==="point"&&pointAnchor(value.anchor)&&points(value.point)||
+  value.kind==="numericProperty"&&subgeometry(value.subgeometry)&&properties(value.properties)&&
+    Array.isArray(value.properties)&&value.properties.length>0&&(value.point===undefined||points(value.point)));
+const candidate=(value:unknown)=>record(value)&&text(value.elementId)&&validInterface(value.actualGeometryInterface)&&
+  arrayOf(value.options,option)&&Array.isArray(value.options)&&value.options.length>0&&(value.geometry===undefined||isComputedGeometryPublicationShape(value.geometry));
+const numericCandidate=(value:unknown)=>record(value)&&reference(value.reference)&&properties(value.properties)&&
+  isValidNumericReferencePickCandidate(value as Parameters<typeof isValidNumericReferencePickCandidate>[0]);
+
+const coherentSessionStructure=(graph:Graph):boolean=>{
+  const {session,result}=graph;
+  const draft=session.draft, provenance=session.snapshot, receipt=result.snapshot;
+  if(!record(draft)||draft.status!=="active"||!validInterface(draft.expectedGeometryInterface)||
+      !arrayOf(draft.draftReferences,reference)||(draft.hover!==null&&!hover(draft.hover))||
+      !provenance||!receipt||provenance.sourceRevision!==receipt.sourceRevision||
+      provenance.graphRevision!==receipt.graphRevision||provenance.matchesCurrentSource!==receipt.matchesCurrentSource||
+      typeof provenance.matchesCurrentSource!=="boolean"||provenance.origin!==receipt.origin||
+      !["current","pinned","temporary-extract","independent-prefix"].includes(provenance.origin))return false;
+  const target=session.mode==="browse"?{
+    expectedGeometryInterface:"path",role:"geometry",multiplicity:"single",selectionCount:undefined,numericProperty:undefined
+  }:session.target;
+  if(!target||draft.expectedGeometryInterface!==target.expectedGeometryInterface||draft.role!==target.role||
+      draft.multiplicity!==target.multiplicity||
+      draft.selectionCount?.min!==target.selectionCount?.min||draft.selectionCount?.max!==target.selectionCount?.max||
+      !["geometry","endpoint","numericPropertyBase"].includes(draft.role)||!["single","multiple"].includes(draft.multiplicity))return false;
+  if(target.selectionCount===undefined?draft.selectionCount!==undefined:
+      !record(draft.selectionCount)||!Number.isSafeInteger(draft.selectionCount.min)||draft.selectionCount.min<0||
+      (draft.selectionCount.max!==undefined&&(!Number.isSafeInteger(draft.selectionCount.max)||draft.selectionCount.max<draft.selectionCount.min)))return false;
+  const numeric=draft.numericProperty;
+  if(target.numericProperty){
+    if(!record(numeric)||!record(numeric.target)||numeric.target.kind!==target.numericProperty.kind||
+       !["geometrySelection","propertySelection","draft"].includes(numeric.stage)||
+       !properties(numeric.properties)||(numeric.selectedGeometry!==null&&!hover(numeric.selectedGeometry))||
+       (numeric.draft!==null&&(!record(numeric.draft)||!text(numeric.draft.candidateElementId)||
+         !reference(numeric.draft.reference)||!isNumericComputedGeometryProperty(numeric.draft.property))))return false;
+    if(numeric.stage==="geometrySelection"?numeric.selectedGeometry!==null||numeric.draft!==null||numeric.properties.length!==0:
+        numeric.selectedGeometry===null||numeric.properties.length===0||
+        (numeric.stage==="draft"?numeric.draft===null||!numeric.properties.includes(numeric.draft.property):numeric.draft!==null))return false;
+  }else if(numeric!==null)return false;
+  return arrayOf(session.candidates,candidate)&&
+    (session.browseCandidates===undefined||arrayOf(session.browseCandidates,candidate))&&
+    arrayOf(result.candidateReferences,reference)&&
+    (result.browseReferences===undefined||arrayOf(result.browseReferences,reference))&&
+    (result.numericCandidates===undefined||arrayOf(result.numericCandidates,numericCandidate))&&
+    (result.browseNumericCandidates===undefined||arrayOf(result.browseNumericCandidates,numericCandidate))&&
+    (session.retainedImmutableReferences===undefined||arrayOf(session.retainedImmutableReferences,reference))&&
+    (result.retainedImmutableReferences===undefined||arrayOf(result.retainedImmutableReferences,reference));
+};
 
 /** Observe the actual forwarded, newly published request and invocation outcome.
  * A command may return before its native proof; publication can also occur
@@ -94,7 +166,7 @@ export const observeRegisteredPickStart=({
           !Number.isSafeInteger(graph.source?.sourceRevision)||graph.source.sourceRevision<0||
           graph.result?.type!=="referencePickResult"||graph.result.status!=="started"||
           !Array.isArray(graph.result.candidateReferences)||!Array.isArray(graph.session?.candidates)||
-          graph.session.mode!==(message.mode??"target-bound"))
+          graph.session.mode!==(message.mode??"target-bound")||!coherentSessionStructure(graph))
         return "Invalid registered Pick graph publication";
       // Reuse the product's request/proof/source/graph consistency check.
       // This test observer has no independently presented Canvas graph; a
