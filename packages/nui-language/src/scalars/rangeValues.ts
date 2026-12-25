@@ -2,6 +2,8 @@ export type AscendingRangeValuesResult =
   | { values: number[] }
   | { error: "non-finite-min" | "non-finite-max" | "non-finite-step" | "min-greater-than-max" | "non-positive-step" | "iteration-limit" };
 
+export const MAX_ASCENDING_RANGE_VALUES=1000;
+
 /** Evaluate the canonical ascending min/max/step range without clamping. */
 export const ascendingRangeValues = (
   min: number,
@@ -21,7 +23,7 @@ export const ascendingRangeValues = (
     const value = min + iterationIndex * step;
     if (!(value <= max)) break;
     values.push(value);
-    if (values.length > 1000) return { error: "iteration-limit" };
+    if (values.length > MAX_ASCENDING_RANGE_VALUES) return { error: "iteration-limit" };
   }
   return { values };
 };

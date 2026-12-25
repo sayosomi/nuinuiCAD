@@ -1979,6 +1979,9 @@ impl<'a> ScalarMutationResolver<'a> {
                     body,
                     source_order,
                 } => {
+                    // Source-member resolution is a completed sibling of the map
+                    // body. Its traversal path must not poison another member
+                    // read of that same incoming snapshot from the body.
                     let source = self.resolve_collection_index_with_seen(
                         source_value_id,
                         index,
@@ -1987,7 +1990,7 @@ impl<'a> ScalarMutationResolver<'a> {
                         state,
                         local_bindings,
                         carried_collection_snapshots.as_ref(),
-                        seen,
+                        &mut seen.clone(),
                     );
                     if matches!(source, ScalarEvaluation::Error { .. }) {
                         return source;

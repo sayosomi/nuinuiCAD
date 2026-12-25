@@ -66,12 +66,27 @@ enum ModuleCarryPhaseRole {
     Initializer,
     Next,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModuleCarryCollectionAccess {
+    pub(crate) value_id: String,
+    kind: String,
+    ordinal: usize,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModuleCarryAccessDispatch {
+    binding_id: String,
+    access_kind: String,
+    selector_id: String,
+}
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModuleCarryPhaseIdentity {
     binding_id: String,
     access_endpoint_id: String,
     role: ModuleCarryPhaseRole,
+    collection_access: Option<ModuleCarryCollectionAccess>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +97,7 @@ pub(crate) struct ModuleCarryPhase {
     pub(crate) access_endpoint_id: String,
     pub(crate) initializer_endpoint_id: String,
     pub(crate) next_endpoint_id: String,
+    pub(crate) collection_access: Option<ModuleCarryCollectionAccess>,
 }
 #[derive(Debug)]
 pub(crate) struct ModuleDemandScope {
@@ -89,6 +105,7 @@ pub(crate) struct ModuleDemandScope {
     pub(crate) binding_owners: HashMap<String, ElementId>,
     pub(crate) ordinary_binding_ids: HashSet<String>,
     pub(crate) carry_phases: Vec<ModuleCarryPhase>,
+    carry_member_phases: HashMap<(String, String, usize), String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -218,6 +235,7 @@ struct RawConditionalDependencyEdge {
     module_carry_demand_only: bool,
     module_conservative_scheduling_owner: Option<ElementId>,
     module_carry_phase_identity: Option<ModuleCarryPhaseIdentity>,
+    module_carry_access_dispatch: Option<ModuleCarryAccessDispatch>,
     #[serde(default)]
     generated_occurrence_demands: Vec<RawModuleGeneratedDemand>,
     reason: Option<String>,
@@ -275,6 +293,7 @@ struct ConditionalDependencyEdge {
     module_carry_demand_only: bool,
     module_conservative_scheduling_owner: Option<ElementId>,
     module_carry_phase_identity: Option<ModuleCarryPhaseIdentity>,
+    module_carry_access_dispatch: Option<ModuleCarryAccessDispatch>,
     generated_occurrence_demands: Vec<ModuleGeneratedDemand>,
 }
 
@@ -512,7 +531,8 @@ pub(crate) fn decode_conditional_dependency_graph(
                 || raw_edge.temporal_carry_demand
                 || raw_edge.module_carry_demand_only
                 || raw_edge.module_conservative_scheduling_owner.is_some()
-                || raw_edge.module_carry_phase_identity.is_some())
+                || raw_edge.module_carry_phase_identity.is_some()
+                || raw_edge.module_carry_access_dispatch.is_some())
         {
             return Err("module demand metadata without calculation-only scope".into());
         }
@@ -564,6 +584,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             temporal_carry_demand: raw_edge.temporal_carry_demand,
             module_carry_demand_only: raw_edge.module_carry_demand_only,
             module_carry_phase_identity: raw_edge.module_carry_phase_identity,
+            module_carry_access_dispatch: raw_edge.module_carry_access_dispatch,
             module_conservative_scheduling_owner: raw_edge
                 .module_conservative_scheduling_owner
                 .filter(|id| {
@@ -661,6 +682,29 @@ pub(crate) fn decode_conditional_dependency_graph(
         let mut phase_ids = HashSet::new();
         let mut phase_accesses = HashSet::new();
         for phase in &raw_demand.carry_phases {
+            if let Some(access) = &phase.collection_access {
+                let key = encode_identity_tuple(&[
+                    phase.binding_id.clone(),
+                    format!("literal:{}", access.ordinal),
+                    access.kind.clone(),
+                ]);
+                let expected = |role: &str| {
+                    format!(
+                        "binding:{}",
+                        encode_identity_tuple(&[
+                            "module-collection-carry".to_owned(),
+                            key.clone(),
+                            role.to_owned()
+                        ])
+                    )
+                };
+                if phase.access_endpoint_id != expected("access")
+                    || phase.initializer_endpoint_id != expected("initializer")
+                    || phase.next_endpoint_id != expected("next")
+                {
+                    return Err("invalid collection carry member phase identity".into());
+                }
+            }
             if binding_owners.get(&phase.binding_id) != Some(&phase.instance_id)
                 || !phase_accesses.insert(phase.access_endpoint_id.clone())
                 || !graph
@@ -709,6 +753,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             };
             if !edge.module_carry_demand_only
                 || phase.binding_id != receipt.binding_id
+                || phase.collection_access != receipt.collection_access
                 || endpoint_key(&edge.from) != *expected
                 || !target_matches
                 || !proved.insert((receipt.access_endpoint_id.clone(), receipt.role))
@@ -719,11 +764,82 @@ pub(crate) fn decode_conditional_dependency_graph(
         if proved.len() != raw_demand.carry_phases.len() * 3 {
             return Err("incomplete calculation-only carry phase receipts".into());
         }
+        let mut carry_member_phases = HashMap::new();
+        for phase in &raw_demand.carry_phases {
+            if let Some(access) = &phase.collection_access {
+                if carry_member_phases
+                    .insert(
+                        (
+                            phase.binding_id.clone(),
+                            access.kind.clone(),
+                            access.ordinal,
+                        ),
+                        phase.access_endpoint_id.clone(),
+                    )
+                    .is_some()
+                {
+                    return Err("duplicate collection carry member phase".into());
+                }
+            }
+        }
+        let mut proved_dispatch_domains = HashSet::new();
+        for edge in &graph.edges {
+            let Some(dispatch) = &edge.module_carry_access_dispatch else {
+                continue;
+            };
+            if !binding_owners.contains_key(&dispatch.binding_id) {
+                continue;
+            }
+            let selector = edge
+                .demand_index_alternatives
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find(|requirement| requirement.selector.id == dispatch.selector_id)
+                .map(|r| &r.selector);
+            let Some(ModuleDemandIndex {
+                target:
+                    ModuleDemandIndexTarget::Collection {
+                        value_id,
+                        length: Some(bound),
+                    },
+                ..
+            }) = selector.map(|s| s.as_ref())
+            else {
+                return Err("unproved collection carry dispatch selector".into());
+            };
+            if edge.to.kind != "binding"
+                || edge.to.id != dispatch.binding_id
+                || !edge.module_carry_demand_only
+                || *bound > carry_member_phases.len()
+                || (proved_dispatch_domains.insert((
+                    dispatch.binding_id.clone(),
+                    dispatch.access_kind.clone(),
+                    value_id.clone(),
+                    *bound,
+                )) && (0..*bound).any(|ordinal| {
+                    let key = (
+                        dispatch.binding_id.clone(),
+                        dispatch.access_kind.clone(),
+                        ordinal,
+                    );
+                    carry_member_phases
+                        .get(&key)
+                        .and_then(|id| by_access.get(id.as_str()))
+                        .and_then(|phase| phase.collection_access.as_ref())
+                        .map_or(true, |access| &access.value_id != value_id)
+                }))
+            {
+                return Err("incomplete collection carry dispatch phases".into());
+            }
+        }
         graph.module_demand = Some(ModuleDemandScope {
             sparse_instance_ids,
             binding_owners,
             ordinary_binding_ids,
             carry_phases: raw_demand.carry_phases,
+            carry_member_phases,
         });
     }
     Ok(Some(graph))
@@ -1208,6 +1324,17 @@ impl ConditionalDependencyGraph {
             };
             for entry in &self.geometry_prerequisite_nodes[*index].outgoing {
                 let edge = &self.edges[entry.edge_index];
+                if edge
+                    .module_carry_access_dispatch
+                    .as_ref()
+                    .is_some_and(|dispatch| {
+                        self.module_demand.as_ref().map_or(true, |scope| {
+                            !scope.binding_owners.contains_key(&dispatch.binding_id)
+                        })
+                    })
+                {
+                    continue;
+                }
                 if edge.generated_selection_stage
                     || edge.temporal_carry_demand && !include_temporal
                     || edge.module_conservative_scheduling_owner.is_some()
@@ -1294,6 +1421,31 @@ impl ConditionalDependencyGraph {
                 }
                 if edge.reason.is_some() {
                     return Err(format!("unproved module demand edge: {source}"));
+                }
+                if let Some(dispatch) = &edge.module_carry_access_dispatch {
+                    let ordinal = edge
+                        .demand_index_alternatives
+                        .as_ref()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .find(|requirement| requirement.selector.id == dispatch.selector_id)
+                        .and_then(|r| r.selector.selected(branch_selections))
+                        .ok_or_else(|| "unresolved collection carry dispatch index".to_owned())?;
+                    let target = self
+                        .module_demand
+                        .as_ref()
+                        .and_then(|scope| {
+                            scope.carry_member_phases.get(&(
+                                dispatch.binding_id.clone(),
+                                dispatch.access_kind.clone(),
+                                ordinal,
+                            ))
+                        })
+                        .ok_or_else(|| "unproved collection carry dispatch member".to_owned())?;
+                    if endpoint_ids.insert(target.clone()) {
+                        queue.push(target.clone());
+                    }
                 }
                 for request in &edge.generated_occurrence_demands {
                     if request.requirements.iter().any(|r| {
@@ -3167,6 +3319,7 @@ mod tests {
                 module_carry_demand_only: false,
                 module_conservative_scheduling_owner: None,
                 module_carry_phase_identity: None,
+                module_carry_access_dispatch: None,
                 reason: None,
                 from: endpoint("element", "b", "B"),
                 to: endpoint("element", "a", "A"),
@@ -3500,6 +3653,7 @@ mod tests {
             module_carry_demand_only: false,
             module_conservative_scheduling_owner: None,
             module_carry_phase_identity: None,
+            module_carry_access_dispatch: None,
             reason: None,
             from,
             to,
@@ -3523,6 +3677,7 @@ mod tests {
             module_carry_demand_only: false,
             module_conservative_scheduling_owner: None,
             module_carry_phase_identity: None,
+            module_carry_access_dispatch: None,
             reason: None,
             from,
             to,
@@ -3699,6 +3854,7 @@ mod tests {
                     module_carry_demand_only: false,
                     module_conservative_scheduling_owner: None,
                     module_carry_phase_identity: None,
+                    module_carry_access_dispatch: None,
                     reason: None,
                     from: endpoint("geometry-value", from_id, from_id),
                     to: endpoint("binding", to_id, to_id),
@@ -4089,6 +4245,7 @@ mod tests {
             module_carry_demand_only: false,
             module_conservative_scheduling_owner: None,
             module_carry_phase_identity: None,
+            module_carry_access_dispatch: None,
             reason: None,
             from,
             to: endpoint("binding", "selected", "selected"),
@@ -4154,6 +4311,7 @@ mod tests {
                 module_carry_demand_only: false,
                 module_conservative_scheduling_owner: None,
                 module_carry_phase_identity: None,
+                module_carry_access_dispatch: None,
                 reason: None,
                 from: endpoint("geometry-value", "chosen", "chosen"),
                 to: endpoint("binding", "nestedFlag", "nested flag"),
@@ -4371,6 +4529,7 @@ mod tests {
                 module_carry_demand_only: false,
                 module_conservative_scheduling_owner: None,
                 module_carry_phase_identity: None,
+                module_carry_access_dispatch: None,
                 reason: None,
                 from: endpoint("binding", outer, "Outer.Forwarded"),
                 to: endpoint("binding", child, "Nested.Value"),

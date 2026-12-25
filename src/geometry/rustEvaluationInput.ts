@@ -132,8 +132,12 @@ export const buildRustEvaluationInput = (
         ...(plan.collectionCarries??[]).map(carry=>carry.bindingId),
         ...(plan.geometryCollectionCarries??[]).map(carry=>carry.bindingId)])]
     : (options.scalarProgram?.statements??[]).flatMap(row=>[row.bindingId,...(row.iterationOwnerBindingId?[row.iterationOwnerBindingId]:[])])):undefined;
-  const sparseBindingIds=new Set(moduleDemand?.bindingOwners.map(owner=>owner.bindingId));
-  const moduleDemandWithCensus=moduleDemand&&executionBindingIds?{...moduleDemand,
+  // Synthetic value-map binders are compiler-owned lexical locals, not
+  // independently executable version slots. Partition only the decoded
+  // executable census (native independently checks completeness).
+  const executableBindingOwners=moduleDemand?.bindingOwners.filter(owner=>executionBindingIds?.has(owner.bindingId));
+  const sparseBindingIds=new Set(executableBindingOwners?.map(owner=>owner.bindingId));
+  const moduleDemandWithCensus=moduleDemand&&executionBindingIds?{...moduleDemand,bindingOwners:executableBindingOwners??[],
     ordinaryBindingIds:[...executionBindingIds].filter(id=>!sparseBindingIds.has(id))}:undefined;
   const generated = options.generatedLegacyRangeSelector &&
     parseGeneratedLegacyRangeSelector(options.generatedLegacyRangeSelector);
