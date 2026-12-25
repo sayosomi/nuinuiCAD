@@ -166,6 +166,14 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     if(projection&&sameMap(prevGroups,groups)&&sameMap(prevBranches,branches)&&sameMap(previousIndices,indexSelections)&&previousFrameRevision===frameRevision)return false;
     const seedSet=new Set([...ordinaryBindingRoots.filter(root=>root.controls.every(({owner,branch})=>groups.get(owner)===branch))
       .map(root=>root.key),...ordinaryValueRoots,...(queryEndpoint?[queryEndpoint]:[])]);
+    const queryFrameOwner=queryEndpoint?bindingFrameOwner.get(queryEndpoint):undefined;
+    if(queryFrameOwner){
+      let owner:ElementId|undefined=queryFrameOwner;
+      while(owner){const element=elements.find(element=>element.id===owner);
+        if(element?.type==="forGroup")seedSet.add(`element:${owner}`);
+        owner=element?.parentGroupId;
+      }
+    }
     const activeOrdinary=new Set<ElementId>();
     for(const element of elements){
       const key=`element:${element.id}`;knownLeaves.add(key);
@@ -331,6 +339,29 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       let root=owner;while(carryScopes.get(root)?.parent)root=carryScopes.get(root)!.parent!.owner;
       if(root!==owner)carrySeedPrerequisites.set(root,new Set([...(carrySeedPrerequisites.get(root)??[]),...externalPrerequisites]));
     }
+    }
+    // A definition-local range query requests its actual lexical loop and
+    // selected value in every admitted frame, not the other body statements.
+    if(queryFrameOwner&&queryEndpoint){
+      for(const [owner,scope] of carryScopes){
+        if(scope.template!==queryFrameOwner)continue;
+        for(let ordinal=0;ordinal<scope.count;ordinal++){
+          const facts=new Map([...branches,...(frameSelections.get(owner)?.get(ordinal)??[])]);
+          const frame=projectModuleDemand(graph,snapshots,roots,[queryEndpoint],facts,frameIndexFacts(owner,ordinal),knownLeaves);
+          if(frame.status!=="projected")throw Error(`Unproved query frame: ${frame.status}`);
+          const frames=frameDemands.get(owner)??new Map<number,Set<string>>();
+          frames.set(ordinal,new Set([...(frames.get(ordinal)??[]),...frame.endpointIds]));frameDemands.set(owner,frames);
+          for(const endpoint of frame.endpointIds)allEndpoints.add(endpoint);
+          const controllers=typedDependencyControllerCandidates(graph,facts).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId));
+          const byOrdinal=pendingFrameControllers.get(owner)??new Map<number,FrameController[]>();
+          byOrdinal.set(ordinal,[...new Map([...(byOrdinal.get(ordinal)??[]),...controllers].map(c=>[c.controllerId,c])).values()]);
+          pendingFrameControllers.set(owner,byOrdinal);
+          for(const controller of controllers)frameControllerIds.add(controller.controllerId);
+          const indices=pendingFrameIndices.get(owner)??new Map<number,ModuleDemandIndex[]>();
+          indices.set(ordinal,[...new Map([...(indices.get(ordinal)??[]),...frame.pendingIndices.values()].map(c=>[c.id,c])).values()]);
+          pendingFrameIndices.set(owner,indices);
+        }
+      }
     }
     expandedFrameDemandOwners=[...frameDemands].filter(([owner,frames])=>[...frames].some(([ordinal,endpoints])=>
       [...endpoints].some(endpoint=>!previousFrames.get(owner)?.get(ordinal)?.has(endpoint)))).map(([owner])=>owner);

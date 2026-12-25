@@ -12,7 +12,8 @@ export type CalculationOnlyRevealResult={status:"ordinary"}|{status:"unavailable
  * Additional evaluation is an isolated request: its frame never enters
  * ordinary Canvas state, Layer state, error history or formal output. */
 export const resolveCalculationOnlyReveal=async (
- compiled:LastGoodDslDocument,target:DslCanvasRevealSourceTarget,transport:RustEvaluationTransport,isCurrent:()=>boolean
+ compiled:LastGoodDslDocument,target:DslCanvasRevealSourceTarget,transport:RustEvaluationTransport,isCurrent:()=>boolean,
+ verifySaved?:()=>Promise<boolean>
 ):Promise<CalculationOnlyRevealResult>=>{
  if(!compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size)return {status:"ordinary"};
  const elements=compiled.document.elements;
@@ -32,11 +33,12 @@ export const resolveCalculationOnlyReveal=async (
  if(!endpoint)return {status:"ordinary"};
  if(!isCurrent())return {status:"unavailable"};
  try{
+   if(verifySaved&&!await verifySaved()||!isCurrent())return {status:"unavailable"};
    const prepared=prepareRustEvaluation(elements,{...buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}),
       calculationOnlyQueryEndpointId:endpoint});
    if(!prepared.rustEligible)return {status:"unavailable"};
    const result=await evaluatePreparedRust(prepared,transport);
-   if(!isCurrent())return {status:"unavailable"};
+   if(!isCurrent()||verifySaved&&!await verifySaved()||!isCurrent())return {status:"unavailable"};
    let shape:ImmutableGeometryReveal|null=null;
    if(immutableTarget)shape=currentImmutableRevealGeometry(result,immutableTarget);
    else if(elementId&&result.calculationOnlyElementIds?.has(elementId)&&!result.errors.some(error=>error.elementId===elementId)){

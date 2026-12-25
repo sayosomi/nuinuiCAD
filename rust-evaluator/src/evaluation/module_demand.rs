@@ -497,6 +497,15 @@ impl ModuleDemandExecution {
             }
             roots.push(endpoint.clone());
         }
+        let query_frame_owner=self.query_endpoint_id.as_ref().and_then(|endpoint|self.binding_frame_owner.get(endpoint)).cloned();
+        if let Some(owner)=&query_frame_owner{
+            let mut current=Some(owner.clone());
+            while let Some(id)=current{
+                let element=state.elements_by_id.get(&id).and_then(|index|state.elements.get(*index));
+                if element.and_then(super::types::element_type)==Some("forGroup"){roots.push(format!("element:{id}"));}
+                current=element.and_then(super::types::parent_group_id);
+            }
+        }
         let mut ordinary_active_elements = HashSet::new();
         let mut known_leaves = self.known_leaves.clone();
         for element in &state.elements {
@@ -1016,6 +1025,23 @@ impl ModuleDemandExecution {
                         .entry(root)
                         .or_default()
                         .extend(external_prerequisites);
+                }
+            }
+        }
+        if let (Some(query_owner),Some(query_endpoint))=(&query_frame_owner,&self.query_endpoint_id){
+            for (owner,scope) in &self.carry_scopes{
+                if &scope.template!=query_owner{continue;}
+                for ordinal in 0..scope.count{
+                    let mut facts=branch_selections.clone();
+                    if let Some(selected)=self.frame_selections.get(owner).and_then(|frames|frames.get(&ordinal)){
+                        facts.extend(selected.clone());
+                    }
+                    let frame=graph.project_module_demand(&self.sparse_instance_ids,&[query_endpoint.clone()],&known_leaves,&facts)?;
+                    frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
+                    self.frame_demands.entry(owner.clone()).or_default().entry(ordinal).or_default().extend(frame.endpoint_ids);
+                    self.frame_controller_ids.extend(frame.pending_controller_ids.iter().cloned());
+                    self.pending_frame_controllers.entry(owner.clone()).or_default().entry(ordinal).or_default().extend(frame.pending_controller_ids);
+                    self.pending_frame_indices.entry(owner.clone()).or_default().entry(ordinal).or_default().extend(frame.pending_indices.into_values());
                 }
             }
         }
