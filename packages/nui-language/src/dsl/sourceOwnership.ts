@@ -75,14 +75,14 @@ export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, 
 };
 
 /** Exact source and physical ranges are independent from semantic resolution. */
+export const sourceAndParsedMatch = (
+  source:SourceSnapshot,compiled:Pick<CompiledDslDocument,"spans">
+):boolean=>!source.normalizedSource.includes("\r")&&
+  compiled.spans.sourceMap.source===source.normalizedSource&&compiled.spans.sourceMap.sourceRevision===source.sourceRevision;
 export const sourceAndCompiledMatch = (
   source: SourceSnapshot,
   compiled: Pick<CompiledDslDocument, "spans" | "statementMap">
-): boolean =>
-  !source.normalizedSource.includes("\r") &&
-  compiled.spans.sourceMap.source === source.normalizedSource &&
-  compiled.spans.sourceMap.sourceRevision === source.sourceRevision &&
-  compiled.statementMap?.sourceRevision === source.sourceRevision;
+): boolean => sourceAndParsedMatch(source,compiled)&&compiled.statementMap?.sourceRevision===source.sourceRevision;
 
 export const safePhysicalSegments = (
   source: SourceSnapshot,
@@ -124,8 +124,7 @@ export const authoredLogicalStatementEnvelopeAtIndex = (
  * claims stay distinct, rather than inventing a separate resolver. */
 type PhysicalClaimRange={from:number;to:number};
 const physicalClaimInputsMatch=(source:SourceSnapshot,compiled:PhysicalSourceDocument)=>
-  !source.normalizedSource.includes("\r")&&compiled.spans.sourceMap.source===source.normalizedSource&&
-  compiled.spans.sourceMap.sourceRevision===source.sourceRevision&&
+  sourceAndParsedMatch(source,compiled)&&
   (!compiled.statementMap||compiled.statementMap.sourceRevision===source.sourceRevision);
 const validPhysicalClaimRange=(source:SourceSnapshot,range:PhysicalClaimRange)=>
   Number.isSafeInteger(range.from)&&Number.isSafeInteger(range.to)&&range.from>=0&&range.to>range.from&&range.to<=source.normalizedSource.length;

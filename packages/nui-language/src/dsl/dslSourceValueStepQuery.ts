@@ -1,6 +1,8 @@
 import { targetsRetiredActivityValue } from "./activityGateTransition";
 import { extractDeclarationArgumentsFor } from "./dslExtractParser";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
+import { currentSourceValueOwnerAtIndex } from "./dslSourceValueArgumentAuthority";
+import { sourceAndParsedMatch } from "./sourceOwnership";
 import type { CompiledDslDocument } from "./dslDocument";
 import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
 import { parseModifierFillOpacityValue, parseModifierWidthValue, resolveModifierValueStep } from "./dslModifierAuthoring";
@@ -11,7 +13,7 @@ import {
   type SourceRevision,
   type SourceSnapshot
 } from "./logicalStatementSourceMap";
-import { steppedNumberWithinBounds, choiceAfterStep, resolveDslValueStep, type DslValueStepDirection } from "./dslValueStep";
+import { steppedNumberWithinBounds, choiceAfterStep, resolveDslValueStepForTarget, type DslValueStepDirection } from "./dslValueStep";
 import {
   resolveTypedValueStep,
   typedValueStepTargetForBinding,
@@ -30,9 +32,8 @@ import {
 import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } from "./recordSemanticAnalysis";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
-import { resolveParameterTargetAt } from "./dslParameterSpans";
 import {
-  commonParameterDefinitionFor, findParameterDefinition, offsetLineSideParameterDefinition, polylineClosedParameterDefinition,
+  commonParameterDefinitionFor, offsetLineSideParameterDefinition, polylineClosedParameterDefinition,
   textAnchorPositionParameterDefinition
 } from "../parameters/parameterDefinitions";
 import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
@@ -71,7 +72,7 @@ export const isExactDslSourceSemantic = (
 ): semantic is DslSourceValueStepSemanticSnapshot & { compiled: CompiledDslDocument } => Boolean(
   semantic?.compiled &&
   semantic.sourceRevision === source.sourceRevision &&
-  semanticSourceText(semantic) === source.normalizedSource
+  semanticSourceText(semantic) === source.normalizedSource && sourceAndParsedMatch(source,semantic.compiled)&&(!semantic.compiled.statementMap||semantic.compiled.statementMap.sourceRevision===source.sourceRevision)
 );
 
 const singleSegment = (segments: readonly DslPhysicalSegment[]): DslPhysicalSegment | null =>
@@ -176,15 +177,15 @@ const elementPlan = (
   direction: DslValueStepDirection
 ): DslSourceValueStepPlan | null => {
   if (statement.kind !== "element") return null;
-  const element = compiled.sourceElementsByStatementIndex.get(statementIndex);
-  if (!element) return null;
-  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  const logicalSelection = logicalSelectionFor(compiled, statement, selection);
-  if (!logical || !logicalSelection) return null;
-  const change = resolveDslValueStep(logical.logicalText, element, logicalSelection, direction);
-  if (!change) return null;
-  const range = physicalEditRange(compiled, statement, { start: change.from, end: change.to });
-  return range ? planFor(source, range, change.insert) : null;
+  const owner=currentSourceValueOwnerAtIndex(source,compiled,statementIndex);
+  if(!owner||owner.statement!==statement)return null;
+  const target=owner.atSelection(selection),local=owner.logicalSelection(selection);
+  if(!target||!local)return null;
+  const change=resolveDslValueStepForTarget(owner.logical.logicalText,owner.element,local,direction,target.target);
+  if(!change)return null;
+  const segments=owner.physical({start:change.from,end:change.to});
+  return segments?.length===1?planFor(source,segments[0]!,change.insert):null;
+
 };
 
 /** Exact-current host-neutral Source Value Step query. It never mutates source. */
@@ -672,12 +673,12 @@ export const queryDslSourceValueStepIntent = (
     }
     if (statement.forCarries?.some(carry => inSpan(carry.typeSpan))) return { kind: "none" };
     const element = compiled.sourceElementsByStatementIndex.get(index);
-    const target = element ? resolveParameterTargetAt(logical.logicalText, element, caret) : null;
-    if (target && element) {
-      const definition = findParameterDefinition(element, target.parameterKey);
-      if (definition && definition.kind !== "number") return custom(hasStatementError() ? null :
-        elementPlan(source, compiled, statement, index, selection, direction));
-      return nativeAt(target);
+    const valueOwner=element?currentSourceValueOwnerAtIndex(source,compiled,index):null;
+    const argument=valueOwner?.atSelection(selection);
+    if(argument){
+      if(argument.definition&&argument.definition.kind!=="number")return custom(hasStatementError()?null:
+        elementPlan(source,compiled,statement,index,selection,direction));
+      return nativeAt(argument.target);
     }
 
     // A Module's authored drawable is not an entry in the runtime-backed

@@ -4,7 +4,7 @@ import {
 } from "../parameters/parameterDefinitions";
 import type { CadElement } from "../types/geometry";
 import { findAuthoredNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
-import { resolveParameterTargetAt, type DslParameterSpanContext } from "./dslParameterSpans";
+import { resolveParameterTargetAt, type DslParameterSpanContext,type DslParameterValueSpan } from "./dslParameterSpans";
 import type { DslSpan } from "./dslTypes";
 
 export type DslValueStepDirection = -1 | 1;
@@ -186,7 +186,12 @@ export const resolveDslValueStep = (
 ): DslValueStepResult | null => {
   const target = resolveParameterTargetAt(lineText, element, selection, context);
   if (!target) return null;
+  return resolveDslValueStepForTarget(lineText,element,selection,direction,target);
+};
 
+/** Operation policy consumes an independently established parameter span. */
+export const resolveDslValueStepForTarget = (lineText:string,element:CadElement,selection:DslSpan,
+  direction:DslValueStepDirection,target:DslParameterValueSpan):DslValueStepResult|null=>{
   const value = lineText.slice(target.start, target.end);
   const definition = findParameterDefinition(element, target.parameterKey);
   if (!definition || definition.kind === "number") {

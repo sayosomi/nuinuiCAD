@@ -7,6 +7,7 @@ import { argNameForParameter } from "./dslConstructions";
 import { parseDslCallStatement, type DslCallStatement } from "./dslCallParser";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import type { DslSpan } from "./dslTypes";
+type ParsedArgumentOwner=Pick<DslCallStatement,"elementType"|"name"|"nameSpan"|"payloadSpans">;
 
 export type DslParameterValueSpan = DslSpan & {
   source: "name" | "arg";
@@ -54,7 +55,7 @@ const resolveIntermediateValueSpan = (
   text: string,
   element: Extract<CadElement, { type: "bezierCurve" }>,
   parameterKey: string,
-  statement: DslCallStatement,
+  statement: ParsedArgumentOwner,
   context: DslParameterSpanContext
 ): DslParameterValueSpan | null => {
   const coordinate = parameterKey.match(/:point:(x|y)$/)?.[1] as "x" | "y" | undefined;
@@ -106,15 +107,11 @@ const isExclusivePlacementKey = (element: CadElement, parameterKey: string): par
  * Resolves a parameter against the current live logical text (already
  * row-joined by the projection layer). Never serializes || changes text.
  */
-export const resolveParameterValueSpan = (
-  logicalText: string,
-  element: CadElement,
-  parameterKey: string,
-  context: DslParameterSpanContext = {}
-): DslParameterValueSpan | null => {
-  const parsed = parseDslCallStatement(logicalText, { opensBlock: element.type === "group" || element.type === "conditionalGroup" || element.type === "forGroup" });
-  const statement = parsed.statement;
-  if (!statement || statement.elementType !== element.type) return null;
+const parameterSpanFromOwner = (
+  logicalText:string,element:CadElement,parameterKey:string,statement:ParsedArgumentOwner,
+  context:DslParameterSpanContext
+):DslParameterValueSpan|null=>{
+  if(statement.elementType!==element.type)return null;
 
   if (parameterKey === "name") {
     return statement.nameSpan ? withParameter(statement.nameSpan, "name", "name", parameterKey) : null;
@@ -148,24 +145,33 @@ export const resolveParameterValueSpan = (
   return withOptionalCoordinate(logicalText, span, parameterKey, argName);
 };
 
+/** Reuse the already parsed current compiler-owned argument envelope. */
+export const resolveParameterValueSpanFromOwner = parameterSpanFromOwner;
+
+export const resolveParameterValueSpan = (
+  logicalText:string,element:CadElement,parameterKey:string,context:DslParameterSpanContext={}
+):DslParameterValueSpan|null=>{
+  const statement=parseDslCallStatement(logicalText,{opensBlock:element.type==="group"||element.type==="conditionalGroup"||element.type==="forGroup"}).statement;
+  return statement?parameterSpanFromOwner(logicalText,element,parameterKey,statement,context):null;
+};
+
 /** Resolves a caret || selection to the most specific proven parameter span. */
-export const resolveParameterTargetAt = (
-  logicalText: string,
-  element: CadElement,
-  selection: DslSpan,
-  context: DslParameterSpanContext = {}
-): DslParameterValueSpan | null => {
+export const resolveParameterTargetFromOwner = (
+  logicalText:string,element:CadElement,selection:DslSpan,statement:ParsedArgumentOwner,
+  context:DslParameterSpanContext={}
+):DslParameterValueSpan|null=>{
+  if(statement.elementType!==element.type)return null;
   const definitions = getParameterDefinitions(element);
   const parameterKeys = new Set(definitions.map((definition) => definition.key));
   for (const definition of definitions) {
     if (/:(x|y)$/.test(definition.key)) continue;
     for (const component of ["x", "y"] as const) {
       const childKey = `${definition.key}:${component}`;
-      if (resolveParameterValueSpan(logicalText, element, childKey, context)) parameterKeys.add(childKey);
+      if (parameterSpanFromOwner(logicalText, element, childKey, statement, context)) parameterKeys.add(childKey);
     }
   }
   const targets = [...parameterKeys].flatMap((parameterKey) => {
-    const target = resolveParameterValueSpan(logicalText, element, parameterKey, context);
+    const target = parameterSpanFromOwner(logicalText, element, parameterKey, statement, context);
     return target ? [target] : [];
   });
   const exact = targets.filter((target) => target.start === selection.start && target.end === selection.end);
@@ -177,6 +183,13 @@ export const resolveParameterTargetAt = (
   const shortestLength = Math.min(...candidates.map((target) => target.end - target.start));
   const mostSpecific = candidates.filter((target) => target.end - target.start === shortestLength);
   return mostSpecific.length === 1 ? mostSpecific[0] : null;
+};
+
+export const resolveParameterTargetAt = (
+  logicalText:string,element:CadElement,selection:DslSpan,context:DslParameterSpanContext={}
+):DslParameterValueSpan|null=>{
+  const statement=parseDslCallStatement(logicalText,{opensBlock:element.type==="group"||element.type==="conditionalGroup"||element.type==="forGroup"}).statement;
+  return statement?resolveParameterTargetFromOwner(logicalText,element,selection,statement,context):null;
 };
 
 export const resolveParameterKeyForValueSpan = (

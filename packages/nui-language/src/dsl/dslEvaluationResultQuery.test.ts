@@ -1116,8 +1116,14 @@ it("#2186 rejects a cross-carrier identity tie rather than choosing the typed or
       : entry)
   };
   expect(xLeaf).toBe(statement.payloadSpans.x!.end - 1);
-  expect(queryDslDrawableNumericLiteralEvaluationResult({ ...mutated, numericBindings: new Map() }, at(xLeaf))
-    ?.selector.parameterKey).toBe("y");
+  // #2949 independently verifies logical and physical ownership: the
+  // unpaired forgery is already stale, not a valid isolated literal.
+  expect(queryDslDrawableNumericLiteralEvaluationResult({ ...mutated, numericBindings: new Map() }, at(xLeaf))).toBeNull();
+  const physicalFrom=doc.spans.sourceMap.source.lastIndexOf(line)+xLeaf;
+  const paired={...mutated,statements:mutated.statements.map((entry,i)=>i===statementIndex
+    ? {...entry,payloadPhysicalSpans:{...entry.payloadPhysicalSpans,y:{sourceRevision:doc.spans.sourceMap.sourceRevision,segments:[{from:physicalFrom,to:physicalFrom+1}]}}} : entry)};
+  // Matching both forged projections still does not break the tie rule.
+  expect(queryDslDrawableNumericLiteralEvaluationResult({...paired,numericBindings:new Map()},at(xLeaf))?.selector.parameterKey).toBe("y");
   const typedOnly = {
     ...mutated,
     statements: mutated.statements.map((entry, i) => i === statementIndex
@@ -1126,8 +1132,10 @@ it("#2186 rejects a cross-carrier identity tie rather than choosing the typed or
   expect(queryDslDrawableNumericEvaluationResult(typedOnly, at(xLeaf))?.selector.parameterKey).toBe("x");
   expect(queryDslDrawableNumericEvaluationResult(mutated, at(xLeaf))).toBeNull();
   expect(queryDslDrawableNumericLiteralEvaluationResult(mutated, at(xLeaf))).toBeNull();
-  expect(queryDslDrawableNumericEvaluationResult(mutated, at(line.indexOf("x:")))?.selector.parameterKey).toBe("x");
-  expect(queryDslDrawableNumericLiteralEvaluationResult(mutated, at(line.indexOf("y:")))).toBeNull();
+  expect(queryDslDrawableNumericEvaluationResult(paired, at(xLeaf))).toBeNull();
+  expect(queryDslDrawableNumericLiteralEvaluationResult(paired, at(xLeaf))).toBeNull();
+  expect(queryDslDrawableNumericEvaluationResult(paired, at(line.indexOf("x:")))?.selector.parameterKey).toBe("x");
+  expect(queryDslDrawableNumericLiteralEvaluationResult(paired, at(line.indexOf("y:")))).toBeNull();
 });
 
 it("#2186 verifies canonical value carriers at literal keys and refuses forged or stale key proof", () => {
