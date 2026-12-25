@@ -217,7 +217,7 @@ use scalars::{
     validate_scalar_program_payload, validate_text_property_bindings_payload,
     validate_text_templates_payload, validate_typed_expression_payload, DependencyBindingSchedule,
     ForGroupExecutionRunOutcome, ForGroupExecutionStatement, GeometryValueReleaseContext,
-    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver,
+    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver, ScalarValue,
     TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
     ValidatedPropertyBinding, ValidatedScalarProgram, ValidatedTextTemplate,
 };
@@ -4808,6 +4808,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             ),
                         );
                     }
+                    // Sparse slots may have crossed their authored declaration
+                    // before an index chooses them. Keep them in the existing
+                    // dependency schedule so newly demanded inputs can release
+                    // before evaluating their selected member.
+                    if let Some(scope)=conditional_dependency_graph.as_ref().and_then(|graph|graph.module_demand()){
+                        scheduled_binding_ids.extend(scope.binding_owners.keys().cloned());
+                    }
                     scheduled_binding_ids.extend(project_early_binding_ids(branch_selections));
                     versions
                         .versions
@@ -5371,7 +5378,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         if let (Some(graph), Some(_)) = (
             conditional_dependency_graph
                 .as_ref()
-                .filter(|graph| graph.has_activation()),
+                .filter(|graph| graph.has_activation()||module_demand_execution.is_some()),
             scalar_mutation_resolver
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
@@ -5397,6 +5404,21 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     })
                     .unwrap_or(usize::MAX)
                     as f64;
+                if let Some(demand)=module_demand_execution.as_ref(){
+                    let pending=demand.pending_indices();
+                    for selector in pending {
+                        let resolver=scalar_mutation_resolver.as_ref().map(|resolver|resolver as &dyn ScalarDocumentBindingResolver)
+                            .or_else(||scalar_binding_resolver.as_ref().map(|resolver|resolver as &dyn ScalarDocumentBindingResolver));
+                        let Some(resolver)=resolver else {continue;};
+                        let evaluation=evaluate_scalar_expression_with_document_resolver(&selector.expression,resolver,&state);
+                        let ScalarEvaluation::Ok{value:ScalarValue::Number(value),..}=evaluation else {continue;};
+                        if !selector.accepts(value){continue;}
+                        if conditional_branch_selections.insert(selector.fact_key(),value.to_string()).is_none(){
+                            refresh_module_demand!();
+                            changed=true;non_style_activated=true;progressed=true;
+                        }
+                    }
+                }
                 for candidate in graph.controller_candidates(&conditional_branch_selections) {
                     if module_demand_execution.as_ref().is_some_and(|demand| {
                         !demand.allows_controller(
@@ -6180,7 +6202,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     &mut conditional_group_states,
                     &mut condition_inactive_ids,
                     generated_visibility_admissions.as_mut(),
-                );
+                ).with_module_demand(module_demand_execution.as_ref());
                 if let Some(batch) = module_loop_inspection_batch.as_mut() {
                     runtime.sibling_inspection = batch.begin_siblings(&id);
                     if runtime.sibling_inspection.is_none() {
@@ -6248,7 +6270,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &mut conditional_group_states,
                 &mut condition_inactive_ids,
                 generated_visibility_admissions.as_mut(),
-            );
+            ).with_module_demand(module_demand_execution.as_ref());
             generic_runtime.run::<GRAPH_REQUEST>(
                 &mut scalar_mutation_resolver,
                 &element,

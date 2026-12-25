@@ -557,6 +557,7 @@ export const evaluateElements = (
   let endpointIsReady: (endpointId: string, visiting?: Set<string>) => boolean = () => false;
   const conditionalBranchSelections = new Map<string, string>();
   const graphEdgeIsActive = (edge: NonNullable<TypedDependencyGraph>["edges"][number]): boolean => {
+    if(moduleDemand&&!moduleDemand.allowsEdge(edge))return false;
     if (edge.requiredness !== "conditional" || !edge.activation) return true;
     return edge.activation.guards.every((guard) => {
       if (guard.staticSelection === "selected") return true;
@@ -3835,6 +3836,7 @@ export const evaluateElements = (
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
+          frameDemands:moduleDemand?.frameDemands((sourceElement??element).id),
           ...(frameInputs && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
               endpointId: string,
@@ -4037,6 +4039,7 @@ export const evaluateElements = (
           if (!generatedElement || !templateElement) return "completed";
           const row = rowByTemplateId.get(templateElement.id);
           if (row) forGroupGeneratedRows.push(row);
+          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex))return "completed";
           runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
@@ -4145,7 +4148,8 @@ export const evaluateElements = (
           evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
-              if (!templateElementId || !ownedTemplateIds.has(templateElementId)) continue;
+              if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
+                (moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex))) continue;
               const templateElement = elementsById.get(templateElementId);
               runtimeElements.push(generatedElement);
               runtimeElementsById.set(generatedElement.id, generatedElement);
@@ -5104,6 +5108,26 @@ export const evaluateElements = (
     let progressed = true;
     while (progressed) {
       progressed = false;
+      // Resolve a compiler-owned selected index at the existing controller
+      // boundary, then refresh demand before considering inner guards.
+      for(const selector of moduleDemand?.pendingIndices()??[]){
+        const entryIndex=geometryValueIndexByEndpointId.get(selector.sourceEndpointId);
+        const entry=entryIndex===undefined?undefined:geometryValueProgram[entryIndex];
+        const bindingId=selector.sourceEndpointId.startsWith("binding:")?selector.sourceEndpointId.slice("binding:".length):undefined;
+        const versionId=bindingId?options.bindingVersions?.versionIdsByBindingId.get(bindingId)?.at(-1):undefined;
+        const version=versionId?options.bindingVersions?.versionsById.get(versionId):undefined;
+        const owner=selector.sourceEndpointId.startsWith("element:")?selector.sourceEndpointId.slice("element:".length):undefined;
+        const position=entry?.sourceExecutionPosition??entry?.executionPosition??version?.sourceOrder??
+          (owner?options.scalarExecutionPositionByElementId?.get(owner)??options.statementInfoByElementId?.get(owner)?.statementIndex:undefined);
+        if(position!==undefined&&(!linearMutationOrderingActive||position<=sourceExecutionPositionLimit)){
+          linearMutationResolver?.advanceTo({kind:"beforeStatement",sourceOrder:position,
+            dependencyExecutionPosition:dependencyExecutionPositionForSourceOrder(position,typedDependencyEndpointRankById.get(selector.sourceEndpointId))},
+            dependencyReadyVersionIdsForSourceOrder(position),dependencyScheduledPrerequisiteVersionIdsByVersionId);
+        }
+        const evaluation=evaluateOccurrenceIndexForEvaluation(selector.expression,position??sourceExecutionPositionLimit,scalarBindingResolver.resolveBinding);
+        if(evaluation.status!=="ok"||evaluation.value.kind!=="number"||!moduleDemand?.recordIndex(selector,evaluation.value.value))continue;
+        refreshModuleDemand();changed=true;nonStyleActivated=true;progressed=true;
+      }
       for (const candidate of typedDependencyControllerCandidates(
         options.typedDependencyGraph,
         conditionalBranchSelections

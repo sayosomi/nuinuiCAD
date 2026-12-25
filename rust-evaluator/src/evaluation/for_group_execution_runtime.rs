@@ -23,6 +23,7 @@ struct GenericAncestorBindings<'a> {
 pub(super) struct ForGroupExecutionRuntime<'a> {
     generic_ancestor_bindings: Option<GenericAncestorBindings<'a>>,
     pub(super) sibling_inspection: Option<local_loop_inspection::SiblingModuleLoopInspection>,
+    module_demand:Option<&'a super::module_demand::ModuleDemandExecution>,
     dependency_graph: Option<&'a ConditionalDependencyGraph>,
     branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
@@ -60,6 +61,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
+            module_demand:None,
             generic_ancestor_bindings: None,
             sibling_inspection: None,
             dependency_graph,
@@ -92,6 +94,10 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             value_overrides,
         });
         self
+    }
+
+    pub(super) fn with_module_demand(mut self,demand:Option<&'a super::module_demand::ModuleDemandExecution>)->Self{
+        self.module_demand=demand;self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -304,6 +310,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.dependency_graph,
             self.branch_selections,
             loop_id.as_deref().map(|id| (id, &owned_template_ids)),
+            self.module_demand.and_then(|demand|demand.frame_demands(&template_for_group_id)),
             |resolver, environment, context, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,
@@ -477,6 +484,11 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 journal.generated_row(&row);
             }
             state.for_group_generated_rows.push(row);
+        }
+        if let (Some(demand),Some(step))=(self.module_demand,current_occurrence_path.last()){
+            if !demand.allows_generated(&step.template_for_group_id,&template_id,step.iteration_index){
+                return Ok(ForGroupExecutionRunOutcome::Completed);
+            }
         }
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
@@ -734,7 +746,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     self.conditional_group_states,
                     self.condition_inactive_ids,
                     self.visibility_admissions.as_deref_mut(),
-                );
+                ).with_module_demand(self.module_demand);
                 runtime.run::<GRAPH_REQUEST>(
                     &mut None,
                     template_for_group,

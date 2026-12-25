@@ -87,6 +87,7 @@ export type ForGroupExecutionStatement = {
 };
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
+  frameDemands?:ReadonlyMap<number,ReadonlySet<string>>;
   activeBindingPrerequisites?: (
     endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
   ) => { bindings: readonly BindingId[]; pending: boolean };
@@ -583,6 +584,8 @@ export const createIncrementalLinearMutationEvaluator = (
 
   const runForGroup: IncrementalLinearMutationEvaluator["runForGroup"] = (plan, executeStatement) => {
     const loopVersions = loopVersionsFor(plan.ownerStatementId);
+    const carryPlan=graph.immutableForGroups?.get(plan.ownerStatementId);
+    const frameDemands=carryPlan&&(carryPlan.carries.length||carryPlan.geometryCarries?.length||carryPlan.collectionCarries?.length)?undefined:plan.frameDemands;
     const outerEnvironment = activeLoopEnvironment;
     const environment = outerEnvironment ?? createForGroupExecutionEnvironment(currentByBindingId);
     const immutableCarryPlan: ImmutableForGroupPlan | undefined = graph.immutableForGroups?.get(plan.ownerStatementId);
@@ -691,7 +694,7 @@ export const createIncrementalLinearMutationEvaluator = (
       while (versionIndex < loopVersions.length && loopVersions[versionIndex].sourceOrder < sourceOrder) {
         const version = loopVersions[versionIndex];
         versionIndex += 1;
-        if (executed.has(version.id)) continue;
+        if (executed.has(version.id)||(frameDemands&&!frameDemands.get(activeIterationIndex)?.has(`binding:${version.bindingId}`))) continue;
         prepareFrameInputs(`binding:${version.bindingId}`, version.sourceOrder, frame);
         executeOnce(version, frame);
       }
@@ -801,7 +804,8 @@ export const createIncrementalLinearMutationEvaluator = (
           iterationConditionalResults.clear();
         }
         runVersionsBefore(context.statement.sourceOrder, _frame);
-        if (context.statement.templateElementId) prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
+        if (context.statement.templateElementId&&(!frameDemands||frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
+          prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);
       });
       if (!outerEnvironment) {

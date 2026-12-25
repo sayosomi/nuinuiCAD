@@ -1,9 +1,10 @@
 //! Calculation-only call demand is a projection of the canonical graph.
 //! This owner neither evaluates geometry nor orders scheduler work.
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::conditional_dependency_runtime::{
-    geometry_value_endpoint_id, ConditionalDependencyGraph, ModuleDemandProjection,
+    geometry_value_endpoint_id, ConditionalDependencyGraph, ModuleDemandProjection, ModuleDemandIndex,
     ModuleDemandScope,
 };
 use super::geometry_value_runtime::GeometryValueProgramEntry;
@@ -16,7 +17,7 @@ pub(super) struct ModuleDemandExecution {
     sparse_values: HashSet<String>,
     sparse_bindings: HashSet<String>,
     ordinary_value_roots: Vec<String>,
-    ordinary_binding_roots: Vec<String>,
+    ordinary_binding_roots: Vec<(String,Vec<(ElementId,String)>)>,
     known_leaves: HashSet<String>,
     versions_by_binding: Vec<(String, String)>,
     projection: Option<ModuleDemandProjection>,
@@ -28,6 +29,7 @@ pub(super) struct ModuleDemandExecution {
     instance_paths: HashMap<ElementId, Vec<String>>,
     binding_owners: HashMap<String, ElementId>,
     value_owner_paths: Vec<(String, Vec<String>)>,
+    frame_demands:HashMap<ElementId,HashMap<usize,HashSet<String>>>,
 }
 
 impl ModuleDemandExecution {
@@ -75,6 +77,7 @@ impl ModuleDemandExecution {
         let mut ordinary_binding_roots = Vec::new();
         let mut versions_by_binding = Vec::new();
         if let Some(versions) = binding_versions {
+            let groups_by_owner=versions.conditional_owners_by_element_id.iter().map(|(element,owner)|(owner.as_str(),element)).collect::<HashMap<_,_>>();
             for version in &versions.versions {
                 let id = format!("binding:{}", version.binding_id);
                 let version_id = format!("version:{}", version.version_id);
@@ -82,7 +85,14 @@ impl ModuleDemandExecution {
                 known_leaves.insert(version_id.clone());
                 versions_by_binding.push((version.binding_id.clone(), version_id));
                 if !sparse_bindings.contains(&version.binding_id) {
-                    ordinary_binding_roots.push(id);
+                    let controls=version.control.get("ownerChain").and_then(|v|v.as_array()).into_iter().flatten()
+                        .take_while(|owner|owner.get("kind").and_then(|v|v.as_str())!=Some("forGroup"))
+                        .filter_map(|owner|{
+                            if owner.get("kind")?.as_str()? !="conditionalBranch"{return None;}
+                            let element=groups_by_owner.get(owner.get("ownerStatementId")?.as_str()?)?;
+                            Some(((*element).clone(),owner.get("branch")?.as_str()?.to_owned()))
+                        }).collect::<Vec<_>>();
+                    ordinary_binding_roots.push((id,controls));
                 }
             }
         }
@@ -93,7 +103,7 @@ impl ModuleDemandExecution {
                 if !sparse_bindings.contains(&statement.binding_id)
                     && statement.iteration_owner_binding_id.is_none()
                 {
-                    ordinary_binding_roots.push(id);
+                    ordinary_binding_roots.push((id,Vec::new()));
                 }
             }
         }
@@ -115,6 +125,7 @@ impl ModuleDemandExecution {
             instance_paths,
             binding_owners: scope.binding_owners.clone(),
             value_owner_paths,
+            frame_demands:HashMap::new(),
         }
     }
 
@@ -133,7 +144,8 @@ impl ModuleDemandExecution {
         {
             return Ok(false);
         }
-        let mut roots = self.ordinary_binding_roots.clone();
+        let mut roots=self.ordinary_binding_roots.iter().filter(|(_,controls)|controls.iter().all(|(owner,branch)|
+            conditional_groups.get(owner).and_then(|state|*state)==Some(branch.as_str()))).map(|(root,_)|root.clone()).collect::<Vec<_>>();
         roots.extend(self.ordinary_value_roots.iter().cloned());
         let mut ordinary_active_elements = HashSet::new();
         let mut known_leaves = self.known_leaves.clone();
@@ -207,6 +219,29 @@ impl ModuleDemandExecution {
                 requested.insert(id.clone());
             }
         }
+        // Exact selected template closures belong to their iteration frame,
+        // not to every occurrence of the authored template. The same graph
+        // traversal composes prerequisites for every independently selected
+        // flat occurrence. Nested generated paths retain their runtime row
+        // identity and are handled by their actual expansion owner.
+        self.frame_demands.clear();
+        for request in &projection.generated_occurrences {
+            let Some(owner)=request.generation_endpoint_id.strip_prefix("element:") else {continue;};
+            let mut next=Some(request.template_element_id.clone());
+            let mut nested=false;
+            let mut visited=HashSet::new();
+            while let Some(id)=next{
+                if !visited.insert(id.clone()){nested=true;break;}
+                if id==owner{break;}
+                let element=state.elements_by_id.get(&id).and_then(|index|state.elements.get(*index));
+                if id!=request.template_element_id&&element.and_then(|e|e.get("type")).and_then(|v|v.as_str())==Some("forGroup"){nested=true;break;}
+                next=element.and_then(|e|e.get("parentGroupId")).and_then(|v|v.as_str()).map(str::to_owned);
+            }
+            if nested{continue;}
+            let stage=format!("geometry-stage:{}\0*\0{}",request.template_element_id,request.stage_path.join("."));
+            let frame=graph.project_module_demand(&self.sparse_instance_ids,&[stage],&known_leaves,branch_selections)?;
+            self.frame_demands.entry(owner.to_owned()).or_default().entry(request.ordinal).or_default().extend(frame.endpoint_ids);
+        }
         self.requested_instance_ids = requested;
         self.projection = Some(projection);
         Ok(true)
@@ -222,14 +257,29 @@ impl ModuleDemandExecution {
         !self.sparse_instance_ids.contains(id) || self.requested_instance_ids.contains(id)
     }
 
+    pub(super) fn frame_demands(&self,owner:&str)->Option<&HashMap<usize,HashSet<String>>>{
+        self.frame_demands.get(owner)
+    }
+    pub(super) fn allows_generated(&self,owner:&str,template:&str,ordinal:usize)->bool{
+        if let Some(frames)=self.frame_demands.get(owner){
+            return frames.get(&ordinal).is_some_and(|ids|ids.contains(&format!("element:{template}")));
+        }
+        self.allows_element(template)
+    }
     pub(super) fn allows_element(&self, id: &str) -> bool {
         !self.sparse_elements.contains(id)
             || self.sparse_instance_ids.contains(id)
             || self.endpoint_demanded(&format!("element:{id}"))
     }
+    fn pending_index_source(&self,key:&str)->bool{
+        self.projection.as_ref().is_some_and(|projection|projection.pending_indices.values().any(|index|index.source_endpoint_id==key))
+    }
+    pub(super) fn pending_indices(&self)->Vec<Arc<ModuleDemandIndex>>{
+        self.projection.as_ref().map(|projection|projection.pending_indices.values().cloned().collect()).unwrap_or_default()
+    }
     pub(super) fn allows_geometry_value(&self, entry: &GeometryValueProgramEntry) -> bool {
         let key = geometry_value_endpoint_id(&entry.occurrence);
-        !self.sparse_values.contains(&key) || self.endpoint_demanded(&key)
+        (!self.sparse_values.contains(&key) || self.endpoint_demanded(&key))&&!self.pending_index_source(&key)
     }
     pub(super) fn demanded_binding_ids(&self) -> HashSet<String> {
         let mut required = self
@@ -246,6 +296,7 @@ impl ModuleDemandExecution {
                 })
                 .map(|(id, _)| id.clone()),
         );
+        required.retain(|id|!self.pending_index_source(&format!("binding:{id}")));
         required
     }
     pub(super) fn sparse_binding_ids(&self) -> HashSet<String> {
@@ -257,6 +308,8 @@ impl ModuleDemandExecution {
         self.projection
             .as_ref()
             .is_some_and(|p| p.pending_controller_ids.contains(id))
-            || self.endpoint_demanded(source_endpoint)
+            || (!self.pending_index_source(source_endpoint) && !self.sparse_values.contains(source_endpoint) &&
+                !source_endpoint.strip_prefix("binding:").is_some_and(|id|self.sparse_bindings.contains(id)) &&
+                self.endpoint_demanded(source_endpoint))
     }
 }

@@ -77,6 +77,13 @@ const sparseCompletion = (edge: TypedDependencyEdge, sparse: ReadonlySet<Element
   return owner !== undefined && sparse.has(owner);
 };
 
+export const moduleGeneratedIndexSelector=(edge:TypedDependencyEdge,request:ModuleGeneratedOccurrenceDemand):ModuleDemandIndex=>({
+    id:encodeIdentityTuple([typedDependencyEndpointId(edge.from),request.templateElementId,...request.stagePath,
+      String(request.index.span.start),String(request.index.span.end)]),
+    sourceEndpointId:typedDependencyEndpointId(edge.from),expression:request.index,
+    target:{kind:"generated",templateElementId:request.templateElementId,stagePath:request.stagePath}
+  });
+
 export type ModuleDemandProjection = {
   status: "projected";
   /** Compiler endpoint IDs actually reached by the current activation facts. */
@@ -128,17 +135,11 @@ export const projectModuleDemand = (
   const selectedOrdinal=(selector:ModuleDemandIndex)=>selector.expression.kind==="numberLiteral"
     ? selector.expression.value:indexSelections.get(selector.id);
   const generatedOccurrenceDemands: Array<ModuleGeneratedOccurrenceDemand & {sourceEndpointId:string; generationEndpointId:string; selectedIndex:number}>=[];
-  const generatedIndex=(edge:TypedDependencyEdge,request:ModuleGeneratedOccurrenceDemand):ModuleDemandIndex=>({
-    id:encodeIdentityTuple([typedDependencyEndpointId(edge.from),request.templateElementId,...request.stagePath,
-      String(request.index.span.start),String(request.index.span.end)]),
-    sourceEndpointId:typedDependencyEndpointId(edge.from),expression:request.index,
-    target:{kind:"generated",templateElementId:request.templateElementId,stagePath:request.stagePath}
-  });
   if(indexSelections.size){
     const compilerSelectors=new Map(graph.edges.flatMap(edge=>[
       ...(edge.demandIndexAlternatives?.flatMap(alternative=>alternative.map(requirement=>[requirement.selector.id,requirement.selector] as const))??[]),
       ...(edge.generatedOccurrenceDemands?.filter(request=>request.index.kind!=="numberLiteral").map(request=>{
-        const selector=generatedIndex(edge,request);return [selector.id,selector] as const;
+        const selector=moduleGeneratedIndexSelector(edge,request);return [selector.id,selector] as const;
       })??[])
     ]));
     for(const [selectorId,index] of indexSelections){
@@ -190,7 +191,7 @@ export const projectModuleDemand = (
       for(const request of edge.generatedOccurrenceDemands??[]) {
         if(request.requirements?.some(({selector,ordinal})=>selectedOrdinal(selector)===undefined||
           (ordinal!==undefined&&selectedOrdinal(selector)!==ordinal)))continue;
-        const selector=generatedIndex(edge,request);
+        const selector=moduleGeneratedIndexSelector(edge,request);
         const selectedIndex=request.index.kind==="numberLiteral"?request.index.value:indexSelections.get(selector.id);
         if(selectedIndex===undefined){pendingIndices.set(selector.id,selector);continue;}
         if(!Number.isSafeInteger(selectedIndex)||selectedIndex<0)return "reject";

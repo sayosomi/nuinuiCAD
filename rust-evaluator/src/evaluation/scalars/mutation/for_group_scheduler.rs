@@ -929,6 +929,7 @@ impl ScalarMutationResolver<'_> {
         dependency_graph: Option<&ConditionalDependencyGraph>,
         branch_selections: &HashMap<String, String>,
         generated_owner: Option<(&str, &HashSet<ElementId>)>,
+        frame_demands:Option<&HashMap<usize,HashSet<String>>>,
         mut execute_statement: F,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>
     where
@@ -952,6 +953,8 @@ impl ScalarMutationResolver<'_> {
             .expect("validated forGroup mutation payload must contain the owner")
             .clone();
         let loop_versions = self.loop_versions_for(&owner.owner_statement_id);
+        let frame_demands=frame_demands.filter(|_|self.program.immutable_for_groups.get(&owner.owner_statement_id).is_none_or(|plan|
+            plan.carries.is_empty()&&plan.geometry_carries.is_empty()&&plan.collection_carries.is_empty()));
         if let Some(request) = state.local_loop_inspection.as_mut() {
             if let Some(address) = request.ordered_const_address(&owner.owner_statement_id) {
                 let proven = loop_versions
@@ -1209,7 +1212,8 @@ impl ScalarMutationResolver<'_> {
             {
                 let version_index_in_program = loop_versions[version_index];
                 version_index += 1;
-                if executed.contains(&version_index_in_program) {
+                if executed.contains(&version_index_in_program)||frame_demands.is_some_and(|frames|
+                    !frames.get(&context.iteration_index).is_some_and(|endpoints|endpoints.contains(&format!("binding:{}",self.program.versions[version_index_in_program].binding_id)))) {
                     continue;
                 }
                 if let Some(graph) = dependency_graph.filter(|_| !loop_bindings.is_empty()) {
@@ -1242,6 +1246,7 @@ impl ScalarMutationResolver<'_> {
                 context.statement,
             ) {
                 let endpoint = format!("element:{template_element_id}");
+                if frame_demands.is_none_or(|frames|frames.get(&context.iteration_index).is_some_and(|endpoints|endpoints.contains(&endpoint))){
                 self.prepare_frame_input_dependencies(
                     graph,
                     branch_selections,
@@ -1252,6 +1257,7 @@ impl ScalarMutationResolver<'_> {
                     environment,
                     state,
                 )?;
+                }
             }
             if matches!(context.statement, ForGroupExecutionStatement::Exit { .. }) {
                 self.commit_for_group_carries::<GRAPH_CARRY>(

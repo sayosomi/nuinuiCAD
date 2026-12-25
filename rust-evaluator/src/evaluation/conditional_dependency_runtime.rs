@@ -7,6 +7,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -69,6 +70,82 @@ enum ModuleCompletionDependency {
     EagerExport,
 }
 
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(tag="kind",rename_all="camelCase",rename_all_fields="camelCase")]
+enum ModuleDemandIndexTarget {
+    Collection { value_id:String, length:Option<usize> },
+    Generated { template_element_id:ElementId, stage_path:Vec<String> },
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all="camelCase")]
+struct RawModuleDemandIndex {
+    id:String,
+    source_endpoint_id:String,
+    expression:Value,
+    target:ModuleDemandIndexTarget,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all="camelCase")]
+struct RawModuleDemandIndexRequirement {
+    selector:RawModuleDemandIndex,
+    ordinal:Option<usize>,
+    after_guard_count:Option<usize>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all="camelCase")]
+struct RawModuleGeneratedDemand {
+    template_element_id:ElementId,
+    stage_path:Vec<String>,
+    selector:RawModuleDemandIndex,
+    #[serde(default)]
+    requirements:Vec<RawModuleDemandIndexRequirement>,
+}
+#[derive(Debug, PartialEq)]
+pub(crate) struct ModuleDemandIndex {
+    pub(crate) id:String,
+    pub(crate) source_endpoint_id:String,
+    pub(crate) expression:TypedScalarExpression,
+    target:ModuleDemandIndexTarget,
+}
+impl ModuleDemandIndex {
+    pub(crate) fn fact_key(&self)->String { format!("module-index:{}",self.id) }
+    pub(crate) fn accepts(&self,value:f64)->bool {
+        value.is_finite()&&value>=0.0&&value.fract()==0.0&&value<=9_007_199_254_740_991.0&&
+        match &self.target {ModuleDemandIndexTarget::Collection{length:Some(length),..}=>value<*length as f64,_=>true}
+    }
+    fn selected(&self, facts:&HashMap<String,String>)->Option<usize>{
+        let value=match &self.expression {
+            TypedScalarExpression::NumberLiteral{value,..}=>*value,
+            _=>facts.get(&self.fact_key())?.parse::<f64>().ok()?
+        };
+        self.accepts(value).then_some(value as usize)
+    }
+}
+#[derive(Debug)]
+struct ModuleDemandIndexRequirement {
+    selector:Arc<ModuleDemandIndex>,
+    ordinal:Option<usize>,
+    after_guard_count:Option<usize>,
+}
+impl ModuleDemandIndexRequirement{
+    fn incompatible(&self,facts:&HashMap<String,String>)->bool {
+        self.selector.selected(facts).zip(self.ordinal).is_some_and(|(selected,ordinal)|selected!=ordinal)
+    }
+}
+#[derive(Debug)]
+struct ModuleGeneratedDemand {
+    template_element_id:ElementId,
+    stage_path:Vec<String>,
+    selector:Arc<ModuleDemandIndex>,
+    requirements:Vec<ModuleDemandIndexRequirement>,
+}
+#[derive(Debug,PartialEq,Eq,Hash)]
+pub(crate) struct SelectedGeneratedOccurrence {
+    pub(crate) template_element_id:ElementId,
+    pub(crate) stage_path:Vec<String>,
+    pub(crate) ordinal:usize,
+    pub(crate) generation_endpoint_id:String,
+}
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawConditionalDependencyEdge {
@@ -79,6 +156,9 @@ struct RawConditionalDependencyEdge {
     requiredness: Option<String>,
     activation: Option<RawConditionalDependencyActivation>,
     module_completion: Option<ModuleCompletionDependency>,
+    demand_index_alternatives:Option<Vec<Vec<RawModuleDemandIndexRequirement>>>,
+    #[serde(default)]
+    generated_occurrence_demands:Vec<RawModuleGeneratedDemand>,
     reason: Option<String>,
 }
 
@@ -128,6 +208,8 @@ struct ConditionalDependencyEdge {
     activation: Option<ConditionalDependencyActivation>,
     module_completion: Option<ModuleCompletionDependency>,
     reason: Option<String>,
+    demand_index_alternatives:Option<Vec<Vec<ModuleDemandIndexRequirement>>>,
+    generated_occurrence_demands:Vec<ModuleGeneratedDemand>,
 }
 
 #[derive(Debug)]
@@ -187,6 +269,8 @@ pub(crate) struct ModuleDemandProjection {
     pub(crate) endpoint_ids: HashSet<String>,
     pub(crate) completion_wait_indices: Vec<usize>,
     pub(crate) pending_controller_ids: HashSet<String>,
+    pub(crate) pending_indices:HashMap<String,Arc<ModuleDemandIndex>>,
+    pub(crate) generated_occurrences:HashSet<SelectedGeneratedOccurrence>,
 }
 
 pub(crate) struct ActivatedConditionalDependencies {
@@ -249,6 +333,27 @@ pub(crate) struct DependencyScheduledBindingReadiness<'a> {
     pub(crate) geometry_value_index_by_endpoint_id: &'a HashMap<String, usize>,
 }
 
+fn decode_module_demand_index(raw:RawModuleDemandIndex, source:&str, registry:&mut HashMap<String,Arc<ModuleDemandIndex>>)->Result<Arc<ModuleDemandIndex>,String>{
+    if raw.id.is_empty()||raw.source_endpoint_id!=source {
+        return Err("invalid module demand index identity".into());
+    }
+    let selector=ModuleDemandIndex{id:raw.id,source_endpoint_id:raw.source_endpoint_id,
+        expression:validate_typed_expression_payload(&raw.expression).map_err(|e|e.message)?,target:raw.target};
+    if let Some(existing)=registry.get(&selector.id){
+        if existing.as_ref()!=&selector{return Err("conflicting module demand index identities".into());}
+        return Ok(Arc::clone(existing));
+    }
+    let id=selector.id.clone();
+    let selector=Arc::new(selector);
+    registry.insert(id,Arc::clone(&selector));
+    Ok(selector)
+}
+fn decode_module_demand_requirements(raw:Vec<RawModuleDemandIndexRequirement>,source:&str,registry:&mut HashMap<String,Arc<ModuleDemandIndex>>)->Result<Vec<ModuleDemandIndexRequirement>,String>{
+    raw.into_iter().map(|requirement|Ok(ModuleDemandIndexRequirement{
+        selector:decode_module_demand_index(requirement.selector,source,registry)?,
+        ordinal:requirement.ordinal, after_guard_count:requirement.after_guard_count
+    })).collect()
+}
 pub(crate) fn decode_conditional_dependency_graph(
     payload: Option<&Value>,
 ) -> Result<Option<ConditionalDependencyGraph>, String> {
@@ -258,6 +363,7 @@ pub(crate) fn decode_conditional_dependency_graph(
     let raw: RawConditionalDependencyGraph = serde_json::from_value(payload.clone())
         .map_err(|error| format!("conditional dependency graph payload is invalid: {error}"))?;
     let mut edges = Vec::with_capacity(raw.edges.len());
+    let mut demand_indices=HashMap::new();
     for raw_edge in raw.edges {
         // Completion provenance is an explicit compiler-owned wire fact.
         // A malformed role must never suppress a genuine value dependency.
@@ -311,6 +417,21 @@ pub(crate) fn decode_conditional_dependency_graph(
                 Ok::<_, String>(ConditionalDependencyActivation { guards })
             })
             .transpose()?;
+        let source=format!("{}:{}",raw_edge.from.kind,raw_edge.from.id);
+        if raw.module_demand.is_none()&&(raw_edge.demand_index_alternatives.is_some()||!raw_edge.generated_occurrence_demands.is_empty()){
+            return Err("module demand metadata without calculation-only scope".into());
+        }
+        let demand_index_alternatives=raw_edge.demand_index_alternatives.map(|alternatives|alternatives.into_iter()
+            .map(|requirements|decode_module_demand_requirements(requirements,&source,&mut demand_indices))
+            .collect::<Result<Vec<_>,String>>()).transpose()?;
+        let generated_occurrence_demands=raw_edge.generated_occurrence_demands.into_iter().map(|request|{
+            let selector=decode_module_demand_index(request.selector,&source,&mut demand_indices)?;
+            if !matches!(&selector.target,ModuleDemandIndexTarget::Generated{template_element_id,stage_path} if template_element_id==&request.template_element_id&&stage_path==&request.stage_path){
+                return Err("invalid generated occurrence demand".to_owned());
+            }
+            Ok(ModuleGeneratedDemand{template_element_id:request.template_element_id,stage_path:request.stage_path,selector,
+                requirements:decode_module_demand_requirements(request.requirements,&source,&mut demand_indices)?})
+        }).collect::<Result<Vec<_>,String>>()?;
         edges.push(ConditionalDependencyEdge {
             from: ConditionalDependencyEndpoint {
                 kind: raw_edge.from.kind,
@@ -330,6 +451,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             span: raw_edge.span.map(|span| (span.start, span.end)),
             activation,
             module_completion: raw_edge.module_completion,
+            demand_index_alternatives,generated_occurrence_demands,
             reason: raw_edge.reason,
         });
     }
@@ -454,6 +576,10 @@ fn edge_is_active(
     edge: &ConditionalDependencyEdge,
     branch_selections: &HashMap<String, String>,
 ) -> bool {
+    if edge.demand_index_alternatives.as_ref().is_some_and(|alternatives|!alternatives.iter().any(|requirements|
+        requirements.iter().all(|requirement|requirement.selector.selected(branch_selections).is_some()&&!requirement.incompatible(branch_selections)))){
+        return false;
+    }
     if edge.requiredness.as_deref() != Some("conditional") {
         return true;
     }
@@ -745,6 +871,8 @@ impl ConditionalDependencyGraph {
         let mut endpoint_ids = HashSet::new();
         let mut completion_wait_indices = Vec::new();
         let mut unresolved = HashSet::new();
+        let mut pending_indices=HashMap::new();
+        let mut generated_occurrences=HashSet::new();
         for seed in seed_endpoint_ids {
             if !self.geometry_prerequisite_index_by_key.contains_key(seed)
                 && !known_leaf_endpoint_ids.contains(seed)
@@ -798,39 +926,48 @@ impl ConditionalDependencyGraph {
             for entry in &self.geometry_prerequisite_nodes[*index].outgoing {
                 let edge = &self.edges[entry.edge_index];
                 let completion = sparse_completion(edge);
-                if !edge_is_active(edge, branch_selections) {
-                    if !completion {
-                        let guards = edge
-                            .activation
-                            .as_ref()
-                            .map(|a| a.guards.as_slice())
-                            .unwrap_or(&[]);
-                        let impossible = guards.iter().any(|guard| {
-                            guard.static_selection.as_deref() == Some("unselected")
-                                || (guard.static_selection.as_deref() != Some("selected")
-                                    && branch_selections
-                                        .get(&guard.controller_id)
-                                        .is_some_and(|branch| branch != &guard.branch))
-                        });
-                        if !impossible {
-                            if let Some(guard) = guards.iter().find(|guard| {
-                                guard.static_selection.as_deref() != Some("selected")
-                                    && !branch_selections.contains_key(&guard.controller_id)
-                            }) {
-                                unresolved.insert(guard.controller_id.clone());
+                if completion {
+                    if !edge_is_active(edge,branch_selections){continue;}
+                    if edge.reason.is_some(){return Err(format!("unproved module demand edge: {source}"));}
+                    if edge.module_completion==Some(ModuleCompletionDependency::SnapshotReader){completion_wait_indices.push(entry.edge_index);}
+                    continue;
+                }
+                let guards=if edge.requiredness.as_deref()==Some("conditional"){
+                    edge.activation.as_ref().map(|a|a.guards.as_slice()).unwrap_or(&[])
+                }else{&[]};
+                if guards.iter().any(|guard|guard.static_selection.as_deref()==Some("unselected")||
+                    (guard.static_selection.as_deref()!=Some("selected")&&branch_selections.get(&guard.controller_id).is_some_and(|branch|branch!=&guard.branch))){continue;}
+                let default_alternative=vec![Vec::new()];
+                let mut local_indices=HashMap::new();
+                let mut local_controllers=HashSet::new();
+                let mut follows=false;
+                for requirements in edge.demand_index_alternatives.as_ref().unwrap_or(&default_alternative){
+                    if requirements.iter().any(|r|r.incompatible(branch_selections)){continue;}
+                    let mut pending=false;
+                    for position in 0..=guards.len(){
+                        if let Some(requirement)=requirements.iter().find(|r|r.after_guard_count.unwrap_or(guards.len())<=position&&r.selector.selected(branch_selections).is_none()){
+                            local_indices.insert(requirement.selector.id.clone(),Arc::clone(&requirement.selector));pending=true;break;
+                        }
+                        if let Some(guard)=guards.get(position){
+                            if guard.static_selection.as_deref()!=Some("selected")&&!branch_selections.contains_key(&guard.controller_id){
+                                local_controllers.insert(guard.controller_id.clone());pending=true;break;
                             }
                         }
                     }
-                    continue;
+                    if !pending{follows=true;break;}
                 }
-                if edge.reason.is_some() {
-                    return Err(format!("unproved module demand edge: {source}"));
-                }
-                if completion {
-                    if edge.module_completion == Some(ModuleCompletionDependency::SnapshotReader) {
-                        completion_wait_indices.push(entry.edge_index);
-                    }
-                    continue;
+                if !follows{pending_indices.extend(local_indices);unresolved.extend(local_controllers);continue;}
+                if edge.reason.is_some(){return Err(format!("unproved module demand edge: {source}"));}
+                for request in &edge.generated_occurrence_demands {
+                    if request.requirements.iter().any(|r|r.incompatible(branch_selections)||r.selector.selected(branch_selections).is_none()){continue;}
+                    let Some(ordinal)=request.selector.selected(branch_selections) else {
+                        pending_indices.insert(request.selector.id.clone(),Arc::clone(&request.selector));continue;
+                    };
+                    let template_stage=format!("geometry-stage:{}\0*\0{}",request.template_element_id,request.stage_path.join("."));
+                    if !self.geometry_prerequisite_index_by_key.contains_key(&template_stage){return Err(format!("unproved generated template stage: {template_stage}"));}
+                    generated_occurrences.insert(SelectedGeneratedOccurrence{template_element_id:request.template_element_id.clone(),
+                        stage_path:request.stage_path.clone(),ordinal,generation_endpoint_id:endpoint_key(&edge.to)});
+                    if endpoint_ids.insert(template_stage.clone()){queue.push(template_stage);}
                 }
                 let target = endpoint_key(&edge.to);
                 if endpoint_ids.insert(target.clone()) {
@@ -856,7 +993,7 @@ impl ConditionalDependencyGraph {
         Ok(ModuleDemandProjection {
             endpoint_ids,
             completion_wait_indices,
-            pending_controller_ids,
+            pending_controller_ids,pending_indices,generated_occurrences,
         })
     }
 
@@ -2650,6 +2787,7 @@ mod tests {
             required_edge(endpoint("element", "a", "A"), endpoint("element", "b", "B")),
             ConditionalDependencyEdge {
                 module_completion: None,
+                demand_index_alternatives:None, generated_occurrence_demands:Vec::new(),
                 reason: None,
                 from: endpoint("element", "b", "B"),
                 to: endpoint("element", "a", "A"),
@@ -2976,6 +3114,7 @@ mod tests {
     ) -> ConditionalDependencyEdge {
         ConditionalDependencyEdge {
             module_completion: None,
+                demand_index_alternatives:None, generated_occurrence_demands:Vec::new(),
             reason: None,
             from,
             to,
@@ -2992,6 +3131,7 @@ mod tests {
     ) -> ConditionalDependencyEdge {
         ConditionalDependencyEdge {
             module_completion: None,
+                demand_index_alternatives:None, generated_occurrence_demands:Vec::new(),
             reason: None,
             from,
             to,
@@ -3161,6 +3301,7 @@ mod tests {
             |from_id: &str, to_id: &str, guards: Vec<ConditionalDependencyGuard>| {
                 ConditionalDependencyEdge {
                     module_completion: None,
+                demand_index_alternatives:None, generated_occurrence_demands:Vec::new(),
                     reason: None,
                     from: endpoint("geometry-value", from_id, from_id),
                     to: endpoint("binding", to_id, to_id),
@@ -3544,6 +3685,7 @@ mod tests {
     fn forwarded_activation_keeps_controller_prerequisites_at_its_producer() {
         let conditional = |from| ConditionalDependencyEdge {
             module_completion: None,
+                demand_index_alternatives:None, generated_occurrence_demands:Vec::new(),
             reason: None,
             from,
             to: endpoint("binding", "selected", "selected"),
@@ -3602,6 +3744,7 @@ mod tests {
             ),
             ConditionalDependencyEdge {
                 module_completion: None,
+                demand_index_alternatives:None, generated_occurrence_demands:Vec::new(),
                 reason: None,
                 from: endpoint("geometry-value", "chosen", "chosen"),
                 to: endpoint("binding", "nestedFlag", "nested flag"),
@@ -3812,6 +3955,7 @@ mod tests {
         let conditional_graph =
             ConditionalDependencyGraph::from_edges(vec![ConditionalDependencyEdge {
                 module_completion: None,
+                demand_index_alternatives:None, generated_occurrence_demands:Vec::new(),
                 reason: None,
                 from: endpoint("binding", outer, "Outer.Forwarded"),
                 to: endpoint("binding", child, "Nested.Value"),

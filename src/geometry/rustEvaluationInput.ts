@@ -6,7 +6,7 @@ import { isScalarInspectionSelector } from "../scalars/scalarInspection";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import type { CadElement, DrawingModifierDefinition, ElementId } from "../types/geometry";
 import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator";
-import { moduleDemandWireFor, type ModuleDemandWire, type TypedScalarExpression, type TypedDependencyGraph } from "@nuinuicad/nui-language";
+import { moduleDemandWireFor,moduleGeneratedIndexSelector, type ModuleDemandWire, type TypedScalarExpression, type TypedDependencyGraph } from "@nuinuicad/nui-language";
 import { buildRustBindingMutationPayload, type RustBindingMutationPayload } from "./bindingVersionPayload";
 import type { EvaluateElementsOptions } from "./evaluate";
 import type { PropertyBindingRuntimeEntry } from "./propertyBindingRuntime";
@@ -206,8 +206,14 @@ export const buildRustEvaluationInput = (
             numericBindings: options.numericBindingEntries ?? [],
             ...(options.typedDependencyGraph
               ? { conditionalDependencyGraph: { edges: moduleDemand
-                  ? options.typedDependencyGraph.edges.map(edge => edge.moduleCompletion === undefined
-                    ? edge : { ...edge, moduleCompletion: edge.moduleCompletion })
+                  ? options.typedDependencyGraph.edges.map(edge=>({
+                    ...edge,
+                    ...(edge.moduleCompletion?{moduleCompletion:edge.moduleCompletion}:{}),
+                    ...(edge.demandIndexAlternatives?{demandIndexAlternatives:edge.demandIndexAlternatives}:{}),
+                    ...(edge.generatedOccurrenceDemands?{generatedOccurrenceDemands:edge.generatedOccurrenceDemands.map(request=>({
+                      ...request,selector:moduleGeneratedIndexSelector(edge,request)
+                    }))}:{}),
+                  }))
                   : options.typedDependencyGraph.edges, ...(moduleDemand?{moduleDemand}:{}) } }
               : {})
           }

@@ -17,6 +17,7 @@ use crate::evaluation::text_evaluator::TextIterationNumber;
 use crate::evaluation::types::element_name;
 
 pub(super) struct GenericForGroupRuntime<'a> {
+    module_demand:Option<&'a super::module_demand::ModuleDemandExecution>,
     dependency_graph: Option<&'a ConditionalDependencyGraph>,
     branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
@@ -59,6 +60,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
+            module_demand:None,
             dependency_graph,
             branch_selections,
             original_elements,
@@ -78,6 +80,10 @@ impl<'a> GenericForGroupRuntime<'a> {
             visibility_admissions,
             record_fields: Vec::new(),
         }
+    }
+
+    pub(super) fn with_module_demand(mut self,demand:Option<&'a super::module_demand::ModuleDemandExecution>)->Self{
+        self.module_demand=demand;self
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -348,6 +354,9 @@ impl<'a> GenericForGroupRuntime<'a> {
             };
             for (generated_element, template_id) in generated {
                 if !owned_template_ids.contains(&template_id) {
+                    continue;
+                }
+                if self.module_demand.is_some_and(|demand|!demand.allows_generated(&template_for_group_id,&template_id,iteration_index)){
                     continue;
                 }
                 let error_start = state.errors.len();
@@ -704,6 +713,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     self.condition_inactive_ids,
                     self.visibility_admissions.as_deref_mut(),
                 )
+                .with_module_demand(self.module_demand)
                 .with_generic_ancestor_bindings(
                     ancestor_iteration_variables,
                     ancestor_iteration_binding_ids,

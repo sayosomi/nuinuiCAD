@@ -1,6 +1,6 @@
 import {
-  geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,typedDependencyEndpointId,
-  type ModuleDemandProjection,type TypedDependencyEdge
+  geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,typedDependencyEndpointId,typedGeometryStageEndpointId,
+  type ModuleDemandProjection,type TypedDependencyEdge,type ModuleDemandIndex
 } from "@nuinuicad/nui-language";
 import type { CadElement,ElementId } from "../types/geometry";
 import type { EvaluateElementsOptions } from "./evaluate";
@@ -35,32 +35,54 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     if([...paths.values()].some(path=>startsWith(entry.occurrence.instancePath,path)))valuePaths.set(key,entry.occurrence.instancePath);
     else if(!entry.lazy)ordinaryValueRoots.push(key);
   }
-  const ordinaryBindingRoots:string[]=[];
+  const ordinaryBindingRoots:Array<{key:string;controls:readonly {owner:ElementId;branch:"then"|"else"}[]}>=[];
+  const groupsByOwner=new Map([...(options.conditionalOwnerStatementIdByElementId??[]),
+    ...(options.moduleConditionalOwnerStatementIdByElementId??[])].map(([element,owner])=>[owner,element]));
   const versionByBinding=new Map<string,string>();
   for(const version of options.bindingVersions?.versions??[]){
     const key=`binding:${version.bindingId}`,versionId=`version:${version.id}`;
     knownLeaves.add(key);knownLeaves.add(versionId);
     versionByBinding.set(versionId,version.bindingId);
-    if(!sparseBindings.has(version.bindingId))ordinaryBindingRoots.push(key);
+    if(!sparseBindings.has(version.bindingId)){
+      const controls:Array<{owner:ElementId;branch:"then"|"else"}>=[];
+      for(const control of version.control.ownerChain){
+        if(control.kind==="forGroup")break;
+        const owner=groupsByOwner.get(control.ownerStatementId);
+        if(owner)controls.push({owner,branch:control.branch});
+      }
+      ordinaryBindingRoots.push({key,controls});
+    }
   }
   if(!options.bindingVersions?.requiresExecutionOrdering)for(const statement of options.scalarProgram?.statements??[]){
     const key=`binding:${statement.bindingId}`;knownLeaves.add(key);
-    if(!sparseBindings.has(statement.bindingId)&&!statement.iterationOwnerBindingId)ordinaryBindingRoots.push(key);
+    if(!sparseBindings.has(statement.bindingId)&&!statement.iterationOwnerBindingId)ordinaryBindingRoots.push({key,controls:[]});
   }
   let projection:Projection|undefined;
+  const indexSelections=new Map<string,number>();
+  let previousIndices=new Map<string,number>();
+  const selectedOrdinal=(selector:ModuleDemandIndex)=>selector.expression.kind==="numberLiteral"?selector.expression.value:indexSelections.get(selector.id);
+  const pendingIndexSource=(source:string)=>[...(projection?.pendingIndices.values()??[])].some(index=>index.sourceEndpointId===source);
+  const recordIndex=(selector:ModuleDemandIndex,value:number)=>{
+    if(indexSelections.has(selector.id)||!Number.isSafeInteger(value)||value<0||
+      (selector.target.kind==="collection"&&selector.target.length!==null&&value>=selector.target.length))return false;
+    indexSelections.set(selector.id,value);return true;
+  };
   let requestedInstances=new Set<ElementId>(),requiredBindingIds=new Set<string>();
+  let frameDemands=new Map<ElementId,Map<number,Set<string>>>();
   let prevGroups=new Map<ElementId,"then"|"else"|null>(),prevBranches=new Map<string,string>();
   const endpointDemanded=(key:string)=>projection?.endpointIds.has(key)===true;
   const demandedBindings=()=>{
     const ids=new Set([...sparseBindings].filter(id=>endpointDemanded(`binding:${id}`)));
     for(const [version,id] of versionByBinding)if(sparseBindings.has(id)&&endpointDemanded(version))ids.add(id);
+    for(const id of ids)if(pendingIndexSource(`binding:${id}`))ids.delete(id);
     return ids;
   };
   const refresh=(elements:readonly CadElement[],evaluated:ReadonlySet<ElementId>,templates:ReadonlySet<ElementId>,
     groups:ReadonlyMap<ElementId,"then"|"else"|null>,branches:ReadonlyMap<string,string>,
     active:(element:CadElement)=>boolean):boolean=>{
-    if(projection&&sameMap(prevGroups,groups)&&sameMap(prevBranches,branches))return false;
-    const seedSet=new Set([...ordinaryBindingRoots,...ordinaryValueRoots]);
+    if(projection&&sameMap(prevGroups,groups)&&sameMap(prevBranches,branches)&&sameMap(previousIndices,indexSelections))return false;
+    const seedSet=new Set([...ordinaryBindingRoots.filter(root=>root.controls.every(({owner,branch})=>groups.get(owner)===branch))
+      .map(root=>root.key),...ordinaryValueRoots]);
     const activeOrdinary=new Set<ElementId>();
     for(const element of elements){
       const key=`element:${element.id}`;knownLeaves.add(key);
@@ -69,9 +91,27 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     }
     for(const edge of graph.edges)if(edge.from.kind==="style-property"&&activeOrdinary.has(edge.from.ownerId))
       seedSet.add(typedDependencyEndpointId(edge.from));
-    const result=projectModuleDemand(graph,snapshots,roots,[...seedSet],branches,new Map(),knownLeaves);
-    prevBranches=new Map(branches);prevGroups=new Map(groups);
+    const result=projectModuleDemand(graph,snapshots,roots,[...seedSet],branches,indexSelections,knownLeaves);
+    prevBranches=new Map(branches);prevGroups=new Map(groups);previousIndices=new Map(indexSelections);
     if(result.status!=="projected"){projection=undefined;requestedInstances.clear();throw Error(`Unproved Module demand: ${result.status}`);}
+    frameDemands=new Map();
+    const byId=new Map(elements.map(element=>[element.id,element]));
+    for(const request of result.generatedOccurrenceDemands){
+      if(!request.generationEndpointId.startsWith("element:"))continue;
+      const owner=request.generationEndpointId.slice("element:".length);
+      let current=byId.get(request.templateElementId)?.parentGroupId,nested=false;
+      const visited=new Set<string>();
+      while(current&&current!==owner){
+        if(visited.has(current)||byId.get(current)?.type==="forGroup"){nested=true;break;}
+        visited.add(current);current=byId.get(current)?.parentGroupId;
+      }
+      if(nested||current!==owner)continue;
+      const frame=projectModuleDemand(graph,snapshots,roots,[typedGeometryStageEndpointId(request.templateElementId,request.stagePath)],branches,indexSelections,knownLeaves);
+      if(frame.status!=="projected")throw Error(`Unproved generated Module frame: ${frame.status}`);
+      const frames=frameDemands.get(owner)??new Map<number,Set<string>>();
+      frames.set(request.selectedIndex,new Set([...(frames.get(request.selectedIndex)??[]),...frame.endpointIds]));
+      frameDemands.set(owner,frames);
+    }
     projection=result;
     requestedInstances=new Set(result.completionWaits.map(edge=>edge.to.id.slice("module-occurrence:".length)));
     const neededBindings=demandedBindings();requiredBindingIds=neededBindings;
@@ -88,9 +128,16 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions)=>{
     sparseInstanceIds:sparse,sparseBindingIds:sparseBindings,demandedBindings,refresh,
     requestsInstance:(id:ElementId)=>!sparse.has(id)||requestedInstances.has(id),
     allowsElement:(id:ElementId)=>!sparseElements.has(id)||sparse.has(id)||endpointDemanded(`element:${id}`),
-    allowsGeometryValue:(entry:GeometryValueEntry)=>!valuePaths.has(valueEndpoint(entry))||endpointDemanded(valueEndpoint(entry)),
+    frameDemands:(owner:ElementId)=>frameDemands.get(owner),
+    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number)=>frameDemands.has(owner)?
+      frameDemands.get(owner)!.get(ordinal)?.has(`element:${template}`)===true:
+      !sparseElements.has(template)||sparse.has(template)||endpointDemanded(`element:${template}`),
+    allowsGeometryValue:(entry:GeometryValueEntry)=>(!valuePaths.has(valueEndpoint(entry))||endpointDemanded(valueEndpoint(entry)))&&!pendingIndexSource(valueEndpoint(entry)),
     allowsBinding:(id:string)=>!sparseBindings.has(id)||requiredBindingIds.has(id),
-    allowsEdge:(edge:TypedDependencyEdge)=>!projection||projection.endpointIds.has(typedDependencyEndpointId(edge.to))||projection.completionWaits.includes(edge),
-    allowsController:(id:string,source:string)=>projection?.pendingControllerIds.has(id)||endpointDemanded(source)
+    pendingIndices:()=>[...(projection?.pendingIndices.values()??[])],recordIndex,
+    allowsEdge:(edge:TypedDependencyEdge)=>!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
+      alternative.every(({selector,ordinal})=>selectedOrdinal(selector)!==undefined&&(ordinal===undefined||selectedOrdinal(selector)===ordinal))),
+    allowsController:(id:string,source:string)=>projection?.pendingControllerIds.has(id)||
+      (!pendingIndexSource(source)&&!valuePaths.has(source)&&!sparseBindings.has(source.replace(/^binding:/,""))&&endpointDemanded(source))
   };
 };
