@@ -638,3 +638,48 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },undefined,undefined,lib,undefined,native?{nativeTransition:true}:undefined);
     },60000);
 });
+
+it.each(["saved graph","local argument"] as const)("#2949 registered display and Step share source argument ownership across Undo/Redo (%s)",async(mode)=>{
+ const local=mode==="local argument";
+ const source=local?["nui 1","point Twin = coordinate(x: 3, y: 4)","point Target = coordinate(x: 3(step: 2), y: 4)","line Follow = segment(start: Target, end: (20, 0))"].join("\n"):["nui 1",'import "./lib.nui" as lib',"instance Other = lib::Mark()",
+ "const Twin: number = 3","const Size: number = 3(step: 2)","point Target = coordinate(x: Size, y: 4)",
+ "line Follow = segment(start: Target, end: (20, 0))"].join("\n");
+ const fixed=source.replace("3(step: 2)","5(step: 2)");
+ await setupNative(source,source.indexOf("3(step"),"3",async({doc,editor,panel,host,patches,currentCompleted,undo,redo})=>{
+   const {commandHandlerFor}=await import("./extensionTestFixture");
+   panel.active=false;
+   mocks.activeTextEditor=editor;
+   mocks.activeTabInput=new mocks.TabInputText(doc.uri);
+   const pickers:Array<{items:readonly vscode.QuickPickItem[]}>=[];
+   mocks.createEvaluationResultPicker=()=>{
+     const picker={items:[] as readonly vscode.QuickPickItem[],show:vi.fn(),hide:vi.fn(),dispose:vi.fn(),
+       onDidAccept:()=>({dispose:()=>{}}),onDidHide:()=>({dispose:()=>{}})};
+     pickers.push(picker);return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
+   };
+   const select=(offset:number)=>{
+     const p=doc.positionAt(offset);
+     Object.assign(editor.selection,{anchor:p,active:p,start:p,end:p,isEmpty:true});
+     editor.selections=[editor.selection];
+   };
+   const show=async(text:string,value:number)=>{
+     if(local){
+       const native=doc as unknown as vscode.TextDocument;
+       await vi.waitFor(()=>expect(host.diagnosticsStateFor(native)).toMatchObject({status:"current",documentVersion:doc.version}));
+     }else await currentCompleted(text);
+     select(local?text.lastIndexOf("Target"):text.indexOf("Size: number"));
+     const edits=patches.length;
+     await commandHandlerFor("nuinuiCAD.showEvaluationResult")!();
+     expect(pickers.at(-1)?.items.map(item=>item.label),JSON.stringify(pickers.at(-1)?.items)).toContain(local?`(${value}, 4)`:String(value));
+     expect(doc.getText()).toBe(text);
+     expect(patches).toHaveLength(edits);
+   };
+   await show(source,3);
+   select(source.indexOf("3(step"));
+   await commandHandlerFor("nuinuiCAD.stepSourceValueForward")!();
+   expect(doc.getText()).toBe(fixed);
+   expect(patches).toEqual([{from:source.indexOf("3(step"),to:source.indexOf("3(step")+1,text:"5"}]);
+   await show(fixed,5);
+   await undo();await show(source,3);
+   await redo();await show(fixed,5);
+ },undefined,undefined,undefined,undefined,{namespaceTransition:true});
+});

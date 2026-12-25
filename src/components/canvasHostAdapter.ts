@@ -80,6 +80,7 @@ export type CanvasPointDragAction = {
   commitMode: CanvasCommitMode;
   baseElements: CadElement[];
   baseEvaluation?: EvaluationResult;
+  dragCompiledDocument?: CompiledDslDocument;
 };
 
 export type CanvasBezierHandleDragAction = {

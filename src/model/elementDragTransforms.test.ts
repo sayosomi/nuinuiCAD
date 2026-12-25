@@ -557,3 +557,23 @@ describe("elementDragTransforms", () => {
     ).toBeNull();
   });
 });
+
+it("#2949 uses the exact selected source stage during a polar drag",()=>{
+  const elements:CadElement[]=[
+    {id:"Base",name:"Base",type:"freePoint",activity:"visible",x:0,y:0},
+    {id:"Target",name:"Target",type:"polarOffsetPoint",activity:"visible",
+      fromPoint:{mode:"reference",pointId:"Base",stagePath:["base"]},angleDeg:0,distance:3}
+  ];
+  const evaluation=evaluateElements(elements);
+  const base=evaluation.computedGeometry.get("Base");
+  expect(base?.kind).toBe("point");
+  if(base?.kind!=="point")throw Error("missing base");
+  const final=new Map(evaluation.computedGeometry);
+  final.set("Base",{...base,x:10});
+  const frame={...evaluation,computedGeometry:final,preMutationGeometry:new Map([["Base",base]])};
+  const moved=movePointElementByDeltaInElements(elements,"Target",{dx:1,dy:0,baseEvaluation:frame});
+  expect(moved?.find(row=>row.id==="Target")).toMatchObject({type:"polarOffsetPoint",distance:4,angleDeg:0});
+  const forged={...frame,preMutationGeometry:new Map([["Base",{...base,elementId:"Other"}]])};
+  const rejected=movePointElementByDeltaInElements(elements,"Target",{dx:1,dy:0,baseEvaluation:forged});
+  expect(rejected).toBeNull();
+});

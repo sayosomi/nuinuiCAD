@@ -1,5 +1,6 @@
+import { runtimeDrawableAtStage } from "./runtimeDrawablePublication";
 import type { DslDirectConstructionEvaluationResultTarget, DslOrdinaryLineOperandEvaluationResultTarget, DslMaterializedLinearOperandEvaluationResultTarget, DslMaterializedPointOperandEvaluationResultTarget, DslSegmentPointOperandEvaluationResultTarget } from "@nuinuicad/nui-language";
-import { geometryValueOccurrenceKey, transformationStageKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressionsRuntime";
 import type { ComputedGeometry, ComputedGeometryValueArcLine, ComputedGeometryValueLine, ComputedGeometryValuePolyline, EvaluationResult } from "./evaluationTypes";
 
@@ -133,7 +134,7 @@ const validatedRows = (cells: readonly ProjectionCell[]): DrawableResultRow[] | 
 const currentEvaluatedDrawable = (
   evaluation: EvaluationResult, elementId: string, allowedKinds: readonly DslDrawableEvaluationPublicationKind[]
 ): ComputedGeometry | null => {
-  const geometry = evaluation.computedGeometry.get(elementId);
+  const geometry = runtimeDrawableAtStage(evaluation,elementId);
   return geometry && geometry.elementId === elementId && allowedKinds.includes(geometry.kind) &&
     evaluation.evaluatedElementIds?.has(elementId) && evaluation.effectiveEnabledElementIds?.has(elementId) &&
     evaluation.conditionInactiveElementIds && !evaluation.conditionInactiveElementIds.has(elementId)
@@ -168,7 +169,7 @@ export const directConstructionEvaluationResultRows = (
 ): readonly DrawableResultRow[] | null => {
   const { elementId, allowedKinds } = target;
   if (!currentDrawable(evaluation, elementId, allowedKinds)) return null;
-  const construction = evaluation.preMutationGeometry?.get(elementId);
+  const construction = runtimeDrawableAtStage(evaluation,elementId,["base"]);
   return construction?.elementId === elementId && allowedKinds.some(kind => kind === construction.kind)
     ? rowsForDrawablePublication(construction) : null;
 };
@@ -191,7 +192,7 @@ const drawablePointOperandRows = (evaluation: EvaluationResult, elementId: strin
 
 const successfulPointConstruction = (evaluation: EvaluationResult, elementId: string): boolean => {
   if (!currentDrawable(evaluation, elementId, ["point"])) return false;
-  const terminal = evaluation.preMutationGeometry?.get(elementId);
+  const terminal = runtimeDrawableAtStage(evaluation,elementId,["base"]);
   return terminal?.kind === "point" && terminal.elementId === elementId &&
     Number.isFinite(terminal.x) && Number.isFinite(terminal.y);
 };
@@ -217,7 +218,7 @@ const otherConstructionPointOperandRows = (
     if (!currentEvaluatedDrawable(evaluation, elementId, ["point"]) ||
         evaluation.errors.length > maximumErrors ||
         evaluation.errors.some(error => error.elementId === elementId || error.elementId === pointId)) return null;
-    const terminal = evaluation.preMutationGeometry?.get(elementId);
+    const terminal = runtimeDrawableAtStage(evaluation,elementId,["base"]);
     if (terminal?.kind !== "point" || terminal.elementId !== elementId ||
         !Number.isFinite(terminal.x) || !Number.isFinite(terminal.y)) return null;
     // This terminal proves mandatory slot resolution, not the operand's coordinates.
@@ -228,7 +229,7 @@ const otherConstructionPointOperandRows = (
   }
   const kind = consumerForm === "polar" ? "line" : consumerForm === "arc" ? "arcLine" : "bezierCurve";
   if (!currentEvaluatedDrawable(evaluation, elementId, [kind])) return null;
-  const construction = evaluation.preMutationGeometry?.get(elementId);
+  const construction = runtimeDrawableAtStage(evaluation,elementId,["base"]);
   if (construction?.elementId !== elementId || construction.kind !== kind) return null;
   if (consumerForm === "polar" && construction.kind === "line") {
     // A polar line's nested start is synthetic, distinct from its source ID.
@@ -258,12 +259,7 @@ const evaluatedSourceEndpoint = (
   const { sourceId, pointKey, stagePath } = derived;
   const current = currentDrawable(evaluation, sourceId, ["line"]);
   if (current?.kind !== "line") return null;
-  const stage = stagePath[0];
-  const publication = stage === "final" ? current
-    : stage === "base" ? evaluation.preMutationGeometry?.get(sourceId)
-    : /^\$prefix:(0|[1-9]\d*)$/.test(stage) ? evaluation.transformationStageGeometry?.get(
-      transformationStageKey(sourceId, undefined, stagePath)
-    ) : undefined;
+  const publication=runtimeDrawableAtStage(evaluation,sourceId,stagePath);
   if (publication?.kind !== "line" || publication.elementId !== sourceId) return null;
   const point = publication[pointKey];
   return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
@@ -287,7 +283,7 @@ export const segmentPointOperandEvaluationResultRows = (
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
     if (endpoint === "from") return successfulPointConstruction(evaluation, elementId) ? pointRows(point.x, point.y) : null;
     if (!currentDrawable(evaluation, elementId, ["line"])) return null;
-    const terminal = evaluation.preMutationGeometry?.get(elementId);
+    const terminal = runtimeDrawableAtStage(evaluation,elementId,["base"]);
     if (terminal?.kind !== "line" || terminal.elementId !== elementId ||
         (endpoint === "start" ? terminal.startPointId : terminal.endPointId) !== null) return null;
     const input = terminal[endpoint];
@@ -297,7 +293,7 @@ export const segmentPointOperandEvaluationResultRows = (
   if (target.consumerForm) return otherConstructionPointOperandRows(evaluation, target);
   const { elementId, endpoint, pointId, occurrence, derived } = target;
   if (!currentEvaluatedDrawable(evaluation, elementId, ["line"])) return null;
-  const constructed = evaluation.preMutationGeometry?.get(elementId);
+  const constructed = runtimeDrawableAtStage(evaluation,elementId,["base"]);
   if (constructed?.elementId !== elementId || constructed.kind !== "line") return null;
   const inputId = endpoint === "start" ? constructed.startPointId : constructed.endPointId;
   const input = constructed[endpoint];
@@ -356,7 +352,7 @@ export const materializedPointOperandEvaluationResultRows = (
   const final = currentDrawable(evaluation, target.elementId, ["point"]);
   if (final?.kind !== "point" || !Number.isFinite(final.x) || !Number.isFinite(final.y)) return null;
   if (target.role !== "construction") return immutablePointEvaluationResultRows(evaluation, target.occurrence);
-  const point = evaluation.preMutationGeometry?.get(target.elementId);
+  const point = runtimeDrawableAtStage(evaluation,target.elementId,["base"]);
   return point?.kind === "point" && point.elementId === target.elementId &&
     Number.isFinite(point.x) && Number.isFinite(point.y) ? pointRows(point.x, point.y) : null;
 };
@@ -391,7 +387,7 @@ export const materializedLinearOperandEvaluationResultRows = (
 ): readonly DrawableResultRow[] | null => {
   const { elementId, role, source } = target;
   if (!currentDrawable(evaluation, elementId, pathPublicationKinds)) return null;
-  const construction = evaluation.preMutationGeometry?.get(elementId);
+  const construction = runtimeDrawableAtStage(evaluation,elementId,["base"]);
   if (!construction || construction.elementId !== elementId || !isPathPublication(construction)) return null;
   if (source.kind === "drawable") {
     if (!source.elementId || source.elementId === elementId || source.stagePath.length !== 1) return null;
@@ -400,9 +396,7 @@ export const materializedLinearOperandEvaluationResultRows = (
     const stage = source.stagePath[0]!;
     if (stage !== "base" && stage !== "final") {
       if (!/^\$prefix:\d+$/.test(stage)) return null;
-      const publication = evaluation.transformationStageGeometry?.get(
-        transformationStageKey(source.elementId, undefined, source.stagePath)
-      );
+      const publication=runtimeDrawableAtStage(evaluation,source.elementId,source.stagePath);
       if (!publication || !isPathPublication(publication) || publication.kind !== construction.kind ||
           publication.elementId !== source.elementId ||
           !sameProjectedRows(rows, projectedRows(publication))) return null;

@@ -1,6 +1,5 @@
-import { resolveParameterValueSpan } from "../dsl/dslParameterSpans";
+import { currentRuntimeSourceValueOwnersFor } from "../dsl/dslSourceValueArgumentAuthority";
 import { authoredNumericLiteralParts } from "../dsl/dslNumericLiteralMetadata";
-import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import { argNameForParameter, constructionFor } from "../dsl/dslConstructions";
 import type { CompiledDslDocument, DslDocumentData, StatementInfo } from "../dsl/dslDocument";
 import type { DslStatement } from "../dsl/dslTypes";
@@ -462,14 +461,11 @@ const parameterEditFor = (
   return { status: "ready", edit: { from: segment.from, to: segment.to, replacement } };
 };
 
-const knotParameterSite = (compiled: CompiledDslDocument, source: DslStatement, element: CadElement, key: string) => {
-  const logical = compiled.spans.logicalStatementByRangeFrom.get(source.documentRange.from)?.logicalText;
-  const editable = logical?.slice(source.keywordSpan.start);
-  const span = editable ? resolveParameterValueSpan(editable, { ...element, name: source.name }, key, { committedLineText: editable }) : null;
-  if (!span || !logical) return null;
-  const shifted = { start: span.start + source.keywordSpan.start, end: span.end + source.keywordSpan.start };
-  const physical = singlePhysicalSegment(exactPhysicalSpan(compiled.spans, source, shifted));
-  return physical ? { ...physical, authoredValue: logical.slice(shifted.start, shifted.end) } : null;
+const knotParameterSite=(compiled:CompiledDslDocument,source:DslStatement,element:CadElement,key:string)=>{
+  const current=currentRuntimeSourceValueOwnersFor(compiled)(element);
+  const slot=current?.argument.statement===source?current.argument.byParameter(key):null;
+  const physical=slot?.segments.length===1?slot.segments[0]:undefined;
+  return physical?{...physical,authoredValue:compiled.spans.sourceMap.source.slice(physical.from,physical.to)}:null;
 };
 
 /** Check the existing Source owner and authored numeric sites without
@@ -480,37 +476,30 @@ export const geometryDragSourceProofFor = (
   route: "root" | "module"
 ) => {
   if (route === "root") return rootGeometryDragSourceProofFor(compiled);
-  const map = compiled.statementMap;
-  const sourceMap = compiled.spans.sourceMap;
-  const runtimeContext = compiled.moduleRuntimeContext;
-  const ownerDocument = map && map.sourceRevision === sourceMap.sourceRevision ? { ...compiled, statementMap: map } : null;
-  return (element: CadElement, parameterKeys: readonly string[]): boolean => {
-    if (!ownerDocument || !parameterKeys.length) return false;
-    const owner = sourceOwnerForRuntimeElementId(ownerDocument, element.id);
-    if (!owner || owner.kind === "moduleInstance" || owner.source?.kind === "dependency-saved" ||
-        (runtimeContext && owner.sourceDocumentId !== undefined && owner.sourceDocumentId !== runtimeContext.rootDocumentId)) return false;
-    const source = compiled.statements[owner.sourceStatementIndex];
-    if (source?.kind !== "element" || source.sourceRevision !== sourceMap.sourceRevision) return false;
-    return parameterKeys.every(key => {
-      const definition = findParameterDefinition(element, key);
-      if (definition?.kind !== "number") return false;
-      if (element.type === "bezierCurve" && key.startsWith("intermediate:")) {
-        const site = knotParameterSite(compiled, source, element, key);
-        return !!site && authoredNumericLiteralParts(site.authoredValue) !== null;
+  const sourceMap=compiled.spans.sourceMap;
+  const owners=currentRuntimeSourceValueOwnersFor(compiled);
+  return (element:CadElement,parameterKeys:readonly string[]):boolean=>{
+    if(!parameterKeys.length)return false;
+    const current=owners(element);
+    if(!current)return false;
+    const {argument}=current,source=argument.statement;
+    return parameterKeys.every(key=>{
+      if(argument.definitionFor(key)?.kind!=="number")return false;
+      if(element.type==="bezierCurve"&&key.startsWith("intermediate:")){
+        const slot=argument.byParameter(key);
+        const site=slot?.segments.length===1?slot.segments[0]:undefined;
+        return !!site&&authoredNumericLiteralParts(sourceMap.source.slice(site.from,site.to))!==null;
       }
-      const argumentName = sourceArgumentName(element, key);
-      if (!argumentName) return false;
-      const attributes = source.attrs.filter(candidate => candidate.key === argumentName);
-      if (attributes.length === 0) {
-        // The existing call owner must be able to express an omitted numeric
-        // argument; no assumed insertion site for a recovered statement.
-        return typeof argumentInsertionSite(sourceMap.source, source) !== "string";
-      }
-      if (attributes.length !== 1) return false;
-      const attribute = attributes[0]!;
-      if (attribute.physicalSpan?.sourceRevision !== sourceMap.sourceRevision ||
-          !singlePhysicalSegment(attribute.physicalSpan)) return false;
-      return authoredNumericLiteralParts(attribute.value) !== null;
+      const name=sourceArgumentName(element,key);
+      if(!name)return false;
+      const attributes=source.attrs.filter(candidate=>candidate.key===name);
+      if(attributes.length===0)return typeof argumentInsertionSite(sourceMap.source,source)!=="string";
+      if(attributes.length!==1)return false;
+      const attribute=attributes[0]!,slot=argument.byParameter(key);
+      const site=slot?.segments.length===1?slot.segments[0]:undefined;
+      if(!site||attribute.physicalSpan?.sourceRevision!==sourceMap.sourceRevision||
+        !singlePhysicalSegment(attribute.physicalSpan)||sourceMap.source.slice(site.from,site.to)!==attribute.value)return false;
+      return authoredNumericLiteralParts(attribute.value)!==null;
     });
   };
 };
@@ -522,18 +511,19 @@ export const lockedBezierStartLengthSourceProof = (compiled: CompiledDslDocument
   if (element.type !== "bezierCurve" || !compiled.moduleRuntimeContext?.valid || !compiled.statementMap) return null;
   const sourceMap = compiled.spans.sourceMap;
   if (compiled.statementMap.sourceRevision !== sourceMap.sourceRevision) return null;
-  const owner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, element.id);
-  if (owner?.kind !== "moduleBody" || owner.source?.kind !== "root-current" ||
-      owner.sourceDocumentId !== compiled.moduleRuntimeContext.rootDocumentId) return null;
-  const source = compiled.statements[owner.sourceStatementIndex];
-  if (source?.kind !== "element" || source.sourceRevision !== sourceMap.sourceRevision) return null;
-  const attribute = (name: string) => {
-    const attrs = source.attrs.filter(attr => attr.key === name);
-    if (attrs.length !== 1 || attrs[0]!.physicalSpan?.sourceRevision !== sourceMap.sourceRevision) return null;
-    const site = singlePhysicalSegment(attrs[0]!.physicalSpan);
-    return site && sourceMap.source.slice(site.from, site.to) === attrs[0]!.value ? { attr: attrs[0]!, site } : null;
+  const current=currentRuntimeSourceValueOwnersFor(compiled)(element);
+  const owner=current?.owner;
+  if(owner?.kind!=="moduleBody"||owner.source?.kind!=="root-current"||
+    owner.sourceDocumentId!==compiled.moduleRuntimeContext.rootDocumentId||!current)return null;
+  const {argument}=current;
+  const attribute=(parameterKey:string)=>{
+    const slot=argument.byParameter(parameterKey),site=slot?.segments.length===1?slot.segments[0]:undefined;
+    if(!slot||!site)return null;
+    const attrs=argument.statement.attrs.filter(attr=>attr.key===slot.target.key);
+    if(attrs.length!==1||attrs[0]!.physicalSpan?.sourceRevision!==sourceMap.sourceRevision)return null;
+    return sourceMap.source.slice(site.from,site.to)===attrs[0]!.value?{attr:attrs[0]!,site}:null;
   };
-  const angle = attribute("startAngle"), length = attribute("startLength");
+  const angle=attribute("startHandleAngleDeg"),length=attribute("startHandleLength");
   if (!angle || !length || authoredNumericLiteralParts(angle.attr.value)) return null;
   const literal = authoredNumericLiteralParts(length.attr.value);
   if (!literal || !Number.isFinite(Number(literal.raw))) return null;

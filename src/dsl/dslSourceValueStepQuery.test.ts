@@ -757,3 +757,25 @@ it("#2141 steps author-proven values at the exact terminal without consuming nei
   expect(intent(terminal("true") + 1).kind).not.toBe("edit");
   expect(intent(source.indexOf("(step")).kind).not.toBe("edit");
 });
+
+
+it("#2949 rejects a stale compiled Source even when the semantic wrapper claims the current revision and bytes",()=>{
+  const normalizedSource="nui 1\npoint P = coordinate(x: 10, y: 20)";
+  const old=compile(normalizedSource.replace("10","30"),11);
+  const at=normalizedSource.indexOf("10");
+  expect(queryDslSourceValueStep({source:{normalizedSource,sourceRevision:11},
+    semantic:{compiled:old,sourceText:normalizedSource,sourceRevision:11},
+    selections:[{start:at,end:at}],direction:1})).toBeNull();
+  const mismatched=compile(normalizedSource,10);
+  expect(queryDslSourceValueStep({source:{normalizedSource,sourceRevision:11},
+    semantic:{compiled:mismatched,sourceText:normalizedSource,sourceRevision:11},
+    selections:[{start:at,end:at}],direction:1})).toBeNull();
+});
+
+it("#2949 steps only the selected argument when both arguments have the same value",()=>{
+  const normalizedSource="nui 1\npoint P = coordinate(x: 8, y: 8) // keep";
+  const at=normalizedSource.lastIndexOf("8");
+  const out=queryDslSourceValueStep({source:{normalizedSource,sourceRevision:5},semantic:{compiled:compile(normalizedSource,5),sourceRevision:5},
+    selections:[{start:at,end:at}],direction:1});
+  expect(out?.edit).toEqual({from:at,to:at+1,expectedText:"8",newText:"9"});
+});

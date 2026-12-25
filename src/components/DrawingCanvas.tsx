@@ -25,6 +25,7 @@ import { pickRefForOption, pickRefKey } from "../model/pickReferences";
 import { matchingPickModeSessionForTargets, type PickModeSession } from "../model/pickModeSession";
 import {
   moveBezierHandleByDeltaInElements,
+  divisionDragAnchors,
   movePointElementByDeltaInElements,
   type BezierHandleRole as CommandBezierHandleRole
 } from "../model/elementDragTransforms";
@@ -33,11 +34,9 @@ import type {
   ComputedBezierCurve,
   ComputedBezierSegment,
   ElementId,
-  EvaluationResult,
-  PointAnchor
+  EvaluationResult
 } from "../types/geometry";
 import { divisionPointGeometryKernel, polarPointGeometryKernel } from "../geometry/geometryValueKernels";
-import { anchorReferenceElementId, resolveDerivedPoint } from "../model/pointAnchors";
 import { CanvasCandidateMenus } from "./CanvasCandidateMenus";
 import { candidateWheelDeltaFor, canvasCandidatePopupForWheel, canvasCandidatePopupScrollport, canvasCandidateWheelPixels } from "./canvasCandidateWheel";
 import { CanvasOverlay, type MirrorCopySelectionPath, type MirrorCopyPreviewLabel } from "./CanvasOverlay";
@@ -176,6 +175,7 @@ export type DrawingCanvasHandle = {
 type DragBase = {
   baseElements: CadElement[];
   baseEvaluation?: EvaluationResult;
+  dragCompiledDocument?: CanvasHostAdapter["compiledDocument"];
   visualBaseEvaluation: EvaluationResult;
   sourceRevision: number;
   compiledDocumentRevision: number;
@@ -391,14 +391,8 @@ const projectedPointForDrag = (action: CanvasPointDragAction) => {
     const next = movePointElementByDeltaInElements(baseElements, elementId, action)
       ?.find((candidate) => candidate.id === elementId);
     if (next?.type !== "divisionPoint" || typeof next.placement.value !== "number") return original;
-    const resolve = (anchor: PointAnchor) => {
-      const geometry = baseEvaluation.computedGeometry.get(anchorReferenceElementId(anchor) ?? "");
-      return anchor.mode === "derived"
-        ? resolveDerivedPoint(geometry, anchor.pointKey, new Map(baseElements.map((entry) => [entry.id, entry])))
-        : geometry?.kind === "point" ? geometry : null;
-    };
-    const start = resolve(next.startPoint);
-    const end = resolve(next.endPoint);
+    const anchors=divisionDragAnchors(next,baseElements,baseEvaluation,action.dragCompiledDocument);
+    const start=anchors?.start,end=anchors?.end;
     const point = start && end && divisionPointGeometryKernel(start, end, {
       kind: next.placement.kind,
       value: next.placement.value
@@ -1464,6 +1458,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     return {
       baseElements: state.elements,
       baseEvaluation: reusableDragEvaluation(state.elements),
+      dragCompiledDocument: hostAdapter.compiledDocument,
       visualBaseEvaluation: evaluation,
       sourceRevision: state.sourceRevision,
       compiledDocumentRevision: state.compiledDocumentRevision,
@@ -1713,6 +1708,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       dx: worldDelta.dx,
       dy: worldDelta.dy,
       mixedPolar: drag.mixedPolar,
+      dragCompiledDocument: drag.dragCompiledDocument,
       angleLocked: false,
       distanceLocked: false,
       commitMode: "preview",
@@ -3134,6 +3130,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           dx: worldDelta.dx,
           dy: worldDelta.dy,
           mixedPolar,
+          dragCompiledDocument: dragBase.dragCompiledDocument,
           angleLocked: false,
           distanceLocked: false,
           commitMode: "commit",
@@ -3455,6 +3452,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         dx: worldDelta.dx,
         dy: worldDelta.dy,
         mixedPolar: drag.mixedPolar,
+        dragCompiledDocument: drag.dragCompiledDocument,
         angleLocked: false,
         distanceLocked: false,
         commitMode: "commit",

@@ -1,3 +1,4 @@
+import { currentSourceValueOwnerAtIndex } from "./dslSourceValueArgumentAuthority";
 import { runtimeElementPublicationContract, type RuntimeDrawablePublicationKind } from "../model/runtimeElementPublication";
 import type { DslStatement } from "./dslTypes";
 import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
@@ -17,8 +18,6 @@ import type { ModuleDefinitionSemantic, ModuleGeometryReferenceSemantic, ModuleG
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
-import { getParameterDefinitions } from "../parameters/parameterDefinitions";
-import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
@@ -31,7 +30,7 @@ import { attributeValueSpan, transformationNumericInputs } from "../scalars/nume
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { isNumericExpression } from "../geometry/numericExpressions";
 import { isLineLikeElement, isPointElement } from "../model/pointAnchors";
-import { argNameForParameter, isGeometryDeclarationCategory } from "./dslConstructions";
+import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { indexedRecordValueCollectionIdFor, recordFieldCollectionValueIdFor, recordValueCollectionIdFor,
@@ -4027,27 +4026,29 @@ export const queryDslEvaluationResult = (
   };
 };
 
+const valueOwnerForDrawable=(compiled:CompiledDslDocument,index:number)=>
+  currentSourceValueOwnerAtIndex({normalizedSource:compiled.spans.sourceMap.source,
+    sourceRevision:compiled.spans.sourceMap.sourceRevision},compiled,index);
+type DrawableValueOwner=NonNullable<ReturnType<typeof valueOwnerForDrawable>>;
+
 // Only parser-owned named arguments can introduce a Source key target.
 const drawableArgumentKeyToken = (
-  compiled: CompiledDslDocument, index: number, key: DrawableNumericInspectionKey
+  compiled:CompiledDslDocument,index:number,key:DrawableNumericInspectionKey,
+  owner=valueOwnerForDrawable(compiled,index)
 ) => {
-  const statement = compiled.statements[index];
-  if (statement?.kind !== "element" || !statement.type) return null;
-  const name = argNameForParameter(statement.type, key);
-  if (!name) return null;
-  const arg = statement.payloadSpans[name];
-  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  if (!arg || !logical || statement.attrs.length > maxInspectionNodes) return null;
+  const slot=owner?.byParameter(key);
+  if(!owner||!slot||slot.target.source!=="arg")return null;
+  const {statement,logical}=owner,arg=slot.target,name=arg.key;
+  if(statement.attrs.length>maxInspectionNodes)return null;
   const matches = statement.attrs.filter(attr => attr.key === name);
   if (matches.length !== 1) return null;
   const attr = matches[0]!;
   const end = attr.keyStart + name.length;
   if (attr.valueStart !== arg.start || attr.valueEnd !== arg.end ||
       attr.keyStart < 0 || end >= arg.start || logical.logicalText.slice(attr.keyStart, end) !== name) return null;
-  const map = compiled.spans.sourceMap;
-  const physical = physicalSpanForLogicalRange(map, logical, { start: attr.keyStart, end });
-  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-  return token && map.source.slice(token.from, token.to) === name ? token : null;
+  const physical=owner.physical({start:attr.keyStart,end});
+  const token=physical?.length===1?physical[0]:undefined;
+  return token&&owner.source.normalizedSource.slice(token.from,token.to)===name?token:null;
 };
 
 /** Source-only proof for a single actual typed coordinate argument. */
@@ -4059,19 +4060,14 @@ export type DslDrawableNumericEvaluationResultTarget = {
 };
 
 const typedDrawableSlotFor = (
-  compiled: CompiledDslDocument, index: number, key: DrawableNumericInspectionKey, proveDrawable: DrawableProof
+  compiled: CompiledDslDocument, index: number, key: DrawableNumericInspectionKey, proveDrawable: DrawableProof,
+  owner=valueOwnerForDrawable(compiled,index)
 ) => {
-  const statement = compiled.statements[index];
-  const id = compiled.statementMap?.elementIdByStatementIndex.get(index);
-  const element = compiled.sourceElementsByStatementIndex.get(index);
-  if (statement?.kind !== "element" || !id || element?.id !== id || element.type !== statement.type ||
-      !acceptsDrawableNumericInspectionKey(element, key) || !proveDrawable(id) ||
-      !getParameterDefinitions(element).some(definition => definition.key === key && definition.kind === "number")) return null;
-  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  const argName = argNameForParameter(element.type, key);
-  const arg = argName ? statement.payloadSpans[argName] : undefined;
+  const slot=owner?.byParameter(key),id=owner?.runtimeId;
+  if(!owner||!slot||!id||!acceptsDrawableNumericInspectionKey(owner.element,key)||!proveDrawable(id)||slot.definition?.kind!=="number")return null;
+  const {logical}=owner,arg=slot.target;
   const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(index, key));
-  const value = getParameterValue(element, key);
+  const value = slot.value;
   const root = binding?.typedExpression;
   if (!logical || !arg || arg.start < 0 || arg.start >= arg.end || arg.end > logical.logicalText.length ||
       arg.end - arg.start > maxInspectionBytes || !root || root.type?.kind !== "number" ||
@@ -4121,13 +4117,13 @@ type DrawableCaretSite = NonNullable<ReturnType<typeof locateCaret>>;
 const sameToken = (a: { from: number; to: number }, b: { from: number; to: number }) =>
   a.from === b.from && a.to === b.to;
 
-const typedDrawableHits = (compiled: CompiledDslDocument, site: DrawableCaretSite, index: number, prove: DrawableProof) => {
+const typedDrawableHits = (compiled: CompiledDslDocument, site: DrawableCaretSite, index: number, prove: DrawableProof,owner:DrawableValueOwner) => {
   const hits: Array<{ kind: "typed"; span: { from: number; to: number }; target: DslDrawableNumericEvaluationResultTarget }> = [];
   const { numericBindings, bindingVersions } = compiled;
   if (!numericBindings || !bindingVersions) return hits;
   const { map, logical, offset, local } = site;
   for (const key of drawableNumericKeys) {
-    const slot = typedDrawableSlotFor(compiled, index, key, prove);
+    const slot = typedDrawableSlotFor(compiled, index, key, prove,owner);
     if (!slot || slot.logical !== logical) continue;
     const { id, arg, root } = slot;
     const text = logical.logicalText.slice(arg.start, arg.end);
@@ -4140,7 +4136,7 @@ const typedDrawableHits = (compiled: CompiledDslDocument, site: DrawableCaretSit
         token, selector: selectorFor(node, path), expression, authored: { node, logical, argumentSpan: arg }
       } });
     };
-    const keyToken = drawableArgumentKeyToken(compiled, index, key);
+    const keyToken = drawableArgumentKeyToken(compiled,index,key,owner);
     if (keyToken && classifyDslCaretHit(keyToken, offset, map.source.length) !== "none" &&
         !tokenizeScalarExpression(text, { start: 0, end: text.length }, { rolePostfix: authoredReferenceRoles(compiled) }).error &&
         isCurrentDrawableNumericInspectionSelector(compiled, selectorFor(root, []))) {
@@ -4435,27 +4431,21 @@ const numericLiteralDrawableFor = (
   compiled: CompiledDslDocument,
   index: number,
   parameterKey: DrawableNumericInspectionKey,
-  proveDrawable: DrawableProof
+  proveDrawable: DrawableProof,owner=valueOwnerForDrawable(compiled,index)
 ): DslDrawableNumericLiteralResultTarget | null => {
-  const statement = compiled.statements[index];
-  const id = compiled.statementMap?.elementIdByStatementIndex.get(index);
-  const element = compiled.sourceElementsByStatementIndex.get(index);
-  if (compiled.moduleRuntimeContext || statement?.kind !== "element" || !id || element?.id !== id ||
-      element.type !== statement.type || !acceptsDrawableNumericInspectionKey(element, parameterKey) ||
-      !proveDrawable(id) || compiled.numericBindings?.has(propertyBindingOccurrenceKey(index, parameterKey))) return null;
-  const value = getParameterValue(element, parameterKey);
-  if (typeof value !== "number" || !Number.isFinite(value)) return null;
-
-  const argName = argNameForParameter(element.type, parameterKey);
-  const arg = argName && statement.payloadSpans[argName];
-  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const slot=owner?.byParameter(parameterKey),id=owner?.runtimeId;
+  if(compiled.moduleRuntimeContext||!owner||!slot||!id||
+    !acceptsDrawableNumericInspectionKey(owner.element,parameterKey)||!proveDrawable(id)||
+    compiled.numericBindings?.has(propertyBindingOccurrenceKey(index,parameterKey)))return null;
+  const value=slot.value;
+  if(typeof value!=="number"||!Number.isFinite(value))return null;
+  const logical=owner.logical,arg=slot.target;
   if (!logical || !arg || arg.start < 0 || arg.start >= arg.end || arg.end > logical.logicalText.length ||
       arg.end - arg.start > maxInspectionBytes) return null;
   const expression = logical.logicalText.slice(arg.start, arg.end);
   const authored = authoredNumericLiteralParts(expression);
   if (!authored || authored.metadata) return null;
-  const physical = physicalSpanForLogicalRange(compiled.spans.sourceMap, logical, arg);
-  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  const token = slot.segments.length===1?slot.segments[0]:undefined;
   if (!token || compiled.spans.sourceMap.source.slice(token.from, token.to) !== expression) return null;
   const span = { start: 0, end: expression.length };
   return {
@@ -4481,15 +4471,16 @@ const drawableNumericTargetAt = (compiled: CompiledDslDocument, caret: { line: n
     index = i;
   }
   if (index === undefined) return null;
+  const owner=valueOwnerForDrawable(compiled,index);if(!owner)return null;
   const prove = sourceDrawableProof(compiled);
   const hits: Array<ReturnType<typeof typedDrawableHits>[number] |
     { kind: "literal"; span: { from: number; to: number }; target: DslDrawableNumericLiteralResultTarget }> =
-    typedDrawableHits(compiled, site, index, prove);
+    typedDrawableHits(compiled,site,index,prove,owner);
   for (const key of drawableNumericKeys) {
-    const target = numericLiteralDrawableFor(compiled, index, key, prove);
+    const target = numericLiteralDrawableFor(compiled,index,key,prove,owner);
     if (!target) continue;
     hits.push({ kind: "literal", span: target.token, target });
-    const token = drawableArgumentKeyToken(compiled, index, key);
+    const token = drawableArgumentKeyToken(compiled,index,key,owner);
     if (token) hits.push({ kind: "literal", span: token, target: { ...target, token } });
   }
   return selectDslCaretTarget(hits, site.offset, site.map.source.length);

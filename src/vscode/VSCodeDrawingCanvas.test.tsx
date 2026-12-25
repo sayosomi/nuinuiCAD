@@ -4209,4 +4209,37 @@ describe("Canvas drag frame continuity", () => {
     />);
     expect(drawing.arc).not.toHaveBeenCalled();
   });
+
+
+it("#2949 uses the exact compiler input stage for a registered Canvas tangent-point drag",()=>{
+ useRealCanvas();
+ const source=["nui 1","point A = coordinate(x: 0, y: 0)","point B = coordinate(x: 100, y: 0)",
+ "line Rail = segment(start: A, end: B)","point Target = tangentOffset(line: Rail, base: A, angle: 90, distance: 20)",
+ "move Rail(from: (0, 0), to: (0, 0), angleDeg: 180)"].join("\n");
+ useCadDocumentStore.getState().replaceTextDocument(source,{currentFilePath:null,dirtySinceSave:false,stagedRootScalarReferenceRoles:true});
+ const state=useCadDocumentStore.getState();
+ const evaluate=(current:typeof state)=>evaluateElements(current.doc.document.elements,buildEvaluationOptions({compiledDocument:current.doc,evaluationLimitIndex:undefined}));
+ const evaluation=evaluate(state);
+ expect(evaluation.errors).toEqual([]);
+ const target=state.elements.find(element=>element.name==="Target")!;
+ expect(evaluation.computedGeometry.get(target.id)).toMatchObject({kind:"point",y:20});
+ const canvasFocusRef=createRef<HTMLDivElement>(),postCanonicalSourceText=vi.fn();
+ render(<VSCodeDrawingCanvas evaluation={evaluation}
+   evaluationState={makeEvaluationState(evaluation,state.compiledDocumentRevision,{status:"ready"})}
+   canvasFocusRef={canvasFocusRef} postCanonicalSourceText={postCanonicalSourceText}
+   currentReferencePickAuthorityFor={()=>null}/>);
+ const viewport=preparePointerCapture(canvasFocusRef.current!);
+ fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:250,clientY:180,pointerId:2949});
+ fireEvent.pointerMove(viewport,{buttons:1,clientX:265,clientY:180,pointerId:2949});
+ expect(postCanonicalSourceText).not.toHaveBeenCalled();
+ fireEvent.pointerUp(viewport,{buttons:0,clientX:265,clientY:180,pointerId:2949});
+ const committed=useCadDocumentStore.getState();
+ expect(postCanonicalSourceText).toHaveBeenCalledExactlyOnceWith(committed.sourceText);
+ const point=evaluate(committed).computedGeometry.get(target.id);
+ if(point?.kind!=="point")throw Error("missing committed point");
+ expect(point.x).toBeCloseTo(15,8);expect(point.y).toBeCloseTo(20,8);
+ act(()=>useCadDocumentStore.getState().undo());
+ expect(useCadDocumentStore.getState().sourceText).toBe(source);
+});
+
 });

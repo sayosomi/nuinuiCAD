@@ -1,3 +1,4 @@
+import { currentRuntimeSourceValueOwnersFor } from "../dsl/dslSourceValueArgumentAuthority";
 import { authoredNumericLiteralParts } from "../dsl/dslNumericLiteralMetadata";
 import { coordinateComponent } from "../dsl/dslParameterSpanScanner";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
@@ -24,7 +25,7 @@ import { DSL_INDENT } from "../dsl/dslTokens";
 import { mergeStatementComments, preserveDslLineComments } from "./statementCommentMerge";
 import type { CadElement, ElementId } from "../types/geometry";
 import { getParameterValue } from "../parameters/parameterAccess";
-import { findParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { findNumericExpressionLiteralSpans } from "../geometry/numericExpressionLiteralSpan";
 import { isScalarExpressionCandidateSource } from "../scalars/expressionParser";
@@ -467,16 +468,18 @@ const rootElementTextPatchSite = (old: CompiledDslDocument, elementId: ElementId
 export const rootGeometryDragSourceProofFor = (old: CompiledDslDocument) => {
   const revision = old.spans.sourceMap.sourceRevision;
   const elementsById = new Map(old.document?.elements.map(element => [element.id, element] as const));
+  const owners=currentRuntimeSourceValueOwnersFor(old);
   return (element: CadElement, parameterKeys: readonly string[]) => {
     if (!parameterKeys.length || old.statementMap?.sourceRevision !== revision) return false;
     const authored = elementsById.get(element.id);
     if (!authored || authored.type !== element.type || authored.type === "moduleInstance") return false;
     const site = rootElementTextPatchSite(old, authored.id);
-    return !!site && site.statement.kind === "element" && site.info.sourceRevision === revision &&
+    const argumentOwner=owners(authored);
+    return !!argumentOwner&&argumentOwner.owner.kind==="ordinary"&&!!site&&argumentOwner.argument.statement===site.statement&&site.statement.kind === "element" && site.info.sourceRevision === revision &&
       site.statement.sourceRevision === revision && site.info.line >= 1 && site.info.line <= site.endLine &&
       site.endLine <= old.spans.sourceMap.lexicalLines.length &&
       old.statementMap.elementIdByStatementIndex.get(site.info.statementIndex) === authored.id &&
-      parameterKeys.every(key => findParameterDefinition(authored, key)?.kind === "number");
+      parameterKeys.every(key => argumentOwner.argument.definitionFor(key)?.kind === "number");
   };
 };
 

@@ -21,6 +21,7 @@ export const movePointElementByDelta = ({
   commitMode = "commit",
   baseElements,
   baseEvaluation,
+  dragCompiledDocument,
   commitCanvasSourceElements
 }: GeometryEditCommandContext) => {
   if (!elementId || refuseCanvasSelectionMutation(elementId)) return;
@@ -37,7 +38,7 @@ export const movePointElementByDelta = ({
     dy,
     angleLocked,
     distanceLocked,
-    baseEvaluation
+    baseEvaluation, dragCompiledDocument
   });
   if (!nextElements) return;
 
