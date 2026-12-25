@@ -211,6 +211,8 @@ export type TypedDependencyGraphInput = {
 export const stylePropertyDependencyId=(ownerId:ElementId,key:"color"|"fill")=>encodeIdentityTuple([ownerId,key]);
 
 const endpointId = (endpoint: TypedDependencyEndpoint) => `${endpoint.kind}:${endpoint.id}`;
+const moduleOccurrenceDependencyId=(instanceId:ElementId)=>`module-occurrence:${instanceId}`;
+export const typedModuleOccurrenceEndpointId=(instanceId:ElementId)=>`module-occurrence:${moduleOccurrenceDependencyId(instanceId)}`;
 /** Canonical graph topology identity; physical span and display names are
  * not dependency identity. The compiler's activation identity is ordered. */
 export const typedDependencyEdgeIdentity=(edge:TypedDependencyEdge):string=>{
@@ -1768,7 +1770,7 @@ export const buildTypedDependencyGraph = ({
   for (const snapshot of moduleMaterialization?.instanceBaseGeometrySnapshots ?? []) {
     const occurrence: TypedDependencyEndpoint = {
       kind: "module-occurrence",
-      id: `module-occurrence:${snapshot.instanceId}`,
+      id: moduleOccurrenceDependencyId(snapshot.instanceId),
       name: snapshot.instanceId,
       statementIndex: elementStatementIndex.get(snapshot.instanceId) ?? 0
     };
@@ -3304,7 +3306,7 @@ export const buildTypedDependencyGraph = ({
     const instancePath = instancePathFor(snapshot);
     const occurrence: TypedDependencyEndpoint = {
       kind: "module-occurrence",
-      id: `module-occurrence:${snapshot.instanceId}`,
+      id: moduleOccurrenceDependencyId(snapshot.instanceId),
       name: snapshot.instanceId,
       statementIndex: elementStatementIndex.get(snapshot.instanceId) ?? 0
     };

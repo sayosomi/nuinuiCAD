@@ -4,6 +4,8 @@ import type { ElementId } from "../types/geometry";
 import {
   typedDependencyControllerCandidates,
   typedDependencyEdgeIsActive,
+  typedDependencyEndpointId,
+  typedModuleOccurrenceEndpointId,
   walkTypedDependencyPrerequisites,
   type TypedDependencyBranchSelection,
   type TypedDependencyEdge,
@@ -42,7 +44,11 @@ export const moduleDemandScope = (
   return sparse;
 };
 
-const sparseCompletion = (edge: TypedDependencyEdge, sparse: ReadonlySet<ElementId>) => {
+const sparseCompletion = (edge: TypedDependencyEdge, sparse: ReadonlySet<ElementId>, sparseMembers: ReadonlySet<string>) => {
+  // An ordinary parent snapshot includes nested instance descendants. Its
+  // completion fence waits for the sparse child's requested work, not every
+  // member in that child's materialization. Genuine reads remain untouched.
+  if(edge.moduleCompletion==="snapshot-member"&&sparseMembers.has(typedDependencyEndpointId(edge.to)))return true;
   const owner = edge.moduleCompletion === "snapshot-member" ? occurrenceInstanceId(edge.from)
     : edge.moduleCompletion === "snapshot-reader" ? occurrenceInstanceId(edge.to)
     : edge.moduleCompletion === "eager-export" && edge.from.kind === "element" ? edge.from.id : undefined;
@@ -82,10 +88,13 @@ export const projectModuleDemand = (
       (endpointId.startsWith("binding:")&&graph.moduleBindingOwnerById?.has(endpointId.slice("binding:".length))))continue;
     return {status:"unproved-seed",endpointId};
   }
+  const sparseMembers=new Set<string>();
+  for(const id of sparse)for(const edge of graph.directByEndpointId.get(typedModuleOccurrenceEndpointId(id))??[])
+    if(edge.moduleCompletion==="snapshot-member")sparseMembers.add(typedDependencyEndpointId(edge.to));
   const completionWaits: TypedDependencyEdge[] = [];
   const unresolved = new Set<string>();
   const walk = walkTypedDependencyPrerequisites(graph,seeds,edge=>{
-    const isSparseCompletion = sparseCompletion(edge,sparse);
+    const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
     if (!typedDependencyEdgeIsActive(edge,branchSelections)) {
       // Only the first unresolved guard on an otherwise active prefix is
       // eligible for controller evaluation. Inactive branches are never

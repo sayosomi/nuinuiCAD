@@ -340,6 +340,13 @@ describe("Module snapshot dependency seed selection", () => {
     inspectReader("ThroughView", a, member(a,"Tip"), member(b,"Tip"));
     inspectReader("NestedRead", nested, member(nested,"Tip"), member(nested,"Unused"));
     inspectReader("ReadWrapper", wrapper, member(wrapper,"NestedRead"), member(nested,"Unused"));
+    // A normal parent is still evaluated normally, but its completion wait
+    // must not turn the nested calculation-only child back into an eager call.
+    const demand=projectModuleDemand(graph,snapshots,new Set([nested]),[`element:${byName("ReadWrapper")}`]);
+    if(demand.status!=="projected")throw Error(JSON.stringify(demand));
+    expect(demand.endpointIds.has(`element:${member(wrapper,"NestedRead")}`)).toBe(true);
+    expect(demand.endpointIds.has(`element:${member(nested,"Tip")}`)).toBe(true);
+    expect(demand.endpointIds.has(`element:${member(nested,"Unused")}`)).toBe(false);
   });
 
   it("#2941 records the lowered parameter and local binding owners per runtime call", () => {
