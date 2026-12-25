@@ -6,7 +6,7 @@ import { sourceSegmentsForGeometry } from "../geometry/offsetSourceSegments";
 import type { Point, SourceSegment } from "../geometry/offsetPathTypes";
 import { canvasPathSegmentsDrawingBounds, type CanvasDrawingBounds } from "../geometry/canvasDrawingBounds";
 
-export type ImmutableGeometryReveal = {kind:"point";point:Point}|{kind:"path";segments:readonly SourceSegment[]};
+export type ImmutableGeometryReveal = ({kind:"point";point:Point}|{kind:"path";segments:readonly SourceSegment[]}) & {displayName?:string};
 const valueInterfaces={
   point:"point",line:"line",arcLine:"path",bezierCurve:"path",polyline:"path",offsetLine:"path",joinedPath:"path"
 } satisfies Record<ComputedGeometryValue["kind"],"point"|"line"|"path">;
@@ -19,13 +19,14 @@ export const currentImmutableRevealGeometry = (
   const entry=evaluation.computedGeometryValues?.get(key);
   if(!entry||geometryValueOccurrenceKey(entry.occurrence)!==key||!isComputedGeometryValuePublicationShape(entry.value))return null;
   const value=entry.value,actual=valueInterfaces[value.kind];
+  const name=target.displayName ? {displayName:target.displayName} : {};
   if(actual!==target.interfaceType&&!(actual==="line"&&target.interfaceType==="path"))return null;
   if(value.kind==="point"||target.pointKey){
     const point=geometryValuePoint(value,target.pointKey);
-    return point&&Number.isFinite(point.x)&&Number.isFinite(point.y)?{kind:"point",point:{x:point.x,y:point.y}}:null;
+    return point&&Number.isFinite(point.x)&&Number.isFinite(point.y)?{kind:"point",point:{x:point.x,y:point.y},...name}:null;
   }
   const segments=sourceSegmentsForGeometry(value);
-  return segments.length?{kind:"path",segments}:null;
+  return segments.length?{kind:"path",segments,...name}:null;
 };
 
 export const immutableRevealGeometryBounds=(shape:ImmutableGeometryReveal):CanvasDrawingBounds|null=>

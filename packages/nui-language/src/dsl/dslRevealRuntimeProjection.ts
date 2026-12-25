@@ -7,6 +7,7 @@ import { authoredRuntimeSourceOccurrences,exactMaterializedExecutionRoster,sourc
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import { authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
+import { sourceNamedScopePath, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type {
   DslCanvasRevealSemanticTarget,
@@ -16,7 +17,7 @@ import type {
 export type DslRevealRuntimeProjectionInput = {
   target: DslCanvasRevealSourceTarget;
   compiled: Pick<CompiledDslDocument,"statementMap" | "moduleSemanticAnalysis" | "sourceSemanticAnalysis" | "moduleMaterialization"> &
-    Partial<Pick<CompiledDslDocument,"moduleRuntimeContext" | "statements" | "geometryValueProgram">>;
+    Partial<Pick<CompiledDslDocument,"moduleRuntimeContext" | "statements" | "geometryValueProgram" | "sourceLexicalNamespace">>;
   moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   elements: readonly CadElement[];
 };
@@ -122,6 +123,57 @@ export type DslRevealImmutableGeometryTarget = {
   occurrence:GeometryValueOccurrence;
   interfaceType:ModuleGeometryInterfaceType;
   pointKey?:string;
+  /** Presentation name proven from the same exact declaration and occurrence.
+   * A missing name does not invalidate a proven shape. */
+  displayName?: string;
+};
+
+const immutableRevealDisplayName = (
+  compiled: DslRevealRuntimeProjectionInput["compiled"],
+  entry: NonNullable<CompiledDslDocument["geometryValueProgram"]>[number],
+  pointKey?: string
+): string | undefined => {
+  const context = compiled.moduleRuntimeContext;
+  // Runtime generations are not source ordinals. Do not expose transport
+  // identities or unknown point keys as names.
+  if (entry.occurrence.runtimeGeneration !== undefined ||
+      pointKey !== undefined && !["start","end","center"].includes(pointKey)) return undefined;
+  const path = entry.occurrence.instancePath;
+  const names: string[] = [];
+  let definitionDocumentId = context?.rootDocumentId;
+  const authoredNameParts = (statementIndex: number, statementId: string, documentId: DocumentId | undefined,
+    kind: "typedDeclaration" | "moduleInstance") => {
+    const document = context?.documentFor(documentId);
+    if (context && !document) return null;
+    const statements = document?.statements ?? compiled.statements;
+    const namespace = document?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace;
+    const ids = document?.statementIdByStatementIndex ?? compiled.statementMap?.statementIdByStatementIndex;
+    if (!statements || !namespace || ids?.get(statementIndex) !== statementId) return null;
+    const statement = statements[statementIndex];
+    if (statement?.kind !== kind || !statement.name) return null;
+    const owner = staticSourceOwnerForStatement(namespace, statementIndex);
+    if (!owner) return null;
+    const scopes = sourceNamedScopePath(statements, namespace, namespace.scopeIndex.scopeOfStatement.get(statementIndex), owner.boundary.id);
+    return scopes ? [...scopes, statement.name] : null;
+  };
+  for (let length=1; length<=path.length; length++) {
+    const rows = compiled.moduleMaterialization?.executionStatements.filter(row =>
+      row.origin?.kind === "moduleInstance" &&
+      sameInstancePath(row.origin.runtimeInstancePath ?? row.origin.instancePath, path.slice(0, length))) ?? [];
+    if (rows.length !== 1) return undefined;
+    const origin = rows[0]!.origin!;
+    const callerDocumentId = origin.sourceDocumentId ?? definitionDocumentId;
+    if (context && (callerDocumentId !== definitionDocumentId || !origin.moduleDefinitionDocumentId)) return undefined;
+    const parts = authoredNameParts(origin.sourceStatementIndex, origin.sourceStatementId, callerDocumentId, "moduleInstance");
+    if (!parts) return undefined;
+    names.push(...parts);
+    definitionDocumentId = origin.moduleDefinitionDocumentId;
+  }
+  const declaration = authoredNameParts(entry.sourceStatementIndex, entry.sourceStatementId, definitionDocumentId, "typedDeclaration");
+  if (!declaration) return undefined;
+  const member = entry.occurrence.mappedMemberIndex;
+  return [...names, ...declaration].join("::") +
+    (member === undefined ? "" : `[${member}]`) + (pointKey ? `.${pointKey}` : "");
 };
 
 /** Reuse the compiler's canonical lowering; never infer a value from a
@@ -206,7 +258,9 @@ export const projectDslRevealImmutableGeometry = (
   // one iteration's last computed value as its Reveal target.
   const interfaceType=origins[0]?.declaredInterfaceType??only.fallbackType;
   if(!interfaceType)return null;
-  return {occurrence:only.occurrence,interfaceType,...(only.pointKey?{pointKey:only.pointKey}:{})};
+  const displayName = origins[0] && immutableRevealDisplayName(compiled, origins[0], only.pointKey);
+  return {occurrence:only.occurrence,interfaceType,...(only.pointKey?{pointKey:only.pointKey}:{}),
+    ...(displayName ? {displayName} : {})};
 };
 
 // Distinguish a valid absence from an invalid current runtime roster.

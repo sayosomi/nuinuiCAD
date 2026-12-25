@@ -1,4 +1,4 @@
-import { textHitCorners } from "./DrawingCanvasHitTest";
+import { canvasIdentityLabelPosition, textHitCorners } from "./DrawingCanvasHitTest";
 import type { DrawingModifierStroke, ElementId } from "../types/geometry";
 import { pickRefForOption, pickRefKey } from "../model/pickReferences";
 import type { ViewportSize } from "./canvasViewport";
@@ -248,8 +248,7 @@ export const CanvasOverlay = ({
         hoveredElementIds.has(candidate.elementId) ? "overlay-element-identity-hovered" : ""
       ].filter(Boolean).join(" ")}
       data-element-identity={candidate.elementId}
-      x={candidate.representativeScreen.x + 8}
-      y={candidate.representativeScreen.y - 8}
+      {...canvasIdentityLabelPosition(candidate.representativeScreen)}
       fill="var(--canvas-foreground)"
       style={{ fontSize: 12, pointerEvents: "none" }}
     >
@@ -269,8 +268,7 @@ export const CanvasOverlay = ({
     <text
       key={`mirror-copy-preview-label-${label.ownerId}`}
       data-mirror-copy-preview-label={label.ownerId}
-      x={label.anchor.x + 8}
-      y={label.anchor.y - 8}
+      {...canvasIdentityLabelPosition(label.anchor)}
       fill="var(--canvas-foreground)"
       style={{ fontSize: 12, pointerEvents: "none" }}
     >

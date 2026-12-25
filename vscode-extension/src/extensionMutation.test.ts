@@ -4263,11 +4263,13 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         "namespace FaceParts {", constDeclaration("6"),
         "line Ordinary = segment(start: (8, 0), end: (8, 22))",
         probe("Local"),
+        ...(revealType!=="point"?["point EndpointProbe=from(source:Local#end)"]:[]),
         "}", "}", "example {", "instance Face = LocalFace()", "instance Import = lib::Neighbor(dy: 15)", "}"] : [
       "namespace G {", constDeclaration("6"), "}"
     ]),
     ...(!exampleConst ? ["line Ordinary = segment(start: (8, 0), end: (8, 22))",
       probe(externalConst ? "A.Out" : "G::Local"),
+      ...(revealType!=="point"?[`point EndpointProbe=from(source:${externalConst?"A.Out":"G::Local"}#end)`]:[]),
       ...((kind==="#3041 saved external path"||externalAlias)?[probe("B.Out").replace("point Probe","point ProbeB")]:[])] : [])
   ] : fitMirror ? [
     "nui 1",
@@ -4595,12 +4597,25 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       await vi.waitFor(() => expect(toView).toContainEqual({ type: "focusCanvas", requestId: request.requestId }));
       expect(useCadUiStore.getState().selectedElementIds).toEqual(selectBefore);
       const overlay = () => mounted?.container.querySelector("[data-immutable-geometry-reveal]");
+      const revealName = () => mounted?.container.querySelector("[data-immutable-geometry-reveal-name]");
+      const expectedName = externalConst ? `A::${externalAlias ? "Child::" : ""}G::Local` :
+        exampleConst ? "Face::FaceParts::Local" : "G::Local";
       await vi.waitFor(() => expect(overlay()).not.toBeNull());
+      const evaluationsBeforeNames = toHost.filter(item => item.type === "rustEvaluationRequest").length;
+      for (const [showCanvasPointNames, showCanvasGeometryNames] of [[false,false],[true,false],[true,true],[false,true],[true,true]]) {
+        await act(async () => { useCadUiStore.setState({ showCanvasPointNames, showCanvasGeometryNames }); });
+        expect(overlay()).not.toBeNull();
+        if (revealType === "point" ? showCanvasPointNames : showCanvasGeometryNames) {
+          expect(revealName()?.textContent).toBe(expectedName);
+        } else expect(revealName()).toBeNull();
+      }
+      expect(toHost.filter(item => item.type === "rustEvaluationRequest")).toHaveLength(evaluationsBeforeNames);
       const centre = worldToScreen(expectedCentre, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
       expect(centre.x).toBeCloseTo(250, 5);
       expect(centre.y).toBeCloseTo(200, 5);
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
       expect(overlay()).toBeNull();
+      expect(revealName()).toBeNull();
       const fromLabel = await revealAt(source.indexOf(revealArg) + 1);
       if (externalConst || exampleConst) {
         expect("runtimeProjection" in fromLabel ? fromLabel.runtimeProjection : undefined).toMatchObject({ immutableGeometry: {occurrence:line?.occurrence,interfaceType:revealType} });
@@ -4608,11 +4623,25 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       await vi.waitFor(() => expect(overlay()).not.toBeNull());
       expect(overlay()?.getAttribute("data-immutable-geometry-reveal")).toBe(revealType==="point"?"point":"path");
       expect((overlay() as HTMLElement).style.pointerEvents).toBe("none");
+      expect(revealName()?.textContent).toBe(expectedName);
       if(!externalConst){
         const declaration=await revealAt(source.indexOf("const Local")+"const ".length+1);
         if(exampleConst)expect("runtimeProjection" in declaration?declaration.runtimeProjection:undefined).toMatchObject({
           immutableGeometry:{occurrence:line?.occurrence,interfaceType:revealType}});
         await vi.waitFor(()=>expect(overlay()).not.toBeNull());
+        expect(revealName()?.textContent).toBe(expectedName);
+      }
+      if (revealType !== "point") {
+        await revealAt(source.indexOf("#end")-1);
+        expect(overlay()?.getAttribute("data-immutable-geometry-reveal")).toBe("point");
+        expect(revealName()?.textContent).toBe(expectedName + ".end");
+        // Accessors use point-name visibility, regardless of their parent path.
+        await act(async () => { useCadUiStore.setState({showCanvasPointNames:false,showCanvasGeometryNames:true}); });
+        expect(overlay()).not.toBeNull();
+        expect(revealName()).toBeNull();
+        await act(async () => { useCadUiStore.setState({showCanvasPointNames:true,showCanvasGeometryNames:false}); });
+        expect(revealName()?.textContent).toBe(expectedName + ".end");
+        await act(async () => { useCadUiStore.setState({showCanvasGeometryNames:true}); });
       }
       const failedRevealFrom = toView.length;
       const errorsBefore = mocks.showErrorMessage.mock.calls.length;
@@ -4650,6 +4679,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       await vi.waitFor(() => expect(overlay()).not.toBeNull());
       await revealAt(source.indexOf("line Ordinary") + "line ".length);
       expect(overlay()).toBeNull();
+      expect(revealName()).toBeNull();
       expect(editor.edit).not.toHaveBeenCalled();
       expect(doc.getText()).toBe(source);
       expect(errors).toEqual([]);
@@ -4660,6 +4690,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           const second=await revealAt(source.indexOf("B.Out")+2);
           expect("runtimeProjection" in second?second.runtimeProjection:undefined).toMatchObject({
             immutableGeometry:{occurrence:valueAt(15)?.occurrence,interfaceType:revealType}});
+          expect(revealName()?.textContent).toBe(expectedName.replace(/^A::/,"B::"));
           const center=worldToScreen({x:8,y:18},{width:500,height:400},useCadUiStore.getState().canvasViewport);
           expect(center.x).toBeCloseTo(250,5);expect(center.y).toBeCloseTo(200,5);
           const watcher=mocks.savedFileWatchers[0]?.change;if(!watcher)throw Error("Missing saved dependency watcher");
@@ -4672,6 +4703,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           await act(async()=>{doc.setSourceText(source+"\n// edited after Reveal");doc.version++;emitDocumentChange(doc,1);await Promise.all([...pending]);});
           await vi.waitFor(()=>expect(overlay()).toBeNull());
         }
+        expect(revealName()).toBeNull();
         expect(editor.edit).not.toHaveBeenCalled();
       }
       return;
