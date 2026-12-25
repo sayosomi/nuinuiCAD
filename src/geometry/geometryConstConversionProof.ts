@@ -3,9 +3,10 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { prepareRustEvaluation, type RustEvaluationTransport, type PreparedRustEvaluation } from "./rustEvaluationRunner";
 import { buildOutputPlan } from "../output/outputCore";
+import { verifyRuntimeScheduleCensus } from "./runtimeScheduleCensus";
 import { retainedRuntimeLabelPresentation } from "./runtimeLabelPresentationRetention";
 import { inspectRuntimePublication, runtimePublicationFields } from "./runtimePublicationEvidence";
-import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus, verifyUnconditionalRuntimePublicationSubset } from "./runtimePublicationCensus";
+import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus, verifyUnconditionalRuntimePublicationSubset,verifyGeneratedRuntimePublicationMembership } from "./runtimePublicationCensus";
 import { generatedOccurrenceTemplateIndex, runtimeBindingPublicationPlan } from "./runtimePublicationOwners";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { equalFinite } from "./runtimePublicationEquality";
@@ -164,7 +165,15 @@ export const proveGeometryConstConversion = async (
     const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
       ? verifyStaticRuntimePublicationCensus(census.census,result).status==="static-census-matches"
       : verifyUnconditionalRuntimePublicationSubset(document,prepared,result);
-    if(!inventoryMatches||!generatedOccurrenceTemplateIndex(document,result))return "runtime-proof-failed";
+    if(!inventoryMatches||!generatedOccurrenceTemplateIndex(document,result)||
+      !verifyGeneratedRuntimePublicationMembership(result))return "runtime-proof-failed";
+    // Static ordinary operations do not need a second evaluator. For a
+    // genuinely dynamic, error-free schedule, reuse the existing independent
+    // occurrence/branch census; compare its structure, never TS coordinates.
+    // A diagnostic-bearing frame retains the existing attributed diagnostic
+    // contract and the independently checked unconditional subset.
+    if(census.status==="unsupported-runtime-control"&&!result.errors.length&&!result.geometryValueErrors?.length&&
+      verifyRuntimeScheduleCensus(document,prepared,result).status!=="independent-schedule-matches")return "runtime-proof-failed";
     return result;
   };
   if(!isCurrent())return {status:"rejected",reason:"stale"};
@@ -324,14 +333,50 @@ export const proveGeometryConstConversion = async (
         a.intermediatePointIds=(a.intermediatePointIds as unknown[]).filter(id=>id!==converted.drawableId);
         continue;
       }
-      if(parameterKey==="source"&&drawing.kind==="line"&&constant.kind==="line"&&source.kind==="line"){
-        for(const slot of ["start","end"] as const){
-          const idField=slot==="start"?"startPointId":"endPointId";
-          if(a[idField]!==source[idField]||b[idField]!==drawing.elementId+":"+slot||
-            !remapPoint(a[slot],b[slot],[slot]))return false;
-          a[idField]=b[idField];
+      // A from(source: ...) declaration materializes the entire compiler-
+      // proved converted source. The native kernels assign local point IDs
+      // and discard only the representation-specific drawable reference
+      // roster. Reconcile that metadata; never recalculate shapes.
+      if(parameterKey==="source"&&drawing.kind===constant.kind&&drawing.kind===source.kind){
+        if(source.kind==="line"||source.kind==="arcLine"){
+          for(const slot of source.kind==="line"?["start","end"] as const:["center","start","end"] as const){
+            if(!remapPoint(a[slot],b[slot],[slot]))return false;
+            const field=slot+"PointId";
+            if(slot==="center"||source.kind==="line"){
+              const original=(source as unknown as Record<string,unknown>)[field];
+              if(a[field]!==original||b[field]!==drawing.elementId+":"+slot)return false;
+              a[field]=b[field];
+            }
+          }
+          continue;
         }
-        continue;
+        if(source.kind==="polyline"||source.kind==="offsetLine"||source.kind==="joinedPath"){
+          const left=a.segments as unknown[],right=b.segments as unknown[];
+          if(!Array.isArray(left)||!Array.isArray(right)||left.length!==right.length)return false;
+          for(let index=0;index<left.length;index++){
+            const x=record(left[index]),y=record(right[index]);if(!x||!y)return false;
+            for(const slot of ["start","end","center"]){
+              if(x[slot]!==undefined&&!remapPoint(x[slot],y[slot],["segment"+index+":"+slot]))return false;
+            }
+          }
+          for(const slot of ["start","end"])if(a[slot]!==null&&!remapPoint(a[slot],b[slot],[slot]))return false;
+          const field=source.kind==="offsetLine"?"baseLineIds":source.kind==="joinedPath"?"pathIds":null;
+          if(field){
+            if(!equalFinite(a[field],(source as unknown as Record<string,unknown>)[field])||!equalFinite(b[field],[]))return false;
+            a[field]=[];
+          }
+          // Offset distance/side are source construction metadata, absent
+          // from the immutable path interface. Only drop the original
+          // source's exact authored-runtime metadata, never an altered one.
+          if(source.kind==="offsetLine"){
+            const sourceRecord=source as unknown as Record<string,unknown>;
+            for(const key of ["offsetDistance","offsetSide"])if(b[key]===undefined){
+              if(!equalFinite(a[key],sourceRecord[key]))return false;
+              delete a[key];
+            }
+          }
+          continue;
+        }
       }
       if(!["startPoint","endPoint","centerPoint"].includes(parameterKey)||!("kind" in target)||target.kind!=="geometryValue")continue;
       const pair=pairFor(target);

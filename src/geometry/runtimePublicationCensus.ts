@@ -162,3 +162,24 @@ export const verifyUnconditionalRuntimePublicationSubset = (
   }
   return true;
 };
+
+/** A generated occurrence is not merely a provenance row: whenever the
+ * actual schedule reports that occurrence as evaluated, its compiler-owned
+ * publication kind must be present in both corresponding live channels.
+ * Callers separately validate the generated template and dynamic schedule. */
+export const verifyGeneratedRuntimePublicationMembership=(evaluation:EvaluationResult):boolean=>{
+  const diagnosed=new Set(evaluation.errors.map(issue=>issue.elementId));
+  for(const row of evaluation.forGroupGeneratedRows??[]){
+    const id=row.generatedElementId;
+    if(diagnosed.has(id)||evaluation.conditionInactiveElementIds?.has(id)||
+      (!evaluation.evaluatedElementIds?.has(id)&&!evaluation.effectiveEnabledElementIds?.has(id)))continue;
+    const contract=runtimeElementPublicationContract(row.elementType);
+    if(contract.kind==="drawable"){
+      for(const table of [evaluation.computedGeometry,evaluation.preMutationGeometry]){
+        const value=table?.get(id);
+        if(!value||value.elementId!==id||!contract.allowedKinds.includes(value.kind))return false;
+      }
+    }else if(contract.kind==="mirror-preview"&&!isMirrorCopyPreviewPublicationShape(evaluation.mirrorCopyPreviews?.get(id)))return false;
+  }
+  return true;
+};

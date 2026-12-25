@@ -948,6 +948,11 @@ it.each([
   ["point Subject = coordinate(x: 3, y: 4)","line Consumer = polyline(points: [Origin, Subject, Third], closed: false)"],
   ["point Subject = coordinate(x: 3, y: 4)","point Consumer = from(source: Subject)"],
   ["line Subject = segment(start: Origin, end: (10, 0))","line Consumer = from(source: Subject)"],
+  ["line Subject = join(paths: [Baseline], closed: false)","path Consumer = from(source: Subject)"],
+  ["arc Subject = arc(center: Origin, radius: 3, start: 0, end: 90)","path Consumer = from(source: Subject)"],
+  ["arc Subject = through(point1: Origin, point2: Tip, point3: Third, start: 0, end: 90)","path Consumer = from(source: Subject)"],
+  ["line Subject = polyline(points: [Origin, Tip, Third], closed: false)","path Consumer = from(source: Subject)"],
+  ["line Subject = offset(sources: [Baseline], distance: 1, side: @right, closed: false)","path Consumer = from(source: Subject)"],
   ["point Subject = coordinate(x: 3, y: 4)","curve Consumer = bezier(start: Origin, end: Tip, intermediates: [knot(angle: 0, point: Subject, incoming: 1, outgoing: 2)])"],
   ["point Subject = coordinate(x: 3, y: 4)","arc Consumer = arc(center: Subject, radius: 2, start: 0, end: 90)"],
   ["point Subject = coordinate(x: 3, y: 4)","curve Consumer = bezier(start: Origin, end: Subject, startAngle: 0, startLength: 1, endAngle: 90, endLength: 1)"],
@@ -968,15 +973,27 @@ it.each([
 });
 
 
-it("#2948 independently retains unconditional drawable publications in a dynamic document",async()=>{
+it.each(["unconditional","generated","jointly missing generated roster"] as const)("#2948 independently verifies %s publications in a dynamic document",async mode=>{
   const source="nui 1\npoint Other = coordinate(x: 20, y: 30)\npoint Subject = coordinate(x: 3, y: 4)\nfor i in range(min: 0, max: 1, step: 1) {\n point Repeated = coordinate(x: i, y: 9)\n}";
   const plan=planFor(source,"to-const");
   expect(await proveGeometryConstConversion(plan,rust.evaluateInput,()=>true)).toEqual({status:"proven"});
   let mutations=0;
   const proof=await proveGeometryConstConversion(plan,async input=>{
     const result=await rust.evaluateInput(input);
-    const other=result.computedGeometry.find(row=>row.name==="Other");
-    if(other){result.computedGeometry=result.computedGeometry.filter(row=>row!==other);result.preMutationGeometry=result.preMutationGeometry?.filter(row=>row.elementId!==other.elementId);mutations++;}
+    const generated=result.forGroupGeneratedRows?.at(-1);
+    const other=result.computedGeometry.find(row=>mode==="unconditional"?row.name==="Other":row.elementId===generated?.generatedElementId);
+    if(other){
+      const id=other.elementId;
+      result.computedGeometry=result.computedGeometry.filter(row=>row!==other);
+      result.preMutationGeometry=result.preMutationGeometry?.filter(row=>row.elementId!==id);
+      if(mode==="jointly missing generated roster"){
+        result.forGroupGeneratedRows=result.forGroupGeneratedRows?.filter(row=>row.generatedElementId!==id);
+        result.evaluatedElementIds=result.evaluatedElementIds.filter(key=>key!==id);
+        result.effectiveEnabledElementIds=result.effectiveEnabledElementIds.filter(key=>key!==id);
+        result.effectiveVisibleElementIds=result.effectiveVisibleElementIds.filter(key=>key!==id);
+      }
+      mutations++;
+    }
     return result;
   },()=>true);
   expect(mutations).toBeGreaterThan(0);
