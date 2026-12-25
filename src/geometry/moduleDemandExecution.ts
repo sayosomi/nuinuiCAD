@@ -358,13 +358,15 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     carrySeedPrerequisites:(owner:ElementId)=>carrySeedPrerequisites.get(owner)??new Set<string>(),
     pendingSeedControllers:(owner:ElementId)=>pendingSeedControllers.get(owner)??[],
     pendingSeedIndices:(owner:ElementId)=>pendingSeedIndices.get(owner)??[],
-    carryFrameReceipt:(owner:ElementId,ordinal:number,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
+    carryFrameReceipt:(owner:ElementId,ordinal:number,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation,sourceEndpoint?:string)=>{
+      const ownsSource=(source:string)=>sourceEndpoint!==undefined?sourceEndpoint===source:carryBindingsByOwner.get(carryScopes.get(owner)?.template??owner)?.some(id=>source===phasesByAccess.get(id)?.nextEndpointId)??false;
       let changed=false;
       for(const selector of pendingFrameIndices.get(owner)?.get(ordinal)??[]){
+        if(!ownsSource(selector.sourceEndpointId))continue;
         const value=evaluate(selector.expression);if(value.status==="ok"&&value.value.kind==="number"&&recordFrameIndex(owner,ordinal,selector,value.value.value))changed=true;
       }
       for(const controller of pendingFrameControllers.get(owner)?.get(ordinal)??[]){
-        if(!controller.expression)continue;
+        if(!controller.expression||!ownsSource(controller.sourceEndpointId))continue;
         const value=evaluate(controller.expression),branch=value.status==="ok"?typedDependencyScalarControllerBranch(value,controller.branches):undefined;
         if(branch&&recordFrameSelection(owner,ordinal,controller.controllerId,branch))changed=true;
       }

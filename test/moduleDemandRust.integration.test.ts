@@ -928,3 +928,25 @@ for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",
 expect(result.errors,engine).toEqual([]);expect(result.computedGeometry.get(id("Read")),engine).toMatchObject({kind:"point",x:11,y:0});expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused),engine).toBe(false);
 }
 });
+
+it.each([false,true])("#2941 parent controller waits for this nested invocation's completed carry (%s)",async direct=>{
+const source=`nui 1
+module M(good:number,bad:number){
+ for i in range(min:0,max:1,step:1) carry outer:number=0 {
+  for j in range(min:0,max:0,step:1) carry inner:number=0 {
+   next inner=i
+  }
+  ${direct?"next outer=outer+if(inner==i){good}else{bad}":"const Value:number=if(inner==i){good}else{bad}\n  next outer=outer+Value"}
+ }
+ const Len:number=outer
+ export {Len}
+}
+instance I=M(good:3,bad:1/0)
+point Read=coordinate(x:I.Len,y:0)`;
+const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;const unused=compiled.bindingAnalysis!.catalog.bindings.find(b=>b.name==="bad")!.id;
+const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I")])};const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+expect(result.errors,engine).toEqual([]);expect(result.computedGeometry.get(id("Read")),engine).toMatchObject({kind:"point",x:6,y:0});expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused),engine).toBe(false);
+}
+});

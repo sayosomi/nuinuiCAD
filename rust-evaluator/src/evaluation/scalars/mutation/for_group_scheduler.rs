@@ -1364,8 +1364,14 @@ impl ScalarMutationResolver<'_> {
                 if let (Some(demand), Some(graph)) = (module_demand, dependency_graph) {
                     let resolver = self.for_group_binding_resolver(environment);
                     if demand.carry_frame_receipts(
-                        generated_owner.map(|(id, _)| id).unwrap_or(element_id),
-                        context.iteration_index,
+                        (
+                            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                            context.iteration_index,
+                            Some(&format!(
+                                "binding:{}",
+                                self.program.versions[version_index_in_program].binding_id
+                            )),
+                        ),
                         graph,
                         branch_selections,
                         &resolver,
@@ -1376,11 +1382,22 @@ impl ScalarMutationResolver<'_> {
                 }
                 self.execute_for_group_version(version_index_in_program, environment, state)?;
             }
-            if let (Some(demand), Some(graph)) = (module_demand, dependency_graph) {
+            if let (
+                Some(demand),
+                Some(graph),
+                ForGroupExecutionStatement::Element {
+                    template_element_id,
+                    ..
+                },
+            ) = (module_demand, dependency_graph, context.statement)
+            {
                 let resolver = self.for_group_binding_resolver(environment);
                 if demand.carry_frame_receipts(
-                    generated_owner.map(|(id, _)| id).unwrap_or(element_id),
-                    context.iteration_index,
+                    (
+                        generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                        context.iteration_index,
+                        Some(&format!("element:{template_element_id}")),
+                    ),
                     graph,
                     branch_selections,
                     &resolver,
@@ -1421,8 +1438,11 @@ impl ScalarMutationResolver<'_> {
                 if let (Some(demand), Some(graph)) = (module_demand, dependency_graph) {
                     let resolver = self.for_group_binding_resolver(environment);
                     if demand.carry_frame_receipts(
-                        generated_owner.map(|(id, _)| id).unwrap_or(element_id),
-                        context.iteration_index,
+                        (
+                            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                            context.iteration_index,
+                            None,
+                        ),
                         graph,
                         branch_selections,
                         &resolver,

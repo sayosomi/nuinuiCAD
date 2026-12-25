@@ -1263,13 +1263,34 @@ impl ModuleDemandExecution {
     }
     pub(crate) fn carry_frame_receipts(
         &self,
-        owner: &str,
-        ordinal: usize,
+        site: (&str, usize, Option<&str>),
         graph: &ConditionalDependencyGraph,
         global: &HashMap<String, String>,
         resolver: &dyn ScalarDocumentBindingResolver,
         state: &EvaluationState,
     ) -> bool {
+        let (owner, ordinal, source_endpoint) = site;
+        let owns_source = |source: &str| {
+            source_endpoint.map_or_else(
+                || {
+                    self.carry_bindings_by_owner
+                        .get(
+                            self.carry_scopes
+                                .get(owner)
+                                .map(|scope| scope.template.as_str())
+                                .unwrap_or(owner),
+                        )
+                        .is_some_and(|bindings| {
+                            bindings.iter().any(|id| {
+                                self.carry_phases_by_access
+                                    .get(id)
+                                    .is_some_and(|phase| phase.next_endpoint_id == source)
+                            })
+                        })
+                },
+                |endpoint| endpoint == source,
+            )
+        };
         let pending = self
             .pending_frame_controllers
             .get(owner)
@@ -1283,6 +1304,9 @@ impl ModuleDemandExecution {
             .into_iter()
             .flatten()
         {
+            if !owns_source(&selector.source_endpoint_id) {
+                continue;
+            }
             let evaluation = super::evaluate_scalar_expression_with_document_resolver(
                 &selector.expression,
                 resolver,
@@ -1309,7 +1333,9 @@ impl ModuleDemandExecution {
             }
         }
         for candidate in graph.controller_candidates(&facts) {
-            if !pending.is_some_and(|ids| ids.contains(&candidate.controller_id)) {
+            if !pending.is_some_and(|ids| ids.contains(&candidate.controller_id))
+                || !owns_source(&candidate.source_endpoint_id)
+            {
                 continue;
             }
             let Some(expression) = candidate.expression else {

@@ -112,7 +112,7 @@ export type ForGroupExecutionExecutionPlan = {
     context: Omit<ForGroupExecutionExecutionContext, "statement">
   ) => void;
   /** Resolve pending demand in the actual incoming recurrence frame before any consumer. */
-  frameReceipt?: (ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>boolean;
+  frameReceipt?: (ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation,sourceEndpoint?:string)=>boolean;
   allowsCarrySeed?:(id:BindingId)=>boolean;
   allowsCarryNext?:(ordinal:number,id:BindingId)=>boolean;
   /** Called after the loop body's immutable carry snapshot has been committed. */
@@ -695,18 +695,18 @@ export const createIncrementalLinearMutationEvaluator = (
         if (!blocked.size && !adjacency.get(endpointId)?.pending) return;
       }
     };
-    const recordActualFrameReceipt=(frame:ForGroupExecutionFrame<ScalarEvaluation>,sourceOrder:number)=>{
+    const recordActualFrameReceipt=(frame:ForGroupExecutionFrame<ScalarEvaluation>,sourceOrder:number,sourceEndpoint:string)=>{
       if(!plan.frameReceipt)return false;
       const locals=new Map<BindingId,ScalarEvaluation>();
       for(const [id,value] of frame.visibleBindings())locals.set(id as BindingId,typeof value==="number"?{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:value);
-      return plan.frameReceipt(activeIterationIndex,expression=>evaluateFrameExpression(expression,sourceOrder,locals));
+      return plan.frameReceipt(activeIterationIndex,expression=>evaluateFrameExpression(expression,sourceOrder,locals),sourceEndpoint);
     };
     const runVersionsBefore = (sourceOrder: number, frame: ForGroupExecutionFrame<ScalarEvaluation>) => {
       while (versionIndex < loopVersions.length && loopVersions[versionIndex].sourceOrder < sourceOrder) {
         const version = loopVersions[versionIndex];
         versionIndex += 1;
         if (executed.has(version.id)||(frameDemands&&!frameDemands.get(activeIterationIndex)?.has(`binding:${version.bindingId}`))) continue;
-        if(recordActualFrameReceipt(frame,version.sourceOrder))return false;
+        if(recordActualFrameReceipt(frame,version.sourceOrder,`binding:${version.bindingId}`))return false;
         prepareFrameInputs(`binding:${version.bindingId}`, version.sourceOrder, frame);
         executeOnce(version, frame);
       }
@@ -820,7 +820,7 @@ export const createIncrementalLinearMutationEvaluator = (
           executed.clear();
           iterationConditionalResults.clear();
         }
-        if(!runVersionsBefore(context.statement.sourceOrder, _frame)||recordActualFrameReceipt(_frame,context.statement.sourceOrder))return "stopped";
+        if(!runVersionsBefore(context.statement.sourceOrder, _frame)||(context.statement.templateElementId&&recordActualFrameReceipt(_frame,context.statement.sourceOrder,`element:${context.statement.templateElementId}`)))return "stopped";
         if (context.statement.templateElementId&&(!frameDemands||frameDemands.get(context.iterationIndex)?.has(`element:${context.statement.templateElementId}`)))
           prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);
