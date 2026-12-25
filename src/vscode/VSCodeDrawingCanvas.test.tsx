@@ -2609,6 +2609,82 @@ describe("Canvas drag frame continuity", () => {
     return drawingContext;
   };
 
+  // Keep the drag oracle independent of the marker. A point must still be hit
+  // when a missing proof hides its ring, including for currently fixed types.
+  const pointDragCases = [
+    ["coordinate(x: 40, y: 30)", true],
+    ["offset(from: A, dx: 40, dy: 30)", true],
+    ["polar(from: A, angle: 0, distance: 40)", true],
+    ["polar(from: A, angle: K, distance: 40)", true],
+    ["polar(from: A, angle: 0, distance: K)", true],
+    ["polar(from: A, angle: K, distance: K)", false],
+    ["between(start: A, end: B, ratio: 0.4)", true],
+    ["between(start: A, end: B, distance: 40)", true],
+    ["tangentOffset(line: L, base: A, angle: 90, distance: 40)", true],
+    ["from(source: chosen)", false],
+    ["onLine(from: L#start, distance: 40)", false],
+    ["onLine(from: L#end, ratio: 0.4)", false],
+    ["intersection(line1: L, line2: V, index: 0, extensions: false)", false],
+    ["bezierExtremePoint(source: C, direction: 90)", false],
+    ["bezierBulgePoint(source: C)", false]
+  ] as const;
+
+  it("covers every registered point construction with a Canvas drag case", async () => {
+    const { constructionCandidatesFor } = await import("@nuinuicad/nui-language");
+    expect(new Set(pointDragCases.map(([call]) => call.split("(")[0]))).toEqual(
+      new Set(constructionCandidatesFor("point").map(spec => spec.construction))
+    );
+  });
+
+  it.each(pointDragCases)("matches the draggable ring to ordinary Source edits for %s", async (call, movable) => {
+    useRealCanvas();
+    const { worldToScreen } = await import("../components/canvasViewport");
+    const source = [
+      "nui 1", "const K: number = 30",
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 0)",
+      ...(call.startsWith("from(") ? ["const chosen: point = A + (40, 30)"] : []),
+      "line L = segment(start: A, end: B)", "line V = segment(start: (40, -30), end: (40, 30))",
+      "curve C = bezier(start: A, end: B, startAngle: 90, startLength: 40, endAngle: -90, endLength: 40)",
+      "point P = " + call
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const canvasViewport = { zoom: 2, panX: 0, panY: 0 };
+    useCadUiStore.setState({ showCanvasPoints: true, showCanvasDraggableTargets: true, canvasViewport });
+    const state = useCadDocumentStore.getState();
+    const evaluation = evaluateElements(state.elements, buildEvaluationOptions({
+      compiledDocument: state.doc, evaluationLimitIndex: undefined
+    }));
+    const target = state.elements.find(element => element.name === "P")!;
+    const point = evaluation.computedGeometry.get(target.id);
+    if (point?.kind !== "point") throw new Error("Missing evaluated point P");
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const post = vi.fn();
+    render(<VSCodeDrawingCanvas evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation, state.compiledDocumentRevision, { status: "ready" })}
+      canvasFocusRef={canvasFocusRef} postCanonicalSourceText={post} currentReferencePickAuthorityFor={() => null} />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    const { x, y } = worldToScreen(point, { width: 500, height: 400 }, canvasViewport);
+    const ring = viewport.querySelector(`circle.overlay-draggable-target-ring[data-draggable-point="${target.id}"]`);
+    if (ring) {
+      expect(Number(ring.getAttribute("cx"))).toBeCloseTo(x);
+      expect(Number(ring.getAttribute("cy"))).toBeCloseTo(y);
+      expect(Number(ring.getAttribute("r"))).toBeGreaterThan(0);
+    }
+    act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(false));
+    const start = { button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 2 };
+    const end = { ...start, clientX: x + 10, clientY: y - 10 };
+    fireEvent.pointerDown(viewport, start);
+    fireEvent.pointerMove(viewport, end);
+    fireEvent.pointerUp(viewport, { ...end, buttons: 0 });
+    const after = useCadDocumentStore.getState().sourceText;
+    expect(Boolean(ring)).toBe(after !== source);
+    expect(post).toHaveBeenCalledTimes(movable ? 1 : 0);
+    if (movable) {
+      expect(after).not.toBe(source);
+      expect(after.startsWith(source.slice(0, source.indexOf("point P = ")) + "point P = ")).toBe(true);
+    } else expect(after).toBe(source);
+  });
+
   it.each(["root", "Example Group", "Fill off", "hidden", "transparent", "stroke", "old draw", "overlap", "overlap Fill off", "selected Fill off", "selected old draw", "stroke Fill off", "redraw unchanged", "mixed Fill off", "mixed zoom", "surviving active stroke"] as const)(
     "#2763 offers only the painted current figure for whole-reference Pick (%s)", async scenario => {
       const drawing = useRealCanvas();
