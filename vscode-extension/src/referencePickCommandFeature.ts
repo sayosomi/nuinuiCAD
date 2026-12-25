@@ -355,6 +355,9 @@ const localRevealRequiresMultiDocumentRuntime = (
   result: VscodeCanvasRevealSourceTargetResult
 ): boolean => {
   if (result.status !== "resolved") return false;
+  if(result.value.target.kind==="semantic"&&result.value.target.semantic.kind==="geometry-reference"&&
+    result.value.target.semantic.exactOccurrence==="generated-part-declaration"&&
+    state?.semantic?.compiled?.statements.some(statement=>statement.kind==="import"&&!statement.enclosing))return true;
   return Boolean(
     state?.semantic?.compiled &&
     requiresMultiDocumentRuntime(
@@ -561,13 +564,14 @@ const revealFromCurrentGraphPublication = (
     compiled, position: state.normalizedSourceOffset,
     source: { normalizedSource: root.normalizedSource, sourceRevision: root.sourceRevision }
   });
-  if (target.status !== "resolved") return null;
+  if (target.status !== "resolved") return target.generatedPartDeclaration
+    ? {status:"failed",reason:target.reason}:null;
   const sourceTarget = target.target;
   const immutableGeometry = projectDslRevealImmutableGeometry({
     target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime, elements:authority.elements
   });
   if (sourceTarget.kind === "semantic" && sourceTarget.semantic.kind === "geometry-reference" &&
-      sourceTarget.semantic.exactOccurrence) {
+      sourceTarget.semantic.exactOccurrence && sourceTarget.semantic.exactOccurrence !== "generated-part-declaration") {
     const projection = projectDslRevealRuntimeTarget({
       target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
       elements: authority.elements
@@ -663,8 +667,29 @@ export const revealInCanvasSourceTargetForEditor = async (
     ) !== capturedOffset
   ) return { status: "failed", reason: "source-mismatch" };
 
-  const published = revealFromCurrentGraphPublication(document, state, canvasPublicationFor(document));
-  if (published) return published;
+  const generatedGraphCurrent=async(graphRevision:number|null,sourceRevision:number,compiled?:CompiledDslDocument)=>{
+    const host=activeVscodeMultiDocumentHost(), current=host?.diagnosticsStateFor(document);
+    const snapshot=current?.status==="current"&&current.owner==="multi-document"?current.snapshot:null;
+    if(!host||!snapshot||snapshot.graphRevision!==graphRevision||
+      snapshot.graph.rootSource.sourceRevision!==sourceRevision||compiled&&snapshot.compiled!==compiled)return false;
+    const fence=await host.verifySavedPickGraph(document,snapshot);
+    return !!fence?.()&&activeVscodeMultiDocumentHost()===host&&
+      editor.document===document&&document.version===capturedVersion&&document.getText()===capturedRawSource&&
+      selectionSignatureFor(editor)===capturedSelection&&(!wasActiveEditor||vscode.window.activeTextEditor===editor);
+  };
+  const publication=canvasPublicationFor(document);
+  const published = revealFromCurrentGraphPublication(document, state, publication);
+  if (published) {
+    if(published.status==="resolved"&&published.value.target.kind==="semantic"&&
+      published.value.target.semantic.kind==="geometry-reference"&&
+      published.value.target.semantic.exactOccurrence==="generated-part-declaration"){
+      // The chosen part's identity depends on this exact saved graph, not on
+      // a locally recompiled or still-displayed earlier Canvas.
+      if(!await generatedGraphCurrent(published.value.graphRevision,published.value.sourceRevision)||
+        canvasPublicationFor(document)!==publication)return{status:"failed",reason:"source-mismatch"};
+    }
+    return published;
+  }
 
   if (
     graphSemantic &&
@@ -682,10 +707,23 @@ export const revealInCanvasSourceTargetForEditor = async (
       compiled: graphSemantic.compiled,
       position: capturedOffset
     });
+    if (graphTarget.status === "failed" && graphTarget.generatedPartDeclaration) return {status:"failed",reason:graphTarget.reason};
     if (graphTarget.status === "resolved" && graphTarget.target.kind === "semantic" &&
         graphTarget.target.semantic.kind === "geometry-reference" &&
         (graphTarget.target.semantic.exactOccurrence || graphTarget.target.semantic.pairedArgumentValue)) {
       const semantic = graphTarget.target.semantic;
+      if(semantic.exactOccurrence==="generated-part-declaration"){
+        // Cold Canvas: the same canonical current graph can prove a part before
+        // its presentation opens. Dispatch retains graph/source revision and
+        // runtime occurrence IDs so the Webview cannot use a different graph.
+        if(!await generatedGraphCurrent(graphSemantic.graphRevision,graphSemantic.sourceRevision,graphSemantic.compiled))
+          return{status:"failed",reason:"source-mismatch"};
+        const projection=projectDslRevealRuntimeTarget({target:graphTarget.target,compiled:graphSemantic.compiled,
+          moduleGeometryRuntime:graphSemantic.compiled.moduleGeometryRuntime,elements:graphSemantic.compiled.document?.elements??[]});
+        return{status:"resolved",value:{target:graphTarget.target,documentVersion:capturedVersion,
+          normalizedSourceOffset:capturedOffset,sourceRevision:graphSemantic.sourceRevision,graphRevision:graphSemantic.graphRevision,
+          runtimeProjection:{candidates:projection.candidates,ownerCandidates:[],unresolvedCause:"unresolved"}}};
+      }
       // A local-only presentation can re-resolve the caret against current Canvas.
       // Never use it as a substitute for an absent external presentation proof.
       const hasExternalOccurrences = graphSemantic.compiled.moduleMaterialization?.executionStatements.some(({ origin }) =>
@@ -693,7 +731,8 @@ export const revealInCanvasSourceTargetForEditor = async (
         (origin?.moduleDefinitionDocumentId !== undefined &&
           String(origin.moduleDefinitionDocumentId) !== graphSemantic.rootDocumentId)
       );
-      if (!hasExternalOccurrences && local.status === "resolved" && local.value.target.kind === "semantic" &&
+      if (!hasExternalOccurrences &&
+          local.status === "resolved" && local.value.target.kind === "semantic" &&
           local.value.target.semantic.kind === "geometry-reference") {
         if (semantic.exactOccurrence && local.value.target.semantic.exactOccurrence === semantic.exactOccurrence) return local;
         if (semantic.pairedArgumentValue && local.value.target.semantic.pairedArgumentValue) {

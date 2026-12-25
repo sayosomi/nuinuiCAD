@@ -111,6 +111,10 @@ export const verifyImmutableGeometryRevealHostRegistration=(registrationSource=r
   verifyLiteralHostRegistration(registrationSource,requiredImmutableGeometryRevealHostCases);
 
 export const requiredRevealLifecycleHostCases=[
+ ["vscode-extension/src/extensionMutation.test.ts",[
+  ["#3084 registered exact generated part Reveal (%s)",["current","module-multiple","example-only","cold","stale-saved","stale-output","selection-changed","conditional-active","conditional-inactive","conditional-else","loop-one","loop-many","module-conditional","module-loop"],
+   [...["authored.statement.extract.member-name","authored.statement.element.generated-member","authored.intervalPartField.name","authored.sourcePartField.name","condition.generatedPart","condition.savedGraph","condition.staleDependency","condition.selectionChanged","condition.processingStage"].flatMap(role=>[role+"/canvasReveal",role+"/outputReveal"])]]
+ ]],
  ["vscode-extension/src/namespaceCanvasHost.test.ts",[
   ["#2947 registered four operations share the same saved and generated fixture",null,[
    "condition.rootVsExample/canvasReveal","condition.rootVsExample/sourceCopy","condition.rootVsExample/canvasCopy",
