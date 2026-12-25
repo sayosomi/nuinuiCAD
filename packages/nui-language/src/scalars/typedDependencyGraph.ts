@@ -3167,7 +3167,7 @@ export const buildTypedDependencyGraph = ({
     }
     return guards.length === current?.guards.length ? current : { guards };
   };
-  const directGeometryConstructionKeys=new Set((geometryValueProgram??[]).filter(entry=>
+  const directGeometryConstructionKeys=new Set<string>((geometryValueProgram??[]).filter(entry=>
     !entry.lazy&&!["none","reference","if","match","coalesce"].includes(entry.construction.kind))
     .map(entry=>geometryValueOccurrenceKey(entry.occurrence)));
   const moduleOccurrenceOwnedEndpoints=new Map<ElementId,readonly TypedDependencyEndpoint[]>();
