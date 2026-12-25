@@ -6340,9 +6340,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         }
                     }
                     for (ordinal, selector) in pending_indices_for_frame {
-                        if module_demand_execution.as_ref().is_some_and(|demand| {
-                            demand.is_carry_controller_source(&id, &selector.source_endpoint_id)
-                        }) {
+                        if module_demand_execution
+                            .as_ref()
+                            .is_some_and(|demand| demand.requires_actual_carry_frame(&id))
+                        {
                             continue;
                         }
                         let Some(value) =
@@ -6410,7 +6411,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         else {
                             continue;
                         };
-                        if demand.is_carry_controller_source(&id, &candidate.source_endpoint_id) {
+                        if demand.requires_actual_carry_frame(&id) {
                             continue;
                         }
                         let Some(expression) = candidate.expression else {

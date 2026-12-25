@@ -1176,21 +1176,13 @@ impl ModuleDemandExecution {
         }
         true
     }
-    pub(super) fn is_carry_controller_source(&self, owner: &str, source: &str) -> bool {
-        self.carry_bindings_by_owner
-            .get(
-                self.carry_scopes
-                    .get(owner)
-                    .map(|scope| scope.template.as_str())
-                    .unwrap_or(owner),
-            )
-            .is_some_and(|bindings| {
-                bindings.iter().any(|id| {
-                    self.carry_phases_by_access
-                        .get(id)
-                        .is_some_and(|phase| phase.next_endpoint_id == source)
-                })
-            })
+    pub(super) fn requires_actual_carry_frame(&self, owner: &str) -> bool {
+        self.carry_bindings_by_owner.contains_key(
+            self.carry_scopes
+                .get(owner)
+                .map(|scope| scope.template.as_str())
+                .unwrap_or(owner),
+        )
     }
     pub(super) fn pending_frame_indices(
         &self,
@@ -1278,14 +1270,6 @@ impl ModuleDemandExecution {
         resolver: &dyn ScalarDocumentBindingResolver,
         state: &EvaluationState,
     ) -> bool {
-        let Some(bindings) = self.carry_bindings_by_owner.get(
-            self.carry_scopes
-                .get(owner)
-                .map(|scope| scope.template.as_str())
-                .unwrap_or(owner),
-        ) else {
-            return false;
-        };
         let pending = self
             .pending_frame_controllers
             .get(owner)
@@ -1299,9 +1283,6 @@ impl ModuleDemandExecution {
             .into_iter()
             .flatten()
         {
-            if !self.is_carry_controller_source(owner, &selector.source_endpoint_id) {
-                continue;
-            }
             let evaluation = super::evaluate_scalar_expression_with_document_resolver(
                 &selector.expression,
                 resolver,
@@ -1328,13 +1309,7 @@ impl ModuleDemandExecution {
             }
         }
         for candidate in graph.controller_candidates(&facts) {
-            if !pending.is_some_and(|ids| ids.contains(&candidate.controller_id))
-                || !bindings.iter().any(|id| {
-                    self.carry_phases_by_access
-                        .get(id)
-                        .is_some_and(|phase| phase.next_endpoint_id == candidate.source_endpoint_id)
-                })
-            {
+            if !pending.is_some_and(|ids| ids.contains(&candidate.controller_id)) {
                 continue;
             }
             let Some(expression) = candidate.expression else {

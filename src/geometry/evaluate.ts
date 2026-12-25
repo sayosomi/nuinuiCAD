@@ -436,6 +436,7 @@ export const evaluateElements = (
   }
   const activeIterationRecordValues = new Map<string, string>();
   const geometryRuntime = {
+    currentFrameElementIds:()=>activeForGroupElementIdMap,
     resolveIterationRecord: (aliasValueId: string) => {
       const memberValueId = activeIterationRecordValues.get(aliasValueId);
       return memberValueId === undefined ? undefined : { valueId: memberValueId, localBindings: new Map<BindingId, ScalarEvaluation>() };
@@ -2732,6 +2733,7 @@ export const evaluateElements = (
     ancestorElementIdMap: ReadonlyMap<ElementId, ElementId> = new Map(),
     ancestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = []
   ) => {
+    const previousFrameElementIds=activeForGroupElementIdMap;
     try {
     activeForGroupElementIdMap = ancestorElementIdMap;
     advanceLinearBindingsBefore(element, sourceElement);
@@ -3193,7 +3195,7 @@ export const evaluateElements = (
             const override=iterationValueOverrides?.[ordinal];
             const lookup=(id:BindingId):ScalarEvaluation=>id===iterationBindingId?override??{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:scalarBindingLookupFor(ancestorIterationVariables)(id);
             for(const selector of selectors){
-              if(moduleDemand.isCarryControllerSource(carryRuntimeOwner,selector.sourceEndpointId))continue;
+              if(moduleDemand.requiresActualCarryFrame(carryRuntimeOwner))continue;
               const result=evaluateOccurrenceIndexForEvaluation(selector.expression,sourceOrder,lookup);
               if(result.status==="ok"&&result.value.kind==="number"&&moduleDemand.recordFrameIndex(carryRuntimeOwner,ordinal,selector,result.value.value))changed=true;
             }
@@ -3207,7 +3209,7 @@ export const evaluateElements = (
             for(const controller of controllers){
               // Recurrence guards see the incoming carry snapshot of their
               // specific frame, never a previously retired frame's value.
-              if(!controller.expression||moduleDemand.isCarryControllerSource(carryRuntimeOwner,controller.sourceEndpointId))continue;
+              if(!controller.expression||moduleDemand.requiresActualCarryFrame(carryRuntimeOwner))continue;
               const evaluation=evaluateOccurrenceIndexForEvaluation(controller.expression,sourceOrder,lookup);
               if(evaluation.status!=="ok")continue;
               const branch=typedDependencyScalarControllerBranch(evaluation,controller.branches);
@@ -3909,6 +3911,7 @@ export const evaluateElements = (
         const evaluateGeneratedDrawable = collectOrderedGenerated && localLoopCapture && observeGeneratedDrawable
           ? observeGeneratedDrawable(localLoopCapture) : evaluateRuntimeElement;
         const startIteration = (iterationIndex: number) => {
+            activeForGroupElementIdMap=new Map([...ancestorElementIdMap,...[...ownedTemplateIds].map(templateElementId=>[templateElementId,forGroupGeneratedElementId({forGroupId:element.id,templateElementId,iterationIndex})] as const)]);
             installIterationRecord(iterationIndex);
             if (hasGeometryMembers()) {
               installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
@@ -3935,7 +3938,7 @@ export const evaluateElements = (
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
           ...(moduleDemand?{allowsCarrySeed:(id:BindingId)=>moduleDemand.allowsCarrySeed(carryRuntimeOwner,id),allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,id)}:{}),
-          ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {beforeCarryCommit:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
+          ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {frameReceipt:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
             moduleDemand.carryFrameReceipt(carryRuntimeOwner,ordinal,evaluate)}:{}),
           frameDemands:moduleDemand?.frameDemands(carryRuntimeOwner)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
             ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),
@@ -4466,6 +4469,7 @@ export const evaluateElements = (
         completedElementIds.add(element.id);
         captureReadyModuleInstanceBases();
       }
+      activeForGroupElementIdMap=previousFrameElementIds;
     }
   };
 

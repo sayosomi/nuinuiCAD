@@ -352,21 +352,19 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     },
     expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
     pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),pendingFrameIndices:(owner:ElementId)=>pendingFrameIndices.get(owner),recordFrameSelection,recordFrameIndex,registerCarryFrames,
-    isCarryControllerSource:(owner:ElementId,source:string)=>carryBindingsByOwner.get(carryScopes.get(owner)?.template??owner)?.some(id=>source===phasesByAccess.get(id)?.nextEndpointId)??false,
+    requiresActualCarryFrame:(owner:ElementId)=>carryBindingsByOwner.has(carryScopes.get(owner)?.template??owner),
     allowsCarrySeed:(owner:ElementId,id:string)=>!sparseBindings.has(id)||carrySeedBindings.get(owner)?.has(id)===true,
     allowsCarryNext:(owner:ElementId,ordinal:number,id:string)=>!sparseBindings.has(id)||carryNextBindings.get(owner)?.get(ordinal)?.has(id)===true,
     carrySeedPrerequisites:(owner:ElementId)=>carrySeedPrerequisites.get(owner)??new Set<string>(),
     pendingSeedControllers:(owner:ElementId)=>pendingSeedControllers.get(owner)??[],
     pendingSeedIndices:(owner:ElementId)=>pendingSeedIndices.get(owner)??[],
     carryFrameReceipt:(owner:ElementId,ordinal:number,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
-      const bindings=carryBindingsByOwner.get(carryScopes.get(owner)?.template??owner);if(!bindings)return false;
       let changed=false;
       for(const selector of pendingFrameIndices.get(owner)?.get(ordinal)??[]){
-        if(!bindings.some(id=>selector.sourceEndpointId===phasesByAccess.get(id)?.nextEndpointId))continue;
         const value=evaluate(selector.expression);if(value.status==="ok"&&value.value.kind==="number"&&recordFrameIndex(owner,ordinal,selector,value.value.value))changed=true;
       }
       for(const controller of pendingFrameControllers.get(owner)?.get(ordinal)??[]){
-        if(!controller.expression||!bindings.some(id=>controller.sourceEndpointId===phasesByAccess.get(id)?.nextEndpointId))continue;
+        if(!controller.expression)continue;
         const value=evaluate(controller.expression),branch=value.status==="ok"?typedDependencyScalarControllerBranch(value,controller.branches):undefined;
         if(branch&&recordFrameSelection(owner,ordinal,controller.controllerId,branch))changed=true;
       }

@@ -115,6 +115,8 @@ export type LinearScalarBindingResolver = {
 };
 
 export type DocumentGeometryRuntime = {
+  /** Exact generated identity of the currently executing lexical frame. */
+  currentFrameElementIds?:()=>ReadonlyMap<ElementId,ElementId>;
   resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
   resolveIterationGeometryProperty?: (
     reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>, sourceOrder: number
@@ -297,7 +299,9 @@ export const resolveDocumentGeometryProperty = (
     index: number,
     sourceOrder: number
   ) => GeometryCollectionEndpointLookupResult
-): ScalarEvaluation => {
+ ): ScalarEvaluation => {
+  currentFrameElementIds ??= geometry.currentFrameElementIds?.();
+  if(reference.elementId&&currentFrameElementIds?.has(reference.elementId))reference={...reference,elementId:currentFrameElementIds.get(reference.elementId)!};
   if (reference.geometryValueBinderId !== undefined && geometry.resolveIterationGeometryProperty) {
     return geometry.resolveIterationGeometryProperty(reference, sourceOrder);
   }
@@ -819,7 +823,8 @@ export const resolveDocumentGeometryTarget = (
     return point ? { kind:"point", x:point.x, y:point.y } : undefined;
   }
   if (target.kind === "forGroupOccurrence") {
-    const row = generatedOccurrenceRowFor(geometry, target.templateElementId, target.index, sourceOrder, resolveOccurrenceIndex);
+    const exact=target.index===null?geometry.currentFrameElementIds?.().get(target.templateElementId):undefined;
+    const row = exact?{generatedElementId:exact}:generatedOccurrenceRowFor(geometry, target.templateElementId, target.index, sourceOrder, resolveOccurrenceIndex);
     if (!row) return undefined;
     if (geometry.activities.get(row.generatedElementId)?.activity === "disabled") {
       return { kind: "unavailable", reason: "disabled" };
@@ -829,11 +834,12 @@ export const resolveDocumentGeometryTarget = (
     if (!target.pointKey) return computed;
     return resolveDerivedPoint(computed, target.pointKey, new Map(geometry.elementsById)) ?? undefined;
   }
-  if (!geometry.elementsById.has(target.statementId)) return undefined;
-  if (geometry.activities.get(target.statementId)?.activity === "disabled") {
+  const elementId=geometry.currentFrameElementIds?.().get(target.statementId)??target.statementId;
+  if (!geometry.elementsById.has(elementId)) return undefined;
+  if (geometry.activities.get(elementId)?.activity === "disabled") {
     return { kind: "unavailable", reason: "disabled" };
   }
-  const computed = geometrySnapshotFor(geometry, target.statementId, target.stagePath);
+  const computed = geometrySnapshotFor(geometry, elementId, target.stagePath);
   if (!computed) return undefined;
   if (!target.pointKey) return computed;
   return resolveDerivedPoint(computed, target.pointKey, new Map(geometry.elementsById)) ?? undefined;
