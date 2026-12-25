@@ -188,5 +188,10 @@ it("#3046 records simultaneous geometry and geometry collection carry captures",
       {node:{kind:"geometryValueMap",source:{kind:"scalar",members:[10]}}}]});
     const missing={...journal,events:journal.events.filter(event=>event!==captures[1])};
     expect(parseNativeScheduleReceipt(missing)).toBeUndefined();
+    const wrongOwner=structuredClone(journal);
+    const commit=wrongOwner.events.find(row=>row.kind==="typedCarry"&&row.phase==="commit");
+    if(commit?.kind!=="typedCarry")throw Error("missing carry");
+    commit.ownerStatementId="forged";
+    expect(parseNativeScheduleReceipt(wrongOwner)).toBeUndefined();
   }finally{process.dispose();}
 });
