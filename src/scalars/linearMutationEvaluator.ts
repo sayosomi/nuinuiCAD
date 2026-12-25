@@ -113,6 +113,8 @@ export type ForGroupExecutionExecutionPlan = {
   ) => void;
   /** A runtime recurrence controller may request a selected dependency before committing. */
   beforeCarryCommit?: (ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>boolean;
+  allowsCarrySeed?:(id:BindingId)=>boolean;
+  allowsCarryNext?:(ordinal:number,id:BindingId)=>boolean;
   /** Called after the loop body's immutable carry snapshot has been committed. */
   onIterationComplete?: (
     frame: ForGroupExecutionFrame<ScalarEvaluation>,
@@ -596,7 +598,7 @@ export const createIncrementalLinearMutationEvaluator = (
       // surrounding slot map before the first iteration (also covering the
       // zero-iteration case).
       for (const carry of immutableCarryPlan.carries) {
-        if(!moduleBindingIsDemanded(carry.bindingId))continue;
+        if(!moduleBindingIsDemanded(carry.bindingId)||plan.allowsCarrySeed?.(carry.bindingId)===false)continue;
         const lookupBinding = (bindingId: BindingId): ScalarEvaluation => {
           const local = environment.read(bindingId);
           if (typeof local === "number") {
@@ -756,7 +758,7 @@ export const createIncrementalLinearMutationEvaluator = (
               immutableCarryPlan.carries[0]?.nextSourceOrder??0,incomingBindings)))return "stopped";
             const nextValues = new Map<BindingId, ScalarEvaluation>();
             for (const carry of immutableCarryPlan.carries) {
-        if(!moduleBindingIsDemanded(carry.bindingId))continue;
+        if(!moduleBindingIsDemanded(carry.bindingId)||plan.allowsCarryNext?.(context.iterationIndex,carry.bindingId)===false)continue;
               const evaluation = evaluateTypedExpression(carry.nextExpression, {
                 ...(collectionResolver ? collectionResolver.environmentFor(carry.nextSourceOrder) : {}),
                 ...(resolveCollectionLength ? {

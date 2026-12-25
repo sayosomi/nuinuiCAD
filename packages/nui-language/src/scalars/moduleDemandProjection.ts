@@ -9,6 +9,7 @@ import {
   typedGeometryStageEndpointId,
   walkTypedDependencyPrerequisites,
   type ModuleDemandIndex,
+  type ModuleCarryPhase,
   type ModuleGeneratedOccurrenceDemand,
   type TypedDependencyBranchSelection,
   type TypedDependencyEdge,
@@ -52,6 +53,7 @@ export const moduleDemandScope = (
 export type ModuleDemandWire = {
   sparseInstanceIds: readonly ElementId[];
   bindingOwners: readonly { bindingId: string; instanceId: ElementId }[];
+  carryPhases:readonly ModuleCarryPhase[];
 };
 
 export const moduleDemandWireFor = (
@@ -61,7 +63,7 @@ export const moduleDemandWireFor = (
 ): ModuleDemandWire | null => {
   const sparse=moduleDemandScope(snapshots,calculationOnlyIds);
   if(!sparse)return null;
-  return {sparseInstanceIds:[...sparse],
+  return {sparseInstanceIds:[...sparse],carryPhases:(graph.moduleCarryPhases??[]).filter(phase=>sparse.has(phase.instanceId)),
     bindingOwners:[...(graph.moduleBindingOwnerById??[])].flatMap(([bindingId,instanceId])=>
       sparse.has(instanceId)?[{bindingId,instanceId}]:[])};
 };
@@ -122,7 +124,7 @@ export const moduleDemandGraphWithTemporal=(graph:TypedDependencyGraph):TypedDep
       direct.set(from,[...(direct.get(from)??[]),edge]);reverse.set(to,[...(reverse.get(to)??[]),edge]);
     }
     const combined={...graph,edges:[...graph.edges,...graph.temporalCarryDemandEdges],directByEndpointId:direct,reverseByEndpointId:reverse,
-      moduleBindingOwnerById:graph.moduleBindingOwnerById};
+      moduleBindingOwnerById:graph.moduleBindingOwnerById,moduleCarryPhases:graph.moduleCarryPhases};
     temporalGraphCache.set(graph,combined);return combined;
   }
   return graph;

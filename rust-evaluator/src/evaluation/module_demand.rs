@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::conditional_dependency_runtime::{
-    geometry_value_endpoint_id, ConditionalDependencyGraph, ModuleDemandIndex,
+    geometry_value_endpoint_id, ConditionalDependencyGraph, ModuleCarryPhase, ModuleDemandIndex,
     ModuleDemandProjection, ModuleDemandScope,
 };
 use super::geometry_value_runtime::GeometryValueProgramEntry;
@@ -92,6 +92,31 @@ pub(super) fn validate_scope(
     if known != classified {
         return Err("incomplete calculation-only runtime binding partition".into());
     }
+    let mut expected = HashMap::new();
+    if let Some(versions) = binding_versions {
+        for (element, owner) in &versions.for_group_owners_by_element_id {
+            if let Some(plan) = versions.immutable_for_groups.get(&owner.owner_statement_id) {
+                for binding in plan
+                    .carries
+                    .iter()
+                    .map(|carry| &carry.binding_id)
+                    .chain(plan.geometry_carries.iter().map(|carry| &carry.binding_id))
+                {
+                    if scope.binding_owners.contains_key(binding) {
+                        expected.insert(binding.clone(), element.clone());
+                    }
+                }
+            }
+        }
+    }
+    let supplied = scope
+        .carry_phases
+        .iter()
+        .map(|phase| (phase.binding_id.clone(), phase.owner_element_id.clone()))
+        .collect::<HashMap<_, _>>();
+    if supplied != expected {
+        return Err("incomplete calculation-only carry phase ownership".into());
+    }
     Ok(())
 }
 
@@ -139,6 +164,10 @@ pub(super) struct ModuleDemandExecution {
     frame_controller_ids: HashSet<String>,
     carry_bindings_by_owner: HashMap<ElementId, Vec<String>>,
     carry_frame_counts: HashMap<ElementId, usize>,
+    carry_phases_by_binding: HashMap<String, ModuleCarryPhase>,
+    carry_seed_bindings: HashSet<String>,
+    carry_next_bindings: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
+    carry_seed_prerequisites: HashMap<ElementId, HashSet<String>>,
     frame_dirty: bool,
     nested_frames: Vec<NestedFrameDemand>,
     frame_receipts: RefCell<Vec<(ElementId, usize, String, String)>>,
@@ -304,6 +333,14 @@ impl ModuleDemandExecution {
             frame_controller_ids: HashSet::new(),
             carry_bindings_by_owner,
             carry_frame_counts: HashMap::new(),
+            carry_phases_by_binding: scope
+                .carry_phases
+                .iter()
+                .map(|phase| (phase.binding_id.clone(), phase.clone()))
+                .collect(),
+            carry_seed_bindings: HashSet::new(),
+            carry_next_bindings: HashMap::new(),
+            carry_seed_prerequisites: HashMap::new(),
             frame_dirty: false,
             nested_frames: Vec::new(),
             frame_receipts: RefCell::new(Vec::new()),
@@ -505,27 +542,40 @@ impl ModuleDemandExecution {
                 .or_default()
                 .extend(frame.endpoint_ids);
         }
+        self.carry_seed_bindings.clear();
+        self.carry_next_bindings.clear();
+        self.carry_seed_prerequisites.clear();
         for (owner, bindings) in &self.carry_bindings_by_owner {
-            let seeds = bindings
+            let Some(count) = self.carry_frame_counts.get(owner).copied() else {
+                continue;
+            };
+            let mut needed = bindings
                 .iter()
-                .map(|id| format!("binding:{id}"))
-                .filter(|key| {
-                    projection.endpoint_ids.contains(key) || frame_endpoint_ids.contains(key)
+                .filter(|id| {
+                    let key = format!("binding:{id}");
+                    projection.endpoint_ids.contains(&key) || frame_endpoint_ids.contains(&key)
                 })
-                .collect::<Vec<_>>();
-            if seeds.is_empty() {
+                .cloned()
+                .collect::<HashSet<_>>();
+            if needed.is_empty() {
                 continue;
             }
-            for candidate in graph.controller_candidates(branch_selections) {
-                if seeds.contains(&candidate.source_endpoint_id)
-                    && projection
-                        .pending_controller_ids
-                        .contains(&candidate.controller_id)
-                {
-                    self.frame_controller_ids.insert(candidate.controller_id);
+            for ordinal in (0..count).rev() {
+                if needed.is_empty() {
+                    break;
                 }
-            }
-            for ordinal in 0..self.carry_frame_counts.get(owner).copied().unwrap_or(0) {
+                self.carry_next_bindings
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(ordinal, needed.clone());
+                let seeds = needed
+                    .iter()
+                    .filter_map(|id| {
+                        self.carry_phases_by_binding
+                            .get(id)
+                            .map(|phase| phase.next_endpoint_id.clone())
+                    })
+                    .collect::<Vec<_>>();
                 let facts = self.frame_branch_selections(owner, ordinal, branch_selections);
                 let frame = graph.project_module_demand_with_temporal(
                     &self.sparse_instance_ids,
@@ -535,6 +585,11 @@ impl ModuleDemandExecution {
                     true,
                 )?;
                 frame_endpoint_ids.extend(frame.endpoint_ids.iter().cloned());
+                needed = bindings
+                    .iter()
+                    .filter(|id| frame.endpoint_ids.contains(&format!("binding:{id}")))
+                    .cloned()
+                    .collect();
                 self.frame_demands
                     .entry(owner.clone())
                     .or_default()
@@ -560,6 +615,31 @@ impl ModuleDemandExecution {
                     .or_default()
                     .extend(controllers);
             }
+            self.carry_seed_bindings.extend(needed.iter().cloned());
+            let seeds = needed
+                .iter()
+                .filter_map(|id| {
+                    self.carry_phases_by_binding
+                        .get(id)
+                        .map(|phase| phase.initializer_endpoint_id.clone())
+                })
+                .collect::<Vec<_>>();
+            let seed = graph.project_module_demand(
+                &self.sparse_instance_ids,
+                &seeds,
+                &known_leaves,
+                branch_selections,
+            )?;
+            frame_endpoint_ids.extend(seed.endpoint_ids.iter().cloned());
+            self.carry_seed_prerequisites.insert(
+                owner.clone(),
+                seed.endpoint_ids
+                    .iter()
+                    .filter_map(|id| id.strip_prefix("element:"))
+                    .filter(|id| *id != owner)
+                    .map(str::to_owned)
+                    .collect(),
+            );
         }
         self.expanded_frame_demand_owners = self
             .frame_demands
@@ -639,6 +719,20 @@ impl ModuleDemandExecution {
         }
         facts
     }
+    pub(crate) fn allows_carry_seed(&self, id: &str) -> bool {
+        !self.carry_phases_by_binding.contains_key(id) || self.carry_seed_bindings.contains(id)
+    }
+    pub(crate) fn allows_carry_next(&self, owner: &str, ordinal: usize, id: &str) -> bool {
+        !self.carry_phases_by_binding.contains_key(id)
+            || self
+                .carry_next_bindings
+                .get(owner)
+                .and_then(|frames| frames.get(&ordinal))
+                .is_some_and(|ids| ids.contains(id))
+    }
+    pub(super) fn carry_seed_prerequisites(&self, owner: &str) -> Option<&HashSet<String>> {
+        self.carry_seed_prerequisites.get(owner)
+    }
     pub(super) fn register_carry_frames(&mut self, owner: &str, count: usize) -> bool {
         if !self.carry_bindings_by_owner.contains_key(owner)
             || self.carry_frame_counts.get(owner) == Some(&count)
@@ -652,7 +746,13 @@ impl ModuleDemandExecution {
     pub(super) fn is_carry_controller_source(&self, owner: &str, source: &str) -> bool {
         self.carry_bindings_by_owner
             .get(owner)
-            .is_some_and(|bindings| bindings.iter().any(|id| source == format!("binding:{id}")))
+            .is_some_and(|bindings| {
+                bindings.iter().any(|id| {
+                    self.carry_phases_by_binding
+                        .get(id)
+                        .is_some_and(|phase| phase.next_endpoint_id == source)
+                })
+            })
     }
     pub(super) fn pending_frame_controllers(&self, owner: &str) -> Vec<(usize, String)> {
         self.pending_frame_controllers
@@ -721,9 +821,11 @@ impl ModuleDemandExecution {
         let mut defer = false;
         for candidate in graph.controller_candidates(&facts) {
             if !pending.contains(&candidate.controller_id)
-                || !bindings
-                    .iter()
-                    .any(|id| candidate.source_endpoint_id == format!("binding:{id}"))
+                || !bindings.iter().any(|id| {
+                    self.carry_phases_by_binding
+                        .get(id)
+                        .is_some_and(|phase| phase.next_endpoint_id == candidate.source_endpoint_id)
+                })
             {
                 continue;
             }

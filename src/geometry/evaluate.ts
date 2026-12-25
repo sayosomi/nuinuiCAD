@@ -2723,6 +2723,7 @@ export const evaluateElements = (
     return { localVariableValues, localVariableNames };
   };
 
+  const deferredCarryOwners=new Set<ElementId>();
   const evaluateRuntimeElement = (
     element: CadElement,
     sourceElement?: CadElement,
@@ -3193,6 +3194,16 @@ export const evaluateElements = (
           }
         }
       }
+      if(moduleDemand&&!ancestorOccurrencePath.length){
+        const prereq=moduleDemand.carrySeedPrerequisites(sourceForGroup.id);
+        const earlier=pendingElements.filter(candidate=>prereq.has(candidate.id));
+        if(earlier.length){
+          const ids=new Set(earlier.map(candidate=>candidate.id));
+          const remainder=pendingElements.filter(candidate=>!ids.has(candidate.id));
+          pendingElements.splice(0,pendingElements.length,...earlier,element,...remainder);
+          deferredCarryOwners.add(element.id);return;
+        }
+      }
 
       const moduleWholeRecord = options.bindingVersions?.moduleLocalOptionalRecordIterations?.find(authority => {
         const origin = options.moduleMaterialization?.originByRuntimeElementId.get(sourceForGroup.id);
@@ -3315,7 +3326,7 @@ export const evaluateElements = (
       };
       const initializeGeometryCarries = () => {
         for (const carry of immutableForGroupPlan?.geometryCarries ?? []) {
-          if(moduleDemand&&!moduleDemand.allowsBinding(carry.bindingId))continue;
+          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carry.bindingId))continue;
           const initial = resolveGeometryTargetForEvaluation(
             carry.initializerTarget,
             sourceOrder,
@@ -3481,12 +3492,12 @@ export const evaluateElements = (
         }
         for (const [valueId, node] of nextNodes) geometryCollectionNodesByValueId.set(valueId, node);
       };
-      const commitGeometryCarries = (incomingBindings: ReadonlyMap<BindingId, ScalarEvaluation> = new Map()) => {
+      const commitGeometryCarries = (incomingBindings: ReadonlyMap<BindingId, ScalarEvaluation> = new Map(),ordinal=0) => {
         if (!immutableForGroupPlan?.geometryCarries?.length) return;
         const snapshot = new Map(geometryCarryValues);
         const nextValues = new Map<BindingId, GeometryBuiltinTargetLookupResult>();
         for (const carry of immutableForGroupPlan.geometryCarries) {
-          if(moduleDemand&&!moduleDemand.allowsBinding(carry.bindingId))continue;
+          if(moduleDemand&&!moduleDemand.allowsCarryNext(sourceForGroup.id,ordinal,carry.bindingId))continue;
           const selectedTarget = selectGeometryCarryTarget(carry.nextTarget, carry.nextSourceOrder, incomingBindings);
           let resolvedTarget: import("@nuinuicad/nui-language").ScalarExpressionResolvedGeometryTarget | undefined;
           if (selectedTarget?.kind === "geometryValueConstruction") {
@@ -3887,6 +3898,7 @@ export const evaluateElements = (
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
+          ...(moduleDemand?{allowsCarrySeed:moduleDemand.allowsCarrySeed,allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(sourceForGroup.id,ordinal,id)}:{}),
           ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length) ? {beforeCarryCommit:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
             moduleDemand.carryFrameReceipt(sourceForGroup.id,ordinal,evaluate)}:{}),
           frameDemands:moduleDemand?.frameDemands((sourceElement??element).id)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
@@ -4048,7 +4060,7 @@ export const evaluateElements = (
               }
               return withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
                 commitGeometryCollectionCarries();
-                return commitGeometryCarries(incomingBindings);
+                return commitGeometryCarries(incomingBindings,context.iterationIndex);
               }, geometryMemberIsExplicitNone(context.iterationIndex));
             }
           } : {})
@@ -4406,9 +4418,11 @@ export const evaluateElements = (
       if (geometry) baseTransformationGeometry.set(elementToEvaluate.id, structuredClone(geometry));
     }
     } finally {
-      if (errors.some((error) => error.elementId === element.id)) failedElementIds.add(element.id);
-      completedElementIds.add(element.id);
-      captureReadyModuleInstanceBases();
+      if (!deferredCarryOwners.delete(element.id)) {
+        if (errors.some((error) => error.elementId === element.id)) failedElementIds.add(element.id);
+        completedElementIds.add(element.id);
+        captureReadyModuleInstanceBases();
+      }
     }
   };
 

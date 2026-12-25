@@ -92,7 +92,11 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     const ids=plan?[...plan.carries,...(plan.geometryCarries??[])].map(carry=>carry.bindingId).filter(id=>sparseBindings.has(id)):undefined;
     if(ids?.length)carryBindingsByOwner.set(owner,ids);
   }
+  const phasesByBinding=new Map((graph.moduleCarryPhases??[]).map(phase=>[phase.bindingId,phase]));
   const carryFrameCounts=new Map<ElementId,number>();
+  let carrySeedBindings=new Set<string>();
+  let carryNextBindings=new Map<ElementId,Map<number,Set<string>>>();
+  let carrySeedPrerequisites=new Map<ElementId,Set<string>>();
   let frameRevision=0,previousFrameRevision=-1;
   const registerCarryFrames=(owner:ElementId,count:number)=>{
     if(!carryBindingsByOwner.has(owner)||carryFrameCounts.get(owner)===count)return false;
@@ -175,26 +179,36 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       frames.set(request.selectedIndex,new Set([...(frames.get(request.selectedIndex)??[]),...frame.endpointIds]));
       frameDemands.set(owner,frames);
     }
+    carrySeedBindings=new Set();carryNextBindings=new Map();carrySeedPrerequisites=new Map();
     for(const [owner,bindings] of carryBindingsByOwner){
-      const seeds=bindings.map(id=>`binding:${id}`).filter(key=>allEndpoints.has(key));
-      if(!seeds.length)continue;
-      const keys=new Set(seeds);
-      for(const candidate of typedDependencyControllerCandidates(graph,branches))
-        if(keys.has(candidate.sourceEndpointId)&&result.pendingControllerIds.has(candidate.controllerId))frameControllerIds.add(candidate.controllerId);
-      for(let ordinal=0;ordinal<(carryFrameCounts.get(owner)??0);ordinal++){
+      let needed=new Set(bindings.filter(id=>allEndpoints.has(`binding:${id}`)));
+      const count=carryFrameCounts.get(owner);
+      if(!needed.size||count===undefined)continue;
+      const nextByOrdinal=new Map<number,Set<string>>();carryNextBindings.set(owner,nextByOrdinal);
+      // The final slot is produced by the last actual frame. A read of a
+      // carry in its next expression requests the *incoming* prior frame.
+      for(let ordinal=count-1;ordinal>=0&&needed.size;ordinal--){
+        nextByOrdinal.set(ordinal,new Set(needed));
+        const seeds=[...needed].map(id=>phasesByBinding.get(id)?.nextEndpointId).filter((id):id is string=>id!==undefined);
         const facts=new Map([...branches,...(frameSelections.get(owner)?.get(ordinal)??[])]);
         const frame=projectModuleDemand(graph,snapshots,roots,seeds,facts,indexSelections,knownLeaves,true);
         if(frame.status!=="projected")throw Error(`Unproved carry Module frame: ${frame.status}`);
         for(const endpoint of frame.endpointIds)allEndpoints.add(endpoint);
         const frames=frameDemands.get(owner)??new Map<number,Set<string>>();
-        frames.set(ordinal,new Set([...(frames.get(ordinal)??[]),...frame.endpointIds]));
-        frameDemands.set(owner,frames);
+        frames.set(ordinal,new Set([...(frames.get(ordinal)??[]),...frame.endpointIds]));frameDemands.set(owner,frames);
         const controllers=typedDependencyControllerCandidates(graph,facts).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId));
         const byOrdinal=pendingFrameControllers.get(owner)??new Map<number,FrameController[]>();
         byOrdinal.set(ordinal,[...new Map([...(byOrdinal.get(ordinal)??[]),...controllers].map(c=>[c.controllerId,c])).values()]);
         pendingFrameControllers.set(owner,byOrdinal);
         for(const controller of controllers)frameControllerIds.add(controller.controllerId);
+        needed=new Set(bindings.filter(id=>frame.endpointIds.has(`binding:${id}`)));
       }
+      for(const id of needed)carrySeedBindings.add(id);
+      const seeds=[...needed].map(id=>phasesByBinding.get(id)?.initializerEndpointId).filter((id):id is string=>id!==undefined);
+      const seed=projectModuleDemand(graph,snapshots,roots,seeds,branches,indexSelections,knownLeaves);
+      if(seed.status!=="projected")throw Error(`Unproved carry seed: ${seed.status}`);
+      for(const endpoint of seed.endpointIds)allEndpoints.add(endpoint);
+      carrySeedPrerequisites.set(owner,new Set([...seed.endpointIds].filter(key=>key.startsWith("element:")&&key!==`element:${owner}`).map(key=>key.slice("element:".length))));
     }
     expandedFrameDemandOwners=[...frameDemands].filter(([owner,frames])=>[...frames].some(([ordinal,endpoints])=>
       [...endpoints].some(endpoint=>!previousFrames.get(owner)?.get(ordinal)?.has(endpoint)))).map(([owner])=>owner);
@@ -231,12 +245,15 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     },
     expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
     pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),recordFrameSelection,registerCarryFrames,
-    isCarryControllerSource:(owner:ElementId,source:string)=>carryBindingsByOwner.get(owner)?.some(id=>source===`binding:${id}`)??false,
+    isCarryControllerSource:(owner:ElementId,source:string)=>carryBindingsByOwner.get(owner)?.some(id=>source===phasesByBinding.get(id)?.nextEndpointId)??false,
+    allowsCarrySeed:(id:string)=>!phasesByBinding.has(id)||!sparseBindings.has(id)||carrySeedBindings.has(id),
+    allowsCarryNext:(owner:ElementId,ordinal:number,id:string)=>!phasesByBinding.has(id)||!sparseBindings.has(id)||carryNextBindings.get(owner)?.get(ordinal)?.has(id)===true,
+    carrySeedPrerequisites:(owner:ElementId)=>carrySeedPrerequisites.get(owner)??new Set<string>(),
     carryFrameReceipt:(owner:ElementId,ordinal:number,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
       const bindings=carryBindingsByOwner.get(owner);if(!bindings)return false;
       let changed=false;
       for(const controller of pendingFrameControllers.get(owner)?.get(ordinal)??[]){
-        if(!controller.expression||!bindings.some(id=>controller.sourceEndpointId===`binding:${id}`))continue;
+        if(!controller.expression||!bindings.some(id=>controller.sourceEndpointId===phasesByBinding.get(id)?.nextEndpointId))continue;
         const value=evaluate(controller.expression),branch=value.status==="ok"?typedDependencyScalarControllerBranch(value,controller.branches):undefined;
         if(branch&&recordFrameSelection(owner,ordinal,controller.controllerId,branch))changed=true;
       }

@@ -6372,6 +6372,25 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 }
             }
 
+            if let Some(prerequisites) = module_demand_execution
+                .as_ref()
+                .and_then(|demand| demand.carry_seed_prerequisites(&id))
+            {
+                let ready = pending_indices
+                    .iter()
+                    .copied()
+                    .filter(|index| {
+                        element_id(&state.elements[*index])
+                            .is_some_and(|id| prerequisites.contains(&id))
+                    })
+                    .collect::<Vec<_>>();
+                if !ready.is_empty() {
+                    pending_indices.retain(|index| !ready.contains(index));
+                    pending_indices.insert(0, index);
+                    pending_indices.splice(0..0, ready);
+                    continue 'elements;
+                }
+            }
             if scalar_mutation_resolver
                 .as_ref()
                 .is_some_and(|resolver| resolver.has_for_group_owner(&id))

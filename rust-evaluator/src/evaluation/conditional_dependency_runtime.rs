@@ -48,6 +48,8 @@ struct RawModuleDemand {
     sparse_instance_ids: Vec<ElementId>,
     binding_owners: Vec<RawModuleDemandBindingOwner>,
     ordinary_binding_ids: Vec<String>,
+    #[serde(default)]
+    carry_phases: Vec<ModuleCarryPhase>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,11 +59,21 @@ struct RawModuleDemandBindingOwner {
     instance_id: ElementId,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModuleCarryPhase {
+    pub(crate) binding_id: String,
+    pub(crate) owner_element_id: ElementId,
+    pub(crate) instance_id: ElementId,
+    pub(crate) initializer_endpoint_id: String,
+    pub(crate) next_endpoint_id: String,
+}
 #[derive(Debug)]
 pub(crate) struct ModuleDemandScope {
     pub(crate) sparse_instance_ids: HashSet<ElementId>,
     pub(crate) binding_owners: HashMap<String, ElementId>,
     pub(crate) ordinary_binding_ids: HashSet<String>,
+    pub(crate) carry_phases: Vec<ModuleCarryPhase>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -624,10 +636,26 @@ pub(crate) fn decode_conditional_dependency_graph(
                 return Err("invalid ordinary module-demand binding partition".into());
             }
         }
+        let mut phase_ids = HashSet::new();
+        let mut phase_bindings = HashSet::new();
+        for phase in &raw_demand.carry_phases {
+            if binding_owners.get(&phase.binding_id) != Some(&phase.instance_id)
+                || !phase_bindings.insert(phase.binding_id.clone())
+                || [&phase.initializer_endpoint_id, &phase.next_endpoint_id]
+                    .iter()
+                    .any(|id| {
+                        !phase_ids.insert((*id).clone())
+                            || !graph.geometry_prerequisite_index_by_key.contains_key(*id)
+                    })
+            {
+                return Err("unproved calculation-only carry phase identity".into());
+            }
+        }
         graph.module_demand = Some(ModuleDemandScope {
             sparse_instance_ids,
             binding_owners,
             ordinary_binding_ids,
+            carry_phases: raw_demand.carry_phases,
         });
     }
     Ok(Some(graph))

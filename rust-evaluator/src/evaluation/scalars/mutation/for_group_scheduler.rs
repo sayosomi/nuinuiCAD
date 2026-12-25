@@ -262,10 +262,13 @@ impl ScalarMutationResolver<'_> {
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
         _current_source_order: f64,
+        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
     ) -> Result<(), ForGroupExecutionError> {
         let mut seed_receipt = state.schedule_journal.is_some().then(Vec::new);
         for carry in self.immutable_carries_for(owner_statement_id) {
-            if !self.module_binding_is_demanded(&carry.binding_id) {
+            if !self.module_binding_is_demanded(&carry.binding_id)
+                || module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+            {
                 continue;
             }
             let initial = self.evaluate_for_group(
@@ -307,7 +310,10 @@ impl ScalarMutationResolver<'_> {
             }
             let resolver = self.for_group_binding_resolver(environment);
             for carry in &plan.geometry_carries {
-                if !self.module_binding_is_demanded(&carry.binding_id) {
+                if !self.module_binding_is_demanded(&carry.binding_id)
+                    || module_demand
+                        .is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+                {
                     continue;
                 }
                 let mut target = None;
@@ -367,6 +373,8 @@ impl ScalarMutationResolver<'_> {
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
         current_occurrence: Option<(&str, usize, &HashSet<ElementId>)>,
+        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
+        ordinal: usize,
     ) -> Result<(), ForGroupExecutionError> {
         // Re-entering an inner owner must not reuse its previous captured ID.
         // Existing Node snapshots retain their identity during capture.
@@ -387,7 +395,11 @@ impl ScalarMutationResolver<'_> {
         let carries = self.immutable_carries_for(owner_statement_id);
         let mut next_values = Vec::with_capacity(carries.len());
         for carry in carries {
-            if !self.module_binding_is_demanded(&carry.binding_id) {
+            if !self.module_binding_is_demanded(&carry.binding_id)
+                || module_demand.is_some_and(|demand| {
+                    !demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                })
+            {
                 continue;
             }
             let next = self.evaluate_for_group(
@@ -514,7 +526,7 @@ impl ScalarMutationResolver<'_> {
         let mut selected_generated_occurrence = false;
         let geometry_next_values = plan
             .geometry_carries
-            .iter().filter(|carry|self.module_binding_is_demanded(&carry.binding_id))
+            .iter().filter(|carry|self.module_binding_is_demanded(&carry.binding_id)&&module_demand.map_or(true,|demand|demand.allows_carry_next(owner_element_id,ordinal,&carry.binding_id)))
             .map(|carry| {
                 let selected_plan = self.select_geometry_carry_target(
                     &carry.next,
@@ -1079,6 +1091,7 @@ impl ScalarMutationResolver<'_> {
             environment,
             state,
             loop_source_order,
+            module_demand,
         )?;
         self.push_loop_conditional_results();
         let geometry_binding_id = self
@@ -1329,6 +1342,8 @@ impl ScalarMutationResolver<'_> {
                     state,
                     generated_owner
                         .map(|(group_id, owned)| (group_id, context.iteration_index, owned)),
+                    module_demand,
+                    context.iteration_index,
                 )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     let projected_field = request
