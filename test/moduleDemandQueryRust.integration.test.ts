@@ -325,3 +325,136 @@ ${generated ? "for j in range(min:1,max:2,step:1){\n instance Two=Mark(tag:j,bad
     }));
   } finally { service.dispose(); }
 });
+const generatedModule = `module M(x:number,bad:number){
+ point P=coordinate(x:x,y:0)
+ point Bad=coordinate(x:bad,y:0)
+ const Wrong:number=bad
+ export {P,Bad,Wrong}
+}`;
+const readPoint = "point Read=offset(from:I.P,dx:1,dy:0)";
+const readBoth = `const instance I=M(x:i,bad:1/i)
+${readPoint}`;
+
+type GeneratedCase = {
+  name: string;
+  module?: string;
+  body: string;
+  expected: Record<string, (number | undefined)[]>;
+  failure?: string;
+  unusedArgument?: string;
+};
+
+const generatedCases: GeneratedCase[] = [
+  {
+    name: "current binder and unused argument",
+    unusedArgument: "bad",
+    body: `const instance I=M(x:i,bad:1/0)
+${readPoint}`,
+    expected: { Read: [1,2], Bad: [undefined,undefined] }
+  },
+  {
+    name: "statement branches",
+    body: `${readBoth}
+if (i < 1){
+ point More=offset(from:I.P,dx:2,dy:0)
+} else {
+ point Alternate=offset(from:I.Bad,dx:2,dy:0)
+}`,
+    expected: { Read: [1,2], More: [2,undefined], Alternate: [undefined,3], Bad: [undefined,1] }
+  },
+  {
+    name: "expression branches",
+    body: `${readBoth}
+point Selected=coordinate(x:if(i==0){I.P#x}else{I.Bad#x},y:0)`,
+    expected: { Read: [1,2], Selected: [0,1], Bad: [undefined,1] }
+  },
+  {
+    name: "nested binders",
+    unusedArgument: "bad",
+    body: `for j in range(min:2,max:3,step:1){
+ const instance I=M(x:i+j,bad:1/0)
+ ${readPoint}
+}`,
+    expected: { Read: [3,4,4,5] }
+  },
+  {
+    name: "failed geometry export isolated by call and iteration",
+    body: `${readBoth}
+point Other=offset(from:I.Bad,dx:1,dy:0)
+const instance J=M(x:i,bad:1/0)
+point Safe=offset(from:J.P,dx:3,dy:0)`,
+    failure: "[i=0] Bad",
+    expected: { Read: [undefined,2], Other: [undefined,2], Safe: [3,4] }
+  },
+  {
+    name: "nested failure isolated by full occurrence path",
+    body: `for j in range(min:0,max:1,step:1){
+ const instance I=M(x:i*10+j,bad:1/(i+j))
+ ${readPoint}
+ point Other=offset(from:I.Bad,dx:1,dy:0)
+}`,
+    failure: "[j=0] Bad",
+    expected: { Read: [undefined,2,11,12], Other: [undefined,2,2,1.5] }
+  },
+  {
+    name: "failed scalar export",
+    body: `${readBoth}
+point Fails=coordinate(x:I.Wrong,y:0)`,
+    failure: "[i=0] Fails",
+    expected: { Read: [undefined,2], Fails: [undefined,1] }
+  },
+  {
+    name: "ordinary call still evaluates unreferenced geometry",
+    body: `instance I=M(x:i,bad:7)
+${readPoint}`,
+    expected: { Read: [1,2], Bad: [7,7] }
+  },
+  {
+    name: "parameterless call in the generic loop runtime",
+    module: `module M(){
+ point P=coordinate(x:4,y:0)
+ point Bad=coordinate(x:1/0,y:0)
+ export {P,Bad}
+}`,
+    body: `const instance I=M()
+point Read=offset(from:I.P,dx:i,dy:0)`,
+    expected: { Read: [4,5], Bad: [undefined,undefined] }
+  }
+];
+
+it.each(generatedCases)("#2941 ordinary generated readers $name", async fixture => {
+  const source = `nui 1
+${fixture.module ?? generatedModule}
+for i in range(min:0,max:1,step:1){
+${fixture.body}
+}`;
+  const compile = compileFreshCanonicalText(source,true,true);
+  expect(compile.diagnostics).toEqual([]);
+  const compiled = compile.doc;
+  if (!isLastGoodDslDocument(compiled)) throw Error("invalid fixture");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  const prepared = prepareRustEvaluation(elements,options);
+  expect(prepared.rustEligible).toBe(true);
+  const native = await evaluatePreparedRust(prepared,rust.evaluateInput);
+  for (const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",native]] as const) {
+    if (fixture.failure) {
+      expect(result.errors.map(error=>error.elementName),engine).toContain(fixture.failure);
+      expect(result.errors.some(error=>error.elementName.startsWith("[i=1]")),engine).toBe(false);
+    } else expect(result.errors,engine).toEqual([]);
+    for (const [name,xs] of Object.entries(fixture.expected)) {
+      const template = elements.find(element=>element.name===name)!;
+      const rows = result.forGroupGeneratedRows.filter(row=>row.templateElementId===template.id);
+      expect(rows.map(row=>result.computedGeometry.get(row.generatedElementId)),`${engine} ${name}`).toEqual(
+        xs.map(x=>x===undefined ? undefined : expect.objectContaining({kind:"point",x,y:0}))
+      );
+    }
+    if (fixture.unusedArgument) {
+      const owners = prepared.input.scalarExpressionPayload!.conditionalDependencyGraph!.moduleDemand!.bindingOwners;
+      const unused = owners.find(row=>compiled.bindingAnalysis!.catalog.bindings.some(
+        binding=>binding.id===row.bindingId && binding.name===fixture.unusedArgument
+      ))!;
+      expect([...result.computedScalarBindingVersions!.values()].some(version=>version.bindingId===unused.bindingId),engine).toBe(false);
+    }
+  }
+});

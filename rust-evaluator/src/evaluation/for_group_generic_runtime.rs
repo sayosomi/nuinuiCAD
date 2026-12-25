@@ -365,12 +365,39 @@ impl<'a> GenericForGroupRuntime<'a> {
             } else {
                 None
             };
+            let ordinary_frame =
+                if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
+                    let mutation_frame = mutation_resolver.as_ref().map(|resolver| {
+                        IterationScalarBindingResolver::from_exact_iteration_bindings(
+                            resolver,
+                            &child_ancestor_iteration_variables,
+                            &child_ancestor_iteration_binding_ids,
+                            &child_ancestor_iteration_value_overrides,
+                        )
+                    });
+                    let resolver = mutation_frame
+                        .as_ref()
+                        .map(|frame| frame as &dyn ScalarDocumentBindingResolver)
+                        .or(active_resolver);
+                    demand.ordinary_frame(
+                        &template_for_group_id,
+                        &owned_template_ids,
+                        graph,
+                        self.branch_selections,
+                        state,
+                        resolver,
+                        self.condition_by_element_id,
+                    )
+                } else {
+                    None
+                };
             for (generated_element, template_id) in generated {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
                 }
                 if self.module_demand.is_some_and(|demand| {
                     !demand.allows_generated(
+                        ordinary_frame.as_ref(),
                         &template_for_group_id,
                         &template_for_group_id,
                         &template_id,

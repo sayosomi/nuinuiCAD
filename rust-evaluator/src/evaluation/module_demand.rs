@@ -186,6 +186,7 @@ struct CarryExecutionScope {
 pub(super) struct ModuleDemandExecution {
     pub(super) sparse_instance_ids: HashSet<ElementId>,
     sparse_elements: HashSet<ElementId>,
+    failed_generated_calls: RefCell<HashSet<ElementId>>,
     sparse_values: HashSet<String>,
     sparse_bindings: HashSet<String>,
     atomic_global_bindings: HashSet<String>,
@@ -414,6 +415,7 @@ impl ModuleDemandExecution {
         Self {
             sparse_instance_ids,
             sparse_elements,
+            failed_generated_calls: RefCell::default(),
             sparse_values,
             sparse_bindings,
             atomic_global_bindings,
@@ -1681,8 +1683,177 @@ impl ModuleDemandExecution {
         }
         applicable.then_some(frames)
     }
+    pub(super) fn record_failed_call(&self, binding: &str, ids: &HashMap<ElementId, ElementId>) {
+        if let Some(id) = self
+            .binding_owners
+            .get(binding)
+            .and_then(|owner| ids.get(owner))
+        {
+            self.failed_generated_calls.borrow_mut().insert(id.clone());
+        }
+    }
+
+    // Keep template-level failures out of the document failure set. Join
+    // each failed member to the complete generated path of its owning call.
+    pub(super) fn withdrawn_generated(
+        &self,
+        state: &EvaluationState,
+        graph: &ConditionalDependencyGraph,
+        branches: &HashMap<String, String>,
+    ) -> HashSet<ElementId> {
+        let rows = &state.for_group_generated_rows;
+        let mut failed = self.failed_generated_calls.borrow().clone();
+        failed.extend(state.errors.iter().map(|error| error.element_id.clone()));
+        let mut ids = HashSet::new();
+        for row in rows
+            .iter()
+            .filter(|row| failed.contains(&row.generated_element_id))
+        {
+            for (instance, members) in &self.snapshot_members {
+                if instance != &row.template_element_id
+                    && !members.contains(&row.template_element_id)
+                {
+                    continue;
+                }
+                let Some(call) = rows.iter().find(|candidate| {
+                    &candidate.template_element_id == instance
+                        && occurrence_path_has_prefix(
+                            &row.occurrence_path,
+                            &candidate.occurrence_path,
+                        )
+                }) else {
+                    continue;
+                };
+                let endpoints = graph.withdrawn_module_consumers(
+                    std::iter::once(instance.clone()),
+                    branches,
+                    |_, _, _| true,
+                );
+                for candidate in rows {
+                    if occurrence_path_has_prefix(&candidate.occurrence_path, &call.occurrence_path)
+                        && (members.contains(&candidate.template_element_id)
+                            || endpoints
+                                .contains(&format!("element:{}", candidate.template_element_id)))
+                    {
+                        ids.insert(candidate.generated_element_id.clone());
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    // Ordinary loop bodies are roots only in their actual execution frame.
+    // Conditional children inherit the selection of their lexical parents.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ordinary_frame(
+        &self,
+        owner: &str,
+        templates: &HashSet<ElementId>,
+        graph: &ConditionalDependencyGraph,
+        branches: &HashMap<String, String>,
+        state: &mut EvaluationState,
+        resolver: Option<&dyn ScalarDocumentBindingResolver>,
+        conditions: &HashMap<ElementId, super::scalars::TypedScalarExpression>,
+    ) -> Option<HashSet<String>> {
+        if self.sparse_elements.contains(owner)
+            || !templates
+                .iter()
+                .any(|id| self.sparse_instance_ids.contains(id))
+        {
+            return None;
+        }
+        let select = |id: &String| {
+            super::resolve_conditional_group_condition(conditions.get(id)?, resolver?, state).0
+        };
+        let mut seeds = Vec::new();
+        let mut selections = HashMap::new();
+        for id in templates
+            .iter()
+            .filter(|id| !self.sparse_elements.contains(*id))
+        {
+            let mut child = &state.elements[state.elements_by_id[id]];
+            let mut guards = Vec::new();
+            while let Some(parent_id) = super::types::parent_group_id(child) {
+                if parent_id == owner {
+                    break;
+                }
+                let parent = &state.elements[state.elements_by_id[&parent_id]];
+                if super::types::element_type(parent) == Some("conditionalGroup") {
+                    guards.push((
+                        parent_id,
+                        child
+                            .get("conditionalBranch")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("then"),
+                    ));
+                }
+                child = parent;
+            }
+            if guards.into_iter().rev().all(|(id, branch)| {
+                *selections.entry(id).or_insert_with_key(select) == Some(branch)
+            }) {
+                seeds.push(format!("element:{id}"));
+            }
+        }
+        let leaves = seeds.iter().cloned().collect();
+        let mut facts = branches.clone();
+        loop {
+            let frame = match graph.project_module_demand(
+                &self.sparse_instance_ids,
+                &seeds,
+                &leaves,
+                &facts,
+            ) {
+                Ok(frame) => frame,
+                Err(message) => {
+                    state.errors.push(super::errors::geometry_error(
+                        &state.elements[state.elements_by_id[owner]],
+                        message,
+                    ));
+                    return Some(HashSet::new());
+                }
+            };
+            let Some(resolver) = resolver else {
+                return Some(frame.endpoint_ids);
+            };
+            let before = facts.len();
+            if !frame.pending_controller_ids.is_empty() {
+                for candidate in graph.controller_candidates(&facts) {
+                    if !frame
+                        .pending_controller_ids
+                        .contains(&candidate.controller_id)
+                        || facts.contains_key(&candidate.controller_id)
+                    {
+                        continue;
+                    }
+                    let Some(expression) = candidate.expression else {
+                        continue;
+                    };
+                    if let ScalarEvaluation::Ok { value, r#type } =
+                        super::evaluate_scalar_expression_with_document_resolver(
+                            expression, resolver, state,
+                        )
+                    {
+                        let choices = candidate.branches.iter().cloned().collect();
+                        if let Some(branch) =
+                            super::branch_for_controller_value(&value, &r#type, &choices)
+                        {
+                            facts.insert(candidate.controller_id, branch);
+                        }
+                    }
+                }
+            }
+            if facts.len() == before {
+                return Some(frame.endpoint_ids);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn allows_generated(
         &self,
+        ordinary_frame: Option<&HashSet<String>>,
         owner: &str,
         runtime_owner: &str,
         template: &str,
@@ -1690,6 +1861,9 @@ impl ModuleDemandExecution {
         path: &[ForGroupGeneratedOccurrenceStep],
         rows: &[ForGroupGeneratedRow],
     ) -> bool {
+        if let Some(frame) = ordinary_frame {
+            return frame.contains(&format!("element:{template}"));
+        }
         if let Some(frames) = self.frame_demands.get(runtime_owner) {
             return frames
                 .get(&ordinal)

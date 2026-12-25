@@ -2728,6 +2728,7 @@ export const evaluateElements = (
   };
 
   const deferredCarryOwners=new Set<ElementId>();
+  const failedGeneratedCalls=new Set<ElementId>();
   let nestedCarryReplayRequested=false;
   const evaluateRuntimeElement = (
     element: CadElement,
@@ -3898,6 +3899,7 @@ export const evaluateElements = (
           kind: "exit",
           sourceOrder: immutableForGroupPlan?.executionOwner?.exitSourceOrder ?? mutationOwner.exitSourceOrder
         });
+        let frame:ReadonlySet<string>|undefined;
         let expandedIteration = -1;
         let generatedByTemplateId = new Map<ElementId, CadElement>();
         let rowByTemplateId = new Map<ElementId, ForGroupGeneratedRow>();
@@ -3944,6 +3946,12 @@ export const evaluateElements = (
           ...(moduleDemand?{allowsCarrySeed:(id:BindingId)=>moduleDemand.allowsCarrySeed(carryRuntimeOwner,id),allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,id)}:{}),
           ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {frameReceipt:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation,sourceEndpoint?:string)=>
             moduleDemand.carryFrameReceipt(carryRuntimeOwner,ordinal,evaluate,sourceEndpoint)}:{}),
+          onDemandedBindingFailure:binding=>{
+            const owner=moduleDemand?.bindingOwner(binding);
+            const call=owner&&rowByTemplateId.get(owner);
+            if(call)failedGeneratedCalls.add(call.generatedElementId);
+          },
+          ordinaryFrameDemand:evaluate=>frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate),
           frameDemands:moduleDemand?.frameDemands(carryRuntimeOwner)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
             ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),
           ...(frameInputs && options.typedDependencyGraph ? {
@@ -4150,7 +4158,7 @@ export const evaluateElements = (
           const row = rowByTemplateId.get(templateElement.id);
           if (row&&(!moduleDemand?.isSparseTemplate(row.templateElementId)||!forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
           if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
-          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner))return "completed";
+          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
             expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
           if(!moduleDemand?.isSparseTemplate(templateElement.id)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
@@ -4267,10 +4275,12 @@ export const evaluateElements = (
         withIterationRecord(() => {
           installIterationRecord(iterationIndex);
           evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
+            const frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,
+              expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables)));
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
-                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner)||computedGeometry.has(generatedElement.id)))) continue;
+                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame)||computedGeometry.has(generatedElement.id)))) continue;
               const templateElement = elementsById.get(templateElementId);
               if(moduleDemand?.nestedFrameReceipts(templateElementId,occurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
                 expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))continue;
@@ -5733,23 +5743,45 @@ export const evaluateElements = (
   if(moduleDemand)captureReadyModuleInstanceBases();
   const withdrawnEndpoints = new Set<string>();
   if (moduleDemand && options.typedDependencyGraph) {
-    const pending = [...failedModuleInstanceIds].filter(id => moduleDemand.sparseInstanceIds.has(id))
-      .map(id => `module-occurrence:module-occurrence:${id}`);
-    while (pending.length) {
-      const key = pending.pop()!;
-      if (withdrawnEndpoints.has(key)) continue;
-      withdrawnEndpoints.add(key);
-      for (const edge of options.typedDependencyGraph.reverseByEndpointId.get(key) ?? []) {
-        if (!graphEdgeIsActive(edge) || !moduleDemand.allowsWithdrawalEndpoint(edge.from)) continue;
-        const source = edge.from;
-        pending.push(typedDependencyEndpointId(source));
-        if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
-        if (source.kind === "geometry-stage" || source.kind === "style-property" || source.kind === "transformation-recipe")
-          pending.push(`element:${source.ownerId}`);
+    const graph=options.typedDependencyGraph;
+    const withdraw=(pending:string[],visited:Set<string>,documentScope:boolean)=>{
+      while (pending.length) {
+        const key = pending.pop()!;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        for (const edge of graph.reverseByEndpointId.get(key) ?? []) {
+          if (!graphEdgeIsActive(edge) || (documentScope && !moduleDemand.allowsWithdrawalEndpoint(edge.from))) continue;
+          const source = edge.from;
+          pending.push(typedDependencyEndpointId(source));
+          if (documentScope && source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
+          if (source.kind === "geometry-stage" || source.kind === "style-property" || source.kind === "transformation-recipe")
+            pending.push(`element:${source.ownerId}`);
+        }
       }
-    }
+    };
+    withdraw([...failedModuleInstanceIds].filter(id => moduleDemand.sparseInstanceIds.has(id))
+      .map(id => `module-occurrence:module-occurrence:${id}`),withdrawnEndpoints,true);
     const withdrawnIds = new Set([...withdrawnEndpoints].filter(key => key.startsWith("element:")).map(key => key.slice("element:".length)));
     for (const row of forGroupGeneratedRows) if (withdrawnIds.has(row.templateElementId)) withdrawnIds.add(row.generatedElementId);
+    // A generated call has a distinct failure boundary at each occurrence.
+    // Never promote its template ID to the document-wide failure set.
+    const failedGenerated=new Set(errors.map(error=>error.elementId));
+    for(const row of forGroupGeneratedRows){
+      if(!failedGenerated.has(row.generatedElementId)&&!failedGeneratedCalls.has(row.generatedElementId))continue;
+      for(const snapshot of instanceSnapshots){
+        if(!moduleDemand.sparseInstanceIds.has(snapshot.instanceId)||(snapshot.instanceId!==row.templateElementId&&!snapshot.descendantIds.includes(row.templateElementId)))continue;
+        const occurrence=forGroupGeneratedRows.find(candidate=>candidate.templateElementId===snapshot.instanceId&&
+          moduleDemand.inOccurrence(row,candidate));
+        if(!occurrence)continue;
+        const visited=new Set<string>();
+        withdraw([`module-occurrence:module-occurrence:${snapshot.instanceId}`],visited,false);
+        for(const candidate of forGroupGeneratedRows){
+          if(moduleDemand.inOccurrence(candidate,occurrence)&&
+             (visited.has(`element:${candidate.templateElementId}`)||snapshot.descendantIds.includes(candidate.templateElementId)))
+            withdrawnIds.add(candidate.generatedElementId);
+        }
+      }
+    }
     for (const id of [...withdrawnIds].sort()) {
       if (computedGeometry.delete(id)) {
         errors.push({elementId:id,elementName:runtimeElementsById.get(id)?.name??id,missingDependencyId:id,message:"参照先の計算専用Moduleが評価できません。"});
