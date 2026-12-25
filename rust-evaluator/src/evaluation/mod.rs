@@ -7254,6 +7254,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         (Some(demand), Some(graph)) => graph.withdrawn_module_consumers(
             failed_instance_ids.iter().filter(|id| demand.is_sparse_instance(id)).cloned(),
             &conditional_branch_selections,
+            |kind,id,owner|demand.allows_withdrawal_endpoint(kind,id,owner),
         ),
         _ => HashSet::new(),
     };

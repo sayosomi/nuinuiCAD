@@ -357,6 +357,19 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     sparseInstanceIds:sparse,sparseBindingIds:sparseBindings,demandedBindings,refresh,
     calculationOnlyElementIds:(rows:readonly ForGroupGeneratedRow[])=>new Set([...sparseElements,...rows.filter(row=>sparseElements.has(row.templateElementId)).map(row=>row.generatedElementId)]),
     atomicScalarBindings:(id:ElementId)=>atomicDemandByInstance.get(id)??new Set<string>(),
+    allowsWithdrawalEndpoint:(endpoint:TypedDependencyEdge["from"])=>{
+      const key=typedDependencyEndpointId(endpoint);
+      if(endpoint.kind==="module-occurrence"){
+        const id=endpoint.id.replace(/^module-occurrence:/,"");
+        return !sparse.has(id)||requestedInstances.has(id);
+      }
+      if(endpoint.kind==="element"&&sparse.has(endpoint.id))return requestedInstances.has(endpoint.id);
+      const owner=endpoint.kind==="element"?endpoint.id:
+        endpoint.kind==="style-property"||endpoint.kind==="geometry-stage"||endpoint.kind==="transformation-recipe"?endpoint.ownerId:undefined;
+      const isSparse=owner!==undefined?sparseElements.has(owner):endpoint.kind==="binding"?sparseBindings.has(endpoint.id):
+        endpoint.kind==="version"?sparseBindings.has(endpoint.bindingId):endpoint.kind==="geometry-value"&&valuePaths.has(key);
+      return !isSparse||endpointDemanded(key);
+    },
     requestsInstance:(id:ElementId)=>!sparse.has(id)||requestedInstances.has(id),
     allowsElement:(id:ElementId)=>!pendingGenerationEndpoints.has(`element:${id}`)&&(!sparseElements.has(id)||sparse.has(id)||endpointDemanded(`element:${id}`)),
     frameDemands:(owner:ElementId)=>frameDemands.get(owner),

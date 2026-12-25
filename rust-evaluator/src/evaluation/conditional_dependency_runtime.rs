@@ -2317,6 +2317,7 @@ impl ConditionalDependencyGraph {
         &self,
         failed_sparse_instance_ids: impl Iterator<Item = ElementId>,
         branch_selections: &HashMap<String, String>,
+        allows_endpoint: impl Fn(&str, &str, Option<&str>) -> bool,
     ) -> HashSet<String> {
         let mut pending = failed_sparse_instance_ids
             .map(|id| format!("module-occurrence:module-occurrence:{id}"))
@@ -2325,7 +2326,7 @@ impl ConditionalDependencyGraph {
             return HashSet::new();
         }
         let mut reverse: HashMap<String, Vec<&ConditionalDependencyEndpoint>> = HashMap::new();
-        for edge in self.edges.iter().filter(|edge| edge_is_active(edge, branch_selections)) {
+        for edge in self.edges.iter().filter(|edge| edge_is_active(edge, branch_selections) && allows_endpoint(&edge.from.kind,&edge.from.id,edge.from.owner_id.as_deref())) {
             reverse.entry(endpoint_key(&edge.to)).or_default().push(&edge.from);
         }
         let mut visited = HashSet::new();

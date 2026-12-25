@@ -1,3 +1,4 @@
+import {canvasAuthoredPaintOrder} from "../src/components/canvasDrawOrder";
 import {buildOutputPlan} from "../src/output/outputCore";
 import {projectCanvasLayerPresentation} from "../src/model/canvasLayerPresentation";
 import {referencePickCandidateForSelectedElement} from "../src/model/referencePickCandidates";
@@ -1120,6 +1121,7 @@ for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",
  expect(result.computedGeometry.get(id("Reader")),engine).toMatchObject({kind:"line",start:{x:3,y:0},end:{x:4,y:4}});
  for(const key of [id("I"),internal,end]){expect(result.calculationOnlyElementIds?.has(key),engine).toBe(true);expect(result.effectiveVisibleElementIds?.has(key),engine).toBe(false);}
  expect(result.effectiveVisibleElementIds?.has(ordinary),engine).toBe(true);
+ const paint=canvasAuthoredPaintOrder(elements,result);expect(paint.ids,engine).not.toContain(internal);expect(paint.ids,engine).toContain(ordinary);
  const layers=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:compiled.moduleMaterialization,elements,evaluation:result,sourceVisibility:true});
  expect(layers.layerIdByElementId.has(internal),engine).toBe(false);expect(layers.layerIdByElementId.has(end),engine).toBe(false);expect(layers.layerIdByElementId.has(ordinary),engine).toBe(true);
  expect(referencePickCandidateForSelectedElement({compiled,evaluation:result,selectedElementId:internal,canvasEligibleElementIds:new Set([internal])}),engine).toBeNull();
@@ -1231,5 +1233,28 @@ for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",
  const layers=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:compiled.moduleMaterialization,elements,evaluation:result,sourceVisibility:true});
  expect(sparse.every(key=>!layers.layerIdByElementId.has(key)),engine).toBe(true);
  expect(ordinary.every(key=>layers.layerIdByElementId.has(key)),engine).toBe(true);
+}
+});
+
+
+it("#2941 failure withdrawal cannot traverse an unused argument of another sparse call",async()=>{
+const source=`nui 1
+module M(good:number,bad:number){
+ point P=coordinate(x:good,y:0)
+ const Good:number=good
+ const Wrong:number=bad
+ export {P,Good,Wrong}
+}
+instance I=M(good:3,bad:1/0)
+instance J=M(good:I.Good,bad:9)
+point Read=coordinate(x:J.Wrong,y:0)
+point Fails=coordinate(x:I.Wrong,y:0)`;
+const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+const elements=compiled.document.elements,id=(name:string)=>elements.find(e=>e.name===name)!.id;
+const options={...buildEvaluationOptions({compiledDocument:compiled}),calculationOnlyModuleIds:new Set([id("I"),id("J")])};const prepared=prepareRustEvaluation(elements,options);expect(prepared.rustEligible).toBe(true);
+for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",await evaluatePreparedRust(prepared,rust.evaluateInput)]] as const){
+ expect(result.errors.some(error=>error.elementId===id("I")),engine).toBe(true);
+ expect(result.computedGeometry.has(id("Fails")),engine).toBe(false);
+ expect(result.computedGeometry.get(id("Read")),engine).toMatchObject({kind:"point",x:9,y:0});
 }
 });
