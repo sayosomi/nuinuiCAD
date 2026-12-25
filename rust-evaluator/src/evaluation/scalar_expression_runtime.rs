@@ -611,6 +611,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
     if !index.is_finite() || index.fract() != 0.0 || index < 0.0 {
         return Err(GeometryBuiltinRuntimeError::CollectionIndexInvalid);
     }
+    state.actual_reads.read("binding", collection_value_id);
     let node = state
         .geometry_collection_nodes
         .get(collection_value_id)

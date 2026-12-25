@@ -404,6 +404,7 @@ export const resolveDocumentGeometryProperty = (
       : { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
   }
   if (reference.geometryCarryBindingId) {
+    geometry.actualReads?.read(`binding:${reference.geometryCarryBindingId}`);
     const target = geometry.geometryCarryValues?.get(reference.geometryCarryBindingId);
     if (!target || target.kind === "unavailable") {
       return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
@@ -717,6 +718,7 @@ const resolveDocumentGeometryCollectionEndpoint = (
   environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment,
   sourceOrder: number
 ): GeometryCollectionEndpointLookupResult => {
+  geometry.actualReads?.read(`binding:${target.collectionValueId}`);
   const node = geometry.geometryCollectionNodesByValueId?.get(target.collectionValueId);
   if (!node) return { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
   let rangeSourceIssue: string | undefined;
@@ -811,6 +813,7 @@ export const resolveDocumentGeometryTarget = (
   resolveOccurrenceIndex?: OccurrenceIndexResolver
 ): GeometryBuiltinTargetLookupResult | undefined => {
   if (target.kind === "geometryCarry") {
+    geometry.actualReads?.read(`binding:${target.bindingId}`);
     const carried = geometry.geometryCarryValues?.get(target.bindingId);
     if (target.pointKey === undefined || !carried || carried.kind === "unavailable") return carried;
     return resolveDerivedPoint(carried, target.pointKey, new Map(geometry.elementsById)) ?? undefined;
@@ -1029,13 +1032,17 @@ export const createDocumentLinearScalarBindingResolver = (
   );
   const collectionResolver = createScalarProgramCollectionResolver(
     { collectionValues },
-    evaluator.resolveCurrent,
+    geometry?.actualReads ? id => {
+      geometry.actualReads!.read(`binding:${id}`);
+      return evaluator.resolveCurrent(id);
+    } : evaluator.resolveCurrent,
     resolveGeometryProperty,
     resolveGeometryTarget,
     resolveGeometryCollectionLength,
     (valueId, sourceOrder, snapshots) => (snapshots ? undefined : geometry?.resolveIterationRecord?.(valueId)) ??
       evaluator.resolveCollectionSnapshot(valueId, sourceOrder),
-    resolveGeometryCollectionEndpoint
+    resolveGeometryCollectionEndpoint,
+    geometry?.actualReads
   );
   const evaluateOccurrenceIndex = (expression: TypedScalarExpression, sourceOrder: number,
     observeIndex?: OccurrenceIndexObserver): ScalarEvaluation => evaluateTypedExpression(expression, {

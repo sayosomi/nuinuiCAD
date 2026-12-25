@@ -541,6 +541,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     },
     allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner,ordinaryFrame?:ReadonlySet<string>)=>{
       if(ordinaryFrame)return ordinaryFrame.has(`element:${template}`);
+      // Indexed consumers do not turn an ordinary loop into a sparse loop.
+      if (!sparseElements.has(owner)) return true;
       if(frameDemands.has(runtimeOwner))return frameDemands.get(runtimeOwner)!.get(ordinal)?.has(`element:${template}`)===true;
       let nestedCandidate=false;
       for(const request of nestedFrames){

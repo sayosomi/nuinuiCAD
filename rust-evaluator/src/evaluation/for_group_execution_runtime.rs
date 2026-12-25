@@ -336,7 +336,10 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
         let input_binding_ids =
             resolver.generated_input_binding_ids_for_group(&template_for_group_id);
-        let nested_frames = self.module_demand.and_then(|demand| {
+        let sparse = self
+            .module_demand
+            .filter(|demand| demand.is_sparse_template(&template_for_group_id));
+        let nested_frames = sparse.and_then(|demand| {
             demand.nested_frame_demands(
                 &template_for_group_id,
                 ancestor_occurrence_path,
@@ -354,7 +357,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.branch_selections,
             loop_id.as_deref().map(|id| (id, &owned_template_ids)),
             ancestor_element_id_map,
-            self.module_demand
+            sparse
                 .and_then(|demand| {
                     demand.frame_demands(loop_id.as_deref().unwrap_or(&template_for_group_id))
                 })

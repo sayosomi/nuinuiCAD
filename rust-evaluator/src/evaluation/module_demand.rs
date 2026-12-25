@@ -1193,15 +1193,21 @@ impl ModuleDemandExecution {
     }
 
     pub(super) fn record_generated_reads(&self, id: &str, inputs: HashSet<String>) {
-        self.actual_reads
-            .0
-            .as_ref()
-            .unwrap()
-            .borrow_mut()
-            .inputs
-            .entry(format!("element:{id}"))
-            .or_default()
-            .extend(inputs);
+        let mut graph = self.actual_reads.0.as_ref().unwrap().borrow_mut();
+        let owner = format!("element:{id}");
+        for input in inputs {
+            let endpoint = input
+                .strip_prefix("binding:")
+                .and_then(|id| graph.current.get(id))
+                .filter(|v| v.starts_with("carry:") || v.starts_with("local:"))
+                .cloned()
+                .unwrap_or(input);
+            graph
+                .inputs
+                .entry(owner.clone())
+                .or_default()
+                .insert(endpoint);
+        }
     }
 
     // Build only for late failure. A read of any exported member also
@@ -1255,6 +1261,19 @@ impl ModuleDemandExecution {
         }
         if kind == "element" && self.sparse_instance_ids.contains(id) {
             return self.requests_instance(id);
+        }
+        // The loop owner aggregates the geometry seeds and next targets for
+        // scheduling. Actual readers use their individual snapshot instead.
+        let reads = self.actual_reads.0.as_ref().unwrap().borrow();
+        if reads.current.contains_key(&key) && kind == "geometry-value"
+            || kind == "element" && reads.geometry_carry_owners.contains(id)
+            || kind == "binding"
+                && reads
+                    .current
+                    .get(id)
+                    .is_some_and(|key| key.starts_with("carry:"))
+        {
+            return false;
         }
         let sparse = match kind {
             "element" => self.sparse_elements.contains(id),
@@ -1981,6 +2000,10 @@ impl ModuleDemandExecution {
         if let Some(frame) = ordinary_frame {
             return frame.contains(&format!("element:{template}"));
         }
+        // Indexed consumers do not turn ordinary loops into sparse loops.
+        if !self.is_sparse_template(owner) {
+            return true;
+        }
         if let Some(frames) = self.frame_demands.get(runtime_owner) {
             return frames
                 .get(&ordinal)
@@ -2104,6 +2127,8 @@ struct ReadGraph {
     owner: Option<String>,
     inputs: HashMap<String, HashSet<String>>,
     current: HashMap<String, String>,
+    geometry_carry_owners: HashSet<String>,
+    captured: HashMap<String, HashMap<String, String>>,
     next: usize,
 }
 pub(crate) struct ReadScope(ActualReads, Option<String>);
@@ -2122,22 +2147,45 @@ impl ActualReads {
             .and_then(|g| g.borrow_mut().owner.replace(format!("{kind}:{id}")));
         ReadScope(self.clone(), previous)
     }
+    // An inline geometry construction reuses its occurrence storage on every
+    // iteration. Its inputs belong to this commit, not the shared template.
+    pub(crate) fn carry_geometry(&self, occurrence: &super::GeometryValueOccurrence) {
+        let Some(graph) = &self.0 else { return };
+        let mut g = graph.borrow_mut();
+        if let Some(owner) = g.owner.clone() {
+            let key = super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence);
+            g.current.insert(key.clone(), owner.clone());
+            g.inputs.insert(key, HashSet::from([owner]));
+        }
+    }
     pub(crate) fn geometry_owner(
         &self,
         occurrence: &super::GeometryValueOccurrence,
     ) -> Option<ReadScope> {
         let graph = self.0.as_ref()?;
         let key = super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence);
-        let previous = graph.borrow_mut().owner.replace(key);
+        let mut g = graph.borrow_mut();
+        if g.current.contains_key(&key) {
+            return None;
+        }
+        let previous = g.owner.replace(key);
         Some(ReadScope(self.clone(), previous))
     }
     pub(crate) fn geometry(&self, occurrence: &super::GeometryValueOccurrence) {
         let Some(graph) = &self.0 else { return };
         let mut g = graph.borrow_mut();
         if let Some(owner) = g.owner.clone() {
-            g.inputs.entry(owner).or_default().insert(
-                super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence),
-            );
+            let key = super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence);
+            let input = g
+                .current
+                .get(&occurrence.source_statement_id)
+                .filter(|v| v.starts_with("carry:"))
+                .or_else(|| g.current.get(&key))
+                .cloned()
+                .unwrap_or(key);
+            if input != owner {
+                g.inputs.entry(owner).or_default().insert(input);
+            }
         }
     }
     pub(crate) fn frame(&self) -> usize {
@@ -2146,6 +2194,85 @@ impl ActualReads {
             g.next += 1;
             g.next
         })
+    }
+    // Capture identities only. A literal collection does not consume every
+    // member when it is committed. The selected member adds the edge later.
+    pub(crate) fn capture_bindings<'a>(&self, ids: impl Iterator<Item = &'a String>) {
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        let Some(owner) = graph.owner.clone() else {
+            return;
+        };
+        for id in ids {
+            if let Some(endpoint) = graph.current.get(id).cloned() {
+                graph
+                    .captured
+                    .entry(owner.clone())
+                    .or_default()
+                    .entry(id.clone())
+                    .or_insert(endpoint);
+            }
+        }
+    }
+    pub(crate) fn forward_collection(&self, id: &str) {
+        self.read("binding", id);
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        let Some(owner) = graph.owner.clone() else {
+            return;
+        };
+        if let Some(bindings) = graph
+            .current
+            .get(id)
+            .and_then(|key| graph.captured.get(key))
+            .cloned()
+        {
+            graph.captured.insert(owner, bindings);
+        }
+    }
+    pub(crate) fn read_member(&self, collection: &str, id: &str) {
+        let Some(graph) = &self.0 else { return };
+        let mut graph = graph.borrow_mut();
+        let Some(owner) = graph.owner.clone() else {
+            return;
+        };
+        let endpoint = graph
+            .current
+            .get(collection)
+            .and_then(|key| graph.captured.get(key))
+            .and_then(|bindings| bindings.get(id))
+            .or_else(|| graph.current.get(id))
+            .cloned()
+            .unwrap_or_else(|| format!("binding:{id}"));
+        graph.inputs.entry(owner).or_default().insert(endpoint);
+    }
+    pub(crate) fn geometry_carry_owner(&self, id: &str) {
+        if let Some(graph) = &self.0 {
+            graph
+                .borrow_mut()
+                .geometry_carry_owners
+                .insert(id.to_owned());
+        }
+    }
+    pub(crate) fn carry(&self, binding: &str, pending: &mut Vec<(String, String)>) -> ReadScope {
+        let frame = self.frame();
+        if self.0.is_some() {
+            pending.push((binding.to_owned(), format!("carry:{frame}")));
+        }
+        self.enter("carry", &frame.to_string())
+    }
+    // All next expressions observe the same incoming snapshot. Only the
+    // latest committed endpoint escapes through the authored binding.
+    pub(crate) fn commit_carries(&self, pending: Vec<(String, String)>) {
+        if let Some(graph) = &self.0 {
+            let mut graph = graph.borrow_mut();
+            for (id, endpoint) in pending {
+                graph
+                    .inputs
+                    .insert(format!("binding:{id}"), HashSet::from([endpoint.clone()]));
+                graph.current.insert(id, endpoint);
+            }
+        }
     }
     pub(crate) fn publish_version(&self, id: &str, version: &str) {
         if let Some(graph) = &self.0 {
