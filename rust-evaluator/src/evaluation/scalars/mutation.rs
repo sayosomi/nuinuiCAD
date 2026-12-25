@@ -1053,6 +1053,7 @@ impl<'a> ScalarMutationResolver<'a> {
             self.history.push(json!({"versionId": version.version_id, "statementId": version.statement_id, "bindingId": version.binding_id, "status": status}));
             return;
         }
+        let _consumer = state.actual_reads.enter("version", &version.version_id);
         let mut capture = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
@@ -1186,6 +1187,9 @@ impl<'a> ScalarMutationResolver<'a> {
                 }
             }
         };
+        state
+            .actual_reads
+            .publish_version(&version.binding_id, &version.version_id);
         self.current
             .insert(version.binding_id.clone(), evaluation.clone());
         if matches!(version.kind, ValidatedBindingVersionKind::Declare { .. })
@@ -2484,6 +2488,7 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
     }
 
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        self.state.actual_reads.read("binding", binding_id);
         if let Some(context) = self.record_map_context {
             if let Some(binder_field) = context
                 .binder_fields

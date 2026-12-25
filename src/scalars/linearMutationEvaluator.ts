@@ -205,7 +205,8 @@ export const createIncrementalLinearMutationEvaluator = (
   getEarlyDependencyVersionIds?: () => ReadonlySet<BindingVersionId>,
   serviceGeometryDemand?: GeometryMaterializationService,
   inspection?: ScalarInspectionCapture,
-  resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined
+  resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined,
+  reads?: import("./actualReads").ActualReads
 ): IncrementalLinearMutationEvaluator => {
   const evaluateTypedExpression: typeof import("./expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
     evaluateTypedExpressionWithGeometryDemands(expression, environment, serviceGeometryDemand);
@@ -331,10 +332,13 @@ export const createIncrementalLinearMutationEvaluator = (
       : undefined;
     const observeGeometryProperty = capture?.geometryPropertyLookup;
     const observeGeneratedTarget = capture?.generatedTargetLookup;
-    const evaluation = version.initialState.kind === "poisoned" || !version.initializer
+    const evaluate = () => version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
-        lookupBinding: resolveCurrent,
+        lookupBinding: reads ? id => {
+          reads.read(`binding:${id}`);
+          return resolveCurrent(id);
+        } : resolveCurrent,
         ...(capture ? { onExpressionEvaluated: capture.observe } : {}),
         ...(collectionResolver ? collectionResolver.environmentFor(version.sourceOrder) : {}),
         ...(resolveCollectionLength ? {
@@ -355,6 +359,7 @@ export const createIncrementalLinearMutationEvaluator = (
             : target => resolveGeometryTarget(target, version.sourceOrder)
         } : {})
       }), version.declaredType);
+    const evaluation = reads ? reads.version(version.bindingId, version.id, evaluate) : evaluate();
     currentByBindingId.set(version.bindingId, evaluation);
     if (version.kind === "declare" && version.control.ownerChain.length) {
       const scopeId = version.control.ownerChain.at(-1)!.scopeId;
@@ -454,7 +459,10 @@ export const createIncrementalLinearMutationEvaluator = (
     evaluateTypedExpression(expression, {
       ...(inspectionFrame ? { onExpressionEvaluated: inspectionFrame.observe } : {}),
       ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
-      lookupBinding: bindingId => locals?.get(bindingId) ?? resolveCurrent(bindingId),
+      lookupBinding: bindingId => {
+        reads?.read(`binding:${bindingId}`);
+        return locals?.get(bindingId) ?? resolveCurrent(bindingId);
+      },
       ...(resolveCollectionLength ? {
         lookupCollectionLength: (collectionValueId: string) =>
           resolveCollectionLength(collectionValueId, sourceOrder) ??
@@ -490,9 +498,10 @@ export const createIncrementalLinearMutationEvaluator = (
     const witness = version.initializer ? capture?.frame({
       bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version)
     }, version.initializer) : undefined;
-    const evaluation = version.initialState.kind === "poisoned" || !version.initializer
+    const evaluate = () => version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder, undefined, witness), version.declaredType);
+    const evaluation = reads ? reads.local(version.bindingId, evaluate) : evaluate();
     if (witness) capture?.accept(witness, evaluation.status === "ok");
     const isLoopLocal = version.control.ownerChain.length > 0;
     if (isLoopLocal) {
@@ -635,7 +644,8 @@ export const createIncrementalLinearMutationEvaluator = (
     const iterationConditionalResults = new Map<string, "then" | "else" | null>();
     const isInputSlot = (version: BindingVersion) => version.bindingId.startsWith("binding:numeric-construction-input:");
     const activeBindingPrerequisites = plan.activeBindingPrerequisites;
-    const loopBindingVersions = activeBindingPrerequisites && loopVersions.some(isInputSlot)
+    const ordinaryFrame = moduleDemand && !frameDemands;
+    const loopBindingVersions = activeBindingPrerequisites && (ordinaryFrame || loopVersions.some(isInputSlot))
       ? new Map(loopVersions.map(version => [version.bindingId, version]))
       : undefined;
     const executed = new Set<BindingVersionId>();
@@ -697,7 +707,7 @@ export const createIncrementalLinearMutationEvaluator = (
             else ordered.push(version);
           }
         }
-        if (!reachesInput || !ordered.length) return;
+        if ((!ordinaryFrame && !reachesInput) || !ordered.length) return;
         for (const version of ordered) executeOnce(version, frame);
         if (!blocked.size && !adjacency.get(endpointId)?.pending) return;
       }

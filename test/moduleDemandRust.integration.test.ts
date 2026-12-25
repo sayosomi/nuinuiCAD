@@ -1259,16 +1259,28 @@ for(const [engine,result] of [["TS",evaluateElements(elements,options)],["Rust",
 }
 });
 
-it.each([
+const withdrawalCases = [
   ["if (i>5) { I.Good } else { 9 }", [9, 9]],
   ["if (i>0) { I.P#x } else { 9 }", [9, null]],
   ["if (i>0) { I.Good } else { 9 }", [9, null]],
   ["if (i>0) { 9 } else { I.Good }", [null, 9]],
   ["I.Good", [null, null]],
   ["3", [3, 3]],
-] as const)("#2941 exact withdrawal for %s", async (expression, expected) => {
+] as const;
+
+const withdrawalModes = ["direct", "local", "indexed", "chain", "nested", "forward"] as const;
+it.each(withdrawalModes.flatMap(mode => withdrawalCases.map(([expression, expected]) =>
+  ({ mode, expression, expected })
+)))("#2941 exact withdrawal $mode for $expression", async ({ mode, expression, expected }) => {
   // Demand the geometry export before the loop only for the geometry case.
   const geometry = expression.includes("I.P");
+  const local = {
+    local: `const Local:number=${expression}`,
+    chain: `const Local:number=${expression}\n const Alias:number=Local`,
+    forward: `const Local:number=Later\n const Later:number=${expression}`,
+    direct: "", indexed: "", nested: ""
+  }[mode];
+  const read = mode === "chain" ? "Alias" : local ? "Local" : expression;
   const source = `nui 1
 module M(good:number,bad:number){
  point P=coordinate(x:good,y:0)
@@ -1280,12 +1292,27 @@ instance I=M(good:3,bad:1/0)
 instance J=M(good:11,bad:0)
 ${geometry ? "point Early=offset(from:I.P,dx:2,dy:0)" : ""}
 for i in range(min:0,max:1,step:1){
- point Read=coordinate(x:${expression},y:0)
- point Next=coordinate(x:Read#x+1,y:i)
+ ${mode === "nested" ? `for j in range(min:0,max:1,step:1){
+   const Inner:number=if (j>0) { ${expression} } else { 13 }
+   point Nested=coordinate(x:Inner,y:0)
+ }` : ""}
+ ${local}
+ point Read=coordinate(x:${read},y:0)
+ ${mode === "chain" ? `point After=coordinate(x:Read#x+1,y:i)` : ""}
+ ${mode === "direct" ? `point Next=coordinate(x:Read#x+1,y:i)
  point Select=coordinate(x:if (i>0) { 21 } else { Next#x },y:i)
  point Peer=coordinate(x:J.Good,y:i)
- ${geometry ? "point Direct=offset(from:I.P,dx:1,dy:i)" : ""}
+ ${geometry ? "point Direct=offset(from:I.P,dx:1,dy:i)" : ""}` : ""}
 }
+${mode === "chain" ? `const Copy:number=Selected
+const Selected:number=After[1]#x
+point Down=coordinate(x:Copy,y:0)
+point Ignore=coordinate(x:if (J.Good>0) { 17 } else { After[1]#x },y:0)
+point Moved=offset(from:After[0],dx:2,dy:0)
+const Saved:point=After[1]
+point Via=coordinate(x:Saved#x,y:0)` : ""}
+${mode === "indexed" ? `point Zero=coordinate(x:Read[0]#x,y:0)
+point One=coordinate(x:Read[1]#x,y:0)` : ""}
 point Other=coordinate(x:J.Good,y:0)
 point Control=coordinate(x:I.Good+4,y:0)
 const Choose:boolean=Control#x>0
@@ -1310,8 +1337,38 @@ if (Choose){
     expect(result.computedGeometry.has(id("Control")), engine).toBe(false);
     expect(result.computedGeometry.has(id("Fails")), engine).toBe(false);
     expect(result.computedGeometry.get(id("Other")), engine).toMatchObject({ kind: "point", x: 11, y: 0 });
+    if (mode === "chain" || mode === "local" || mode === "forward") {
+      for (const name of mode === "chain" ? ["Local", "Alias", "Selected", "Copy"] : ["Local"]) {
+        const binding = compiled.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === name)!.id;
+        const published = [...result.computedScalarBindingVersions!.values()]
+          .some(version => version.bindingId === binding && version.evaluation?.status === "ok");
+        expect.soft(published, engine + name).toBe(expected[1] !== null);
+      }
+    }
+    if (mode === "indexed") {
+      for (const [index, name] of ["Zero", "One"].entries()) {
+        const point = result.computedGeometry.get(id(name));
+        if (expected[index] === null) expect.soft(point, engine + name).toBeUndefined();
+        else expect.soft(point, engine + name).toMatchObject({ x: expected[index] });
+      }
+    }
     const next = expected.map(x => x === null ? null : x + 1);
-    const coordinates = {
+    if (mode === "chain" || mode === "nested") {
+      const xs = mode === "chain" ? next : [13, expected[0], 13, expected[1]];
+      const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === id(mode === "chain" ? "After" : "Nested"));
+      expect.soft(rows.map(row => {
+        const point = result.computedGeometry.get(row.generatedElementId);
+        return point?.kind === "point" ? point.x : null;
+      }), engine).toEqual(xs);
+      if (mode === "chain") {
+        for (const [name, x] of [["Down", next[1]], ["Via", next[1]], ["Ignore", 17], ["Moved", next[0] === null ? null : next[0]! + 2]] as const) {
+          const point = result.computedGeometry.get(id(name));
+          if (x === null) expect.soft(point, engine + name).toBeUndefined();
+          else expect.soft(point, engine + name).toMatchObject({ x });
+        }
+      }
+    }
+    const coordinates = mode !== "direct" ? { Read: expected } : {
       Read: expected, Next: next, Select: [next[0], 21], Peer: [11, 11],
       ...(geometry ? { Direct: [null, null] } : {})
     };

@@ -205,7 +205,7 @@ pub(super) struct ModuleDemandExecution {
     requested_instance_ids: HashSet<ElementId>,
     snapshot_members: HashMap<ElementId, Vec<ElementId>>,
     instance_paths: HashMap<ElementId, Vec<String>>,
-    generated_reads: RefCell<HashMap<ElementId, HashSet<String>>>,
+    actual_reads: ActualReads,
     binding_owners: HashMap<String, ElementId>,
     value_owner_paths: Vec<(String, Vec<String>)>,
     frame_demands: HashMap<ElementId, HashMap<usize, HashSet<String>>>,
@@ -436,7 +436,7 @@ impl ModuleDemandExecution {
             requested_instance_ids: HashSet::new(),
             snapshot_members,
             instance_paths,
-            generated_reads: RefCell::default(),
+            actual_reads: ActualReads(Some(Default::default())),
             binding_owners: scope.binding_owners.clone(),
             value_owner_paths,
             frame_demands: HashMap::new(),
@@ -1188,26 +1188,42 @@ impl ModuleDemandExecution {
             .map(String::as_str)
     }
 
+    pub(super) fn receipts(&self) -> ActualReads {
+        self.actual_reads.clone()
+    }
+
     pub(super) fn record_generated_reads(&self, id: &str, inputs: HashSet<String>) {
-        self.generated_reads
+        self.actual_reads
+            .0
+            .as_ref()
+            .unwrap()
             .borrow_mut()
-            .insert(id.to_owned(), inputs);
+            .inputs
+            .entry(format!("element:{id}"))
+            .or_default()
+            .extend(inputs);
     }
 
     // Build only for late failure. A read of any exported member also
     // consumes its owning call atomically, even if that member succeeded.
-    pub(super) fn generated_readers(&self) -> HashMap<String, Vec<ElementId>> {
+    pub(super) fn actual_readers(&self) -> HashMap<String, Vec<String>> {
         let member_owners: HashMap<_, _> = self
             .snapshot_members
             .iter()
             .flat_map(|(owner, ids)| ids.iter().map(move |id| (id.as_str(), owner)))
             .collect();
-        let mut readers: HashMap<String, Vec<ElementId>> = HashMap::new();
-        for (id, inputs) in self.generated_reads.borrow().iter() {
+        let versions: HashMap<_, _> = self
+            .versions_by_binding
+            .iter()
+            .map(|(binding, version)| (version, binding.as_str()))
+            .collect();
+        let mut readers: HashMap<String, Vec<String>> = HashMap::new();
+        for (id, inputs) in self.actual_reads.0.as_ref().unwrap().borrow().inputs.iter() {
             for input in inputs {
                 readers.entry(input.clone()).or_default().push(id.clone());
                 let owner = input
                     .strip_prefix("binding:")
+                    .or_else(|| versions.get(input).copied())
                     .and_then(|key| self.binding_owners.get(key))
                     .or_else(|| {
                         input
@@ -2052,5 +2068,101 @@ impl ModuleDemandExecution {
                     .strip_prefix("binding:")
                     .is_some_and(|id| self.sparse_bindings.contains(id))
                 && self.endpoint_demanded(source_endpoint))
+    }
+}
+
+// Publication-only edges. A scope guard restores the suspended consumer when
+// a lookup enters a declaration, a nested occurrence, or a deferred expression.
+#[derive(Clone, Default)]
+pub(crate) struct ActualReads(Option<std::rc::Rc<RefCell<ReadGraph>>>);
+#[derive(Default)]
+struct ReadGraph {
+    owner: Option<String>,
+    inputs: HashMap<String, HashSet<String>>,
+    current: HashMap<String, String>,
+    next: usize,
+}
+pub(crate) struct ReadScope(ActualReads, Option<String>);
+impl Drop for ReadScope {
+    fn drop(&mut self) {
+        if let Some(graph) = &self.0 .0 {
+            graph.borrow_mut().owner = self.1.take();
+        }
+    }
+}
+impl ActualReads {
+    pub(crate) fn enter(&self, kind: &str, id: &str) -> ReadScope {
+        let previous = self
+            .0
+            .as_ref()
+            .and_then(|g| g.borrow_mut().owner.replace(format!("{kind}:{id}")));
+        ReadScope(self.clone(), previous)
+    }
+    pub(crate) fn geometry_owner(
+        &self,
+        occurrence: &super::GeometryValueOccurrence,
+    ) -> Option<ReadScope> {
+        let graph = self.0.as_ref()?;
+        let key = super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence);
+        let previous = graph.borrow_mut().owner.replace(key);
+        Some(ReadScope(self.clone(), previous))
+    }
+    pub(crate) fn geometry(&self, occurrence: &super::GeometryValueOccurrence) {
+        let Some(graph) = &self.0 else { return };
+        let mut g = graph.borrow_mut();
+        if let Some(owner) = g.owner.clone() {
+            g.inputs.entry(owner).or_default().insert(
+                super::conditional_dependency_runtime::geometry_value_endpoint_id(occurrence),
+            );
+        }
+    }
+    pub(crate) fn frame(&self) -> usize {
+        self.0.as_ref().map_or(0, |g| {
+            let mut g = g.borrow_mut();
+            g.next += 1;
+            g.next
+        })
+    }
+    pub(crate) fn publish_version(&self, id: &str, version: &str) {
+        if let Some(graph) = &self.0 {
+            let mut graph = graph.borrow_mut();
+            let endpoint = format!("version:{version}");
+            graph.current.insert(id.into(), endpoint.clone());
+            graph
+                .inputs
+                .insert(format!("binding:{id}"), HashSet::from([endpoint]));
+        }
+    }
+    // History retains the last local execution. Never link all occurrences
+    // back through a shared authored declaration.
+    pub(crate) fn withdrawn_local(&self, id: &str, unavailable: &HashSet<String>) -> bool {
+        self.0.as_ref().is_some_and(|graph| {
+            graph
+                .borrow()
+                .current
+                .get(id)
+                .is_some_and(|key| key.starts_with("local:") && unavailable.contains(key))
+        })
+    }
+    pub(crate) fn local(&self, id: &str) -> ReadScope {
+        let frame = self.frame();
+        if let Some(g) = &self.0 {
+            g.borrow_mut()
+                .current
+                .insert(id.into(), format!("local:{frame}"));
+        }
+        self.enter("local", &frame.to_string())
+    }
+    pub(crate) fn read(&self, kind: &str, id: &str) {
+        let Some(graph) = &self.0 else { return };
+        let mut g = graph.borrow_mut();
+        let Some(owner) = g.owner.clone() else { return };
+        let input = if kind == "binding" {
+            g.current.get(id).cloned()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| format!("{kind}:{id}"));
+        g.inputs.entry(owner).or_default().insert(input);
     }
 }
