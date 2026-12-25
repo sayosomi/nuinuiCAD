@@ -1681,6 +1681,7 @@ fn target_geometry(
         };
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
+        state.actual_reads.geometry(occurrence);
         state.computed_geometry_values.get(occurrence).cloned()
     } else {
         super::selected_transformation_geometry(
@@ -2385,6 +2386,12 @@ pub(crate) fn evaluate_geometry_value_program_parts(
     {
         return;
     }
+    // A lazy declaration is evaluated in the reading occurrence's scope.
+    let _consumer = if state.lazy_geometry_value_programs.contains_key(occurrence) {
+        None
+    } else {
+        state.actual_reads.geometry_owner(occurrence)
+    };
     let entry = GeometryValueProgramEntryView {
         declared_interface_type,
         occurrence,

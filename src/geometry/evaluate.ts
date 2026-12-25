@@ -1,3 +1,4 @@
+import { ActualReads } from "../scalars/actualReads";
 import { createModuleDemandExecution } from "./moduleDemandExecution";
 import { isNumericArithmeticOperator, legacyBezierCoordinate } from "@nuinuicad/nui-language";
 import {
@@ -389,10 +390,10 @@ export const evaluateElements = (
   // Publication only. Snapshot-reader edges include transitive scheduling
   // fences. Project direct inputs into the live frame and append selected
   // scalar reads at the lookup boundary, without evaluating guards again.
-  const generatedReads = new Map<ElementId, Set<string>>();
+  const actualReads = moduleDemand ? new ActualReads() : undefined;
   const generatedInputs = (template: ElementId, id: ElementId, frame: ReadonlyMap<ElementId, ElementId>) => {
     if (!moduleDemand || !options.typedDependencyGraph) return;
-    const inputs = new Set<string>();
+    const inputs = actualReads!.inputs.get(`element:${id}`) ?? new Set<string>();
     for (const edge of options.typedDependencyGraph.directByEndpointId.get(`element:${template}`) ?? []) {
       const target = edge.to;
       if (target.kind === "module-occurrence" || edge.requiredness === "conditional" ||
@@ -401,8 +402,7 @@ export const evaluateElements = (
       if (owner === undefined) inputs.add(typedDependencyEndpointId(target));
       else if (!moduleDemand.sparseInstanceIds.has(owner)) inputs.add(`element:${frame.get(owner) ?? owner}`);
     }
-    generatedReads.set(id, inputs);
-    return inputs;
+    actualReads!.inputs.set(`element:${id}`, inputs);
   };
   const forGroupGeneratedRows: EvaluationResult["forGroupGeneratedRows"] = [];
   const moduleParameterOccurrences = new Map<string, ElementId>();
@@ -454,6 +454,7 @@ export const evaluateElements = (
   }
   const activeIterationRecordValues = new Map<string, string>();
   const geometryRuntime = {
+    actualReads,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
     resolveIterationRecord: (aliasValueId: string) => {
       const memberValueId = activeIterationRecordValues.get(aliasValueId);
@@ -1241,7 +1242,6 @@ export const evaluateElements = (
     reference: Parameters<typeof resolveDocumentGeometryProperty>[1],
     sourceOrder: number,
     lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([]),
-    reads?: Set<string>
   ): ScalarEvaluation => {
     if (reference.forGroupInputBindingId !== undefined) {
       return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, undefined,
@@ -1274,7 +1274,7 @@ export const evaluateElements = (
       }
       return unavailable();
     }
-    return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), activeForGroupElementIdMap, scalarBindingResolver?.resolveGeometryCollectionEndpoint, reads);
+    return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), activeForGroupElementIdMap, scalarBindingResolver?.resolveGeometryCollectionEndpoint);
   };
 
   const materializeGeometryValueMapTarget = (
@@ -1433,11 +1433,14 @@ export const evaluateElements = (
     };
     const materialize = (target: GeometryInputTarget, parameterKey?: string): GeometryInputTarget | null => {
       if (target.kind === "drawable") {
-        return { ...target, elementId: activeForGroupElementIdMap.get(target.elementId) ?? target.elementId };
+        const elementId = activeForGroupElementIdMap.get(target.elementId) ?? target.elementId;
+        actualReads?.read(`element:${elementId}`);
+        return { ...target, elementId };
       }
       if (target.kind === "geometryValue" && target.occurrence.mappedMemberIndex === undefined) {
         const key = geometryValueOccurrenceKey(target.occurrence);
         const entry = lazyFrameGeometryValues.get(key);
+        if (!entry) actualReads?.read(`geometry-value:${key}`);
         if (entry) {
           // A loop-local value is a frame template. Materialize it at the
           // consuming statement with that iteration's binding snapshot.
@@ -1534,6 +1537,7 @@ export const evaluateElements = (
             return null;
           }
           elementId = rows[ordinal]!.generatedElementId;
+          actualReads?.read(`element:${elementId}`);
         }
         return {
           kind: "drawable",
@@ -1936,7 +1940,13 @@ export const evaluateElements = (
   const inactiveGeometryValueInstancePaths:(readonly string[])[]=[];
   const inactiveGeometryValueOccurrence=(occurrence:import("@nuinuicad/nui-language").GeometryValueOccurrence)=>inactiveGeometryValueInstancePaths.some(path=>
     path.length>0&&occurrence.instancePath.length>=path.length&&path.every((part,index)=>occurrence.instancePath[index]===part));
-  const evaluateGeometryValueEntry = (
+  const evaluateGeometryValueEntry = (...args: Parameters<typeof evaluateValue>): void => {
+    const key = geometryValueOccurrenceKey(args[0].occurrence);
+    // Lazy loop templates are materialized under the concrete consumer.
+    if (!actualReads || lazyFrameGeometryValues.has(key)) return evaluateValue(...args);
+    actualReads.within(`geometry-value:${key}`, () => evaluateValue(...args));
+  };
+  const evaluateValue = (
     entry: import("@nuinuicad/nui-language").GeometryValueProgramEntry,
     schedulerSourceOrder?: number,
     skipLinearAdvance = false
@@ -2752,6 +2762,8 @@ export const evaluateElements = (
     ancestorElementIdMap: ReadonlyMap<ElementId, ElementId> = new Map(),
     ancestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = []
   ) => {
+    const previousOwner = actualReads?.owner;
+    if (actualReads) actualReads.owner = `element:${element.id}`;
     const previousFrameElementIds=activeForGroupElementIdMap;
     try {
     activeForGroupElementIdMap = ancestorElementIdMap;
@@ -2791,17 +2803,16 @@ export const evaluateElements = (
       options.sourceExecutionPositionByElementId?.get(sourceElementId) ??
       options.sourceExecutionPositionByElementId?.get(element.id) ??
       Number.POSITIVE_INFINITY;
-    const reads = sourceElement && generatedInputs(sourceElement.id, element.id, ancestorElementIdMap);
+    if (sourceElement) generatedInputs(sourceElement.id, element.id, ancestorElementIdMap);
     const frameLookup = scalarBindingLookupFor(ancestorIterationVariables);
-    const lookupBinding = reads ? (id: BindingId) => {
-      reads.add(`binding:${id}`);
+    const lookupBinding = actualReads ? (id: BindingId) => {
+      actualReads.read(`binding:${id}`);
       return frameLookup(id);
     } : frameLookup;
     const resolveScalarGeometryProperty = (
       reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>
     ): ScalarEvaluation => {
-      if (reads && reference.elementId) reads.add(`element:${ancestorElementIdMap.get(reference.elementId) ?? reference.elementId}`);
-      return resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding, reads);
+      return resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding);
     };
 
     if (enabledEntry) {
@@ -3417,6 +3428,7 @@ export const evaluateElements = (
           if(exact)return {kind:"drawable",elementId:exact,geometryType:selected.geometryType,...(selected.pointKey?{pointKey:selected.pointKey}:{}),...(selected.stagePath?{stagePath:selected.stagePath}:{})};
           const row = generatedOccurrenceRowFor(geometryRuntime, selected.templateElementId, selected.index, sourceOrder,
             expression => evaluateTypedExpression(expression, { lookupBinding: scalarBindingLookupFor(ancestorIterationVariables) }));
+          if (row) actualReads?.read(`element:${row.generatedElementId}`);
           return row ? { kind: "drawable", elementId: row.generatedElementId, geometryType: selected.geometryType,
             ...(selected.pointKey ? { pointKey: selected.pointKey } : {}),
             ...(selected.stagePath ? { stagePath: selected.stagePath } : {}) } : undefined;
@@ -3970,7 +3982,7 @@ export const evaluateElements = (
             moduleDemand.carryFrameReceipt(carryRuntimeOwner,ordinal,evaluate,sourceEndpoint)}:{}),
           frameDemands:moduleDemand?.frameDemands(carryRuntimeOwner)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
             ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),
-          ...(frameInputs && options.typedDependencyGraph ? {
+          ...((frameInputs || moduleDemand) && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
               endpointId: string,
               evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
@@ -3981,6 +3993,8 @@ export const evaluateElements = (
                 if (edge.to.kind !== "binding") continue;
                 let active = true;
                 if (edge.requiredness === "conditional") {
+                  // Forward declarations alone never justify executing a guard.
+                  if (!frameInputs) continue;
                   // Each guard path owns its lexical introductions. Neither
                   // sibling paths nor the next iteration inherit its values.
                   const locals = new Map<BindingId, ScalarEvaluation>();
@@ -4497,6 +4511,7 @@ export const evaluateElements = (
         completedElementIds.add(element.id);
         captureReadyModuleInstanceBases();
       }
+      if (actualReads) actualReads.owner = previousOwner;
       activeForGroupElementIdMap=previousFrameElementIds;
     }
   };
@@ -5430,7 +5445,10 @@ export const evaluateElements = (
   }
   };
 
-  const captureReadyModuleInstanceBases = () => {
+  const captureReadyModuleInstanceBases = () => actualReads
+    ? actualReads.within(undefined, captureModuleBases)
+    : captureModuleBases();
+  const captureModuleBases = () => {
     for (const snapshot of instanceSnapshots) {
       if (capturedInstanceIds.has(snapshot.instanceId)||(moduleDemand&&!moduleDemand.requestsInstance(snapshot.instanceId))) continue;
       if (!evaluatedElementIds.has(snapshot.instanceId) ||
@@ -5759,18 +5777,20 @@ export const evaluateElements = (
   if (moduleDemand && options.typedDependencyGraph) {
     const pending = [...failedModuleInstanceIds].filter(id => moduleDemand.sparseInstanceIds.has(id))
       .map(id => `module-occurrence:module-occurrence:${id}`);
-    const readers = new Map<string, Set<ElementId>>();
+    const readers = new Map<string, Set<string>>();
     if (pending.length) {
+      const versionBindings = new Map(options.bindingVersions?.versions.map(v => [`version:${v.id}`, v.bindingId]));
       const memberOwners = new Map(instanceSnapshots.filter(s => moduleDemand.sparseInstanceIds.has(s.instanceId))
         .flatMap(s => s.descendantIds.map(id => [id, s.instanceId] as const)));
-      const link = (key: string, id: ElementId) => {
+      const link = (key: string, id: string) => {
         if (!readers.has(key)) readers.set(key, new Set());
         readers.get(key)!.add(id);
       };
-      for (const [id, inputs] of generatedReads) for (const input of inputs) {
+      for (const [id, inputs] of actualReads!.inputs) for (const input of inputs) {
         link(input, id);
-        const owner = input.startsWith("binding:")
-          ? options.typedDependencyGraph.moduleBindingOwnerById?.get(input.slice("binding:".length))
+        const binding = input.startsWith("binding:") ? input.slice("binding:".length) : versionBindings.get(input);
+        const owner = binding
+          ? options.typedDependencyGraph.moduleBindingOwnerById?.get(binding)
           : input.startsWith("element:") ? memberOwners.get(input.slice("element:".length)) : undefined;
         if (owner) link(`module-occurrence:module-occurrence:${owner}`, id);
       }
@@ -5779,7 +5799,7 @@ export const evaluateElements = (
       const key = pending.pop()!;
       if (withdrawnEndpoints.has(key)) continue;
       withdrawnEndpoints.add(key);
-      for (const id of readers.get(key) ?? []) pending.push(`element:${id}`);
+      for (const id of readers.get(key) ?? []) pending.push(id);
       for (const edge of options.typedDependencyGraph.reverseByEndpointId.get(key) ?? []) {
         if (!graphEdgeIsActive(edge) || !moduleDemand.allowsWithdrawalEndpoint(edge.from)) continue;
         const source = edge.from;
@@ -5852,7 +5872,8 @@ export const evaluateElements = (
     : undefined;
   const publishedComputedScalarBindingVersions = linearFinal
     ? new Map([...linearFinal.historyByVersionId].filter(([id, history]) =>
-      (!unavailableModuleScalarBindingIds.has(history.bindingId) && !withdrawnEndpoints.has(`version:${id}`)) || history.evaluation?.status !== "ok"
+      (!unavailableModuleScalarBindingIds.has(history.bindingId) && !withdrawnEndpoints.has(`version:${id}`) &&
+        !actualReads?.withdrawn(history.bindingId, withdrawnEndpoints)) || history.evaluation?.status !== "ok"
     ))
     : undefined;
 

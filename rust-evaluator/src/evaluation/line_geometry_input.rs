@@ -2236,6 +2236,9 @@ fn materialize_target(
             {
                 return Err("evaluation-collection-index-unavailable".to_owned());
             }
+            state
+                .actual_reads
+                .read("element", &row.generated_element_id);
             Ok(vec![GeometryInputTarget::Drawable {
                 element_id: row.generated_element_id.clone(),
                 geometry_type: geometry_type.clone(),
@@ -2611,6 +2614,7 @@ pub(crate) fn resolve_geometry_input_target(
             stage_path,
             ..
         } => {
+            state.actual_reads.read("element", element_id);
             let source =
                 super::selected_transformation_geometry(state, element_id, stage_path.as_deref())?;
             project_geometry_input_point(source, point_key.as_deref(), state)
@@ -2620,6 +2624,7 @@ pub(crate) fn resolve_geometry_input_target(
             point_key,
             ..
         } => {
+            state.actual_reads.geometry(occurrence);
             let source = state.computed_geometry_values.get(occurrence)?;
             project_geometry_input_point(source, point_key.as_deref(), state)
         }

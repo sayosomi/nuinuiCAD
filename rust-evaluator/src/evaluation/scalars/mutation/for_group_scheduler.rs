@@ -894,6 +894,8 @@ impl ScalarMutationResolver<'_> {
         graph: &ConditionalDependencyGraph,
         branch_selections: &HashMap<String, String>,
         loop_bindings: &HashMap<String, usize>,
+        ordinary_frame: bool,
+        has_inputs: bool,
         executed: &mut HashSet<usize>,
         endpoint_id: String,
         source_order: usize,
@@ -904,7 +906,7 @@ impl ScalarMutationResolver<'_> {
             return Ok(());
         }
         // Resolve guards against this iteration, then release only the
-        // canonical prerequisite closure containing an authored input.
+        // canonical prerequisite closure. Sparse frames retain input-only release.
         enum Visit {
             Dependencies(String, usize),
             Enter(usize),
@@ -925,6 +927,7 @@ impl ScalarMutationResolver<'_> {
                         let (bindings, pending) = graph.frame_direct_binding_dependencies(
                             &endpoint,
                             branch_selections,
+                            has_inputs,
                             |expression, locals| {
                                 self.evaluate_frame_expression(
                                     expression,
@@ -986,7 +989,7 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
             }
-            if !reaches_input || ordered.is_empty() {
+            if (!ordinary_frame && !reaches_input) || ordered.is_empty() {
                 break;
             }
             for index in ordered {
@@ -1081,19 +1084,21 @@ impl ScalarMutationResolver<'_> {
                 request.set_ordered_const_proof(proven);
             }
         }
-        let loop_bindings: HashMap<String, usize> = if dependency_graph.is_some()
-            && loop_versions.iter().any(|&index| {
-                self.program.versions[index]
-                    .binding_id
-                    .starts_with("binding:numeric-construction-input:")
-            }) {
-            loop_versions
-                .iter()
-                .map(|&index| (self.program.versions[index].binding_id.clone(), index))
-                .collect()
-        } else {
-            HashMap::new()
-        };
+        let ordinary_frame = module_demand.is_some() && frame_demands.is_none();
+        let has_inputs = loop_versions.iter().any(|&index| {
+            self.program.versions[index]
+                .binding_id
+                .starts_with("binding:numeric-construction-input:")
+        });
+        let loop_bindings: HashMap<String, usize> =
+            if dependency_graph.is_some() && (ordinary_frame || has_inputs) {
+                loop_versions
+                    .iter()
+                    .map(|&index| (self.program.versions[index].binding_id.clone(), index))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         let mut executed = HashSet::new();
         let mut version_index = 0usize;
         let mut active_iteration = None;
@@ -1353,6 +1358,8 @@ impl ScalarMutationResolver<'_> {
                         graph,
                         branch_selections,
                         &loop_bindings,
+                        ordinary_frame,
+                        has_inputs,
                         &mut executed,
                         endpoint,
                         self.program.versions[version_index_in_program].source_order,
@@ -1426,6 +1433,8 @@ impl ScalarMutationResolver<'_> {
                         graph,
                         branch_selections,
                         &loop_bindings,
+                        ordinary_frame,
+                        has_inputs,
                         &mut executed,
                         endpoint,
                         context.statement.source_order(),
@@ -1580,6 +1589,7 @@ impl ScalarMutationResolver<'_> {
             self.record_history(entry);
             return Ok(());
         }
+        let _consumer = state.actual_reads.local(&version.binding_id);
         let mut local_probe = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
@@ -2690,6 +2700,7 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
     }
 
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        self.state.actual_reads.read("binding", binding_id);
         self.locals
             .and_then(|locals| locals.get(binding_id))
             .cloned()
