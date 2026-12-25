@@ -6287,21 +6287,31 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 ..
                             } = value
                             {
-                                if selector.accepts(value)
-                                    && !conditional_branch_selections
-                                        .contains_key(&selector.fact_key())
-                                {
-                                    conditional_branch_selections
-                                        .insert(selector.fact_key(), format!("{value}"));
-                                    changed = true;
+                                if selector.accepts(value) {
+                                    if let Some(demand) = module_demand_execution.as_mut() {
+                                        changed |= demand.record_frame_selection(
+                                            &id,
+                                            usize::MAX,
+                                            selector.fact_key(),
+                                            format!("{value}"),
+                                        );
+                                    }
                                 }
                             }
                         }
-                        for candidate in graph.controller_candidates(&conditional_branch_selections)
-                        {
+                        let seed_facts = module_demand_execution
+                            .as_ref()
+                            .map(|demand| {
+                                demand.frame_branch_selections(
+                                    &id,
+                                    usize::MAX,
+                                    &conditional_branch_selections,
+                                )
+                            })
+                            .unwrap_or_default();
+                        for candidate in graph.controller_candidates(&seed_facts) {
                             if !seed_controllers.contains(&candidate.controller_id)
-                                || conditional_branch_selections
-                                    .contains_key(&candidate.controller_id)
+                                || seed_facts.contains_key(&candidate.controller_id)
                             {
                                 continue;
                             }
@@ -6317,17 +6327,23 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 if let Some(branch) =
                                     branch_for_controller_value(&value, &r#type, &branches)
                                 {
-                                    conditional_branch_selections
-                                        .insert(candidate.controller_id, branch);
-                                    changed = true;
+                                    if let Some(demand) = module_demand_execution.as_mut() {
+                                        changed |= demand.record_frame_selection(
+                                            &id,
+                                            usize::MAX,
+                                            candidate.controller_id,
+                                            branch,
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
                     for (ordinal, selector) in pending_indices_for_frame {
-                        if module_demand_execution.as_ref().is_some_and(|demand| {
-                            demand.is_carry_controller_source(&id, &selector.source_endpoint_id)
-                        }) {
+                        if module_demand_execution
+                            .as_ref()
+                            .is_some_and(|demand| demand.requires_actual_carry_frame(&id))
+                        {
                             continue;
                         }
                         let Some(value) =
@@ -6395,7 +6411,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         else {
                             continue;
                         };
-                        if demand.is_carry_controller_source(&id, &candidate.source_endpoint_id) {
+                        if demand.requires_actual_carry_frame(&id) {
                             continue;
                         }
                         let Some(expression) = candidate.expression else {

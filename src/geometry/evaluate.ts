@@ -436,6 +436,7 @@ export const evaluateElements = (
   }
   const activeIterationRecordValues = new Map<string, string>();
   const geometryRuntime = {
+    currentFrameElementIds:()=>activeForGroupElementIdMap,
     resolveIterationRecord: (aliasValueId: string) => {
       const memberValueId = activeIterationRecordValues.get(aliasValueId);
       return memberValueId === undefined ? undefined : { valueId: memberValueId, localBindings: new Map<BindingId, ScalarEvaluation>() };
@@ -2724,6 +2725,7 @@ export const evaluateElements = (
   };
 
   const deferredCarryOwners=new Set<ElementId>();
+  let nestedCarryReplayRequested=false;
   const evaluateRuntimeElement = (
     element: CadElement,
     sourceElement?: CadElement,
@@ -2731,6 +2733,7 @@ export const evaluateElements = (
     ancestorElementIdMap: ReadonlyMap<ElementId, ElementId> = new Map(),
     ancestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = []
   ) => {
+    const previousFrameElementIds=activeForGroupElementIdMap;
     try {
     activeForGroupElementIdMap = ancestorElementIdMap;
     advanceLinearBindingsBefore(element, sourceElement);
@@ -3163,33 +3166,41 @@ export const evaluateElements = (
       // iteration values, not a reconstruction of the loop range. Their
       // external prerequisites join the same document demand before entering
       // the existing generated-body scheduler.
-      if(moduleDemand&&!ancestorOccurrencePath.length){
-        let registered=moduleDemand.registerCarryFrames(sourceForGroup.id,iterationValues.length);
+      const carryRuntimeOwner=element.id;
+      if(moduleDemand&&moduleDemand.isSparseTemplate(sourceForGroup.id)&&ancestorOccurrencePath.length){
+        const parent=ancestorOccurrencePath.at(-1)!;
+        const parentOwner=ancestorElementIdMap.get(parent.templateForGroupId)??parent.templateForGroupId;
+        if(moduleDemand.registerCarryFrames(carryRuntimeOwner,iterationValues.length,sourceForGroup.id,{owner:parentOwner,ordinal:parent.iterationIndex})){
+          nestedCarryReplayRequested=true;deferredCarryOwners.add(element.id);return;
+        }
+      }
+      if(moduleDemand){
+        let registered=moduleDemand.isSparseTemplate(sourceForGroup.id)&&!ancestorOccurrencePath.length&&moduleDemand.registerCarryFrames(carryRuntimeOwner,iterationValues.length,sourceForGroup.id);
         if(registered)refreshModuleDemand();
         let changed=true;
         while(changed){
           changed=registered;registered=false;
-          for(const selector of moduleDemand.pendingSeedIndices(sourceForGroup.id)){
+          for(const selector of moduleDemand.pendingSeedIndices(carryRuntimeOwner)){
             const value=evaluateOccurrenceIndexForEvaluation(selector.expression,sourceOrder,scalarBindingLookupFor(ancestorIterationVariables));
-            if(value.status==="ok"&&value.value.kind==="number"&&moduleDemand.recordIndex(selector,value.value.value))changed=true;
+            if(value.status==="ok"&&value.value.kind==="number"&&moduleDemand.recordFrameIndex(carryRuntimeOwner,-1,selector,value.value.value))changed=true;
           }
-          for(const controller of moduleDemand.pendingSeedControllers(sourceForGroup.id)){
+          for(const controller of moduleDemand.pendingSeedControllers(carryRuntimeOwner)){
             if(!controller.expression||conditionalBranchSelections.has(controller.controllerId))continue;
             const value=evaluateOccurrenceIndexForEvaluation(controller.expression,sourceOrder,scalarBindingLookupFor(ancestorIterationVariables));
             const branch=value.status==="ok"?typedDependencyScalarControllerBranch(value,controller.branches):undefined;
-            if(branch){conditionalBranchSelections.set(controller.controllerId,branch);changed=true;}
+            if(branch&&moduleDemand.recordFrameSelection(carryRuntimeOwner,-1,controller.controllerId,branch))changed=true;
           }
-          for(const [ordinal,selectors] of moduleDemand.pendingFrameIndices(sourceForGroup.id)??[]){
+          for(const [ordinal,selectors] of moduleDemand.pendingFrameIndices(carryRuntimeOwner)??[]){
             const value=iterationValues[ordinal];if(value===undefined)continue;
             const override=iterationValueOverrides?.[ordinal];
             const lookup=(id:BindingId):ScalarEvaluation=>id===iterationBindingId?override??{status:"ok",type:{kind:"number"},value:{kind:"number",value}}:scalarBindingLookupFor(ancestorIterationVariables)(id);
             for(const selector of selectors){
-              if(moduleDemand.isCarryControllerSource(sourceForGroup.id,selector.sourceEndpointId))continue;
+              if(moduleDemand.requiresActualCarryFrame(carryRuntimeOwner))continue;
               const result=evaluateOccurrenceIndexForEvaluation(selector.expression,sourceOrder,lookup);
-              if(result.status==="ok"&&result.value.kind==="number"&&moduleDemand.recordFrameIndex(sourceForGroup.id,ordinal,selector,result.value.value))changed=true;
+              if(result.status==="ok"&&result.value.kind==="number"&&moduleDemand.recordFrameIndex(carryRuntimeOwner,ordinal,selector,result.value.value))changed=true;
             }
           }
-          for(const [ordinal,controllers] of moduleDemand.pendingFrameControllers(sourceForGroup.id)??[]){
+          for(const [ordinal,controllers] of moduleDemand.pendingFrameControllers(carryRuntimeOwner)??[]){
             const value=iterationValues[ordinal];
             if(value===undefined)continue;
             const override=iterationValueOverrides?.[ordinal];
@@ -3198,14 +3209,15 @@ export const evaluateElements = (
             for(const controller of controllers){
               // Recurrence guards see the incoming carry snapshot of their
               // specific frame, never a previously retired frame's value.
-              if(!controller.expression||moduleDemand.isCarryControllerSource(sourceForGroup.id,controller.sourceEndpointId))continue;
+              if(!controller.expression||moduleDemand.requiresActualCarryFrame(carryRuntimeOwner))continue;
               const evaluation=evaluateOccurrenceIndexForEvaluation(controller.expression,sourceOrder,lookup);
               if(evaluation.status!=="ok")continue;
               const branch=typedDependencyScalarControllerBranch(evaluation,controller.branches);
-              if(branch&&moduleDemand.recordFrameSelection(sourceForGroup.id,ordinal,controller.controllerId,branch))changed=true;
+              if(branch&&moduleDemand.recordFrameSelection(carryRuntimeOwner,ordinal,controller.controllerId,branch))changed=true;
             }
           }
           if(changed){
+            if(ancestorOccurrencePath.length){nestedCarryReplayRequested=true;deferredCarryOwners.add(element.id);return;}
             refreshModuleDemand();
             const rank=typedDependencyEndpointRankById.get(`element:${sourceForGroup.id}`);
             linearMutationResolver?.advanceTo({kind:"beforeStatement",sourceOrder,
@@ -3215,7 +3227,7 @@ export const evaluateElements = (
         }
       }
       if(moduleDemand&&!ancestorOccurrencePath.length){
-        const prereq=moduleDemand.carrySeedPrerequisites(sourceForGroup.id);
+        const prereq=moduleDemand.carrySeedPrerequisites(carryRuntimeOwner);
         const earlier=pendingElements.filter(candidate=>prereq.has(candidate.id));
         if(earlier.length){
           const ids=new Set(earlier.map(candidate=>candidate.id));
@@ -3346,7 +3358,7 @@ export const evaluateElements = (
       };
       const initializeGeometryCarries = () => {
         for (const carry of immutableForGroupPlan?.geometryCarries ?? []) {
-          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carry.bindingId))continue;
+          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId)){geometryCarryValues.delete(carry.bindingId);continue;}
           const initial = resolveGeometryTargetForEvaluation(
             carry.initializerTarget,
             sourceOrder,
@@ -3354,6 +3366,7 @@ export const evaluateElements = (
             geometryCarryValues
           );
           if (initial && initial.kind !== "unavailable") geometryCarryValues.set(carry.bindingId, initial);
+          else geometryCarryValues.delete(carry.bindingId);
         }
       };
       const captureGeometryCollectionTarget = (
@@ -3362,8 +3375,9 @@ export const evaluateElements = (
         seen: ReadonlySet<string> = new Set()
       ): typeof target | undefined => {
         if (target.kind === "drawable") {
-          const row = [...forGroupGeneratedRows].reverse().find(row => row.templateElementId === target.elementId);
-          return row ? { ...target, elementId: row.generatedElementId } : target;
+          const exact = activeForGroupElementIdMap.get(target.elementId);
+          if (exact) return { ...target, elementId: exact };
+          return target;
         }
         if (target.kind !== "geometryValue" || target.pointKey || target.stagePath?.some(prefix => prefix !== "final")) return target;
         const key = geometryValueOccurrenceKey(target.occurrence);
@@ -3371,6 +3385,8 @@ export const evaluateElements = (
         if (entry?.construction.kind !== "reference") return target;
         if (entry.construction.target.kind === "forGroupOccurrence") {
           const selected = entry.construction.target;
+          const exact=selected.index===null?activeForGroupElementIdMap.get(selected.templateElementId):undefined;
+          if(exact)return {kind:"drawable",elementId:exact,geometryType:selected.geometryType,...(selected.pointKey?{pointKey:selected.pointKey}:{}),...(selected.stagePath?{stagePath:selected.stagePath}:{})};
           const row = generatedOccurrenceRowFor(geometryRuntime, selected.templateElementId, selected.index, sourceOrder,
             expression => evaluateTypedExpression(expression, { lookupBinding: scalarBindingLookupFor(ancestorIterationVariables) }));
           return row ? { kind: "drawable", elementId: row.generatedElementId, geometryType: selected.geometryType,
@@ -3487,13 +3503,14 @@ export const evaluateElements = (
       const initializeGeometryCollectionCarries = () => {
         const snapshot = new Map(geometryCollectionNodesByValueId);
         for (const carry of immutableForGroupPlan?.geometryCollectionCarries ?? []) {
-          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carry.bindingId))continue;
+          if(moduleDemand&&!moduleDemand.allowsCarrySeed(carryRuntimeOwner,carry.bindingId)){geometryCollectionNodesByValueId.delete(carry.collectionValueId);continue;}
           const node = geometryCollectionSource(carry.initializer, snapshot);
           if (node) geometryCollectionNodesByValueId.set(carry.collectionValueId, node);
+          else geometryCollectionNodesByValueId.delete(carry.collectionValueId);
         }
       };
       const commitGeometryCollectionCarries = (ordinal=0) => {
-        const carries = (immutableForGroupPlan?.geometryCollectionCarries ?? []).filter(carry=>!moduleDemand||moduleDemand.allowsCarryNext(sourceForGroup.id,ordinal,carry.bindingId));
+        const carries = (immutableForGroupPlan?.geometryCollectionCarries ?? []).filter(carry=>!moduleDemand||moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,carry.bindingId));
         if (carries.length === 0) return;
         const ownerId = immutableForGroupPlan!.ownerStatementId;
         const generation = geometryCollectionGenerationByOwner.get(ownerId) ?? 0;
@@ -3518,7 +3535,7 @@ export const evaluateElements = (
         const snapshot = new Map(geometryCarryValues);
         const nextValues = new Map<BindingId, GeometryBuiltinTargetLookupResult>();
         for (const carry of immutableForGroupPlan.geometryCarries) {
-          if(moduleDemand&&!moduleDemand.allowsCarryNext(sourceForGroup.id,ordinal,carry.bindingId))continue;
+          if(moduleDemand&&!moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,carry.bindingId))continue;
           const selectedTarget = selectGeometryCarryTarget(carry.nextTarget, carry.nextSourceOrder, incomingBindings);
           let resolvedTarget: import("@nuinuicad/nui-language").ScalarExpressionResolvedGeometryTarget | undefined;
           if (selectedTarget?.kind === "geometryValueConstruction") {
@@ -3894,6 +3911,7 @@ export const evaluateElements = (
         const evaluateGeneratedDrawable = collectOrderedGenerated && localLoopCapture && observeGeneratedDrawable
           ? observeGeneratedDrawable(localLoopCapture) : evaluateRuntimeElement;
         const startIteration = (iterationIndex: number) => {
+            activeForGroupElementIdMap=new Map([...ancestorElementIdMap,...[...ownedTemplateIds].map(templateElementId=>[templateElementId,forGroupGeneratedElementId({forGroupId:element.id,templateElementId,iterationIndex})] as const)]);
             installIterationRecord(iterationIndex);
             if (hasGeometryMembers()) {
               installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
@@ -3919,10 +3937,10 @@ export const evaluateElements = (
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
-          ...(moduleDemand?{allowsCarrySeed:moduleDemand.allowsCarrySeed,allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(sourceForGroup.id,ordinal,id)}:{}),
-          ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {beforeCarryCommit:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
-            moduleDemand.carryFrameReceipt(sourceForGroup.id,ordinal,evaluate)}:{}),
-          frameDemands:moduleDemand?.frameDemands((sourceElement??element).id)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
+          ...(moduleDemand?{allowsCarrySeed:(id:BindingId)=>moduleDemand.allowsCarrySeed(carryRuntimeOwner,id),allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,id)}:{}),
+          ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {frameReceipt:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation,sourceEndpoint?:string)=>
+            moduleDemand.carryFrameReceipt(carryRuntimeOwner,ordinal,evaluate,sourceEndpoint)}:{}),
+          frameDemands:moduleDemand?.frameDemands(carryRuntimeOwner)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
             ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),
           ...(frameInputs && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
@@ -4087,7 +4105,7 @@ export const evaluateElements = (
           } : {})
         }, (statement, context) => {
           if (statement.kind === "exit") {
-            if(moduleDemand?.isSparseTemplate(sourceForGroup.id))activeForGroupElementIdMap=childAncestorElementIdMap;
+            activeForGroupElementIdMap=childAncestorElementIdMap;
             if (localLoopCapture && statement.sourceOrder === mutationOwner.exitSourceOrder) observedExit = context.iterationIndex;
             return "completed";
           }
@@ -4128,7 +4146,7 @@ export const evaluateElements = (
           const row = rowByTemplateId.get(templateElement.id);
           if (row&&(!moduleDemand?.isSparseTemplate(row.templateElementId)||!forGroupGeneratedRows.some(existing=>existing.generatedElementId===row.generatedElementId))) forGroupGeneratedRows.push(row);
           if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
-          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows))return "completed";
+          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
             expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
           if(!moduleDemand?.isSparseTemplate(templateElement.id)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
@@ -4144,12 +4162,13 @@ export const evaluateElements = (
               childAncestorOccurrencePath
             );
             attributeGeneratedControlErrors(errorStart, generatedElement, templateElement.id);
-            evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
+            if(!nestedCarryReplayRequested)evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
           }, geometryMemberIsExplicitNone(context.iterationIndex));
-          return "completed";
+          return nestedCarryReplayRequested?"stopped":"completed";
         });
         // Ordered scalar declarations run before their generated drawable.
         // Keep the same active member for the whole iteration, including Exit.
+        if(!ancestorOccurrencePath.length)nestedCarryReplayRequested=false;
         const outcome = withIterationRecord(() => hasGeometryMembers()
           ? withGeometryBinder(iterationBindingId, undefined, runOrderedForGroup)
           : runOrderedForGroup());
@@ -4170,7 +4189,13 @@ export const evaluateElements = (
         } else if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) {
           localLoopInspectionResult = localLoopCapture.finish(completion);
         }
-        if (outcome === "stopped") return;
+        if (outcome === "stopped") {
+          if(moduleDemand?.isSparseTemplate(sourceForGroup.id)){
+            nestedCarryReplayRequested=true;deferredCarryOwners.add(element.id);
+            if(!ancestorOccurrencePath.length){pendingElements.unshift(element);nestedCarryReplayRequested=false;}
+          }
+          return;
+        }
         return;
       }
 
@@ -4241,7 +4266,7 @@ export const evaluateElements = (
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
-                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows)||computedGeometry.has(generatedElement.id)))) continue;
+                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner)||computedGeometry.has(generatedElement.id)))) continue;
               const templateElement = elementsById.get(templateElementId);
               if(moduleDemand?.nestedFrameReceipts(templateElementId,occurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
                 expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))continue;
@@ -4444,6 +4469,7 @@ export const evaluateElements = (
         completedElementIds.add(element.id);
         captureReadyModuleInstanceBases();
       }
+      activeForGroupElementIdMap=previousFrameElementIds;
     }
   };
 
@@ -5226,7 +5252,8 @@ export const evaluateElements = (
       }
       for (const candidate of typedDependencyControllerCandidates(
         options.typedDependencyGraph,
-        conditionalBranchSelections
+        conditionalBranchSelections,
+        edge=>!moduleDemand||moduleDemand.allowsEdge(edge)
       )) {
         if (conditionalBranchSelections.has(candidate.controllerId)||
           (moduleDemand&&!moduleDemand.allowsController(candidate.controllerId,candidate.sourceEndpointId))) continue;
