@@ -957,7 +957,7 @@ impl ScalarMutationResolver<'_> {
             self.program
                 .immutable_for_groups
                 .get(&owner.owner_statement_id)
-                .is_none_or(|plan| {
+                .map_or(true, |plan| {
                     plan.carries.is_empty()
                         && plan.geometry_carries.is_empty()
                         && plan.collection_carries.is_empty()
@@ -1264,7 +1264,7 @@ impl ScalarMutationResolver<'_> {
                 context.statement,
             ) {
                 let endpoint = format!("element:{template_element_id}");
-                if frame_demands.is_none_or(|frames| {
+                if frame_demands.map_or(true, |frames| {
                     frames
                         .get(&context.iteration_index)
                         .is_some_and(|endpoints| endpoints.contains(&endpoint))

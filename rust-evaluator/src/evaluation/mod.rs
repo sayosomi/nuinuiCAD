@@ -2972,6 +2972,7 @@ fn execute_transformation_invocation_observed(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_transformation_recipes_through(
     recipes: &[Value],
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
@@ -4346,7 +4347,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 let runtime_descendant_ids = snapshot
                     .descendant_ids
                     .iter()
-                    .filter(|id| module_demand.is_none_or(|demand| demand.allows_element(id)))
+                    .filter(|id| module_demand.map_or(true, |demand| demand.allows_element(id)))
                     .flat_map(|id| {
                         if template_descendant_ids.contains(id) {
                             state
@@ -4402,7 +4403,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                     .zip(&entry.occurrence.instance_path)
                                     .all(|(left, right)| left == right)
                                 && module_demand
-                                    .is_none_or(|demand| demand.allows_geometry_value(entry))
+                                    .map_or(true, |demand| demand.allows_geometry_value(entry))
                                 && !evaluated_geometry_value_entries
                                     .get(index)
                                     .copied()
@@ -5336,7 +5337,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             .map(|entry| {
                 module_demand_execution
                     .as_ref()
-                    .is_none_or(|demand| demand.allows_geometry_value(entry))
+                    .map_or(true, |demand| demand.allows_geometry_value(entry))
             })
             .collect::<Vec<_>>();
         if let Some(graph) = conditional_dependency_graph.as_ref() {
@@ -5755,7 +5756,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             .map(|entry| {
                 module_demand_execution
                     .as_ref()
-                    .is_none_or(|demand| demand.allows_geometry_value(entry))
+                    .map_or(true, |demand| demand.allows_geometry_value(entry))
             })
             .collect::<Vec<_>>();
         if let Some(graph) = conditional_dependency_graph.as_ref() {
@@ -6247,18 +6248,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             // Frame-local compiler controllers use the prepared iteration
             // binder from the existing loop runtime. Compose only their
             // selected external prerequisites before entering that scheduler.
-            if module_demand_execution.is_some() && conditional_dependency_graph.is_some() {
-                let graph = conditional_dependency_graph.as_ref().unwrap();
+            if let Some(graph) = conditional_dependency_graph.as_ref() {
                 let iteration_binding = scalar_mutation_resolver
                     .as_ref()
                     .and_then(|resolver| resolver.for_group_iteration_binding_id(&id))
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("binding:iteration:{id}"));
-                loop {
-                    let pending = module_demand_execution
-                        .as_ref()
-                        .unwrap()
-                        .pending_frame_controllers(&id);
+                while let Some(demand) = module_demand_execution.as_ref() {
+                    let pending = demand.pending_frame_controllers(&id);
                     let mut changed = false;
                     for (ordinal, controller_id) in pending {
                         let Some(value) =
@@ -6266,10 +6263,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         else {
                             continue;
                         };
-                        let facts = module_demand_execution
-                            .as_ref()
-                            .unwrap()
-                            .frame_branch_selections(&id, ordinal, &conditional_branch_selections);
+                        let Some(demand) = module_demand_execution.as_ref() else {
+                            break;
+                        };
+                        let facts = demand.frame_branch_selections(
+                            &id,
+                            ordinal,
+                            &conditional_branch_selections,
+                        );
                         let Some(candidate) = graph
                             .controller_candidates(&facts)
                             .into_iter()
@@ -6311,10 +6312,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         if let Some(branch) =
                             branch_for_controller_value(&value, &r#type, &branches)
                         {
-                            changed |= module_demand_execution
-                                .as_mut()
-                                .unwrap()
-                                .record_frame_selection(&id, ordinal, controller_id, branch);
+                            if let Some(demand) = module_demand_execution.as_mut() {
+                                changed |= demand.record_frame_selection(
+                                    &id,
+                                    ordinal,
+                                    controller_id,
+                                    branch,
+                                );
+                            }
                         }
                     }
                     if !changed {
@@ -6649,7 +6654,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             !evaluated
                 && module_demand_execution
                     .as_ref()
-                    .is_none_or(|demand| demand.allows_geometry_value(entry))
+                    .map_or(true, |demand| demand.allows_geometry_value(entry))
         })
     {
         let source_order = geometry_value_program
@@ -6659,7 +6664,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 (!evaluated
                     && module_demand_execution
                         .as_ref()
-                        .is_none_or(|demand| demand.allows_geometry_value(entry)))
+                        .map_or(true, |demand| demand.allows_geometry_value(entry)))
                 .then_some(entry.source_execution_position)
             })
             .fold(0.0_f64, f64::max)
@@ -6706,7 +6711,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         .map(|entry| {
                             module_demand_execution
                                 .as_ref()
-                                .is_none_or(|demand| demand.allows_geometry_value(entry))
+                                .map_or(true, |demand| demand.allows_geometry_value(entry))
                         })
                         .collect::<Vec<_>>(),
                     source_position_fence: linear_mutation_ordering_active,
@@ -6764,7 +6769,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 .map(|entry| {
                     module_demand_execution
                         .as_ref()
-                        .is_none_or(|demand| demand.allows_geometry_value(entry))
+                        .map_or(true, |demand| demand.allows_geometry_value(entry))
                         && conditional_dependency_graph.as_ref().is_some_and(|graph| {
                             graph.geometry_value_has_evaluated_element_consumer(
                                 &geometry_value_endpoint_id(&entry.occurrence),
@@ -6818,7 +6823,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 if !release_allowed
                     && module_demand_execution
                         .as_ref()
-                        .is_none_or(|demand| demand.allows_geometry_value(entry))
+                        .map_or(true, |demand| demand.allows_geometry_value(entry))
                 {
                     *evaluated = true;
                 }

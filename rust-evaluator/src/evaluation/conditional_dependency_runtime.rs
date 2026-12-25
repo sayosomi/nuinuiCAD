@@ -541,7 +541,7 @@ pub(crate) fn decode_conditional_dependency_graph(
     for edge in &edges {
         if edge.generated_selection_stage
             && (edge.to.kind != "geometry-stage"
-                || edge.to.owner_id.as_ref().is_none_or(|owner| {
+                || edge.to.owner_id.as_ref().map_or(true, |owner| {
                     !receipts.contains(&(
                         endpoint_key(&edge.from),
                         owner.clone(),

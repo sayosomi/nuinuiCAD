@@ -185,7 +185,7 @@ impl<'a> ScalarMutationResolver<'a> {
     fn module_binding_is_demanded(&self, binding_id: &str) -> bool {
         self.module_demand
             .as_ref()
-            .is_none_or(|(sparse, demanded)| {
+            .map_or(true, |(sparse, demanded)| {
                 !sparse.contains(binding_id) || demanded.contains(binding_id)
             })
     }

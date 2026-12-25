@@ -490,7 +490,7 @@ impl ModuleDemandExecution {
                     previous_frames
                         .get(*owner)
                         .and_then(|old| old.get(ordinal))
-                        .is_none_or(|old| !endpoints.is_subset(old))
+                        .map_or(true, |old| !endpoints.is_subset(old))
                 })
             })
             .map(|(owner, _)| owner.clone())
@@ -619,9 +619,9 @@ impl ModuleDemandExecution {
         for request in &self.nested_frames {
             if request.controllers.is_empty()
                 || !request.endpoints.contains(&endpoint)
-                || path
-                    .last()
-                    .is_none_or(|step| step.template_for_group_id != request.leaf_owner)
+                || path.last().map_or(true, |step| {
+                    step.template_for_group_id != request.leaf_owner
+                })
             {
                 continue;
             }
