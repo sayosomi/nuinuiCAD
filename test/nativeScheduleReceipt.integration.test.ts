@@ -31,7 +31,7 @@ it("#3046 emits exact invocation evidence only in the opted-in native envelope",
     const journal=receipt.scheduleReceipt!;
     expect(journal.status).toBe("complete");
     expect(nativeFrameLedger(input,journal)).toBeDefined();
-    expect(journal.coverage).toEqual(["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields"]);
+    expect(journal.coverage).toEqual(["loopInvocation","iterationFrame","scalarVersion","scalarCarry","geometryValue","geometryControl","transformation","localScalar","typedCarry","generatedRow","recordFields","moduleDemand"]);
     const enters=journal.events.filter(event=>event.kind==="loopEnter");
     expect(enters.map(row=>row.members.map(member=>member.variableValue))).toEqual([[0,1,2],[0],[0,1],[0,1,2]]);
     expect(enters.map(row=>row.ancestorOccurrencePath.length)).toEqual([0,1,1,1]);
@@ -59,7 +59,7 @@ it("#3046 emits exact invocation evidence only in the opted-in native envelope",
     expect(census(forgedBinder).status).toBe("mismatch");
     const missing=structuredClone(journal),child=missing.events.find(event=>event.kind==="loopEnter"&&event.ancestorOccurrencePath.length===1)!;
     if(child.kind!=="loopEnter")throw Error("missing fixture child");
-    missing.events=missing.events.filter(event=>event.invocationId!==child.invocationId);
+    missing.events=missing.events.filter(event=>event.kind==="moduleDemand"||event.invocationId!==child.invocationId);
     expect(census(missing,(payload.forGroupGeneratedRows??[]).filter(row=>row.forGroupId!==child.runtimeForGroupId)))
       .toEqual({status:"mismatch",reason:"invocation-roster"});
     expect(payload).not.toHaveProperty("scheduleReceipt");

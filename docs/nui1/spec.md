@@ -2051,6 +2051,45 @@ instance foo = Foo(
 
 The instance may select a Style and Layer; authored activity options are retired.
 
+A calculation-only call uses `const instance` with the otherwise identical
+named Module call syntax:
+
+```text
+const instance face[Guide] in Draft = Face(base: A)
+line Neck = from(source: face.neck_line)
+```
+
+It is permitted in the same declaration positions and lexical scopes as an
+ordinary instance, including imported Modules. Its export names, nominal
+instance parameter compatibility, public/private access and geometry stage
+identity follow the same rules. The Style and Layer references are statically
+checked; neither produces drawing or Layer membership for the calculation-only
+call. Explicit Style-property reads apply the same inherited and local
+overrides as an ordinary call.
+
+Only the actual compiler-resolved demands from public scalar or geometry
+members (including uses through a nominal read-only instance argument) are
+evaluated, together with their transitive dependencies, selected control-flow
+branches, actual collection members, defaults, and nested calls. Multiple
+demands on one occurrence are combined. Merely passing an instance or unused
+argument does not request its contents. An ordinary independently needed
+geometry argument is still evaluated normally. All declarations remain subject
+to static syntax, type and cycle checks; unused runtime construction errors
+are not evaluated. If any demanded export fails, the whole calculation-only
+occurrence is unavailable for that evaluation: no consumer may retain another
+successful export from it. Separate independent occurrences remain valid.
+
+Calculation-only geometry is a value, not an ordinary Canvas drawable,
+selection target, Layer member or formal output item. Its presence is not
+controlled by Layer visibility. Outer geometry constructed from the exported
+values follows its own ordinary presentation and output rules. No
+`enabled` or `visible` option is introduced; `if` and `for` still govern
+evaluation. A current unambiguous Source value inspection or Reveal in Canvas
+may request an otherwise omitted value with its dependencies. Its evaluation
+and diagnostics are request-local; a Reveal is a temporary non-selectable
+overlay and never changes the ordinary Canvas frame or output.
+
+
 ### Definition-root references
 
 A leading `::` starts at the innermost defining Module root when written in

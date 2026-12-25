@@ -1,3 +1,4 @@
+import { nativeEditSchedules, type NativeEditSchedule } from "./nativeEditSchedule";
 import { cloneWithDestinationIdentity, materializeGeometryValue } from "./materializedEvaluator";
 import { derivedPoint } from "../model/pointAnchorsRuntime";
 import { geometryValueOccurrenceKey, type GeometryConstConversionSemanticCandidate } from "@nuinuicad/nui-language";
@@ -147,7 +148,7 @@ type ProofResult = { status: "proven" } | {
   changed?: true;
 };
 
-export type GeometryConstNativeSchedule = (input: PreparedRustEvaluation["input"], payload: Awaited<ReturnType<RustEvaluationTransport>>) => NativeScheduleReceipt|undefined;
+export type GeometryConstNativeSchedule = NativeEditSchedule;
 export type GeometryConstNativeCustody = (input: PreparedRustEvaluation["input"], payload: Awaited<ReturnType<RustEvaluationTransport>>) => boolean;
 
 export const proveGeometryConstConversion = async (
@@ -159,6 +160,9 @@ export const proveGeometryConstConversion = async (
 ): Promise<ProofResult> => {
   const fail = { status: "rejected", reason: "runtime-proof-failed" } as const;
   const preparedFrames=new Map<LastGoodDslDocument,PreparedRustEvaluation>();
+  const omittedBindings=new Map<LastGoodDslDocument,ReadonlySet<string>>();
+  const unavailableCarries=new Map<LastGoodDslDocument,ReadonlyMap<string,unknown>>();
+  const schedules=nativeEditSchedules(nativeSchedule);
   const verifiedSchedules=new Map<LastGoodDslDocument,NativeScheduleReceipt>();
   let scheduledProofUsed=false;
   const evaluate=async(document:LastGoodDslDocument):Promise<EvaluationResult|"rust-unavailable"|"runtime-proof-failed">=>{
@@ -172,7 +176,7 @@ export const proveGeometryConstConversion = async (
     const payload=await transport(prepared.input);
     const custody=isCurrent()&&nativeCustody?.(prepared.input,payload)===true;
     if(nativeSchedule&&!custody)return "runtime-proof-failed";
-    const journal=custody?nativeSchedule?.(prepared.input,payload):undefined;
+    const journal=custody?schedules.observe(prepared.input,payload):undefined;
     const decoded=inspectRuntimePublication(payload);
     if(decoded.status!=="decoded")return "runtime-proof-failed";
     const result=decoded.result;
@@ -185,6 +189,9 @@ export const proveGeometryConstConversion = async (
     const inventoryMatches=census.status==="static-census"&&!result.errors.length&&!result.geometryValueErrors?.length
       ? verifyStaticRuntimePublicationCensus(census.census,result).status==="static-census-matches"
       : verifyUnconditionalRuntimePublicationSubset(document,prepared,result);
+    if(census.status==="static-census"&&census.census.unavailableCarries?.size)
+      unavailableCarries.set(document,census.census.unavailableCarries);
+    if(census.status==="static-census"&&census.census.omittedBindings)omittedBindings.set(document,census.census.omittedBindings);
     if(!inventoryMatches||!generatedOccurrenceTemplateIndex(document,result)||
       !verifyGeneratedRuntimePublicationMembership(result))return "runtime-proof-failed";
     // Registered production conversion never reruns TypeScript geometry.
@@ -207,6 +214,7 @@ export const proveGeometryConstConversion = async (
     if(!isCurrent())return {status:"rejected",reason:"stale"};
     if(typeof before==="string")return before==="rust-unavailable"?{status:"rejected",reason:"rust-unavailable"}:fail;
     after=await evaluate(plan.candidate);
+    if(isCurrent()&&!schedules.current())return fail;
   }catch{return {status:"rejected",reason:isCurrent()?"rust-unavailable":"stale"};}
   if(!isCurrent())return {status:"rejected",reason:"stale"};
   if(typeof after==="string")return after==="rust-unavailable"?{status:"rejected",reason:"rust-unavailable"}:fail;
@@ -223,8 +231,15 @@ export const proveGeometryConstConversion = async (
       scheduledProofUsed=false;
     }
   }
-  const beforeIssues = runtimeIssues(plan.before, before, plan.affectedStatementIndices, plan.header);
-  const afterIssues = runtimeIssues(plan.candidate, after, plan.affectedStatementIndices);
+  // Omitted carry slots are compiler-proved sentinels, not executed scalar
+  // errors. Retain their exact identities and values across the edit.
+  if(!equalFinite(unavailableCarries.get(plan.before),unavailableCarries.get(plan.candidate)))return fail;
+  const diagnosticResult=(doc:LastGoodDslDocument,result:EvaluationResult)=>{
+    const absent=unavailableCarries.get(doc);
+    return absent?{...result,computedScalarBindings:new Map([...result.computedScalarBindings??[]].filter(([id])=>!absent.has(id)))}:result;
+  };
+  const beforeIssues = runtimeIssues(plan.before, diagnosticResult(plan.before,before), plan.affectedStatementIndices, plan.header);
+  const afterIssues = runtimeIssues(plan.candidate, diagnosticResult(plan.candidate,after), plan.affectedStatementIndices);
   if (!beforeIssues || !afterIssues || !equivalent(beforeIssues, afterIssues)) return fail;
   const beforeElements = new Map(before.computedGeometry);
   const afterElements = new Map(after.computedGeometry);
@@ -619,7 +634,9 @@ export const proveGeometryConstConversion = async (
   // and errors still checked via the retained scalar/diagnostic proof above.
   const versionRowsMatchLinearProgram=(document:LastGoodDslDocument,prepared:PreparedRustEvaluation,result:EvaluationResult)=>{
     const rows=result.computedScalarBindingVersions??new Map<string,NonNullable<EvaluationResult["computedScalarBindingVersions"]> extends ReadonlyMap<string,infer V>?V:never>();
-    const program=prepared.input.bindingVersions?.versions;
+    const omitted=omittedBindings.get(document);
+    const program=prepared.input.bindingVersions?.versions.filter(version=>
+      typeof version.bindingId!=="string"||!omitted?.has(version.bindingId));
     if(!program)return rows.size===0;
     if(rows.size!==program.length)return false;
     const ids=new Set(program.map(version=>version.versionId));

@@ -1,3 +1,4 @@
+import { queryEndpointsForEvaluation } from "./calculationOnlyQuery";
 import {
   geometryValueOccurrenceKey,moduleDemandScope,projectModuleDemand,moduleDemandGraphWithTemporal,typedDependencyEndpointId,typedGeometryStageEndpointId,moduleGeneratedIndexSelector,typedDependencyControllerCandidates,
   type ModuleDemandProjection,type TypedDependencyEdge,type ModuleDemandIndex,type TypedScalarExpression,typedDependencyScalarControllerBranch
@@ -15,8 +16,12 @@ const valueEndpoint=(entry:GeometryValueEntry)=>`geometry-value:${geometryValueO
  * reference path consumes the same compiler projection and exact call owners
  * as native execution, and never resolves reference spellings again. */
 export const createModuleDemandExecution=(options:EvaluateElementsOptions,elements:readonly CadElement[])=>{
+  const queryEndpoints = queryEndpointsForEvaluation(options);
   const roots=options.calculationOnlyModuleIds;
-  if(!roots?.size)return undefined;
+  if(!roots?.size){
+    if(queryEndpoints.length)throw Error("Calculation-only query without scope");
+    return undefined;
+  }
   const sourceGraph=options.typedDependencyGraph;
   const graph=sourceGraph?moduleDemandGraphWithTemporal(sourceGraph):undefined;
   const snapshots=options.moduleMaterialization?.instanceBaseGeometrySnapshots??[];
@@ -26,6 +31,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   // Snapshot geometry membership deliberately excludes control containers.
   // Use the materialized parent relation to include every execution owner,
   // without inventing container IDs from authored names or binding spellings.
+  const byId=new Map(elements.map(element=>[element.id,element]));
   const children=new Map<ElementId,ElementId[]>();
   for(const element of elements)if(element.parentGroupId){
     const list=children.get(element.parentGroupId)??[];list.push(element.id);children.set(element.parentGroupId,list);
@@ -71,6 +77,15 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   if(!options.bindingVersions?.requiresExecutionOrdering)for(const statement of options.scalarProgram?.statements??[]){
     const key=`binding:${statement.bindingId}`;knownLeaves.add(key);
     if(!sparseBindings.has(statement.bindingId)&&!statement.iterationOwnerBindingId)ordinaryBindingRoots.push({key,controls:[]});
+  }
+  for (const queryEndpoint of queryEndpoints) {
+    const binding=queryEndpoint.startsWith("binding:")&&sparseBindings.has(queryEndpoint.slice("binding:".length))&&knownLeaves.has(queryEndpoint);
+    const value=valuePaths.has(queryEndpoint);
+    const element=queryEndpoint.startsWith("geometry-stage:") && elements.some(element=>sparseSnapshots.some(snapshot=>snapshot.descendantIds.includes(element.id))&&!sparse.has(element.id)&&
+      queryEndpoint===typedGeometryStageEndpointId(element.id,["final"])&&graph.directByEndpointId.has(queryEndpoint));
+    const range = queryEndpoint.startsWith("element:") && elements.some(element =>
+      element.type === "forGroup" && sparseElements.has(element.id) && queryEndpoint === `element:${element.id}`);
+    if(!binding&&!value&&!element&&!range)throw Error("Unproved calculation-only query endpoint");
   }
   let projection:Projection|undefined;
   const indexSelections=new Map<string,number>();
@@ -121,7 +136,11 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   let pendingSeedControllers=new Map<ElementId,FrameController[]>();
   let pendingSeedIndices=new Map<ElementId,ModuleDemandIndex[]>();
   let frameRevision=0,previousFrameRevision=-1;
+  // Project carry-free generated queries at actual frame entry. Registering a
+  // carry scope would stop and replay the enclosing inspection.
+  const generatedQueryFrames = new Map<ElementId, string[]>();
   const registerCarryFrames=(owner:ElementId,count:number,template=owner,parent?:CarryScope["parent"])=>{
+    if (parent && generatedQueryFrames.has(template)) return false;
     if(carryScopes.get(owner)?.count===count)return false;
     carryScopes.set(owner,{template,count,parent});frameRevision++;
     let root=owner;while(carryScopes.get(root)?.parent)root=carryScopes.get(root)!.parent!.owner;
@@ -155,6 +174,35 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     if(projection&&sameMap(prevGroups,groups)&&sameMap(prevBranches,branches)&&sameMap(previousIndices,indexSelections)&&previousFrameRevision===frameRevision)return false;
     const seedSet=new Set([...ordinaryBindingRoots.filter(root=>root.controls.every(({owner,branch})=>groups.get(owner)===branch))
       .map(root=>root.key),...ordinaryValueRoots]);
+    generatedQueryFrames.clear();
+    const queryFrames = new Map<ElementId, string[]>();
+    for (const endpoint of queryEndpoints) {
+      // A binder still needs a frame filter, even with no body reads.
+      let owner = endpoint.startsWith("element:") ? endpoint.slice("element:".length) : bindingFrameOwner.get(endpoint);
+      // A global projection cannot resolve a loop binder. Project the body
+      // only with actual frame facts, or its pending guard blocks publication.
+      if (!owner) {
+        seedSet.add(endpoint);
+        continue;
+      }
+      const frameRoots = queryFrames.get(owner) ?? [];
+      frameRoots.push(endpoint);
+      queryFrames.set(owner, frameRoots);
+      const target = owner;
+      let hasLoop = false;
+      while (owner) {
+        const element = byId.get(owner);
+        if (element?.type === "forGroup") {
+          hasLoop = true;
+          seedSet.add(`element:${owner}`);
+          if (owner !== target && !sparseElements.has(owner) && !carryBindingsByOwner.has(target)) {
+            generatedQueryFrames.set(target, frameRoots);
+          }
+        }
+        owner=element?.parentGroupId;
+      }
+      if (!hasLoop) seedSet.add(endpoint);
+    }
     const activeOrdinary=new Set<ElementId>();
     for(const element of elements){
       const key=`element:${element.id}`;knownLeaves.add(key);
@@ -177,7 +225,6 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     pendingGenerationEndpoints=new Set(graph.edges.filter(edge=>edge.generatedOccurrenceDemands?.some(request=>
       result.pendingIndices.has(moduleGeneratedIndexSelector(edge,request).id))).map(edge=>typedDependencyEndpointId(edge.to)));
     for(const request of result.generatedOccurrenceDemands)pendingGenerationEndpoints.delete(request.generationEndpointId);
-    const byId=new Map(elements.map(element=>[element.id,element]));
     const generatedRequestKeys=new Set<string>();
     const processGeneratedRequests=(requests:Projection["generatedOccurrenceDemands"])=>{
       let changed=false;
@@ -321,6 +368,30 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       if(root!==owner)carrySeedPrerequisites.set(root,new Set([...(carrySeedPrerequisites.get(root)??[]),...externalPrerequisites]));
     }
     }
+    // A definition-local range query requests its actual lexical loop and
+    // selected value in every admitted frame, not the other body statements.
+    if (queryFrames.size) {
+      for(const [owner,scope] of carryScopes){
+        const frameRoots = queryFrames.get(scope.template);
+        if (!frameRoots) continue;
+        for(let ordinal=0;ordinal<scope.count;ordinal++){
+          const facts=new Map([...branches,...(frameSelections.get(owner)?.get(ordinal)??[])]);
+          const frame=projectModuleDemand(graph,snapshots,roots,frameRoots,facts,frameIndexFacts(owner,ordinal),knownLeaves);
+          if(frame.status!=="projected")throw Error(`Unproved query frame: ${frame.status}`);
+          const frames=frameDemands.get(owner)??new Map<number,Set<string>>();
+          frames.set(ordinal,new Set([...(frames.get(ordinal)??[]),...frame.endpointIds]));frameDemands.set(owner,frames);
+          for(const endpoint of frame.endpointIds)allEndpoints.add(endpoint);
+          const controllers=typedDependencyControllerCandidates(graph,facts).filter(candidate=>frame.pendingControllerIds.has(candidate.controllerId));
+          const byOrdinal=pendingFrameControllers.get(owner)??new Map<number,FrameController[]>();
+          byOrdinal.set(ordinal,[...new Map([...(byOrdinal.get(ordinal)??[]),...controllers].map(c=>[c.controllerId,c])).values()]);
+          pendingFrameControllers.set(owner,byOrdinal);
+          for(const controller of controllers)frameControllerIds.add(controller.controllerId);
+          const indices=pendingFrameIndices.get(owner)??new Map<number,ModuleDemandIndex[]>();
+          indices.set(ordinal,[...new Map([...(indices.get(ordinal)??[]),...frame.pendingIndices.values()].map(c=>[c.id,c])).values()]);
+          pendingFrameIndices.set(owner,indices);
+        }
+      }
+    }
     expandedFrameDemandOwners=[...frameDemands].filter(([owner,frames])=>[...frames].some(([ordinal,endpoints])=>
       [...endpoints].some(endpoint=>!previousFrames.get(owner)?.get(ordinal)?.has(endpoint)))).map(([owner])=>owner);
     expandedFrameDemandOwners=[...new Set([...expandedFrameDemandOwners,...changedFrameOwners])];changedFrameOwners.clear();
@@ -423,9 +494,62 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         Boolean(recipe.runtimeInstancePath&&[...paths.values()].some(path=>startsWith(recipe.runtimeInstancePath!,path)));
       return !sparse||endpointDemanded(`transformation-recipe:recipe:${recipe.id}`);
     },
-    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner)=>{
-      // An indexed consumer does not make an ordinary loop sparse. Its
-      // other statements can feed later carry commits, including nested loops.
+    bindingOwner:(id:string)=>bindingOwners.get(id),
+    inOccurrence:(row:ForGroupGeneratedRow,owner:ForGroupGeneratedRow)=>pathPrefix(row.occurrencePath,owner.occurrencePath),
+    // Ordinary children seed only the actual frame and selected statement branches.
+    // The canonical projection follows value edges and skips sparse completion waits.
+    ordinaryFrame:(owner:ElementId,templates:ReadonlySet<ElementId>,branches:ReadonlyMap<string,string>,
+      evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation,
+      recordBranch?:(controller:string,branch:string|undefined)=>void)=>{
+      const selectedLoop = generatedQueryFrames.get(owner);
+      if (!selectedLoop && (sparseElements.has(owner) || ![...templates].some(id => sparse.has(id)))) return;
+      const seeds:string[]=[];
+      const selected=new Map<ElementId,string|null|undefined>();
+      for(const id of templates){
+        if(sparseElements.has(id))continue;
+        let child=byId.get(id);
+        const guards=[];
+        while(child?.parentGroupId&&child.parentGroupId!==owner){
+          const parent=byId.get(child.parentGroupId);
+          if(parent?.type==="conditionalGroup")guards.unshift({id:parent.id,branch:child.conditionalBranch??"then"});
+          child=parent;
+        }
+        if(guards.every(guard=>{
+          if(!selected.has(guard.id)){
+            const expression=options.conditionalGroupConditionsByElementId?.get(guard.id);
+            const value=expression&&evaluate(expression);
+            selected.set(guard.id,value?.status==="ok"&&value.value.kind==="boolean"?(value.value.value?"then":"else"):undefined);
+          }
+          return selected.get(guard.id)===guard.branch;
+        }))seeds.push(`element:${id}`);
+      }
+      if (selectedLoop) seeds.push(...selectedLoop);
+      else for (const [id, endpoints] of generatedQueryFrames) {
+        if (templates.has(id)) seeds.push(`element:${id}`, ...endpoints);
+      }
+      const facts=new Map(branches);
+      for(;;){
+        const frame=projectModuleDemand(graph,snapshots,roots,seeds,facts,indexSelections,knownLeaves);
+        if(frame.status!=="projected")throw Error(`Unproved ordinary Module frame: ${frame.status}`);
+        const before=facts.size;
+        if(frame.pendingControllerIds.size)for(const controller of typedDependencyControllerCandidates(graph,facts)){
+          if(!controller.expression||!frame.pendingControllerIds.has(controller.controllerId)||facts.has(controller.controllerId))continue;
+          const branch=typedDependencyScalarControllerBranch(evaluate(controller.expression),controller.branches);
+          if(branch){
+            facts.set(controller.controllerId,branch);
+            recordBranch?.(controller.controllerId,branch);
+          }
+        }
+        if(before===facts.size){
+          // An unresolved caller guard cannot justify omitting a publication.
+          if(recordBranch)for(const id of frame.pendingControllerIds)recordBranch(id,undefined);
+          return frame.endpointIds;
+        }
+      }
+    },
+    allowsGenerated:(owner:ElementId,template:ElementId,ordinal:number,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],runtimeOwner=owner,ordinaryFrame?:ReadonlySet<string>)=>{
+      if(ordinaryFrame)return ordinaryFrame.has(`element:${template}`);
+      // Indexed consumers do not turn an ordinary loop into a sparse loop.
       if (!sparseElements.has(owner)) return true;
       if(frameDemands.has(runtimeOwner))return frameDemands.get(runtimeOwner)!.get(ordinal)?.has(`element:${template}`)===true;
       let nestedCandidate=false;
@@ -441,6 +565,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     },
     allowsGeometryValue:(entry:GeometryValueEntry)=>(!valuePaths.has(valueEndpoint(entry))||endpointDemanded(valueEndpoint(entry)))&&!pendingIndexSource(valueEndpoint(entry)),
     allowsBinding:(id:string)=>!sparseBindings.has(id)||requiredBindingIds.has(id),
+    generatedSelections:()=>projection?.generatedOccurrenceDemands??[],
+    pendingNestedFrames:()=>nestedFrames.filter(frame=>frame.controllers.size),
     pendingIndices:()=>[...(projection?.pendingIndices.values()??[])],recordIndex,
     allowsEdge:(edge:TypedDependencyEdge)=>!edge.generatedSelectionStage&&!(edge.moduleConservativeSchedulingOwner&&sparse.has(edge.moduleConservativeSchedulingOwner))&&(!edge.demandIndexAlternatives||edge.demandIndexAlternatives.some(alternative=>
       alternative.every(({selector,ordinal})=>selectedOrdinal(selector)!==undefined&&(ordinal===undefined||selectedOrdinal(selector)===ordinal)))),

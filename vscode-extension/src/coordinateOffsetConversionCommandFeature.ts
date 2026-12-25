@@ -63,6 +63,7 @@ type Host = {
     savedDependenciesAreCurrent: () => Promise<boolean>;
   } | null;
   transport: RustEvaluationTransport;
+  verifyNativeSchedule?: import("../../src/geometry/nativeEditSchedule").NativeEditSchedule;
   displayLanguageFor: () => string;
 };
 type Disposition = "applied" | "not-relative-coordinate" | "rejected";
@@ -163,7 +164,7 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
         return "rejected";
       };
       if (!await saved()) return fail("stale");
-      const proof = await proveCoordinateOffsetConversion(proposal.plan, host.transport, active);
+      const proof = await proveCoordinateOffsetConversion(proposal.plan, host.transport, active, host.verifyNativeSchedule);
       // A failed proof is only a diagnosis while it still describes the
       // saved dependency graph from the start of this operation.
       if (!await saved()) return fail("stale");

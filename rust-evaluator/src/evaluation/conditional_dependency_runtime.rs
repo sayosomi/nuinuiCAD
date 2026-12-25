@@ -50,6 +50,8 @@ struct RawModuleDemand {
     ordinary_binding_ids: Vec<String>,
     #[serde(default)]
     carry_phases: Vec<ModuleCarryPhase>,
+    #[serde(default)]
+    query_endpoint_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -105,6 +107,7 @@ pub(crate) struct ModuleDemandScope {
     pub(crate) binding_owners: HashMap<String, ElementId>,
     pub(crate) ordinary_binding_ids: HashSet<String>,
     pub(crate) carry_phases: Vec<ModuleCarryPhase>,
+    pub(crate) query_endpoint_ids: Vec<String>,
     carry_member_phases: HashMap<(String, String, usize), String>,
 }
 
@@ -844,6 +847,7 @@ pub(crate) fn decode_conditional_dependency_graph(
             binding_owners,
             ordinary_binding_ids,
             carry_phases: raw_demand.carry_phases,
+            query_endpoint_ids: raw_demand.query_endpoint_ids,
             carry_member_phases,
         });
     }
@@ -2363,14 +2367,12 @@ impl ConditionalDependencyGraph {
     /// calculation-only occurrence using the canonical active edges.
     pub(crate) fn withdrawn_module_consumers(
         &self,
-        failed_sparse_instance_ids: impl Iterator<Item = ElementId>,
+        failed_endpoints: impl Iterator<Item = String>,
         branch_selections: &HashMap<String, String>,
         actual_readers: impl FnOnce() -> HashMap<String, Vec<String>>,
         allows_endpoint: impl Fn(&str, &str, Option<&str>) -> bool,
     ) -> HashSet<String> {
-        let mut pending = failed_sparse_instance_ids
-            .map(|id| format!("module-occurrence:module-occurrence:{id}"))
-            .collect::<Vec<_>>();
+        let mut pending = failed_endpoints.collect::<Vec<_>>();
         if pending.is_empty() {
             return HashSet::new();
         }

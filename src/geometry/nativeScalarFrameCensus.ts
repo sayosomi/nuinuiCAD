@@ -19,7 +19,8 @@ type Invocation=NonNullable<ReturnType<Ledger["byId"]["get"]>>;
  * an equality rule for reference identity, branch, or retained publications. */
 export const nativeScalarFrameCensus=(input:EvaluateDocumentInput,graph:BindingVersionGraph|undefined,ledger:Ledger,
   rows:readonly ForGroupGeneratedRow[],native:EvaluationResult,rootEnvironment:ScalarEvaluationEnvironment,
-  captures?:Extract<ReturnType<typeof nativeScalarCollectionCaptures>,{status:"matched"}>)=>{
+  captures?:Extract<ReturnType<typeof nativeScalarCollectionCaptures>,{status:"matched"}>,
+  demand?:ReturnType<typeof import("./moduleDemandExecution").createModuleDemandExecution>)=>{
   const conditions=new Map(input.bindingVersions?.conditionalOwners.map(owner=>[owner.ownerStatementId,owner.elementId]));
   const elements=new Map(input.elements.map(element=>[element.id,element]));
   const declarations=new Map((input.scalarProgram?.statements??[]).map(row=>[row.bindingId,row]));
@@ -153,13 +154,15 @@ export const nativeScalarFrameCensus=(input:EvaluateDocumentInput,graph:BindingV
     const seed=invocation.seeds.get("scalar"),seedFacts=framesFor(invocation,null);
     if(!seedFacts)return "mismatch" as const;
     for(const carry of plan?.carries??[])seedFacts.delete(carry.bindingId);
+    const runtimeOwner=invocation.enter.runtimeForGroupId;
+    const seeds=plan?.carries.filter(c=>!demand||demand.allowsCarrySeed(runtimeOwner,c.bindingId))??[];
+    if(!equalFinite(seeds.map(c=>c.bindingId),seed?.values.map(v=>v.bindingId)??[]))return "mismatch" as const;
     if(seed?.kind==="scalarCarrySeed"){
-      for(const [index,carry] of (plan?.carries??[]).entries()){
+      for(const [index,carry] of seeds.entries()){
         const actual=seed.values[index];
         if(!actual||!matches(carry.initializer,carry.declaredType,actual.evaluation,envFor(invocation,null,seedFacts,0)))return "mismatch" as const;
         seedFacts.set(carry.bindingId,actual.evaluation);
       }
-      if(seed.values.length!==(plan?.carries.length??0))return "mismatch" as const;
     }
     for(const [ordinal,frame] of invocation.frames){
       const facts=framesFor(invocation,ordinal);if(!facts)return "mismatch" as const;
@@ -180,12 +183,13 @@ export const nativeScalarFrameCensus=(input:EvaluateDocumentInput,graph:BindingV
         if(!type||!matches(declaration.declaration.initializer,type,observation.evaluation,envFor(invocation,ordinal,facts,declaration.sourceOrder)))return "mismatch" as const;
       }
       const commit=frame.commits.get("scalar");
+      const next=plan?.carries.filter(c=>!demand||demand.allowsCarryNext(runtimeOwner,ordinal,c.bindingId))??[];
+      if(!equalFinite(next.map(c=>c.bindingId),commit?.values.map(v=>v.bindingId)??[]))return "mismatch" as const;
       if(commit?.kind==="scalarCarryCommit"){
-        for(const [index,carry] of (plan?.carries??[]).entries()){
+        for(const [index,carry] of next.entries()){
           const actual=commit.values[index];
           if(!actual||!matches(carry.nextExpression,carry.declaredType,actual.evaluation,envFor(invocation,ordinal,facts,carry.nextSourceOrder)))return "mismatch" as const;
         }
-        if(commit.values.length!==(plan?.carries.length??0))return "mismatch" as const;
       }
     }
   }

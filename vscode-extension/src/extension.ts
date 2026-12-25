@@ -1,3 +1,4 @@
+import {resolveCalculationOnlyReveal} from "../../src/vscode/calculationOnlyReveal";
 import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
@@ -6491,6 +6492,7 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
+    verifyNativeSchedule: (input,payload)=>verifiedNativeScheduleForPayload(rustProcessOwner.get(),input,payload),
     readAuthority: readSourceConversionAuthority
   });
   const coordinatePointConversionFeature: VscodeCoordinatePointConversionFeature = registerVscodeCoordinatePointConversionFeature({
@@ -7453,7 +7455,7 @@ export const activate = (
       }
     }
     const sessionForDocument = languageAnalysisSessionFor(document);
-    const startNavigation = (resolved: Awaited<ReturnType<typeof revealInCanvasSourceTargetForEditor>>): void => {
+    const startNavigation = async (resolved: Awaited<ReturnType<typeof revealInCanvasSourceTargetForEditor>>): Promise<void> => {
       if (!isCurrent()) return;
       if (resolved.status === "failed") {
         presentRevealInCanvasOutcome({ status: "failed", reason: resolved.reason });
@@ -7471,6 +7473,26 @@ export const activate = (
         presentRevealInCanvasOutcome({ status: "failed", reason: "source-mismatch" });
         return;
       }
+      const targetCurrent=()=>isCurrent()&&document.version===target.documentVersion&&
+        normalizedOffsetFromRaw(document.getText(),document.offsetAt(editor.selection.active))===target.normalizedSourceOffset;
+      const graphAuthority=target.graphRevision!==null?activeVscodeMultiDocumentHost()?.captureGraphScalarEvaluation?.(document):undefined;
+      const localSnapshot=sessionForDocument.runtimeEvaluationSnapshot();
+      const compiled=target.graphRevision===null?localSnapshot?.compiled:
+        graphAuthority?.snapshot.graphRevision===target.graphRevision?graphAuthority.compiled:undefined;
+      const queryCurrent=()=>targetCurrent()&&(graphAuthority?graphAuthority.isCurrent():sessionForDocument.runtimeEvaluationSnapshot()?.compiled===compiled);
+      let calculationOnlyReveal:import("../../src/vscode/canvasImmutableGeometryReveal").ImmutableGeometryReveal|undefined;
+      if(compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
+        compiled.spans.sourceMap.sourceRevision===target.sourceRevision){
+        const query=await resolveCalculationOnlyReveal(compiled,target.target,
+          input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,queryCurrent,
+          graphAuthority?()=>graphAuthority.verifySaved(queryCurrent):undefined);
+        if(!queryCurrent())return;
+        if(query.status==="unavailable"){
+          presentRevealInCanvasOutcome({status:"failed",reason:"no-revealable-runtime-target"});return;
+        }
+        if(query.status==="ready")calculationOnlyReveal=query.shape;
+      }
+      if(!targetCurrent())return;
       let session = sessions.get(key, "canvas");
       if (canvasSourceHandoffSession !== null || (session !== undefined && session.inFlightCanvasHistory !== null)) {
         presentRevealInCanvasOutcome({ status: "failed", reason: "canvas-history-busy" });
@@ -7483,7 +7505,8 @@ export const activate = (
         type: "canvasNavigationRequest" as const,
         requestId,
         documentVersion: target.documentVersion,
-        normalizedSourceOffset: target.normalizedSourceOffset
+        normalizedSourceOffset: target.normalizedSourceOffset,
+        ...(calculationOnlyReveal?{calculationOnlyReveal}:{})
       };
       session.pendingCanvasNavigation = {
         sourceAnchor: { editor, rawSource: editor.document.getText() },
@@ -7505,7 +7528,9 @@ export const activate = (
 
     const host = activeVscodeMultiDocumentHost();
     if (!host || typeof host.languageSemanticSnapshotFor !== "function") {
-      startNavigation(localRevealSourceTargetForEditor(editor, sessionForDocument));
+      void startNavigation(localRevealSourceTargetForEditor(editor, sessionForDocument)).catch(() => {
+        if(isCurrent())presentRevealInCanvasOutcome({status:"failed",reason:"analysis-unavailable"});
+      });
       return;
     }
     void revealInCanvasSourceTargetForEditor(editor, sessionForDocument)

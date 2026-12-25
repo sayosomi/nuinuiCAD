@@ -1,3 +1,4 @@
+import { instanceCompletionLine } from "./dslStatementKeywords";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
 import { matchingSquareClose, parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
@@ -71,6 +72,7 @@ const authoredProperties = (compiled: CompiledDslDocument | undefined, modifierL
 };
 
 const selectorOpening = (code: string): number | null => {
+  code = instanceCompletionLine(code);
   const constPrefix = /^\s*(?:export\s+)?(?=const\b)/.exec(code);
   if (constPrefix) {
     const offset = constPrefix[0].length;

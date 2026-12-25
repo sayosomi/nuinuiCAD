@@ -96,6 +96,13 @@ export class ActualReads {
     finally { this.owner = previous; }
   }
 
+  // A generated export belongs to the call in this frame, even when its
+  // own initializer succeeded before another demanded member failed.
+  linkLocalToCall(binding: string, call: string) {
+    const endpoint = this.current.get(`binding:${binding}`);
+    if (endpoint?.startsWith("local:")) this.within(endpoint, () => this.read(`element:${call}`));
+  }
+
   // Ordered history retains the last execution of each local declaration.
   // Filter that occurrence without making the template a reverse edge.
   withdrawn(binding: string, unavailable: ReadonlySet<string>) {

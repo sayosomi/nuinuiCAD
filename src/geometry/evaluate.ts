@@ -181,6 +181,9 @@ export type EvaluateElementsOptions = {
   /** Exact compiler-admitted calculation-only call IDs. Empty/absent keeps
    * ordinary instance evaluation. The actual DSL cutover supplies this later. */
   calculationOnlyModuleIds?: ReadonlySet<ElementId>;
+  /** A request-local, exact compiler endpoint admitted by Source inspection/Reveal. */
+  calculationOnlyQueryEndpointId?: string;
+  calculationOnlyQueryEndpointIds?: readonly string[];
   moduleParameterOccurrenceRequests?: readonly import("@nuinuicad/nui-language").ModuleParameterOccurrenceRequest[];
   /** Compiler-resolved read-only line/path consumer targets. */
   /** Ordered authored join slots captured from the currently compiled document. */
@@ -2679,11 +2682,12 @@ export const evaluateElements = (
     templateElement: CadElement,
     forGroupElement: CadElement
   ) => {
-    if (orderedVisibleEntries.size || orderedEnabledEntries.size) {
+    const drawableScope=!moduleDemand?.isSparseTemplate(templateElement.id);
+    if (drawableScope&&(orderedVisibleEntries.size || orderedEnabledEntries.size)) {
       orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
     }
     if (
-      effectiveVisibleIds.has(forGroupElement.id) &&
+      drawableScope && effectiveVisibleIds.has(forGroupElement.id) &&
       effectiveVisibleIds.has(templateElement.id)
     ) {
       effectiveVisibleIds.add(generatedElement.id);
@@ -2778,6 +2782,7 @@ export const evaluateElements = (
   };
 
   const deferredCarryOwners=new Set<ElementId>();
+  const failedGeneratedCalls=new Set<ElementId>();
   let nestedCarryReplayRequested=false;
   const evaluateRuntimeElement = (
     element: CadElement,
@@ -3996,6 +4001,7 @@ export const evaluateElements = (
           kind: "exit",
           sourceOrder: immutableForGroupPlan?.executionOwner?.exitSourceOrder ?? mutationOwner.exitSourceOrder
         });
+        let frame:ReadonlySet<string>|undefined;
         let expandedIteration = -1;
         let generatedByTemplateId = new Map<ElementId, CadElement>();
         let rowByTemplateId = new Map<ElementId, ForGroupGeneratedRow>();
@@ -4042,6 +4048,14 @@ export const evaluateElements = (
           ...(moduleDemand?{allowsCarrySeed:(id:BindingId)=>moduleDemand.allowsCarrySeed(carryRuntimeOwner,id),allowsCarryNext:(ordinal:number,id:BindingId)=>moduleDemand.allowsCarryNext(carryRuntimeOwner,ordinal,id)}:{}),
           ...(moduleDemand&&(immutableForGroupPlan?.carries.length||immutableForGroupPlan?.geometryCarries?.length||immutableForGroupPlan?.collectionCarries?.length||immutableForGroupPlan?.geometryCollectionCarries?.length) ? {frameReceipt:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation,sourceEndpoint?:string)=>
             moduleDemand.carryFrameReceipt(carryRuntimeOwner,ordinal,evaluate,sourceEndpoint)}:{}),
+          onDemandedBinding:(binding, failed)=>{
+            const owner=moduleDemand?.bindingOwner(binding);
+            const call = owner && childAncestorElementIdMap.get(owner);
+            if (!call) return;
+            actualReads?.linkLocalToCall(binding, call);
+            if (failed) failedGeneratedCalls.add(call);
+          },
+          ordinaryFrameDemand:evaluate=>frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,evaluate),
           frameDemands: moduleDemand?.isSparseTemplate(sourceForGroup.id)
             ? moduleDemand.frameDemands(carryRuntimeOwner) ?? moduleDemand.nestedFrameDemands(sourceForGroup.id,
               ancestorOccurrencePath, forGroupGeneratedRows, iterationValues.length)
@@ -4252,7 +4266,7 @@ export const evaluateElements = (
           const row = rowByTemplateId.get(templateElement.id);
           if (row) publishGeneratedRow(row);
           if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
-          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner))return "completed";
+          if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
             expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
           if(!moduleDemand?.isSparseTemplate(templateElement.id)||!runtimeElementsById.has(generatedElement.id))runtimeElements.push(generatedElement);
@@ -4368,10 +4382,12 @@ export const evaluateElements = (
         withIterationRecord(() => {
           installIterationBindings(iterationIndex);
           evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
+            const frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,
+              expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables)));
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
-                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner)||computedGeometry.has(generatedElement.id)))) continue;
+                (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame)||computedGeometry.has(generatedElement.id)))) continue;
               const templateElement = elementsById.get(templateElementId);
               if(moduleDemand?.nestedFrameReceipts(templateElementId,occurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
                 expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))continue;
@@ -5541,6 +5557,7 @@ export const evaluateElements = (
     : captureModuleBases();
   const captureModuleBases = () => {
     for (const snapshot of instanceSnapshots) {
+      if (templateDescendantIds.has(snapshot.instanceId) && moduleDemand?.sparseInstanceIds.has(snapshot.instanceId)) continue;
       if (capturedInstanceIds.has(snapshot.instanceId)||(moduleDemand&&!moduleDemand.requestsInstance(snapshot.instanceId))) continue;
       if (!evaluatedElementIds.has(snapshot.instanceId) ||
           !snapshot.descendantIds.every((id) => evaluatedElementIds.has(id)) ||
@@ -5869,6 +5886,24 @@ export const evaluateElements = (
     const pending = [...failedModuleInstanceIds].filter(id => moduleDemand.sparseInstanceIds.has(id))
       .map(id => `module-occurrence:module-occurrence:${id}`);
     const readers = new Map<string, Set<string>>();
+    // Generated calls have no document-wide completion. Seed the same
+    // withdrawal walk with concrete calls and their executed members.
+    const failures = new Set([...failedGeneratedCalls, ...errors.map(error => error.elementId)]);
+    for (const row of forGroupGeneratedRows) {
+      if (!failures.has(row.generatedElementId)) continue;
+      for (const snapshot of instanceSnapshots) {
+        if (!moduleDemand.sparseInstanceIds.has(snapshot.instanceId) ||
+            (snapshot.instanceId !== row.templateElementId && !snapshot.descendantIds.includes(row.templateElementId))) continue;
+        const call = forGroupGeneratedRows.find(candidate => candidate.templateElementId === snapshot.instanceId &&
+          moduleDemand.inOccurrence(row, candidate));
+        if (!call) continue;
+        pending.push(`element:${call.generatedElementId}`);
+        for (const member of forGroupGeneratedRows) {
+          if (snapshot.descendantIds.includes(member.templateElementId) && moduleDemand.inOccurrence(member, call))
+            pending.push(`element:${member.generatedElementId}`);
+        }
+      }
+    }
     if (pending.length) {
       const versionBindings = new Map(options.bindingVersions?.versions.map(v => [`version:${v.id}`, v.bindingId]));
       const memberOwners = new Map(instanceSnapshots.filter(s => moduleDemand.sparseInstanceIds.has(s.instanceId))
@@ -5886,32 +5921,36 @@ export const evaluateElements = (
         if (owner) link(`module-occurrence:module-occurrence:${owner}`, id);
       }
     }
-    while (pending.length) {
-      const key = pending.pop()!;
-      if (withdrawnEndpoints.has(key)) continue;
-      withdrawnEndpoints.add(key);
-      for (const id of readers.get(key) ?? []) pending.push(id);
-      for (const edge of options.typedDependencyGraph.reverseByEndpointId.get(key) ?? []) {
-        if (!graphEdgeIsActive(edge) || !moduleDemand.allowsWithdrawalEndpoint(edge.from)) continue;
-        const source = edge.from;
-        const endpoint = typedDependencyEndpointId(source);
-        // Snapshot-reader and geometry loop summaries are scheduling fences.
-        // The selected inputs above already identify the actual consumers.
-        if (source.kind === "element" && actualReads!.geometryCarryOwners.has(source.id)) continue;
-        if (edge.moduleCompletion === "snapshot-reader" || actualReads!.carryInput(endpoint) !== endpoint) continue;
-        // Output and predecessor edges are scheduling summaries. Follow
-        // the concrete publications above, including skipped checkpoints.
-        if (edge.to.kind === "transformation-recipe" &&
-            (source.kind === "geometry-stage" || source.kind === "transformation-recipe")) continue;
-        // Recipe scalar prerequisites include both arms of lazy arguments.
-        // Only the executed lookup belongs to the invocation.
-        if (source.kind === "transformation-recipe" && edge.to.kind === "binding") continue;
-        pending.push(endpoint);
-        if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
-        if (source.kind === "style-property")
-          pending.push(`element:${source.ownerId}`);
+    const graph=options.typedDependencyGraph;
+    const withdraw=(pending:string[],visited:Set<string>)=>{
+      while (pending.length) {
+        const key = pending.pop()!;
+        if (visited.has(key)) continue;
+        visited.add(key);
+        for (const id of readers.get(key) ?? []) pending.push(id);
+        for (const edge of graph.reverseByEndpointId.get(key) ?? []) {
+          if (!graphEdgeIsActive(edge) || !moduleDemand.allowsWithdrawalEndpoint(edge.from)) continue;
+          const source = edge.from;
+          const endpoint = typedDependencyEndpointId(source);
+          // Snapshot-reader and geometry loop summaries are scheduling fences.
+          // The selected inputs above already identify the actual consumers.
+          if (source.kind === "element" && actualReads!.geometryCarryOwners.has(source.id)) continue;
+          if (edge.moduleCompletion === "snapshot-reader" || actualReads!.carryInput(endpoint) !== endpoint) continue;
+          // Output and predecessor edges are scheduling summaries. Follow
+          // the concrete publications above, including skipped checkpoints.
+          if (edge.to.kind === "transformation-recipe" &&
+              (source.kind === "geometry-stage" || source.kind === "transformation-recipe")) continue;
+          // Recipe scalar prerequisites include both arms of lazy arguments.
+          // Only the executed lookup belongs to the invocation.
+          if (source.kind === "transformation-recipe" && edge.to.kind === "binding") continue;
+          pending.push(endpoint);
+          if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
+          if (source.kind === "style-property")
+            pending.push(`element:${source.ownerId}`);
+        }
       }
-    }
+    };
+    withdraw(pending,withdrawnEndpoints);
     const withdrawnIds = new Set([...withdrawnEndpoints].filter(key => key.startsWith("element:")).map(key => key.slice("element:".length)));
     // Final publication is a sink. Feeding it back into construction would
     // invalidate base and every preceding prefix of the same owner.
@@ -6196,7 +6235,43 @@ export const evaluateElements = (
     if (geometry) instanceBaseGeometryInSnapshotOrder.set(snapshot.instanceId, geometry);
   }
 
+  // Captures can retire before a different demanded member fails. Keep
+  // the spent budget, but publish no values from an unavailable owner.
+  const publishLoop = (result: LocalLoopInspectionResult): LocalLoopInspectionResult => {
+    const id = result.selector.moduleInstanceId;
+    if (!id || !moduleDemand?.sparseInstanceIds.has(id)) return result;
+    if (unavailableModuleSnapshots.some(snapshot => snapshot.instanceId === id))
+      return { ...result, failed: true, rows: [] };
+    const failed = forGroupGeneratedRows.filter(row => row.templateElementId === id &&
+      withdrawnEndpoints.has(`element:${row.generatedElementId}`));
+    if (!failed.length) return result;
+    return { ...result, failed: true, rows: result.rows.filter(row => !failed.some(call =>
+      call.occurrencePath.every((step, index) => step.iterationIndex === row.path?.[index]?.ordinal))) };
+  };
+  if (localLoopInspectionResult) localLoopInspectionResult = publishLoop(localLoopInspectionResult);
   const moduleLoopInspectionBatchResult = batchCapture?.finish();
+  if (moduleLoopInspectionBatchResult && moduleDemand) {
+    const batch = moduleLoopInspectionBatchResult;
+    let generatedSite = 0;
+    batch.results = batch.results.map(child => {
+      const published = publishLoop(child);
+      const site = child.selector.ancestor ? ++generatedSite : 0;
+      if (published !== child && batch.siblingGroup) {
+        batch.siblingGroup.terminals[site]!.retained = published.rows.length;
+        if (site) {
+          const retained = new Map<number, number>();
+          for (const row of published.rows) {
+            const ordinal = row.path![0]!.ordinal;
+            retained.set(ordinal, (retained.get(ordinal) ?? 0) + 1);
+          }
+          batch.siblingGroup.perOuter = batch.siblingGroup.perOuter.map(([a,b,c,d], i) =>
+            site === 1 ? [a, retained.get(i) ?? 0, c, d] : [a, b, c, retained.get(i) ?? 0]);
+        }
+      }
+      return published;
+    });
+    batch.failed = batch.results.some(child => child.failed);
+  }
   const calculationOnlyElementIds=moduleDemand?.calculationOnlyElementIds(forGroupGeneratedRows);
   if(calculationOnlyElementIds)for(const id of calculationOnlyElementIds)effectiveVisibleIds.delete(id);
   return {

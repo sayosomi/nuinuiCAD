@@ -561,6 +561,16 @@ hosts.
 VS Code and Headless MCP each own their process lifecycle but reuse the same
 Node client/protocol implementation and Rust evaluator.
 
+For Source edits that preserve geometry, the native process authenticates
+the request, payload and optional schedule journal together. Drawable/const
+and point conversions use the compiler publication census in
+`src/geometry/runtimePublicationCensus.ts`. For dynamic calculation-only
+Modules, `nativeModuleDemandCensus.ts` checks the scheduler's committed
+selector and branch decisions against the existing Module demand projection
+and frame ledger. Range enumeration establishes occurrence identities.
+The demand projection determines which occurrences require geometry.
+Each conversion still owns its arithmetic and transition checks.
+
 ### Runtime source ownership
 
 Runtime-to-source operations use compiler/reconciler-owned source identity and
