@@ -1886,7 +1886,7 @@ describe("VS Code production document lifecycle", () => {
       "point Start=coordinate(x:X,y:0)", "point End=coordinate(x:X+100,y:0)", "const Theta:number=15",
       lockedBezierProbe === "ordinary editable"
         ? "curve Bend=bezier(start:Start,startAngle:30,startLength:25,end:End,endAngle:0,endLength:20)"
-        : "curve Bend=bezier(start:Start,startAngle:Theta*2,startLength:25,end:End,endAngle:0,endLength:.startLength)",
+        : `curve Bend=bezier(start:Start,startAngle:Theta*2,startLength:25,end:End,endAngle:${lockedBezierProbe === "shift" ? "Theta-15" : "0"},endLength:.startLength)`,
       "point Follow=onLine(from:Bend#start,ratio:0.5)", "line Connector=segment(start:Start,end:Follow)",
       'text Caption=label(text: "length=${Bend#length}",anchor:Start,size:3)',
       "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
@@ -3861,11 +3861,36 @@ describe("VS Code production document lifecycle", () => {
         const curve=[...base.preMutationGeometry!.values()].find(g=>g.kind==="bezierCurve" && g.name==="Bend" && g.segments[0]?.start.x===0);
         if(curve?.kind!=="bezierCurve") throw Error("Missing curve");
         expect(base.labelPresentation).toBeDefined();
+        const checkRings = lockedBezierProbe === "normal" || lockedBezierProbe === "shift" || lockedBezierProbe === "ordinary editable";
+        const expectedRings = lockedBezierProbe === "ordinary editable" ? 4 : 2;
+        const rings = () => viewport.querySelectorAll(".overlay-bezier-handle circle.overlay-draggable-target-ring");
+        if (checkRings) {
+          await act(async () => { useCadUiStore.getState().setShowCanvasDraggableTargets(true); });
+          expect(rings()).toHaveLength(expectedRings);
+          expect(viewport.querySelectorAll(".overlay-bezier-handle-point")).toHaveLength(expectedRings);
+          for (const ring of rings()) {
+            expect(ring).toHaveAttribute("r", "10.5");
+            if (lockedBezierProbe !== "ordinary editable") {
+              expect(ring.parentElement?.getAttribute("data-draggable-handle")).toMatch(/:start$/);
+            }
+          }
+        }
         const seg=curve.segments[0]!;
         const point={x:(seg.start.x+9*seg.control1.x+27*seg.control2.x+27*seg.end.x)/64,y:(seg.start.y+9*seg.control1.y+27*seg.control2.y+27*seg.end.y)/64};
         const screen=worldToScreen(point,{width:500,height:400},useCadUiStore.getState().canvasViewport);
         await act(async()=>{fireEvent.pointerDown(viewport,{button:0,buttons:1,pointerId:2826,clientX:screen.x,clientY:screen.y});fireEvent.pointerUp(viewport,{button:0,buttons:0,pointerId:2826,clientX:screen.x,clientY:screen.y});});
         const handle=await vi.waitFor(()=>{const h=viewport.querySelector(".overlay-bezier-handle-point");expect(h,JSON.stringify({selected:useCadUiStore.getState().selectedElementId,subject:useCadUiStore.getState().selectionSubject,curve:curve.elementId,screen})).not.toBeNull();return h!;});
+        if (checkRings) {
+          expect(useCadUiStore.getState().selectedElementId).toBe(curve.elementId);
+          expect(rings()).toHaveLength(expectedRings);
+          expect(handle.parentElement?.querySelector("circle.overlay-draggable-target-ring")).toBeInTheDocument();
+          if (lockedBezierProbe !== "ordinary editable") {
+            const markers = viewport.querySelectorAll(".overlay-bezier-handle-point");
+            expect(markers).toHaveLength(3);
+            expect(markers[1]).toHaveAttribute("r", "5");
+            expect(markers[1].parentElement?.querySelector("circle.overlay-draggable-target-ring")).toBeNull();
+          }
+        }
         const sx=Number(handle.getAttribute("cx")),sy=Number(handle.getAttribute("cy"));
         const shift=lockedBezierProbe==="shift";
         let pointer={pointerId:2827,button:0,clientX:sx,clientY:sy};

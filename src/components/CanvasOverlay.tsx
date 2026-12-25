@@ -395,10 +395,11 @@ export const CanvasOverlay = ({
       />
     ) : null}
     {selectedBezierHandles.map((handle) => {
+      const draggable = draggableHandleIds?.has(handle.id);
       const highlighted = (highlightedDragIdentity?.bezierHandle?.id ?? highlightedDragIdentity?.handleId) === handle.id;
       return (
         <g key={handle.id} className="overlay-bezier-handle"
-          data-draggable-handle={draggableHandleIds?.has(handle.id) ? handle.id : undefined}
+          data-draggable-handle={draggable ? handle.id : undefined}
           data-drag-target-highlighted={highlighted ? "true" : undefined}>
           <line
             x1={handle.anchor.x}
@@ -413,6 +414,15 @@ export const CanvasOverlay = ({
             r={highlighted ? 7 : 5}
             className="overlay-bezier-handle-point"
           />
+          {draggable ? (
+            <circle
+              cx={handle.control.x}
+              cy={handle.control.y}
+              r={highlighted ? 13 : 10.5}
+              className="overlay-draggable-target-ring"
+              data-drag-target-highlighted={highlighted ? "true" : undefined}
+            />
+          ) : null}
         </g>
       );
     })}
