@@ -1363,6 +1363,7 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> ScalarEvaluation {
+        state.actual_reads.read("binding", collection_value_id);
         let context =
             self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
         if let Some(error) = context.error {
@@ -1631,7 +1632,10 @@ impl<'a> ScalarMutationResolver<'a> {
                     local_bindings
                         .get(&member_field.binding_id)
                         .cloned()
-                        .unwrap_or_else(|| self.resolve(&member_field.binding_id, state)),
+                        .unwrap_or_else(|| {
+                            state.actual_reads.read("binding", &member_field.binding_id);
+                            self.resolve(&member_field.binding_id, state)
+                        }),
                     &field.r#type,
                     &member_field.binding_id,
                 )
@@ -1653,6 +1657,7 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> Result<Option<bool>, ScalarEvaluation> {
+        state.actual_reads.read("binding", collection_value_id);
         let context =
             self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
         if let Some(error) = context.error {
@@ -1901,6 +1906,7 @@ impl<'a> ScalarMutationResolver<'a> {
         let mut carried_local_bindings = local_bindings.clone();
         let mut carried_collection_snapshots = inherited_snapshots.cloned();
         let member = loop {
+            state.actual_reads.read("binding", &current);
             let context = self.collection_carry_context(
                 &current,
                 &carried_local_bindings,
@@ -2207,6 +2213,9 @@ impl<'a> ScalarMutationResolver<'a> {
                         context: None,
                     };
                 }
+                state
+                    .actual_reads
+                    .read_member(collection_value_id, binding_id);
                 carried_local_bindings
                     .get(binding_id)
                     .cloned()
@@ -2268,6 +2277,7 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> Result<Option<f64>, ScalarEvaluation> {
+        state.actual_reads.read("binding", collection_value_id);
         let context =
             self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
         if let Some(error) = context.error {

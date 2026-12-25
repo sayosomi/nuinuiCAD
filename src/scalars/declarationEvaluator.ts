@@ -143,7 +143,8 @@ export const createScalarProgramCollectionResolver = (
     sourceOrder: number,
     collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>
   ) => ScalarProgramCollectionSnapshot | undefined,
-  resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver
+  resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
+  reads?: import("./actualReads").ActualReads
 ): ScalarProgramCollectionResolver | undefined => {
   if (!program.collectionValues?.length && !resolveGeometryProperty && !resolveGeometryTarget) return undefined;
   const valuesById = new Map((program.collectionValues ?? []).map((value) => [value.valueId, value] as const));
@@ -170,6 +171,7 @@ export const createScalarProgramCollectionResolver = (
     const snapshot = resolveCollectionSnapshot?.(collectionValueId, sourceOrder, collectionCarrySnapshots);
     if (!snapshot) return { valueId: collectionValueId, localBindings, collectionCarrySnapshots };
     const merged = new Map(localBindings);
+    reads?.collectionContext(collectionValueId, localBindings, merged);
     if (collectionCarrySnapshots) {
       // A lazy value captured this older generation together with its scalar
       // closure. When traversal enters that generation, its bindings shadow the
@@ -622,6 +624,7 @@ export const createScalarProgramCollectionResolver = (
     const member = collection.members[index];
     if (!member) return { status: "error", type: elementType, issueCode: "evaluation-collection-index-invalid" };
     if (member.kind === "record") return { status: "error", type: elementType, issueCode: "evaluation-runtime-value-type-mismatch" };
+    if (member.kind === "binding") reads?.readMember(localBindings, member.bindingId);
     const value = member.kind === "literal"
       ? { status: "ok" as const, type: member.type, value: member.value }
       : localBindings.get(member.bindingId) ?? resolveBinding(member.bindingId);
