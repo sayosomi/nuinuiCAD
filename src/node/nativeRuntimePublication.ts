@@ -6,6 +6,7 @@ import {
   staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus,
   type StaticRuntimeCensusResult, type StaticCensusCheck
 } from "../geometry/runtimePublicationCensus";
+import type { NativeScheduleReceipt } from "./nativeScheduleReceipt";
 import { RustEvaluationProcess, type NativeEvaluationWireReceipt, type NativeEvaluationWireVerification } from "./rustEvaluationProcess";
 
 type CurrentNativeRequest = {
@@ -57,7 +58,15 @@ export const observeCurrentNativeRuntimeRequest=async({
  * The caller separately proves live Source/Graph and process ownership. */
 export const verifyNativeEvaluationPayload = (process: RustEvaluationProcess, input:unknown, payload:EvaluationPayload):boolean => {
   if(!(process instanceof RustEvaluationProcess))return false;
-  const cached=RustEvaluationProcess.prototype.reusableEvaluationWireReceipt.call(process,input);
-  return !!cached&&cached.receipt.payload===payload&&
-    RustEvaluationProcess.prototype.verifyWireReceipt.call(process,cached.receipt,input,cached.invocation).status==="correlated-native-response";
+  const cached=RustEvaluationProcess.prototype.reusableEvaluationWireReceipt.call(process,input,payload);
+  return !!cached&&cached.receipt.payload===payload;
+};
+
+/** Read the optional schedule only through the same live process and exact
+ * request/payload instance. Never recover it by matching publication keys. */
+export const verifiedNativeScheduleForPayload=(process:RustEvaluationProcess,input:unknown,payload:EvaluationPayload):NativeScheduleReceipt|undefined=>{
+  if(!(process instanceof RustEvaluationProcess))return undefined;
+  const cached=RustEvaluationProcess.prototype.reusableEvaluationWireReceipt.call(process,input,payload);
+  if(!cached||cached.receipt.payload!==payload)return undefined;
+  return cached.receipt.scheduleReceipt;
 };
