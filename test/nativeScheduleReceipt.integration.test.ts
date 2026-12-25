@@ -355,3 +355,29 @@ it("#3046 refuses scalar carry and ordered local value borrowing or inactive for
     }
   }finally{process.dispose();}
 });
+
+it("#3046 joins a nested carry's actual completed invocation into its parent frame",async()=>{
+  const source=["nui 1","for i in range(min:0,max:2,step:1) carry x:number=0 {"," const K:number=i*2",
+    " for j in range(min:0,max:1,step:1) carry a:number=x {","  next a=K+a+j"," }"," next x=a","}",
+    "point Q=coordinate(x:x,y:0)"].join("\n");
+  const compiled=compileFreshCanonicalText(source,true);
+  if(!compiled.doc||!isLastGoodDslDocument(compiled.doc))throw Error(JSON.stringify(compiled.diagnostics));
+  const prepared=prepareRustEvaluation(compiled.doc.document.elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const wire=await process.requestWithWireReceipt(prepared.input,{}),journal=wire.scheduleReceipt!;
+    const decoded=inspectRuntimePublication(wire.payload as EvaluationPayload);
+    if(decoded.status!=="decoded")throw Error(decoded.status);
+    const census=(receipt:typeof journal)=>nativeRuntimePublicationCensus(compiled.doc!,prepared,decoded.result,undefined,true,receipt);
+    expect(census(journal).status).toBe("static-census");
+    expect([...decoded.result.computedScalarBindings?.values()??[]]).toMatchObject([{status:"ok",value:{kind:"number",value:15}},{status:"ok",value:{kind:"number",value:15}}]);
+    const forged=structuredClone(journal);
+    const child=forged.events.filter(event=>event.kind==="loopEnter"&&event.ancestorOccurrencePath.length===1);
+    expect(child).toHaveLength(3);
+    const commits=forged.events.flatMap(event=>event.kind==="scalarCarryCommit"&&event.ordinal===1&&child.some(row=>row.invocationId===event.invocationId)?[event]:[]);
+    expect(commits).toHaveLength(3);
+    commits[1]!.values[0]!.evaluation=commits[0]!.values[0]!.evaluation;
+    expect(parseNativeScheduleReceipt(forged)).toBeDefined();
+    expect(census(forged).status).not.toBe("static-census");
+  }finally{process.dispose();}
+});

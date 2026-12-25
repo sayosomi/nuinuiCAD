@@ -155,13 +155,14 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     return facts;
   };
   const finalCarries=new Map<string,ScalarEvaluation>();
+  // Rust's final public scalar binding table keeps the last completed
+  // invocation of each compiler-owned carry, including nested carries.
+  // The per-frame reader still resolves the enclosing occurrence separately.
   for(const invocation of byId.values()){
-    if(invocation.enter.ancestorOccurrencePath.length)continue;
     const last=invocation.enter.members.length-1;
     const carry=last<0?invocation.seeds.get("scalar"):invocation.frames.get(last)?.commits.get("scalar");
     if(carry?.kind==="scalarCarrySeed"||carry?.kind==="scalarCarryCommit"){
       for(const row of carry.values){
-        if(finalCarries.has(row.bindingId))return undefined;
         finalCarries.set(row.bindingId,row.evaluation);
       }
     }

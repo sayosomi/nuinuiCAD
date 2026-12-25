@@ -23,11 +23,26 @@ export const nativeScalarFrameCensus=(input:EvaluateDocumentInput,graph:BindingV
   const conditions=new Map(input.bindingVersions?.conditionalOwners.map(owner=>[owner.ownerStatementId,owner.elementId]));
   const elements=new Map(input.elements.map(element=>[element.id,element]));
   const declarations=new Map((input.scalarProgram?.statements??[]).map(row=>[row.bindingId,row]));
-  const invocationKey=(template:string,path:ForGroupGeneratedRow["occurrencePath"])=>JSON.stringify([template,path]);
+  const pathKey=(path:ForGroupGeneratedRow["occurrencePath"])=>JSON.stringify(path.map(step=>[step.templateForGroupId,step.iterationIndex]));
+  const invocationKey=(template:string,path:ForGroupGeneratedRow["occurrencePath"])=>JSON.stringify([template,pathKey(path)]);
   const invocations=new Map([...ledger.byId.values()].map(row=>[invocationKey(row.enter.templateForGroupId,row.enter.ancestorOccurrencePath),row]));
+  // A completed nested invocation publishes its carry to the enclosing
+  // frame before that frame's next expressions run. Keep the result keyed
+  // by the actual parent occurrence (not the last invocation of a template).
+  const completedCarriesByFrame=new Map<string,Map<string,ScalarEvaluation>>();
+  for(const invocation of ledger.byId.values()){
+    const path=invocation.enter.ancestorOccurrencePath;
+    if(!path.length)continue;
+    const last=invocation.enter.members.length-1;
+    const carry=last<0?invocation.seeds.get("scalar"):invocation.frames.get(last)?.commits.get("scalar");
+    if(carry?.kind!=="scalarCarryCommit"&&carry?.kind!=="scalarCarrySeed")continue;
+    const key=pathKey(path),values=completedCarriesByFrame.get(key)??new Map();
+    for(const row of carry.values){if(values.has(row.bindingId))return "mismatch" as const;values.set(row.bindingId,row.evaluation);}
+    completedCarriesByFrame.set(key,values);
+  }
   const rowsByPath=new Map<string,Map<string,string>>();
   for(const row of rows){
-    const key=JSON.stringify(row.occurrencePath),scope=rowsByPath.get(key)??new Map();
+    const key=pathKey(row.occurrencePath),scope=rowsByPath.get(key)??new Map();
     scope.set(row.templateElementId,row.generatedElementId);rowsByPath.set(key,scope);
   }
   const scopes=new Map<string,Map<string,string>>();
@@ -40,15 +55,19 @@ export const nativeScalarFrameCensus=(input:EvaluateDocumentInput,graph:BindingV
       const values=owner&&ledger.frameBindings(owner.enter.runtimeForGroupId,step.iterationIndex);
       if(!values)return undefined;
       for(const [id,value] of values)facts.set(id,value);
+      // Lexical binding IDs already select the correct declaration. A
+      // nested carry can be visible only in the matching enclosing frame;
+      // do not import a later sibling invocation or previous ordinal.
+      for(const [id,value] of completedCarriesByFrame.get(pathKey(path.slice(0,depth+1)))??[])facts.set(id,value);
     }
     return facts;
   };
   const scopeFor=(invocation:Invocation,ordinal:number|null)=>{
-    const path=pathFor(invocation,ordinal),cacheKey=JSON.stringify(path),cached=scopes.get(cacheKey);
+    const path=pathFor(invocation,ordinal),cacheKey=pathKey(path),cached=scopes.get(cacheKey);
     if(cached)return cached;
     const scope=new Map<string,string>();
     for(let depth=1;depth<=path.length;depth++){
-      for(const [id,runtimeId] of rowsByPath.get(JSON.stringify(path.slice(0,depth)))??[])scope.set(id,runtimeId);
+      for(const [id,runtimeId] of rowsByPath.get(pathKey(path.slice(0,depth)))??[])scope.set(id,runtimeId);
     }
     scopes.set(cacheKey,scope);return scope;
   };
@@ -133,6 +152,7 @@ export const nativeScalarFrameCensus=(input:EvaluateDocumentInput,graph:BindingV
     const plan=owner&&graph?.immutableForGroups?.get(owner.ownerStatementId);
     const seed=invocation.seeds.get("scalar"),seedFacts=framesFor(invocation,null);
     if(!seedFacts)return "mismatch" as const;
+    for(const carry of plan?.carries??[])seedFacts.delete(carry.bindingId);
     if(seed?.kind==="scalarCarrySeed"){
       for(const [index,carry] of (plan?.carries??[]).entries()){
         const actual=seed.values[index];

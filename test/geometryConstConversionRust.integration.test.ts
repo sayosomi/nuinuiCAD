@@ -1210,6 +1210,7 @@ it.each([
   ["for i in range(min:0,max:2,step:1) {"," line L=segment(start:(i*100,0),end:(i*100+10,0))"," line K=segment(start:(i*100,20),end:(i*100+10,20))"," move [L[1],K[2]](from:(0,0),to:(0,10))","}"],
   ['const Thread:string="#6F2F00"',"style Ink {"," fill: Thread,","}","for i in range(min:0,max:1,step:1) {"," line Edge[Ink]=segment(start:(0,i),end:(20,i))","}","style Derived {",' color: Edge[1]#style#fill ?? "#000000",',"}","line Relay[Derived]=segment(start:(0,3),end:(20,3))"],
   ["for i in range(min:1,max:3,step:1) carry sum:number=0 {"," const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"],
+  ["for i in range(min:0,max:2,step:1) carry x:number=0 {"," const K:number=i*2"," for j in range(min:0,max:1,step:1) carry a:number=x {","  next a=K+a+j"," }"," next x=a","}","point Q=coordinate(x:x,y:0)"],
   ["for i in range(min:0,max:2,step:1) carry sum:number=0 {"," if(i>0) {","  const K:number=i*2","  point P=coordinate(x:K,y:i)"," } else {","  const V:number=7","  point Q=coordinate(x:V,y:i)"," }"," next sum=sum+i","}"],
   ["for i in range(min:1,max:3,step:1) {"," const K:number=i*2"," for j in range(min:0,max:K,step:1) {"," point P=coordinate(x:i,y:j)"," }","}"],
   ["point A=coordinate(x:99,y:0)","for i in range(min:1,max:3,step:1) carry prev:point=A {"," const Snapshot:point=prev"," point P=coordinate(x:i,y:2)"," point Q=from(source:Snapshot)"," next prev=P","}"],
