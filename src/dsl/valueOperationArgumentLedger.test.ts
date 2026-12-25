@@ -3,12 +3,20 @@ import {valueOperationArgumentInventory,valueOperationArgumentLedger,verifyValue
 
 it("#2949 separately classifies every compiler construction argument and operation role",()=>{
   const inventory=valueOperationArgumentInventory(),ledger=valueOperationArgumentLedger;
-  expect(()=>verifyValueOperationArgumentLedger(inventory,ledger,new Map())).not.toThrow();
-  expect(()=>verifyValueOperationArgumentLedger(inventory,ledger,new Map(),true)).toThrow("Unmigrated argument role");
-  expect(()=>verifyValueOperationArgumentLedger([...inventory,{...inventory[0]!,id:"point.coordinate/newArg",argument:"newArg"}],ledger,new Map())).toThrow("Unclassified argument");
-  expect(()=>verifyValueOperationArgumentLedger(inventory,ledger.slice(1),new Map())).toThrow("Unclassified argument");
-  expect(()=>verifyValueOperationArgumentLedger(inventory,[...ledger,ledger[0]!],new Map())).toThrow("Duplicate argument");
+  const rootReceipts=new Map<string,Set<string>>();
+  for(const row of ledger)for(const operation of ["display","step"] as const){
+    const disposition=row.operations[operation];
+    if(disposition.kind!=="proved"||!disposition.evidence)continue;
+    const set=rootReceipts.get(disposition.evidence)??new Set<string>();set.add(row.id+"/"+operation);rootReceipts.set(disposition.evidence,set);
+  }
+  // Structural ledger admission independently checks root case claims. The
+  // actual execution suite checks its earned role receipts.
+  expect(()=>verifyValueOperationArgumentLedger(inventory,ledger,rootReceipts)).not.toThrow();
+  expect(()=>verifyValueOperationArgumentLedger(inventory,ledger,rootReceipts,true)).toThrow("Unmigrated argument role");
+  expect(()=>verifyValueOperationArgumentLedger([...inventory,{...inventory[0]!,id:"point.coordinate/newArg",argument:"newArg"}],ledger,rootReceipts)).toThrow("Unclassified argument");
+  expect(()=>verifyValueOperationArgumentLedger(inventory,ledger.slice(1),rootReceipts)).toThrow("Unclassified argument");
+  expect(()=>verifyValueOperationArgumentLedger(inventory,[...ledger,ledger[0]!],rootReceipts)).toThrow("Duplicate argument");
   const falseProof=ledger.map((row,index)=>index===0?{...row,operations:{...row.operations,display:{kind:"proved" as const,reason:"pretend",evidence:"missing"}}}:row);
-  expect(()=>verifyValueOperationArgumentLedger(inventory,falseProof,new Map())).toThrow("Missing execution receipt");
-  expect(()=>verifyValueOperationArgumentLedger(inventory,ledger,new Map([["pretend",new Set([ledger[0]!.id+"/display"])]]))).toThrow("Unclaimed execution receipt");
+  expect(()=>verifyValueOperationArgumentLedger(inventory,falseProof,rootReceipts)).toThrow("Missing execution receipt");
+  expect(()=>verifyValueOperationArgumentLedger(inventory,ledger,new Map([...rootReceipts,["pretend",new Set([ledger[0]!.id+"/display"])]]))).toThrow("Unclaimed execution receipt");
 });

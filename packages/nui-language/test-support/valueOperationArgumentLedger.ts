@@ -1,4 +1,5 @@
 import { allConstructionSpecs } from "../src/dsl/dslConstructions";
+import { transformationNumericInputs } from "../src/scalars/numericBindingCompiler";
 import { setPointAnchor } from "../src/parameters/parameterAccess";
 import { createCadElement } from "../src/model/elementFactory";
 import { findParameterDefinition, getParameterDefinitions } from "../src/parameters/parameterDefinitions";
@@ -62,6 +63,7 @@ const authoredCompoundRoles:Readonly<Record<string,string>>={
   "line.mirrorCopy":"axis1.x|axisPoint1:x|number axis1.y|axisPoint1:y|number axis2.x|axisPoint2:x|number axis2.y|axisPoint2:y|number",
   "transformation.move":"from.x|startPoint:x|number from.y|startPoint:y|number to.x|endPoint:x|number to.y|endPoint:y|number",
   "transformation.mirrorMove":"axis1.x|axisPoint1:x|number axis1.y|axisPoint1:y|number axis2.x|axisPoint2:x|number axis2.y|axisPoint2:y|number",
+  "mutation.extend":"to.x|point:x|number to.y|point:y|number",
   "mutation.move":"from.x|startPoint:x|number from.y|startPoint:y|number to.x|endPoint:x|number to.y|endPoint:y|number",
   "mutation.mirrorMove":"axis1.x|axisPoint1:x|number axis1.y|axisPoint1:y|number axis2.x|axisPoint2:x|number axis2.y|axisPoint2:y|number",
   "curve.bezier":"start.x|startPoint:x|number start.y|startPoint:y|number end.x|endPoint:x|number end.y|endPoint:y|number intermediate:{knot}:point|intermediate:{knot}:point|reference intermediate:{knot}:point:x|intermediate:{knot}:point:x|number intermediate:{knot}:point:y|intermediate:{knot}:point:y|number intermediate:{knot}:handleAngleDeg|intermediate:{knot}:handleAngleDeg|number intermediate:{knot}:incomingHandleLength|intermediate:{knot}:incomingHandleLength|number intermediate:{knot}:outgoingHandleLength|intermediate:{knot}:outgoingHandleLength|number",
@@ -88,6 +90,13 @@ export const valueOperationArgumentInventory=():readonly InventoryRow[]=>allCons
       if(component)rows.push(row(arg.arg+"."+axis,component.key,component.kind));
     }
   }
+  if(spec.category==="mutation"){
+    const operation=spec.construction==="extend"?{kind:"extend" as const,point:sampleAnchor}:null;
+    if(operation)for(const input of transformationNumericInputs(operation)){
+      const argument=input.argumentKey+"."+input.parameterPath.split(".").at(-1);
+      if(!rows.some(existing=>existing.id===construction+"/"+argument))rows.push(row(argument,input.parameterKey,"number"));
+    }
+  }
   if(element.type==="polyline"){
     for(const definition of getParameterDefinitions({...element,points:[sampleAnchor]})){
       if(definition.key.startsWith("points:0:")){
@@ -107,23 +116,72 @@ export const valueOperationArgumentInventory=():readonly InventoryRow[]=>allCons
   }
   return rows;
 });
+/** Exact pre-migration root behavior, recorded from the compiler routes and a
+ * separate Base run. A native result here is an editor literal dispatch, not
+ * admission for a Canvas edit. Compound and typed transformation cases have
+ * their own independent receipts. */
+export const rootValueRoleExpectations:Readonly<Record<string,string>>={
+  "point.coordinate":"x=native/display y=native/display",
+  "point.from":"source=noop/display",
+  "point.offset":"from=noop/display dx=native/- dy=native/-",
+  "point.polar":"from=noop/display angle=native/display distance=native/display",
+  "point.between":"start=noop/display end=noop/display ratio=native/display distance=native/display",
+  "point.onLine":"from=noop/display distance=native/- ratio=native/-",
+  "point.intersection":"line1=noop/display line2=noop/display index=native/- extensions=edit/-",
+  "point.tangentOffset":"line=noop/- base=noop/- angle=native/- distance=native/- curveSide=edit/-",
+  "point.bezierExtremePoint":"source=noop/- segmentIndex=native/- direction=native/-",
+  "point.bezierBulgePoint":"source=noop/- segmentIndex=native/-",
+  "line.segment":"start=noop/display end=noop/display",
+  "line.from":"source=noop/display",
+  "line.polar":"start=noop/display angle=native/- length=native/-",
+  "line.commonTangent":"first=noop/- second=noop/- kind=edit/- side=edit/-",
+  "line.offset":"sources=noop/- distance=native/- side=edit/- closed=edit/- suppressTrimWarnings=edit/-",
+  "line.join":"paths=noop/- closed=edit/-",
+  "line.polyline":"points=noop/- closed=edit/-",
+  "line.split":"source=noop/- at=noop/-",
+  "line.mirrorCopy":"axis1=noop/- axis2=noop/- baseLines=noop/-",
+  "path.from":"source=noop/display",
+  "curve.bezier":"start=noop/display end=noop/display startAngle=native/- startLength=native/- endAngle=native/- endLength=native/- intermediates=none/-",
+  "arc.arc":"center=noop/display radius=native/- start=native/- end=native/- direction=edit/-",
+  "arc.through":"point1=noop/- point2=noop/- point3=noop/- start=native/- end=native/-",
+  "arc.corner":"end1=noop/- end2=noop/- radius=native/- index=native/-",
+  "text.label":"text=noop/- anchor=noop/- size=native/display angleDeg=native/display anchorPosition=edit/-",
+  "image.image":"source=noop/- origin=noop/- naturalWidthPx=native/- naturalHeightPx=native/- sourceDpi=native/- targetPixelsPerMm=native/- scale=native/- angleDeg=native/- mirrorX=edit/-",
+  "if.":"condition=native/-",
+  "for.":"variable=noop/- min=native/- max=native/- step=native/-",
+};
 const pending=(reason:string):Disposition=>({kind:"pending",reason});
 const excluded=(reason:string):Disposition=>({kind:"not-applicable",reason});
 const pointParameters:Readonly<Record<string,readonly string[]>>={
   freePoint:["x","y"],offsetPoint:["dx","dy"],polarOffsetPoint:["angleDeg","distance"],
   divisionPoint:["distance","ratio"],lineTangentOffsetPoint:["tangentAngleDeg","distance"]
 };
-const curveParameters=["startHandleAngleDeg","startHandleLength","endHandleAngleDeg","endHandleLength","intermediates"];
+const curveParameters=["startHandleAngleDeg","startHandleLength","endHandleAngleDeg","endHandleLength"];
+const rootObserved=new Map(Object.entries(rootValueRoleExpectations).flatMap(([owner,fields])=>fields.split(" ").map(field=>{
+  const [key,status]=field.split("=");return [owner+"/"+key,status!] as const;
+})));
+const witnessed=(reason:string,evidence:string):Disposition=>({kind:"proved",reason,evidence});
 const classify=(row:InventoryRow):Record<Operation,Disposition>=>{
   const retired=row.argument==="enabled"||row.argument==="visible";
-  const literal=row.kind==="number"||row.kind==="boolean"||row.kind==="choice";
-  const operands=["reference","lineEndpointReference","lineReference","lineReferenceList","pointReferenceList","intermediates","points"].includes(row.kind);
+  const observed=rootObserved.get(row.id);
+  const [step,display]=observed?.split("/")??[];
+  const compound=row.argument.includes(".")||row.argument.startsWith("points:")||row.argument.startsWith("intermediate:");
+  const unsupportedKnotStep=/^intermediate:\{knot\}:(?:handleAngleDeg|incomingHandleLength|outgoingHandleLength)$/.test(row.parameterKey);
   const point=pointParameters[row.runtime]?.includes(row.parameterKey)===true;
   const curve=row.runtime==="bezierCurve"&&(curveParameters.includes(row.parameterKey)||/^intermediate:\{knot\}:(?:handleAngleDeg|incomingHandleLength|outgoingHandleLength)$/.test(row.parameterKey));
+  const transformation=row.id.startsWith("mutation.")&&(row.kind==="number"||compound);
   return {
-    display:!retired&&(literal||operands)?pending("Audit the existing authored argument/operand display role independently from edit eligibility."):excluded(retired?"Retired activity spelling.":"Not a geometry argument or supported numeric/choice value display role."),
-    step:!retired&&(literal||row.kind==="reference"||row.kind==="points"||row.kind==="intermediates")?pending("Audit exact editable literal or coordinate/knot subcomponent; do not permit replacing a reference/expression."):excluded(retired?"Retired activity spelling.":"No existing scalar or nested coordinate token to step."),
-    "point-drag":point?pending("Existing point gesture family; admissibility depends on fixed operands and actual occurrence."):excluded("Not an existing editable point-gesture parameter."),
+    display:retired?excluded("Retired activity spelling."):
+      display==="display"?witnessed("Existing root construction argument/operand display.","root-argument-display"):
+      transformation?witnessed("Existing typed transformation argument inspection, separate from bare literal display.","transformation-argument-display"):
+      excluded("No supported ordinary value display for this argument within the current scope; existing Module or control inspection is separate."),
+    step:retired?excluded("Retired activity spelling."):
+      step==="native"||step==="edit"?witnessed("Existing exact native literal or custom choice edit.","root-argument-step"):
+      compound&&row.kind==="number"&&!unsupportedKnotStep&&!row.id.startsWith("transformation.")&&!row.id.startsWith("mutation.")?witnessed("Existing exact coordinate or indexed point component literal.","compound-argument-step"):
+      excluded("Not an existing scalar or nested coordinate token to step in this authored argument; no reference rewrites."),
+    "point-drag":point?pending("Existing point gesture family; admissibility depends on fixed operands and actual occurrence."):
+      row.runtime==="lineDivisionPoint"&&["distance","ratio"].includes(row.parameterKey)?{kind:"existing-gap",reason:"New relative line-division drag is outside #2949.",evidence:"#2771"}:
+      excluded("Not an existing editable point-gesture parameter."),
     "bezier-drag":curve?pending("Existing curve handle parameter family; exact knot/handle and fixed component required."):excluded("Not an existing Bézier handle parameter.")
   };
 };

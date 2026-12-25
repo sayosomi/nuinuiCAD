@@ -1,5 +1,5 @@
 import { expect,it } from "vitest";
-import { compileDslDocument,parseDslSnapshot } from "@nuinuicad/nui-language";
+import { compileDslDocument,parseDslSnapshot,queryDslSourceValueStepIntent } from "@nuinuicad/nui-language";
 import { currentSourceValueOwnerAtIndex } from "../../packages/nui-language/src/dsl/dslSourceValueArgumentAuthority";
 
 it("#2949 binds each equal-valued coordinate to the compiler owner's own physical argument",()=>{
@@ -16,4 +16,6 @@ it("#2949 binds each equal-valued coordinate to the compiler owner's own physica
   const statement=compiled.statements[index]!;
   const forged={...compiled,statements:compiled.statements.map((row,i)=>i===index?{...row,payloadSpans:{...statement.payloadSpans,x:statement.payloadSpans.y!}}:row)};
   expect(currentSourceValueOwnerAtIndex(source,forged,index)).toBeNull();
+  expect(queryDslSourceValueStepIntent({source,semantic:{compiled:forged,sourceRevision:source.sourceRevision},
+    selections:[{start:y,end:y}],direction:1})).toEqual({kind:"none"});
 });

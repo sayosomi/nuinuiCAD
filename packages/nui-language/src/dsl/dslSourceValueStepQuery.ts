@@ -674,6 +674,9 @@ export const queryDslSourceValueStepIntent = (
     if (statement.forCarries?.some(carry => inSpan(carry.typeSpan))) return { kind: "none" };
     const element = compiled.sourceElementsByStatementIndex.get(index);
     const valueOwner=element?currentSourceValueOwnerAtIndex(source,compiled,index):null;
+    // A mixed owner must not fall through to a spelling-only numeric region.
+    // Unmaterialized Module body elements retain their separate authored path.
+    if(element&&!valueOwner)return {kind:"none"};
     const argument=valueOwner?.atSelection(selection);
     if(argument){
       if(argument.definition&&argument.definition.kind!=="number")return custom(hasStatementError()?null:
