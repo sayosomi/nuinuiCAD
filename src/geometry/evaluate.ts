@@ -5947,6 +5947,7 @@ export const evaluateElements = (
           if (source.kind === "module-occurrence") failedModuleInstanceIds.add(source.id.replace(/^module-occurrence:/, ""));
           if (source.kind === "style-property")
             pending.push(`element:${source.ownerId}`);
+        }
       }
     };
     withdraw(pending,withdrawnEndpoints);
