@@ -29,7 +29,7 @@ type Axis = "x" | "y";
 type PointStatement = Extract<DslStatement, { kind: "element" }>;
 export type CoordinateOffsetEdit = { from: number; to: number; expectedText: string; newText: string };
 type IndexedPoint = { kind: "collection" | "iteration"; expression: TypedScalarExpression; template?: string; path: readonly string[] };
-type PointBase = { index: number | null; key: string; spelling: string; target: SourceTarget; indexed?: IndexedPoint; runtimeAnchor?: { id: string; path: readonly string[] } };
+type PointBase = { index: number | null; key: string; spelling: string; target: SourceTarget; indexed?: IndexedPoint; runtimeAnchor?: { id: string; path: readonly string[] }; runtimeValueAnchor?: string };
 type Term = { sign: "+" | "-"; text: string; wrapped: boolean; syntax: ScalarExpressionAst | null; identities: readonly string[] };
 type Argument = { key: DslSpan; value: DslSpan };
 type PointCall = {
@@ -227,7 +227,7 @@ const supportsCoordinateBase = (target: SourceTarget, moduleDefinitionId: string
   }
 };
 
-const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, axis?: Axis): Pick<PointBase, "key" | "index" | "indexed" | "runtimeAnchor"> | null => {
+const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, axis?: Axis): Pick<PointBase, "key" | "index" | "indexed" | "runtimeAnchor" | "runtimeValueAnchor"> | null => {
   if (!supportsCoordinateBase(target, call.moduleDefinitionId)) return null;
   const slot = sourcePointKey(target);
   const path = "stagePath" in target ? stage(target.stagePath) : stage();
@@ -283,6 +283,7 @@ const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, ax
           (runtime.pointKey ?? null) !== slot) return null;
       const runtimeAnchor = runtime.kind === "drawable" ? { id: runtime.elementId, path: stage(runtime.stagePath) } : undefined;
       return { index: target.instanceStatementIndex, ...(runtimeAnchor ? { runtimeAnchor } : {}),
+        ...(runtime.kind === "geometryValue" ? { runtimeValueAnchor: geometryValueOccurrenceKey(runtime.occurrence) } : {}),
         key: comparable(["export", target.instanceIdentity ?? target.instanceStatementId, member, slot, runtime]) };
     }
     case "forGroupOccurrenceProperty": case "forGroupOccurrence":
@@ -655,6 +656,7 @@ const graphForModulePoint = (document: LastGoodDslDocument, call: PointCall, bas
   const targets = rows.filter(row => row.sourceStatementId === call.id && row.instancePath.length > 0);
   if (targets.length && !graph) return null;
   const pairs = new Map<string, { id: string; path: readonly string[] }>();
+  const valuePairs = new Map<string, string>();
   if (base.target.kind === "sourceGeometryProperty" || base.target.kind === "sourceGeometry") {
     const declaredId = base.target.statementId;
     for (const target of targets) {
@@ -677,6 +679,32 @@ const graphForModulePoint = (document: LastGoodDslDocument, call: PointCall, bas
         pairs.set(target.runtimeElementId, { id: runtime.elementId, path: stage(runtime.stagePath) });
       }
     }
+  } else {
+    // A Module-local value alias lowers to its exact backing occurrence.
+    // Walk compiler-resolved alias links, not the current coordinates.
+    const analysis = document.moduleSemanticAnalysis;
+    let value = analysis?.geometryValuesByStatementId.get(base.target.statementId);
+    const seen = new Set<string>();
+    while (value?.initializer?.target?.kind === "geometryValue" && value.initializer.resolution === "resolved") {
+      if (seen.has(value.statementId)) return null;
+      seen.add(value.statementId);
+      value = analysis?.geometryValuesByStatementId.get(value.initializer.target.statementId);
+    }
+    if (!value) return null;
+    for (const target of targets) {
+      const runtime = document.moduleGeometryRuntime?.resolveBuiltinTarget({
+        kind: "geometryValue", statementId: value.statementId, statementIndex: value.statementIndex,
+        declaredInterfaceType: value.declaredInterfaceType, backingTarget: value.backingTarget,
+        ownerModuleDefinitionStatementId: value.ownerModuleDefinitionStatementId,
+        ownerModuleDefinitionStatementIndex: value.ownerModuleDefinitionStatementIndex,
+        ...(value.identity ? {identity:value.identity} : {})
+      }, target.runtimeInstancePath ?? target.instancePath, "point");
+      if (runtime?.kind === "geometryValue") {
+        valuePairs.set(target.runtimeElementId, geometryValueOccurrenceKey(runtime.occurrence));
+      } else if (runtime?.kind === "drawable") {
+        pairs.set(target.runtimeElementId, {id:runtime.elementId,path:stage(runtime.stagePath)});
+      } else return null;
+    }
   }
   const seen = new Set<string>();
   const edges = (graph?.edges ?? []).map(edge => {
@@ -686,11 +714,15 @@ const graphForModulePoint = (document: LastGoodDslDocument, call: PointCall, bas
       comparable(edge.to.stagePath) === comparable(exactOwner.path) &&
       (edge.kind === "geometry-property" || (call.construction !== "coordinate" && edge.kind === "geometry")) &&
       !edge.reason && !edge.activation && (edge.requiredness ?? "required") === "required";
-    if (selectedProperty) seen.add(edge.from.id);
-    return comparable({ kind: selectedProperty ? "proved-coordinate-anchor" : edge.kind,
+    const selectedValue = edge.from.kind === "element" && edge.to.kind === "geometry-value" &&
+      valuePairs.get(edge.from.id) === edge.to.id &&
+      edge.kind === (call.construction === "coordinate" ? "geometry-property" : "geometry") &&
+      !edge.reason && !edge.activation && (edge.requiredness ?? "required") === "required";
+    if (selectedProperty || selectedValue) seen.add(edge.from.id);
+    return comparable({ kind: selectedProperty || selectedValue ? "proved-coordinate-anchor" : edge.kind,
       from: edge.from, to: edge.to, reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation });
   }).sort();
-  return seen.size === pairs.size ? { targets: targets.map(row => row.runtimeElementId).sort(), edges } : null;
+  return seen.size === pairs.size + valuePairs.size ? { targets: targets.map(row => row.runtimeElementId).sort(), edges } : null;
 };
 
 const indexedGraphShape = (call: PointCall, base: IndexedPoint) => {
@@ -965,29 +997,37 @@ export const planCoordinateOffsetConversion = (
     const newGraph = graphShape(next, index, other.base.index, otherCall.construction === "coordinate", other.base.runtimeAnchor);
     if (!oldGraph || !newGraph) {
       if (match.base.target.kind === "deferredModuleExportProperty" || match.base.target.kind === "deferredModuleExport") {
-        // Value exports have an exact lowered occurrence, not a drawable
-        // stage edge. No graph edge may change for that carrier.
-        const graphKey = (doc: LastGoodDslDocument) => {
+        // Match only the exact selected public value occurrence.
+        const graphKey = (doc: LastGoodDslDocument, valueAnchor: string | undefined, coordinate: boolean) => {
           const graph = doc.typedDependencyGraph;
-          return graph && !graph.cycles.length ? comparable(graph.edges.map(edge => comparable({
-            kind: edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
+          if (!graph || graph.cycles.length || !valueAnchor) return null;
+          const selected = graph.edges.filter(edge => edge.from.kind === "element" &&
+            edge.from.statementIndex === index && edge.to.kind === "geometry-value" && edge.to.id === valueAnchor &&
+            edge.kind === (coordinate ? "geometry-property" : "geometry") && !edge.reason &&
+            !edge.activation && (edge.requiredness ?? "required") === "required");
+          if (selected.length !== 1) return null;
+          return comparable(graph.edges.map(edge => comparable({
+            kind: edge === selected[0] ? "proved-coordinate-anchor" : edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
             requiredness: edge.requiredness ?? "required", activation: edge.activation
-          })).sort()) : null;
+          })).sort());
         };
-        const before = graphKey(current), after = graphKey(next);
+        const before = graphKey(current,match.base.runtimeValueAnchor,call.construction==="coordinate"),
+          after = graphKey(next,other.base.runtimeValueAnchor,otherCall.construction==="coordinate");
         if (match.base.runtimeAnchor || other.base.runtimeAnchor || before === null || before !== after) return reject("proof");
       } else {
-        // An immutable point uses the exact same canonical geometry-value edge
-        // on both sides. Verify that edge and all peers instead of treating a
-        // value identity as a drawable final stage.
-        const valueGraph = (document: LastGoodDslDocument) => {
+        // An immutable point retains the same canonical value endpoint while
+        // its reader changes from numeric geometry-property to anchor.
+        // Preserve every other edge, including independent property reads.
+        const valueGraph = (document: LastGoodDslDocument, coordinate: boolean) => {
           const graph = document.typedDependencyGraph;
           if (!graph || graph.cycles.length) return null;
           const requiredValueEdge = (edge: TypedDependencyEdge) =>
             edge.kind === "geometry" && edge.to.kind === "geometry-value" && !edge.reason &&
             !edge.activation && (edge.requiredness ?? "required") === "required";
           const targetEdge = (edge: TypedDependencyEdge) =>
-            requiredValueEdge(edge) && edge.from.kind === "element" && edge.from.statementIndex === index;
+            edge.kind === (coordinate ? "geometry-property" : "geometry") && edge.to.kind === "geometry-value" &&
+            edge.from.kind === "element" && edge.from.statementIndex === index && !edge.reason &&
+            !edge.activation && (edge.requiredness ?? "required") === "required";
           const direct = graph.edges.filter(edge => targetEdge(edge) && edge.to.statementIndex === match.base.index);
           if (direct.length !== 1) return null;
           // A materialized offset can also carry an edge to the alias backing.
@@ -1004,11 +1044,11 @@ export const planCoordinateOffsetConversion = (
               pending.push(edge.to.id);
             }
           }
-          return graph.edges.filter(edge => !(targetEdge(edge) && backing.has(edge.to.id)))
-            .map(edge => comparable({ kind: edge.kind, from: edge.from, to: edge.to,
+          return graph.edges.filter(edge => !(!coordinate && targetEdge(edge) && backing.has(edge.to.id)))
+            .map(edge => comparable({ kind: edge === direct[0] ? "proved-coordinate-anchor" : edge.kind, from: edge.from, to: edge.to,
               reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation })).sort();
         };
-        const before = valueGraph(current), after = valueGraph(next);
+        const before = valueGraph(current,call.construction==="coordinate"), after = valueGraph(next,otherCall.construction==="coordinate");
         if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
       }
     } else if (comparable(oldGraph) !== comparable(newGraph)) return reject("proof");
