@@ -1628,14 +1628,14 @@ impl<'a> ScalarMutationResolver<'a> {
                         context: None,
                     };
                 };
+                state
+                    .actual_reads
+                    .read_member(collection_value_id, &member_field.binding_id);
                 result_for_declared_type(
                     local_bindings
                         .get(&member_field.binding_id)
                         .cloned()
-                        .unwrap_or_else(|| {
-                            state.actual_reads.read("binding", &member_field.binding_id);
-                            self.resolve(&member_field.binding_id, state)
-                        }),
+                        .unwrap_or_else(|| self.resolve(&member_field.binding_id, state)),
                     &field.r#type,
                     &member_field.binding_id,
                 )
@@ -3026,6 +3026,7 @@ impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
             .fields
             .iter()
             .map(|(id, field)| {
+                let _field = state.actual_reads.local(id);
                 (
                     id.clone(),
                     self.resolve_iteration_record_field(

@@ -1084,6 +1084,7 @@ impl ScalarMutationResolver<'_> {
         ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>,
     {
         let PreparedForGroupIterations {
+            member_reads,
             range_bounds: _,
             iteration_values,
             iteration_value_overrides,
@@ -1244,6 +1245,11 @@ impl ScalarMutationResolver<'_> {
                 active_geometry_iteration = Some(context.iteration_index);
             }
             if active_iteration != Some(context.iteration_index) {
+                state.actual_reads.bind_member(
+                    context.iteration_binding_id,
+                    &member_reads,
+                    context.iteration_index,
+                );
                 active_iteration = Some(context.iteration_index);
                 self.active_frame_geometry_ids = ancestor_geometry_ids.clone();
                 if let Some((group, owned)) = generated_owner {
@@ -1304,6 +1310,7 @@ impl ScalarMutationResolver<'_> {
                             } else {
                                 context.iteration_value
                             };
+                            let _field = state.actual_reads.local(binding_id);
                             let value = self.resolve_iteration_record_field(
                                 projection,
                                 index,

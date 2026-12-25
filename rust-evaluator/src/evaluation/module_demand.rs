@@ -2324,6 +2324,25 @@ impl ActualReads {
                 .is_some_and(|key| key.starts_with("local:") && unavailable.contains(key))
         })
     }
+    // Materialization precedes execution. Keep each member's reads detached
+    // from the loop owner until its ordinal becomes the active frame.
+    pub(crate) fn member(&self, members: &mut Vec<usize>) -> ReadScope {
+        let frame = self.frame();
+        if self.0.is_some() {
+            members.push(frame);
+        }
+        self.enter("local", &frame.to_string())
+    }
+
+    pub(crate) fn bind_member(&self, id: &str, members: &[usize], index: usize) {
+        if let (Some(graph), Some(frame)) = (&self.0, members.get(index)) {
+            graph
+                .borrow_mut()
+                .current
+                .insert(id.into(), format!("local:{frame}"));
+        }
+    }
+
     pub(crate) fn local(&self, id: &str) -> ReadScope {
         let frame = self.frame();
         if let Some(g) = &self.0 {

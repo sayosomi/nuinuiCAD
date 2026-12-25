@@ -179,6 +179,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             )
         });
         let PreparedForGroupIterations {
+            member_reads,
             range_bounds: _,
             iteration_values,
             iteration_value_overrides,
@@ -238,6 +239,9 @@ impl<'a> GenericForGroupRuntime<'a> {
             None
         };
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            state
+                .actual_reads
+                .bind_member(&iteration_binding_id, &member_reads, iteration_index);
             if let Some(journal) = state.schedule_journal.as_mut() {
                 journal.begin_iteration(iteration_index);
             }

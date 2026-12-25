@@ -864,6 +864,7 @@ mod tests {
         (
             json!({"id":"L","iterationSourceValueId":"values","iterationElementValueType":{"kind":"number"},"iterationElementType":{"kind":"number"}}),
             PreparedForGroupIterations {
+                member_reads: vec![],
                 range_bounds: None,
                 iteration_values: vec![],
                 iteration_value_overrides: vec![],
@@ -918,6 +919,7 @@ mod tests {
     fn overflow_is_explicit_and_never_issues_complete_evidence() {
         let owner = json!({"id":"L"});
         let prepared = PreparedForGroupIterations {
+            member_reads: vec![],
             range_bounds: Some([0.0, 1.0, 1.0]),
             iteration_values: vec![0.0, 1.0],
             iteration_value_overrides: vec![None, None],
