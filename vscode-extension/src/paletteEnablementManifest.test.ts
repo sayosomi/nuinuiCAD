@@ -49,7 +49,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.shortenReference", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.expandReference", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.convertPointToCoordinate", `${sourceWhen} && !editorReadonly`],
-  ["nuinuiCAD.convertGeometryToConst", `${sourceWhen} && !editorReadonly`],
+  ["nuinuiCAD.convertGeometryToConst", `(${sourceWhen} && !editorReadonly && activeWebviewPanelId != 'nuinuiCAD.canvas') || (${canvasWhen} && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)`],
   ["nuinuiCAD.convertConstToDrawableGeometry", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.stepSourceValueForward", `${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`],
   ["nuinuiCAD.stepSourceValueBackward", `${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`],
@@ -79,7 +79,7 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.shortenReference", sourceWhen],
   ["nuinuiCAD.expandReference", sourceWhen],
   ["nuinuiCAD.convertPointToCoordinate", sourceWhen],
-  ["nuinuiCAD.convertGeometryToConst", sourceWhen],
+  ["nuinuiCAD.convertGeometryToConst", sourceOrCanvasWhen],
   ["nuinuiCAD.convertConstToDrawableGeometry", sourceWhen],
   ["nuinuiCAD.stepSourceValueForward", sourceWhen],
   ["nuinuiCAD.stepSourceValueBackward", sourceWhen],
@@ -105,8 +105,8 @@ describe("VS Code contextual Command Palette enablement", () => {
     const palette = manifest.contributes?.menus?.commandPalette ?? [];
 
     for (const [commandId, enablement] of expectedCommandEnablement) {
-      expect(commands.find(({ command }) => command === commandId)?.enablement).toBe(enablement);
-      expect(palette.find(({ command }) => command === commandId)?.when).toBe(
+      expect(commands.find(({ command }) => command === commandId)?.enablement, commandId).toBe(enablement);
+      expect(palette.find(({ command }) => command === commandId)?.when, commandId).toBe(
         expectedPaletteScope.get(commandId)
       );
     }
