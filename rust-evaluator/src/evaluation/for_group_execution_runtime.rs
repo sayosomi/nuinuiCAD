@@ -195,6 +195,25 @@ impl<'a> ForGroupExecutionRuntime<'a> {
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
         let template_for_group_id = element_id(template_for_group)
             .expect("forGroup template must have a validated element id");
+        if let (Some(demand), Some(parent), Some(runtime_id)) = (
+            self.module_demand,
+            ancestor_occurrence_path.last(),
+            element_id(instance_for_group),
+        ) {
+            let parent_owner = ancestor_element_id_map
+                .get(&parent.template_for_group_id)
+                .cloned()
+                .unwrap_or_else(|| parent.template_for_group_id.clone());
+            if demand.register_nested_carry_frames(
+                &runtime_id,
+                &template_for_group_id,
+                prepared_iterations.iteration_values.len(),
+                parent_owner,
+                parent.iteration_index,
+            ) {
+                return Ok(ForGroupExecutionRunOutcome::Stopped);
+            }
+        }
         let iteration_binding_id = resolver
             .for_group_iteration_binding_id(&template_for_group_id)
             .unwrap_or_default();
@@ -323,7 +342,9 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.branch_selections,
             loop_id.as_deref().map(|id| (id, &owned_template_ids)),
             self.module_demand
-                .and_then(|demand| demand.frame_demands(&template_for_group_id))
+                .and_then(|demand| {
+                    demand.frame_demands(loop_id.as_deref().unwrap_or(&template_for_group_id))
+                })
                 .or(nested_frames.as_ref()),
             self.module_demand,
             |resolver, environment, context, state| {
@@ -512,7 +533,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         }
         if let (Some(demand), Some(step)) = (self.module_demand, current_occurrence_path.last()) {
             if !demand.allows_generated(
-                &step.template_for_group_id,
+                loop_id.unwrap_or(&step.template_for_group_id),
                 &template_id,
                 step.iteration_index,
                 current_occurrence_path,

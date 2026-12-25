@@ -271,12 +271,15 @@ impl ScalarMutationResolver<'_> {
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
         _current_source_order: f64,
+        runtime_owner_id: &str,
         module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
     ) -> Result<(), ForGroupExecutionError> {
         let mut seed_receipt = state.schedule_journal.is_some().then(Vec::new);
         for carry in self.immutable_carries_for(owner_statement_id) {
             if !self.module_binding_is_demanded(&carry.binding_id)
-                || module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+                || module_demand.is_some_and(|demand| {
+                    !demand.allows_carry_seed(runtime_owner_id, &carry.binding_id)
+                })
             {
                 continue;
             }
@@ -303,8 +306,9 @@ impl ScalarMutationResolver<'_> {
             let mut geometry_receipt = Vec::new();
             let mut geometry_collection_receipt = Vec::new();
             for carry in &plan.collection_carries {
-                if module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
-                {
+                if module_demand.is_some_and(|demand| {
+                    !demand.allows_carry_seed(runtime_owner_id, &carry.binding_id)
+                }) {
                     continue;
                 }
                 if observing {
@@ -324,8 +328,9 @@ impl ScalarMutationResolver<'_> {
             let resolver = self.for_group_binding_resolver(environment);
             for carry in &plan.geometry_carries {
                 if !self.module_binding_is_demanded(&carry.binding_id)
-                    || module_demand
-                        .is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
+                    || module_demand.is_some_and(|demand| {
+                        !demand.allows_carry_seed(runtime_owner_id, &carry.binding_id)
+                    })
                 {
                     continue;
                 }
@@ -346,8 +351,9 @@ impl ScalarMutationResolver<'_> {
                 }
             }
             for carry in &plan.geometry_collection_carries {
-                if module_demand.is_some_and(|demand| !demand.allows_carry_seed(&carry.binding_id))
-                {
+                if module_demand.is_some_and(|demand| {
+                    !demand.allows_carry_seed(runtime_owner_id, &carry.binding_id)
+                }) {
                     continue;
                 }
                 let captured = self.geometry_collection_source_node(
@@ -396,6 +402,9 @@ impl ScalarMutationResolver<'_> {
             module_demand,
             ordinal,
         } = context;
+        let runtime_owner_id = current_occurrence
+            .map(|(group, _, _)| group)
+            .unwrap_or(owner_element_id);
         // Re-entering an inner owner must not reuse its previous captured ID.
         // Existing Node snapshots retain their identity during capture.
         let geometry_generation = self
@@ -417,7 +426,7 @@ impl ScalarMutationResolver<'_> {
         for carry in carries {
             if !self.module_binding_is_demanded(&carry.binding_id)
                 || module_demand.is_some_and(|demand| {
-                    !demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                    !demand.allows_carry_next(runtime_owner_id, ordinal, &carry.binding_id)
                 })
             {
                 continue;
@@ -457,7 +466,7 @@ impl ScalarMutationResolver<'_> {
                 .iter()
                 .filter(|carry| {
                     module_demand.map_or(true, |demand| {
-                        demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                        demand.allows_carry_next(runtime_owner_id, ordinal, &carry.binding_id)
                     })
                 })
                 .map(|carry| {
@@ -786,7 +795,7 @@ impl ScalarMutationResolver<'_> {
             .iter()
             .filter(|carry| {
                 module_demand.map_or(true, |demand| {
-                    demand.allows_carry_next(owner_element_id, ordinal, &carry.binding_id)
+                    demand.allows_carry_next(runtime_owner_id, ordinal, &carry.binding_id)
                 })
             })
             .map(|carry| {
@@ -1121,6 +1130,7 @@ impl ScalarMutationResolver<'_> {
             environment,
             state,
             loop_source_order,
+            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
             module_demand,
         )?;
         self.push_loop_conditional_results();
@@ -1354,7 +1364,7 @@ impl ScalarMutationResolver<'_> {
                 if let (Some(demand), Some(graph)) = (module_demand, dependency_graph) {
                     let resolver = self.for_group_binding_resolver(environment);
                     if demand.carry_frame_receipts(
-                        element_id,
+                        generated_owner.map(|(id, _)| id).unwrap_or(element_id),
                         context.iteration_index,
                         graph,
                         branch_selections,
