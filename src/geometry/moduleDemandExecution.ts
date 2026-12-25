@@ -78,11 +78,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
   const queryEndpoint=options.calculationOnlyQueryEndpointId;
   if(queryEndpoint){
     const binding=queryEndpoint.startsWith("binding:")&&sparseBindings.has(queryEndpoint.slice("binding:".length))&&knownLeaves.has(queryEndpoint);
-    const version=versionByBinding.has(queryEndpoint)&&sparseBindings.has(versionByBinding.get(queryEndpoint)!);
     const value=valuePaths.has(queryEndpoint);
-    const element=elements.some(element=>sparseElements.has(element.id)&&!sparse.has(element.id)&&
+    const element=elements.some(element=>sparseSnapshots.some(snapshot=>snapshot.descendantIds.includes(element.id))&&!sparse.has(element.id)&&
       queryEndpoint===typedGeometryStageEndpointId(element.id,["final"])&&graph.directByEndpointId.has(queryEndpoint));
-    if(!binding&&!version&&!value&&!element)throw Error("Unproved calculation-only query endpoint");
+    if(!binding&&!value&&!element)throw Error("Unproved calculation-only query endpoint");
   }
   let projection:Projection|undefined;
   const indexSelections=new Map<string,number>();

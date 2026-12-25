@@ -1,7 +1,11 @@
+import {createLanguageAnalysisSession} from "../vscode-extension/src/languageAnalysisSession";
+import {createNuiRuntimeEvaluationService} from "../vscode-extension/src/runtimeEvaluationService";
+import {calculationOnlyInspectionEndpoint} from "../src/geometry/calculationOnlyQuery";
+import {resolveCalculationOnlyReveal} from "../src/vscode/calculationOnlyReveal";
 // @vitest-environment node
 import { afterAll,beforeAll,expect,inject,it } from "vitest";
 import { compileFreshCanonicalText,isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { geometryValueOccurrenceKey,typedGeometryStageEndpointId } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey,typedGeometryStageEndpointId,queryDslEvaluationResult,queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluateElements } from "../src/geometry/evaluate";
 import { evaluatePreparedRust,prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
@@ -48,4 +52,80 @@ point Reader=coordinate(x:8,y:0)`;
      expect(result.errors.length>0,engine).toBe(endpoint===broken);
    }
  }
+});
+
+
+it("#2941 existing Source value and Reveal targets request only the selected unused member and do not publish an ordinary frame",async()=>{
+ const source=`nui 1
+module M(x:number,bad:number){
+ const Size:number=x+2
+ const V:point=coordinate(x:x+3,y:0)
+ point P=coordinate(x:x+4,y:0)
+ point Broken=coordinate(x:bad,y:0)
+ export {Size,V,P,Broken}
+}
+instance I=M(x:3,bad:1/0)
+point Reader=coordinate(x:8,y:0)`;
+ const compile=compileFreshCanonicalText(source,true,true);expect(compile.diagnostics).toEqual([]);const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+ const elements=compiled.document.elements,id=(name:string)=>elements.find(element=>element.name===name)!.id;
+ const marked={...compiled,moduleMaterialization:{...compiled.moduleMaterialization!,calculationOnlyInstanceIds:new Set([id("I")])}};
+ const base=buildEvaluationOptions({compiledDocument:marked,evaluationLimitIndex:marked.document.evaluationLimitIndex});
+ const sourceScalar=queryDslEvaluationResult(marked,{line:2,character:9});
+ expect(sourceScalar?.selector).toBeDefined();
+ const inspectionSelector=sourceScalar!.selector!;
+ const calculationOnlyQueryEndpointId=calculationOnlyInspectionEndpoint(marked,inspectionSelector);
+ expect(calculationOnlyQueryEndpointId).toBeDefined();
+ const scalarOptions={...base,inspectionSelector,calculationOnlyQueryEndpointId};
+ const before=await evaluatePreparedRust(prepareRustEvaluation(elements,base),rust.evaluateInput);
+ const scalar=await evaluatePreparedRust(prepareRustEvaluation(elements,scalarOptions),rust.evaluateInput,sourceScalar!.selectedModuleInstanceIds);
+ expect(scalar.inspectionResult).toMatchObject({status:"ok",ownerRoot:{kind:"number",value:5}});
+ expect(scalar.computedGeometry.has(id("P"))).toBe(false);
+ const target=(token:string)=>{
+   const position=source.indexOf(token)+1;
+   const result=queryDslCanvasRevealSourceTarget({compiled:marked,source:{normalizedSource:source,sourceRevision:marked.spans.sourceMap.sourceRevision},position});
+   expect(result.status).toBe("resolved");
+   if(result.status!=="resolved")throw Error("unresolved Source target");
+   return result.target;
+ };
+ const reveal=await resolveCalculationOnlyReveal(marked,target("P=coordinate"),rust.evaluateInput,()=>true);
+ expect(reveal).toEqual({status:"ready",shape:{kind:"point",point:{x:7,y:0}}});
+ const immutable=await resolveCalculationOnlyReveal(marked,target("V:point"),rust.evaluateInput,()=>true);
+ expect(immutable).toEqual({status:"ready",shape:{kind:"point",point:{x:6,y:0}}});
+ expect(await resolveCalculationOnlyReveal(marked,target("Broken=coordinate"),rust.evaluateInput,()=>true)).toEqual({status:"unavailable"});
+ expect(await resolveCalculationOnlyReveal(marked,target("P=coordinate"),rust.evaluateInput,()=>false)).toEqual({status:"unavailable"});
+ let revealCurrent=true;
+ expect(await resolveCalculationOnlyReveal(marked,target("P=coordinate"),async input=>{
+   const payload=await rust.evaluateInput(input);revealCurrent=false;return payload;
+ },()=>revealCurrent)).toEqual({status:"unavailable"});
+ const after=await evaluatePreparedRust(prepareRustEvaluation(elements,base),rust.evaluateInput);
+ expect(after.computedGeometry).toEqual(before.computedGeometry);
+ expect(after.errors).toEqual([]);
+ expect(after.effectiveVisibleElementIds).toEqual(before.effectiveVisibleElementIds);
+});
+
+
+it("#2941 production Source runtime service keeps an inspection request separate from ordinary evaluation",async()=>{
+ const source="nui 1\nmodule M(x:number){\n const Size:number=x+2\n point P=coordinate(x:1/0,y:0)\n export {Size,P}\n}\ninstance I=M(x:3)\npoint Read=coordinate(x:8,y:0)";
+ const session=createLanguageAnalysisSession(source);
+ const compiled=session.runtimeEvaluationSnapshot()!.compiled;
+ if(!isLastGoodDslDocument(compiled))throw Error("invalid fixture");
+ expect(compiled.diagnostics).toEqual([]);
+ const instance=compiled.document.elements.find(element=>element.name==="I")!.id;
+ compiled.moduleMaterialization!.calculationOnlyInstanceIds=new Set([instance]); // compiler artifact seam until stage 6.
+ const target=queryDslEvaluationResult(compiled,{line:2,character:9});
+ expect(target?.selector).toBeDefined();
+ let current=true;
+ const service=createNuiRuntimeEvaluationService({rustProcessOwner:{get:()=>({request:rust.evaluateInput})} as never,
+   isDocumentCurrent:()=>current});
+ const request={documentKey:"file:///pattern.nui",documentVersion:1,source:{sourceRevision:session.getSourceRevision(),normalizedSource:source},session};
+ try{
+   const before=await service.evaluateCurrent(request);expect(before?.source).toBe("rust");
+   const queried=await service.evaluateCurrent({...request,inspectionSelector:target!.selector,selectedModuleInstanceIds:target!.selectedModuleInstanceIds});
+   expect(queried?.source).toBe("rust");
+   expect(queried?.evaluation.inspectionResult).toMatchObject({status:"ok",ownerRoot:{kind:"number",value:5}});
+   expect(queried?.evaluation.computedGeometry).toEqual(before?.evaluation.computedGeometry);
+   const after=await service.evaluateCurrent(request);expect(after?.evaluation.inspectionResult).toBeUndefined();
+   expect(after?.evaluation.computedScalarBindings).toEqual(before?.evaluation.computedScalarBindings);
+   current=false;expect(await service.evaluateCurrent({...request,inspectionSelector:target!.selector})).toBeUndefined();
+ }finally{service.dispose();}
 });

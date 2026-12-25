@@ -1,3 +1,4 @@
+import type {ImmutableGeometryReveal} from "./canvasImmutableGeometryReveal";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel, LockedBezierStartLengthResult } from "./lockedBezierStartLengthProtocol";
 import type { GeometryRetargetCanvasCandidateProof } from "./geometryReferenceRetargetCanvasProof";
 import type { VscodeCanvasLayerDeclarationDefinition, VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerViewUpdate, VscodeCanvasLayerViewRestore } from "./canvasLayerVisibilityProtocol";
@@ -303,6 +304,7 @@ export type VscodeCanvasNavigationRequest =
       requestId: number;
       documentVersion: number;
       normalizedSourceOffset: number;
+      calculationOnlyReveal?: ImmutableGeometryReveal;
       sourceTarget?: never;
       sourceRevision?: never;
       graphRevision?: never;
@@ -312,6 +314,7 @@ export type VscodeCanvasNavigationRequest =
       requestId: number;
       documentVersion: number;
       normalizedSourceOffset: number;
+      calculationOnlyReveal?: ImmutableGeometryReveal;
       sourceTarget: DslCanvasRevealSourceTarget;
       sourceRevision: number;
       graphRevision: number;

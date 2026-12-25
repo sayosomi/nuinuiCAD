@@ -489,11 +489,10 @@ impl ModuleDemandExecution {
         roots.extend(self.ordinary_value_roots.iter().cloned());
         if let Some(endpoint) = &self.query_endpoint_id {
             let binding = endpoint.strip_prefix("binding:").is_some_and(|id| self.sparse_bindings.contains(id) && self.known_leaves.contains(endpoint));
-            let version = self.versions_by_binding.iter().any(|(id,version)|version==endpoint && self.sparse_bindings.contains(id));
             let value = self.sparse_values.contains(endpoint);
             let element = endpoint.strip_prefix("geometry-stage:").and_then(|key|key.strip_suffix("\0*\0final"))
-                .is_some_and(|id| self.sparse_elements.contains(id) && !self.sparse_instance_ids.contains(id));
-            if !(binding || version || value || element) {
+                .is_some_and(|id| self.snapshot_members.values().any(|members|members.iter().any(|member|member==id)) && !self.sparse_instance_ids.contains(id));
+            if !(binding || value || element) {
                 return Err("Unproved calculation-only query endpoint".into());
             }
             roots.push(endpoint.clone());

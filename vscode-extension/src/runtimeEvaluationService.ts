@@ -1,3 +1,4 @@
+import {calculationOnlyInspectionEndpoint} from "../../src/geometry/calculationOnlyQuery";
 import { queryDslGeneratedLegacyRangeTarget } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, parseGeneratedLegacyRangeSelector, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
 import { forGroupGeneratedElementId } from "../../src/geometry/forGroupExpansion";
@@ -55,6 +56,7 @@ export type NuiRuntimeEvaluationRequest = {
   session: NuiLanguageSession;
   graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
+  calculationOnlyQueryEndpointId?: string;
   graphSelectedCaret?: { line: number; character: number };
   generatedLegacyRange?: { caret: { line: number; character: number }; selector: GeneratedLegacyRangeSelector };
   localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector };
@@ -75,6 +77,7 @@ type CapturedDocument = {
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  calculationOnlyQueryEndpointId?: string;
   graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
   graphIndexedInspection?: true;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
@@ -115,6 +118,7 @@ const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): 
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
   left.allowRustFallback === right.allowRustFallback &&
   left.graphIndexedInspection === right.graphIndexedInspection &&
+  left.calculationOnlyQueryEndpointId === right.calculationOnlyQueryEndpointId &&
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
   sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector) &&
@@ -322,6 +326,7 @@ export class NuiRuntimeEvaluationService {
       session: request.session,
       allowRustFallback: !graph && !generatedLegacyRangeSelector && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
+      ...(request.calculationOnlyQueryEndpointId?{calculationOnlyQueryEndpointId:request.calculationOnlyQueryEndpointId}:{}),
       ...(graphLineInspection ? { graphLineInspection } : {}),
       ...(graphIndexedInspection ? { graphIndexedInspection } : {}),
       ...(localLoopInspectionSelector ? { localLoopInspectionSelector } : {}),
@@ -348,10 +353,14 @@ export class NuiRuntimeEvaluationService {
 
   private async evaluateCaptured(captured: CapturedDocument): Promise<EvaluationAttempt | undefined> {
     const elements = captured.compiled.document.elements;
-    const baseOptions = buildEvaluationOptions({
+    const inspectionEndpoint=calculationOnlyInspectionEndpoint(captured.compiled,captured.inspectionSelector);
+    if(inspectionEndpoint&&captured.calculationOnlyQueryEndpointId&&inspectionEndpoint!==captured.calculationOnlyQueryEndpointId)return undefined;
+    const queryEndpoint=captured.calculationOnlyQueryEndpointId??inspectionEndpoint;
+    const ordinaryOptions = buildEvaluationOptions({
       compiledDocument: captured.compiled,
       evaluationLimitIndex: captured.compiled.document.evaluationLimitIndex
     });
+    const baseOptions={...ordinaryOptions,...(queryEndpoint?{calculationOnlyQueryEndpointId:queryEndpoint}:{})};
     const selector = captured.inspectionSelector;
     const loop = captured.localLoopInspectionSelector;
     const batch = captured.moduleLoopInspectionBatchSelector;
@@ -387,7 +396,7 @@ export class NuiRuntimeEvaluationService {
         !evaluation.conditionInactiveElementIds?.has(id)));
 
     if (!prepared.rustEligible) {
-      if (generated || captured.graphLineInspection || captured.graphIndexedInspection) return undefined;
+      if (queryEndpoint || generated || captured.graphLineInspection || captured.graphIndexedInspection) return undefined;
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
       if (selector && !transformation && selector.mode !== mode) return undefined;
       const evaluation = evaluateElementsReference(elements, options);
@@ -433,7 +442,7 @@ export class NuiRuntimeEvaluationService {
       // failures may use the TypeScript reference path, while scalar-program
       // or scalar-output failures must fail closed rather than inventing
       // current runtime values.
-      if (!captured.allowRustFallback || selector || loop || batch || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
+      if (queryEndpoint || !captured.allowRustFallback || selector || loop || batch || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
       return {
         evaluation: evaluateElementsReference(elements, options),
         source: "fallback",

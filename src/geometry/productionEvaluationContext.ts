@@ -191,6 +191,7 @@ export const buildEvaluationOptions = ({
       moduleForGroupExecutionOwnerByElementId
     } : {}),
     ...(compiledDocument.moduleMaterialization ? { moduleMaterialization: compiledDocument.moduleMaterialization } : {}),
+    ...(compiledDocument.moduleMaterialization?.calculationOnlyInstanceIds?.size?{calculationOnlyModuleIds:compiledDocument.moduleMaterialization.calculationOnlyInstanceIds}:{}),
     ...(sourceExecutionPositionByElementId ? { sourceExecutionPositionByElementId } : {}),
     ...(scalarExecutionPositionByElementId ? { scalarExecutionPositionByElementId } : {}),
     ...(compiledJoinPathSlotsByElementId.size ? { compiledJoinPathSlotsByElementId } : {}),
