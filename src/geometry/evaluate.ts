@@ -3882,6 +3882,8 @@ export const evaluateElements = (
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
         const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
+          ...(moduleDemand&&immutableForGroupPlan?.carries.length ? {beforeCarryCommit:(ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>
+            moduleDemand.carryFrameReceipt(sourceForGroup.id,ordinal,evaluate)}:{}),
           frameDemands:moduleDemand?.frameDemands((sourceElement??element).id)??moduleDemand?.nestedFrameDemands((sourceElement??element).id,
             ancestorOccurrencePath,forGroupGeneratedRows,iterationValues.length),
           ...(frameInputs && options.typedDependencyGraph ? {

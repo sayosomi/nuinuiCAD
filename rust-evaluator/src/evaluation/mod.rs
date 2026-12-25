@@ -6423,6 +6423,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         &mut state,
                     )
                     .expect("validated forGroup scheduler must not mutate an iteration binding");
+                // A real frame discovered a recurrence controller. Do not
+                // publish partial carry state. Re-enter the existing scheduler
+                // once the selected prerequisites have joined demand.
+                if outcome == ForGroupExecutionRunOutcome::Stopped
+                    && module_demand_execution
+                        .as_ref()
+                        .is_some_and(|demand| demand.has_frame_receipts())
+                {
+                    pending_indices.insert(0, index);
+                    continue 'elements;
+                }
                 resolver.commit_for_group_environment(&environment);
                 if let Some(batch) = module_loop_inspection_batch.as_mut() {
                     if let Some(group) = runtime.sibling_inspection.take() {

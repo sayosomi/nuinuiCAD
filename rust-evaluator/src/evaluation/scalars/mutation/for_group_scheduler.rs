@@ -936,6 +936,7 @@ impl ScalarMutationResolver<'_> {
         branch_selections: &HashMap<String, String>,
         generated_owner: Option<(&str, &HashSet<ElementId>)>,
         frame_demands: Option<&HashMap<usize, HashSet<String>>>,
+        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
         mut execute_statement: F,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>
     where
@@ -1288,6 +1289,19 @@ impl ScalarMutationResolver<'_> {
                 }
             }
             if matches!(context.statement, ForGroupExecutionStatement::Exit { .. }) {
+                if let (Some(demand), Some(graph)) = (module_demand, dependency_graph) {
+                    let resolver = self.for_group_binding_resolver(environment);
+                    if demand.carry_frame_receipts(
+                        element_id,
+                        context.iteration_index,
+                        graph,
+                        branch_selections,
+                        &resolver,
+                        state,
+                    ) {
+                        return Ok(ForGroupExecutionRunOutcome::Stopped);
+                    }
+                }
                 self.commit_for_group_carries::<GRAPH_CARRY>(
                     &owner.owner_statement_id,
                     element_id,

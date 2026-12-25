@@ -679,6 +679,59 @@ impl ModuleDemandExecution {
             self.record_frame_selection(&owner, ordinal, controller, branch);
         }
     }
+    pub(super) fn has_frame_receipts(&self) -> bool {
+        !self.frame_receipts.borrow().is_empty()
+    }
+    pub(crate) fn carry_frame_receipts(
+        &self,
+        owner: &str,
+        ordinal: usize,
+        graph: &ConditionalDependencyGraph,
+        global: &HashMap<String, String>,
+        resolver: &dyn ScalarDocumentBindingResolver,
+        state: &EvaluationState,
+    ) -> bool {
+        let Some(bindings) = self.carry_bindings_by_owner.get(owner) else {
+            return false;
+        };
+        let Some(pending) = self
+            .pending_frame_controllers
+            .get(owner)
+            .and_then(|frames| frames.get(&ordinal))
+        else {
+            return false;
+        };
+        let facts = self.frame_branch_selections(owner, ordinal, global);
+        let mut defer = false;
+        for candidate in graph.controller_candidates(&facts) {
+            if !pending.contains(&candidate.controller_id)
+                || !bindings
+                    .iter()
+                    .any(|id| candidate.source_endpoint_id == format!("binding:{id}"))
+            {
+                continue;
+            }
+            let Some(expression) = candidate.expression else {
+                continue;
+            };
+            let evaluation = super::evaluate_scalar_expression_with_document_resolver(
+                expression, resolver, state,
+            );
+            if let ScalarEvaluation::Ok { value, r#type } = evaluation {
+                let branches = candidate.branches.iter().cloned().collect::<HashSet<_>>();
+                if let Some(branch) = super::branch_for_controller_value(&value, &r#type, &branches)
+                {
+                    let receipt = (owner.to_owned(), ordinal, candidate.controller_id, branch);
+                    let mut receipts = self.frame_receipts.borrow_mut();
+                    if !receipts.contains(&receipt) {
+                        receipts.push(receipt);
+                    }
+                    defer = true;
+                }
+            }
+        }
+        defer
+    }
     /// Late nested-frame control facts come from the existing generated
     /// iteration resolver. The document scheduler receives them after the
     /// current invocation and releases newly demanded external dependencies

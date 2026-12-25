@@ -111,6 +111,8 @@ export type ForGroupExecutionExecutionPlan = {
     frame: ForGroupExecutionFrame<ScalarEvaluation>,
     context: Omit<ForGroupExecutionExecutionContext, "statement">
   ) => void;
+  /** A runtime recurrence controller may request a selected dependency before committing. */
+  beforeCarryCommit?: (ordinal:number,evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>boolean;
   /** Called after the loop body's immutable carry snapshot has been committed. */
   onIterationComplete?: (
     frame: ForGroupExecutionFrame<ScalarEvaluation>,
@@ -751,6 +753,8 @@ export const createIncrementalLinearMutationEvaluator = (
                 ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
                 : value);
             }
+            if(plan.beforeCarryCommit?.(context.iterationIndex,expression=>evaluateFrameExpression(expression,
+              immutableCarryPlan.carries[0]?.nextSourceOrder??0,incomingBindings)))return "stopped";
             const nextValues = new Map<BindingId, ScalarEvaluation>();
             for (const carry of immutableCarryPlan.carries) {
         if(!moduleBindingIsDemanded(carry.bindingId))continue;
@@ -811,7 +815,7 @@ export const createIncrementalLinearMutationEvaluator = (
           prepareFrameInputs(`element:${context.statement.templateElementId}`, context.statement.sourceOrder, _frame);
         return executeStatement(context.statement, context);
       });
-      if (!outerEnvironment) {
+      if (!outerEnvironment && !(outcome==="stopped"&&plan.beforeCarryCommit)) {
         for (const [bindingId, value] of environment.finalValues()) currentByBindingId.set(bindingId, value);
       }
       return outcome;

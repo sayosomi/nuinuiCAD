@@ -228,6 +228,16 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     },
     expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
     pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),recordFrameSelection,registerCarryFrames,
+    carryFrameReceipt:(owner:ElementId,ordinal:number,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{
+      const bindings=carryBindingsByOwner.get(owner);if(!bindings)return false;
+      let changed=false;
+      for(const controller of pendingFrameControllers.get(owner)?.get(ordinal)??[]){
+        if(!controller.expression||!bindings.some(id=>controller.sourceEndpointId===`binding:${id}`))continue;
+        const value=evaluate(controller.expression),branch=value.status==="ok"?typedDependencyScalarControllerBranch(value,controller.branches):undefined;
+        if(branch&&recordFrameSelection(owner,ordinal,controller.controllerId,branch))changed=true;
+      }
+      return changed;
+    },
     isSparseTemplate:(id:ElementId)=>sparseElements.has(id),
     nestedFrameReceipts:(template:ElementId,path:readonly ForGroupGeneratedOccurrenceStep[],rows:readonly ForGroupGeneratedRow[],
       branches:ReadonlyMap<string,string>,evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation)=>{

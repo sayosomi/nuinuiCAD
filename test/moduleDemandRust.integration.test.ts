@@ -522,11 +522,11 @@ point Read=offset(from:I.Tip,dx:1,dy:2)`,true,true).doc;
 });
 
 
-it.each([false,true])("#2941 temporal scalar carry demands only its selected recurrence (%s)",async controlled=>{
+it.each(["plain","iteration","previous"])("#2941 temporal scalar carry demands only its selected recurrence (%s)",async controlled=>{
   const compiled=compileFreshCanonicalText(`nui 1
 module M(good:number,bad:number){
  for i in range(min:0,max:2,step:1) carry total:number=0 carry unused:number=bad {
-   next total=${controlled?"if(i>=0){total+good}else{total+bad}":"total+good"}
+   next total=${controlled==="iteration"?"if(i>=0){total+good}else{total+bad}":controlled==="previous"?"if(total>=0){total+good}else{total+bad}":"total+good"}
    next unused=unused+1
  }
  const Len:number=total
