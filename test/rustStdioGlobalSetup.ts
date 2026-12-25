@@ -74,6 +74,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickAuthoringConstruction.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickUnassignedSnippet.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/groupResponsibilityBaseline.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/sparseConversionHost.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/activityGateTransitionHost.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/namespaceCanvasHost.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionMutation.test.ts"),

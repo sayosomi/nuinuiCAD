@@ -79,7 +79,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
     undo: () => Promise<unknown>;
     redo: () => Promise<unknown>;
   }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library,
-  prepareSavedDependencies?: (dir: string) => Promise<void>, options?: { namespaceTransition?: true; nativeTransition?: true }) => {
+  prepareSavedDependencies?: (dir: string) => Promise<void>, options?: { namespaceTransition?: true; nativeTransition?: true; multipleReplacements?: true }) => {
     const dir = existingDirectory ?? realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
     const root = rootOnDisk ?? join(dir, "root.nui"), lib = join(dir, "lib.nui");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true, namespaceTransition: options?.namespaceTransition });
@@ -115,18 +115,29 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
         doc.version++;
         emitDocumentChange(doc, reason);
       };
+      const multipleReplacements = options?.multipleReplacements;
       editor.edit.mockImplementation(async (callback, options) => {
         expect(options).toEqual({undoStopBefore:true, undoStopAfter:true});
         editor.editBuilder.replace.mockClear();
         callback(editor.editBuilder);
-        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
-        const [range,text] = editor.editBuilder.replace.mock.calls[0]!;
-        const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
-        patches.push(edit);
+        const replacements = editor.editBuilder.replace.mock.calls;
+        if (multipleReplacements) expect(replacements.length).toBeGreaterThan(0);
+        else expect(replacements).toHaveLength(1);
+        const edits = replacements.map(([range,text]) => ({
+          from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text
+        })).sort((a,b) => b.from-a.from);
         const before = doc.getText();
+        let next = before;
+        let limit = before.length;
+        for (const edit of edits) {
+          expect(edit.to).toBeLessThanOrEqual(limit);
+          next = next.slice(0,edit.from) + edit.text + next.slice(edit.to);
+          limit = edit.from;
+        }
+        patches.push(...edits);
         undoStack.push(before);
         redoStack.length=0;
-        apply(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
+        apply(next);
         return true;
       });
       // Completed operands still take the ordinary editor command route.
