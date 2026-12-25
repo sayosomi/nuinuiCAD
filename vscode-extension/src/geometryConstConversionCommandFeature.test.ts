@@ -180,6 +180,39 @@ describe("geometry const conversion Source transaction", () => {
     } finally { state.feature.dispose(); }
   });
 
+  it.each(["current", "retired"] as const)("#3040 registered conversion transports the current frame once, %s",async mode=>{
+    const state=setup();
+    const beforeInput={elements:[]},afterInput={elements:[],evaluationLimitIndex:1};
+    const beforePayload={marker:"current"},afterPayload={marker:"fresh"};
+    let current=true;
+    const baseline=vi.fn((input:unknown)=>input===beforeInput?beforePayload:undefined);
+    const authority=state.readAuthority();
+    state.readAuthority.mockReturnValue({...authority,isCurrent:()=>current,currentNativeEvaluation:baseline});
+    state.transport.mockResolvedValue(afterPayload);
+    mocks.proof.mockImplementation(async(_plan,transport,isCurrent)=>{
+      expect(await transport(beforeInput)).toBe(beforePayload);
+      if(mode==="retired"){
+        current=false;
+        await expect(transport(afterInput)).rejects.toThrow("expired");
+        expect(isCurrent()).toBe(false);
+        return {status:"rejected",reason:"stale"};
+      }
+      expect(await transport(afterInput)).toBe(afterPayload);
+      return {status:"proven"};
+    });
+    try{
+      await state.execute();
+      expect(baseline).toHaveBeenCalledTimes(mode==="current"?2:1);
+      if(mode==="current"){
+        expect(state.transport).toHaveBeenCalledExactlyOnceWith(afterInput);
+        expect(state.edit).toHaveBeenCalledOnce();
+      }else{
+        expect(state.transport).not.toHaveBeenCalled();
+        expect(state.edit).not.toHaveBeenCalled();
+      }
+    }finally{state.feature.dispose();}
+  });
+
   it("preserves CRLF print and SVG settings when applying the existing single-unit edit", async () => {
     const original = [
       "nui 1", "point Subject = coordinate(x: 3, y: 4)", "layer Ink", "group PatternPrint=Pattern::*", "namespace Pattern {",

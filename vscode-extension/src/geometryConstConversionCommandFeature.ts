@@ -182,8 +182,12 @@ export const registerVscodeGeometryConstConversionFeature = ({
         );
         if (result.status !== "candidate") return await saved() ? coreNotice(direction, ja, result) : staleNotice(ja, changed());
         const exactTransport: RustEvaluationTransport = authority.currentNativeEvaluation
-          ? input => Promise.resolve(current() ? authority.currentNativeEvaluation?.(input) : undefined)
-              .then(payload => payload ?? transport(input))
+          ? async input => {
+              if(!current())throw Error("Source conversion expired");
+              const payload=authority.currentNativeEvaluation?.(input);
+              if(!current())throw Error("Source conversion expired");
+              return payload??transport(input);
+            }
           : transport;
         const proof = await proveGeometryConstConversion(result.change, exactTransport, current);
         if (proof.status !== "proven") {
