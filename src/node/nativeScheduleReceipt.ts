@@ -17,8 +17,14 @@ type LoopEnter = {kind:"loopEnter";invocationId:number;templateForGroupId:string
   ancestorOccurrencePath:ForGroupGeneratedOccurrenceStep[];iterationBindingId:string;source:NativeIterationSource;
   members:{ordinal:number;variableValue:number;value:NativeMemberValue}[]};
 type LoopExit = {kind:"loopExit";invocationId:number;completed:boolean};
-export type NativeScheduleEvent = LoopEnter|LoopExit;
-export type NativeScheduleReceipt = {schemaVersion:1;status:"complete"|"overflow"|"incomplete";coverage:["loopInvocation"];events:NativeScheduleEvent[]};
+type FrameEnter={kind:"frameEnter";invocationId:number;ordinal:number};
+type FrameExit={kind:"frameExit";invocationId:number;ordinal:number;completed:boolean};
+type Version={kind:"bindingVersion";invocationId:number;ordinal:number;version:{versionId:string;statementId:string;bindingId:string;status:"executed"|"poisoned"|"inactive-control"|"skipped-control";evaluation?:ScalarEvaluation}};
+type ScalarCarrySeed={kind:"scalarCarrySeed";invocationId:number;ownerStatementId:string;values:{bindingId:string;evaluation:ScalarEvaluation}[]};
+type ScalarCarryCommit={kind:"scalarCarryCommit";invocationId:number;ordinal:number;ownerStatementId:string;values:{bindingId:string;evaluation:ScalarEvaluation}[]};
+export type NativeScheduleEvent = LoopEnter|LoopExit|FrameEnter|FrameExit|Version|ScalarCarrySeed|ScalarCarryCommit;
+export type NativeScheduleReceipt = {schemaVersion:1;status:"complete"|"overflow"|"incomplete";
+  coverage:["loopInvocation"]|["loopInvocation","iterationFrame","scalarVersion","scalarCarry"];events:NativeScheduleEvent[]};
 
 const record=(value:unknown):Record<string,unknown>|undefined=>value&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 const keys=(row:Record<string,unknown>,required:readonly string[],optional:readonly string[]=[])=>
@@ -42,6 +48,13 @@ const occurrence=(value:unknown)=>{
     id(row.sourceStatementId)&&path(row.instancePath)&&(row.mappedMemberIndex===undefined||index(row.mappedMemberIndex))&&
     (row.runtimeGeneration===undefined||index(row.runtimeGeneration));
 };
+const scalarEvaluation=(value:unknown)=>{try{parseScalarEvaluationJson(value);return true;}catch{return false;}};
+const carryValues=(value:unknown)=>{
+  if(!Array.isArray(value)||!value.length)return false;
+  const ids=new Set<string>();
+  return value.every(item=>{const row=record(item);if(!row||!keys(row,["bindingId","evaluation"])||!id(row.bindingId)||
+    ids.has(row.bindingId)||!scalarEvaluation(row.evaluation))return false;ids.add(row.bindingId);return true;});
+};
 const memberValue=(value:unknown):boolean=>{
   const row=record(value);if(!row)return false;
   if(row.kind==="scalar"){
@@ -63,13 +76,51 @@ const memberValue=(value:unknown):boolean=>{
 export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|undefined=>{
   if(!isRuntimePublicationData(value,false))return undefined;
   const root=record(value);if(!root||!keys(root,["schemaVersion","status","coverage","events"])||root.schemaVersion!==1||
-    !["complete","overflow","incomplete"].includes(String(root.status))||!equalFinite(root.coverage,["loopInvocation"])||
-    !Array.isArray(root.events)||root.events.length>100_000)return undefined;
-  const stack:LoopEnter[]=[],seen=new Set<string>();let totalMembers=0;
+    !["complete","overflow","incomplete"].includes(String(root.status))||!Array.isArray(root.events)||root.events.length>100_000)return undefined;
+  const frames=equalFinite(root.coverage,["loopInvocation","iterationFrame","scalarVersion","scalarCarry"]);
+  if(!frames&&!equalFinite(root.coverage,["loopInvocation"]))return undefined;
+  type Open={enter:LoopEnter;next:number;active?:number;failed:boolean;seedOwner?:string;committed:boolean;versions:Set<string>};
+  const stack:Open[]=[],seen=new Set<string>();let totalMembers=0;
   for(const [eventIndex,event] of root.events.entries()){
     const row=record(event);if(!row)return undefined;
+    const open=stack.at(-1);
     if(row.kind==="loopExit"){
-      if(!keys(row,["kind","invocationId","completed"])||!index(row.invocationId)||typeof row.completed!=="boolean"||stack.pop()?.invocationId!==row.invocationId)return undefined;
+      if(!keys(row,["kind","invocationId","completed"])||!index(row.invocationId)||typeof row.completed!=="boolean"||
+         !open||open.enter.invocationId!==row.invocationId||frames&&(open.active!==undefined||row.completed&&(open.failed||open.next!==open.enter.members.length)))return undefined;
+      stack.pop();continue;
+    }
+    if(row.kind==="frameEnter"||row.kind==="frameExit"){
+      if(!frames||!open||row.invocationId!==open.enter.invocationId||!index(row.ordinal))return undefined;
+      if(row.kind==="frameEnter"){
+        if(!keys(row,["kind","invocationId","ordinal"])||open.active!==undefined||open.failed||row.ordinal!==open.next||row.ordinal>=open.enter.members.length)return undefined;
+        open.active=row.ordinal;open.committed=false;open.versions.clear();
+      }else{
+        if(!keys(row,["kind","invocationId","ordinal","completed"])||row.ordinal!==open.active||typeof row.completed!=="boolean")return undefined;
+        open.active=undefined;open.next++;open.failed=!row.completed;
+      }
+      continue;
+    }
+    if(row.kind==="bindingVersion"){
+      const version=record(row.version);
+      if(!frames||!open||row.invocationId!==open.enter.invocationId||!index(row.ordinal)||row.ordinal!==open.active||
+        !keys(row,["kind","invocationId","ordinal","version"])||!version||
+        !keys(version,["versionId","statementId","bindingId","status"],["evaluation"])||!id(version.versionId)||!id(version.statementId)||!id(version.bindingId)||
+        open.versions.has(version.versionId)||!["executed","poisoned","inactive-control","skipped-control"].includes(String(version.status)))return undefined;
+      const needsValue=version.status==="executed"||version.status==="poisoned";
+      if(needsValue!==Object.hasOwn(version,"evaluation")||needsValue&&!scalarEvaluation(version.evaluation))return undefined;
+      if(needsValue&&record(version.evaluation)?.status!==(version.status==="executed"?"ok":"error"))return undefined;
+      open.versions.add(version.versionId);continue;
+    }
+    if(row.kind==="scalarCarrySeed"||row.kind==="scalarCarryCommit"){
+      if(!frames||!open||row.invocationId!==open.enter.invocationId||!id(row.ownerStatementId)||!carryValues(row.values))return undefined;
+      if(row.kind==="scalarCarrySeed"){
+        if(!keys(row,["kind","invocationId","ownerStatementId","values"])||open.active!==undefined||open.next!==0||open.seedOwner)return undefined;
+        open.seedOwner=row.ownerStatementId;
+      }else{
+        if(!keys(row,["kind","invocationId","ordinal","ownerStatementId","values"])||!index(row.ordinal)||row.ordinal!==open.active||open.committed||
+          open.seedOwner!==row.ownerStatementId)return undefined;
+        open.committed=true;
+      }
       continue;
     }
     if(row.kind!=="loopEnter"||!keys(row,["kind","invocationId","templateForGroupId","runtimeForGroupId","ancestorOccurrencePath","iterationBindingId","source","members"])||
@@ -77,8 +128,8 @@ export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|un
       !Array.isArray(row.ancestorOccurrencePath)||!Array.isArray(row.members))return undefined;
     for(const step of row.ancestorOccurrencePath){const part=record(step);if(!part||!keys(part,["templateForGroupId","iterationIndex"])||!id(part.templateForGroupId)||!index(part.iterationIndex))return undefined;}
     const parent=stack.at(-1),ancestry=row.ancestorOccurrencePath as ForGroupGeneratedOccurrenceStep[];
-    if(parent){const tail=ancestry.at(-1);if(!tail||!equalFinite(ancestry.slice(0,-1),parent.ancestorOccurrencePath)||
-      tail.templateForGroupId!==parent.templateForGroupId||tail.iterationIndex>=parent.members.length)return undefined;}
+    if(parent){const tail=ancestry.at(-1);if(!tail||!equalFinite(ancestry.slice(0,-1),parent.enter.ancestorOccurrencePath)||
+      tail.templateForGroupId!==parent.enter.templateForGroupId||tail.iterationIndex>=parent.enter.members.length||frames&&parent.active!==tail.iterationIndex)return undefined;}
     else if(ancestry.length)return undefined;
     if(seen.has(row.runtimeForGroupId))return undefined;seen.add(row.runtimeForGroupId);
     totalMembers+=row.members.length;if(totalMembers>100_000)return undefined;
@@ -96,7 +147,7 @@ export const parseNativeScheduleReceipt=(value:unknown):NativeScheduleReceipt|un
       const item=record(member);if(!item||!keys(item,["ordinal","variableValue","value"])||item.ordinal!==ordinal||
         !finite(item.variableValue)||item.variableValue!==expected[ordinal]||!memberValue(item.value))return undefined;
     }
-    stack.push(row as unknown as LoopEnter);
+    stack.push({enter:row as unknown as LoopEnter,next:0,failed:false,committed:false,versions:new Set()});
   }
   if(root.status==="complete"&&stack.length)return undefined;
   return value as NativeScheduleReceipt;

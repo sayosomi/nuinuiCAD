@@ -228,6 +228,9 @@ impl<'a> GenericForGroupRuntime<'a> {
             None
         };
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            if let Some(journal) = state.schedule_journal.as_mut() {
+                journal.begin_iteration(iteration_index);
+            }
             if let (Some(resolver), Some(alias)) =
                 (mutation_resolver.as_mut(), whole_record_alias.as_ref())
             {
@@ -425,6 +428,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                         local_loop_inspection::Route::Generic,
                     );
                 }
+            }
+            if let Some(journal) = state.schedule_journal.as_mut() {
+                journal.end_iteration(true);
             }
         }
         if observing != local_loop_inspection::Observation::None {

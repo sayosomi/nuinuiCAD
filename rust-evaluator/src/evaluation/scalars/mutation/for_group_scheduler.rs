@@ -263,6 +263,7 @@ impl ScalarMutationResolver<'_> {
         state: &mut EvaluationState,
         _current_source_order: f64,
     ) -> Result<(), ForGroupExecutionError> {
+        let mut seed_receipt = state.schedule_journal.is_some().then(Vec::new);
         for carry in self.immutable_carries_for(owner_statement_id) {
             let initial = self.evaluate_for_group(
                 &carry.initializer,
@@ -272,7 +273,13 @@ impl ScalarMutationResolver<'_> {
                 environment,
                 state,
             );
+            if let Some(values) = seed_receipt.as_mut() {
+                values.push(json!({"bindingId":carry.binding_id,"evaluation":scalar_evaluation_json(&initial)}));
+            }
             environment.seed(&carry.binding_id, initial)?;
+        }
+        if let (Some(journal), Some(values)) = (state.schedule_journal.as_mut(), seed_receipt) {
+            journal.scalar_carry(true, owner_statement_id, values);
         }
         let plan = self.program.immutable_for_groups.get(owner_statement_id);
         if let Some(plan) = plan {
@@ -358,8 +365,15 @@ impl ScalarMutationResolver<'_> {
             .into_iter()
             .map(|(binding_id, value)| (binding_id, scalar_evaluation_for_loop_read(value)))
             .collect::<HashMap<_, _>>();
+        let commit_receipt = state.schedule_journal.is_some().then(|| {
+            next_values.iter().map(|(binding_id,value)|
+            json!({"bindingId":binding_id,"evaluation":scalar_evaluation_json(value)})).collect()
+        });
         for (binding_id, value) in next_values {
             environment.commit(&binding_id, value)?;
+        }
+        if let (Some(journal), Some(values)) = (state.schedule_journal.as_mut(), commit_receipt) {
+            journal.scalar_carry(false, owner_statement_id, values);
         }
         let Some(plan) = self.program.immutable_for_groups.get(owner_statement_id) else {
             return Ok(());
@@ -1019,6 +1033,9 @@ impl ScalarMutationResolver<'_> {
             }
             if active_iteration != Some(context.iteration_index) {
                 active_iteration = Some(context.iteration_index);
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.begin_iteration(context.iteration_index);
+                }
                 if let Some(alias) = &owner.whole_record_alias {
                     self.set_whole_record_iteration(
                         alias,
@@ -1184,7 +1201,17 @@ impl ScalarMutationResolver<'_> {
                     }
                 }
             }
-            execute_statement(self, environment, context, state)
+            let at_exit = matches!(context.statement, ForGroupExecutionStatement::Exit { .. });
+            let outcome = execute_statement(self, environment, context, state);
+            if at_exit {
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.end_iteration(matches!(
+                        &outcome,
+                        Ok(ForGroupExecutionRunOutcome::Completed)
+                    ));
+                }
+            }
+            outcome
         });
         if let Some((binding_id, previous, previous_none)) = previous_geometry_binder.take() {
             state.geometry_value_binders.remove(&binding_id);
@@ -1260,12 +1287,11 @@ impl ScalarMutationResolver<'_> {
     ) -> Result<(), ForGroupExecutionError> {
         let version = &self.program.versions[version_index];
         if !self.for_group_control_active(version) {
-            self.record_history(json!({
-                "versionId": version.version_id,
-                "statementId": version.statement_id,
-                "bindingId": version.binding_id,
-                "status": "inactive-control"
-            }));
+            let entry = json!({"versionId":version.version_id,"statementId":version.statement_id,"bindingId":version.binding_id,"status":"inactive-control"});
+            if let Some(journal) = state.schedule_journal.as_mut() {
+                journal.binding_version(entry.clone());
+            }
+            self.record_history(entry);
             return Ok(());
         }
         let mut local_probe = None;
@@ -1307,13 +1333,17 @@ impl ScalarMutationResolver<'_> {
         if let (Some(request), Some(probe)) = (state.local_loop_inspection.as_mut(), local_probe) {
             request.set_ordered_probe(probe);
         }
-        self.record_history(json!({
+        let entry = json!({
             "versionId": version_id,
             "statementId": statement_id,
             "bindingId": binding_id,
             "status": if matches!(evaluation, ScalarEvaluation::Error { .. }) { "poisoned" } else { "executed" },
             "evaluation": scalar_evaluation_json(&evaluation)
-        }));
+        });
+        if let Some(journal) = state.schedule_journal.as_mut() {
+            journal.binding_version(entry.clone());
+        }
+        self.record_history(entry);
         Ok(())
     }
 

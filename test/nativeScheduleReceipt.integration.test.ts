@@ -25,7 +25,7 @@ it("#3046 emits exact invocation evidence only in the opted-in native envelope",
     expect(explicit.verifyWireReceipt(receipt,input,invocation)).toEqual({status:"correlated-native-response"});
     const journal=receipt.scheduleReceipt!;
     expect(journal.status).toBe("complete");
-    expect(journal.coverage).toEqual(["loopInvocation"]);
+    expect(journal.coverage).toEqual(["loopInvocation","iterationFrame","scalarVersion","scalarCarry"]);
     const enters=journal.events.filter(event=>event.kind==="loopEnter");
     expect(enters.map(row=>row.members.map(member=>member.variableValue))).toEqual([[0,1,2],[0],[0,1],[0,1,2]]);
     expect(enters.map(row=>row.ancestorOccurrencePath.length)).toEqual([0,1,1,1]);
@@ -92,5 +92,23 @@ it("#3046 does not turn an unavailable geometry collection member into explicit 
     if(entry?.kind!=="loopEnter")throw Error("missing native invocation");
     expect(entry.members.map(member=>member.value.kind)).toEqual(["drawable","explicitNone","unavailable"]);
     expect((receipt.payload as EvaluationPayload).errors.length).toBeGreaterThan(0);
+  }finally{process.dispose();}
+});
+
+it("#3046 records each ordered frame, local binding version and simultaneous scalar carry commit",async()=>{
+  const input=inputFor(["nui 1","for i in range(min:1,max:3,step:1) carry sum:number=0 {",
+    " const K:number=sum+i"," point P=coordinate(x:K,y:i)"," next sum=K","}"].join("\n"));
+  const process=new RustEvaluationProcess(nativePath(),{scheduleReceipt:true});
+  try{
+    const receipt=await process.requestWithWireReceipt(input,{}),events=receipt.scheduleReceipt!.events;
+    expect((receipt.payload as EvaluationPayload).errors).toEqual([]);
+    expect(events.filter(row=>row.kind==="frameEnter").map(row=>row.ordinal)).toEqual([0,1,2]);
+    expect(events.filter(row=>row.kind==="frameExit").map(row=>[row.ordinal,row.completed])).toEqual([[0,true],[1,true],[2,true]]);
+    const versions=events.filter(row=>row.kind==="bindingVersion");
+    expect(versions.map(row=>row.ordinal)).toEqual([0,1,2]);
+    expect(versions.map(row=>row.version.evaluation)).toEqual([1,3,6].map(value=>({status:"ok",type:{kind:"number"},value:{kind:"number",value}})));
+    expect(events.find(row=>row.kind==="scalarCarrySeed")).toMatchObject({values:[{evaluation:{value:{value:0}}}]});
+    const commits=events.filter(row=>row.kind==="scalarCarryCommit");
+    expect(commits.map(row=>row.values.map(value=>value.evaluation))).toEqual([1,3,6].map(value=>[{status:"ok",type:{kind:"number"},value:{kind:"number",value}}]));
   }finally{process.dispose();}
 });

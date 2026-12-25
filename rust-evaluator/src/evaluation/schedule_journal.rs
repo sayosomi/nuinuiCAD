@@ -51,6 +51,31 @@ enum ScheduleEvent {
         invocation_id: usize,
         completed: bool,
     },
+    FrameEnter {
+        invocation_id: usize,
+        ordinal: usize,
+    },
+    FrameExit {
+        invocation_id: usize,
+        ordinal: usize,
+        completed: bool,
+    },
+    BindingVersion {
+        invocation_id: usize,
+        ordinal: usize,
+        version: Value,
+    },
+    ScalarCarrySeed {
+        invocation_id: usize,
+        owner_statement_id: String,
+        values: Vec<Value>,
+    },
+    ScalarCarryCommit {
+        invocation_id: usize,
+        ordinal: usize,
+        owner_statement_id: String,
+        values: Vec<Value>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -171,9 +196,16 @@ fn member_value(
 /// Internal owner only. An invocation is admitted once per actual runtime
 /// call (including an empty collection), not inferred from generated rows.
 #[derive(Debug)]
+struct OpenInvocation {
+    id: usize,
+    count: usize,
+    next: usize,
+    active: Option<usize>,
+}
+#[derive(Debug)]
 pub(crate) struct ScheduleJournal {
     events: Vec<ScheduleEvent>,
-    open: Vec<usize>,
+    open: Vec<OpenInvocation>,
     members: usize,
     status: ReceiptStatus,
 }
@@ -256,8 +288,118 @@ impl ScheduleJournal {
             source,
             members,
         });
-        self.open.push(invocation_id);
+        self.open.push(OpenInvocation {
+            id: invocation_id,
+            count,
+            next: 0,
+            active: None,
+        });
         Some(invocation_id)
+    }
+
+    fn push_event(&mut self, event: ScheduleEvent) {
+        if self.status != ReceiptStatus::Complete {
+            return;
+        }
+        if self.events.len() >= MAX_EVENTS {
+            self.status = ReceiptStatus::Overflow;
+            return;
+        }
+        self.events.push(event);
+    }
+
+    pub(crate) fn begin_iteration(&mut self, ordinal: usize) {
+        if self.status != ReceiptStatus::Complete {
+            return;
+        }
+        let Some(open) = self.open.last_mut() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        if open.active.is_some() || ordinal != open.next || ordinal >= open.count {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        }
+        open.active = Some(ordinal);
+        let invocation_id = open.id;
+        self.push_event(ScheduleEvent::FrameEnter {
+            invocation_id,
+            ordinal,
+        });
+    }
+
+    pub(crate) fn end_iteration(&mut self, completed: bool) {
+        if self.status != ReceiptStatus::Complete {
+            return;
+        }
+        let Some(open) = self.open.last_mut() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        let Some(ordinal) = open.active.take() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        open.next += 1;
+        let invocation_id = open.id;
+        self.push_event(ScheduleEvent::FrameExit {
+            invocation_id,
+            ordinal,
+            completed,
+        });
+    }
+
+    pub(crate) fn binding_version(&mut self, version: Value) {
+        if self.status != ReceiptStatus::Complete {
+            return;
+        }
+        let Some((invocation_id, ordinal)) = self
+            .open
+            .last()
+            .and_then(|open| open.active.map(|ordinal| (open.id, ordinal)))
+        else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        self.push_event(ScheduleEvent::BindingVersion {
+            invocation_id,
+            ordinal,
+            version,
+        });
+    }
+
+    pub(crate) fn scalar_carry(
+        &mut self,
+        seed: bool,
+        owner_statement_id: &str,
+        values: Vec<Value>,
+    ) {
+        if self.status != ReceiptStatus::Complete || values.is_empty() {
+            return;
+        }
+        let Some(open) = self.open.last() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        let invocation_id = open.id;
+        let event = match (seed, open.active) {
+            (true, None) => ScheduleEvent::ScalarCarrySeed {
+                invocation_id,
+                owner_statement_id: owner_statement_id.to_owned(),
+                values,
+            },
+            (false, Some(ordinal)) => ScheduleEvent::ScalarCarryCommit {
+                invocation_id,
+                ordinal,
+                owner_statement_id: owner_statement_id.to_owned(),
+                values,
+            },
+            _ => {
+                self.status = ReceiptStatus::Incomplete;
+                return;
+            }
+        };
+        self.push_event(event);
     }
 
     pub(crate) fn exit_loop(&mut self, invocation_id: Option<usize>, completed: bool) {
@@ -267,15 +409,22 @@ impl ScheduleJournal {
         if self.status != ReceiptStatus::Complete {
             return;
         }
-        if self.open.pop() != Some(invocation_id) {
+        if self.open.last().is_some_and(|open| open.active.is_some()) {
+            if completed {
+                self.status = ReceiptStatus::Incomplete;
+                return;
+            }
+            self.end_iteration(false);
+        }
+        let Some(open) = self.open.pop() else {
+            self.status = ReceiptStatus::Incomplete;
+            return;
+        };
+        if open.id != invocation_id || completed && open.next != open.count {
             self.status = ReceiptStatus::Incomplete;
             return;
         }
-        if self.events.len() >= MAX_EVENTS {
-            self.status = ReceiptStatus::Overflow;
-            return;
-        }
-        self.events.push(ScheduleEvent::LoopExit {
+        self.push_event(ScheduleEvent::LoopExit {
             invocation_id,
             completed,
         });
@@ -288,7 +437,12 @@ impl ScheduleJournal {
         NativeScheduleReceipt {
             schema_version: 1,
             status: self.status,
-            coverage: vec!["loopInvocation"],
+            coverage: vec![
+                "loopInvocation",
+                "iterationFrame",
+                "scalarVersion",
+                "scalarCarry",
+            ],
             events: self.events,
         }
     }
