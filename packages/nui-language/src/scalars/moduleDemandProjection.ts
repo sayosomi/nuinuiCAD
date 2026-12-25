@@ -111,44 +111,61 @@ export const projectModuleDemand = (
   const generatedIndex=(edge:TypedDependencyEdge,request:ModuleGeneratedOccurrenceDemand):ModuleDemandIndex=>({
     id:encodeIdentityTuple([typedDependencyEndpointId(edge.from),request.templateElementId,...request.stagePath,
       String(request.index.span.start),String(request.index.span.end)]),
-    collectionValueId:request.templateElementId,expression:request.index
+    sourceEndpointId:typedDependencyEndpointId(edge.from),expression:request.index,
+    target:{kind:"generated",templateElementId:request.templateElementId,stagePath:request.stagePath}
   });
-  const compilerSelectors=new Set(graph.edges.flatMap(edge=>[
-    ...(edge.demandIndexAlternatives?.flatMap(alternative=>alternative.map(requirement=>requirement.selector.id))??[]),
-    ...(edge.generatedOccurrenceDemands?.filter(request=>request.index.kind!=="numberLiteral").map(request=>generatedIndex(edge,request).id)??[])
-  ]));
-  for(const [selectorId,index] of indexSelections)
-    if(!compilerSelectors.has(selectorId)||!Number.isSafeInteger(index)||index<0)return {status:"unproved-index",selectorId};
+  if(indexSelections.size){
+    const compilerSelectors=new Map(graph.edges.flatMap(edge=>[
+      ...(edge.demandIndexAlternatives?.flatMap(alternative=>alternative.map(requirement=>[requirement.selector.id,requirement.selector] as const))??[]),
+      ...(edge.generatedOccurrenceDemands?.filter(request=>request.index.kind!=="numberLiteral").map(request=>{
+        const selector=generatedIndex(edge,request);return [selector.id,selector] as const;
+      })??[])
+    ]));
+    for(const [selectorId,index] of indexSelections){
+      const selector=compilerSelectors.get(selectorId);
+      if(!selector||!Number.isSafeInteger(index)||index<0||
+        (selector.target.kind==="collection"&&selector.target.length!==null&&index>=selector.target.length))
+        return {status:"unproved-index",selectorId};
+    }
+  }
   const demandedSeeds=new Set(seeds);
   const decide=(edge:TypedDependencyEdge):"follow"|"skip"|"reject"=>{
     const isSparseCompletion = sparseCompletion(edge,sparse,sparseMembers);
-    if (!typedDependencyEdgeIsActive(edge,branchSelections)) {
-      // Only the first unresolved guard on an otherwise active prefix is
-      // eligible for controller evaluation. Inactive branches are never
-      // requested as a side effect of examining their dependencies.
-      const guards=edge.activation?.guards??[];
-      const impossible=guards.some(guard=>guard.staticSelection==="unselected"||
-        (guard.staticSelection!=="selected"&&branchSelections.has(guard.controllerId)&&
-          branchSelections.get(guard.controllerId)!==guard.branch));
-      if (!isSparseCompletion&&!impossible) for (const guard of guards) {
-        if (guard.staticSelection === "selected") continue;
-        if (!branchSelections.has(guard.controllerId)) { unresolved.add(guard.controllerId); break; }
-      }
+    if(isSparseCompletion){
+      if(!typedDependencyEdgeIsActive(edge,branchSelections))return "skip";
+      if(edge.reason)return "reject";
+      if(edge.moduleCompletion==="snapshot-reader")completionWaits.push(edge);
       return "skip";
     }
-    if (!isSparseCompletion && edge.demandIndexAlternatives) {
-      const candidates=edge.demandIndexAlternatives.filter(alternative=>alternative.every(({selector,ordinal})=>
-        selectedOrdinal(selector)===undefined||ordinal===undefined||selectedOrdinal(selector)===ordinal));
-      if(!candidates.some(alternative=>alternative.every(({selector})=>selectedOrdinal(selector)!==undefined))) {
-        for(const alternative of candidates) {
-          const next=alternative.find(({selector})=>selectedOrdinal(selector)===undefined);
-          if(next)pendingIndices.set(next.selector.id,next.selector);
+    const guards=edge.requiredness==="conditional"?edge.activation?.guards??[]:[];
+    if(guards.some(guard=>guard.staticSelection==="unselected"||
+      (guard.staticSelection!=="selected"&&branchSelections.has(guard.controllerId)&&branchSelections.get(guard.controllerId)!==guard.branch)))
+      return "skip";
+    // Index requests and controllers share the same ordered activation path.
+    // A mapped member must establish its frame before its inner controller;
+    // an unselected outer branch never even requests that member's index.
+    const localIndices=new Map<string,ModuleDemandIndex>(),localControllers=new Set<string>();
+    let follows=false;
+    for(const alternative of edge.demandIndexAlternatives??[[]]){
+      if(alternative.some(({selector,ordinal})=>selectedOrdinal(selector)!==undefined&&ordinal!==undefined&&selectedOrdinal(selector)!==ordinal))continue;
+      let pending=false;
+      for(let position=0;position<=guards.length;position++){
+        const next=alternative.find(requirement=>(requirement.afterGuardCount??guards.length)<=position&&selectedOrdinal(requirement.selector)===undefined);
+        if(next){localIndices.set(next.selector.id,next.selector);pending=true;break;}
+        const guard=guards[position];
+        if(guard&&guard.staticSelection!=="selected"&&!branchSelections.has(guard.controllerId)){
+          localControllers.add(guard.controllerId);pending=true;break;
         }
-        return "skip";
       }
+      if(!pending){follows=true;break;}
+    }
+    if(!follows){
+      for(const [id,selector] of localIndices)pendingIndices.set(id,selector);
+      for(const controllerId of localControllers)unresolved.add(controllerId);
+      return "skip";
     }
     if (edge.reason) return "reject";
-    if (!isSparseCompletion) {
+    {
       for(const request of edge.generatedOccurrenceDemands??[]) {
         if(request.requirements?.some(({selector,ordinal})=>selectedOrdinal(selector)===undefined||
           (ordinal!==undefined&&selectedOrdinal(selector)!==ordinal)))continue;
@@ -161,8 +178,6 @@ export const projectModuleDemand = (
       }
       return "follow";
     }
-    if (edge.moduleCompletion === "snapshot-reader") completionWaits.push(edge);
-    return "skip";
   };
   let walk=walkTypedDependencyPrerequisites(graph,[...demandedSeeds],decide);
   // Selected generated templates join the same canonical stage graph. The

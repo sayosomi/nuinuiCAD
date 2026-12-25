@@ -104,10 +104,19 @@ export type ModuleCompletionDependency = "snapshot-member" | "snapshot-reader" |
  * these alternatives. A missing requirement means an unconditional read. */
 export type ModuleDemandIndex = {
   id: string;
-  collectionValueId: string;
+  sourceEndpointId: string;
   expression: TypedScalarExpression;
+  target: {kind:"collection";valueId:string;length:number|null} |
+    {kind:"generated";templateElementId:ElementId;stagePath:readonly string[]};
 };
-export type ModuleDemandIndexRequirement = { selector: ModuleDemandIndex; ordinal?: number };
+export type ModuleDemandIndexRequirement = {
+  selector: ModuleDemandIndex;
+  ordinal?: number;
+  /** A map frame must be selected before its own controller is evaluated,
+   * after any controlling outer collection branches. Other member reads
+   * default to checking the complete existing activation guard chain. */
+  afterGuardCount?:number;
+};
 export type ModuleGeneratedOccurrenceDemand = {
   templateElementId: ElementId;
   stagePath: readonly string[];
@@ -318,6 +327,23 @@ const scopeActivationToSource = (
 
 type CollectionExpressionProjection = (expression: TypedScalarExpression, activation?: TypedDependencyActivation) => void;
 
+const replaceScalarBindingReference=(expression:TypedScalarExpression,bindingId:BindingId,replacement:TypedScalarExpression):TypedScalarExpression=>{
+  const replace=(node:TypedScalarExpression):TypedScalarExpression=>{
+        switch (node.kind) {
+          case "reference": return node.bindingId === bindingId ? replacement : node;
+          case "unary": return { ...node, operand: replace(node.operand) };
+          case "binary": return { ...node, left: replace(node.left), right: replace(node.right) };
+          case "group": return { ...node, expression: replace(node.expression) };
+          case "valueIf": return { ...node, condition: replace(node.condition), thenBranch: replace(node.thenBranch), elseBranch: replace(node.elseBranch) };
+          case "valueMatch": return { ...node, scrutinee: replace(node.scrutinee), arms: node.arms.map(arm => ({ ...arm, expression: replace(arm.expression) })) };
+          case "collectionIndex": return { ...node, index: replace(node.index) };
+          case "call": return { ...node, args: node.args.map(arg => arg.kind === "scalar" ? { ...arg, expression: replace(arg.expression) } : arg) };
+          default: return node;
+        }
+      };
+  return replace(expression);
+};
+
 export const referencesIn = (
   expression: TypedScalarExpression,
   collections: ReadonlyMap<string, ScalarProgramCollection> = new Map(),
@@ -446,20 +472,7 @@ const referencesInSelectedCollections = (
       const binder: TypedScalarExpression = { kind: "collectionIndex", span: index.span, nameSpan: index.span,
         name: value.sourceValueId, collectionValueId: value.sourceValueId, collectionLength: null,
         targetSourceOrder: value.sourceOrder, index, type: value.sourceElementType };
-      const replace = (node: TypedScalarExpression): TypedScalarExpression => {
-        switch (node.kind) {
-          case "reference": return node.bindingId === value.binderId ? binder : node;
-          case "unary": return { ...node, operand: replace(node.operand) };
-          case "binary": return { ...node, left: replace(node.left), right: replace(node.right) };
-          case "group": return { ...node, expression: replace(node.expression) };
-          case "valueIf": return { ...node, condition: replace(node.condition), thenBranch: replace(node.thenBranch), elseBranch: replace(node.elseBranch) };
-          case "valueMatch": return { ...node, scrutinee: replace(node.scrutinee), arms: node.arms.map(arm => ({ ...arm, expression: replace(arm.expression) })) };
-          case "collectionIndex": return { ...node, index: replace(node.index) };
-          case "call": return { ...node, args: node.args.map(arg => arg.kind === "scalar" ? { ...arg, expression: replace(arg.expression) } : arg) };
-          default: return node;
-        }
-      };
-      const body = replace(value.body);
+      const body = replaceScalarBindingReference(value.body,value.binderId,binder);
       // Scalar expression members are represented as a map over a fixed
       // literal ordinal source. Use the same chosen branch/member, not a
       // second collection traversal or an evaluator probe.
@@ -972,7 +985,8 @@ const geometryInputTargetsInCollectionNode = (
   visitMap?: (
     node: Extract<GeometryInputCollectionNode, { kind: "geometryValueMap" }>,
     guards: readonly TypedDependencyActivationGuard[]
-  ) => void
+  ) => void,
+  visitController?:(expression:TypedScalarExpression,ancestorGuards:readonly TypedDependencyActivationGuard[])=>void
 ): readonly GeometryInputTargetDependency[] => {
   const dependencies: GeometryInputTargetDependency[] = [];
   const activeValues = new Set<string>();
@@ -1012,6 +1026,7 @@ const geometryInputTargetsInCollectionNode = (
       return;
     }
     if (current.kind === "if") {
+      visitController?.(current.condition,guards);
       const selection = current.condition.kind === "booleanLiteral" ? current.condition.value : undefined;
       const controllerId = `geometry-input:if:${current.condition.span.start}`;
       visit(current.thenBranch, [...guards, {
@@ -1031,6 +1046,7 @@ const geometryInputTargetsInCollectionNode = (
       return;
     }
     if (current.kind === "match") {
+      visitController?.(current.scrutinee,guards);
       const selected = current.scrutinee.kind === "choiceLiteral" ? current.scrutinee.value : undefined;
       const controllerId = `geometry-input:match:${current.scrutinee.span.start}`;
       current.arms.forEach((arm) => visit(arm.value, [...guards, {
@@ -1450,10 +1466,10 @@ export const buildTypedDependencyGraph = ({
     withDemandRequirements(requirement?[requirement]:[],run);
   const demandMetadata = (): DemandMetadata => demandRequirements.length
     ? {demandIndexAlternatives:[demandRequirements]} : {};
-  const indexSelector = (from: TypedDependencyEndpoint, valueId: string, expression: TypedScalarExpression | null | undefined, namespace?: string): ModuleDemandIndex | undefined =>
+  const indexSelector = (from: TypedDependencyEndpoint, valueId: string, length:number|null,expression: TypedScalarExpression | null | undefined, namespace?: string): ModuleDemandIndex | undefined =>
     expression ? {
       id: encodeIdentityTuple([endpointId(from),namespace??"",valueId,String(expression.span.start),String(expression.span.end)]),
-      collectionValueId: valueId, expression
+      sourceEndpointId:endpointId(from),target:{kind:"collection",valueId,length},expression
     } : undefined;
   const deferredStageEdges: Array<{
     kind: TypedDependencyKind;
@@ -1499,7 +1515,7 @@ export const buildTypedDependencyGraph = ({
         ? existing.moduleCompletion : undefined;
       const demandIndexAlternatives = existing.demandIndexAlternatives && scopedEdge.demandIndexAlternatives
         ? dedupe([...existing.demandIndexAlternatives,...scopedEdge.demandIndexAlternatives],alternative=>
-            encodeIdentityTuple(alternative.flatMap(({selector,ordinal})=>[selector.id,String(ordinal)]))) : undefined;
+            encodeIdentityTuple(alternative.flatMap(({selector,ordinal,afterGuardCount})=>[selector.id,String(ordinal),String(afterGuardCount)]))) : undefined;
       const generatedOccurrenceDemands = scopedEdge.generatedOccurrenceDemands
         ? dedupe([...(existing.generatedOccurrenceDemands??[]),...scopedEdge.generatedOccurrenceDemands],request=>
             encodeIdentityTuple([request.templateElementId,...request.stagePath,String(request.index.span.start),
@@ -2425,7 +2441,7 @@ export const buildTypedDependencyGraph = ({
       addScalarProgramDependencies(from, target.index, guards, occurrenceNamespace,ignoredBindingIds);
       const index = target.index.kind === "numberLiteral" ? target.index.value : undefined;
       const members = index === undefined ? target.members : [target.members[index]].filter((member) => member !== undefined);
-      const selector=index===undefined?indexSelector(from,target.collectionValueId,target.index,occurrenceNamespace):undefined;
+      const selector=index===undefined?indexSelector(from,target.collectionValueId,target.collectionLength,target.index,occurrenceNamespace):undefined;
       members.forEach((member,ordinal) => withDemandIndex(selector?{selector,ordinal}:undefined,
         ()=>addGeometryInputTargetDependency(from,member,guards,occurrenceNamespace,ignoredBindingIds)));
       if (target.value) addGeometryCollectionNodeDependencies(from, target.value, index, guards, occurrenceNamespace,selector);
@@ -2466,21 +2482,41 @@ export const buildTypedDependencyGraph = ({
         sourceExecutionPosition: mapped.executionPosition, executionPosition: mapped.executionPosition,
         construction: mapped.program
       };
-      withDemandIndex(selector?{selector}:undefined,()=>{for (const dependency of geometryValueProgramDependencies(entry)) {
-        const mergedGuards = [...scopedGuards, ...dependency.guards];
+      // A mapped scalar is a different frame for each referenced ordinal.
+      // Use the scalar collection's typed index read as the controller's
+      // binder substitution, with identity scoped to this exact read.
+      const readIndex:TypedScalarExpression|undefined=selector?.expression??(selectedIndex!==undefined?
+        {kind:"numberLiteral",span:{start:0,end:0},value:selectedIndex,type:{kind:"number"}}:undefined);
+      const mappedNamespace=readIndex?encodeIdentityTuple([occurrenceNamespace??"",mapped.sourceStatementId,
+        ...mapped.instancePath,selector?.id??String(selectedIndex)]):occurrenceNamespace;
+      const source=mapped.source;
+      const sourceValue=scalarCollectionsById.get(source.valueId);
+      const mappedBinder:TypedScalarExpression|undefined=readIndex?{
+        kind:"collectionIndex",span:readIndex.span,nameSpan:readIndex.span,name:source.valueId,
+        collectionValueId:source.valueId,collectionLength:null,
+        targetSourceOrder:sourceValue&&"sourceOrder" in sourceValue?sourceValue.sourceOrder:mapped.executionPosition,index:readIndex,type:{kind:"number"}
+      }:undefined;
+      const replaceBinder=(expression:TypedScalarExpression)=>mappedBinder?
+        replaceScalarBindingReference(expression,mapped.binderId,mappedBinder):expression;
+      withDemandIndex(selector?{selector,afterGuardCount:scopedGuards.length}:undefined,()=>{
+        for (const dependency of geometryValueProgramDependencies(entry)) {
+        const mergedGuards = [...scopedGuards, ...dependency.guards.map(guard=>guard.controllerExpression?
+          {...guard,controllerExpression:replaceBinder(guard.controllerExpression)}:guard)];
         if (dependency.kind === "scalar") {
-          addScalarProgramDependencies(from, dependency.expression, mergedGuards, occurrenceNamespace, new Set([mapped.binderId]),geometryScalarDependencyKind(dependency));
+          addScalarProgramDependencies(from, replaceBinder(dependency.expression), mergedGuards, mappedNamespace, new Set([mapped.binderId]),geometryScalarDependencyKind(dependency));
         } else if (dependency.kind === "collection") {
-          addGeometryInputTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
+          addGeometryInputTargetDependency(from, dependency.target, mergedGuards, mappedNamespace);
         } else {
-          addProgramTargetDependency(from, dependency.target, mergedGuards, occurrenceNamespace);
+          addProgramTargetDependency(from, dependency.target, mergedGuards, mappedNamespace);
         }
       }});
+    },(expression,ancestorGuards)=>{
+      // A nested controller is itself a lazy read. Its prerequisites are
+      // available only under the active outer branch, even for maps or an
+      // empty collection: leaf visitation is not the authority to demand it.
+      addScalarProgramDependencies(from,expression,[...guards,...ancestorGuards],occurrenceNamespace);
     })) {
       const mergedGuards = [...guards, ...dependency.guards];
-      for (const guard of mergedGuards) {
-        if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, guards, occurrenceNamespace);
-      }
       withDemandIndex(selector?{selector,ordinal:dependency.ordinal}:undefined,
         ()=>addGeometryInputTargetDependency(from,dependency.target,mergedGuards,occurrenceNamespace));
     }
@@ -2498,7 +2534,7 @@ export const buildTypedDependencyGraph = ({
       const collectionNode = geometryCollectionNodesByValueId?.get(target.collectionValueId);
       if (collectionNode) {
         const selectedIndex = target.index?.kind === "numberLiteral" ? target.index.value : undefined;
-        addGeometryCollectionNodeDependencies(from, collectionNode, selectedIndex, guards, occurrenceNamespace, selectedIndex===undefined?indexSelector(from,target.collectionValueId,target.index,occurrenceNamespace):undefined);
+        addGeometryCollectionNodeDependencies(from, collectionNode, selectedIndex, guards, occurrenceNamespace, selectedIndex===undefined?indexSelector(from,target.collectionValueId,target.collectionLength,target.index,occurrenceNamespace):undefined);
       }
     } else if (target.kind === "geometryValue") {
       addGeometryValueDependency(from, target.occurrence, null, guards, occurrenceNamespace);

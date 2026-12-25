@@ -8,6 +8,7 @@ import {
   type TypedDependencyGraph,
   type TypedDependencyGraphInput,
   typedDependencyEndpointId,
+  typedDependencyControllerCandidates,
   projectModuleDemand,
   stylePropertyDependencyId
 } from "@nuinuicad/nui-language";
@@ -592,6 +593,98 @@ describe("Module snapshot dependency seed selection", () => {
       if(demand.status!=="projected")throw Error(JSON.stringify(demand));
       expect(demand.endpointIds.has(`element:${id("A")}`)).toBe(branch==="then");
       expect(demand.endpointIds.has(`element:${id("B")}`)).toBe(branch==="else");
+    }
+  });
+
+  it("#2941 does not request a nested collection controller in the unselected outer branch",()=>{
+    const compiled=compileStable("nested-index",[
+      "nui 1",
+      "point Ctrl=coordinate(x:1,y:0)",
+      "const Choose:boolean=Ctrl#x>0",
+      "module M(flag:boolean, nested:boolean, good:number, bad:number){",
+      "  line A=segment(start:(0,0),end:(good,0))",
+      "  line B=segment(start:(0,0),end:(bad,0))",
+      "  line C=segment(start:(0,0),end:(4,0))",
+      "  const Selected:path[]=if(flag){[A]}else{if(nested){[B]}else{[C]}}",
+      "  const idx:number=0",
+      "  const Len:number=Selected[idx]#length",
+      "  export { Len }",
+      "}",
+      "instance I=M(flag:Choose,nested:1/0>0,good:3,bad:1/0)",
+      "point Read=coordinate(x:I.Len,y:0)"
+    ].join("\n"),SOURCE_REVISION_BASE);
+    const graph=compiled.typedDependencyGraph!;
+    const id=(name:string)=>compiled.document!.elements.find(e=>e.name===name)!.id;
+    const nested=compiled.bindingAnalysis!.catalog.bindings.find(b=>
+      graph.moduleBindingOwnerById?.get(b.id)===id("I")&&b.name==="nested")!.id;
+    const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+    const sparse=new Set([id("I")]),seeds=[`element:${id("Read")}`];
+    const initial=projectModuleDemand(graph,snapshots,sparse,seeds);
+    if(initial.status!=="projected")throw Error(JSON.stringify(initial));
+    expect(initial.pendingControllerIds.size).toBe(1);
+    expect(initial.endpointIds.has(`binding:${nested}`)).toBe(false);
+    const outer=[...initial.pendingControllerIds][0]!;
+    const then=new Map([[outer,"then"]]);
+    const outerThen=projectModuleDemand(graph,snapshots,sparse,seeds,then);
+    if(outerThen.status!=="projected")throw Error(JSON.stringify(outerThen));
+    expect(outerThen.pendingControllerIds.size).toBe(0);
+    expect(outerThen.endpointIds.has(`binding:${nested}`)).toBe(false);
+    const selected=projectModuleDemand(graph,snapshots,sparse,seeds,then,
+      new Map([[[...outerThen.pendingIndices.keys()][0]!,0]]));
+    if(selected.status!=="projected")throw Error(JSON.stringify(selected));
+    expect(selected.endpointIds.has(`element:${id("A")}`)).toBe(true);
+    expect(selected.endpointIds.has(`element:${id("B")}`)).toBe(false);
+    expect(selected.endpointIds.has(`binding:${nested}`)).toBe(false);
+    const outerElse=projectModuleDemand(graph,snapshots,sparse,seeds,new Map([[outer,"else"]]));
+    if(outerElse.status!=="projected")throw Error(JSON.stringify(outerElse));
+    expect(outerElse.pendingControllerIds.size).toBe(1);
+    expect(outerElse.endpointIds.has(`binding:${nested}`)).toBe(true);
+  });
+
+  it("#2941 value-for controllers are scoped to each selected frame and wait for a dynamic ordinal",()=>{
+    for(const dynamic of [false,true]){
+      const compiled=compileStable("mapped-demand-"+dynamic,[
+        "nui 1",
+        "module M(good:number,bad:number){",
+        "  const Points:point[]=for i in range(min:0,max:1,step:1){ coordinate(x:if(i==0){good}else{bad},y:0) }",
+        "  const idx:number=0",
+        `  const Len:number=${dynamic?"Points[idx]#x":"Points[0]#x+Points[1]#x"}`,
+        "  export { Len }",
+        "}",
+        "instance I=M(good:3,bad:1/0)",
+        "point Read=coordinate(x:I.Len,y:0)"
+      ].join("\n"),SOURCE_REVISION_BASE);
+      const graph=compiled.typedDependencyGraph!;
+      const id=(name:string)=>compiled.document!.elements.find(e=>e.name===name)!.id;
+      const binding=(name:string)=>compiled.bindingAnalysis!.catalog.bindings.find(b=>
+        graph.moduleBindingOwnerById?.get(b.id)===id("I")&&b.name===name)!.id;
+      const snapshots=compiled.moduleMaterialization!.instanceBaseGeometrySnapshots;
+      const sparse=new Set([id("I")]),seeds=[`element:${id("Read")}`];
+      const initial=projectModuleDemand(graph,snapshots,sparse,seeds);
+      if(initial.status!=="projected")throw Error(JSON.stringify(initial));
+      expect(initial.pendingControllerIds.size).toBe(dynamic?0:2);
+      expect(initial.pendingIndices.size).toBe(dynamic?1:0);
+      expect(initial.endpointIds.has(`binding:${binding("good")}`)).toBe(false);
+      expect(initial.endpointIds.has(`binding:${binding("bad")}`)).toBe(false);
+      const indices=dynamic?new Map([[[...initial.pendingIndices.keys()][0]!,0]]):new Map<string,number>();
+      const framed=projectModuleDemand(graph,snapshots,sparse,seeds,new Map(),indices);
+      if(framed.status!=="projected")throw Error(JSON.stringify(framed));
+      expect(framed.pendingControllerIds.size).toBe(dynamic?1:2);
+      const candidates=typedDependencyControllerCandidates(graph,new Map()).filter(c=>framed.pendingControllerIds.has(c.controllerId));
+      const branches=new Map<string,string>();
+      for(const candidate of candidates){
+        const expression=candidate.expression;
+        if(expression?.kind!=="binary"||expression.left.kind!=="collectionIndex")throw Error("unbound map controller");
+        const memberIndex=expression.left.index;
+        if(dynamic)expect(memberIndex.kind).toBe("reference");
+        else expect(memberIndex.kind).toBe("numberLiteral");
+        branches.set(candidate.controllerId,memberIndex.kind==="numberLiteral"&&memberIndex.value===1?"else":"then");
+      }
+      const chosen=projectModuleDemand(graph,snapshots,sparse,seeds,branches,indices);
+      if(chosen.status!=="projected")throw Error(JSON.stringify(chosen));
+      expect(chosen.endpointIds.has(`binding:${binding("good")}`)).toBe(true);
+      expect(chosen.endpointIds.has(`binding:${binding("bad")}`)).toBe(!dynamic);
+      expect(chosen.pendingControllerIds.size).toBe(0);
     }
   });
 
