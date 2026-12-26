@@ -98,7 +98,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, recordIterationSourceAuthorityFor, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -489,6 +489,7 @@ export const evaluateElements = (
   };
   const activeIterationRecordValues = new Map<string, string>();
   let resolveRecordFrame:ReturnType<typeof createRecordIterationFrameResolver>|undefined;
+  const recordFrameAuthorityByOwner=new Map(options.bindingVersions?.recordIterationSourceAuthority?.map(authority=>[authority.ownerElementId,authority]));
   const geometryRuntime = {
     actualReads,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
@@ -3253,15 +3254,18 @@ export const evaluateElements = (
           : collection;
         const nominalRecord=iterationType.kind==="optional"?iterationType.valueType:iterationType;
         const requestedFrame=forGroupElement.recordIterationFrame;
+        const requiresCanonicalFrame=recordFrameAuthorityByOwner.has(forGroupElement.id)||!!requestedFrame;
         if(requestedFrame&&!recordProjection?.optionalMemberValueIds&&nominalRecord.kind==="record"&&nominalRecord.identity&&forGroupElement.iterationSourceOrder!==undefined){
           resolveRecordFrame??=createRecordIterationFrameResolver(options.scalarProgram?.collectionValues??[]);
           const derived=resolveRecordFrame(forGroupElement.iterationSourceValueId,
-            forGroupElement.iterationSourceOrder,iterationBindingId,nominalRecord.identity,!!recordProjection);
-          if(derived&&JSON.stringify(derived)===JSON.stringify(requestedFrame)&&derived.memberValueIds.length===length&&
+            forGroupElement.iterationSourceOrder,iterationBindingId,nominalRecord.identity,!!recordProjection,iterationType.kind==="optional");
+          const authority=recordFrameAuthorityByOwner.get(forGroupElement.id);
+          if(derived&&authority&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(forGroupElement.id,forGroupElement.iterationSource!,derived))&&JSON.stringify(derived)===JSON.stringify(requestedFrame)&&derived.memberValueIds.length===length&&
             (iterationType.kind==="optional"||!derived.absentMemberOrdinals.length))actualRecordFrame=derived;
         }
+        if(requiresCanonicalFrame&&!actualRecordFrame&&length===0){errors.push(geometryError(element,"Record反復の参照元を確認できません。"));return;}
         const frameMembers=actualRecordFrame?.memberValueIds;
-        const optionalIds = requestedFrame?(iterationType.kind==="optional"?frameMembers:undefined):recordProjection?.optionalMemberValueIds;
+        const optionalIds = requiresCanonicalFrame?(iterationType.kind==="optional"?frameMembers:undefined):recordProjection?.optionalMemberValueIds;
         if (recordProjection && optionalIds && optionalIds.length === length) {
           readOptionalRecordFields = index => new Map(recordProjection.fields.map(field => {
             const memberValueId = optionalIds[index];
@@ -3274,7 +3278,7 @@ export const evaluateElements = (
               }, optionalType, sourceOrder) : undefined);
             return [field.bindingId, result ?? unavailableScalarBinding()];
           }));
-        } else if (recordCollection?.kind === "literal" && resolveCollectionRecordField) {
+        } else if ((!requiresCanonicalFrame||actualRecordFrame)&&recordCollection?.kind === "literal" && resolveCollectionRecordField) {
           const recordMembers = iterationValues.map((index) => {
             const member = recordCollection.members[index];
             if(recordProjection&&actualRecordFrame&&member?.kind==="recordReference")return new Map(recordProjection.fields.map(field=>[field.bindingId,resolveMember(index,field.bindingId,()=>resolveCollectionRecordField(forGroupElement.iterationSourceValueId!,index,field,sourceOrder))] as const));

@@ -161,4 +161,44 @@ describe("#3157 canonical whole-record iteration frames",()=>{
     }
   });
 
+  it("rejects coordinated changes to the named source and ordinal roster, and enforces singleton nominal identity",async()=>{
+    const f=fixtureFromSource(["nui 1","record Pair(x:number)","record Wrong(x:number)","const A:Pair=Pair(x:2)","const B:Pair=Pair(x:8)","const W:Wrong=Wrong(x:42)","const Inputs:Pair[]=[A,B]","const Foreign:Pair[]=[B,A]","for item in Inputs {","const typed:Pair=item","point Mark=coordinate(x:typed.x,y:0)","}"].join("\n"),true,true),opts=optionsFor(f),graph=opts.scalarProgram!;
+    const loop=f.elements.find(e=>e.type==="forGroup");
+    if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing frame");
+    const frame=loop.recordIterationFrame,source=graph.collectionValues!.find(n=>n.valueId===frame.literalValueId);
+    if(source?.kind!=="literal")throw Error("missing source");
+    const foreign=f.compiled?.doc.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValues.find(v=>v.name==="Foreign");
+    const foreignNode=graph.collectionValues!.find(n=>n.valueId===foreign?.statementId);
+    if(foreignNode?.kind!=="literal")throw Error("missing foreign source");
+    const reject=async(elements:typeof f.elements,collectionValues:NonNullable<typeof graph.collectionValues>)=>{
+      const changed={...opts,scalarProgram:{...graph,collectionValues}};
+      await expect(rust.evaluate(elements,changed)).rejects.toThrow(/Record iteration frame|nominal singleton/);
+      const ts=evaluateElementsReferencePayload(elements,changed);
+      expect(ts.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
+      expect(ts.errors.length).toBeGreaterThan(0);
+    };
+    await reject(f.elements.map(e=>e.id===loop.id?{...loop,recordIterationFrame:{...frame,memberValueIds:[...frame.memberValueIds].reverse(),memberOrigins:[...frame.memberOrigins].reverse()}}:e),graph.collectionValues!.map(n=>n.valueId===source.valueId?{...source,members:[...source.members].reverse()}:n));
+    await reject(f.elements.map(e=>e.id===loop.id?{...loop,iterationSource:"Foreign",recordIterationFrame:{...frame,sourceValueId:foreignNode.valueId,literalValueId:foreignNode.valueId,memberValueIds:[...frame.memberValueIds].reverse(),memberOrigins:[...frame.memberOrigins].reverse()}}:e),graph.collectionValues!);
+    await reject(f.elements.map(e=>e.id===loop.id?{...loop,recordIterationFrame:{...frame,sourceOrder:-1.25}}:e),graph.collectionValues!);
+    const nominal=f.compiled!.doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(2)!.statementId;
+    await reject(f.elements,graph.collectionValues!.map(n=>n.valueId===frame.memberValueIds[0]&&n.kind==="literal"?{...n,members:n.members.map(m=>m.kind==="record"?{...m,typeIdentity:nominal}:m)}:n));
+  });
+  it("rejects missing empty frame receipt and forged all-none nominal identity",async()=>{
+    for(const members of ["[]","[none,none]"]){
+      const f=fixtureFromSource(["nui 1","record Pair(x:number)","record Wrong(x:number)",`const Inputs:Pair?[]=${members}`,"for item in Inputs {","const typed:Pair?=item","point Mark=coordinate(x:typed?.x ?? 99,y:0)","}"].join("\n"),true,true),opts=optionsFor(f);
+      const loop=f.elements.find(e=>e.type==="forGroup");
+      if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing frame");
+      const wrong=f.compiled!.doc.sourceLexicalNamespace!.recordSemanticAnalysis!.definitionsByStatementIndex.get(2)!.statementId;
+      const elements=f.elements.map(e=>{
+        if(e.id!==loop.id)return e;
+        if(members==="[]"){const copy={...loop};delete copy.recordIterationFrame;return copy;}
+        return {...loop,recordIterationFrame:{...loop.recordIterationFrame!,typeIdentity:wrong}};
+      });
+      await expect(rust.evaluate(elements,opts)).rejects.toThrow(/Record iteration frame|record iteration must match the compiled nominal element type/);
+      const ts=evaluateElementsReferencePayload(elements,opts);
+      expect(ts.errors.length).toBeGreaterThan(0);
+      expect(ts.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
+    }
+  });
+
 });

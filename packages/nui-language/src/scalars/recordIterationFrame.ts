@@ -20,6 +20,22 @@ export type RecordIterationFrameReceipt = {
   consumerValueIds:readonly string[];
 };
 
+/** Authored source contract is kept with the compiler's owner graph, not
+ * reconstructed from an untrusted element receipt or runtime collection. */
+export type RecordIterationSourceAuthority={
+  ownerElementId:string;
+  source:string;
+  sourceValueId:string;
+  sourceOrder:number;
+  typeIdentity:string;
+  memberValueIds:readonly string[];
+  memberOrigins:readonly ("named"|"inline"|"none")[];
+};
+export const recordIterationSourceAuthorityFor=(ownerElementId:string,source:string,frame:RecordIterationFrameReceipt):RecordIterationSourceAuthority=>({
+  ownerElementId,source,sourceValueId:frame.sourceValueId,sourceOrder:frame.sourceOrder,typeIdentity:frame.typeIdentity,
+  memberValueIds:frame.memberValueIds,memberOrigins:frame.memberOrigins
+});
+
 const collectionEdges=(value:ScalarProgramCollection):readonly string[]=>{
   switch(value.kind){
     case "alias":return [value.targetValueId];
@@ -55,9 +71,29 @@ const literalSourceIdentity=(id:string):{path:string[];statementId:string}|null=
  * index and lazily-built reverse dependency graph. */
 export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCollection[])=>{
   const nodes=new Map(values.map(node=>[node.valueId,node]));
+  const nominalMemo=new Map<string,boolean>();
+  const validSingleton=(id:string,nominal:string,allowNone:boolean,active=new Set<string>()):boolean=>{
+    const key=JSON.stringify([id,nominal,allowNone]);
+    if(nominalMemo.has(key))return nominalMemo.get(key)!;
+    if(active.has(id))return false;
+    const next=new Set([...active,id]),node=nodes.get(id);
+    const visit=(target:string,type=nominal,allow=allowNone)=>validSingleton(target,type,allow,next);
+    let result=false;
+    if(node?.kind==="none")result=allowNone;
+    else if(node?.kind==="alias")result=visit(node.targetValueId);
+    else if(node?.kind==="literal"&&node.members.length===1){
+      const member=node.members[0]!;
+      result=member.kind==="record"?member.typeIdentity===nominal:
+        member.kind==="recordReference"&&member.typeIdentity===nominal&&visit(member.targetValueId);
+    }else if(node?.kind==="if")result=visit(node.thenValueId)&&visit(node.elseValueId);
+    else if(node?.kind==="match")result=node.arms.length>0&&node.arms.every(arm=>visit(arm.valueId));
+    else if(node?.kind==="coalesce")result=visit(node.leftValueId,nominal,true)&&visit(node.rightValueId);
+    else if(node?.kind==="recordMap")result=node.resultTypeIdentity===nominal&&visit(node.sourceValueId,node.sourceTypeIdentity);
+    nominalMemo.set(key,result);return result;
+  };
   let reverse:Map<string,string[]>|undefined;
   return (
-    sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false
+    sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false,optional=false
   ):RecordIterationFrameReceipt|null=>{
     let source=nodes.get(sourceValueId);
     const seen=new Set<string>();
@@ -72,7 +108,7 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
       if(member.kind!=="recordReference"||member.typeIdentity!==typeIdentity)return null;
       const target=nodes.get(member.targetValueId);
       const identity=recordValueCollectionIdentityFor(member.targetValueId);
-      if(!target||!member.origin||!identity)return null;
+      if(!target||!member.origin||!identity||!validSingleton(member.targetValueId,typeIdentity,optional))return null;
       const synthetic=identity.statementId.startsWith("record-array-member:");
       if(member.origin==="named"?synthetic:
         identity.statementId!==inlineRecordCollectionMemberId(sourceIdentity.statementId,0,ordinal)||

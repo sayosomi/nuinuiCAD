@@ -415,7 +415,7 @@ fn literal_record_source_identity(id: &str) -> Option<(Vec<String>, String)> {
         }
         let part = body.get(..length_bytes)?.to_owned();
         let consumed = tail.len() - body.len() + length_bytes;
-        if encode_identity_tuple(&[part.clone()]) != tail.get(..consumed)? {
+        if encode_identity_tuple(std::slice::from_ref(&part)) != tail.get(..consumed)? {
             return None;
         }
         parts.push(part);
@@ -2171,6 +2171,7 @@ pub(crate) fn validate_binding_versions_payload(
             "collectionValues",
             "immutableForGroups",
             "optionalRecordIterationAuthority",
+            "recordIterationSourceAuthority",
             "moduleRecordIterationAuthority",
             "moduleLocalOptionalRecordIterations",
             "rootOptionalRecordIterations",
@@ -3683,6 +3684,33 @@ pub(crate) fn validate_binding_versions_payload(
             "Record iteration frame does not match its compiled owner or members",
         )
     };
+    let mut source_authorities = HashMap::new();
+    if let Some(raw) = object.get("recordIterationSourceAuthority") {
+        for entry in raw.as_array().ok_or_else(invalid_frame)? {
+            let entry = as_object(entry, "Record iteration source authority")?;
+            reject_unexpected_fields(
+                entry,
+                &[
+                    "ownerElementId",
+                    "source",
+                    "sourceValueId",
+                    "sourceOrder",
+                    "typeIdentity",
+                    "memberValueIds",
+                    "memberOrigins",
+                ],
+                "Record iteration source authority",
+            )?;
+            let owner = entry
+                .get("ownerElementId")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid_frame)?;
+            if source_authorities.insert(owner, entry).is_some() {
+                return Err(invalid_frame());
+            }
+        }
+    }
+    let mut record_singleton_memo = HashMap::new();
     for element in elements {
         if element.get("type").and_then(Value::as_str) != Some("forGroup") {
             continue;
@@ -3776,6 +3804,16 @@ pub(crate) fn validate_binding_versions_payload(
             else {
                 return Err(invalid_frame());
             };
+            if !super::program_payload::proves_singleton(
+                &collection_nodes,
+                target_value_id,
+                nominal,
+                &mut HashSet::new(),
+                optional,
+                &mut record_singleton_memo,
+            ) {
+                return Err(invalid_frame());
+            }
             let target = collection_nodes
                 .get(target_value_id.as_str())
                 .copied()
@@ -3847,8 +3885,12 @@ pub(crate) fn validate_binding_versions_payload(
                 }
             }
             let is_none = matches!(target, ValidatedScalarProgramCollectionValue::None);
-            if origin == "none" && !is_none || origin == "inline" && is_none || !optional && is_none
-            {
+            let valid_presence = if is_none {
+                optional && origin != "inline"
+            } else {
+                origin != "none"
+            };
+            if !valid_presence {
                 return Err(invalid_frame());
             }
             if origin == "none" {
@@ -3892,6 +3934,27 @@ pub(crate) fn validate_binding_versions_payload(
         {
             return Err(invalid_frame());
         }
+        let authored = source_authorities
+            .remove(element_id)
+            .ok_or_else(invalid_frame)?;
+        if authored.get("source").and_then(Value::as_str)
+            != element.get("iterationSource").and_then(Value::as_str)
+            || authored.get("sourceValueId").and_then(Value::as_str)
+                != element
+                    .get("iterationSourceValueId")
+                    .and_then(Value::as_str)
+            || authored.get("sourceOrder").and_then(Value::as_f64)
+                != receipt.get("sourceOrder").and_then(Value::as_f64)
+            || !authored
+                .get("sourceOrder")
+                .and_then(Value::as_f64)
+                .is_some_and(|order| order.is_finite() && order >= 0.0)
+            || authored.get("typeIdentity").and_then(Value::as_str) != Some(nominal)
+            || authored.get("memberValueIds") != Some(&serde_json::json!(member_ids))
+            || authored.get("memberOrigins") != Some(&serde_json::json!(member_origins))
+        {
+            return Err(invalid_frame());
+        }
         let proof = ValidatedWholeRecordIteration {
             alias_value_id: binder_id,
             member_value_ids: member_ids,
@@ -3908,6 +3971,9 @@ pub(crate) fn validate_binding_versions_payload(
         {
             return Err(invalid_frame());
         }
+    }
+    if !source_authorities.is_empty() {
+        return Err(invalid_frame());
     }
     Ok(ValidatedBindingVersions {
         versions,
