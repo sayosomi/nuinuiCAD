@@ -5360,7 +5360,7 @@ it.each(["literal", "immutable", "derived"] as const)("#2910 %s point input stay
   expect(invalid.document).toBeNull();
 });
 
-it.each(["point?", "line?", "path?", "number?", "number=3", "point[]"] as const)("#2910 excludes optional/default or not-yet-approved collection input %s", async type => {
+it.each(["point?", "line?", "path?", "number?", "number=3", "line[]"] as const)("#2910 excludes optional/default or not-yet-approved collection input %s", async type => {
   const text = ["nui 1", "module M(input:" + type + ") {", "  export { out:input }", "}"].join("\n");
   const compiled = (await compileImported(rootSource("out-of-scope-input", text), new Map(), undefined, undefined, true)).compiled;
   expect(compiled.diagnostics.map(d => d.code)).toContain("module-export-reference-ineligible");
@@ -5484,3 +5484,152 @@ it.each(["style","record"] as const)("#2910 direct string keeps specialized cons
   const {compiled}=await compileImported(rootSource("2910-special",source),new Map(),undefined,undefined,true);
   expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
 });
+
+it.each(["record","number[]","point[]"].flatMap(kind=>[false,true].flatMap(imported=>[false,true].flatMap(shorthand=>[false,true].map(calculationOnly=>({kind,imported,shorthand,calculationOnly}))))))(
+  "#2910 limited direct record/collection $kind $imported $shorthand $calculationOnly",async({kind,imported,shorthand,calculationOnly})=>{
+    const type=kind==="record"?"Pair":kind,pub=shorthand?"input":"out";
+    const declaration=[...(kind==="record"?["export record Pair(value:number)"]:[]),"export module Relay(input:"+type+") {",
+      "export {"+(shorthand?"input":"out:input")+"}","}"].join("\n");
+    const recordType=imported?"lib::Pair":"Pair";
+    const inputs=kind==="record"?[recordType+"(value:3)",recordType+"(value:8)"]:kind==="number[]"?["[3,5]","[8,9,10]"]:["[P,Q]","[R,P,Q]"];
+    const source=["nui 1",...(imported?['import "./lib.nui" as lib']:[declaration]),
+      "point P=coordinate(x:3,y:4)","point Q=coordinate(x:5,y:6)","point R=coordinate(x:8,y:9)",
+      (calculationOnly?"const ":"")+"instance A="+(imported?"lib::":"")+"Relay(input:"+inputs[0]+")",(calculationOnly?"const ":"")+"instance B="+(imported?"lib::":"")+"Relay(input:"+inputs[1]+")",
+      ...(kind==="record"?["point Read=coordinate(x:A."+pub+".value,y:B."+pub+".value)"]:
+        kind==="number[]"?["point Read=coordinate(x:A."+pub+"[0],y:B."+pub+"[0])","point Count=coordinate(x:A."+pub+".length,y:B."+pub+".length)",
+          (calculationOnly?"const ":"")+"instance Empty="+(imported?"lib::":"")+"Relay(input:[])","point EmptyCount=coordinate(x:Empty."+pub+".length,y:0)"]:
+        ["point Read=coordinate(x:A."+pub+"[0]#x,y:B."+pub+"[0]#x)","point Count=coordinate(x:A."+pub+".length,y:B."+pub+".length)",
+          (calculationOnly?"const ":"")+"instance Empty="+(imported?"lib::":"")+"Relay(input:[])","point EmptyCount=coordinate(x:Empty."+pub+".length,y:0)"])].join("\n");
+    const root=rootSource("2910-aggregate-root",source),lib=savedSource("2910-aggregate-lib","2910-aggregate-a","nui 1\n"+declaration);
+    const {compiled,graph}=await compileImported(root,new Map(imported?[[root.documentId+"|./lib.nui",lib]]:[]),undefined,undefined,true);
+    expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("Expected direct aggregate input");
+    const defining=imported?lib:root,exportAt=defining.normalizedSource.indexOf("export {"+pub)+"export {".length;
+    const index=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[projectMultiDocumentModuleSemanticDocumentView({source:root,compiled})]});
+    for(const name of kind==="record"?["A","B"]:["A","B","Empty"]){
+      const accesses=[...source.matchAll(new RegExp(name+"\\."+pub+"(?=\\[|\\.)","g"))];
+      expect(accesses.length).toBeGreaterThan(0);
+      for(const access of accesses){
+        const at=access.index!+name.length+1;
+        expect(queryMultiDocumentDefinition({index,documentId:root.documentId,position:at})?.target).toMatchObject({source:{documentId:defining.documentId},range:{from:exportAt,to:exportAt+pub.length}});
+      }
+    }
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:3,y:8});
+      if(kind!=="record"){
+        expect([...result.computedGeometry.values()].find(row=>row.name==="Count")).toMatchObject({x:2,y:3});
+        expect([...result.computedGeometry.values()].find(row=>row.name==="EmptyCount")).toMatchObject({x:0,y:0});
+      }
+      if(kind==="record"){
+        const {moduleRecordParameterScalarBindingIdFor,moduleRecordParameterScalarDeclarationVersionIdFor}=await import("@nuinuicad/nui-language");
+        const context=compiled.moduleRuntimeContext!;
+        for(const [name,value] of [["A",3],["B",8]] as const){
+          const instance=compiled.moduleSemanticAnalysis!.instances.find(row=>row.name===name)!;
+          const def=context.definitionFor(instance.callee?.definitionIdentity)!;
+          const slot=def.exports.find(row=>row.name===pub)!;
+          if(slot.kind!=="record")throw Error("Missing nominal public slot");
+          const path=context.runtimePathForInstance([],instance),field=slot.definition.fields[0]!.identity;
+          const binding=moduleRecordParameterScalarBindingIdFor(path,def.statementId,0,field);
+          const version=moduleRecordParameterScalarDeclarationVersionIdFor(path,def.statementId,0,field);
+          expect(result.computedScalarBindings?.get(binding)).toMatchObject({status:"ok",value:{kind:"number",value}});
+          expect(compiled.bindingVersions?.versionIdsByBindingId.get(binding)).toContain(version);
+          expect(compiled.bindingVersions?.versionsById.has(version)).toBe(true);
+        }
+      }
+      if(kind!=="record"){
+        const {moduleCollectionValueIdFor}=await import("@nuinuicad/nui-language");
+        const context=compiled.moduleRuntimeContext!;
+        for(const name of ["A","B","Empty"]){
+          const instance=compiled.moduleSemanticAnalysis!.instances.find(row=>row.name===name)!;
+          const definition=context.definitionFor(instance.callee?.definitionIdentity)!;
+          const slot=definition.exports.find(row=>row.name===pub)!;
+          const path=context.runtimePathForInstance([],instance);
+          const actual=moduleCollectionValueIdFor(path,definition.statementId+":parameter:0");
+          const synthetic=moduleCollectionValueIdFor(path,slot.exportedStatementId);
+          const scalarIds=compiled.scalarProgram?.collectionValues?.map(row=>row.valueId)??[];
+          expect(scalarIds).not.toContain(synthetic);
+          expect(compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId?.has(synthetic)).not.toBe(true);
+          if(name!=="Empty")expect(scalarIds.includes(actual)||compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId?.has(actual)).toBe(true);
+        }
+      }
+      expect(compiled.document.elements.filter(row=>row.name===pub)).toEqual([]);
+    }finally{await rust.dispose();}
+  },60000);
+
+it.each(["Pair","number[]","point[]"].flatMap(type=>[false,true].map(imported=>({type,imported}))))(
+  "#2910 direct input rejects wrong nominal/element $type $imported",async({type,imported})=>{
+    const lib=["nui 1",...(type==="Pair"?["export record Pair(value:number)"]:[]),
+      "export module Relay(input:"+type+") {","export {out:input}","}"].join("\n");
+    const wrong=type==="Pair"?"Other(value:3)":type==="number[]"?"[P]":"[3]";
+    const source=["nui 1",...(imported?['import "./lib.nui" as lib']:[lib.slice("nui 1\n".length)]),
+      ...(type==="Pair"?["record Other(value:number)"]:[]),"point P=coordinate(x:3,y:4)",
+      "instance A="+(imported?"lib::":"")+"Relay(input:"+wrong+")",
+      "point Read=coordinate(x:A.out"+(type==="Pair"?".value":type==="number[]"?"[0]":"[0]#x")+",y:0)"].join("\n");
+    const root=rootSource("2910-aggregate-wrong",source),saved=savedSource("2910-aggregate-wrong-lib","2910-aggregate-wrong-a",lib);
+    const {compiled}=await compileImported(root,new Map(imported?[[root.documentId+"|./lib.nui",saved]]:[]),undefined,undefined,true);
+    expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
+  });
+
+it.each(["number[]?","point[]?","line[]","boolean[]","number[]=[1]"])(
+  "#2910 direct aggregate retains unsupported contract %s",async type=>{
+    const source=["nui 1","module M(input:"+type+") {","export {out:input}","}"].join("\n");
+    const {compiled}=await compileImported(rootSource("2910-aggregate-excluded",source),new Map(),undefined,undefined,true);
+    expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
+  });
+
+it("#2910 direct aggregate public reads retain named caller bindings and ordered input aliases",async()=>{
+  const source=["nui 1","record Pair(value:number)","module Relay(record_input:Pair, numbers:number[], points:point[]) {",
+    "export {record_out:record_input,numbers_out:numbers,points_out:points}","}",
+    "point P=coordinate(x:3,y:4)","point Q=coordinate(x:8,y:9)",
+    "const R:Pair=Pair(value:13)","const S:Pair=Pair(value:18)",
+    "const N:number[]=[3,8]","const M:number[]=[8,3,4]","const X:point[]=[P,Q]","const Y:point[]=[Q,P]",
+    "const instance A=Relay(record_input:R,numbers:N,points:X)","instance B=Relay(record_input:S,numbers:M,points:Y)",
+    "point Read=coordinate(x:A.record_out.value,y:B.record_out.value)",
+    "point Read2=coordinate(x:A.numbers_out[1],y:B.numbers_out[1])",
+    "point Read3=coordinate(x:A.points_out[1]#x,y:B.points_out[1]#x)",
+    "point Count=coordinate(x:A.numbers_out.length,y:B.numbers_out.length)"].join("\n");
+  const {compiled}=await compileImported(rootSource("2910-aggregate-named",source),new Map(),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Expected named caller inputs");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(result.errors).toEqual([]);
+    for(const [name,x,y] of [["Read",13,18],["Read2",8,3],["Read3",8,3],["Count",2,3]] as const)
+      expect([...result.computedGeometry.values()].find(row=>row.name===name)).toMatchObject({x,y});
+  }finally{await rust.dispose();}
+},60000);
+
+it("#2910 direct Record publication cannot substitute same-named Record from another document",async()=>{
+  const root=rootSource("2910-same-record-root",["nui 1",'import "./lib.nui" as lib',"record Pair(value:number)",
+    "instance A=lib::Relay(input:Pair(value:3))","point Read=coordinate(x:A.out.value,y:0)"].join("\n"));
+  const saved=savedSource("2910-same-record-lib","2910-same-record-a",
+    "nui 1\nexport record Pair(value:number)\nexport module Relay(input:Pair) {\nexport {out:input}\n}");
+  const {compiled}=await compileImported(root,new Map([[root.documentId+"|./lib.nui",saved]]),undefined,undefined,true);
+  expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
+});
+
+it("#2910 nested namespace receivers select the exact public point collection slot",async()=>{
+  const lib="nui 1\nexport module Relay(points:point[]) {\nexport {out:points}\n}";
+  const source=["nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:3,y:4)","point Q=coordinate(x:8,y:9)",
+    "namespace N {","namespace Inner {","namespace Deep {","instance A=lib::Relay(points:[P])","}","}","}",
+    "instance A=lib::Relay(points:[Q])","point Read=coordinate(x:N::Inner::Deep::A.out[0]#x,y:A.out[0]#x)"].join("\n");
+  const root=rootSource("2910-nested-collection",source),saved=savedSource("2910-nested-collection-lib","2910-nested-collection-a",lib);
+  const {compiled,graph}=await compileImported(root,new Map([[root.documentId+"|./lib.nui",saved]]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing nested collection receiver");
+  const index=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[projectMultiDocumentModuleSemanticDocumentView({source:root,compiled})]});
+  for(const at of [source.indexOf("A.out")+2,source.lastIndexOf("A.out")+2]){
+    const resolved=queryMultiDocumentDefinition({index,documentId:root.documentId,position:at})?.target;
+    expect(resolved).toMatchObject({source:{documentId:saved.documentId},range:{from:lib.indexOf("out:"),to:lib.indexOf("out:")+3}});
+  }
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(result.errors).toEqual([]);
+    expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:3,y:8});
+  }finally{await rust.dispose();}
+},60000);

@@ -2111,10 +2111,15 @@ top-level export block. An ordinary entry maps a public identifier to an
 existing named drawable or eligible named const within that Module. It can
 also map a public name to a required single input of that Module: a geometry
 input (`point`, `line`, or `path`) or a primitive input (`number`,
-`boolean`, or `string`) for ordinary typed reads. The slot retains the actual typed parameter binding
+`boolean`, or `string`), a nominal Record with only ordinary number fields,
+or a `number[]` or `point[]` input for ordinary typed reads. The slot retains the actual typed parameter binding
 of each instance as a read-only operand and creates no geometry or value
 declaration. It grants no mutation rights. Specialized Style and Record
-constructor string consumers retain their existing named-const proof. Explicit aliases and bare
+constructor string consumers retain their existing named-const proof. Direct Record reads
+retain the nominal field binding and version; indexed collection reads and length
+(including empty collections) retain the actual ordered input value. Computed Record
+fields, other collection types, optional and defaulted inputs are outside this
+direct publication contract. Explicit aliases and bare
 shorthand refer to the same parameter while the public slot has its own
 identity. A directly published required point input can be a layout origin
 when it is proved to be the instance's ordinary named caller point; literal,
