@@ -1,6 +1,7 @@
-import { wholeMeasurementCheckedSourceAtTarget, wholeMeasurementDraftSourceAtTarget } from "@nuinuicad/nui-language";
+import { orderedConstructionReferenceSelectionCount, wholeMeasurementCheckedSourceAtTarget, wholeMeasurementDraftSourceAtTarget } from "@nuinuicad/nui-language";
 import { shadowedModuleLinePickScope } from "../model/sourceAnchoredModuleSemanticCandidate";
-import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
+import { candidateReferenceForSeed, retainedReferenceForSeed } from "./referencePickSeedIdentity";
+import { authorizeReferencePickOccurrences, type ReferencePickOccurrenceSelection } from "../model/referencePickOrderedOccurrences";
 import { rootStageSlotForPick } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -21,6 +22,7 @@ import { isNumericComputedGeometryProperty } from "../geometry/numericExpression
 import {
   isCanonicalReferencePickReference,
   multilineReferencePickList,
+  orderedReferencePickList,
   referencePickAuthoredText,
   referencePickReferenceKey,
   referencePickAuthoredReferenceKey,
@@ -52,19 +54,98 @@ const referenceMatchesTargetShape = (
   return true;
 };
 
-const multilineReplacement = (
+/** A reordered commented list can move rows only when each authored member
+ * has an independently identified physical line. Standalone comments remain
+ * in their original gaps; a removed member's comments remain as comment-only
+ * trivia. Never split a token containing an embedded comment. */
+const reorderCommentedOccurrenceRows=(
+  list:NonNullable<ReturnType<typeof orderedReferencePickList>>,
+  selection:readonly number[],
+  spellAt:(index:number)=>string
+):string|null=>{
+  const {text,code,entries}=list;
+  const lines=entries.map(entry=>{
+    const from=text.lastIndexOf("\n",entry.from-1)+1;
+    const end=text.indexOf("\n",entry.to);
+    if(from===0||end<0||entry.comma!==null&&(entry.comma>=end||entry.comma<entry.to)||
+      code.slice(from,entry.from).trim()||
+      code.slice(entry.to,end).replace(",","").trim()||text.slice(entry.from,entry.to)!==code.slice(entry.from,entry.to))return null;
+    const raw=text.slice(from,end+1);
+    return {from,to:end+1,raw,tokenFrom:entry.from-from,tokenTo:entry.to-from,
+      comma:entry.comma===null?null:entry.comma-from,indent:raw.match(/^[ \t]*/)?.[0]??""};
+  });
+  if(lines.some(line=>!line))return null;
+  const rows=lines as NonNullable<typeof lines[number]>[];
+  if(rows.some((row,index)=>index>0&&rows[index-1]!.to>row.from))return null;
+  const trailing=entries.at(-1)?.comma!=null;
+  const used=new Set(selection.filter(index=>index>=0));
+  const render=(index:number)=>{
+    const row=rows[selection[index]!];
+    const comma=index<selection.length-1||trailing;
+    if(!row)return (rows[0]?.indent??"  ")+spellAt(index)+(comma?",":"")+"\n";
+    if(comma&&row.comma===null)return row.raw.slice(0,row.tokenTo)+","+row.raw.slice(row.tokenTo);
+    if(!comma&&row.comma!==null)return row.raw.slice(0,row.comma)+row.raw.slice(row.comma+1);
+    return row.raw;
+  };
+  let output="",cursor=0,next=0;
+  for(const [ordinal,row] of rows.entries()){
+    output+=text.slice(cursor,row.from);
+    if(used.has(ordinal)){
+      if(next<selection.length)output+=render(next++);
+    }else{
+      const removedToken=row.raw.slice(0,row.tokenFrom)+row.raw.slice(row.tokenTo);
+      const commaOffset=row.comma===null?null:row.comma-(row.tokenTo-row.tokenFrom);
+      const trivia=commaOffset===null?removedToken:removedToken.slice(0,commaOffset)+removedToken.slice(commaOffset+1);
+      if(trivia.trim())output+=trivia;
+    }
+    cursor=row.to;
+  }
+  const close=text.length-1,closeLine=text.lastIndexOf("\n",close-1)+1;
+  if(closeLine<cursor||text.slice(closeLine,close).trim())return null;
+  output+=text.slice(cursor,closeLine);
+  while(next<selection.length)output+=render(next++);
+  return output+text.slice(closeLine);
+};
+
+const orderedListReplacement = (
   proof: VscodeReferencePickTargetProof,
   references: readonly CanonicalGeometrySourceReference[],
-  authoredRoles?: true
+  authoredRoles?: true,
+  occurrences?: readonly ReferencePickOccurrenceSelection[]
 ): string | null => {
-  const spell = (reference: CanonicalGeometrySourceReference) => referencePickAuthoredText(reference, undefined, authoredRoles);
-  const list = multilineReferencePickList(proof, authoredRoles);
+  const list = occurrences?orderedReferencePickList(proof,authoredRoles):multilineReferencePickList(proof, authoredRoles);
   if (!list) return null;
   const { text, code, entries, hasComments } = list;
   const sourceKey = authoredRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
   const keys = entries.map(entry => sourceKey(entry.reference));
   const desired = references.map(sourceKey);
-  if (keys.length === desired.length && keys.every((key, index) => key === desired[index])) return text;
+  if(occurrences&&occurrences.length!==references.length)return null;
+  const spellAt=(index:number)=>{
+    const ordinal=occurrences?.[index]?.sourceOrdinal;
+    const entry=ordinal===null||ordinal===undefined?undefined:entries[ordinal];
+    return entry?text.slice(entry.from,entry.to):referencePickAuthoredText(references[index]!,undefined,authoredRoles);
+  };
+  const checkedReplacement=(replacement:string)=>{
+    const checked=orderedReferencePickList({...proof,oldText:replacement},authoredRoles);
+    return checked?.entries.length===desired.length&&checked.entries.every((entry,index)=>sourceKey(entry.reference)===desired[index])?replacement:null;
+  };
+  if (keys.length === desired.length && keys.every((key, index) => key === desired[index])&&
+      (!occurrences||occurrences.every((row,index)=>row.sourceOrdinal===index))) return text;
+  if(occurrences&&!hasComments&&!text.includes("\n")){
+    const prefix=entries.length?text.slice(0,entries[0]!.from):"[";
+    const suffix=entries.length?text.slice(entries.at(-1)!.to):text.slice(1);
+    const separator=(ordinal:number)=>entries[ordinal+1]?text.slice(entries[ordinal]!.to,entries[ordinal+1]!.from):", ";
+    const fallback=entries.length>1?separator(0):", ";
+    let body="";
+    for(const [index,row] of occurrences.entries()){
+      if(index>0){
+        const previous=occurrences[index-1]!.sourceOrdinal;
+        body+=previous!==null&&row.sourceOrdinal===previous+1?separator(previous):fallback;
+      }
+      body+=spellAt(index);
+    }
+    return checkedReplacement(prefix+body+(occurrences.length?suffix:suffix.replace(",","")));
+  }
   const edits: { from: number; to: number; value: string }[] = [];
   const insert = (from: number, value: string) => edits.push({ from, to: from, value });
   const replace = (from: number, to: number, value: string) => edits.push({ from, to, value });
@@ -78,8 +159,10 @@ const multilineReplacement = (
   let reordered = false;
   let previous = -1;
   for (let index = 0; index < desired.length; index += 1) {
-    let matched = keys.findIndex((key, candidate) => key === desired[index] && !used.has(candidate));
-    if (matched < 0 && authoredRoles) {
+    let matched = occurrences?occurrences[index]!.sourceOrdinal??-1:
+      keys.findIndex((key, candidate) => key === desired[index] && !used.has(candidate));
+    if(occurrences&&matched>=0&&(used.has(matched)||keys[matched]!==desired[index]))return null;
+    if (!occurrences&&matched < 0 && authoredRoles) {
       // Explicitly selecting a proven spelling can repair its old separator
       // in place, but must not keep the wrong-role source text verbatim.
       const selected = referencePickReferenceKey(references[index]!);
@@ -95,14 +178,18 @@ const multilineReplacement = (
   // One-for-one replacement without moving a surviving member preserves
   // the authored ordinal and its attached trivia. A remove+append edit
   // would detach surviving inline comments from those exact slots.
-  if(keys.length===desired.length&&!reordered&&selection.every((entry,index)=>entry<0||entry===index)){
+  if(!occurrences&&keys.length===desired.length&&!reordered&&selection.every((entry,index)=>entry<0||entry===index)){
     for(const [index,entry] of selection.entries())if(entry<0&&!used.has(index)){
       selection[index]=index;
       used.add(index);
     }
   }
   // Do not guess which entry owns a comment when moving existing entries.
-  if (hasComments && (reordered || keys.some((key, index) =>
+  if(hasComments&&reordered&&occurrences){
+    const replacement=reorderCommentedOccurrenceRows(list,selection,spellAt);
+    return replacement===null?null:checkedReplacement(replacement);
+  }
+  if (!occurrences&&hasComments && (reordered || keys.some((key, index) =>
     keys.indexOf(key) !== index && keys.filter(item => item === key).length !== desired.filter(item => item === key).length))) return null;
   if (reordered) {
     selection.fill(-1);
@@ -111,7 +198,7 @@ const multilineReplacement = (
       selection[index] = index;
       used.add(index);
       const entry = entries[index]!;
-      replace(entry.from, entry.to, spell(references[index]!));
+      replace(entry.from, entry.to, spellAt(index));
     }
   }
   const trailing = entries.at(-1)?.comma != null;
@@ -139,17 +226,17 @@ const multilineReplacement = (
     }
     if (!reordered && keys[index] !== desired[selectedIndex]) {
       if (text.slice(entry.from, entry.to) !== code.slice(entry.from, entry.to)) return null;
-      replace(entry.from, entry.to, spell(references[selectedIndex]!));
+      replace(entry.from, entry.to, spellAt(selectedIndex));
     }
     const needsComma = selectedIndex < desired.length - 1 || trailing;
     if (needsComma && entry.comma === null) insert(entry.to, ",");
     if (!needsComma && entry.comma !== null) removeToken(entry.comma, entry.comma + 1);
   }
   let added: string[] = [];
-  for (const [index, reference] of references.entries()) {
+  for (const [index] of references.entries()) {
     const matched = selection[index]!;
     if (matched < 0) {
-      added.push(spell(reference));
+      added.push(spellAt(index));
       continue;
     }
     if (added.length === 0) continue;
@@ -185,10 +272,7 @@ const multilineReplacement = (
   }
   // Self-check the exact selected sequence through the same scanner used to
   // seed the draft. Unsupported trivia/placement therefore fails closed.
-  const checked = multilineReferencePickList({ ...proof, oldText: replacement }, authoredRoles);
-  return checked?.entries.length === desired.length &&
-    checked.entries.every((entry, index) => sourceKey(entry.reference) === desired[index])
-    ? replacement : null;
+  return checkedReplacement(replacement);
 };
 
 /**
@@ -240,6 +324,7 @@ export const planVscodeReferencePickSourceEdit = ({
   normalizedSourceOffset,
   targetProof,
   references,
+  occurrences,
   allowedCandidateReferences,
   retainedImmutableReferences=[],
   numericProperty,
@@ -252,6 +337,7 @@ export const planVscodeReferencePickSourceEdit = ({
   normalizedSourceOffset: number;
   targetProof: VscodeReferencePickTargetProof | null;
   references: readonly CanonicalGeometrySourceReference[];
+  occurrences?: readonly ReferencePickOccurrenceSelection[];
   allowedCandidateReferences: readonly CanonicalGeometrySourceReference[];
   retainedImmutableReferences?: readonly CanonicalGeometrySourceReference[];
   numericProperty?: VscodeReferencePickNumericPropertyDraft;
@@ -284,7 +370,7 @@ export const planVscodeReferencePickSourceEdit = ({
     if (
       !target.numericProperty ||
       !numericProperty ||
-      references.length !== 0 ||
+      references.length !== 0 || occurrences!==undefined ||
       !isCanonicalReferencePickReference(numericProperty.reference) ||
       numericProperty.reference.pointKey !== undefined ||
       !isNumericComputedGeometryProperty(numericProperty.property)
@@ -340,12 +426,39 @@ export const planVscodeReferencePickSourceEdit = ({
   // A multiple-choice Canvas draft toggles references by key. Consume
   // each authorization once so a repeated reply cannot add a second copy.
   const selected: CanonicalGeometrySourceReference[] = [];
-  for (const reference of references) {
-    const key = referencePickReferenceKey(reference);
-    const authorized = allowed.get(key);
-    if (!authorized || !referenceMatchesTargetShape(targetProof, authorized)) return null;
-    if (ordinaryList) allowed.delete(key);
-    selected.push(authorized);
+  let authorizedRows:readonly ReferencePickOccurrenceSelection[]|undefined;
+  const closedList=ordinaryList?orderedReferencePickList(targetProof,authoredRoles):null;
+  const canonicalOriginal=closedList?.entries.map(({reference})=>
+    candidateReferenceForSeed(reference,allowedCandidateReferences,compiled,target)??
+    retainedReferenceForSeed(reference,retainedImmutableReferences,compiled,target));
+  const duplicateOriginal=canonicalOriginal&&canonicalOriginal.every((ref):ref is CanonicalGeometrySourceReference=>ref!==null)&&
+    new Set(canonicalOriginal.map(referencePickReferenceKey)).size!==canonicalOriginal.length;
+  if(occurrences!==undefined){
+    if(!requiresGraphDraftValidation||!duplicateOriginal)return null;
+    const count=orderedConstructionReferenceSelectionCount(compiled,target);
+    if(references.length<count.min||(count.max!==undefined&&references.length>count.max))return null;
+    if(!closedList||!canonicalOriginal||canonicalOriginal.some(ref=>ref===null)||!Array.isArray(occurrences)||
+      occurrences.length!==references.length||!occurrences.every((row,index)=>row&&isCanonicalReferencePickReference(row.reference)&&
+        referencePickReferenceKey(row.reference)===referencePickReferenceKey(references[index]!)&&
+        (row.sourceOrdinal===null||Number.isSafeInteger(row.sourceOrdinal))))return null;
+    const rows=authorizeReferencePickOccurrences({selections:occurrences,
+      originalReferences:canonicalOriginal as CanonicalGeometrySourceReference[],candidates:allowedCandidateReferences});
+    if(!rows)return null;
+    authorizedRows=rows;
+    for(const row of rows){
+      const chosen=row.sourceOrdinal===null?row.reference:closedList.entries[row.sourceOrdinal]!.reference;
+      if(!referenceMatchesTargetShape(targetProof,chosen))return null;
+      selected.push(chosen);
+    }
+  }else{
+    if(duplicateOriginal||closedList&&new Set(closedList.entries.map(entry=>sourceKey(entry.reference))).size!==closedList.entries.length)return null;
+    for (const reference of references) {
+      const key = referencePickReferenceKey(reference);
+      const authorized = allowed.get(key);
+      if (!authorized || !referenceMatchesTargetShape(targetProof, authorized)) return null;
+      if (ordinaryList) allowed.delete(key);
+      selected.push(authorized);
+    }
   }
   const isMultilineList = ordinaryList &&
     targetProof.oldText.startsWith("[") && targetProof.oldText.endsWith("]") && targetProof.oldText.includes("\n");
@@ -354,7 +467,7 @@ export const planVscodeReferencePickSourceEdit = ({
     (reference.pointKey && reference.pointKey !== "start" && reference.pointKey !== "end"))) return null;
   const selectedText = referencePickReplacementText(target.multiplicity, selected, authoredRoles);
   if (selectedText === null) return null;
-  const replacement = isMultilineList ? multilineReplacement(targetProof, selected, authoredRoles) :
+  const replacement = isMultilineList||authorizedRows ? orderedListReplacement(targetProof, selected, authoredRoles, authorizedRows) :
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;

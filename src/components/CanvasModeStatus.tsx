@@ -100,34 +100,36 @@ export const CanvasModeStatus = ({ model }: { model: CanvasModeStatusModel }) =>
         <span>選択済み {count}件</span>
         {entries.length > 0 ? (
           <ol className="canvas-mode-status-list" onWheel={(event) => event.stopPropagation()}>
-            {entries.map((entry, index) => (
-              <li key={entry.key} className="canvas-mode-status-list-item" data-canvas-mode-draft-key={entry.key}>
+            {entries.map((entry, index) => {
+              const actionLabel=entries.some((other,otherIndex)=>otherIndex!==index&&other.label===entry.label)
+                ? `${index+1}番 ${entry.label}` : entry.label;
+              return <li key={entry.key} className="canvas-mode-status-list-item" data-canvas-mode-draft-key={entry.key}>
                 <span className="canvas-mode-status-list-index">{index + 1}</span>
                 <span className="canvas-mode-status-list-label" title={entry.label}>{entry.label}</span>
                 <span className="canvas-mode-status-list-actions">
                   <button
                     type="button"
-                    aria-label={`${entry.label}を上へ移動`}
+                    aria-label={`${actionLabel}を上へ移動`}
                     disabled={index === 0}
                     ref={(button) => setActionButtonRef(entry.key, "move-up", button)}
                     onClick={() => moveEntry(entry.key, "move-up", index - 1)}
                   >↑</button>
                   <button
                     type="button"
-                    aria-label={`${entry.label}を下へ移動`}
+                    aria-label={`${actionLabel}を下へ移動`}
                     disabled={index === entries.length - 1}
                     ref={(button) => setActionButtonRef(entry.key, "move-down", button)}
                     onClick={() => moveEntry(entry.key, "move-down", index + 1)}
                   >↓</button>
                   <button
                     type="button"
-                    aria-label={`${entry.label}を削除`}
+                    aria-label={`${actionLabel}を削除`}
                     ref={(button) => setActionButtonRef(entry.key, "remove", button)}
                     onClick={() => removeEntry(entry.key)}
                   >×</button>
                 </span>
-              </li>
-            ))}
+              </li>;
+            })}
           </ol>
         ) : null}
       </div>

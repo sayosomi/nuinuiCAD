@@ -43,8 +43,8 @@ import { compileDslDocument, parseDslSnapshot, queryDslFormatting, type Compiled
 import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { useVSCodeReferencePickSession } from "../../src/vscode/useVSCodeReferencePickSession";
 import type { ExtensionToVscodeMessage, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
-import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
-import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
+import { startVscodeReferencePickCanvasSession, selectVscodeReferencePickCanvasDraft, referencePickHoverForCanvasOption, moveVscodeReferencePickCanvasDraft, removeVscodeReferencePickCanvasDraft, confirmVscodeReferencePickCanvasSession, cancelVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
+import { evaluationPayloadToResult, evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWebviewApiContext";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
@@ -1898,20 +1898,211 @@ describe("#2570 S2b2 registered mutation contract", () => {
     });
   },20000);
 
-  it.each(["[P, Q, P]","[P, Q, ::P]"])("#2997 S4 refuses silent duplicate-member collapse (%s)",async old=>{
-    const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)",
-      "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
-    await setupNative(raw,"pure:points",old,async({run,replies,doc,host,rust,patches})=>{
+  it.each([
+    {scope:"root",old:"[P, Q, P]",remove:2,replacement:"[P, Q]",oracle:"[P, Q]"},
+    {scope:"root",old:"[P, Q, ::P]",remove:0,replacement:"[Q, ::P]",oracle:"[Q, P]"},
+    {scope:"root",old:"[P, Q, ::P]",remove:2,replacement:"[P, Q]",oracle:"[P, Q]"},
+    {scope:"example",old:"[P, Q, P]",remove:0,replacement:"[Q, P]",oracle:"[Q, P]"},
+    {scope:"module",old:"[P, Q, P]",remove:2,replacement:"[P, Q]",oracle:"[P, Q]"},
+  ])("#3005 registered duplicate whole-list row $scope $old remove $remove",async({scope,old,remove,replacement,oracle})=>{
+    const raw=scopedPureFixture(["point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)",
+      "const Expected:path=polyline(points: "+oracle+",closed:false)",
+      "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"],scope);
+    await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
       const original=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
       if(!original||!isLastGoodDslDocument(original))throw Error("Expected valid duplicate-list program");
       const native=await rust.evaluate(original.document.elements,buildEvaluationOptions({compiledDocument:original,evaluationLimitIndex:undefined}));
       expect(native.errors).toEqual([]);expect(native.geometryValueErrors??[]).toEqual([]);
-      await run();
-      await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
-      expect(replies().some(item=>item.type==="referencePickStartRequest")).toBe(false);
-      expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
-    });
-  },20000);
+      const req=await runAndWaitForPickStart(),graph=req.graphSnapshot;
+      if(!graph)throw Error("No registered duplicate occurrence Pick");
+      expect(req.targetProof?.range).toEqual(proof);
+      const session={...graph.session,request:req};
+      expect(session.orderedOccurrences?.min).toBe(2);
+      const rows=session.draft.occurrenceDraft.rows;
+      expect(rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2]);
+      expect(new Set(rows.map(row=>row.rowKey)).size).toBe(3);
+      expect(rows[0]?.reference).toEqual(rows[2]?.reference);
+      const candidate=session.candidates.find(entry=>entry.options.some(option=>JSON.stringify(option.reference)===JSON.stringify(rows[0]?.reference)))!;
+      const option=candidate.options.find(option=>JSON.stringify(option.reference)===JSON.stringify(rows[0]?.reference))!;
+      const clicked=selectVscodeReferencePickCanvasDraft(session,referencePickHoverForCanvasOption(candidate,option));
+      expect(clicked.draft.occurrenceDraft.rows).toEqual(rows);
+      const reordered=moveVscodeReferencePickCanvasDraft(clicked,rows[2]!.rowKey,0);
+      expect(reordered.draft.occurrenceDraft.rows.map(row=>row.sourceOrdinal)).toEqual([2,0,1]);
+      const selected=removeVscodeReferencePickCanvasDraft(clicked,rows[remove]!.rowKey);
+      const confirmation=confirmVscodeReferencePickCanvasSession(selected).result;
+      if(!confirmation||confirmation.resultKind!=="geometry")throw Error("Missing exact occurrence confirmation");
+      expect(confirmation.occurrences?.map(row=>row.sourceOrdinal)).toEqual([0,1,2].filter(ordinal=>ordinal!==remove));
+      await emit(graph.result);await emit(confirmation);
+      const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      expect(doc.getText()).toBe(expected);
+      const compiled=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result)||result.spans.sourceMap.source!==expected)throw Error("Await completed occurrence edit");return result;
+      });
+      const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+      const rustResult=await rust.evaluate(compiled.document.elements,options);
+      const tsResult=evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,options));
+      const id=(name:string)=>compiled.statementMap.statementIdByStatementIndex?.get(compiled.statements.findIndex(s=>s.kind==="typedDeclaration"&&s.name===name));
+      for(const value of [rustResult,tsResult]){
+        expect(value.errors).toEqual([]);expect(value.geometryValueErrors??[]).toEqual([]);
+        const actual=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Result"))??[];
+        const expectedRows=value.computedGeometryValues?.filter(row=>row.occurrence.sourceStatementId===id("Expected"))??[];
+        expect(actual).toHaveLength(scope==="module"?2:1);expect(expectedRows).toHaveLength(actual.length);
+        for(const result of actual)expect(result.value).toEqual(expectedRows.find(row=>JSON.stringify(row.occurrence.instancePath)===JSON.stringify(result.occurrence.instancePath))?.value);
+      }
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    },undefined,{nativeTransition:true});
+  },60000);
+
+  it.each(["cancel","unchanged","legacy","forged","new-duplicate","wrong-ordinal","too-few","too-few-closed","too-few-dynamic","too-few-grouped","explicit-edit","reorder"] as const)(
+    "#3005 registered drawing duplicate row %s",async(mode)=>{
+      const old="[P, Q, ::P, R]",closed=mode==="too-few-closed"||mode==="too-few-dynamic"||mode==="too-few-grouped";
+      const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)","point R=coordinate(x:20,y:10)",
+        ...(mode==="too-few-dynamic"?["const C:boolean=true"]:[]),"line Result=polyline(points: "+old+",closed:"+(mode==="too-few-dynamic"?"C":mode==="too-few-grouped"?"(true)":closed)+")"].join("\n");
+      await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
+        const idle=pickListenerCount(),req=await runAndWaitForPickStart(),graph=req.graphSnapshot;
+        if(!graph)throw Error("Missing drawing duplicate Pick");
+        const session={...graph.session,request:req},rows=session.draft.occurrenceDraft.rows;
+        expect(session.orderedOccurrences?.min).toBe(closed?3:2);expect(rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2,3]);
+        const moved=moveVscodeReferencePickCanvasDraft(moveVscodeReferencePickCanvasDraft(session,rows[2]!.rowKey,0),rows[0]!.rowKey,2);
+        const confirmation=confirmVscodeReferencePickCanvasSession(mode==="reorder"?moved:session).result;
+        if(!confirmation||confirmation.resultKind!=="geometry"||!confirmation.occurrences)throw Error("Missing ordered confirmation");
+        const retired=waitForPickRetirement(idle);
+        await emit(graph.result);
+        if(mode==="cancel")await emit(cancelVscodeReferencePickCanvasSession(moved).result);
+        else if(mode==="legacy"){await emit({...confirmation,occurrences:undefined});}
+        else if(mode==="forged")await emit({...confirmation,occurrences:[confirmation.occurrences[0],confirmation.occurrences[1],confirmation.occurrences[0],confirmation.occurrences[3]]});
+        else if(mode==="new-duplicate")await emit({...confirmation,occurrences:confirmation.occurrences.map((row,index)=>index===2?{...row,sourceOrdinal:null}:row)});
+        else if(mode==="wrong-ordinal")await emit({...confirmation,occurrences:confirmation.occurrences.map((row,index)=>index===0?{...row,sourceOrdinal:1}:row)});
+        else if(mode==="explicit-edit"){
+          const count=mocks.showInformationMessage.mock.calls.length;
+          mocks.showInformationMessage.mockResolvedValue("Replace selection");
+          await emit({...graph.result,status:"explicit-edit",reference:rows[0]!.reference});
+          expect(mocks.showInformationMessage.mock.calls).toHaveLength(count);
+        }
+        else if(mode==="too-few"||mode==="too-few-closed"||mode==="too-few-dynamic"||mode==="too-few-grouped"){
+          const keep=closed?2:1;
+          expect(session.orderedOccurrences?.min).toBe(closed?3:2);
+          let invalid=session;for(const row of rows.slice(keep))invalid=removeVscodeReferencePickCanvasDraft(invalid,row.rowKey);
+          expect(confirmVscodeReferencePickCanvasSession(invalid).result).toBeNull();
+          await emit({...confirmation,references:confirmation.references.slice(0,keep),occurrences:confirmation.occurrences.slice(0,keep)});
+        }
+        else await emit(confirmation);
+        await retired;
+        if(mode==="reorder"){
+          const replacement="[::P, Q, P, R]",expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+          expect(patches).toEqual([{...proof,text:replacement}]);expect(doc.getText()).toBe(expected);
+          await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+        }else{expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);}
+      },undefined,{nativeTransition:true});
+    },60000);
+
+  it.each(["paths","sources"] as const)("#3005 registered whole path list $key",async key=>{
+    const old="[Edge, Cross, Return, ::Edge]",replacement="[Edge, Cross, Return]";
+    const formula=key==="paths"?`join(paths: ${old},closed:false)`:`offset(sources: ${old},distance:1,side:@left,closed:false)`;
+    const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:20)",
+      "line Edge=segment(start:P,end:Q)","line Cross=segment(start:Q,end:R)","line Return=segment(start:R,end:P)",
+      "const Expected:path="+formula.replace(old,replacement),"const Result:path="+formula,"path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:"+key,old,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const original=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+      if(!original||!isLastGoodDslDocument(original))throw Error("Expected valid duplicate path program");
+      const initial=await rust.evaluate(original.document.elements,buildEvaluationOptions({compiledDocument:original,evaluationLimitIndex:undefined}));
+      expect(initial.errors).toEqual([]);expect(initial.geometryValueErrors??[]).toEqual([]);
+      const req=await runAndWaitForPickStart(),graph=req.graphSnapshot;
+      if(!graph)throw Error("Missing whole path list");
+      const session={...graph.session,request:req},rows=session.draft.occurrenceDraft.rows;
+      expect(session.orderedOccurrences?.min).toBe(1);expect(rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2,3]);
+      expect(rows[0]?.reference).toEqual(rows[3]?.reference);
+      const result=confirmVscodeReferencePickCanvasSession(removeVscodeReferencePickCanvasDraft(session,rows[3]!.rowKey)).result;
+      if(!result)throw Error("Missing path-list confirmation");
+      await emit(graph.result);await emit(result);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+      const compiled=await vi.waitFor(async()=>{
+        const current=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!current||!isLastGoodDslDocument(current)||current.spans.sourceMap.source!==expected)throw Error("Await exact edited path list");return current;
+      });
+      const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+      const id=(name:string)=>compiled.statementMap.statementIdByStatementIndex?.get(compiled.statements.findIndex(s=>s.kind==="typedDeclaration"&&s.name===name));
+      const values=[await rust.evaluate(compiled.document.elements,options),evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,options))];
+      for(const value of values){
+        expect(value.errors).toEqual([]);expect(value.geometryValueErrors??[]).toEqual([]);
+        const actual=value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Result"));
+        const oracle=value.computedGeometryValues?.find(row=>row.occurrence.sourceStatementId===id("Expected"));
+        expect(actual).toBeTruthy();expect(oracle).toBeTruthy();expect(actual?.value).toEqual(oracle?.value);
+      }
+      await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    },undefined,{nativeTransition:true});
+  },60000);
+
+  it.each(["commit","stale"] as const)("#3005 registered saved-Module duplicate row %s",async mode=>{
+    const folder=realpathSync(await mkdtemp(join(tmpdir(),"nui-3005-saved-")));
+    const root=join(folder,"root.nui"),lib=join(folder,"lib.nui");
+    const saved="nui 1\nexport module Guide(dy:number) {\npoint Tip=coordinate(x:0,y:dy)\nexport {Tip}\n}\n";
+    const old="[Guide.Tip, Q, Guide.Tip]",replacement="[Q, Guide.Tip]";
+    const raw=["nui 1",'import "./lib.nui" as lib',"instance Guide=lib::Guide(dy:0)","point Q=coordinate(x:10,y:5)",
+      "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
+    try{
+      await writeFile(root,raw);await writeFile(lib,saved);
+      await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
+        const idle=pickListenerCount(),req=await runAndWaitForPickStart(),graph=req.graphSnapshot;
+        if(!graph)throw Error("Missing saved Module duplicate list");
+        const session={...graph.session,request:req},rows=session.draft.occurrenceDraft.rows;
+        expect(session.orderedOccurrences?.min).toBe(2);expect(rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2]);expect(rows[0]?.reference).toEqual(rows[2]?.reference);
+        const result=confirmVscodeReferencePickCanvasSession(removeVscodeReferencePickCanvasDraft(session,rows[0]!.rowKey)).result;
+        if(!result)throw Error("Missing saved list confirmation");
+        const retired=waitForPickRetirement(idle);
+        await emit(graph.result);
+        if(mode==="stale")await writeFile(lib,saved.replace("x:0","x:2"));
+        await emit(result);await retired;
+        if(mode==="stale"){expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;}
+        const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+        expect(patches).toEqual([{...proof,text:replacement}]);expect(doc.getText()).toBe(expected);
+        await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+      },root,{nativeTransition:true});
+    }finally{await rm(folder,{recursive:true,force:true});}
+  },60000);
+
+  it.each([
+    {old:"[Old, Q, Old]",replacement:"[Q, Old]"},
+    {old:"[Old, Q, ::Old]",replacement:"[Q, ::Old]"}
+  ])("#3005 registered retained const duplicate $old",async({old,replacement})=>{
+    const raw=["nui 1","const Old:point=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)",
+      "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,patches,emit,undo,redo})=>{
+      const req=await runAndWaitForPickStart(),graph=req.graphSnapshot;
+      if(!graph)throw Error("Missing retained duplicate list");
+      const session={...graph.session,request:req},rows=session.draft.occurrenceDraft.rows;
+      expect(session.orderedOccurrences?.min).toBe(2);expect(rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2]);expect(rows[0]?.reference).toEqual(rows[2]?.reference);
+      expect(session.candidates.flatMap(candidate=>candidate.options.map(option=>option.reference))).not.toContainEqual(rows[0]?.reference);
+      const result=confirmVscodeReferencePickCanvasSession(removeVscodeReferencePickCanvasDraft(session,rows[0]!.rowKey)).result;
+      if(!result)throw Error("Missing retained row confirmation");
+      await emit(graph.result);await emit(result);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+      expect(doc.getText()).toBe(expected);await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    },undefined,{nativeTransition:true});
+  },60000);
+
+  it("#3005 registered multiline comments follow exact moved occurrence",async()=>{
+    const old="[\n  P, // first P\n  Q, // middle Q\n  ::P, // last P\n  R, // final R\n]";
+    const replacement="[\n  ::P, // last P\n  Q, // middle Q\n  P, // first P\n  R, // final R\n]";
+    const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)","point R=coordinate(x:20,y:10)",
+      "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,patches,emit,undo,redo})=>{
+      const req=await runAndWaitForPickStart(),graph=req.graphSnapshot;
+      if(!graph)throw Error("Missing multiline duplicate list");
+      const session={...graph.session,request:req},rows=session.draft.occurrenceDraft.rows;
+      const moved=moveVscodeReferencePickCanvasDraft(moveVscodeReferencePickCanvasDraft(session,rows[2]!.rowKey,0),rows[0]!.rowKey,2);
+      const result=confirmVscodeReferencePickCanvasSession(moved).result;
+      if(!result)throw Error("Missing multiline confirmation");
+      await emit(graph.result);await emit(result);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
+      expect(doc.getText()).toBe(expected);await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    },undefined,{nativeTransition:true});
+  },60000);
 
   it.each(["root","example","module"].flatMap(scope=>["occupied","marker","blank"].map(mode=>({scope,mode}))))("#2997 S4/S6 pure Bézier knot $scope $mode",async({scope,mode})=>{
     const base=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:10)","point RA=coordinate(x:10,y:10)"];
@@ -9923,6 +10114,205 @@ it.each(["current","module-multiple","example-only","cold","stale-saved","stale-
     expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
   }finally{
     for(const subscription of context.subscriptions)subscription.dispose();
+    await rust.dispose();await rm(folder,{recursive:true,force:true});
+  }
+}));
+
+it.each(["source","right","left","start","end","line","point","saved","endpoint","label","parts","cancel","selection","version","dependency"] as const)(
+  "#3027 registered generated input copy (%s)",withRegisteredHostProof(async mode=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3027-saved-"));
+  const path=join(folder,"pattern.nui"),library=join(folder,"library.nui");
+  const provider=["nui 1","export module Producer(Origin:point) {","line Edge=segment(start:Origin,end:(50,0))","export { Edge }","}"].join("\n");
+  const source=["nui 1",'import "./library.nui" as lib',"namespace G {","namespace Inner {",
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point C=coordinate(x:0,y:20)","point Mid=coordinate(x:25,y:0)",
+    "instance Source=lib::Producer(Origin:A)","line L=from(source: Source.Edge)",
+    "extract Work(source: L,parts:[Lower:start..Mid,Upper:Mid..end])",
+    "transformCopy Other(startPoint: A,endPoint: C,parts:[Copy: L,Dot: A,Saved: Source.Edge,Tip: L#end])",
+    "move L(from:A,to:C)","}","}"].join("\n");
+  const cases={
+    source:["source: L,parts",8,"L","Work","Lower","source"],
+    right:["start..Mid",7,"Mid","Work","Lower","right"],
+    left:["Upper:Mid",6,"Mid","Work","Upper","left"],
+    start:["startPoint: A",12,"A","Other","Copy","startPoint"],
+    end:["endPoint: C",10,"C","Other","Copy","endPoint"],
+    line:["Copy: L",6,"L","Other","Copy","source"],
+    point:["Dot: A",5,"A","Other","Dot","source"],
+    saved:["Saved: Source.Edge",7,"Source.Edge","Other","Saved","source"],
+    endpoint:["Tip: L#end",5,"L#end","Other","Tip","source"],
+    label:["source: L,parts",8,"L","Work","Lower","source"],
+    parts:["parts:[Lower",0,"L","Work","Lower","source"],
+    cancel:["source: L,parts",8,"L","Work","Lower","source"],
+    selection:["Copy: L",6,"L","Other","Copy","source"],
+    version:["Dot: A",5,"A","Other","Dot","source"],
+    dependency:["Saved: Source.Edge",7,"Source.Edge","Other","Saved","source"]
+  } as const;
+  const [token,offset,operand,head,part,field]=cases[mode];
+  const start=source.indexOf(token)+offset;
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,provider);
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc);
+    const at=doc.positionAt(mode==="label"?source.indexOf(token)+2:start);
+    editor.selection={anchor:at,active:at,start:at,end:at};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await waitForRegisteredSourceDiagnostics(host,doc,source);
+    const compiled=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))!.compiled;
+    expect(compiled.diagnostics).toEqual([]);
+    const typedTarget=(c:typeof compiled)=>{
+      const hi=c.statements.findIndex(s=>s.kind==="extract"&&s.name===head);
+      const member=c.statements.findIndex(s=>s.kind==="element"&&s.extractPart?.declarationIndex===hi&&s.name===part);
+      const value=(c.moduleSemanticAnalysis??c.sourceSemanticAnalysis!)?.geometryValuesByStatementIndex.get(member)?.construction;
+      const reference=value?.kind==="extractInterval"?
+        field==="source"?value.source:field==="left"?value.left:value.right:
+        value?.kind==="transformCopy"?field==="source"?value.source:field==="startPoint"?value.startPoint:value.endPoint:null;
+      if(!reference||typeof reference==="string"||!reference.target)throw Error("No exact typed generated input");
+      const target=reference.target;
+      // Source span changes when the equivalent spelling is inserted; the
+      // symbolic receiver, published definition, stage and endpoint may not.
+      if(target.kind==="deferredModuleExport")return {kind:target.kind,instanceIdentity:target.instanceIdentity,
+        exportedIdentity:target.exportedIdentity,exportName:target.exportName,pointKey:target.pointKey,stagePath:target.stagePath};
+      return target;
+    };
+    const originalTarget=typedTarget(compiled);
+    const full="::G::Inner::"+operand;
+    const version=doc.version,commands=mocks.executeCommand.mock.calls.length;
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(x=>x.text?[x.text]:[])).toEqual([full,"G::Inner::"+operand,"Inner::"+operand,operand,
+        ...(mode==="endpoint"?["::G::Inner::L"]:[])]);
+      if(mode==="dependency")await writeFile(library,provider.replace("50,0","52,0"));
+      if(mode==="version")doc.version++;
+      if(mode==="selection"){
+        const beginning=doc.positionAt(0);
+        editor.selection={anchor:beginning,active:beginning,start:beginning,end:beginning};editor.selections=[editor.selection];
+      }
+      return mode==="cancel"?undefined:items.find(item=>item.text===full);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    const positive=!["parts","cancel","selection","version","dependency"].includes(mode);
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(mode==="parts"?0:1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(positive?[[full]]:[]);
+    expect(doc.version).toBe(version+Number(mode==="version"));expect(doc.getText()).toBe(source);
+    expect(await readFile(path,"utf8")).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    const invoked=mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name);
+    expect(invoked).not.toContain("undo");expect(invoked).not.toContain("redo");
+    if(positive){
+      expect(source.slice(start,start+operand.length)).toBe(operand);
+      const pasted=source.slice(0,start)+(source[start-1]===":"?" ":"")+full+source.slice(start+operand.length);
+      doc.setSourceText(pasted);doc.version++;emitDocumentChange(doc,1);
+      await waitForRegisteredSourceDiagnostics(host,doc,pasted);
+      const next=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))!.compiled;
+      expect(next.diagnostics).toEqual([]);
+      expect(typedTarget(next)).toEqual(originalTarget);
+    }
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rm(folder,{recursive:true,force:true});
+  }
+}));
+
+it.each(["occurrence","collection","record","extract","endpoint","outside","dynamic","collection-outside","collection-dynamic","consumer-collection","consumer-carry","consumer-both"] as const)(
+  "#3027 registered existing static input composition (%s)",withRegisteredHostProof(async mode=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3027-composed-"));
+  const path=join(folder,"pattern.nui"),library=join(folder,"library.nui");
+  const dependency=["nui 1","export module Producer() {","line Edge=segment(start:(0,0),end:(50,0))","export { Edge }","}"].join("\n");
+  const token=mode==="record"?"Rec.l":mode==="collection"||mode==="extract"?"Lines[0]":
+    mode==="collection-outside"?"Lines[1]":mode==="collection-dynamic"?"Lines[idx]":
+    mode==="outside"?"Mark[2]":mode==="dynamic"?"Mark[idx]":mode==="endpoint"?"Mark[1]#end":"Mark[1]";
+  const excluded=["outside","dynamic","collection-outside","collection-dynamic"].includes(mode);
+  const form=mode==="extract"?"extract Work(source: "+token+",parts:[Edge:start..end])":
+    mode==="endpoint"?"transformCopy Work(startPoint: "+token+",parts:[Edge:L])":
+    "transformCopy Work(startPoint:A,parts:[Edge: "+token+"])";
+  const consumer=mode==="consumer-collection"?"for j in Ns {":mode==="consumer-carry"?"for j in range(min:0,max:1,step:1) carry Prev:point=A {":
+    mode==="consumer-both"?"for j in Ns carry Prev:point=A {":null;
+  const source=["nui 1",'import "./library.nui" as lib',"record R(l:line)","namespace G {",
+    "point A=coordinate(x:0,y:0)","instance I=lib::Producer()","line L=from(source: I.Edge)",
+    "const Lines:line[]=[L]","const Rec:R=R(l:L)","const idx:number=0",
+    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:(i*10,0),end:(i*10+5+i,0))","}",
+    ...(mode==="consumer-collection"||mode==="consumer-both"?["const Ns:number[]=[0,1]"]:[]),
+    ...(consumer?[consumer]:[]),form,...(mode==="consumer-carry"||mode==="consumer-both"?["next Prev=A"]:[]),
+    ...(consumer?["}"]:[]),"}"].join("\n");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,dependency);
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc),native=doc as unknown as vscode.TextDocument;
+    const start=source.indexOf(form)+form.indexOf(token);
+    const caret=doc.positionAt(start+Math.floor(token.length/2));
+    editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const capture=async(text:string)=>{
+      const state=await waitForRegisteredSourceDiagnostics(host,doc,text);
+      expect(state.owner==="multi-document"?state.snapshot.diagnostics:state).toEqual([]);
+      const compiled=(await host.languageSemanticSnapshotFor(native))!.compiled;
+      if(!isLastGoodDslDocument(compiled))throw Error("Missing exact generated input graph");
+      return compiled;
+    };
+    const original=await capture(source);
+    const observe=async(compiled:LastGoodDslDocument,ordinal=1)=>{
+      const elements=compiled.document.elements;
+      const prepared=prepareRustEvaluation(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
+      expect(prepared.rustEligible).toBe(true);
+      const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
+      expect(result.errors).toEqual([]);
+      const member=compiled.statements.findIndex(s=>s.kind==="element"&&s.name==="Edge"&&s.extractPart);
+      const templateId=compiled.statementMap!.elementIdByStatementIndex.get(member);
+      const edge=elements.find(row=>row.id===templateId)!;
+      expect(edge).toMatchObject({name:"Edge",type:"materializedPath"});
+      const rows=result.forGroupGeneratedRows?.filter(row=>row.templateElementId===edge.id)??[];
+      const geometry=consumer?rows.map(row=>result.computedGeometry.get(row.generatedElementId)):result.computedGeometry.get(edge.id);
+      if(consumer){
+        expect(rows).toHaveLength(2);
+        expect(geometry).toEqual([expect.objectContaining({kind:"offsetLine"}),expect.objectContaining({kind:"offsetLine"})]);
+      }else expect(geometry).toBeDefined();
+      const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis!;
+      const construction=analysis.geometryValuesByStatementIndex.get(member)?.construction;
+      const reference=construction?.kind==="extractInterval"?construction.source:construction?.kind==="transformCopy"?
+        mode==="endpoint"?construction.startPoint:construction.source:null;
+      const target=reference?.target;
+      if(mode==="record")expect(target).toMatchObject({kind:"recordFieldValue",fieldName:"l"});
+      else if(mode==="collection"||mode==="extract")expect(target).toMatchObject({kind:"collectionIndex",index:{ast:{kind:"numberLiteral",value:0}}});
+      else{
+        expect(target).toMatchObject({kind:"forGroupOccurrence",index:{ast:{kind:"numberLiteral",value:ordinal}},...mode==="endpoint"?{pointKey:"end"}:{}});
+        const mark=elements.find(row=>row.name==="Mark")!;
+        const rows=result.forGroupGeneratedRows!.filter(row=>row.templateElementId===mark.id);
+        expect(rows).toHaveLength(2);
+        expect(result.computedGeometry.get(rows[1]!.generatedElementId)).toMatchObject({start:{x:10,y:0},end:{x:16,y:0}});
+      }
+      return geometry;
+    };
+    const before=excluded?undefined:await observe(original);
+    const version=doc.version,full="::G::"+token;
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(row=>row.text?[row.text]:[])).toEqual([full,"G::"+token,token,...mode==="endpoint"?["::G::Mark[1]"]:[]]);
+      return items.find(row=>row.text===full);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(excluded?0:1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(excluded?[]:[[full]]);
+    expect(doc.version).toBe(version);expect(doc.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    if(!excluded){
+      const pasted=source.slice(0,start)+full+source.slice(start+token.length);
+      doc.setSourceText(pasted);doc.version++;emitDocumentChange(doc,1);
+      expect(await observe(await capture(pasted))).toEqual(before);
+      if(mode==="occurrence"){
+        // Wrong occurrence is a different physical generated result, even
+        // though both rows have the same authored name.
+        const wrong=pasted.replace(full,"::G::Mark[0]");
+        doc.setSourceText(wrong);doc.version++;emitDocumentChange(doc,1);
+        expect(await observe(await capture(wrong),0)).not.toEqual(before);
+      }
+    }
+    expect(await readFile(path,"utf8")).toBe(source);
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
     await rust.dispose();await rm(folder,{recursive:true,force:true});
   }
 }));
