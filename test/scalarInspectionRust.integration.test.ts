@@ -3941,6 +3941,27 @@ it.each([false, true])("#2367 S5 preserves point construction publications and c
 describe("#2417 authored reference names", () => {
   it.each([
     {
+      scenario: "#3033 root self construction-input provenance",
+      lines: [
+        "const Size:number=3",
+        "namespace Origin {",
+        '  text Tag=label(text:(sourceName(Tag#input#size) ?? ""),anchor:(0,0),size:Size)',
+        "}"
+      ],
+      expected: "Size"
+    },
+    ...[
+      ["#3033 direct alias", "sourceName(Tag#input#size) ?? \"\"", "Alias", "Size"],
+      ["#3033 anonymous input", "sourceName(Tag#input#size) ?? \"none\"", "3", "none"],
+      ["#3033 calculated input", "sourceName(Tag#input#size) ?? \"none\"", "Size+1", "none"],
+      ["#3033 interpolation", '"origin=${sourceName(Tag#input#size) ?? Fallback}"', "Size", "origin=Size"],
+      ["#3033 ordinary numeric interpolation", '"${Tag#input#size}"', "Size", "3"]
+    ].map(([scenario, expression, size, expected]) => ({
+      scenario,
+      lines: ["const Size:number=3", "const Alias:number=Size", 'const Fallback:string="none"', `text Tag=label(text:${expression},anchor:(0,0),size:${size})`],
+      expected
+    })),
+    {
       scenario: "static name without a dependency on the drawable being evaluated",
       lines: [
         "const Waist: number = 10",
@@ -4044,10 +4065,24 @@ describe("#2417 authored reference names", () => {
       ],
       expected: "Waist/Independent/none"
     }
-  ])("renders $scenario through actual TypeScript and Rust", async ({ lines, expected }) => {
+  ])("renders $scenario through actual TypeScript and Rust", async ({ scenario, lines, expected }) => {
     const source = ["nui 1", ...lines].join("\n");
     const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    if (scenario.startsWith("#3033")) {
+      const compiled = fixture.compiled!.doc;
+      const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+      const query = (position: number) => queryDslDefinition({source:{normalizedSource:source,sourceRevision},position, semantic:{sourceRevision,compiled}})?.declarationRange;
+      const receiver = source.indexOf("Tag#input#size");
+      const owner = source.indexOf("text Tag") + "text ".length;
+      const input = source.lastIndexOf("size:");
+      expect(query(receiver + 1)).toEqual({from:owner,to:owner+3});
+      expect(query(receiver + "Tag#input#".length)).toEqual({from:input,to:input+4});
+      if (scenario === "#3033 root self construction-input provenance") {
+        const declaration = source.indexOf("Size:number");
+        expect(query(source.lastIndexOf("Size") + 1)).toEqual({from:declaration,to:declaration+4});
+      }
+    }
     if (expected === "Tag/Waist/Future") {
       const resolution = fixture.compiled!.doc;
       const template = [...resolution.textTemplates!.values()].find(value => value.staticNameReferences?.length === 3);
@@ -4072,10 +4107,62 @@ describe("#2417 authored reference names", () => {
         await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
         const evaluated = evaluationPayloadToResult(payload);
         expect(evaluated.errors).toEqual([]);
-        expect(evaluated.computedGeometry.get(text.id)).toMatchObject({ kind: "text", elementId: text.id, text: expected });
+        expect(evaluated.computedGeometry.get(text.id)).toMatchObject({ kind: "text", elementId: text.id, text: expected,
+          ...(scenario.startsWith("#3033") ? {fontSize:scenario === "#3033 calculated input" ? 4 : 3} : {}) });
       }
     } finally { await rust.dispose(); }
   }, 60_000);
+});
+
+it.each([
+  ["size:3", "Tag#input#missing", "construction-input-unknown"],
+  ["size:3", "Tag#input#anchor", "construction-input-unsupported"],
+  ["size:3", "Tag#input#angleDeg", "construction-input-omitted"]
+])("#3033 diagnoses unavailable authored input %s %s", (size, input, code) => {
+  const source = ["nui 1", "const Fallback:string=\"none\"",
+    `text Tag=label(text:sourceName(${input}) ?? Fallback,anchor:(0,0),${size})`].join("\n");
+  const compiled = compileFreshCanonicalText(source,true);
+  const member=input.slice(input.lastIndexOf("#")+1); const at=source.indexOf(input)+input.length-member.length;
+  expect(compiled.diagnostics).toContainEqual(expect.objectContaining({severity:"error", code:"text-template-hole-invalid",
+    presentation: expect.objectContaining({key:`diagnostic.${code}`}), physicalSpan:expect.objectContaining({segments:[{from:at,to:at+member.length}]})}));
+});
+
+it("#3033 follows another construction input's actual producer without reading its drawable", async()=>{
+  const source=["nui 1", "const Size:number=3", "point P=coordinate(x:Size,y:0)",
+    'text Tag=label(text:sourceName(Tag#input#size) ?? "none",anchor:(0,0),size:P#input#x)'].join("\n");
+  const fixture=fixtureFromSource(source,true); const options=optionsFor(fixture);
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw new Error("missing immutable Rust binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try {for(const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluateInput(buildRustEvaluationInput(fixture.elements,options))]){
+    const result=evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(fixture.elements.find(row=>row.name==="Tag")!.id)).toMatchObject({kind:"text",text:"Size",fontSize:3});
+  }} finally {await rust.dispose();}
+});
+
+it("#3033 keeps an actual self-input cycle invalid", () => {
+  const source = 'nui 1\ntext Tag=label(text:sourceName(Tag#input#size) ?? "none",anchor:(0,0),size:Tag#input#size)';
+  const compiled = compileFreshCanonicalText(source,true);
+  expect(compiled.diagnostics.some(row=>row.code==="dependency-cycle")).toBe(true);
+});
+
+it("#3033 propagates failure from a distinct construction input instead of returning unnamed", async () => {
+  const fixture=fixtureFromSource(["nui 1", "const Zero:number=0", "const Bad:number=10/Zero",
+    'text Tag=label(text:sourceName(Tag#input#size) ?? "none",anchor:(0,0),size:Bad)',
+    'text Control=label(text:sourceName(Control#input#size) ?? "none",anchor:(0,3),size:Zero+2)'
+  ].join("\n"),true);
+  const options=optionsFor(fixture); const failed=fixture.elements.find(row=>row.name==="Tag")!;
+  const control=fixture.elements.find(row=>row.name==="Control")!;
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!isAbsolute(binary))throw new Error("missing immutable Rust binary");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try {for(const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluateInput(buildRustEvaluationInput(fixture.elements,options))]){
+    const result=evaluationPayloadToResult(payload);
+    expect(result.errors.some(row=>row.elementId===failed.id)).toBe(true);
+    expect(result.computedGeometry.has(failed.id)).toBe(false);
+    expect(result.computedGeometry.get(control.id)).toMatchObject({kind:"text",text:"none",fontSize:2});
+  }} finally {await rust.dispose();}
 });
 
 it("#2417 propagates a failed evaluated source instead of substituting an unnamed result", async () => {

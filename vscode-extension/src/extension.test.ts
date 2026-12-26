@@ -870,6 +870,43 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.signatureHelpRegistrations[0]!.triggerCharacters).toEqual(["(", ",", ":"]);
   });
 
+  it("#3033 registered Source definition and diagnostics preserve a text input owner", async()=>{
+    const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3033-input-"));
+    const root=join(folder,"root.nui");
+    const valid=["nui 1", "const Size:number=3", "namespace Origin {",
+      '  text Result=label(text:sourceName(Result#input#size) ?? "none",anchor:(0,0),size:Size)',"}"].join("\n");
+    const invalid=valid.replace("Result#input#size","Result#input#missing");
+    await writeFile(root,valid);
+    const document=documentFor(root,`file://${root}`,valid);
+    document.languageId="nui";
+    const context=setupAuthoredNativeGraph(editorFor(document),document);
+    try {
+      const host=activeVscodeMultiDocumentHost()!;
+      const collection=mocks.diagnosticCollections.find(({name})=>name==="nuinuiCAD")!;
+      const native=document as unknown as vscode.TextDocument;
+      const errors=()=>((collection.entries.get(document.uri.toString())??[]) as readonly vscode.Diagnostic[]).filter(row=>row.severity===0);
+      await vi.waitFor(async()=>{
+        expect(host.diagnosticsStateFor(native)).toMatchObject({status:"current",documentVersion:document.version});
+        expect(errors()).toEqual([]);
+        const occurrence=valid.indexOf("Result#input#size");
+        const owner=valid.indexOf("text Result")+"text ".length;
+        const provider=mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider;
+        const proof=await provider.provideDefinition(native,document.positionAt(occurrence+1) as vscode.Position,{} as vscode.CancellationToken);
+        expect(proof).toMatchObject([{targetSelectionRange:{start:document.positionAt(owner),end:document.positionAt(owner+6)}}]);
+      });
+      document.setSourceText(invalid);document.version++;emitDocumentChange(document);
+      await vi.waitFor(()=>{
+        const at=invalid.indexOf("#missing")+1;
+        expect(errors()).toContainEqual(expect.objectContaining({range:{start:document.positionAt(at),end:document.positionAt(at+7)}}));
+      });
+      document.setSourceText(valid);document.version++;emitDocumentChange(document);
+      await vi.waitFor(()=>{
+        expect(host.diagnosticsStateFor(native)).toMatchObject({status:"current",documentVersion:document.version});
+        expect(errors()).toEqual([]);
+      });
+    }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
+  });
+
   it.each([false,true])("#3034 registered diagnostics keep the authored default error and clear it after repair (saved=%s)",async saved=>{
     const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3034-default-"));
     const root=join(folder,"root.nui"),library=join(folder,"lib.nui");

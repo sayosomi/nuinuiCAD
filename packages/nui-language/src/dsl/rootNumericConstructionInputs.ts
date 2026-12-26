@@ -2,6 +2,7 @@ import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstr
 import { projectAuthoredConstructionInput, type ScalarExpressionAst } from "../scalars/expressionAst";
 import type { AdditionalRecordScalarPropertyResolution, RecordScalarPropertyIssue } from "../scalars/recordScalarLowering";
 import { parseScalarExpression } from "../scalars/expressionParser";
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import type { ScalarExpressionResolvedGeometryProperty } from "../scalars/typedExpressionAst";
 import type { BindingSeed, SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
 import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAnalysis";
@@ -162,7 +163,20 @@ export const rootNumericConstructionInputs = ({
       const scalarKeys=new Set(getParameterDefinitions(element).filter(definition=>
         scalarExpressionTypeOfDslValueType(dslValueTypeForParameterDefinition(definition))!==null
       ).map(definition=>definition.key));
-      for(const attr of candidates)if(scalarKeys.has(parameterKeyForArg(element.type,attr.key)))recognize(attr.value,index,attr.valueStart);
+      for (const attr of candidates) {
+        if (!scalarKeys.has(parameterKeyForArg(element.type, attr.key))) continue;
+        // Text templates contain ordinary scalar consumers in their holes.
+        // Discover those consumers with the same scanner as text compilation,
+        // rather than treating the entire quoted value as a scalar literal.
+        const template = element.type === "text" && attr.key === "text"
+          ? scanLabelTextTemplate(attr.value, { start: 0, end: attr.value.length }) : null;
+        if (template?.kind === "string") {
+          for (const segment of template.segments) if (segment.kind === "hole") {
+            recognize(attr.value.slice(segment.contentSpan.start, segment.contentSpan.end), index,
+              attr.valueStart + segment.contentSpan.start);
+          }
+        } else if (!template) recognize(attr.value, index, attr.valueStart);
+      }
     } else if (statement.kind==="typedDeclaration"&&isScalarConst(statement)) {
       recognize(statement.initializer, index, statement.payloadSpans.initializer?.start);
     } else {
