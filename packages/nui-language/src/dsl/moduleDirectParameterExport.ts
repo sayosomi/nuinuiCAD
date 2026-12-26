@@ -1,5 +1,5 @@
 import type { DslModuleExportEntry } from "./dslTypes";
-import type { ModuleDefinitionSemantic, ModuleParameterSlot, ModuleSourceExportEntry, ResolvedModuleParameter, ResolvedModuleScalarExport } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleParameterSlot, ModuleSourceExportEntry, ResolvedModuleParameter, ResolvedModuleScalarExport, ResolvedModuleExport, ResolvedModuleCollectionExport } from "./moduleSemanticTypes";
 
 /** Direct publication uses the existing input binding. A public slot is
  * separate from its owning parameter and does not allocate a value/figure. */
@@ -71,6 +71,33 @@ export const moduleOperandExportId=(blockStatementId:string,entryIndex:number)=>
 export const scalarPublicSlotBackingMatches=(
   definition:ModuleDefinitionSemantic,exported:ResolvedModuleScalarExport,slot:ModuleSourceExportEntry
 ):boolean=>slot.directParameter
-  ?!!directScalarParameterForExport(definition,slot)&&exported.exportedStatementId===moduleOperandExportId(slot.blockStatementId,slot.entryIndex)&&
-    exported.exportedStatementIndex===slot.blockStatementIndex
+  ?!!directValueParameterForExport(definition,exported,slot)
   :slot.targetStatementId===exported.exportedStatementId&&slot.targetStatementIndex===exported.exportedStatementIndex;
+
+/** Required nominal and ordered values use their existing input binding. */
+export const directCollectionExportType=(parameter:ResolvedModuleParameter)=>{
+  const type=parameter.valueType;
+  return isRequiredDirectExportParameter(parameter)&&type?.kind==="array"&&
+    (type.elementType.kind==="number"||type.elementType.kind==="point")?type:undefined;
+};
+export const isDirectRecordExportParameter=(parameter:ResolvedModuleParameter):boolean=>
+  isRequiredDirectExportParameter(parameter)&&parameter.valueType?.kind==="record"&&!!parameter.recordTypeIdentity;
+
+export const directValueParameterForExport=(definition:ModuleDefinitionSemantic,exported:ResolvedModuleExport,slot:ModuleSourceExportEntry):ResolvedModuleParameter|undefined=>{
+  const parameter=directParameterForExport(definition,slot);
+  if(!parameter||exported.exportedStatementId!==moduleOperandExportId(slot.blockStatementId,slot.entryIndex)||
+    exported.exportedStatementIndex!==slot.blockStatementIndex)return;
+  if(exported.kind==="scalar")return directPrimitiveExportType(parameter)?.kind===exported.declaredType.kind?parameter:undefined;
+  if(exported.kind==="collection")return directCollectionExportType(parameter)?.elementType.kind===exported.valueType.elementType.kind?parameter:undefined;
+  if(exported.kind==="record"&&isDirectRecordExportParameter(parameter)&&parameter.recordTypeIdentity===exported.typeIdentity&&
+    exported.backingTarget.kind==="recordParameter"&&exported.backingTarget.definitionStatementId===definition.statementId&&
+    exported.backingTarget.parameterIndex===parameter.parameterIndex&&exported.backingTarget.typeIdentity===exported.typeIdentity&&
+    (!definition.identity||exported.backingTarget.definitionIdentity?.documentId===definition.identity.documentId)&&
+    (!exported.backingTarget.definitionIdentity||exported.backingTarget.definitionIdentity.localIdentity===definition.statementId))return parameter;
+};
+
+export const moduleCollectionExportSourceValueIdFor=(definition:ModuleDefinitionSemantic,exported:ResolvedModuleCollectionExport):string|undefined=>{
+  if(!exported.sourceSlot?.directParameter)return exported.exportedStatementId;
+  const parameter=directValueParameterForExport(definition,exported,exported.sourceSlot);
+  return parameter?`${definition.statementId}:parameter:${parameter.parameterIndex}`:undefined;
+};

@@ -2123,6 +2123,50 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,lib);
   },60000);
 
+  it.each(["Pair","number[]","point[]"])("#2910 registered aggregate input publication saved graph %s",async type=>{
+    const lib=["nui 1",...(type==="Pair"?["export record Pair(value:number)"]:[]),
+      "export module Relay(input:"+type+", alternate:"+type+") {","export {out:input}","}"].join("\n");
+    const input=type==="Pair"?["lib::Pair(value:3)","lib::Pair(value:8)"]:type==="number[]"?["[3,5]","[8,9]"]:["[P,Q]","[R,Q]"];
+    const alternate=type==="Pair"?["lib::Pair(value:13)","lib::Pair(value:18)"]:type==="number[]"?["[13,14,15]","[18]"]:["[P2,Q,R]","[R2]"];
+    const selector=type==="Pair"?".value":type==="number[]"?"[0]":"[0]#x";
+    const raw=["nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:3,y:4)","point Q=coordinate(x:5,y:6)","point R=coordinate(x:8,y:9)",
+      "point P2=coordinate(x:13,y:14)","point R2=coordinate(x:18,y:19)",
+      "instance A=lib::Relay(input:"+input[0]+",alternate:"+alternate[0]+")",
+      "instance B=lib::Relay(input:"+input[1]+",alternate:"+alternate[1]+")",
+      "point Read=coordinate(x:A.out"+selector+",y:B.out"+selector+")",
+      ...(type==="Pair"?[]:["point Count=coordinate(x:A.out.length,y:B.out.length)"])].join("\n");
+    await setupNative(raw,raw.indexOf("A.out"),"A.out",async({host,doc,rust,savedPath,patches})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const compiled=(await host.languageSemanticSnapshotFor(native))?.compiled;
+      if(!compiled||!isLastGoodDslDocument(compiled))throw Error("Missing exact aggregate publication");
+      const evaluate=async(current:typeof compiled, coordinates:{x:number,y:number},lengths:{x:number,y:number})=>{
+        const result=evaluationPayloadToResult(await rust.evaluate(current.document.elements,buildEvaluationOptions({compiledDocument:current,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject(coordinates);
+        if(type!=="Pair")expect([...result.computedGeometry.values()].find(row=>row.name==="Count")).toMatchObject(lengths);
+      };
+      const checkF12=async()=>{
+        for(const name of ["A","B"]){
+          const use=raw.indexOf(name+".out")+2;
+          const definition=await host.provideDefinition(native,doc.positionAt(use) as vscode.Position);
+          const line=type==="Pair"?3:2;
+          expect(definition).toMatchObject({handled:true,value:[{targetUri:{fsPath:savedPath},targetSelectionRange:{start:{line,character:8},end:{line,character:11}}}]});
+        }
+      };
+      await checkF12();await evaluate(compiled,{x:3,y:8},{x:2,y:2});
+      const state=host.diagnosticsStateFor(native);
+      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing saved graph receipt");
+      await writeFile(savedPath,lib.replace("out:input","out:alternate"));
+      expect(await host.isSavedGraphSnapshotCurrent(native,state.snapshot)).toBe(false);
+      const refreshed=await vi.waitFor(async()=>{
+        const current=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!current||current===compiled||!isLastGoodDslDocument(current))throw Error("Await current aggregate graph");
+        return current;
+      });
+      await evaluate(refreshed,{x:13,y:18},{x:3,y:1});await checkF12();
+      expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+    },undefined,undefined,lib);
+  },60000);
+
   const savedStageSource = (scope: string, op: string) => {
     const form = op === "move" ? "move <?>(from: <?>, to: <?>)" : op === "mirrorMove" ? "mirrorMove <?>(axis1: <?>, axis2: <?>)" : op === "extend" ? "extend <?>(to: <?>)" : "edge [<?>, <?>](index:0)";
     const body = [
@@ -6168,7 +6212,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each(["stale dependency", "missing Rust Text"] as const)("#2628 scoped Text saved graph: refuses %s at completion", async failure => {
     const source = textProbe("Module", ["anchor"]);
     await setupNative(source, textSlotStart(source, "anchor"), "<?>", async rig => {
-      const pick = await startTextPick(rig, "anchor");
+      const pick = await startTextPick(rig, "anchor", true);
       let intervened = false;
       mocks.evaluateRust = async input => {
         const result = await rig.rust.evaluateInput(input);
@@ -6185,9 +6229,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       };
       const errorsBefore = mocks.showErrorMessage.mock.calls.length;
       await pick.complete();
-      await vi.waitFor(() => expect(intervened &&
-        (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
-          rig.replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true));
+      // Confirmation is queued asynchronously; observe its actual terminal
+      // listener lifetime rather than imposing a one-second polling deadline.
+      if (!pick.terminal) throw Error("Missing Text Pick terminal observation");
+      expect(await pick.terminal).toMatchObject({
+        requestId:pick.result.requestId, documentUri:pick.result.documentUri,
+        documentVersion:pick.result.documentVersion, finalVersion:pick.result.documentVersion,
+        edits:0, canvasVisible:true
+      });
+      expect(intervened).toBe(true);
+      expect(mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+        rig.replies().some(reply => reply.type === "referencePickCancelRequest")).toBe(true);
       expect(rig.patches).toEqual([]);
       expect(rig.doc.getText()).toBe(source);
     });
