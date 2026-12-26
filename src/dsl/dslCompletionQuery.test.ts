@@ -1300,7 +1300,7 @@ describe("queryDslCompletion", () => {
       "module M(anchor: point) {", "}", "instance I = M(anchor: )"
     ].join("\n");
     expect(labels(exactQuery(source, "instance I = M(anchor: "))).toEqual([
-      "P", "L.start", "L.end", "C.start", "C.end", "A.start", "A.end"
+      "P", "L#start", "L#end", "C#start", "C#end", "A#start", "A#end"
     ]);
   });
 

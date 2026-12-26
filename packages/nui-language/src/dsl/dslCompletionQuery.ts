@@ -1,3 +1,4 @@
+import { recordConstructorLabelContextAt,recordIdentifierEditAt } from "./dslTypedDeclarationCompletionContext";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { isScalarExpressionTypeAssignable } from "../scalars/scalarAssignability";
@@ -10,7 +11,7 @@ import { isNumericComputedGeometryProperty } from "../geometry/numericGeometryPr
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { readableRecordFields } from "./recordSemanticAnalysis";
+import { recordLanguageDefinitionByIdentity,recordLanguageDefinitionForDeclaration,recordLanguageDefinitionForSpelling,recordLanguageFields } from "./recordLanguageAuthority";
 import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { bezierKnotFields } from "./dslBezierKnots";
@@ -49,10 +50,11 @@ import {
   resolveSourcePublicStyleColorConst,
   resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
-  sourceNamespaceScopeIdForDeclaration, lexicalReferencePathToDeclaration, sourceNamedScopePath, sourceAbsoluteRootScope
+  sourceNamespaceScopeIdForDeclaration, lexicalReferencePathToDeclaration, sourceNamedScopePath, sourceAbsoluteRootScope,
+  type SourceLexicalDeclaration, type SourceLexicalNamespaceIndex, type ResolveSourceLexicalPathOptions
 } from "./sourceLexicalNamespaceIndex";
 import {
-  moduleCompletionCandidates,
+  moduleCompletionCandidates, moduleArgumentGeometryArrayContext,
   isStaticModuleArgumentCompletionOwner,
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
@@ -74,16 +76,8 @@ import {
   type ModuleCompletionParameterMetadata
 } from "./moduleCompletionCandidates";
 import { geometryArrayDeclarationCompletionContextAt } from "./dslGeometryArrayCompletionContext";
-import {
-  buildModuleDocumentationIndex,
-  documentationForModuleDefinition,
-  documentationForModuleDefinitionMetadata,
-  documentationForModuleExport,
-  documentationForModuleExportMetadata,
-  documentationForModuleParameter,
-  documentationForModuleParameterMetadata,
-  type ModuleDocumentation
-} from "./moduleDocumentation";
+import type { ModuleDocumentation } from "./moduleDocumentation";
+import { languageModuleDefinitionForIdentity,languageModuleDefinitionForInstance,moduleLanguageDocumentationAuthority,exportIdentityForCandidate } from "./moduleLanguageAuthority";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
@@ -340,17 +334,14 @@ const currentModuleDefinitionParametersAt = (
   if (!exact || !namespace || statementIndex < 0) return undefined;
 
   const statement = compiled.statements[statementIndex];
-  const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+  // In an unfinished call there may be no executable StatementMap. The
+  // exact lexical declaration still identifies its graph-bound instance.
+  const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex) ??
+    namespace.allDeclarations.find(row=>row.statementIndex===statementIndex&&row.kind==="moduleInstance")?.statementId;
   const instance = statement?.kind === "moduleInstance" && statementId
     ? compiled.moduleSemanticAnalysis?.instancesByStatementId.get(statementId)
     : undefined;
-  const semanticDefinition = instance?.callee?.definition ??
-    (instance?.callee?.definitionIdentity
-      ? compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
-      : undefined) ??
-    (instance?.callee
-      ? compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(instance.callee.definitionStatementId)
-      : undefined);
+  const semanticDefinition = languageModuleDefinitionForInstance(compiled,instance);
   if (semanticDefinition) {
     return semanticDefinition.parameters.map((parameter) => ({
       name: parameter.name,
@@ -493,16 +484,37 @@ const scalarFallbackCandidates = (context: ScalarExpressionCompletionContext): D
   ];
 };
 
+const exactDefinitionRootPath = (
+  compiled: CompiledDslDocument, namespace: SourceLexicalNamespaceIndex,
+  statementIndex: number, declaration: SourceLexicalDeclaration,
+  root: string, options: ResolveSourceLexicalPathOptions = {}
+): DslReferencePath | null => {
+  const suffix = sourceNamedScopePath(compiled.statements, namespace, declaration.scopeId, root, false);
+  if (!suffix) return null;
+  const path = { absolute: true, segments: [...suffix, declaration.name] };
+  const lookup = resolveSourceLexicalPath(namespace, statementIndex, path, options);
+  return lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId ? path : null;
+};
+
 const sourceGeometryDeclarations = (
   compiled: CompiledDslDocument,
   statementIndex: number,
-  kind: DslGeometryReferenceKind
+  kind: DslGeometryReferenceKind,
+  definitionRoot=false
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || statementIndex < 0) return [];
+  const root=definitionRoot?sourceAbsoluteRootScope(namespace,statementIndex):null;
+  if(definitionRoot&&!root)return [];
   const candidates: DslCompletionCandidate[] = [];
   for (const declaration of namespace.allDeclarations) {
     if (declaration.kind !== "geometry" || declaration.statementIndex===statementIndex) continue;
+    if(root){
+      const path=exactDefinitionRootPath(compiled,namespace,statementIndex,declaration,root);
+      if(!path)continue;
+      candidates.push(...sourceGeometryCandidatesForDeclaration(formatDslReferencePath(path),declaration.statementId,declaration.statement,kind));
+      continue;
+    }
     if (namespace.namespaceTransition) {
       const proof = lexicalReferencePathToDeclaration(namespace, statementIndex, declaration.statementId);
       if (!proof) continue;
@@ -1184,12 +1196,12 @@ const sourceRecordPropertyCandidates = (
   const selfDefinition = selfOwner?.computedFields?.some(({ source }) =>
     source.payloadPhysicalSpans?.initializer?.segments.some(segment => position >= segment.from && position <= segment.to)
   ) ? selfOwner : undefined;
-  const lookup = selfDefinition ? null : resolveSourceLexicalDeclaration(namespace, statementIndex, elementToken);
+  const lookup = selfDefinition ? null : resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(elementToken));
   const value = lookup?.kind === "resolved" && lookup.declaration.kind === "recordValue"
     ? records.valuesByStatementId.get(lookup.declaration.statementId) : undefined;
   if (optional !== undefined && (selfDefinition ? optional : !value || isDslOptionalValueType(value.declaredValueType) !== optional)) return [];
-  const definition = selfDefinition ?? (value?.typeIdentity ? records.definitionsByStatementId.get(value.typeIdentity) : null);
-  return definition ? readableRecordFields(definition).map((field) => ({
+  const definition = selfDefinition ?? recordLanguageDefinitionByIdentity(compiled,value?.typeIdentity);
+  return definition ? recordLanguageFields(definition,"read").map((field) => ({
     kind: "property" as const,
     label: field.name,
     identity: `${definition.statementId}:${field.fieldIndex}`
@@ -1210,11 +1222,13 @@ const sourceRecordTypeCandidates = (
       const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
       return lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId;
     })
-    .filter((declaration) => records.definitionsByStatementId.has(declaration.statementId))
-    .flatMap((declaration) => [
-      { kind: "type" as const, label: declaration.name, identity: declaration.statementId },
-      ...(allowArrays ? [{ kind: "type" as const, label: `${declaration.name}[]`, identity: `${declaration.statementId}:array` }] : [])
-    ]);
+    .flatMap(declaration=>{
+      const definition=recordLanguageDefinitionForDeclaration(compiled,declaration);
+      return definition?[
+        {kind:"type" as const,label:declaration.name,identity:definition.statementId},
+        ...(allowArrays?[{kind:"type" as const,label:`${declaration.name}[]`,identity:`${definition.statementId}:array`}]:[])
+      ]:[];
+    });
 };
 
 const sourceRecordTypeIdentity = (
@@ -1226,27 +1240,31 @@ const sourceRecordTypeIdentity = (
   const records = namespace?.recordSemanticAnalysis;
   if (!namespace || !records || statementIndex < 0 || !typeName) return null;
   const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, typeName);
-  return lookup.kind === "resolved" && lookup.declaration.kind === "recordDefinition" && records.definitionsByStatementId.has(lookup.declaration.statementId)
-    ? lookup.declaration.statementId
-    : null;
+  return lookup.kind === "resolved"?recordLanguageDefinitionForDeclaration(compiled,lookup.declaration)?.statementId??null:null;
 };
 
 const sourceRecordValueCandidates = (
   compiled: CompiledDslDocument | undefined,
   statementIndex: number,
-  recordTypeIdentity: string
+  recordTypeIdentity: string,
+  definitionRoot=false
 ): DslCompletionCandidate[] => {
   const namespace = compiled?.sourceLexicalNamespace;
   const records = namespace?.recordSemanticAnalysis;
   if (!namespace || !records || statementIndex < 0) return [];
-  return namespace.allDeclarations
-    .filter((declaration) => declaration.kind === "recordValue")
-    .filter((declaration) => {
-      const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
-      const value = records.valuesByStatementId.get(declaration.statementId);
-      return lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId && value?.typeIdentity === recordTypeIdentity;
-    })
-    .map((declaration) => ({ kind: "record" as const, label: declaration.name, identity: declaration.statementId }));
+  const root=definitionRoot?sourceAbsoluteRootScope(namespace,statementIndex):null;
+  if(definitionRoot&&!root)return [];
+  return namespace.allDeclarations.flatMap(declaration=>{
+    if(declaration.kind!=="recordValue"||declaration.statementIndex===statementIndex||records.valuesByStatementId.get(declaration.statementId)?.typeIdentity!==recordTypeIdentity)return [];
+    if(root){
+      const path=exactDefinitionRootPath(compiled!,namespace,statementIndex,declaration,root);
+      if(!path)return [];
+      const label=formatDslReferencePath(path);
+      return [{kind:"record" as const,label,sourceText:label,identity:declaration.statementId}];
+    }
+    const lookup=resolveSourceLexicalDeclaration(namespace,statementIndex,declaration.name);
+    return lookup.kind==="resolved"&&lookup.declaration.statementId===declaration.statementId?[{kind:"record" as const,label:declaration.name,identity:declaration.statementId}]:[];
+  });
 };
 
 const sourceRecordInitializerCandidates = (
@@ -1261,17 +1279,19 @@ const sourceRecordInitializerCandidates = (
   if (!records) return [];
   const typeLookup = resolveSourceLexicalDeclaration(namespace, statementIndex, context.recordTypeName);
   if (typeLookup.kind !== "resolved" || typeLookup.declaration.kind !== "recordDefinition") return [];
-  const definition = records.definitionsByStatementId.get(typeLookup.declaration.statementId);
+  const definition = recordLanguageDefinitionForDeclaration(compiled,typeLookup.declaration);
   if (!definition) return [];
-  if (context.fieldLabel) {
-    return definition.fields
-      .filter((field) => !context.providedFieldNames.includes(field.name))
-      .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}` }));
+  if(context.slot==="fieldValue")return [];
+  if (context.slot==="label") {
+    const first=(name:string)=>{const lookup=resolveSourceLexicalDeclaration(namespace,statementIndex,name);return lookup.kind==="resolved"?lookup.declaration:null;};
+    if(!context.constructorSpelling||recordLanguageDefinitionForSpelling(compiled,context.constructorSpelling,first)?.statementId!==definition.statementId)return [];
+    return recordLanguageFields(definition,"constructor",new Set(context.providedFieldNames))
+      .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}`, sourceText:(context.editWhitespace?.leading??"")+field.name+(context.editWhitespace?.trailing??"")+(context.existingColon?"":": ") }));
   }
   const values = sourceRecordValueCandidates(compiled, statementIndex, definition.statementId);
   const prefix = input.lineText.slice(context.from, input.localPosition);
   const constructorName = prefix.trim();
-  const constructor = constructorName.length === 0 || constructorName === definition.name
+  const constructor = constructorName.length === 0 || definition.name.startsWith(constructorName)
     ? [{ kind: "recordConstructor" as const, label: definition.name, detail: "record constructor", identity: definition.statementId }]
     : [];
   return [...values, ...constructor];
@@ -1959,17 +1979,13 @@ const queryCandidates = (
   if (context.kind === "recordInitializer") {
     if (input.lineText.slice(context.from, input.localPosition).trimStart().startsWith("@")) return [];
     const binderCandidate = geometryValueForBinderCandidate(compiled, position, statementIndex);
+    if(context.slot==="fieldValue")return binderCandidate?[binderCandidate]:[];
     const sourceCandidates = [
       ...sourceRecordInitializerCandidates(context, compiled, statementIndex, input),
       ...(binderCandidate ? [binderCandidate] : [])
     ];
     if (!compiled || !exact || statementIndex < 0 || !isInsideModuleSemanticStatement(compiled, position)) return sourceCandidates;
-    const lookup = compiled.sourceLexicalNamespace
-      ? resolveSourceLexicalDeclaration(compiled.sourceLexicalNamespace, statementIndex, context.recordTypeName)
-      : null;
-    const typeIdentity = lookup?.kind === "resolved" && lookup.declaration.kind === "recordDefinition"
-      ? lookup.declaration.statementId
-      : null;
+    const typeIdentity=sourceRecordTypeIdentity(compiled,statementIndex,context.recordTypeName);
     if (!typeIdentity) return sourceCandidates;
     const moduleCandidates = moduleCompletionCandidates({
       compiled,
@@ -1980,7 +1996,7 @@ const queryCandidates = (
       liveStatementText: input.lineText,
       statementIndex,
       expectedRecordTypeIdentity: typeIdentity,
-      argumentValueSpan: { start: context.initializerFrom, end: context.to }
+      argumentValueSpan: { start: context.initializerFrom, end: context.initializerEnd }
     }).map(moduleCandidate);
     return moduleCandidates.length > 0 ? moduleCandidates : sourceCandidates;
   }
@@ -2085,8 +2101,8 @@ const queryCandidates = (
             ? records?.moduleParameters.find(parameter => parameter.definitionStatementId === lookup.definition.value.statementId &&
                 parameter.parameterIndex === lookup.parameter.index)?.typeIdentity
             : records?.valuesByStatementId.get(lookup.declaration.statementId)?.typeIdentity;
-          const definition = typeIdentity ? records?.definitionsByStatementId.get(typeIdentity) : undefined;
-          const fields = definition ? readableRecordFields(definition).filter(field => field.name === memberName) : [];
+          const definition = recordLanguageDefinitionByIdentity(compiled,typeIdentity);
+          const fields = definition ? recordLanguageFields(definition,"read").filter(field => field.name === memberName) : [];
           if (fields.length !== 1) return [];
           const field = fields[0]!;
           // The Record guard lifts its field once. A required Record supplies
@@ -2301,41 +2317,17 @@ const attachModuleDocumentation = (
     context.kind !== "moduleQualifiedMember" && !authoredModuleMember
   ) return candidates;
 
-  const documentationIndex = buildModuleDocumentationIndex({
-    statements: compiled.statements,
-    spans: compiled.spans,
-    semanticAnalysis: analysis
-  });
+  const documentation = moduleLanguageDocumentationAuthority(compiled);
   const withDocumentation = (
     candidate: DslCompletionCandidate,
-    documentation: ModuleDocumentation | null
-  ): DslCompletionCandidate => documentation
-    ? { ...candidate, documentation }
-    : candidate;
-
-  const importedDefinitionForIdentity = (identity: string) => {
-    const runtime = compiled.moduleRuntimeContext;
-    if (!runtime?.valid) return null;
-    for (const document of runtime.documentsById.values()) {
-      const definition = document.moduleSemanticAnalysis.definitionsByQualifiedIdentity?.get(identity);
-      if (!definition || !definition.identity) continue;
-      return {
-        definition,
-        metadata: runtime.moduleDocumentationFor(definition.identity)
-      };
-    }
-    return null;
-  };
+    value: ModuleDocumentation | null
+  ): DslCompletionCandidate => value ? { ...candidate, documentation: value } : candidate;
 
   if (context.kind === "moduleCallee") {
     return candidates.map((candidate) => {
       if (candidate.kind !== "module" || !candidate.identity) return candidate;
-      const definition = analysis.definitionsByStatementId.get(candidate.identity);
-      if (definition) return withDocumentation(candidate, documentationForModuleDefinition(documentationIndex, definition));
-      const imported = importedDefinitionForIdentity(candidate.identity);
-      return imported
-        ? withDocumentation(candidate, documentationForModuleDefinitionMetadata(imported.metadata))
-        : candidate;
+      const definition = documentation.candidateDefinition(candidate.identity);
+      return definition ? withDocumentation(candidate,documentation.definition(definition)) : candidate;
     });
   }
 
@@ -2346,22 +2338,8 @@ const attachModuleDocumentation = (
       if (candidate.kind !== "argumentName") return candidate;
       const parameter = parameters.find((entry) => entry.name === candidate.label);
       if (!parameter) return candidate;
-      const imported = Boolean(
-        parameter.definitionIdentity &&
-        compiled.moduleRuntimeContext &&
-        parameter.definitionIdentity.documentId !== compiled.moduleRuntimeContext.rootDocumentId
-      );
-      const localDocumentation = imported
-        ? null
-        : documentationForModuleParameter(documentationIndex, parameter);
-      if (localDocumentation) return withDocumentation(candidate, localDocumentation);
-      const importedDocumentation = compiled.moduleRuntimeContext
-        ? documentationForModuleParameterMetadata(
-            compiled.moduleRuntimeContext.moduleDocumentationFor(parameter.definitionIdentity),
-            parameter
-          )
-        : null;
-      return withDocumentation(candidate, importedDocumentation);
+      const definition=languageModuleDefinitionForIdentity(compiled,parameter.definitionStatementId,parameter.definitionIdentity);
+      return definition?withDocumentation(candidate,documentation.parameter(definition,parameter)):candidate;
     });
   }
 
@@ -2376,37 +2354,15 @@ const attachModuleDocumentation = (
   );
   if (qualifier.kind !== "resolved" || qualifier.declaration.kind !== "moduleInstance") return candidates;
   const instance = analysis.instancesByStatementId.get(qualifier.declaration.statementId);
-  const definition = instance?.callee?.definition ??
-    (instance?.callee?.definitionIdentity
-      ? compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
-      : undefined) ??
-    (instance?.callee
-      ? analysis.definitionsByStatementId.get(instance.callee.definitionStatementId)
-      : undefined);
+  const definition = languageModuleDefinitionForInstance(compiled,instance);
   if (!definition) return candidates;
-  const importedDocumentation = compiled.moduleRuntimeContext?.valid
-    ? instance?.callee?.documentation ?? (
-        definition.identity
-          ? compiled.moduleRuntimeContext.moduleDocumentationFor(definition.identity)
-          : undefined
-      )
-    : undefined;
 
   return candidates.map((candidate) => {
-    if (candidate.kind !== "binding" && candidate.kind !== "geometry") return candidate;
-    const exported = definition.exports.find((entry) => entry.name === candidate.label);
+    if (candidate.kind !== "binding" && candidate.kind !== "geometry" && candidate.kind !== "record") return candidate;
+    const exported = definition.exports.find((entry) => entry.name === candidate.label &&
+      candidate.identity===exportIdentityForCandidate(compiled,definition,entry));
     if (!exported) return candidate;
-    const imported = Boolean(
-      definition.identity &&
-      compiled.moduleRuntimeContext &&
-      definition.identity.documentId !== compiled.moduleRuntimeContext.rootDocumentId
-    );
-    const localDocumentation = imported
-      ? null
-      : documentationForModuleExport(documentationIndex, exported);
-    return localDocumentation
-      ? withDocumentation(candidate, localDocumentation)
-      : withDocumentation(candidate, documentationForModuleExportMetadata(importedDocumentation, exported));
+    return withDocumentation(candidate,documentation.exported(definition,exported));
   });
 };
 
@@ -2493,6 +2449,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const statementIndex = strictStatementIndex >= 0
     ? strictStatementIndex
     : statementIndexForAuthoring(compiled, authoring ?? undefined, exact);
+  let moduleArgumentGeometryInterface: "point"|"line"|"path"|null = null;
+  let moduleArgumentRecordTypeIdentity:string|null=null;
+  let moduleRecordLabelRange:DslCompletionRange|null=null;
+  let moduleRecordOperandEdit:ReturnType<typeof recordIdentifierEditAt>=null;
   if (compiled && exact && (context.kind === "moduleArgumentValue" || context.kind === "moduleQualifiedMember") &&
       context.argumentIndex !== undefined) {
     const { lineText, localPosition } = input;
@@ -2504,13 +2464,39 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const argument = scanCallArgs(lineText, { start: open + 1, end }).args[context.argumentIndex];
       if (argument?.key) {
         const parameters = currentModuleDefinitionParametersAt(compiled, input, statementIndex, exact);
-        if (parameters?.find(parameter => parameter.name === argument.key)?.type?.kind === "point") {
+        const parameter=parameters?.find(parameter => parameter.name === argument.key);
+        const parameterKind=parameter?.type?.kind;
+        if(context.kind==="moduleArgumentValue"&&argument.valueSpan.start===context.from)moduleArgumentRecordTypeIdentity=parameter?.recordTypeIdentity??null;
+        if(context.kind==="moduleArgumentValue"&&parameter?.recordTypeIdentity){
+          const opener=lineText.indexOf("(",argument.valueSpan.start);
+          if(opener>=argument.valueSpan.start&&opener<localPosition){
+            const field=recordConstructorLabelContextAt(lineText,opener,argument.valueSpan.end,localPosition);
+            if(field?.fieldLabel)moduleRecordLabelRange={from:field.from,to:field.to};
+          }else {
+            let operandStart=argument.valueSpan.start;while(operandStart>0&&/\s/.test(lineText[operandStart-1]??""))operandStart--;
+            moduleRecordOperandEdit=recordIdentifierEditAt(lineText,operandStart,argument.valueSpan.end,localPosition,true);
+          }
+        }
+        if(parameterKind==="point"||parameterKind==="line"||parameterKind==="path")moduleArgumentGeometryInterface=parameterKind;
+        if (parameterKind === "point") {
           context = pointOffsetNumericCompletionAt(lineText, localPosition, argument.valueSpan) ?? context;
         }
       }
     }
   }
   let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery, rankTransformationOwnerTypo, namespaceTransition);
+  const arrayContext=context.kind==="geometryArrayValue"?context:compiled&&exact&&context.kind==="moduleArgumentValue"
+    ?moduleArgumentGeometryArrayContext(compiled,statementIndex,context.argumentIndex,{
+      compiled,cursorPosition:position,kind:"value",statementIndex,argumentIndex:context.argumentIndex,
+      logicalCursorPosition:input.localPosition,liveStatementText:input.lineText,sourceText:sourceTextForLogicalInput(input),
+      argumentValueSpan:{start:context.from,end:context.to}
+    }):null;
+  const pointArrayMember=arrayContext?.mode==="member"&&arrayContext.expectedType.elementType==="point";
+  const pointOperandWithEndpoints=pointArrayMember||context.kind==="moduleArgumentValue"&&moduleArgumentGeometryInterface==="point";
+  if(stagedAuthoredReferenceRoles&&pointOperandWithEndpoints)candidates=candidates.map(candidate=>{
+    const label=candidate.label.replace(/\.(start|end)$/, "#$1");
+    return label===candidate.label?candidate:{...candidate,label,sourceText:label};
+  });
 
   // Module scalar references are intentionally additive to ordinary scalar
   // candidates, but only through the existing source semantic Module owner.
@@ -2573,7 +2559,9 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     attachModuleDocumentation(context, input, compiled, exact, statementIndex, candidates)
   );
 
-  const logicalRange = replacementRangeInLogicalText(input.lineText, context);
+  const recordWholeWhitespace=context.kind==="recordInitializer"&&context.slot==="whole"?context.editWhitespace:moduleRecordOperandEdit;
+  if(recordWholeWhitespace&&(recordWholeWhitespace.leading||recordWholeWhitespace.trailing))candidates=candidates.map(candidate=>candidate.kind==="record"||candidate.kind==="recordConstructor"?{...candidate,sourceText:recordWholeWhitespace.leading+(candidate.sourceText??candidate.label)+recordWholeWhitespace.trailing}:candidate);
+  const logicalRange = moduleRecordLabelRange&&candidates.length>0&&candidates.every(c=>c.kind==="argumentName")?moduleRecordLabelRange:moduleRecordOperandEdit&&candidates.some(c=>c.kind==="record"||c.kind==="recordConstructor")?{from:moduleRecordOperandEdit.from,to:moduleRecordOperandEdit.to}:replacementRangeInLogicalText(input.lineText, context);
   // A leading definition-root token is a real part of the reference, not a
   // disposable prefix. Project existing typed candidates through the same
   // exact lexical declaration/root lookup used by compilation.
@@ -2584,9 +2572,27 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     const root=sourceAbsoluteRootScope(namespace,statementIndex);
     const owner=root?namespace.scopeIndex.scopes.get(root):undefined;
     const ownerStatement=owner?.openingStatementIndex===null||owner?.openingStatementIndex===undefined?undefined:compiled.statements[owner.openingStatementIndex];
-    const rooted:DslCompletionCandidate[]=[];
+    // Explicit :: is not the same visibility operation as a bare name:
+    // the shadowed definition-root declaration may be missing from the
+    // existing relative candidates. Enumerate the same typed owners with
+    // the exact absolute lexical proof, rather than re-labeling bare results.
+    const geometryKindForInterface=(type:"point"|"line"|"path"):DslGeometryReferenceKind=>type==="line"?"strictLine":type;
+    const geometryKind=context.kind==="parameter"?dslGeometryReferenceKindForParameter(context.parameter)
+      :context.kind==="geometryValueInitializer"?geometryKindForInterface(context.declaredType)
+      :arrayContext?.mode==="member"?geometryKindForInterface(arrayContext.expectedType.elementType)
+      :context.kind==="moduleArgumentValue"&&moduleArgumentGeometryInterface?geometryKindForInterface(moduleArgumentGeometryInterface):null;
+    const geometryKinds:DslGeometryReferenceKind[]=geometryKind?[geometryKind]:[];
+    if(pointOperandWithEndpoints)geometryKinds.push("lineEndpointReference");
+    const rooted:DslCompletionCandidate[]=geometryKinds.flatMap(kind=>sourceGeometryDeclarations(compiled,statementIndex,kind,true).map(candidate=>{
+      const text=stagedAuthoredReferenceRoles&&kind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
+      return {...candidate,label:text,sourceText:text};
+    }));
+    const expectedRecordIdentity=context.kind==="recordInitializer"&&context.slot==="whole"
+      ?sourceRecordTypeIdentity(compiled,statementIndex,context.recordTypeName)
+      :context.kind==="moduleArgumentValue"?moduleArgumentRecordTypeIdentity:null;
+    if(expectedRecordIdentity)rooted.push(...sourceRecordValueCandidates(compiled,statementIndex,expectedRecordIdentity,true));
     for(const candidate of candidates){
-      if(!root||!candidate.identity)continue;
+      if(!root||!candidate.identity||candidate.kind==="recordConstructor")continue;
       const sourceText=candidate.sourceText??candidate.label;
       const parsed=parseDslSourceReferenceAt(sourceText,0,sourceText.length,{rolePostfix:true});
       if(parsed.kind!=="valid"||parsed.end!==sourceText.length)continue;
@@ -2594,12 +2600,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const suffix=sourceText.slice(ref.pathRange.end);
       const declaration=namespace.allDeclarations.find(row=>[row.statementId,`statement:${row.statementId}`,`binding:${row.statementId}`].includes(candidate.identity!));
       if(declaration){
-        const path=sourceNamedScopePath(compiled.statements,namespace,declaration.scopeId,root,false);
-        if(!path)continue;
-        const absolute={absolute:true,segments:[...path,declaration.name]};
-        const lookup=resolveSourceLexicalPath(namespace,statementIndex,absolute,
+        if((candidate.kind==="geometry"||candidate.kind==="record")&&declaration.statementIndex===statementIndex)continue;
+        const absolute=exactDefinitionRootPath(compiled,namespace,statementIndex,declaration,root,
           candidate.kind==="layer"?{terminalNamespace:"layer"}:candidate.kind==="style"?{terminalNamespace:"style"}:{});
-        if(lookup.kind!=="resolved"||lookup.declaration.statementId!==declaration.statementId)continue;
+        if(!absolute)continue;
         const text=formatDslReferencePath(absolute)+suffix;
         rooted.push({...candidate,label:text,sourceText:text});
       } else if(ownerStatement?.kind==="moduleDefinition"&&owner?.kind==="module"&&
@@ -2616,7 +2620,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         rooted.push({...candidate,label:text,sourceText:text});
       }
     }
-    candidates=rooted;
+    candidates=uniqueCandidates(rooted);
     const selector=parseDslSourceReferenceAt(input.lineText,logicalRange.from,input.lineText.length,{rolePostfix:true,allowIncompleteProperty:true});
     if(selector.kind==="valid")logicalRange.to=Math.max(logicalRange.to,selector.reference.pathRange.end);
   }
@@ -2647,12 +2651,18 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
     logicalRange.to += suffix?.length ?? 0;
   }
-  if (context.kind === "moduleQualifiedMember" && context.authoredModuleMember &&
-      candidates.some(candidate => candidate.kind === "geometry" && /#(?:start|end)$/.test(candidate.label))) {
-    // Replacing a point-array member also replaces its existing endpoint.
-    // The receiver, comma and next array member stay outside the edit.
-    const endpoint = input.lineText.slice(logicalRange.to).match(/^#(?:start|end)(?![\p{L}\p{N}_#])/u);
-    logicalRange.to += endpoint?.[0].length ?? 0;
+  if (candidates.some(candidate => candidate.kind === "geometry" && /#(?:start|end)$/.test(candidate.sourceText ?? candidate.label))) {
+    // A complete endpoint candidate replaces the complete authored endpoint
+    // reference irrespective of how the operand was classified (array member,
+    // Module argument, onLine, namespace, or explicit definition root).
+    // Parse the path rather than assuming the caret is at the end of its
+    // identifier. Consume only the exact endpoint suffix, never an adjacent
+    // argument or a chained property such as #start#x.
+    const selector = parseDslSourceReferenceAt(input.lineText, logicalRange.from, input.lineText.length,
+      { rolePostfix: true, allowIncompleteProperty: true });
+    const pathEnd = selector.kind === "valid" ? selector.reference.pathRange.end : logicalRange.to;
+    const endpoint = input.lineText.slice(pathEnd).match(/^#(?:start|end)(?![\p{L}\p{N}_#])/u);
+    if (endpoint) logicalRange.to = Math.max(logicalRange.to, pathEnd + endpoint[0].length);
   }
   if (compiled?.namespaceTransition && exact && context.kind === "moduleQualifiedMember" && !context.authoredModuleMember) {
     const namespace = compiled.sourceLexicalNamespace;

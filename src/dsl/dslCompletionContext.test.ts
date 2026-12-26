@@ -210,7 +210,7 @@ describe("dslCompletionContextAt", () => {
       });
 
       const fields = "const value: Pair = Pair(x: 1, la)";
-      expect(dslCompletionContextAt(fields, fields.length)).toMatchObject({
+      expect(dslCompletionContextAt(fields, fields.length - 1)).toMatchObject({
         kind: "recordInitializer",
         recordTypeName: "Pair",
         fieldLabel: true,

@@ -4,6 +4,8 @@
 // src/scalars/scalarExpressionPositionClassifier.ts for the shared
 // operand/operator position analysis this delegates to.
 
+import { scanCallArgs } from "./dslArgScanner";
+import { isBareDslIdentifierChar } from "./dslTokens";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
 import type { DslSpan } from "./dslTypes";
 import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
@@ -27,7 +29,12 @@ export type RecordDeclarationInitializerCompletionContext = {
   from: number;
   to: number;
   initializerFrom: number;
+  initializerEnd: number;
   recordTypeName: string;
+  slot: "whole" | "label" | "fieldValue";
+  constructorSpelling?: string;
+  existingColon?: boolean;
+  editWhitespace?: {leading:string;trailing:string};
   fieldLabel: boolean;
   providedFieldNames: readonly string[];
 };
@@ -154,6 +161,7 @@ const constructorArgumentSegments = (source: string, open: number, end: number) 
     }
     if (character === '"' || character === "'") quote = character;
     else if (character === "(" || character === "[") depth += 1;
+    else if (character === ")" && depth === 0) { segments.push({ start, end: index }); return segments; }
     else if (character === ")" || character === "]") depth = Math.max(0, depth - 1);
     else if (character === "," && depth === 0) {
       segments.push({ start, end: index });
@@ -162,6 +170,43 @@ const constructorArgumentSegments = (source: string, open: number, end: number) 
   }
   segments.push({ start, end });
   return segments;
+};
+
+/** Complete one owned identifier token, including any suffix beyond the
+ * caret. If VS Code requires a range spanning whitespace before or after
+ * that token, carry those exact bytes into the inserted text. */
+export const recordIdentifierEditAt=(source:string,start:number,end:number,pos:number,qualified=false)=>{
+  let tokenStart=start;
+  while(tokenStart<end&&/\s/.test(source[tokenStart]??""))tokenStart++;
+  let token:string;
+  if(qualified) {
+    token=source.slice(tokenStart,end).match(/^(?:::)?[\p{L}\p{N}_]+(?:(?:::|\.)[\p{L}\p{N}_]+)*/u)?.[0]??"";
+  }else{
+    // Constructor label tokens share the lexer's actual identifier boundary.
+    let cursor=tokenStart;while(cursor<end&&isBareDslIdentifierChar(source[cursor]!))cursor++;
+    token=source.slice(tokenStart,cursor);
+  }
+  if(!token)return {from:pos,to:pos,leading:"",trailing:""};
+  const tokenEnd=tokenStart+token.length,from=Math.min(pos,tokenStart),to=Math.max(pos,tokenEnd);
+  if(pos<start||pos>end||source.slice(tokenEnd,to).trim())return null;
+  return {from,to,leading:source.slice(from,tokenStart),trailing:source.slice(tokenEnd,to)};
+};
+
+/** Locate the actively edited field, and exclude all other supplied labels,
+ * including labels after the caret. Root and Module arguments use this same
+ * syntax-only projection. */
+export const recordConstructorLabelContextAt = (source:string,open:number,end:number,pos:number) => {
+  const segments=constructorArgumentSegments(source,open,end);
+  const current=segments.find(row=>row.start<=pos&&pos<=row.end);
+  if(!current)return null;
+  // Use the same named-argument scanner as Record construction, including
+  // non-ASCII names and recovery of supplied arguments after the cursor.
+  const providedFieldNames=segments.filter(row=>row!==current).flatMap(row=>
+    scanCallArgs(source,row).args.flatMap(argument=>argument.key===null?[]:[argument.key]));
+  const currentColon=topLevelColon(source,current.start,current.end);
+  const edit=recordIdentifierEditAt(source,current.start,currentColon<0?current.end:currentColon,Math.min(pos,currentColon<0?current.end:currentColon));
+  if(!edit)return null;
+  return {fieldLabel:currentColon<0||pos<=currentColon,...edit,existingColon:currentColon>=0,providedFieldNames};
 };
 
 /** Record constructor field-label completion is deliberately syntax-only
@@ -179,52 +224,30 @@ export const recordDeclarationInitializerCompletionContextAt = (
       : undefined);
   if (!statement || !recordTypeName) return null;
   const span = initializerSpanIncludingEmpty(logicalText, statement.payloadSpans.initializer);
-  if (!span || pos < span.start || pos > span.end) return null;
+  if(!span)return null;
+  const initializerFrom=span.start;
+  while(span.start>0&&/\s/.test(logicalText[span.start-1]??""))span.start--;
+  if(pos<span.start||pos>span.end)return null;
 
   const prefix = logicalText.slice(span.start, pos);
   const open = prefix.indexOf("(");
   if (open < 0) {
+    const edit=recordIdentifierEditAt(logicalText,span.start,span.end,pos,true);
     return {
       kind: "recordInitializer",
-      from: span.start,
-      to: pos,
-      initializerFrom: span.start,
+      from: edit?.from??span.start,
+      to: edit?.to??pos,
+      ...(edit?{editWhitespace:{leading:edit.leading,trailing:edit.trailing}}:{}),
+      initializerFrom,
+      initializerEnd:span.end,slot:"whole",
       recordTypeName,
       fieldLabel: false,
       providedFieldNames: []
     };
   }
 
-  const segments = constructorArgumentSegments(prefix, open, prefix.length);
-  const current = segments[segments.length - 1]!;
-  const providedFieldNames: string[] = [];
-  for (const segment of segments) {
-    const colon = topLevelColon(prefix, segment.start, segment.end);
-    if (colon < 0) continue;
-    const name = prefix.slice(segment.start, colon).trim();
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) providedFieldNames.push(name);
-  }
-  const currentColon = topLevelColon(prefix, current.start, current.end);
-  if (currentColon >= 0) {
-    return {
-      kind: "recordInitializer",
-      from: pos,
-      to: pos,
-      initializerFrom: span.start,
-      recordTypeName,
-      fieldLabel: false,
-      providedFieldNames
-    };
-  }
-  let from = span.start + current.start;
-  while (from < span.start + current.end && /\s/.test(logicalText[from] ?? "")) from += 1;
-  return {
-    kind: "recordInitializer",
-    from,
-    to: pos,
-    initializerFrom: span.start,
-    recordTypeName,
-    fieldLabel: true,
-    providedFieldNames
-  };
+  const label=recordConstructorLabelContextAt(logicalText,span.start+open,span.end,pos);
+  if(!label)return null;
+  return {kind:"recordInitializer",from:label.fieldLabel?label.from:pos,to:label.fieldLabel?label.to:pos,existingColon:label.existingColon,editWhitespace:{leading:label.leading,trailing:label.trailing},
+    initializerFrom,initializerEnd:span.end,recordTypeName,slot:label.fieldLabel?"label":"fieldValue",constructorSpelling:prefix.slice(0,open).trim(),fieldLabel:label.fieldLabel,providedFieldNames:label.providedFieldNames};
 };
