@@ -127,4 +127,26 @@ describe("#3160 geometry collection lexical match frame",()=>{
   }
  });
 
+ it("Rust rejects wrapping a foreign match under a valid but unrelated control node",async()=>{
+  const f=fixtureFromSource(source("Root",["const Key:number?=12","const Left:point[]=if(true){[(31,3)]}else{[(6,4)]}","const Right:point[]=match Key {none=>[(1,2)] some V=>[(V+9,5)]}","const Other:point[]=match Key {none=>[(1,2)] some V=>[(V+50,5)]}","point Marker=coordinate(x:Other[0]#x,y:Right[0]#x)"]),true,true);
+  const opts=optionsFor(f),nodes=opts.geometryCollectionNodesByValueId!;
+  const conditional=[...nodes].find(([,node])=>node.kind==="if");
+  const matches=[...nodes].filter(([,node])=>node.kind==="match");
+  expect(conditional).toBeDefined();expect(matches).toHaveLength(2);
+  const [ifId,ifNode]=conditional!;
+  if(ifNode.kind!=="if")throw Error("expected if");
+  const [[,right],[otherId]]=matches;
+  const wrapper={...ifNode,thenBranch:right!};
+  for(const ownerId of [ifId,otherId,"foreign-unregistered-control"]){
+    const mutated=new Map(nodes);
+    mutated.set(ownerId,wrapper);
+    await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:mutated})).rejects.toThrow(/matchValueId.*owner/i);
+  }
+  // Keep the correct owner and branch IDs, but alter its selector.
+  const conditionChanged=new Map(nodes);
+  conditionChanged.set(ifId,{...ifNode,condition:{kind:"booleanLiteral",value:false,type:{kind:"boolean"},span:{start:0,end:1}}});
+  await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:conditionChanged})).rejects.toThrow(/if condition.*owner/i);
+
+ });
+
 });

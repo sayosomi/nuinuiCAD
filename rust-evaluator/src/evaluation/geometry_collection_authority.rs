@@ -270,16 +270,23 @@ pub(crate) fn validate_geometry_collection_match_authority(
             }
             (
                 GeometryInputCollectionNode::If {
+                    condition,
                     then_branch,
                     else_branch,
                     ..
                 },
                 Some(ValidatedScalarProgramCollectionValue::If {
+                    condition: scalar_condition,
                     then_value_id,
                     else_value_id,
                     ..
                 }),
             ) => {
+                if condition.as_ref() != scalar_condition.as_ref() {
+                    return Err(invalid(
+                        "geometry collection if condition disagrees with collection owner",
+                    ));
+                }
                 verify_owner(then_branch, then_value_id, projection)?;
                 verify_owner(else_branch, else_value_id, projection)?;
             }
@@ -296,12 +303,14 @@ pub(crate) fn validate_geometry_collection_match_authority(
                 verify_owner(left_branch, left_value_id, projection)?;
                 verify_owner(right_branch, right_value_id, projection)?;
             }
-            (GeometryInputCollectionNode::Match { .. }, _) => {
+            // All control nodes reached this function must follow the exact
+            // scalar owner edge. Otherwise an unrelated valid inner Match
+            // could be laundered through an unvalidated outer If/Coalesce.
+            _ => {
                 return Err(invalid(
                     "geometry collection matchValueId disagrees with collection owner kind",
                 ));
             }
-            _ => {}
         }
         Ok(())
     }
