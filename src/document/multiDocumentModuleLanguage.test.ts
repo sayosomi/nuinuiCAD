@@ -1619,3 +1619,32 @@ point P=coordinate(x:1,y:2)
   expect(diagnostic?.physicalSpan?.segments).toEqual([{from:at,to:at+expression.length}]);
   expect(loaded.analysis.root!.definitions.find(definition=>definition.name==="Read")?.parameters[0]?.defaultExpression?.type).toBeNull();
 });
+
+it.each([false,true].flatMap(saved=>[false,true].flatMap(parameter=>[false,true].map(empty=>({saved,parameter,empty})))))(
+  "#2982 typed iteration slots are identical in the exact graph and compiler (saved=$saved, parameter=$parameter, empty=$empty)",
+  async({saved,parameter,empty})=>{
+    const values=empty?"[]":"[3,4]";
+    const definition=["nui 1", (saved?"export ":"")+(parameter?"module Pattern(Items:number[]) {":"module Pattern() {"),
+      ...(!parameter?["  const Items:number[]="+values]:[]),
+      "  namespace Origin {","    for i in Items carry Total:number=7 {","      next Total=Total+i","    }",
+      "    point Result=coordinate(x:Total,y:0)","  }","}"].join("\n");
+    const args=parameter?"Items:"+values:"";
+    const source=saved?["nui 1",'import "./lib.nui" as lib',`instance One=lib::Pattern(${args})`].join("\n"):
+      definition+"\n"+`instance One=Pattern(${args})`;
+    const root=rootSource("2982-iteration-root",source);
+    const lib=savedSource("2982-iteration-library","v1",definition);
+    const {graph,analysis,context,compiled}=await buildRoot(root,saved?new Map([[root.documentId+"|./lib.nui",lib]]):new Map(),undefined,undefined,true);
+    const declaringDocument=saved?lib.documentId:root.documentId;
+    const owner=graph.nodes.get(declaringDocument)!;
+    const slot=[...owner.artifact.sourceLexicalNamespace.scopeIndex.forGroupIterationSlots.values()].find(row=>row.name==="i");
+    expect(slot?.valueType).toEqual({kind:"number"});
+    expect(analysis.analysesByDocument.get(declaringDocument)?.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+    expect(context.valid).toBe(true);
+    expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+    expect(isLastGoodDslDocument(compiled)).toBe(true);
+    if(isLastGoodDslDocument(compiled)){
+      const evaluation=evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);
+      expect([...evaluation.computedGeometry.values()].find(row=>row.name==="Result")).toMatchObject({kind:"point",x:empty?7:14,y:0});
+    }
+  });
