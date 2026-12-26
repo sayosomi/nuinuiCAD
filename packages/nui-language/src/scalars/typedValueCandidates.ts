@@ -246,9 +246,9 @@ export const scalarExpressionCandidates = (
 
   const candidates: ScalarCompletionCandidate[] = [];
   const { expectedType } = context;
-  if (expectedType === null) return candidates;
-  if (context.literalOnly && expectedType.kind !== "choice") return candidates;
-  if (context.literalOnly) {
+  if (expectedType === null && !context.coalesceOperand) return candidates;
+  if (context.literalOnly && expectedType?.kind !== "choice") return candidates;
+  if (context.literalOnly && expectedType) {
     return scalarLiteralCandidates(expectedType).map((literal) => ({
       kind: "literal",
       label: literal.label,
@@ -258,7 +258,7 @@ export const scalarExpressionCandidates = (
   }
 
   {
-    const accepts = (type: ScalarType | null): boolean => type !== null && isScalarTypeAssignable(type, expectedType);
+    const accepts = (type: ScalarType | null): boolean => type !== null && expectedType !== null && isScalarTypeAssignable(type, expectedType);
     const visible=context.coalesceOperand?(deps.liveVisibleBindings??(deps.site?visibleBindingsAt(deps.catalog,deps.site):[])):undefined;
     const expressionExpectedType = context.coalesceOperand ? coalesceExpectedBindingType(context.coalesceOperand,name=>{
       const binding=visible?.find(row=>row.name===name);
@@ -277,15 +277,15 @@ export const scalarExpressionCandidates = (
       candidates.push({ kind: "reference", name: reference.name, bindingId: reference.bindingId });
     }
   }
-  for (const functionCandidate of scalarFunctionCandidates(expectedType)) candidates.push(functionCandidate);
-  for (const literal of scalarLiteralCandidates(expectedType)) {
+  if (expectedType) for (const functionCandidate of scalarFunctionCandidates(expectedType)) candidates.push(functionCandidate);
+  for (const literal of expectedType?scalarLiteralCandidates(expectedType):[]) {
     candidates.push({
       kind: "literal",
       label: literal.label,
-      ...(expectedType.kind === "choice" ? { sourceText: `@${literal.label}`, identity: literal.label } : {})
+      ...(expectedType?.kind === "choice" ? { sourceText: `@${literal.label}`, identity: literal.label } : {})
     });
   }
-  if (deps.includeOperators) {
+  if (deps.includeOperators && expectedType) {
     for (const prefix of scalarPrefixOperatorCandidates(expectedType)) candidates.push({ kind: "operator", label: prefix.label });
   }
   return candidates;

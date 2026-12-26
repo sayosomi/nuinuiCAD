@@ -34,7 +34,7 @@ const astRoles={
  binary:["arithmetic","coalesce","numericCompareCoalesce","stringCompareCoalesce","lexicalRhsCoalesce","templateDirectCoalesce","wrongTypedLeft","partialCoalesce"],call:["nestedCoalesce","nestedRequired","nestedModuleArgument","nestedGroupedTemplate"],
  unary:"operator operand covered by expression classifier",referenceAccess:"member role owned separately",collectionIndex:"collection selector owned separately",
  geometryProperty:"geometry property owned separately",recordFieldCollectionIndex:"record selector owned separately",optionalMember:"member role owned separately",
- pointOffset:"geometry calculation owner",valueIf:["conditionalValue"],valueMatch:["matchedValue"]
+ pointOffset:"geometry calculation owner",valueIf:["conditionalValue","conditionalCoalesceThen","conditionalCoalesceElse","conditionalStringCoalesce"],valueMatch:["matchedValue"]
 } as const satisfies Record<ScalarExpressionAst["kind"],string|readonly string[]>;
 const operandCases={
  directOptional:{text:"const Result:number?=Ma|ybe",allow:["Maybe"],deny:[],insert:"Maybe"},
@@ -55,6 +55,9 @@ const operandCases={
  groupedModuleArgument:{text:"module M(width:number?) {\n}\ninstance I=M(width:(Ma|ybe))",allow:["Maybe"],deny:[],insert:"Maybe"},
  nestedModuleArgument:{text:"module M(width:number?) {\n}\ninstance I=M(width:round(Co|unt))",allow:["Count"],deny:["Maybe"],insert:"Count"},
  groupedModuleBody:{text:"module M(width:number?) {\n const Result:number?=(wi|dth)\n}\ninstance I=M()",allow:["width"],deny:["Maybe"],insert:"width"},
+ conditionalCoalesceThen:{text:"const Result:number=(if (Flag) { Ma|ybe } else { Maybe })??0",allow:["Maybe"],deny:["MaybeText","Count"],insert:"Maybe"},
+ conditionalCoalesceElse:{text:"const Result:number=(if (Flag) { Maybe } else { Ma|ybe })??0",allow:["Maybe"],deny:["MaybeText","Count"],insert:"Maybe"},
+ conditionalStringCoalesce:{text:"const Result:string=(if (Flag) { MaybeT|ext } else { MaybeText })??Caption",allow:["MaybeText"],deny:["Maybe","Caption"],insert:"MaybeText"},
  conditionalValue:{text:"const Result:number?=if (Flag) { Ma|ybe } else { Count }",allow:["Maybe"],deny:["Flag"],insert:"Maybe"},
  matchedValue:{text:"const Result:number?=match Side { @left => Ma|ybe @right => Count }",allow:["Maybe"],deny:["Side"],insert:"Maybe"},
  nestedGroupedTemplate:{text:'text T=label(text:"${round((Ma|ybe??0))}",anchor:none,size:2)',allow:["Maybe"],deny:["Count","MaybeText"],insert:"Maybe"}
