@@ -2349,7 +2349,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     }
     : buildSourceOutputModel;
   const sourceNamespace = context.sourceLexicalResolution?.sourceNamespace;
-  const rootDocumentId = context.moduleRuntimeContext?.rootDocumentId;
+  const rootDocumentId = context.moduleRuntimeContext?.rootDocumentId ?? context.sourceLexicalResolution?.documentId;
   const dependentStyles: DependentStylePaint[] = [];
   const modifiers = modifierDefinitionsFromStatements(parsed.statements, sourceNamespace, diagnostics, rootDocumentId,
     context.moduleSemanticAnalysis, context.moduleRuntimeContext, context.stableStatementIdByIndex, dependentStyles);

@@ -1158,7 +1158,7 @@ export const analyzeTypedDeclarations = ({
       }
       const members = (!additional || additional.sourceAuthoredExpression)
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
-      const ordinary = !additional || additional.sourceAuthoredExpression === "recordFieldArgument"
+      const ordinary = !additional || additional.sourceAuthoredExpression === "recordFieldArgument" || additional.sourceAuthoredExpression === "scalarCarry"
         ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
       if (((!additional || additional.sourceAuthoredExpression) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
         const statementIndex = sourceStatementIndexFor(binding);
