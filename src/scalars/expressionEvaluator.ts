@@ -70,15 +70,17 @@ export interface ScalarEvaluationEnvironment {
     index: number,
     elementType: ScalarExpressionType,
     collectionLength: number | null,
-    targetSourceOrder: number
+    targetSourceOrder: number,
+    localBindings?: ReadonlyMap<BindingId,ScalarEvaluation>
   ) => ScalarEvaluation;
 
   /** Resolves the selected cardinality of a runtime-dependent collection. */
-  lookupCollectionLength?: (collectionValueId: string) => number | undefined;
+  lookupCollectionLength?: (collectionValueId: string, localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>) => number | undefined;
 
   /** Error-capable collection cardinality lookup used by typed scalar evaluation. */
   lookupCollectionLengthEvaluation?: (
-    collectionValueId: string
+    collectionValueId: string,
+    localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>
   ) => number | Extract<ScalarEvaluation, { status: "error" }> | undefined;
 
   /** Resolves a compiler-resolved general optional member. The callback owns

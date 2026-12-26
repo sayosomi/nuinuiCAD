@@ -114,7 +114,7 @@ import {
   moduleParameterByName
 } from "./geometryArraySemanticAnalysis";
 import type { GenericArraySourceTarget, GenericArrayValueSemantic, GeometryArraySourceTarget } from "./geometryArraySemanticAnalysis";
-import { resolveDslArrayExpression } from "./geometryArraySemantics";
+import { collectionMappedValuesOf, resolveDslArrayExpression } from "./geometryArraySemantics";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type {
   ModuleArgumentSemantic,
@@ -2063,6 +2063,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     bindingId: string | null;
     type: ScalarType | null;
   };
+  const collectionMapLexicalBindings = new WeakMap<GeometryArrayMappedValue, readonly CollectionControlFlowBinding[]>();
   type GeometryMatchLocalBinding = CollectionControlFlowBinding & {
     geometry?: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }>;
   };
@@ -6026,7 +6027,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ownerIndex: number | null,
     source: string,
     span: DslSpan,
-    analyze: (raw: string, span: DslSpan) => ModuleScalarExpressionSemantic | null
+    analyze: (raw: string, span: DslSpan) => ModuleScalarExpressionSemantic | null,
+    localBindings: readonly CollectionControlFlowBinding[] = [],
+    conditionalMember = false
   ): void {
     const xSpan = coordinateComponent(source, span, "x");
     const ySpan = coordinateComponent(source, span, "y");
@@ -6038,9 +6041,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const x = analyze(source.slice(xSpan.start, xSpan.end), xSpan);
     const y = analyze(source.slice(ySpan.start, ySpan.end), ySpan);
     if (!x || !y) return;
+    const localIds = new Set(localBindings.flatMap(binding => binding.bindingId && binding.type ? [binding.bindingId] : []));
+    const captures = [...new Set([x, y].flatMap(expression => expression.references.flatMap(reference =>
+      reference.target?.kind === "valueForBinder" && localIds.has(reference.target.binderId) ? [reference.target.binderId] : [])))];
     inlineGeometryOperandValues.set(statementId, {
       statementId, statementIndex, name: "(collection coordinate)", declaredInterfaceType: "point",
       declaredValueType: { kind: "point" }, inlineCollectionCoordinate: true,
+      ...(captures.length ? { inlineCollectionCapturedBindings: captures } : {}),
+      ...(conditionalMember ? { inlineCollectionConditionalMember: true as const } : {}),
       ownerModuleDefinitionStatementId: ownerIndex === null ? null : statementIdAt(stableStatementIdByIndex, ownerIndex),
       ownerModuleDefinitionStatementIndex: ownerIndex, exported: false, initializer: null,
       construction: { kind: "coordinate", span, x, y }, valueExpression: null, backingTarget: null
@@ -7876,6 +7884,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
       if (!parsed.expression || parsed.diagnostics.length > 0) return { kind: "collection", valueType: requiredExpectedType, value: null };
       const resolved = resolveDslArrayExpression<GenericArraySourceTarget>({
+        bindingOwnerId: `${statementIdAt(stableStatementIdByIndex,statementIndex)}:record-field:${valueSpan.start}`,
         expectedType: requiredExpectedType,
         expectedValueType: expectedType,
         expression: parsed.expression,
@@ -10043,13 +10052,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       localBindings: readonly CollectionControlFlowBinding[]
     ) => ModuleScalarExpressionSemantic | null,
     addDiagnostic: (diagnostic: ModuleScalarLocalDiagnostic) => void,
-    localBindings: readonly CollectionControlFlowBinding[] = []
+    localBindings: readonly CollectionControlFlowBinding[] = [],
+    conditionalMember = false
   ): void {
+    if (value.kind === "map" && "type" in value) {
+      collectionMapLexicalBindings.set(value,localBindings);
+      return;
+    }
     if (value.kind === "literal") {
       for (const member of value.members) {
         if (!member.target || typeof member.target !== "object" || !("kind" in member.target) || member.target.kind !== "coordinate") continue;
         registerCollectionCoordinate(statementIndex, ownerIndex, source, member.sourceSpan,
-          (raw, span) => analyzeScalar(raw, span, { kind: "number" }, localBindings));
+          (raw, span) => analyzeScalar(raw, span, { kind: "number" }, localBindings), localBindings, conditionalMember);
       }
     }
     if (value.kind === "literal" && "valueType" in value && value.members.some(member =>
@@ -10067,8 +10081,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         { kind: "boolean" },
         localBindings
       ) ?? undefined;
-      analyzeCollectionControlFlow(statementIndex, ownerIndex, source, value.thenValue, analyzeScalar, addDiagnostic, localBindings);
-      analyzeCollectionControlFlow(statementIndex, ownerIndex, source, value.elseValue, analyzeScalar, addDiagnostic, localBindings);
+      analyzeCollectionControlFlow(statementIndex, ownerIndex, source, value.thenValue, analyzeScalar, addDiagnostic, localBindings, true);
+      analyzeCollectionControlFlow(statementIndex, ownerIndex, source, value.elseValue, analyzeScalar, addDiagnostic, localBindings, true);
       return;
     }
     if (value.kind === "match") {
@@ -10139,13 +10153,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         const armBindings = arm.label === "some" && arm.binder && arm.binderId && someType
           ? [...localBindings, { name: arm.binder, bindingId: arm.binderId, type: someType }]
           : localBindings;
-        analyzeCollectionControlFlow(statementIndex, ownerIndex, source, arm.value, analyzeScalar, addDiagnostic, armBindings);
+        analyzeCollectionControlFlow(statementIndex, ownerIndex, source, arm.value, analyzeScalar, addDiagnostic, armBindings, true);
       }
       return;
     }
     if (value.kind === "coalesce") {
-      analyzeCollectionControlFlow(statementIndex, ownerIndex, source, value.left, analyzeScalar, addDiagnostic, localBindings);
-      analyzeCollectionControlFlow(statementIndex, ownerIndex, source, value.right, analyzeScalar, addDiagnostic, localBindings);
+      analyzeCollectionControlFlow(statementIndex, ownerIndex, source, value.left, analyzeScalar, addDiagnostic, localBindings, true);
+      analyzeCollectionControlFlow(statementIndex, ownerIndex, source, value.right, analyzeScalar, addDiagnostic, localBindings, true);
     }
   }
 
@@ -10154,13 +10168,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const analyzeValueForRangeBounds = (
     statementIndex: number,
     ownerIndex: number | null,
-    range: { min: { text: string; span: DslSpan }; max: { text: string; span: DslSpan }; step: { text: string; span: DslSpan } }
+    range: { min: { text: string; span: DslSpan }; max: { text: string; span: DslSpan }; step: { text: string; span: DslSpan } },
+    localBindings:readonly CollectionControlFlowBinding[]=[]
   ) => {
     const analyzeBound = (bound: { text: string; span: DslSpan }) => analyzeExpression(
       statementIndex, ownerIndex, bound.text, bound.span, { kind: "number" },
-      reference => ownerIndex === null
+      reference => collectionControlFlowBindingFor(statementIndex,localBindings,reference) ?? (ownerIndex === null
         ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
-        : resolveBodyScalar(statementIndex, ownerIndex, reference),
+        : resolveBodyScalar(statementIndex, ownerIndex, reference)),
       undefined,
       reference => resolveGeometryProperty(statementIndex, ownerIndex, reference),
       ownerIndex === null ? undefined : reference => resolveGeometry(
@@ -10296,6 +10311,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         };
       }
     }
+    const captured = collectionControlFlowBindingFor(statementIndex,collectionMapLexicalBindings.get(mapped) ?? [],reference);
+    if (captured) return captured;
     return ownerIndex === null
       ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
       : resolveBodyScalar(statementIndex, ownerIndex, reference);
@@ -10305,13 +10322,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   // and a narrow immutable binder overlay. The collection owner supplies the
   // source identity/type; this pass owns the body spans and resolved leaves.
   for (const value of sourceNamespace.geometryArraySemanticAnalysis?.values ?? []) {
-    if (value.ownerModuleDefinitionStatementIndex !== null || value.value?.kind !== "map") continue;
+    if (value.ownerModuleDefinitionStatementIndex !== null) continue;
     const statement = statements[value.statementIndex];
     const initializerSpan = statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined;
     if (!statement || statement.kind !== "typedDeclaration" || !initializerSpan) continue;
-    const mapped = value.value;
+    for (const mapped of collectionMappedValuesOf(value.value)) {
     if (mapped.rangeSource) {
-      const bounds = analyzeValueForRangeBounds(value.statementIndex, null, mapped.rangeSource);
+      const bounds = analyzeValueForRangeBounds(value.statementIndex, null, mapped.rangeSource, collectionMapLexicalBindings.get(mapped));
       if (!bounds) continue;
       mapped.rangeBounds = bounds;
     }
@@ -10372,7 +10389,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           span,
           expectedInterfaceType,
           {
-            ...(mapped.rangeSource ? { scalarResolver } : {}),
+            scalarResolver,
             geometryPropertyResolver: (reference) => resolveGeometryProperty(value.statementIndex, null, reference)
           }
         ),
@@ -10383,6 +10400,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       activeGeometryValueBinder = previousBinder;
       activeRangeGeometryBinderName = previousRangeBinder;
     }
+  }
   }
 
   const localScalarsByDefinition = new Map<number, ModuleDefinitionSemantic["localScalars"]>();
@@ -10534,25 +10552,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (value) collect(value);
       return mappedValues;
     };
-    const geometryMappedValuesOf = (value: GeometryArraySemanticValue<GeometryArraySourceTarget> | null): GeometryArrayMappedValue[] => {
-      const mappedValues: GeometryArrayMappedValue[] = [];
-      const collect = (candidate: GeometryArraySemanticValue<GeometryArraySourceTarget>) => {
-        if (candidate.kind === "map") {
-          mappedValues.push(candidate);
-          return;
-        }
-        if (candidate.kind === "if") {
-          collect(candidate.thenValue);
-          collect(candidate.elseValue);
-          return;
-        }
-        if (candidate.kind === "match") {
-          for (const arm of candidate.arms) collect(arm.value);
-        }
-      };
-      if (value) collect(value);
-      return mappedValues;
-    };
     const mappedScalarCollectionBodies: ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number][] = [];
     const mappedRecordCollectionBodies: NonNullable<ModuleDefinitionSemantic["mappedRecordCollectionBodies"]>[number][] = [];
     const genericCollectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
@@ -10645,9 +10644,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (statement?.kind !== "typedDeclaration") continue;
       const initializerSpan = statement.payloadSpans.initializer;
       if (!initializerSpan) continue;
-      for (const mapped of geometryMappedValuesOf(value.value)) {
+      for (const mapped of collectionMappedValuesOf(value.value)) {
         if (mapped.rangeSource) {
-          const bounds = analyzeValueForRangeBounds(value.statementIndex, definition.statementIndex, mapped.rangeSource);
+          const bounds = analyzeValueForRangeBounds(value.statementIndex, definition.statementIndex, mapped.rangeSource, collectionMapLexicalBindings.get(mapped));
           if (!bounds) continue;
           mapped.rangeBounds = bounds;
         }
@@ -10708,7 +10707,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               span,
               expectedInterfaceType,
               {
-                ...(mapped.rangeSource ? { scalarResolver } : {}),
+                scalarResolver,
                 geometryPropertyResolver: (reference) => resolveGeometryProperty(value.statementIndex, definition.statementIndex, reference)
               }
             ),

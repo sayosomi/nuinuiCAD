@@ -473,7 +473,7 @@ const referencesInSelectedCollections = (
       }
     }
     else if (node.kind === "geometryProperty") {
-      if (canonicalRootText && node.collectionValueId) {
+      if (node.collectionValueId) {
         visitCollection(node.collectionValueId, undefined, lazy, activation, localBindingIds, new Set());
       }
       if (node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation, localBindingIds);
@@ -513,7 +513,10 @@ const referencesInSelectedCollections = (
       follow(value.elseValueId, guard("else", value.condition));
     } else if (value.kind === "match") {
       visit(value.scrutinee, lazy, activation, locals);
-      for (const arm of value.arms) follow(arm.valueId, guard(`match:${arm.label}`, value.scrutinee));
+      for (const arm of value.arms) {
+        const armLocals = arm.binderId ? new Set([...locals, arm.binderId]) : locals;
+        visitCollection(arm.valueId, index, lazy, guard(`match:${arm.label}`, value.scrutinee), armLocals, nextSeen, field);
+      }
     } else if (value.kind === "map") {
       // A range source is needed even when the body ignores its binder.
       if (!index || collections.get(value.sourceValueId)?.kind === "range") follow(value.sourceValueId);
@@ -1095,6 +1098,7 @@ const geometryInputTargetsInCollectionNode = (
       for(const path of paths.present)visitMap?.(current,path);
       return paths;
     }
+    if (current.kind === "capturedMatch") throw new Error("Runtime collection scope cannot enter compiler dependency graph");
     if (current.kind === "if") {
       visitController?.(current.condition,guards);
       const selection = current.condition.kind === "booleanLiteral" ? current.condition.value : undefined;
@@ -1137,6 +1141,26 @@ const geometryInputTargetsInCollectionNode = (
   visit(node, [], selectedIndex);
   return dependencies;
 };
+
+/** Collection snapshots retain occurrence identities. Their eager source
+ * producers must be released by the authored execution clock rather than a
+ * topological rank perturbed by a subsequent completed-carry read. */
+export const geometryCollectionCarryReleaseOccurrenceKeys=(
+  plans: BindingVersionGraph["immutableForGroups"],nodes:ReadonlyMap<string,GeometryInputCollectionNode>
+):ReadonlySet<string>=>{
+  const keys=new Set<string>();
+  for(const plan of plans?.values()??[])for(const carry of plan.geometryCollectionCarries??[]){
+    for(const source of [carry.initializer,carry.next]){
+      const node=source.kind==="node"?source.node:nodes.get(source.valueId);
+      if(!node)continue;
+      for(const {target} of geometryInputTargetsInCollectionNode(node,undefined,nodes)){
+        if(target.kind==="geometryValue")keys.add(geometryValueOccurrenceKey(target.occurrence));
+      }
+    }
+  }
+  return keys;
+};
+
 
 type GeometryReferenceRead = {
   target: ScalarExpressionResolvedGeometryTarget | null;
@@ -2075,7 +2099,7 @@ export const buildTypedDependencyGraph = ({
     // typed binding nodes. They need no legacy source-splice occurrence join;
     // the resolved typed nodes retain the original statement-relative spans.
     const references = source.typedExpression && materialized
-      ? referencesIn(source.typedExpression).filter(reference => reference.bindingId !== null)
+      ? referencesIn(source.typedExpression, scalarCollectionsById).filter(reference => reference.bindingId !== null)
         .map(typed => ({ typed, source: { bindingId: typed.bindingId!, span: typed.span } }))
       : source.typedExpression
         ? typedNumericBindingReferences(source)
@@ -2463,7 +2487,10 @@ export const buildTypedDependencyGraph = ({
     // known: the selected runtime carry must have completed. Body-local
     // reads instead observe the incoming frame and must not introduce a cycle.
     const localBindingRead=from.kind==="binding"&&(bindingVersions?.versionIdsByBindingId.get(from.id)??[]).some(id=>bindingVersions?.versionsById.get(id)?.control.ownerChain.some(control=>control.kind==="forGroup"&&control.ownerStatementId===slot.ownerStatementId));
-    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>geometryValueOccurrenceKey(entry.occurrence)===from.id&&entry.frameOwnerIds?.includes(slot.ownerStatementId));
+    // A lazy geometry value is evaluated on demand in its consumer's frame;
+    // it is not an eager scheduling owner. Pulling its captured carry back
+    // to the completed loop would create a false dependency cycle.
+    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>geometryValueOccurrenceKey(entry.occurrence)===from.id&&(entry.lazy||entry.frameOwnerIds?.includes(slot.ownerStatementId)));
     let current=from.kind==="element"?from.id:from.kind==="style-property"||from.kind==="geometry-stage"?from.ownerId:undefined;
     while(current&&current!==owner.id)current=elementsById.get(current)?.parentGroupId;
     const escaped=!moduleCarryDemandOnly&&!temporalCarryDemand&&!localBindingRead&&!localValueRead&&current!==owner.id;
@@ -2486,6 +2513,9 @@ export const buildTypedDependencyGraph = ({
       return;
     }
     const phase=createPhase(index);
+    // Static members and whole-value reads cross the same completed loop
+    // fence as dynamic dispatches. They must survive controller reordering.
+    addReadiness();
     add({...common,to:phase.access},namespace);
   };
   const addScalarCollectionRead=(from:TypedDependencyEndpoint,read:ScalarCollectionRead,guards:readonly TypedDependencyActivationGuard[],namespace?:string)=>{
@@ -3110,24 +3140,32 @@ export const buildTypedDependencyGraph = ({
       moduleForGroupExecutionStatementByOwnerStatementId.get(plan.ownerStatementId)?.runtimeElementId;
     if (!ownerElementId) continue;
     const from = elementEndpoint(elementsById, ownerElementId, elementStatementIndex.get(ownerElementId) ?? 0);
-    for (const carry of rootForGroupElementIdByStatementId.has(plan.ownerStatementId) ? plan.geometryCollectionCarries ?? [] : []) {
-      for (const source of [carry.initializer, carry.next]) {
-        const node = source.kind === "node" ? source.node : geometryCollectionNodesByValueId?.get(source.valueId);
-        // Snapshotting a collection captures identities, not selected geometry.
-        // Initializer and next snapshots may capture external eager values.
-        // Only an unconditional eager value needs release here. Conditional and
-        // lazy leaves keep their existing consumer-owned activation boundary.
-        if (node) for (const dependency of geometryInputTargetsInCollectionNode(node, undefined, geometryCollectionNodesByValueId,
-          (mapped, guards) => addGeometryRangeBounds(from, mapped, guards, `${plan.ownerStatementId}:${carry.bindingId}:range-source`)
-        )) {
-          for (const [index, guard] of dependency.guards.entries()) {
-            if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, dependency.guards.slice(0, index), `${plan.ownerStatementId}:${carry.bindingId}:selector`);
+    for (const carry of plan.geometryCollectionCarries ?? []) {
+      const call=moduleBindingOwnerById?.get(carry.bindingId);
+      moduleConservativeSchedulingOwner=call;
+      // Keep ordinary scheduling conservative without expanding sparse Module
+      // demand: actual selected member edges remain owned by the phase visitor.
+      try {
+        for (const source of [carry.initializer, carry.next]) {
+          const node = source.kind === "node" ? source.node : geometryCollectionNodesByValueId?.get(source.valueId);
+          // Snapshotting a collection captures identities, not selected geometry.
+          // Initializer and next snapshots may capture external eager values.
+          // Only an unconditional eager value needs release here. Conditional and
+          // lazy leaves keep their existing consumer-owned activation boundary.
+          if (node) for (const dependency of geometryInputTargetsInCollectionNode(node, undefined, geometryCollectionNodesByValueId,
+            (mapped, guards) => addGeometryRangeBounds(from, mapped, guards, `${plan.ownerStatementId}:${carry.bindingId}:range-source`)
+          )) {
+            for (const [index, guard] of dependency.guards.entries()) {
+              if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, dependency.guards.slice(0, index), `${plan.ownerStatementId}:${carry.bindingId}:selector`);
+            }
+            const target = dependency.target;
+            if (dependency.guards.length || target.kind !== "geometryValue") continue;
+            if (geometryValueProgram?.some(entry => geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(target.occurrence) && entry.lazy)) continue;
+            addGeometryInputTargetDependency(from, target, [], `${plan.ownerStatementId}:${carry.bindingId}:${source === carry.initializer ? "initializer" : "next"}`);
           }
-          const target = dependency.target;
-          if (dependency.guards.length || target.kind !== "geometryValue") continue;
-          if (geometryValueProgram?.some(entry => geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(target.occurrence) && entry.lazy)) continue;
-          addGeometryInputTargetDependency(from, target, [], `${plan.ownerStatementId}:${carry.bindingId}:${source === carry.initializer ? "initializer" : "next"}`);
         }
+      } finally {
+        moduleConservativeSchedulingOwner=undefined;
       }
     }
     for (const carry of plan.geometryCarries ?? []) {

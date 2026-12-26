@@ -648,6 +648,7 @@ export const createScalarProgramCollectionResolver = (
     localBindings: CollectionLocalBindings = new Map(),
     collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>
   ): ScalarEvaluationEnvironment {
+    const overlay=(bindings:CollectionLocalBindings|undefined)=>bindings?.size?new Map([...localBindings,...bindings]):localBindings;
     return {
       lookupBinding: (bindingId) => localBindings.get(bindingId) ?? resolveBinding(bindingId),
       ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, sourceOrder) } : {}),
@@ -655,16 +656,16 @@ export const createScalarProgramCollectionResolver = (
       ...(resolveGeometryCollectionEndpoint
         ? { lookupGeometryCollectionEndpoint: (target, index) => resolveGeometryCollectionEndpoint(target, index, sourceOrder) }
         : {}),
-      lookupCollectionLength: (collectionValueId) => {
-        const result = lengthFor(collectionValueId, sourceOrder, new Set(), localBindings, collectionCarrySnapshots);
+      lookupCollectionLength: (collectionValueId,bindings) => {
+        const result = lengthFor(collectionValueId, sourceOrder, new Set(), overlay(bindings), collectionCarrySnapshots);
         return typeof result === "number" ? result : undefined;
       },
-      lookupCollectionLengthEvaluation: (collectionValueId) => {
-        const result = lengthFor(collectionValueId, sourceOrder, new Set(), localBindings, collectionCarrySnapshots);
+      lookupCollectionLengthEvaluation: (collectionValueId,bindings) => {
+        const result = lengthFor(collectionValueId, sourceOrder, new Set(), overlay(bindings), collectionCarrySnapshots);
         return typeof result === "number" || isEvaluationError(result) ? result : undefined;
       },
-      lookupCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder) =>
-        indexFor(collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder, new Set(), localBindings, collectionCarrySnapshots),
+      lookupCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder,bindings) =>
+        indexFor(collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder, new Set(), overlay(bindings), collectionCarrySnapshots),
       lookupOptionalMember: (target, type) => evaluateOptionalMember(target, type, sourceOrder, localBindings, collectionCarrySnapshots)
     };
   }

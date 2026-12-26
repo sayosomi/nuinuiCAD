@@ -315,8 +315,10 @@ export type GeometryInputCollectionNode =
       frameOwnerIds?: readonly string[];
     }
   | { kind: "if"; condition: TypedScalarExpression; sourceOrder: number; thenBranch: GeometryInputCollectionNode; elseBranch: GeometryInputCollectionNode }
-  | { kind: "match"; scrutinee: TypedScalarExpression; sourceOrder: number; arms: readonly { label: string; value: GeometryInputCollectionNode }[] }
-  | { kind: "coalesce"; leftBranch: GeometryInputCollectionNode; rightBranch: GeometryInputCollectionNode };
+  | { kind: "match"; matchValueId: string; scrutinee: TypedScalarExpression; sourceOrder: number; arms: readonly { label: string; binderId?: string; value: GeometryInputCollectionNode }[] }
+  | { kind: "coalesce"; leftBranch: GeometryInputCollectionNode; rightBranch: GeometryInputCollectionNode }
+  /** Evaluation-only frozen lexical frame, never accepted from compiler IPC. */
+  | { kind: "capturedMatch"; bindings: readonly (readonly [string,import("../scalars/types").ScalarEvaluation])[]; branch: GeometryInputCollectionNode };
 
 export type GeometryInputTarget =
   /** Evaluator-only failure of one frozen collection member. It is not a
