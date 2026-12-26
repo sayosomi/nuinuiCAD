@@ -1242,19 +1242,25 @@ const sourceRecordTypeIdentity = (
 const sourceRecordValueCandidates = (
   compiled: CompiledDslDocument | undefined,
   statementIndex: number,
-  recordTypeIdentity: string
+  recordTypeIdentity: string,
+  definitionRoot=false
 ): DslCompletionCandidate[] => {
   const namespace = compiled?.sourceLexicalNamespace;
   const records = namespace?.recordSemanticAnalysis;
   if (!namespace || !records || statementIndex < 0) return [];
-  return namespace.allDeclarations
-    .filter((declaration) => declaration.kind === "recordValue")
-    .filter((declaration) => {
-      const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
-      const value = records.valuesByStatementId.get(declaration.statementId);
-      return lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId && value?.typeIdentity === recordTypeIdentity;
-    })
-    .map((declaration) => ({ kind: "record" as const, label: declaration.name, identity: declaration.statementId }));
+  const root=definitionRoot?sourceAbsoluteRootScope(namespace,statementIndex):null;
+  if(definitionRoot&&!root)return [];
+  return namespace.allDeclarations.flatMap(declaration=>{
+    if(declaration.kind!=="recordValue"||declaration.statementIndex===statementIndex||records.valuesByStatementId.get(declaration.statementId)?.typeIdentity!==recordTypeIdentity)return [];
+    if(root){
+      const path=exactDefinitionRootPath(compiled!,namespace,statementIndex,declaration,root);
+      if(!path)return [];
+      const label=formatDslReferencePath(path);
+      return [{kind:"record" as const,label,sourceText:label,identity:declaration.statementId}];
+    }
+    const lookup=resolveSourceLexicalDeclaration(namespace,statementIndex,declaration.name);
+    return lookup.kind==="resolved"&&lookup.declaration.statementId===declaration.statementId?[{kind:"record" as const,label:declaration.name,identity:declaration.statementId}]:[];
+  });
 };
 
 const sourceRecordInitializerCandidates = (
@@ -2556,6 +2562,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const text=stagedAuthoredReferenceRoles&&kind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
       return {...candidate,label:text,sourceText:text};
     }));
+    if(context.kind==="recordInitializer"&&!context.fieldLabel){
+      const expected=sourceRecordTypeIdentity(compiled,statementIndex,context.recordTypeName);
+      if(expected)rooted.push(...sourceRecordValueCandidates(compiled,statementIndex,expected,true));
+    }
     for(const candidate of candidates){
       if(!root||!candidate.identity)continue;
       const sourceText=candidate.sourceText??candidate.label;
@@ -2565,7 +2575,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const suffix=sourceText.slice(ref.pathRange.end);
       const declaration=namespace.allDeclarations.find(row=>[row.statementId,`statement:${row.statementId}`,`binding:${row.statementId}`].includes(candidate.identity!));
       if(declaration){
-        if(candidate.kind==="geometry"&&declaration.statementIndex===statementIndex)continue;
+        if((candidate.kind==="geometry"||candidate.kind==="record")&&declaration.statementIndex===statementIndex)continue;
         const absolute=exactDefinitionRootPath(compiled,namespace,statementIndex,declaration,root,
           candidate.kind==="layer"?{terminalNamespace:"layer"}:candidate.kind==="style"?{terminalNamespace:"style"}:{});
         if(!absolute)continue;

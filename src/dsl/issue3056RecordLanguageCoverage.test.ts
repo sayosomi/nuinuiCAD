@@ -79,14 +79,17 @@ it("#3056 all authored Record field roles are classified in constructor, member 
  const def=state.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementIndex.get(1)!;
  const roles=[...def.fields.map(f=>({name:f.name,role:f.defaultInitializer?"default":"required"})),...(def.computedFields??[]).map(f=>({name:f.name,role:"computed"}))];
  expect(roles).toEqual([{name:"wide",role:"required"},{name:"allowance",role:"default"},{name:"notch",role:"computed"}]);
- const cases=[
-  {kind:"constructor",prefix:"const B:Seam=Seam(wide:7,",labels:["allowance"]},
-  {kind:"Module constructor",prefix:"instance A=Read(s:Seam(wide:2,",labels:["allowance"]},
-  {kind:"member",prefix:"B.",labels:["wide","allowance","notch"]},
-  {kind:"Module member",prefix:"V.",labels:["wide","allowance","notch"]},
-  {kind:"self",prefix:"self.",labels:["wide","allowance","notch"]}
- ] as const;
- for(const row of cases){const result=query(state,row.prefix);expect(labels(result).sort(),row.kind+JSON.stringify(result)).toEqual([...row.labels].sort());}
+ type FieldPosition="constructor"|"Module constructor"|"member"|"Module member"|"self";
+ const cases={
+  constructor:{prefix:"const B:Seam=Seam(wide:7,",labels:["allowance"]},
+  "Module constructor":{prefix:"instance A=Read(s:Seam(wide:2,",labels:["allowance"]},
+  member:{prefix:"B.",labels:["wide","allowance","notch"]},
+  "Module member":{prefix:"V.",labels:["wide","allowance","notch"]},
+  self:{prefix:"self.",labels:["wide","allowance","notch"]}
+ } as const satisfies Record<FieldPosition,{prefix:string;labels:readonly string[]}>;
+ const verified=new Set<string>();
+ for(const [kind,row] of Object.entries(cases)){const result=query(state,row.prefix);expect(labels(result).sort(),kind+JSON.stringify(result)).toEqual([...row.labels].sort());verified.add(kind);}
+ expect([...verified].sort()).toEqual(["Module constructor","Module member","constructor","member","self"].sort());
  for(const slot of roles){
   const at=slot.name==="notch"?raw.indexOf("B.notch")+2:raw.indexOf("self."+slot.name)+5;
   const hover=queryDslComputedRecordHoverTarget({...state,position:at+1});
@@ -103,4 +106,37 @@ it("#3056 namespace-qualified record receiver uses its exact field owner rather 
  const seam=state.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementIndex.get(1);
  expect(result?.candidates.find(row=>row.label==="notch")?.identity).toBe(`${seam!.statementId}:${seam!.computedFields![0]!.fieldIndex}`);
  expect(queryDslComputedRecordHoverTarget({...state,position:at+1})?.markdown).toContain("Seam.notch: number");
+});
+
+it("#3056 saved Module Record constructor inserts proven import-qualified nominal name and labels",async()=>{
+ const lib=["nui 1","export record Seam(wide:number,allowance:number=5) {","const notch:number=self.wide+self.allowance","}","export module Read(s:Seam) {","const out:Seam=s","export {out}","}"].join("\n");
+ const other=lib.replace("self.wide+self.allowance","self.wide*2");
+ const head=["nui 1",'import "./left.nui" as left','import "./right.nui" as right',"record Seam(wide:number,allowance:number=5)","const A:left::Seam=left::Seam(wide:3)","const B:right::Seam=right::Seam(wide:4)"].join("\n");
+ const raw=head+"\ninstance I=left::Read(s:A)\ninstance J=right::Read(s:B)";
+ const before=await buildRecordImport(raw,{"left.nui":lib,"right.nui":other},undefined,true);expect(before.errors).toEqual([]);
+ const state={source:{normalizedSource:raw,sourceRevision:1},semantic:{sourceRevision:1,compiled:before.compiled},compiled:before.compiled};
+ for(const [alias,value] of [["left","A"],["right","B"]] as const){
+  const position=raw.indexOf(`${alias}::Read(s:`)+`${alias}::Read(s:`.length;
+  const result=queryDslCompletion({...state,position,stagedAuthoredReferenceRoles:true});
+  const ctor=result?.candidates.find(row=>row.kind==="recordConstructor");expect(ctor?.label).toBe(`${alias}::Seam`);
+  expect(result?.candidates.filter(row=>row.kind==="record").map(row=>row.label)).toContain(value);
+  expect(result?.candidates.filter(row=>row.kind==="recordConstructor").map(row=>row.label)).not.toContain("Seam");
+ }
+ const edited=head+"\ninstance I=left::Read(s:left::Seam(wide:3, allowance:4))";
+ const built=await buildRecordImport(edited,{"left.nui":lib,"right.nui":other},undefined,true);expect(built.errors).toEqual([]);
+ const changed={source:{normalizedSource:edited,sourceRevision:1},semantic:{sourceRevision:1,compiled:built.compiled},compiled:built.compiled};
+ const pos=edited.lastIndexOf("wide:3, ")+8;
+ const labelsResult=queryDslCompletion({...changed,position:pos,stagedAuthoredReferenceRoles:true});
+ expect(labels(labelsResult),JSON.stringify(labelsResult)).toEqual(["allowance"]);
+ expect(labelsResult?.candidates[0]?.kind).toBe("argumentName");
+});
+
+it("#3056 rooted record value selects shadowed outer nominal value, excludes own declaration",async()=>{
+ const raw=["nui 1","record Seam(wide:number)","record Other(wide:number)","const Same:Seam=Seam(wide:9)","const Root:Seam=Seam(wide:8)","namespace Inside {","const Same:Other=Other(wide:1)","const A:Seam=::Sa","}"].join("\n");
+ const state=await compile(raw,false),result=query(state,"::Sa");const choice=result?.candidates.find(row=>row.label==="::Same"||row.sourceText==="::Same");
+ expect(choice,JSON.stringify(result)).toBeDefined();expect(labels(result)).not.toContain("::Inside::Same");expect(labels(result)).not.toContain("::Inside::A");
+ const insertion=dslCompletionInsertionTextFor(choice!,result!.category,result!.replacementRange,raw),edited=raw.slice(0,result!.replacementRange.from)+insertion+raw.slice(result!.replacementRange.to);
+ expect(edited).toBe(raw.replace("::Sa","::Same"));const after=await compile(edited,false),from=edited.lastIndexOf("::Same")+2,definition=edited.indexOf("const Same")+6;
+ expect(after.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ expect(queryDslDefinition({...after,position:from+1})?.declarationRange).toEqual({from:definition,to:definition+4});
 });

@@ -4,7 +4,7 @@ import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInputSite, isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
-import { recordLanguageDefinitionByIdentity,recordLanguageFields } from "./recordLanguageAuthority";
+import { recordLanguageDefinitionByIdentity,recordLanguageFields,recordLanguageDefinitionForSpelling,recordLanguageConstructorSpellings } from "./recordLanguageAuthority";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets, isModuleLookupVisibleWithinBody, type ModuleLexicalLookup } from "./moduleLexicalResolution";
@@ -195,16 +195,19 @@ const constructorFieldNames = (source: string, from: number, to: number) => {
 
 const recordConstructorFieldCandidates = (
   compiled: CompiledDslDocument,
+  statementIndex:number,
   expectedTypeIdentity: string,
   request: ModuleCompletionRequest
 ): ModuleCompletionCandidate[] | null => {
   if (!request.liveStatementText || request.logicalCursorPosition === undefined) return null;
-  const valueSpan = request.argumentValueSpan ?? { start: 0, end: request.logicalCursorPosition };
+  const live=request.argumentIndex!==undefined?liveArguments(request)?.[request.argumentIndex]:undefined;
+  const valueSpan = live?.valueSpan??request.argumentValueSpan ?? { start: 0, end: request.logicalCursorPosition };
   const prefix = request.liveStatementText.slice(valueSpan.start, request.logicalCursorPosition);
   const open = prefix.indexOf("(");
   if (open < 0) return null;
-  const definition = recordTypeDefinition(compiled, expectedTypeIdentity);
-  if (!definition || prefix.slice(0, open).trim() !== definition.name) return null;
+  const first=(name:string)=>{const lookup=lookupFor(compiled,statementIndex,name,request.scopeId,request.sourceOrderIndex)?.lookup;return lookup?.kind==="resolved"?lookup.declaration:null;};
+  const definition=recordLanguageDefinitionForSpelling(compiled,prefix.slice(0,open).trim(),first);
+  if(!definition||definition.statementId!==expectedTypeIdentity)return [];
   const provided = new Set(constructorFieldNames(prefix, open + 1, prefix.length));
   const current = prefix.slice(prefix.lastIndexOf(",") + 1);
   if (current.includes(":")) return [];
@@ -220,14 +223,15 @@ const recordCompletions = (
 ): ModuleCompletionCandidate[] => {
   if (!expectedTypeIdentity) return [];
   if (request) {
-    const fields = recordConstructorFieldCandidates(compiled, expectedTypeIdentity, request);
+    const fields = recordConstructorFieldCandidates(compiled, statementIndex, expectedTypeIdentity, request);
     if (fields) return fields;
   }
   const definition = recordTypeDefinition(compiled, expectedTypeIdentity);
   if (!definition) return [];
+  const first=(name:string)=>{const lookup=lookupFor(compiled,statementIndex,name,request?.scopeId,request?.sourceOrderIndex)?.lookup;return lookup?.kind==="resolved"?lookup.declaration:null;};
   return [
     ...recordValueCandidates(compiled, statementIndex, expectedTypeIdentity, request),
-    { kind: "recordConstructor", label: definition.name, detail: "record constructor", identity: definition.statementId }
+    ...recordLanguageConstructorSpellings(compiled,definition,first).map(spelling=>({kind:"recordConstructor" as const,label:spelling,sourceText:spelling,detail:"record constructor",identity:definition.statementId}))
   ];
 };
 
