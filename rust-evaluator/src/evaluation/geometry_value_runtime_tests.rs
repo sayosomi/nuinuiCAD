@@ -1012,6 +1012,7 @@ fn point_references_project_drawable_geometry_values_and_selected_stages() {
         geometry_frame_map_sources: None,
         optional_geometry_iteration_sources: Default::default(),
         explicit_none_geometry_binders: std::collections::HashSet::new(),
+        geometry_match_scalar_bindings: HashMap::new(),
         geometry_value_binders: HashMap::from([(
             "binder:base-end".to_owned(),
             GeometryInputTarget::Drawable {
@@ -1037,7 +1038,7 @@ fn point_references_project_drawable_geometry_values_and_selected_stages() {
     };
 
     for entry in &entries {
-        evaluate_geometry_value_entry(entry, &EmptyBindingResolver, &mut state);
+        evaluate_geometry_value_entry(entry, &EmptyBindingResolver::default(), &mut state);
     }
 
     let value = |source_statement_id: &str| {
@@ -1306,6 +1307,7 @@ fn geometry_references_project_selected_drawable_stages_and_immutable_aliases() 
         geometry_frame_map_sources: None,
         optional_geometry_iteration_sources: Default::default(),
         explicit_none_geometry_binders: std::collections::HashSet::new(),
+        geometry_match_scalar_bindings: HashMap::new(),
         geometry_value_binders: HashMap::from([(
             "binder:line".to_owned(),
             GeometryInputTarget::Drawable {
@@ -1331,7 +1333,7 @@ fn geometry_references_project_selected_drawable_stages_and_immutable_aliases() 
     };
 
     for entry in &entries {
-        evaluate_geometry_value_entry(entry, &EmptyBindingResolver, &mut state);
+        evaluate_geometry_value_entry(entry, &EmptyBindingResolver::default(), &mut state);
     }
 
     let value = |source_id: &str| state.computed_geometry_values.get(&occurrence(source_id));
@@ -1686,6 +1688,7 @@ fn geometry_references_project_exact_identity_free_values_from_drawables_and_val
         geometry_frame_map_sources: None,
         optional_geometry_iteration_sources: Default::default(),
         explicit_none_geometry_binders: std::collections::HashSet::new(),
+        geometry_match_scalar_bindings: HashMap::new(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
@@ -1703,7 +1706,7 @@ fn geometry_references_project_exact_identity_free_values_from_drawables_and_val
     };
 
     for entry in &entries {
-        evaluate_geometry_value_entry(entry, &EmptyBindingResolver, &mut state);
+        evaluate_geometry_value_entry(entry, &EmptyBindingResolver::default(), &mut state);
     }
 
     assert_eq!(state.geometry_value_errors.len(), 1);

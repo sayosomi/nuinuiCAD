@@ -63,7 +63,7 @@ export const scalarVariantFields = {
 
 export const typedVariantFields = {
   numberLiteral:{value:"literal"},stringLiteral:{value:"literal"},booleanLiteral:{value:"literal"},noneLiteral:{},choiceLiteral:{value:"choice-option"},
-  reference:{nameSpan:"metadata",name:"binding",bindingId:"resolved identity",optionalCollectionMatch:"runtime metadata"},
+  reference:{nameSpan:"metadata",name:"binding",bindingId:"resolved identity",optionalCollectionMatch:"runtime metadata",optionalGeometryMatch:"runtime metadata",optionalGeometryMatchExplicitNone:"runtime metadata"},
   collectionIndex:{nameSpan:"metadata",name:"collection",collectionValueId:"resolved identity",collectionLength:"runtime metadata",targetSourceOrder:"runtime metadata",collectionSelection:"index",index:"index"},
   geometryProperty:{elementNameSpan:"metadata",propertySpan:"metadata",elementName:"geometry-owner",elementId:"resolved identity",collectionValueId:"resolved identity",collectionLength:"runtime metadata",geometryValueOccurrence:"resolved identity",geometryValuePointKey:"schema",geometryCarryBindingId:"resolved identity",geometryCarryPointKey:"schema",geometryValueBinderId:"resolved identity",forGroupOccurrenceTemplateElementId:"resolved identity",forGroupInputBindingId:"resolved identity",forGroupOccurrenceIndex:"index",forGroupOccurrencePointKey:"schema",geometryCollectionPropertyArgument:"index",geometryCollectionDeclaredMemberType:"runtime metadata",geometryCollectionPointKey:"schema",property:"property",stagePath:"stage",targetSourceOrder:"runtime metadata"},
   optionalMember:{receiverSpan:"receiver",operatorSpan:"metadata",memberSpan:"metadata",member:"member",target:"resolved identity"},

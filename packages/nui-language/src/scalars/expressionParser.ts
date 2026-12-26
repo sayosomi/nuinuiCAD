@@ -39,6 +39,7 @@ import { containsScalarWordOperator, tokenizeScalarExpression, type ScalarExpres
 import type { ScalarLiteralToken } from "./literalScanner";
 import { IDENTIFIER_PATTERN } from "./literalScanner";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
+import { constructionSpecsFor } from "../dsl/dslConstructions";
 
 /**
  * Bounds recursion depth for parenthesis nesting, unary-prefix chains, and
@@ -180,6 +181,7 @@ export type ScalarExpressionParserOptions = {
 class Parser {
   private index = 0;
   private depth = 0;
+  private matchScrutineeDepth = 0;
   private localArgumentCall: "named-builtin" | "other" | null = null;
 
   constructor(
@@ -516,9 +518,14 @@ class Parser {
     this.enterNesting(keyword.span);
     try {
       this.consume();
-      const scrutinee = this.peek()?.kind === "leftBrace"
-        ? fail("value-match-missing-scrutinee", tokenSpan(this.peek()!), "match にはscrutinee式が必要です。")
-        : this.parseTier(0);
+      const scrutinee = (() => {
+        this.matchScrutineeDepth += 1;
+        try {
+          return this.peek()?.kind === "leftBrace"
+            ? fail("value-match-missing-scrutinee", tokenSpan(this.peek()!), "match にはscrutinee式が必要です。")
+            : this.parseTier(0);
+        } finally { this.matchScrutineeDepth -= 1; }
+      })();
       const opening = this.peek();
       if (!opening || opening.kind !== "leftBrace") {
         return fail("value-match-malformed", opening ? tokenSpan(opening) : { start: this.boundaryEnd, end: this.boundaryEnd }, "match には「{ ケース }」の本体が必要です。");
@@ -670,7 +677,12 @@ class Parser {
     this.consume();
     this.consume();
 
-    if (this.options.allowOpaqueNamedCalls) {
+    // The scalar parser owns the match/control syntax; a registered geometry
+    // construction owns its own argument grammar (including coordinate tuples
+    // and polyline arrays). Keep its exact span for the semantic construction
+    // parser rather than trying to parse geometry arguments as scalar calls.
+    if (this.options.allowOpaqueNamedCalls || (this.matchScrutineeDepth>0 &&
+      !getBuiltinFunctionDefinition(nameLiteral.raw) && constructionSpecsFor(nameLiteral.raw).some(spec=>spec.pureValueInterface))) {
       for (let parenthesisDepth = 1; ; ) {
         const token = this.peek();
         if (!token) return fail("unterminated-group", opening.span, "閉じ括弧 ')' がありません。");

@@ -505,6 +505,8 @@ pub(crate) struct EvaluationState {
     pub(crate) optional_geometry_iteration_sources:
         HashMap<String, OptionalGeometryIterationSource>,
     pub(crate) geometry_value_binders: HashMap<String, GeometryInputTarget>,
+    /// Lexical scalar values in the selected geometry-value expression arm.
+    pub(crate) geometry_match_scalar_bindings: HashMap<String, super::scalars::ScalarEvaluation>,
     /// Only explicit none in a live optional geometry iteration frame.
     pub(crate) explicit_none_geometry_binders: HashSet<String>,
     pub(crate) generated_input_values:

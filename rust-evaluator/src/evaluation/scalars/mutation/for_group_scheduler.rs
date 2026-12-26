@@ -2819,6 +2819,30 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
             .unwrap_or_else(|| self.resolver.resolve(binding_id, self.state))
     }
 
+    fn lookup_optional_member_in_frame(
+        &self,
+        target: &super::super::types::ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+        captures: &[(String, ScalarEvaluation)],
+    ) -> ScalarEvaluation {
+        use super::super::types::ScalarExpressionResolvedOptionalMemberTarget as Target;
+        self.with_frame_index_resolver(|resolver|match target{
+            Target::GeometryPresence{..}|Target::GeometryProperty{..} =>
+                crate::evaluation::scalar_expression_runtime::lookup_optional_geometry_property_with_captures(
+                    self.state,resolver,target,r#type,Some(self.source_order as f64),captures
+                ),
+            Target::CollectionLength{..}|Target::RecordField{..} =>
+                resolver.resolve_optional_collection_member(target,r#type,self.state),
+        })
+    }
+    fn lookup_optional_member(
+        &self,
+        target: &super::super::types::ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        self.lookup_optional_member_in_frame(target, r#type, &[])
+    }
+
     fn lookup_collection_index(
         &self,
         collection_value_id: &str,

@@ -162,6 +162,22 @@ export const resolveBuiltinGeometryArguments = ({
     return { occurrenceIndex, resolution: scalarReferenceResolutions[occurrenceIndex] };
   };
 
+  const resolveLocalGeometryOperand = (
+    node: Extract<ScalarExpressionAst,{kind:"reference"|"collectionIndex"}>,
+    expectedGeometryType: ModuleGeometryInterfaceType
+  ): void => {
+    const target = additionalGeometryResolver?.({node, occurrenceIndex:null,expectedGeometryType}) ?? null;
+    geometryPropertyTargets.set(node.span.start,target);
+    if (!target) {
+      issues.push({code:"builtin-geometry-argument-invalid",span:node.span,occurrenceIndex:null,
+        message:`局所束縛「${node.name}」はこのgeometry引数として参照できません。`,
+        presentation:invalidReferencePresentation(node.name)});
+    } else if (!isModuleGeometryInterfaceAssignable(target.geometryType,expectedGeometryType)) {
+      issues.push({code:"builtin-geometry-type-mismatch",span:node.span,occurrenceIndex:null,
+        message:typeMismatchMessage(expectedGeometryType,target.geometryType),expectedGeometryType,actualGeometryType:target.geometryType,
+        presentation:{key:"diagnostic.builtin-geometry-type-mismatch",parameters:{expected:expectedGeometryType,actual:target.geometryType}}});
+    }
+  };
   const resolveDirectGeometryReference = (
     node: Extract<ScalarExpressionAst, { kind: "reference" }>,
     expectedGeometryType: ModuleGeometryInterfaceType
@@ -530,9 +546,11 @@ export const resolveBuiltinGeometryArguments = ({
                 return;
               }
               if (nodeArgument.kind === "reference") {
-                resolveDirectGeometryReference(nodeArgument, parameterType);
+                if (boundNames.has(nodeArgument.name)) resolveLocalGeometryOperand(nodeArgument, parameterType);
+                else resolveDirectGeometryReference(nodeArgument, parameterType);
               } else if (nodeArgument.kind === "collectionIndex") {
-                resolveDirectGeometryCollectionIndex(nodeArgument, parameterType);
+                if (boundNames.has(nodeArgument.name)) resolveLocalGeometryOperand(nodeArgument, parameterType);
+                else resolveDirectGeometryCollectionIndex(nodeArgument, parameterType);
                 visit(nodeArgument.index, boundNames);
               } else if (nodeArgument.kind === "geometryProperty") {
                 resolveGeometryPropertyArgument(nodeArgument, parameterType);
@@ -563,9 +581,11 @@ export const resolveBuiltinGeometryArguments = ({
           }
           if (parameterType === "point" || parameterType === "line" || parameterType === "path") {
             if (nodeArgument.kind === "reference") {
-              resolveDirectGeometryReference(nodeArgument, parameterType);
+              if (boundNames.has(nodeArgument.name)) resolveLocalGeometryOperand(nodeArgument, parameterType);
+                else resolveDirectGeometryReference(nodeArgument, parameterType);
             } else if (nodeArgument.kind === "collectionIndex") {
-              resolveDirectGeometryCollectionIndex(nodeArgument, parameterType);
+              if (boundNames.has(nodeArgument.name)) resolveLocalGeometryOperand(nodeArgument, parameterType);
+                else resolveDirectGeometryCollectionIndex(nodeArgument, parameterType);
               visit(nodeArgument.index, boundNames);
             } else if (nodeArgument.kind === "geometryProperty") {
               resolveGeometryPropertyArgument(nodeArgument, parameterType);

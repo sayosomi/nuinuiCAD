@@ -330,11 +330,34 @@ function* evaluateGeometryProperty(
   return result;
 }
 
+export const geometryPresenceEvaluation = (
+  resolved: GeometryBuiltinTargetLookupResult | undefined,
+  type: ScalarExpressionType
+): ScalarEvaluation => {
+  if (resolved?.kind === "unavailable") return { status: "error", type, issueCode: "evaluation-geometry-property-unavailable" };
+  if (type.kind !== "optional" || type.valueType.kind !== "boolean")
+    return { status: "error", type, issueCode: "evaluation-runtime-value-type-mismatch" };
+  return { status: "ok", type, value: resolved === undefined ? { kind: "none" } : { kind: "boolean", value: true } };
+};
+
 function* evaluateOptionalMember(
   node: Extract<TypedScalarExpression, { kind: "optionalMember" }>,
   environment: ScalarEvaluationEnvironment
 ): ScalarEvaluationSteps {
-  if (node.type === null || !node.target || !environment.lookupOptionalMember) return staticTypeNullError();
+  if (node.type === null || !node.target) return staticTypeNullError();
+  const target = node.target;
+  if (target.kind === "geometryPresence" && environment.lookupGeometryTarget) {
+    const resolved = yield* readBindingDependency(() => {
+      try{return environment.lookupGeometryTarget!(target.target);}
+      catch(error){
+        if(error instanceof GeometryMaterializationDemand)
+          throw new GeometryMaterializationDemand(error.target,error.sourceOrder,environment.lookupBinding);
+        throw error;
+      }
+    });
+    return geometryPresenceEvaluation(resolved, node.type);
+  }
+  if (!environment.lookupOptionalMember) return staticTypeNullError();
   const result = yield* readBindingDependency(() => environment.lookupOptionalMember!(node.target!, node.type!));
   if (result.status === "error") return result;
   return scalarExpressionTypesEqual(result.type, node.type) && scalarValueMatchesType(node.type, result.value)

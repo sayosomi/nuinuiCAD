@@ -70,6 +70,12 @@ export const numericSourceForModuleValue = (
   const compiledReferences: CompiledNumericBindingReference[] = [];
   const usedMatchIndexes = new Set<number>();
   for (const reference of references) {
+    if(reference.optionalGeometryMatch){
+      // The typed presence read owns the immutable geometry identity;
+      // the authored scrutinee is not a scalar source-splice binding.
+      if(loweredExpression?.type?.kind!=="number")return undefined;
+      continue;
+    }
     if (reference.recordFieldCollectionIndexSpan && reference.resolution === "resolved" &&
         reference.target?.kind === "recordField" && reference.collectionElementType) {
       // The canonical typed expression owns both selectors and the field.

@@ -680,6 +680,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
                             .map_err(GeometryBuiltinRuntimeError::EvaluationIssue)?,
                     ),
                     source_order: current_source_order.unwrap_or(*target_source_order),
+                    captured_bindings: Vec::new(),
                 },
             ));
         }
@@ -700,6 +701,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
                             .map_err(GeometryBuiltinRuntimeError::EvaluationIssue)?,
                     ),
                     source_order: current_source_order.unwrap_or(*target_source_order),
+                    captured_bindings: Vec::new(),
                 },
             ));
         }
@@ -1151,7 +1153,7 @@ pub(crate) fn lookup_geometry_property_with_resolver(
         let dependent = if style.paint_reads.contains_key(slot) {
             let Some(result) = resolve_effective_style_paint(
                 state,
-                resolver.unwrap_or(&super::geometry_value_runtime::EmptyBindingResolver),
+                resolver.unwrap_or(&super::geometry_value_runtime::EmptyBindingResolver::default()),
                 element_id,
                 if slot == "color" { "color" } else { "fill" },
                 stage_path,
@@ -1285,6 +1287,80 @@ pub(crate) fn lookup_optional_geometry_property(
     r#type: &ScalarType,
     current_source_order: Option<f64>,
 ) -> ScalarEvaluation {
+    lookup_optional_geometry_property_with_captures(
+        state,
+        resolver,
+        target,
+        r#type,
+        current_source_order,
+        &[],
+    )
+}
+
+pub(crate) fn lookup_optional_geometry_property_with_captures(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    target: &ScalarExpressionResolvedOptionalMemberTarget,
+    r#type: &ScalarType,
+    current_source_order: Option<f64>,
+    captures: &[(String, ScalarEvaluation)],
+) -> ScalarEvaluation {
+    if let ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { target } = target {
+        if let (Some(order), Some(occurrence)) = (
+            current_source_order,
+            target.geometry_value_occurrence.as_ref(),
+        ) {
+            if state.lazy_geometry_value_programs.contains_key(occurrence)
+                && !state.computed_geometry_values.contains_key(occurrence)
+                && !state.explicit_none_geometry_values.contains(occurrence)
+                && !state
+                    .geometry_value_errors
+                    .iter()
+                    .any(|error| error.occurrence == *occurrence)
+            {
+                let geometry_type = match target.geometry_type {
+                    super::scalars::GeometryInterfaceType::Point => "point",
+                    super::scalars::GeometryInterfaceType::Line => "line",
+                    super::scalars::GeometryInterfaceType::Path => "path",
+                }
+                .to_owned();
+                resolver.defer_geometry_materialization(
+                    super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand {
+                        target: std::sync::Arc::new(GeometryInputTarget::GeometryValue {
+                            occurrence: occurrence.clone(),
+                            geometry_type,
+                            point_key: target.point_key.clone(),
+                            stage_path: target.stage_path.clone(),
+                        }),
+                        source_order: order,
+                        captured_bindings: captures.to_vec(),
+                    },
+                );
+                return unavailable_geometry_property(r#type);
+            }
+        }
+        let result = current_source_order
+            .ok_or(GeometryBuiltinRuntimeError::Unavailable)
+            .and_then(|order| optional_geometry_target_present(state, resolver, order, target));
+        return match result {
+            Ok(present) if matches!(r#type, ScalarType::Optional { value_type } if value_type.as_ref() == &ScalarType::Boolean) => {
+                ScalarEvaluation::Ok {
+                    r#type: r#type.clone(),
+                    value: if present {
+                        ScalarValue::Boolean(true)
+                    } else {
+                        ScalarValue::None
+                    },
+                }
+            }
+            _ => ScalarEvaluation::Error {
+                r#type: r#type.clone(),
+                issue_code: "evaluation-geometry-property-unavailable".to_owned(),
+                binding_id: None,
+                context: None,
+            },
+        };
+    }
     let ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty {
         reference,
         receiver,
@@ -1533,6 +1609,9 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         self.resolver.defer_geometry_materialization(demand);
     }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        if let Some(value) = self.state.geometry_match_scalar_bindings.get(binding_id) {
+            return value.clone();
+        }
         self.state.actual_reads.read("binding", binding_id);
 
         if let Some(GeometryInputTarget::RangeNumber(value)) =
@@ -1694,6 +1773,27 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         )
     }
 
+    fn lookup_optional_member_in_frame(
+        &self,
+        target: &ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+        captures: &[(String, ScalarEvaluation)],
+    ) -> ScalarEvaluation {
+        if matches!(
+            target,
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { .. }
+        ) {
+            return lookup_optional_geometry_property_with_captures(
+                self.state,
+                self.resolver,
+                target,
+                r#type,
+                self.current_source_order,
+                captures,
+            );
+        }
+        self.lookup_optional_member(target, r#type)
+    }
     fn lookup_optional_member(
         &self,
         target: &ScalarExpressionResolvedOptionalMemberTarget,
@@ -1704,7 +1804,8 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
             | ScalarExpressionResolvedOptionalMemberTarget::RecordField { .. } => self
                 .resolver
                 .resolve_optional_collection_member(target, r#type, self.state),
-            ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { .. }
+            | ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
                 lookup_optional_geometry_property(
                     self.state,
                     self.resolver,
@@ -1791,6 +1892,31 @@ pub(crate) fn evaluate_document_typed_expression_in_frame(
     )
 }
 
+pub(crate) fn with_lexical_geometry_bindings<T>(
+    state: &mut EvaluationState,
+    bindings: impl IntoIterator<Item = (String, ScalarEvaluation)>,
+    run: impl FnOnce(&mut EvaluationState) -> T,
+) -> T {
+    let previous = bindings
+        .into_iter()
+        .map(|(id, value)| {
+            let old = state
+                .geometry_match_scalar_bindings
+                .insert(id.clone(), value);
+            (id, old)
+        })
+        .collect::<Vec<_>>();
+    let result = run(state);
+    for (id, value) in previous.into_iter().rev() {
+        if let Some(value) = value {
+            state.geometry_match_scalar_bindings.insert(id, value);
+        } else {
+            state.geometry_match_scalar_bindings.remove(&id);
+        }
+    }
+    result
+}
+
 /// Resume the reached expression only after the canonical geometry owner has
 /// materialized its selected occurrence. Failed demands are bounded by the
 /// resolver's request guard; their existing geometry diagnostics remain intact.
@@ -1806,12 +1932,15 @@ pub(crate) fn drive_expression_geometry_demands(
         let demand = resolver
             .take_geometry_materialization_demand()
             .expect("suspended geometry lookup owns a demand");
-        let _ = super::line_geometry_input::materialize_geometry_input_target_for_geometry_value(
-            demand.target.as_ref(),
-            resolver,
-            state,
-            demand.source_order,
-        );
+        with_lexical_geometry_bindings(state, demand.captured_bindings, |state| {
+            let _ =
+                super::line_geometry_input::materialize_geometry_input_target_for_geometry_value(
+                    demand.target.as_ref(),
+                    resolver,
+                    state,
+                    demand.source_order,
+                );
+        });
     }
 }
 
