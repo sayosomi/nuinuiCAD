@@ -187,6 +187,67 @@ const parameterTarget = (): ModuleGeometrySourceTarget => ({
 });
 
 describe("queryDslCanvasRevealRuntimeTarget", () => {
+  it("#2951 reveals the exact owner of an arc center or Bezier intermediate without requiring a hit", () => {
+    const source = [
+      "nui 1",
+      "point A=coordinate(x:0,y:0)",
+      "point B=coordinate(x:30,y:0)",
+      "point C=coordinate(x:15,y:10)",
+      "arc Arc=arc(center:A,radius:20,start:0,end:90)",
+      "arc FrontArc=arc(center:A,radius:20,start:0,end:90)",
+      "curve Curve=bezier(start:A,end:B,startAngle:0,startLength:5,endAngle:180,endLength:5,intermediates:[knot(point:C,angle:45,incoming:5,outgoing:5)])",
+      "curve FrontCurve=bezier(start:A,end:B,startAngle:0,startLength:5,endAngle:180,endLength:5,intermediates:[knot(point:C,angle:45,incoming:5,outgoing:5)])",
+      "point FromCenter=offset(from:Arc#center,dx:0,dy:1)",
+      "point FromKnot=offset(from:A,dx:Curve#intermediatePoints[1]#x,dy:1)"
+    ].join("\n");
+    const snapshot = { normalizedSource: source, sourceRevision: 2951 };
+    const parsed = parseDslSnapshot(snapshot);
+    const compiled = compileDslDocument(source, {
+      preparsed: parsed,
+      assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue-2951:${index}`]))
+    });
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw Error("Expected the authored fixture to compile");
+    const elements = compiled.document.elements;
+    const evaluation = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const id = (name: string) => elements.find(e => e.name === name)!.id;
+    expect(evaluation.computedGeometry.get(id("FromCenter"))).toMatchObject({x:0,y:1});
+    expect(evaluation.computedGeometry.get(id("FromKnot"))).toMatchObject({x:15,y:1});
+    const layerPresentation = projectCanvasLayerPresentation({
+      compiledDocument: compiled, moduleMaterialization: compiled.moduleMaterialization,
+      elements, evaluation, hiddenLayerIds: new Set()
+    });
+    const selectionEligibleElementIds = canvasPresentationEligibleElementIds({
+      elements, evaluation, canvasLayerPresentation: layerPresentation, showCanvasPoints: true
+    });
+    for (const [token, expected, front] of [
+      ["Arc#center","Arc","FrontArc"],
+      ["Curve#intermediatePoints[1]#x","Curve","FrontCurve"]
+    ] as const) {
+      const ownerId = id(expected), frontId = id(front);
+      expect(ownerId).not.toBe(frontId);
+      expect(selectionEligibleElementIds.has(ownerId)).toBe(true);
+      expect(selectionEligibleElementIds.has(frontId)).toBe(true);
+      const position = source.indexOf(token) + token.length - 2;
+      const query = queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position});
+      if (query.status !== "resolved") throw Error("Missing Source reference");
+      const input = {
+        target: query.target, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
+        elements, ...revealability(elements.map(e => e.id)), selectionEligibleElementIds
+      };
+      expect(queryDslCanvasRevealRuntimeTarget(input)).toEqual({
+        status: "resolved", runtimeElementIds: [ownerId], primaryRuntimeElementId: ownerId, degradations: []
+      });
+      // The frontmost coincident object is never substituted for the owner.
+      const withoutOwner = new Set([frontId]);
+      expect(queryDslCanvasRevealRuntimeTarget({...input,selectionEligibleElementIds:withoutOwner}))
+        .toEqual({status:"failed",reason:"no-revealable-runtime-target"});
+    }
+  });
+
   it.each([
     { copy: "extract", scope: "root" },
     { copy: "transformCopy", scope: "root" },

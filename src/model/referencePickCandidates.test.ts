@@ -492,7 +492,7 @@ describe("referencePickCandidates", () => {
     expect(firstEntry?.instancePath).not.toEqual(secondEntry?.instancePath);
   });
 
-  it("curates endpoint-aware numeric properties for line, arc, and Bezier subgeometry", () => {
+  it("#2951 keeps coincident authored Bezier start and intermediate option identities distinct", () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -520,6 +520,24 @@ describe("referencePickCandidates", () => {
       ? hit.option.subgeometry.anchor.pointKey : null);
     expect(roles).toEqual([`intermediate:${curve.intermediateSlotIds[1]}`,"start"]);
     expect(coincident.map(hit=>hit.candidateElementId)).toEqual([curve.elementId,curve.elementId]);
+
+  });
+
+  it("curates endpoint-aware numeric properties for line, arc, and Bezier subgeometry", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 30, y: 0)",
+      "point C = coordinate(x: 15, y: 10)",
+      "line Line = segment(start: A, end: B)",
+      "arc Arc = arc(center: A, radius: 20, start: 0, end: 90)",
+      "curve Curve = bezier(start: A, end: B, startAngle: 0, startLength: 5, endAngle: 180, endLength: 5, intermediates: [knot(point: C, angle: 45, incoming: 5, outgoing: 5), knot(point: A, angle: 45, incoming: 5, outgoing: 5)])",
+      "point Use = offset(from: A, dx: Line#length, dy: 0)"
+    ].join("\n");
+    const compiled = compileSource(source, true);
+    const evaluation = evaluateSource(compiled);
+    const target = targetAt(source, compiled, "Line#length");
+    const candidates = referencePickCandidates({ compiled, evaluation, target });
 
     const optionsFor = (name: string) => {
       const geometry = [...evaluation.computedGeometry.values()].find((item) => item.name === name);

@@ -6,6 +6,8 @@ import {
   copyTestReferenceRoles,
   documentFor,
   editorFor,
+  emitActiveEditorChange,
+  emitDocumentOpen,
   emitDocumentChange,
   emitDocumentClose,
   emitPanelViewState,
@@ -4899,9 +4901,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       };
       if (ambiguousModuleReveal) {
         const before = useCadUiStore.getState().selectedElementIds;
+        const viewportBefore=useCadUiStore.getState().canvasViewport;
         expect(await revealAt(source.indexOf("line Preview") + "line ".length))
           .toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
         expect(useCadUiStore.getState().selectedElementIds).toEqual(before);
+        expect(useCadUiStore.getState().canvasViewport).toEqual(viewportBefore);
         expect(editor.edit).not.toHaveBeenCalled();
         return;
       }
@@ -5026,6 +5030,39 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         });
         expect(plan).toBeNull();
         expect(doc.getText()).toBe(edited);
+      }
+      if(moduleReverseReveal){
+        // #2611: invoking the registered SOURCE command on the saved external
+        // declaration must never navigate this root's materialized occurrence.
+        const rootSelection=[...useCadUiStore.getState().selectedElementIds];
+        const rootCamera=useCadUiStore.getState().canvasViewport;
+        const rootRequests=toView.filter(message=>message.type==="canvasNavigationRequest").length;
+        const panelsBefore=mocks.panels.length;
+        const errorCount=mocks.showErrorMessage.mock.calls.length;
+        const dependency=documentFor(lib,`file://${lib}`,libSource);
+        dependency.languageId="nui";
+        const dependencyEditor=editorFor(dependency);
+        dependencyEditor.selection.active=dependency.positionAt(libSource.indexOf("line ExternalPreview")+"line ".length);
+        await act(async()=>{
+          mocks.textDocuments=[doc,dependency];
+          mocks.activeTextEditor=dependencyEditor;
+          mocks.visibleTextEditors=[editor,dependencyEditor];
+          mocks.activeTabInput=new mocks.TabInputText(dependency.uri);
+          emitDocumentOpen(dependency);
+          emitActiveEditorChange(dependencyEditor);
+          await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.slice(errorCount)).toEqual([
+          ["There is no Canvas Reveal target at the current caret position."]
+        ]));
+        expect(mocks.panels).toHaveLength(panelsBefore);
+        expect(toView.filter(message=>message.type==="canvasNavigationRequest")).toHaveLength(rootRequests);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual(rootSelection);
+        expect(useCadUiStore.getState().canvasViewport).toEqual(rootCamera);
+        expect(doc.getText()).toBe(edited);
+        expect(dependency.getText()).toBe(libSource);
+        expect(dependencyEditor.edit).not.toHaveBeenCalled();
       }
       expect(errors).toEqual([]);
       return;
