@@ -8683,6 +8683,26 @@ export module Helper(x: number) {
     }
   });
 
+  it.each([false,true])("#3176 partial navigation index allows only proven unused imports (external Record=%s)",async used=>{
+    const path="/workspace/patterns/partial-index.nui",lib="/workspace/modules/library.nui";
+    const source=["nui 1",'import "../modules/library.nui" as lib',...(used?["const External:lib::P=lib::P(v:7)"]:[]),"const NumberValue:number=2","const Read:number=NumberValue+1"].join("\n");
+    mocks.files.set(lib,encoder.encode("nui 1\nexport record P(v:number)"));
+    const doc=documentFor(path,source);mocks.textDocuments=[doc];
+    const host=createVscodeModuleMultiDocumentHost();host.start();
+    try{
+      await vi.waitFor(()=>expect(latestCurrentGraphFor(doc.uri.toString())?.valid).toBe(true));
+      const position=normalizedPositionAt(source,source.indexOf("NumberValue"));
+      await host.prepareRename(doc,position);
+      const state=(host as unknown as {rootByDocumentId:Map<string,{indexAuthority?:{index:{valid:boolean}}}>}).rootByDocumentId.get(doc.uri.toString());
+      if(!state?.indexAuthority?.index.valid)throw Error("missing exact initial index");
+      state.indexAuthority.index={...state.indexAuthority.index,valid:false};
+      const prepared=await host.prepareRename(doc,position);
+      const edit=await host.provideRenameEdits(doc,position,"Changed");
+      expect(prepared).toEqual(used?{handled:true,value:undefined}:{handled:false});
+      expect(edit).toEqual(used?{handled:true,value:undefined}:{handled:false});
+    }finally{host.dispose();}
+  });
+
   it("#1636 discards edits when root state changes during dependency verification", async () => {
     const rootPath = "/workspace/patterns/concurrent.nui";
     const libraryPath = "/workspace/modules/library.nui";
