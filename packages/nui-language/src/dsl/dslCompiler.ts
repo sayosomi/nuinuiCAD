@@ -1735,12 +1735,19 @@ const resolveLayoutOrigin = ({
     if (target?.type === "moduleInstance" || receiver.kind === "resolved" && receiver.declaration.kind === "moduleInstance") {
       // The initial source-only pass has not materialized lexical instances.
       if (deferInstances) return { kind: "localOrigin" };
-      const pointId = receiver.kind === "resolved" &&
-        (target?.type !== "moduleInstance" || receiver.declaration.statementId === targetDeclaration?.statementId)
-        ? moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(statementIndex, reference.path, member.name)
+      const receiverMatchesPlacement = receiver.kind === "resolved" &&
+        (target?.type !== "moduleInstance" || receiver.declaration.statementId === targetDeclaration?.statementId);
+      const inputOrigin = receiverMatchesPlacement
+        ? moduleGeometryRuntime?.resolveRootPointInputExport?.(statementIndex,reference.path,member.name) : null;
+      const pointId = receiverMatchesPlacement
+        ? inputOrigin?.pointId ?? moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(statementIndex, reference.path, member.name)
         : null;
       const point = pointId && elements.find(element => element.id === pointId);
       if (point && isPointElement(point)) {
+        if(inputOrigin&&target?.type==="moduleInstance"&&inputOrigin.instanceId!==target.id){
+          diagnostics.push(diagnostic(line, `origin の参照先を解決できません: ${token}`,"place-origin-unresolved",{reference:token}));
+          return {kind:"localOrigin"};
+        }
         if (!target || target.type === "moduleInstance" || isDescendantOf(point, target.id, new Map(elements.map(element => [element.id, element])))) {
           return { kind: "point", pointId: point.id };
         }

@@ -5160,3 +5160,246 @@ describe("#2893 explicit absence of optional geometry occurrences", () => {
       expect(results[1]).toEqual(results[0]);
     }, 120000);
 });
+
+describe("#2910 required geometry input publication",()=>{
+  it.each([false,true].flatMap(imported=>[false,true].map(shorthand=>({imported,shorthand}))))("named point and independent placement $imported $shorthand",async({imported,shorthand})=>{
+    const published=shorthand?"base":"print_origin";
+    const moduleBody=["export module Back(base:point) {","point End=offset(from:base,dx:10,dy:5)","line Edge=segment(start:base,end:End)",
+      shorthand?"export {base,tip:End}":"export {print_origin:base,tip:End}","}"].join("\n");
+    const source=["nui 1",...(imported?['import "./lib.nui" as lib']:[moduleBody]),
+      "point P=coordinate(x:10,y:20)","point Q=coordinate(x:50,y:60)",
+      "instance A="+(imported?"lib::":"")+"Back(base:P)","namespace Outer {","namespace Inner {",
+      "instance B="+(imported?"lib::":"")+"Back(base:Q)","}","}",
+      "group G=Outer::*","point ReadA=offset(from:A."+published+",dx:1,dy:2)",
+      "point ReadB=offset(from:Outer::Inner::B."+published+",dx:1,dy:2)",
+      "layout L {","place A(origin:A."+published+",at:(100,110))",
+      "place G(origin:Outer::Inner::B."+published+",at:(130,150),angle:90)","}",
+      "svg S(layout:L,layers:[default])","print Paper(layout:L,layers:[default],paper:a4,overlap:10)"].join("\n");
+    const root=rootSource("2910-origin-root",source),lib=savedSource("2910-origin-lib","2910-a","nui 1\n"+moduleBody);
+    const {compiled,graph}=await compileImported(root,new Map(imported?[[root.documentId+"|./lib.nui",lib]]:[]),undefined,undefined,true);
+    expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("Missing actual direct export build");
+    const doc=compiled.document,p=doc.elements.find(e=>e.name==="P")!,q=doc.elements.find(e=>e.name==="Q")!;
+    expect(doc.layouts[0]!.placements.map(place=>place.origin)).toEqual([{kind:"point",pointId:p.id},{kind:"point",pointId:q.id}]);
+    expect(doc.elements.filter(e=>e.name===published)).toEqual([]);
+    const index=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[projectMultiDocumentModuleSemanticDocumentView({source:root,compiled})]});
+    const defining=imported?lib:root;
+    const aliasAt=defining.normalizedSource.indexOf("export {"+published)+"export {".length;
+    for(const spelling of ["A."+published,"Outer::Inner::B."+published]){
+      for(let at=source.indexOf(spelling);at>=0;at=source.indexOf(spelling,at+spelling.length)){
+        const position=at+spelling.length-published.length;
+        expect(queryMultiDocumentDefinition({index,documentId:root.documentId,position})?.target).toMatchObject({source:{documentId:defining.documentId},range:{from:aliasAt,to:aliasAt+published.length}});
+      }
+    }
+    const bin=inject("rustStdioParityBinaryPath" as never) as unknown as string,rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:bin});
+    try{
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(doc.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.computedGeometry.get(p.id)).toMatchObject({x:10,y:20});expect(evaluation.computedGeometry.get(q.id)).toMatchObject({x:50,y:60});
+      expect([...evaluation.computedGeometry.values()].find(g=>g.name==="ReadA")).toMatchObject({x:11,y:22});
+      expect([...evaluation.computedGeometry.values()].find(g=>g.name==="ReadB")).toMatchObject({x:51,y:62});
+      const outputDir=mkdtempSync(join(tmpdir(),"nui-2910-output-")),exporter=exactRustProcessFor2392();
+      try{
+      const helperBody=moduleBody.replace(shorthand?"export {base,tip:End}":"export {print_origin:base,tip:End}",
+        "point Marker=from(source:base)\nexport {"+published+":Marker,tip:End}");
+      const helperSource=imported?source:source.replace(moduleBody,helperBody);
+      const helperRoot=rootSource("2910-origin-root",helperSource),helperLib=savedSource("2910-origin-lib","2910-b","nui 1\n"+helperBody);
+      const helper=(await compileImported(helperRoot,new Map(imported?[[helperRoot.documentId+"|./lib.nui",helperLib]]:[]),undefined,undefined,true)).compiled;
+      expect(helper.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+      if(!isLastGoodDslDocument(helper))throw Error("Missing independent existing origin");
+      expect(helper.document.elements.length).toBe(doc.elements.length+2);
+      const control=evaluationPayloadToResult(await rust.evaluate(helper.document.elements,buildEvaluationOptions({compiledDocument:helper,evaluationLimitIndex:undefined})));
+      expect(control.errors).toEqual([]);
+      for(const output of [...doc.svgOutputs,...doc.printOutputs]){
+        const plan=buildOutputPlan({compiledDocument:compiled,evaluation,output}),edges=plan.drawables.filter(drawable=>drawable.name==="Edge");
+        expect(edges).toHaveLength(2);
+        expect(edges[0]).toMatchObject({kind:"line",start:{x:100,y:110},end:{x:110,y:115}});
+        expect(edges[1]).toMatchObject({kind:"line",start:{x:130,y:150},end:{x:125,y:160}});
+        const helperOutput=(plan.kind==="svg"?helper.document.svgOutputs:helper.document.printOutputs)[0]!;
+        const helperPlan=buildOutputPlan({compiledDocument:helper,evaluation:control,output:helperOutput});
+        expect(helperPlan.drawables.map(item=>({...item,elementId:"compare"}))).toEqual(plan.drawables.map(item=>({...item,elementId:"compare"})));
+        const path=join(outputDir,plan.kind==="svg"?"actual.svg":"actual.pdf"),alternate=join(outputDir,plan.kind==="svg"?"control.svg":"control.pdf");
+        expect(await exporter.exportOutput({path,payload:plan.rustPayload})).toEqual({exported:true});
+        expect(await exporter.exportOutput({path:alternate,payload:helperPlan.rustPayload})).toEqual({exported:true});
+        const bytes=readFileSync(path),expectedBytes=readFileSync(alternate);
+        if(plan.kind==="svg"){
+          const paths=(data:Buffer)=>[...new DOMParser().parseFromString(data.toString(),"image/svg+xml").querySelectorAll("path")].map(e=>e.getAttribute("d"));
+          expect(paths(bytes)).toHaveLength(2);expect(paths(bytes)).toEqual(paths(expectedBytes));
+        }else expect(parsePdf(bytes).pages.map(p=>p.ops)).toEqual(parsePdf(expectedBytes).pages.map(p=>p.ops));
+      }
+      }finally{await exporter.dispose();rmSync(outputDir,{recursive:true,force:true});}
+    }finally{await rust.dispose();}
+  },60000);
+});
+
+it.each(["move","mirrorMove"] as const)("#2910 exported input never grants mutation %s",async kind=>{
+ const operation=kind==="move"?"move A.out(from:(0,0),to:(7,9))":"mirrorMove A.out(axis1:(0,0),axis2:(0,10))";
+ const source=["nui 1","module M(base:point) {","point End=offset(from:base,dx:10,dy:5)","export { out:base }","}","point P=coordinate(x:5,y:6)","instance A=M(base:P)",operation].join("\n");
+ const c=(await compileImported(rootSource("readonly-input-root",source),new Map(),undefined,undefined,true)).compiled;
+ expect(c.diagnostics.some(d=>d.severity==="error")).toBe(true);
+ expect(c.document).toBeNull();
+});
+it("#2910 saved same-name colliding module statement IDs",async()=>{
+ const definition=["nui 1","export module Back(base:point) {","point End=offset(from:base,dx:10,dy:5)","line Edge=segment(start:base,end:End)","export { origin:base }","}"].join("\n");
+ const one=savedSource("same-name-one","f1",definition),two=savedSource("same-name-two","f2",definition.replace("dx:10","dx:20"));
+ const cache=new SavedDocumentArtifactCache();
+ for(const lib of [one,two]){
+   const ids=new Map(parseDsl(lib.normalizedSource).statements.map((_,i)=>[i,"same:"+i]));
+   cache.set(analyzeMultiDocumentSource(lib,{declarationContributors:[moduleDeclarationContributor],statementIdByStatementIndex:ids,stagedAuthoredEndpoint:true}),true);
+ }
+ const source=["nui 1",'import "./one.nui" as one','import "./two.nui" as two',"point P=coordinate(x:10,y:20)","point Q=coordinate(x:50,y:60)",
+  "instance A=one::Back(base:P)","instance B=two::Back(base:Q)","layout L {","place A(origin:A.origin,at:(100,110))","place B(origin:B.origin,at:(130,150))","}","svg Out(layout:L,layers:[default])"].join("\n");
+ const root=rootSource("same-name-root",source),{compiled:c,graph}=await compileImported(root,new Map([[root.documentId+"|./one.nui",one],[root.documentId+"|./two.nui",two]]),cache,undefined,true);
+ expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+ if(!isLastGoodDslDocument(c))throw Error("no combined graph");
+ const analysis=c.moduleSemanticAnalysis!;
+ const ids=analysis.instances.map(x=>x.callee?.definitionIdentity);
+ expect(ids[0]?.localIdentity).toBe(ids[1]?.localIdentity);
+ expect(ids.map(x=>x?.documentId)).toEqual([one.documentId,two.documentId]);
+ const index=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[projectMultiDocumentModuleSemanticDocumentView({source:root,compiled:c})]});
+ for(const [name,lib] of [["A",one],["B",two]] as const){
+   const pos=source.indexOf(name+".origin")+name.length+1;
+   expect(queryMultiDocumentDefinition({index,documentId:root.documentId,position:pos})?.target).toMatchObject({source:{documentId:lib.documentId}});
+ }
+ const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+ try{
+   const ev=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+   expect(ev.errors).toEqual([]);
+   const output=buildOutputPlan({compiledDocument:c,evaluation:ev,output:c.document.svgOutputs[0]!});
+   expect(output.drawables.filter(e=>e.name==="Edge")).toMatchObject([{start:{x:100,y:110},end:{x:110,y:115}},{start:{x:130,y:150},end:{x:150,y:155}}]);
+ }finally{await rust.dispose();}
+});
+
+it.each(["line","path"].flatMap(kind=>[false,true].flatMap(imported=>[false,true].map(shorthand=>({kind,imported,shorthand})))))("#2910 geometry $kind $imported $shorthand",async ({kind,imported,shorthand})=>{
+  const pub=shorthand?"input":"out";
+  const declaration=["export module Send(input:"+kind+") {","export { "+(shorthand?"input":"out:input")+" }","}"].join("\n");
+  const root=rootSource("geom-direct-input",["nui 1",...(imported?['import "./lib.nui" as lib']:[declaration]),"line P=segment(start:(1,2),end:(11,2))",kind==="line"?"line Q=segment(start:(30,40),end:(30,45))":"curve Q=bezier(start:(30,40),end:(40,40),startAngle:90,startLength:3,endAngle:270,endLength:3)",
+    "instance A="+(imported?"lib::":"")+"Send(input:P)","instance B="+(imported?"lib::":"")+"Send(input:Q)",
+    "point UseA=coordinate(x:A."+pub+"#length,y:1)","point UseB=coordinate(x:B."+pub+"#length,y:2)",
+    "line StartEnd=segment(start:A."+pub+"#start,end:B."+pub+"#end)",
+    "line Shift=offset(sources:[B."+pub+"],distance:1,side:@left,closed:false,suppressTrimWarnings:false)",
+    "line Direct=offset(sources:[Q],distance:1,side:@left,closed:false,suppressTrimWarnings:false)"].join("\n"));
+  const library=savedSource("geom-lib","geom-lib-1","nui 1\n"+declaration);
+  const {compiled:c,graph}=await compileImported(root,new Map(imported?[[root.documentId+"|./lib.nui",library]]:[]),undefined,undefined,true);
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("missing valid geometry");
+  const pubIndex=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[projectMultiDocumentModuleSemanticDocumentView({source:root,compiled:c})]});
+  const defining=imported?library:root;
+  const aliasAt=defining.normalizedSource.indexOf("export { "+pub)+"export { ".length;
+  const use=root.normalizedSource.indexOf("A."+pub)+2;
+  expect(queryMultiDocumentDefinition({index:pubIndex,documentId:root.documentId,position:use})?.target).toMatchObject({source:{documentId:defining.documentId},range:{from:aliasAt,to:aliasAt+pub.length}});
+  expect(c.document.elements.filter(e=>e.name===pub)).toEqual([]);
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const v=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+    expect(v.errors).toEqual([]);
+    const find=(name:string)=>[...v.computedGeometry.values()].find(e=>e.name===name);
+    expect(find("UseA")).toMatchObject({kind:"point",x:10,y:1});
+    const q=find("Q");
+    if(q?.kind!=="line"&&q?.kind!=="bezierCurve")throw Error("invalid path");
+    expect(find("UseB")).toMatchObject({kind:"point",x:q.length,y:2});
+    expect(find("StartEnd")).toMatchObject({kind:"line",start:{x:1,y:2},end:kind==="line"?{x:30,y:45}:{x:40,y:40}});
+    const shift = find("Shift"), direct = find("Direct");
+    if (shift?.kind !== "offsetLine" || direct?.kind !== "offsetLine") throw Error("missing independent offset");
+    // Construction-generated endpoint ids belong to each *different*
+    // drawable. Normalize only those owner prefixes, not their geometry
+    // or the identity of the original source path.
+    const shape = (value: typeof shift) => JSON.stringify(value, (key, field: unknown) => {
+      if (typeof field !== "string") return field;
+      if (key === "elementId" && (field === value.elementId || field.startsWith(value.elementId + ":")))
+        return "offset" + field.slice(value.elementId.length);
+      if (key === "name" && (field === value.name || field.startsWith(value.name + ".")))
+        return "offset" + field.slice(value.name.length);
+      return field;
+    });
+    expect(shape(shift)).toBe(shape(direct));
+    if (kind === "line") expect(shift).toMatchObject({ start: { x: 29, y: 40 }, end: { x: 29, y: 45 } });
+    expect(find("P")).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:11,y:2}});
+  }finally{await rust.dispose();}
+});
+it.each(["line","path"])("#2910 geometry rejects mutation through exported %s input",async kind=>{
+ const source=["nui 1","module M(input:"+kind+") {","export { out:input }","}","line P=segment(start:(1,2),end:(11,2))","instance A=M(input:P)","move A.out(from:(0,0),to:(1,2))"].join("\n");
+ const c=(await compileImported(rootSource("readonly-line",source),new Map(),undefined,undefined,true)).compiled;
+ expect(c.diagnostics.some(d=>d.severity==="error")).toBe(true);expect(c.document).toBeNull();
+});
+it("#2910 geometry preserves line/path interfaces, path input cannot be forwarded as line",async()=>{
+ const source=["nui 1","module M(input:path) {","export { out:input }","}","module Need(input:line) {","line R=from(source:input)","}","line P=segment(start:(1,2),end:(11,2))","instance A=M(input:P)","instance B=Need(input:A.out)"].join("\n");
+ const control = (await compileImported(rootSource("interface-line", source.replace("module M(input:path)", "module M(input:line)")), new Map(), undefined, undefined, true)).compiled;
+ expect(control.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+ if (!isLastGoodDslDocument(control)) throw Error("expected valid line forwarding control");
+ const c=(await compileImported(rootSource("interface-line",source),new Map(),undefined,undefined,true)).compiled;
+ expect(c.diagnostics.filter(d => d.severity === "error").map(d => d.code)).toContain("module-geometry-type-mismatch");
+ expect(c.document).toBeNull();
+});
+
+it.each(["literal", "immutable", "derived"] as const)("#2910 %s point input stays a value, not a layout origin", async form => {
+  const value = form === "literal" ? "(5,6)" : form === "immutable" ? "Value" : "Line#start";
+  const text = [
+    "nui 1", "module M(base:point) {", "  point End=offset(from:base,dx:10,dy:5)",
+    "  line Edge=segment(start:base,end:End)", "  export { out:base }", "}",
+    "const Value:point=coordinate(x:5,y:6)", "line Line=segment(start:(5,6),end:(15,6))",
+    "instance A=M(base:" + value + ")", "point Read=offset(from:A.out,dx:1,dy:2)"
+  ].join("\n");
+  const c = (await compileImported(rootSource("origin-value", text), new Map(), undefined, undefined, true)).compiled;
+  expect(c.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(c)) throw Error("missing validated point value");
+  const rust = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  try {
+    const v = evaluationPayloadToResult(await rust.evaluate(c.document.elements, buildEvaluationOptions({
+      compiledDocument: c, evaluationLimitIndex: undefined
+    })));
+    expect(v.errors).toEqual([]);
+    expect([...v.computedGeometry.values()].find(g => g.name === "Read")).toMatchObject({ x: 6, y: 8 });
+    expect(c.document.elements.filter(e => e.name === "out")).toEqual([]);
+  } finally { await rust.dispose(); }
+  const invalid = (await compileImported(rootSource("origin-value",
+    text + "\nlayout L {\nplace A(origin:A.out,at:(10,20))\n}"), new Map(), undefined, undefined, true)).compiled;
+  expect(invalid.diagnostics.filter(d => d.severity === "error").map(d => d.code)).toEqual(["place-origin-unresolved"]);
+  expect(invalid.document).toBeNull();
+});
+
+it.each(["point?", "line?", "path?", "number", "point[]"] as const)("#2910 excludes non-required or non-single-geometry input %s", async type => {
+  const text = ["nui 1", "module M(input:" + type + ") {", "  export { out:input }", "}"].join("\n");
+  const compiled = (await compileImported(rootSource("out-of-scope-input", text), new Map(), undefined, undefined, true)).compiled;
+  expect(compiled.diagnostics.map(d => d.code)).toContain("module-export-reference-ineligible");
+  expect(compiled.document).toBeNull();
+});
+
+it.each(["group-independent","different-instance","private","duplicate"] as const)("#2910 current layout origin contract %s",async mode=>{
+  const source=["nui 1","module M(base:point) {","point End=offset(from:base,dx:10,dy:5)","line Edge=segment(start:base,end:End)",
+    mode==="duplicate"?"export {out:base,again:base}":"export {out:base}","}","point P=coordinate(x:10,y:20)","point Q=coordinate(x:50,y:60)",
+    "instance A=M(base:P)","instance B=M(base:Q)","group OnlyB=[B]",
+    "layout L {",mode==="group-independent"?"place OnlyB(origin:A.out,at:(100,110))":
+      mode==="different-instance"?"place B(origin:A.out,at:(100,110))":"place A(origin:A.base,at:(100,110))","}","svg S(layout:L,layers:[default])"].join("\n");
+  const {compiled}=await compileImported(rootSource("2910-ownership",source),new Map(),undefined,undefined,true);
+  if(mode!=="group-independent"){
+    expect(compiled.diagnostics.map(d=>d.code)).toContain(mode==="duplicate"?"module-export-target-duplicate":"place-origin-unresolved");return;
+  }
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing independent geometry set origin");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    const plan=buildOutputPlan({compiledDocument:compiled,evaluation,output:compiled.document.svgOutputs[0]!});
+    expect(plan.drawables.filter(row=>row.name==="Edge")).toMatchObject([{start:{x:140,y:150},end:{x:150,y:155}}]);
+  }finally{await rust.dispose();}
+});
+
+it.each(["point","line","path"] as const)("#2910 direct inputs stay usable from calculation-only instance %s",async kind=>{
+  const input=kind==="point"?"P":"Edge";
+  const source=["nui 1","module M(input:"+kind+") {","export {out:input}","}",
+    "point P=coordinate(x:10,y:20)","line Edge=segment(start:P,end:(20,30))",
+    "const instance A=M(input:"+input+")",
+    kind==="point"?"point Read=offset(from:A.out,dx:1,dy:2)":"point Read=offset(from:A.out#start,dx:1,dy:2)"].join("\n");
+  const {compiled}=await compileImported(rootSource("2910-calculation-instance",source),new Map(),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing calculation-only direct public input");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const value=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(value.errors).toEqual([]);expect([...value.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:11,y:22});
+    expect(compiled.document.elements.filter(row=>row.name==="out")).toEqual([]);
+  }finally{await rust.dispose();}
+},60000);

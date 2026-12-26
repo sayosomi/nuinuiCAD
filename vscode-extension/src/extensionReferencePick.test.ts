@@ -2037,6 +2037,55 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },dir,root);
     }finally{await rm(dir,{recursive:true,force:true});}
   });
+  it("#2910 registered saved Host formal output point input",async()=>{
+    const lib=["nui 1","export module Back(base:point) {","point End=offset(from:base,dx:10,dy:5)","line Edge=segment(start:base,end:End)","export { print_origin:base }","}"].join("\n");
+    const raw=["nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:10,y:20)","point Q=coordinate(x:50,y:60)",
+      "instance A=lib::Back(base:P)","namespace Outer {","namespace Inner {","instance B=lib::Back(base:Q)","}","}","group G=Outer::*",
+      "point Read=offset(from:Outer::Inner::B.print_origin,dx:1,dy:2)",
+      "layout L {","place A(origin:A.print_origin,at:(100,110))","place G(origin:Outer::Inner::B.print_origin,at:(130,150),angle:90)","}",
+      "svg S(layout:L,layers:[default])","print Pout(layout:L,layers:[default],paper:a4,orientation:portrait,overlap:10)","example {","point Preview=coordinate(x:9,y:9)","}"].join("\n");
+    await setupNative(raw,raw.indexOf("A.print_origin"),"A.print_origin",async({host,doc,rust,savedPath,patches})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const state=await vi.waitFor(()=>{
+        const v=host.diagnosticsStateFor(native);
+        if(v.status!=="current"||v.owner!=="multi-document")throw Error("no current saved graph");
+        return v;
+      });
+      expect(state.snapshot.compiled?.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+      const formalSnapshot=state.snapshot.formalOutput;
+      const formal=formalSnapshot?.compiled;
+      if(!formal||!isLastGoodDslDocument(formal))throw Error("no formal output");
+      expect(formal.document.elements.some(e=>e.name==="Preview"||e.name==="print_origin")).toBe(false);
+      const rootPoints=formal.document.elements.filter(e=>e.name==="P"||e.name==="Q");
+      expect(formal.document.layouts[0]?.placements.map(p=>p.origin)).toEqual(rootPoints.map(p=>({kind:"point",pointId:p.id})));
+      const v=evaluationPayloadToResult(await rust.evaluate(formal.document.elements,buildEvaluationOptions({compiledDocument:formal,evaluationLimitIndex:undefined})));
+      expect(v.errors).toEqual([]);
+      expect([...v.computedGeometry.values()].find(g=>g.name==="Read")).toMatchObject({x:51,y:62});
+      const {buildOutputPlan}=await import("../../src/output/outputCore");
+      for(const output of [...formal.document.svgOutputs,...formal.document.printOutputs]){
+        const edges=buildOutputPlan({compiledDocument:formal,evaluation:v,output}).drawables.filter(e=>e.name==="Edge");
+        expect(edges).toMatchObject([{start:{x:100,y:110},end:{x:110,y:115}},{start:{x:130,y:150},end:{x:125,y:160}}]);
+      }
+      expect(await readFile(savedPath,"utf8")).toBe(lib);
+      expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+      if(!formalSnapshot)throw Error("missing exact formal snapshot");
+      expect(await host.isSavedGraphSnapshotCurrent(native,formalSnapshot)).toBe(true);
+      await writeFile(savedPath,lib.replace("print_origin:base","print_origin:End"));
+      expect(await host.isSavedGraphSnapshotCurrent(native,formalSnapshot)).toBe(false);
+      const refreshed=await vi.waitFor(()=>{
+        const current=host.diagnosticsStateFor(native);
+        if(current.status!=="current"||current.owner!=="multi-document"||current.snapshot===state.snapshot)throw Error("no refreshed graph");
+        return current.snapshot.formalOutput?.compiled;
+      });
+      if(!refreshed||!isLastGoodDslDocument(refreshed))throw Error("missing refreshed formal graph");
+      const refreshedOrigins=refreshed.document.layouts[0]?.placements.map(p=>p.origin);
+      expect(refreshedOrigins).not.toEqual(formal.document.layouts[0]?.placements.map(p=>p.origin));
+      const result=evaluationPayloadToResult(await rust.evaluate(refreshed.document.elements,buildEvaluationOptions({compiledDocument:refreshed,evaluationLimitIndex:undefined})));
+      expect([...result.computedGeometry.values()].find(g=>g.name==="Read")).toMatchObject({x:61,y:67});
+      expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+    },undefined,undefined,lib);
+  });
+
   const savedStageSource = (scope: string, op: string) => {
     const form = op === "move" ? "move <?>(from: <?>, to: <?>)" : op === "mirrorMove" ? "mirrorMove <?>(axis1: <?>, axis2: <?>)" : op === "extend" ? "extend <?>(to: <?>)" : "edge [<?>, <?>](index:0)";
     const body = [

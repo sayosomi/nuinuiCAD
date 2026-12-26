@@ -319,3 +319,51 @@ it.each([false, true])("#2393 backing F2 preserves the public collection member 
   expect(queryDslDefinition({ ...after, position: afterTarget + 1 })?.declarationRange).toEqual(range(afterDecl, "Moved"));
   expect(queryDslDefinition({ ...after, position: afterUse + 1 })?.declarationRange).toEqual(range(afterSlot));
 });
+
+describe("#2910 direct input shorthand keeps public and parameter identities separate", () => {
+  const text = [
+    "nui 1", "module Piece(base: point) {",
+    "  point Tip = offset(from: base, dx: 10, dy: 5)",
+    "  export { base, tip: Tip } // keep", "}",
+    "point P = coordinate(x: 10, y: 20)",
+    "instance A = Piece(base: P)",
+    "point Read = offset(from: A.base, dx: 1, dy: 2)",
+    "layout L {", "  place A(origin: A.base, at: (100, 110))", "}"
+  ].join("\n");
+  const parameter = text.indexOf("base: point");
+  const useInBody = text.indexOf("from: base") + "from: ".length;
+  const shared = text.indexOf("base, tip");
+  const argument = text.indexOf("base: P");
+  const external = text.indexOf("A.base") + "A.".length;
+  const layout = text.lastIndexOf("A.base") + "A.".length;
+  const span = (from: number) => ({ from, to: from + "base".length });
+
+  it("resolves shared RHS to parameter and both caller reads to public slot", () => {
+    const context = contextFor(text);
+    expect(queryDslDefinition({ ...context, position: shared + 1 })?.declarationRange).toEqual(span(parameter));
+    for (const position of [external, layout]) {
+      expect(queryDslDefinition({ ...context, position: position + 1 })?.declarationRange).toEqual(span(shared));
+    }
+    expect(queryDslReferences({ ...context, position: parameter + 1 })?.referenceRanges).toEqual(
+      [span(useInBody), span(shared), span(argument)]
+    );
+    expect(queryDslReferences({ ...context, position: external + 1 })?.referenceRanges).toEqual(
+      [span(external), span(layout)]
+    );
+  });
+  it.each([
+    { role: "public", caret: external + 1, replacement: "origin",
+      edits: [[shared, "origin: base"], [external, "origin"], [layout, "origin"]] },
+    { role: "parameter", caret: parameter + 1, replacement: "anchor",
+      edits: [[parameter, "anchor"], [useInBody, "anchor"], [shared, "base: anchor"], [argument, "anchor"]] }
+  ] as const)("renames just the selected $role", ({ caret, replacement, edits }) => {
+    const outcome = planDslRenameEditsResult(contextFor(text), caret, replacement);
+    if (outcome.status !== "ok") throw Error(JSON.stringify(outcome));
+    expect(outcome.plan.edits).toEqual(edits.map(([from, newText]) => ({ ...span(from), expectedText: "base", newText })));
+    const changed = [...outcome.plan.edits].reverse().reduce((value, edit) => value.slice(0, edit.from) + edit.newText + value.slice(edit.to), text);
+    const updated = contextFor(changed).semantic.compiled;
+    expect(updated.document?.elements.some(element => element.name === "origin" || element.name === "base")).toBe(false);
+    expect(updated.document?.layouts[0]?.placements[0]?.origin.kind).toBe("point");
+    expect(changed).toContain("// keep");
+  });
+});
