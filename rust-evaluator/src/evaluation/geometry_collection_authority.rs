@@ -118,6 +118,90 @@ fn same_leaf_roster(expected: &[GeometryInputTarget], actual: &[GeometryInputTar
             .all(|(owner, view)| same_leaf_owner(owner, view))
 }
 
+/// Identify the eager geometry producers captured by immutable collection
+/// carry sources. The set is derived from the validated source graph, never
+/// an independently supplied scheduler flag.
+pub(crate) fn carry_release_occurrences(
+    nodes: &HashMap<String, GeometryInputCollectionNode>,
+    versions: Option<&super::scalars::ValidatedBindingVersions>,
+) -> HashSet<super::types::GeometryValueOccurrence> {
+    use super::scalars::ValidatedImmutableGeometryCollectionSource as CarrySource;
+    use super::types::{GeometryInputCollectionSource as Source, GeometryValueOccurrence};
+    fn value(
+        id: &str,
+        nodes: &HashMap<String, GeometryInputCollectionNode>,
+        seen: &mut HashSet<String>,
+        out: &mut HashSet<GeometryValueOccurrence>,
+    ) {
+        if seen.insert(id.to_owned()) {
+            if let Some(node) = nodes.get(id) {
+                visit(node, nodes, seen, out);
+            }
+        }
+    }
+    fn visit(
+        node: &GeometryInputCollectionNode,
+        nodes: &HashMap<String, GeometryInputCollectionNode>,
+        seen: &mut HashSet<String>,
+        out: &mut HashSet<GeometryValueOccurrence>,
+    ) {
+        match node {
+            GeometryInputCollectionNode::Leaf { targets } => {
+                for target in targets {
+                    if let GeometryInputTarget::GeometryValue { occurrence, .. } = target {
+                        out.insert(occurrence.clone());
+                    }
+                }
+            }
+            GeometryInputCollectionNode::CarryReference {
+                collection_value_id,
+                ..
+            } => value(collection_value_id, nodes, seen, out),
+            GeometryInputCollectionNode::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                visit(then_branch, nodes, seen, out);
+                visit(else_branch, nodes, seen, out);
+            }
+            GeometryInputCollectionNode::Match { arms, .. } => {
+                for (_, branch) in arms {
+                    visit(branch, nodes, seen, out);
+                }
+            }
+            GeometryInputCollectionNode::Coalesce {
+                left_branch,
+                right_branch,
+            } => {
+                visit(left_branch, nodes, seen, out);
+                visit(right_branch, nodes, seen, out);
+            }
+            GeometryInputCollectionNode::GeometryValueMap { source, .. } => match source {
+                Source::Node(node) => visit(node, nodes, seen, out),
+                Source::Value(id) => value(id, nodes, seen, out),
+                Source::Scalar { .. } => {}
+            },
+            _ => {}
+        }
+    }
+    let mut result = HashSet::new();
+    let mut seen = HashSet::new();
+    if let Some(versions) = versions {
+        for plan in versions.immutable_for_groups.values() {
+            for carry in &plan.geometry_collection_carries {
+                for source in [&carry.initializer, &carry.next] {
+                    match source {
+                        CarrySource::Value(id) => value(id, nodes, &mut seen, &mut result),
+                        CarrySource::Node(node) => visit(node, nodes, &mut seen, &mut result),
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
 /// A collection match is the geometry view of the existing validated cardinality
 /// projection. Its lexical binder cannot be a second independently supplied identity.
 pub(crate) fn validate_geometry_collection_match_authority(

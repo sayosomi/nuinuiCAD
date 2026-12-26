@@ -1138,6 +1138,26 @@ const geometryInputTargetsInCollectionNode = (
   return dependencies;
 };
 
+/** Collection snapshots retain occurrence identities. Their eager source
+ * producers must be released by the authored execution clock rather than a
+ * topological rank perturbed by a subsequent completed-carry read. */
+export const geometryCollectionCarryReleaseOccurrenceKeys=(
+  plans: BindingVersionGraph["immutableForGroups"],nodes:ReadonlyMap<string,GeometryInputCollectionNode>
+):ReadonlySet<string>=>{
+  const keys=new Set<string>();
+  for(const plan of plans?.values()??[])for(const carry of plan.geometryCollectionCarries??[]){
+    for(const source of [carry.initializer,carry.next]){
+      const node=source.kind==="node"?source.node:nodes.get(source.valueId);
+      if(!node)continue;
+      for(const {target} of geometryInputTargetsInCollectionNode(node,undefined,nodes)){
+        if(target.kind==="geometryValue")keys.add(geometryValueOccurrenceKey(target.occurrence));
+      }
+    }
+  }
+  return keys;
+};
+
+
 type GeometryReferenceRead = {
   target: ScalarExpressionResolvedGeometryTarget | null;
   kind: "measurement" | "presence";
@@ -3126,10 +3146,8 @@ export const buildTypedDependencyGraph = ({
           const node = source.kind === "node" ? source.node : geometryCollectionNodesByValueId?.get(source.valueId);
           // Snapshotting a collection captures identities, not selected geometry.
           // Initializer and next snapshots may capture external eager values.
-          // Eager geometry values need release before the completed carry can
-          // become a dependency. Keep their actual branch guards attached:
-          // an unselected member must not constrain release or fail the loop.
-          // Lazy leaves retain the consumer-owned activation boundary.
+          // Only an unconditional eager value needs release here. Conditional and
+          // lazy leaves keep their existing consumer-owned activation boundary.
           if (node) for (const dependency of geometryInputTargetsInCollectionNode(node, undefined, geometryCollectionNodesByValueId,
             (mapped, guards) => addGeometryRangeBounds(from, mapped, guards, `${plan.ownerStatementId}:${carry.bindingId}:range-source`)
           )) {
@@ -3137,9 +3155,9 @@ export const buildTypedDependencyGraph = ({
               if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, dependency.guards.slice(0, index), `${plan.ownerStatementId}:${carry.bindingId}:selector`);
             }
             const target = dependency.target;
-            if (target.kind !== "geometryValue") continue;
+            if (dependency.guards.length || target.kind !== "geometryValue") continue;
             if (geometryValueProgram?.some(entry => geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(target.occurrence) && entry.lazy)) continue;
-            addGeometryInputTargetDependency(from, target, dependency.guards, `${plan.ownerStatementId}:${carry.bindingId}:${source === carry.initializer ? "initializer" : "next"}`);
+            addGeometryInputTargetDependency(from, target, [], `${plan.ownerStatementId}:${carry.bindingId}:${source === carry.initializer ? "initializer" : "next"}`);
           }
         }
       } finally {

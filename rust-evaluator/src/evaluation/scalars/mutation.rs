@@ -107,6 +107,7 @@ pub(crate) struct GeometryValueReleaseContext<'a> {
     pub(crate) dependency_execution_position: Option<f64>,
     pub(crate) release_allowed: &'a [bool],
     pub(crate) source_position_fence: bool,
+    pub(crate) carry_release_occurrences: &'a HashSet<super::super::types::GeometryValueOccurrence>,
     pub(crate) prerequisites_ready:
         &'a dyn Fn(&GeometryValueProgramEntry, &EvaluationState, &[bool]) -> bool,
     pub(crate) evaluated: &'a mut [bool],
@@ -453,7 +454,10 @@ impl<'a> ScalarMutationResolver<'a> {
                     .get(index)
                     .copied()
                     .unwrap_or(true)
-                || release_position > geometry_execution_position
+                // Ordered statements use the authored source clock, not a
+                // topological rank shifted by a later carry reader. The
+                // actual prerequisites and scalar controllers remain gated.
+                || (release_position > geometry_execution_position && !(geometry_values.source_position_fence && !entry.lazy && geometry_values.carry_release_occurrences.contains(&entry.occurrence)))
                 || (geometry_values.source_position_fence
                     && entry.source_execution_position > source_order as f64)
                 || !(geometry_values.prerequisites_ready)(entry, state, geometry_values.evaluated)

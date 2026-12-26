@@ -1,3 +1,4 @@
+import {geometryCollectionCarryReleaseOccurrenceKeys} from "@nuinuicad/nui-language";
 import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
 import { ActualReads } from "../scalars/actualReads";
 import { createModuleDemandExecution } from "./moduleDemandExecution";
@@ -2649,6 +2650,7 @@ export const evaluateElements = (
   };
 
   const geometryValueProgram = options.geometryValueProgram ?? [];
+  const carryReleaseOccurrences=geometryCollectionCarryReleaseOccurrenceKeys(options.bindingVersions?.immutableForGroups,geometryCollectionNodesByValueId);
   const evaluatedGeometryValueEntries = new Set<number>();
   // Preserve scalar-only Module values, while holding a selector whose active
   // geometry prerequisite is outside its excluded instance's evaluation limit.
@@ -2708,7 +2710,11 @@ export const evaluateElements = (
       if (evaluatedGeometryValueEntries.has(index) ||
           (moduleDemand&&!moduleDemand.allowsGeometryValue(entry))||
           geometryValueEntryBlockedByExcludedModulePrerequisite(entry, branchSelections) ||
-          releasePosition > executionPosition ||
+          // For eager carry snapshot producers the authored source clock is
+          // the release fence; a later carry read may shift topological rank.
+          // Other values (including deferred exports) keep their graph rank.
+          // Every value still requires its actual prerequisites/controllers.
+          (releasePosition > executionPosition && !(linearMutationOrderingActive && !entry.lazy && carryReleaseOccurrences.has(geometryValueOccurrenceKey(entry.occurrence)))) ||
           (linearMutationOrderingActive &&
             (entry.sourceExecutionPosition ?? entry.executionPosition) > sourceExecutionPosition) ||
           (Number.isFinite(executionPosition) && !geometryValuePrerequisitesReady(endpointId)) ||
