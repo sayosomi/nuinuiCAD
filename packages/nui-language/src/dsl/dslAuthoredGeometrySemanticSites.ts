@@ -60,9 +60,8 @@ export const authoredGeometryOperandTarget = (
   if(!target)return null;
   const copyCarrier=target.kind==="sourceGeometry"||target.kind==="geometryValue"||target.kind==="parameter"||
     target.kind==="deferredModuleExport"||target.kind==="collectionIndex"||target.kind==="recordFieldValue"||
-    target.kind==="instanceViewMember";
-  if(copyCarrier||(purpose==="reveal"&&(target.kind==="forGroupOccurrence"||
-    target.kind==="geometryCarry"))){
+    target.kind==="instanceViewMember"||target.kind==="forGroupOccurrence";
+  if(copyCarrier||(purpose==="reveal"&&target.kind==="geometryCarry")){
     return !target.pointKey||target.pointKey===authoredEndpoint.key?{...target,pointKey:authoredEndpoint.key}:null;
   }
   // Read-only projection may retain the selector separately for a canonical
@@ -219,6 +218,15 @@ export const proveAuthoredGeneratedPartDeclaration=(authority:AuthoredGeometryRe
     member.declaration.statementId!==selected.id||member.declaration.statementIndex!==selected.index)return null;
   return{owner,receiver,selected,memberType,value,statement,category:statement.category,nameSpan:authored.nameSpan};
 };
+
+/** Exact parser target cells, not the enclosing operation or list. The
+ * compiler recipe is joined only after selecting this typed source cell. */
+export const authoredTransformationTargetCandidates=(authority:AuthoredGeometryReadOnlyAuthority)=>
+  authority.compiled.statements.flatMap((statement,index)=>statement.kind!=="transformation"?[]:
+    statement.targets.flatMap((target,ordinal)=>{
+      const range=exactAuthoredGeometryRange(authority.source,authority.compiled,index,target.span);
+      return range?[{range,index,transformationTarget:{ordinal,text:target.source}}]:[];
+    }));
 
 export const exactAuthoredGeometryRange = (
   source: SourceSnapshot,

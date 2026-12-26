@@ -7200,6 +7200,345 @@ it.each(["rhs-pick","shorthand-pick","view-pick","view-endpoint-pick","view-whol
   }
 }));
 
+it.each(["target-first-pick","target-second-pick","target-endpoint-pick","target-whole-pick","public-pick",
+  "generated-zero-pick","generated-one-pick","generated-whole-pick","generated-target-pick","generated-target-end-pick","part-pick",
+  "target-cancel","generated-version","target-selection","generated-dependency","public-dependency","outside-excluded","aggregate-excluded"])(
+  "#3074 registered transformation and static generated reference (%s)",withRegisteredHostProof(async mode=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3074-saved-"));
+  const path=join(folder,"pattern.nui"),library=join(folder,"library.nui");
+  const dependency=["nui 1","export module Provider() {","line Rail=segment(start:(0,0),end:(50,0))","export { Rail }","}"].join("\n");
+  const source=["nui 1",'import "./library.nui" as lib',"instance I=lib::Provider()","point A=coordinate(x:0,y:0)",
+    "point B=coordinate(x:50,y:0)","line L=segment(start:A,end:(10,10))","line K=segment(start:A,end:(20,20))",
+    "move [L, K](from:A,to:B)","extend L#end(to:(75,25))","reverse I.Rail()",
+    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","reverse Mark[0]()",
+    "extend Mark[1]#end(to:(20,20))","transformCopy Work(startPoint:A,parts:[First:L,Part:L])","}","point PartReader=offset(from: Part[1]#end,dx:1,dy:0)","point Reader=offset(from: Mark[1]#end,dx:1,dy:0)",
+    "path PathReader=from(source: Mark[0])",...(mode==="outside-excluded"?["point Invalid=offset(from: Mark[9]#end,dx:1,dy:0)"]:[])].join("\n");
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,dependency);
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc);
+    const publicTarget=mode.startsWith("public"),part=mode.startsWith("part-"),generated=mode.startsWith("generated")||mode.startsWith("outside")||part;
+    const templateName=part?"Part":"Mark";
+    const generatedMutation=mode.startsWith("generated-target");
+    const second=mode.startsWith("target-second"),whole=mode.includes("whole");
+    const endpoint=mode.startsWith("target-endpoint")||mode.startsWith("target-whole")||
+      generated&&!mode.startsWith("generated-zero")&&(!generatedMutation||mode.startsWith("generated-target-end"));
+    const ordinal=mode.startsWith("generated-zero")||mode==="generated-target-pick"?0:mode==="outside-excluded"?9:1;
+    const token=publicTarget?"I.Rail":generated?(templateName+"["+ordinal+"]"+(endpoint?"#end":"")):second?"K":endpoint?"L#end":"L";
+    const marker=publicTarget?"reverse I.Rail":part?"from: Part[1]#end":generated?(generatedMutation?(endpoint?"extend Mark":"reverse Mark"):
+      ordinal===0?"source: Mark[0]":ordinal===9?"from: Mark[9]#end":"from: Mark[1]#end"):
+      endpoint?"extend L#end":"move [L, K]";
+    const position=source.indexOf(marker)+marker.indexOf(token==="K"?"K":token.startsWith("Mark")?"Mark":token);
+    const excluded=mode.endsWith("excluded"),caret=doc.positionAt(mode==="aggregate-excluded"?source.indexOf("[L, K]"):position+Math.floor(token.length/2));
+    editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+    const base=publicTarget?"I.Rail":generated?templateName+"["+ordinal+"]":second?"K":"L";
+    const expected=["::"+token,token,...endpoint?["::"+base]:[]],chosen=whole?expected.at(-1)!:expected[0]!;
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const before=await waitForRegisteredSourceDiagnostics(host,doc,source);
+    expect(before.owner==="multi-document"?before.snapshot.diagnostics:before).toEqual([]);
+    const native=doc as unknown as vscode.TextDocument,original=(await host.languageSemanticSnapshotFor(native))!.compiled;
+    const originalProvider=original.statements.findIndex(row=>row.name===(generated?templateName:second?"K":"L"));
+    const providerId=original.statementMap!.statementIdByStatementIndex!.get(originalProvider);
+    const version=doc.version,commands=mocks.executeCommand.mock.calls.length;
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(item=>item.text?[item.text]:[])).toEqual(expected);
+      if(mode.endsWith("dependency"))await writeFile(library,dependency.replace("50,0","52,0"));
+      if(mode.endsWith("version"))doc.version++;
+      if(mode.endsWith("selection")){
+        const at=doc.positionAt(0);editor.selection={anchor:at,active:at,start:at,end:at};editor.selections=[editor.selection];
+      }
+      return mode.endsWith("cancel")?undefined:items.find(item=>item.text===chosen);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(excluded?0:1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(mode.endsWith("pick")?[[chosen]]:[]);
+    expect(doc.version).toBe(version+Number(mode.endsWith("version")));expect(doc.getText()).toBe(source);
+    expect(await readFile(path,"utf8")).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name)).not.toContain("undo");
+    expect(mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name)).not.toContain("redo");
+    if(mode.endsWith("pick")){
+      const pasted=source+"\n"+(endpoint&&!whole?"point Copied=offset(from: "+chosen+",dx:1,dy:0)":"path Copied=from(source: "+chosen+")");
+      doc.setSourceText(pasted);doc.version++;emitDocumentChange(doc,1);
+      const updated=await waitForRegisteredSourceDiagnostics(host,doc,pasted);
+      expect(updated.owner==="multi-document"?updated.snapshot.diagnostics:updated).toEqual([]);
+      const next=(await host.languageSemanticSnapshotFor(native))!.compiled;
+      const id=next.statementMap!.statementIdByStatementIndex!.get(next.statements.findIndex(row=>row.name==="Copied"))!;
+      const analysis=next.moduleSemanticAnalysis??next.sourceSemanticAnalysis!;
+      const target=analysis.rootGeometryReferencesByStatementId.get(id)?.find(site=>site.reference.source===chosen)?.reference.target;
+      if(publicTarget)expect(target).toMatchObject({kind:"deferredModuleExport",instanceName:"I",exportName:"Rail"});
+      else expect(target).toMatchObject(generated?{kind:"forGroupOccurrence",statementId:providerId,index:{ast:{kind:"numberLiteral",value:ordinal}}}:
+        {kind:"sourceGeometry",statementId:providerId});
+      if(endpoint&&!whole)expect(target).toMatchObject({pointKey:"end"});
+      expect(await readFile(path,"utf8")).toBe(source);
+    }
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rm(folder,{recursive:true,force:true});
+  }
+}));
+
+it("#3074 registered nested literal ordinal resolves to the same actual Rust row",withRegisteredHostProof(async()=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3074-nested-"));
+  const path=join(folder,"root.nui"),library=join(folder,"lib.nui");
+  const source=["nui 1",'import "./lib.nui" as lib',"instance Supplier=lib::M()",
+    "namespace Outer {","namespace Deep {","const Count:number=2","const Bound:number=Count","const Flag:boolean=true",
+    "for outer in range(min:0,max:1,step:1) {","if (Flag) {","for inner in range(min:0,max:Bound,step:1) {",
+    "line Mark=segment(start:(outer*100+inner*10,0),end:(outer*100+inner*10+5,0))","reverse Mark[5]()",
+    "}","}","}","point Reader=offset(from: Mark[5]#end,dx:1,dy:0)","}","}"].join("\n");
+  const dependency="nui 1\nexport module M() {\npoint A=coordinate(x:5,y:7)\n}";
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,dependency);
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc),native=doc as unknown as vscode.TextDocument;
+    const caret=doc.positionAt(source.indexOf("Mark[5]")+2);
+    editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const capture=async(text:string)=>{
+      const state=await waitForRegisteredSourceDiagnostics(host,doc,text);
+      expect(state.owner==="multi-document"?state.snapshot.diagnostics:state).toEqual([]);
+      const compiled=(await host.languageSemanticSnapshotFor(native))!.compiled;
+      if(!isLastGoodDslDocument(compiled))throw Error("Missing nested graph");
+      return compiled;
+    };
+    const original=await capture(source);
+    const {runtimeOccurrenceIdsFor}=await import("../../src/model/runtimeOccurrence");
+    const observe=async(compiled:LastGoodDslDocument,readName:string)=>{
+      const elements=compiled.document.elements,byId=new Map(elements.map(element=>[element.id,element]));
+      const mark=elements.find(row=>row.name==="Mark")!;
+      const prepared=prepareRustEvaluation(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
+      expect(prepared.rustEligible).toBe(true);
+      const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
+      expect(result.errors).toEqual([]);
+      const rows=result.forGroupGeneratedRows!.filter(row=>row.templateElementId===mark.id);
+      expect(rows).toHaveLength(6);
+      for(const row of rows)expect(runtimeOccurrenceIdsFor(mark,byId,row)).not.toBeNull();
+      expect(rows[5]!.occurrencePath.map(step=>step.iterationIndex)).toEqual([1,2]);
+      const selected=result.computedGeometry.get(rows[5]!.generatedElementId);
+      expect(selected).toMatchObject({start:{x:125,y:0},end:{x:120,y:0}});
+      expect(result.computedGeometry.get(elements.find(row=>row.name===readName)!.id)).toMatchObject({x:121,y:0});
+      return rows[5]!.generatedElementId;
+    };
+    const originalId=await observe(original,"Reader");
+    const chosen="::Outer::Deep::Mark[5]";
+    mocks.writeReferenceClipboard.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(item=>item.text?[item.text]:[])).toEqual([chosen,"Outer::Deep::Mark[5]","Deep::Mark[5]","Mark[5]"]);
+      return items.find(row=>row.text===chosen);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual([[chosen]]);
+    expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    const patched=source.replace("point Reader=offset(from: Mark[5]#end,dx:1,dy:0)","point Reader=offset(from: Mark[5]#end,dx:1,dy:0)\npoint Copied=offset(from: "+chosen+"#end,dx:1,dy:0)");
+    doc.setSourceText(patched);doc.version++;emitDocumentChange(doc,1);
+    expect(await observe(await capture(patched),"Copied")).toBe(originalId);
+    expect(await readFile(path,"utf8")).toBe(source);
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rust.dispose();await rm(folder,{recursive:true,force:true});
+  }
+}));
+
+it.each(["separate","same-zero","same-future","nested-prefix","nested-future","conditional-target","loop-target"] as const)(
+  "#3074 registered completed-prefix and control target (%s)",withRegisteredHostProof(async mode=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3074-prefix-"));
+  const path=join(folder,"root.nui"),library=join(folder,"lib.nui");
+  const transform=mode.endsWith("target"),future=mode.endsWith("future"),nested=mode.startsWith("nested");
+  const ordinal=mode==="same-zero"?0:mode==="nested-future"?3:1;
+  const token=transform?"L":`Mark[${ordinal}]#end`;
+  const read=`point Read=offset(from:${token},dx:1,dy:0)`;
+  const loop="for i in range(min:0,max:1,step:1) {";
+  const inner="for j in range(min:0,max:1,step:1) {";
+  const mark="line Mark=segment(start:A,end:B)";
+  const body=transform?[mode==="conditional-target"?"if (true) {":loop,"move L(from:A,to:B)","}"]:
+    mode==="separate"?[loop,mark,"}",inner,read,"}"]:nested?[loop,inner,mark,"}",read,"}"]:[loop,mark,read,"}"];
+  const source=["nui 1",'import "./lib.nui" as lib',"instance Supplier=lib::M()",
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","line L=segment(start:A,end:B)",...body].join("\n");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,"nui 1\nexport module M() {\npoint A=coordinate(x:5,y:7)\n}");
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc),native=doc as unknown as vscode.TextDocument;
+    const position=transform?source.indexOf("move L")+5:source.indexOf(token)+1;
+    const caret=doc.positionAt(position);editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const state=await waitForRegisteredSourceDiagnostics(host,doc,source);
+    expect(state.owner==="multi-document"?state.snapshot.diagnostics:state).toEqual([]);
+    const compiled=(await host.languageSemanticSnapshotFor(native))!.compiled;
+    if(!isLastGoodDslDocument(compiled))throw Error("Missing graph");
+    const evalInput=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    expect(evalInput.rustEligible).toBe(true);
+    const result=await evaluatePreparedRust(evalInput,rust.evaluateInput);
+    expect(result.errors.length>0).toBe(future);
+    if(!transform){
+      const template=compiled.document.elements.find(row=>row.name==="Read")!;
+      const rows=result.forGroupGeneratedRows!.filter(row=>row.templateElementId===template.id);
+      expect(rows).toHaveLength(2);
+      if(future)expect(result.computedGeometry.has(rows[0]!.generatedElementId)).toBe(false);
+      else for(const row of rows)expect(result.computedGeometry.get(row.generatedElementId)).toMatchObject({x:11,y:0});
+    }
+    const expected=transform?["::L","L"]:[`::${token}`,token,`::Mark[${ordinal}]`];
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(item=>item.text?[item.text]:[])).toEqual(expected);
+      return items.find(item=>item.text===expected[0]);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(future?0:1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(future?[]:[[expected[0]]]);
+    expect(doc.getText()).toBe(source);expect(await readFile(path,"utf8")).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rust.dispose();await rm(folder,{recursive:true,force:true});
+  }
+}));
+
+it.each(["if","for","collection","carry","collection-carry","unknown-provider","inactive","shared-future"] as const)(
+  "#3074 registered completed provider and caller-only dynamic control (%s)",withRegisteredHostProof(async mode=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3074-dynamic-caller-"));
+  const path=join(folder,"root.nui"),library=join(folder,"lib.nui");
+  const provider=mode==="unknown-provider"?"for i in range(min:0,max:B#x,step:10) {":"for i in range(min:0,max:1,step:1) {";
+  const mark="line Mark=segment(start:A,end:(i*10,10))",token="Mark[1]#end",read=`point Read=offset(from:${token},dx:1,dy:0)`;
+  const caller=mode==="for"?"for j in range(min:0,max:B#x,step:10) {":mode==="collection"?"for j in Ns {":
+    mode==="carry"?"for j in range(min:0,max:1,step:1) carry Prev:point=A {":mode==="collection-carry"?"for j in Ns carry Prev:point=A {":mode==="inactive"?"if (false) {":"if (A#x == 0) {";
+  const body=mode==="shared-future"?[provider,mark,caller,read,"}","}"]:[provider,mark,"}",...(mode==="collection"||mode==="collection-carry"?["const Ns:number[]=[0,1]"]:[]),caller,read,...(mode==="carry"||mode==="collection-carry"?["next Prev=Read"]:[]),"}"];
+  const source=["nui 1",'import "./lib.nui" as lib',"instance Supplier=lib::M()",
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",...body].join("\n");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,"nui 1\nexport module M() {\npoint A=coordinate(x:5,y:7)\n}");
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc),native=doc as unknown as vscode.TextDocument;
+    const caret=doc.positionAt(source.indexOf(token)+1);editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const capture=async(text:string)=>{
+      const state=await waitForRegisteredSourceDiagnostics(host,doc,text);
+      expect(state.owner==="multi-document"?state.snapshot.diagnostics:state).toEqual([]);
+      const compiled=(await host.languageSemanticSnapshotFor(native))!.compiled;
+      if(!isLastGoodDslDocument(compiled))throw Error("Missing graph");
+      const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(prepared.rustEligible).toBe(true);
+      return {compiled,result:await evaluatePreparedRust(prepared,rust.evaluateInput)};
+    };
+    const original=await capture(source),future=mode==="shared-future",allowed=mode==="if"||mode==="for"||mode==="collection"||mode==="carry"||mode==="collection-carry";
+    expect(original.result.errors.length>0).toBe(future);
+    const points=(frame:typeof original,name:string)=>{
+      const template=frame.compiled.document.elements.find(row=>row.name===name)!;
+      expect(template).toBeDefined();
+      const rows=frame.result.forGroupGeneratedRows?.filter(row=>row.templateElementId===template.id)??[];
+      return (rows.length?rows.map(row=>frame.result.computedGeometry.get(row.generatedElementId)):[frame.result.computedGeometry.get(template.id)])
+        .map(row=>row?.kind==="point"?{x:row.x,y:row.y}:null);
+    };
+    if(mode==="inactive")expect(points(original,"Read")).toEqual([null]);
+    else if(future)expect(points(original,"Read")[0]).toBeNull();
+    else expect(points(original,"Read")).toEqual(mode==="for"||mode==="collection"||mode==="carry"||mode==="collection-carry"?[{x:11,y:10},{x:11,y:10}]:[{x:mode==="unknown-provider"?101:11,y:10}]);
+    const choices=[`::${token}`,token,"::Mark[1]"];
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(item=>item.text?[item.text]:[])).toEqual(choices);
+      return items.find(item=>item.text===choices[0]);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(allowed?1:0);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(allowed?[[choices[0]]]:[]);
+    expect(doc.getText()).toBe(source);expect(await readFile(path,"utf8")).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    if(allowed){
+      const copied=mocks.writeReferenceClipboard.mock.calls[0]![0];
+      const patched=source.replace(read,read+"\npoint Copied=offset(from: "+copied+",dx:1,dy:0)");
+      doc.setSourceText(patched);doc.version++;emitDocumentChange(doc,1);
+      const next=await capture(patched);expect(next.result.errors).toEqual([]);
+      const providerIndex=next.compiled.statements.findIndex(row=>row.name==="Mark");
+      const copiedIndex=next.compiled.statements.findIndex(row=>row.name==="Copied");
+      const copiedId=next.compiled.statementMap!.statementIdByStatementIndex!.get(copiedIndex)!;
+      const analysis=next.compiled.moduleSemanticAnalysis??next.compiled.sourceSemanticAnalysis!;
+      expect(analysis.rootGeometryReferencesByStatementId.get(copiedId)?.find(site=>site.reference.source===copied)?.reference.target)
+        .toMatchObject({kind:"forGroupOccurrence",statementIndex:providerIndex,statementId:next.compiled.statementMap!.statementIdByStatementIndex!.get(providerIndex),index:{ast:{kind:"numberLiteral",value:1}},pointKey:"end"});
+      expect(points(next,"Copied")).toEqual(points(original,"Read"));
+      expect(await readFile(path,"utf8")).toBe(source);
+    }
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rust.dispose();await rm(folder,{recursive:true,force:true});
+  }
+}));
+
+it.each(["if-geometry","if-ordinal","dynamic-loop","collection","carry","collection-carry","unknown-provider","inactive"] as const)(
+  "#3074 registered indexed mutation under independent caller control (%s)",withRegisteredHostProof(async mode=>{
+  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3074-dynamic-selector-"));
+  const path=join(folder,"root.nui"),library=join(folder,"lib.nui");
+  const provider=mode==="unknown-provider"?"for i in range(min:0,max:B#x,step:10) {":"for i in range(min:0,max:1,step:1) {";
+  const caller=mode==="if-ordinal"?"if (i == 1) {":mode==="dynamic-loop"?"for j in range(min:0,max:B#x,step:10) {":
+    mode==="collection"?"for j in Ns {":mode==="carry"?"for j in range(min:0,max:1,step:1) carry Prev:point=A {":
+    mode==="collection-carry"?"for j in Ns carry Prev:point=A {":mode==="inactive"?"if (false) {":"if (A#x == 0) {";
+  const token="Mark[1]",selector=`reverse ${token}()`,read=`point Read=offset(from:${token}#end,dx:1,dy:0)`;
+  const source=["nui 1",'import "./lib.nui" as lib',"instance Supplier=lib::M()",
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",...(mode==="collection"||mode==="collection-carry"?["const Ns:number[]=[0,1]"]:[]),
+    provider,"line Mark=segment(start:A,end:(i*10,10))",caller,selector,...(mode==="carry"||mode==="collection-carry"?["next Prev=A"]:[]),"}","}",read].join("\n");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  let context:ReturnType<typeof setup>|undefined;
+  try{
+    await writeFile(path,source);await writeFile(library,"nui 1\nexport module M() {\npoint A=coordinate(x:5,y:7)\n}");
+    const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+    const editor=editorFor(doc),native=doc as unknown as vscode.TextDocument;
+    const caret=doc.positionAt(source.indexOf(selector)+9);editor.selection={anchor:caret,active:caret,start:caret,end:caret};editor.selections=[editor.selection];
+    context=setup(false,editor,[doc],undefined,undefined,activateProductionEntry);
+    const host=(await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const capture=async(text:string)=>{
+      const state=await waitForRegisteredSourceDiagnostics(host,doc,text);
+      expect(state.owner==="multi-document"?state.snapshot.diagnostics:state).toEqual([]);
+      const compiled=(await host.languageSemanticSnapshotFor(native))!.compiled;
+      if(!isLastGoodDslDocument(compiled))throw Error("Missing graph");
+      const index=compiled.statements.findIndex(row=>row.kind==="transformation"),providerIndex=compiled.statements.findIndex(row=>row.name==="Mark");
+      const recipe=compiled.sourceTransformationSpelling?.recipesByStatementIndex.get(index);
+      expect(recipe?.targets).toEqual([expect.objectContaining({ownerId:compiled.statementMap!.statementIdByStatementIndex!.get(providerIndex),occurrenceIndex:"1",stagePath:[]})]);
+      const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(prepared.rustEligible).toBe(true);
+      const result=await evaluatePreparedRust(prepared,rust.evaluateInput);expect(result.errors).toEqual([]);
+      const point=(name:string)=>result.computedGeometry.get(compiled.document.elements.find(row=>row.name===name)!.id);
+      return {compiled,result,point,providerIndex};
+    };
+    const original=await capture(source),allowed=mode!=="unknown-provider"&&mode!=="inactive";
+    expect(original.point("Read")).toMatchObject(mode==="inactive"?{x:11,y:10}:{x:1,y:0});
+    const choices=[`::${token}`,token];
+    mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
+    mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
+      expect(items.flatMap(item=>item.text?[item.text]:[])).toEqual(choices);
+      return items.find(item=>item.text===choices[0]);
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(allowed?1:0);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(allowed?[[choices[0]]]:[]);
+    expect(doc.getText()).toBe(source);expect(await readFile(path,"utf8")).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    if(allowed){
+      const copied=mocks.writeReferenceClipboard.mock.calls[0]![0];
+      const patched=source+"\npoint Copied=offset(from: "+copied+"#end,dx:1,dy:0)";
+      doc.setSourceText(patched);doc.version++;emitDocumentChange(doc,1);
+      const next=await capture(patched);
+      expect(next.point("Copied")).toMatchObject({x:1,y:0});
+      const copiedIndex=next.compiled.statements.findIndex(row=>row.name==="Copied"),copiedId=next.compiled.statementMap!.statementIdByStatementIndex!.get(copiedIndex)!;
+      const analysis=next.compiled.moduleSemanticAnalysis??next.compiled.sourceSemanticAnalysis!;
+      expect(analysis.rootGeometryReferencesByStatementId.get(copiedId)?.find(site=>site.reference.source===copied+"#end")?.reference.target)
+        .toMatchObject({kind:"forGroupOccurrence",statementIndex:next.providerIndex,statementId:next.compiled.statementMap!.statementIdByStatementIndex!.get(next.providerIndex),index:{ast:{kind:"numberLiteral",value:1}},pointKey:"end"});
+      expect(await readFile(path,"utf8")).toBe(source);
+    }
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    await rust.dispose();await rm(folder,{recursive:true,force:true});
+  }
+}));
+
 it("#2682 R1 registered labels, geometry-array members and symbolic parameter endpoint", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-r1-"));
   const path = join(folder, "source.nui");

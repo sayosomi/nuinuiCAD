@@ -502,7 +502,7 @@ const proveGroupOperands=()=>{
 };
 const generatedDeclarationRoles=["authored.statement.extract.name","authored.lexical.extract","authored.statement.extract.member-name","authored.statement.element.generated-member","authored.intervalPartField.name","authored.sourcePartField.name","authored.intervalPartField.left"] as const;
 const generatedHeadNameNoCopyLinks=new Set(["authored.statement.extract.name/sourceCopy","authored.lexical.extract/sourceCopy"]);
-const extraCopyGapLinks=new Set(["authored.intervalPartField.left","geometryTarget.forGroupOccurrence","geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
+const extraCopyGapLinks=new Set(["authored.intervalPartField.left","geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder"].map(role=>role+"/sourceCopy"));
 const proveGeneratedDeclarationAndInput=()=>{
  const {source,compiled,at}=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:25,y:0)","line L=segment(start:A,end:B)","extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])","transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L,Dot:A])","move L(from:A,to:Mid)"]);
  const elements=compiled.document!.elements;
@@ -511,7 +511,7 @@ const proveGeneratedDeclarationAndInput=()=>{
   ["extract Work",8,"Lower","statement-owner",[]],["Lower:",0,"Lower","semantic",["::Work.Lower","Work.Lower"]],
   ["Upper:",0,"Upper","semantic",["::Work.Upper","Work.Upper"]],["Upper:Mid",6,"Mid","semantic",[]],
   ["transformCopy Other",14,"Copy","statement-owner",[]],["Copy:L",0,"Copy","semantic",["::Other.Copy","Other.Copy"]],
-  ["Dot:A",0,"Dot","semantic",["::Other.Dot","Other.Dot"]],["move L",5,"L","none",[]]
+  ["Dot:A",0,"Dot","semantic",["::Other.Dot","Other.Dot"]],["move L",5,"L","none",["::L","L"]]
  ] as const){
   const position=at(token)+offset;
   const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position});
@@ -614,7 +614,7 @@ const proveDeferredAndIterationRoles=()=>{
    const projection=projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
    if(expected===undefined)expect(projection).toEqual({status:"failed",reason:"no-runtime-target"});
    else expect(projection).toMatchObject({status:"resolved",target:{runtimeElementIds:[expected]}});
-   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(kind==="forGroupOccurrence"?["::Mark[1]#end","Mark[1]#end","::Mark[1]"]:[]);
   }
  }
 };
