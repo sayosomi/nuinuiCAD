@@ -198,7 +198,12 @@ export const projectAuthoredRecordFieldCollectionIndex = (
   const outer = node.postfix[0]?.kind === "index" ? node.postfix[0] : undefined;
   const inner = node.postfix.at(-1);
   const fields = node.postfix.slice(outer ? 1 : 0, -1);
+  // Constant single-field ordinals already have a canonical nominal-field
+  // route (including public Record fields and local match aliases). Retain
+  // that route; this projection carries a second selector or an authored
+  // expression that cannot be represented by the static field ordinal.
   if (inner?.kind !== "index" || fields.length === 0 ||
+      (!outer && inner.index.kind === "numberLiteral") ||
       !fields.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
         part.kind === "member" && !part.optional)) return null;
   const start = fields[0]!.nameRange.start;
