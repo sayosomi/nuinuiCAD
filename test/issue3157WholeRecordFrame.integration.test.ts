@@ -3,7 +3,7 @@ import {fixtureFromSource,optionsFor,createRustStdioParityClient} from "./evalua
 import {buildRecordImport} from "./issue1439Support";
 import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
-import {recordIterationLiteralMembers,recordValueCollectionIdFor} from "../packages/nui-language/src/scalars/recordScalarLowering";
+import {recordIterationLiteralMembers,recordValueCollectionIdFor} from "@nuinuicad/nui-language";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
 
 describe("#3157 canonical whole-record iteration frames",()=>{
