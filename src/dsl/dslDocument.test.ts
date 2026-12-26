@@ -1301,3 +1301,93 @@ it("#2310 keeps lexical Layer membership after formatting without source visibil
   expect(index.layerMembershipsByStatementIndex.get(rootLine)?.layerIdentity).toBe(marks?.[0]?.statementId);
   expect(index.layerMembershipsByStatementIndex.get(groupLine)?.layerIdentity).toBe(marks?.[1]?.statementId);
 });
+
+it.each([
+  'text T=label(text:"outer\nbody",anchor:(0,0),size:3)',
+  'text T=label(text:"${\n 3\n}\nbody",anchor:(0,0),size:3)',
+  'text T=label(text:"${\n 3\n}\npoint literally printed!",anchor:(0,0),size:3)',
+  'text T=label(text:"${\n 3\n}\ntext literally printed!",anchor:(0,0),size:3)',
+  'text T=label(text:"${\n 3\n}\n\nworld",anchor:(0,0),size:3)',
+  'text T=label(text:"${\n 3\n}\ntext literal\nworld",anchor:(0,0),size:3)',
+  'text T=label(text:"escaped $\\{\nbody",anchor:(0,0),size:3)',
+  'const Literal:string="ordinary ${\n 3\n}"',
+  "text T=label(text:\"${\n  'A\nB'}\",anchor:(0,0),size:3)"
+])("#2924 physical line breaks outside actual label interpolation remain invalid: %s",fragment=>{
+  const source=["nui 1",fragment,"point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="physical-newline-in-string")).toBe(true);
+  expect(compiled.statements.some(row=>row.name==="Later")).toBe(true);
+});
+
+it("#2924 unclosed multiline hole cannot swallow a later named declaration",()=>{
+  const source=["nui 1",'text T=label(text:"${',"  1 +","point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="unterminated-interpolation")).toBe(true);
+  expect(compiled.statements.some(row=>row.name==="Later")).toBe(true);
+});
+
+it.each(["}","} // namespace end","} /* namespace end */"])("#2924 malformed interpolation does not consume its namespace closer %s",closer=>{
+  const source=["nui 1","namespace G {",'text Bad=label(text:"${',"  1 +",closer,"","point Outside=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="unterminated-interpolation")).toBe(true);
+  expect(compiled.statements.some(row=>row.kind==="blockEnd")).toBe(true);
+  expect(compiled.statements.find(row=>row.name==="Outside")?.enclosing).toBeNull();
+});
+
+it("#2924 closed but ill-typed multiline hole is still diagnosed by the typed template checker",()=>{
+  const source=["nui 1",'text T=label(text:"${'," 1 + true",'}",anchor:(0,0),size:3)',"point Later=coordinate(x:0,y:0)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="physical-newline-in-string")).toBe(false);
+  expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
+  expect(compiled.statements.some(row=>row.name==="Later")).toBe(true);
+});
+
+it.each([[["if(true) {"]],[["if(true) { // comment"]],[["if (true) { /* comment */"]],[["if(true)","{"]]] )("#2924 preserves a following conditional block after an open hole %j",(header)=>{
+  const source=["nui 1",'text Bad=label(text:"${'," 1 +",...header,"point Inside=coordinate(x:1,y:2)","}","point Outside=coordinate(x:0,y:0)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="unterminated-interpolation")).toBe(true);
+  expect(compiled.statements.some(row=>row.kind==="element"&&row.type==="conditionalGroup")).toBe(true);
+  expect(compiled.statements.find(row=>row.name==="Inside")?.enclosing).not.toBeNull();
+  expect(compiled.statements.find(row=>row.name==="Outside")?.enclosing).toBeNull();
+});
+
+
+it.each(["if(true) {","point Fake=coordinate(x:1,y:2)","layer Fake","} // still literal"])("#2924 quarantines declaration-shaped forbidden literal lines %s",body=>{
+  const source=["nui 1",'text T=label(text:"${'," 3","}",body,'tail",anchor:(0,0),size:3)',"point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.map(row=>row.code)).toContain("physical-newline-in-string");
+  expect(compiled.diagnostics.map(row=>row.code)).not.toContain("unterminated-interpolation");
+  expect(compiled.statements.map(row=>row.name).filter(Boolean)).toEqual(["Later"]);
+  expect(compiled.statements.find(row=>row.name==="Later")?.enclosing).toBeNull();
+});
+it("#2924 ordinary unfinished string does not gain label-hole diagnostics",()=>{
+  const source=["nui 1",'const Literal:string="${',"point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.map(row=>row.code)).toContain("physical-newline-in-string");
+  expect(compiled.diagnostics.map(row=>row.code)).not.toContain("unterminated-interpolation");
+  expect(compiled.statements.find(row=>row.name==="Later")?.enclosing).toBeNull();
+});
+
+it.each([
+  ["extend AB#end(to: (30,0))",[]],
+  ["move G::AB(from: (0,0), to: (10,0))",[]],
+  ["point P in draft = coordinate(x:1,y:2)",[]],
+  ["example [Guide] {",["point Inside=coordinate(x:1,y:2)","}"]],
+] as const)("#2924 recovers full independent statement %s after unfinished hole",(header,tail)=>{
+  const start=["nui 1","layer draft","style Guide {","strokeWidth: 1","}","line AB=segment(start:(0,0),end:(5,0))","namespace G {","line AB=segment(start:(0,0),end:(5,0))","}"];
+  const end=[header,...tail,"point Later=coordinate(x:1,y:2)"];
+  const error=['text T=label(text:"${'," 1 +"];
+  const clean=compileDslDocument([...start,...end].join("\n"));
+  const broken=compileDslDocument([...start,...error,...end].join("\n"));
+  const identity=(result:typeof clean)=>result.statements.map(row=>[row.kind,row.name,row.enclosing]);
+  expect(broken.diagnostics.map(row=>row.code)).toContain("unterminated-interpolation");
+  expect(identity(broken)).toEqual(identity(clean));
+});
+
+
+it.each([['tail" + "suffix",anchor:(0,0),size:3)'],['tail" +','"suffix",anchor:(0,0),size:3)']].map(tail=>({tail})))("#2924 quarantines a forbidden literal body inside a concatenation",({tail})=>{
+  const source=["nui 1",'text T=label(text:"${'," 3","}","point Fake=coordinate(x:1,y:2)",...tail,"point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.map(row=>row.code)).toEqual(["physical-newline-in-string"]);
+  expect(compiled.statements.map(row=>row.name).filter(Boolean)).toEqual(["Later"]);
+});

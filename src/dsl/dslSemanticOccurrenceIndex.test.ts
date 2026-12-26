@@ -771,3 +771,20 @@ it("#1658 finds a default's definition-site reference without a synthetic caller
       .toEqual(ranges.map(range => ({ ...range, expectedText: "pad", newText: "allowance" })));
   }
 });
+
+it.each(["\n","\r\n"])("#2924 exact F12/F2 on both sides of physical interpolation breaks %j",separator=>{
+  const lines=["nui 1","const Width:number=7","const Height:number=6","namespace Panel {",
+    'text T=label(text:"total ${',"  Width","  + Height",'} again ${Width}\\n",anchor:(0,0),size:3)',"}"];
+  const normalized=lines.join("\n"),session=createNuiLanguageSession(lines.join(separator));
+  const width=[...normalized.matchAll(/\bWidth\b/g)].map(match=>({from:match.index,to:match.index+5}));
+  const height=[...normalized.matchAll(/\bHeight\b/g)].map(match=>({from:match.index,to:match.index+6}));
+  for(const occurrences of [width,height]){
+    for(const range of occurrences.slice(1)){
+      expect(session.definition(range.from+1)).toEqual({referenceRange:range,declarationRange:occurrences[0]});
+      expect(session.references(range.from+1)).toEqual({declarationRange:occurrences[0],referenceRanges:occurrences.slice(1)});
+      const rename=session.rename(range.from+1,"Changed");
+      expect(rename.status).toBe("ok");
+      if(rename.status==="ok")expect(rename.plan.edits.map(({from,to})=>({from,to}))).toEqual(occurrences);
+    }
+  }
+});

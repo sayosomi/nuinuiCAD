@@ -1,6 +1,6 @@
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import { parseGeometrySetHeader, parseGeometrySetApplyHeader } from "./dslGeometrySetParser";
-import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
+import { scanLabelTextTemplate, templateLineBreaksWithinHoles } from "../scalars/textTemplateScan";
 import { reportRetiredActivityGates } from "./activityGateTransition";
 import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { classifyCopyMembers, parseDslExtract, extractMemberStatements } from "./dslExtractParser";
@@ -1750,6 +1750,28 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
       statements.push(decorateStatement(structuralStatement(logical, "blockElse"), logical, sourceMap));
       continue;
     }
+    if(logical.unterminatedTemplateHole){
+      const {line,offset}=logical.unterminatedTemplateHole;
+      // Use the same tolerant authored-call parser as the complete statement
+      // path: ordinary strings have no interpolation semantics even when their
+      // bytes look like an opening template hole.
+      const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
+      const partial=parseLine(logical.logicalText,logical.range.startLine,logical.range.endLine,false,project,stagedAuthoredEndpoint).statement;
+      const text=partial?.kind==="element"&&partial.construction==="label"?partial.attrs.find(attr=>attr.key==="text"):undefined;
+      const textOwnsHole=!!text&&!!project({start:text.valueStart,end:text.valueEnd})?.segments.some(segment=>offset>=segment.from&&offset<segment.to);
+      if(textOwnsHole){
+        diagnostics.push({...diagnostic(line,"テキスト補間の「}」が閉じられていません。","unterminated-interpolation",{
+          segments:[{from:offset,to:offset+2}],sourceRevision:sourceMap.sourceRevision
+        }),exactSpanOnly:true,column:offset-sourceMap.source.lastIndexOf("\n",offset-1)});
+      }else{
+        const lineEnd=sourceMap.source.indexOf("\n",offset);
+        const breakOffset=lineEnd<0?logical.range.to:lineEnd;
+        diagnostics.push({...diagnostic(line,"文字列リテラル中にソースの改行を含めることはできません。","physical-newline-in-string",{
+          segments:[{from:breakOffset,to:breakOffset+1}],sourceRevision:sourceMap.sourceRevision
+        }),column:sourceMap.lexicalLines[line-1]!.text.length+1});
+      }
+      continue;
+    }
     if (logical.physicalNewlineInString) {
       const { line, offset } = logical.physicalNewlineInString;
       diagnostics.push({
@@ -1771,6 +1793,18 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const authored = /^export\s*\{/.test(logical.logicalText)
       ? logicalTextWithPhysicalNewlines(sourceMap.source, logical) : logical.logicalText;
     const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
+    if(logical.templateHoleLineBreaks?.length){
+      const text=parsed.statement?.kind==="element"&&parsed.statement.construction==="label"
+        ?parsed.statement.attrs.find(attr=>attr.key==="text"):undefined;
+      const template=text?scanLabelTextTemplate(logical.logicalText,{start:text.valueStart,end:text.valueEnd}):null;
+      if(!text||(template?.kind!=="error"&&!templateLineBreaksWithinHoles(template,logical.templateHoleLineBreaks.map(row=>row.logicalOffset)))){
+        const {line,offset}=logical.templateHoleLineBreaks[0]!;
+        diagnostics.push({...diagnostic(line,"文字列リテラル中にソースの改行を含めることはできません。","physical-newline-in-string",{
+          segments:[{from:offset,to:offset+1}],sourceRevision:sourceMap.sourceRevision
+        }),column:sourceMap.lexicalLines[line-1]!.text.length+1});
+        continue;
+      }
+    }
     if (logical.logicalText.includes("module::")) {
       // The same quote-aware scanner used by argument parsing admits exact
       // retired reference prefixes, not strings, comments or substrings of names.

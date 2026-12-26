@@ -1,3 +1,6 @@
+import { isDslSymbolicOperatorChar, unquoteDslString } from "./dslLexicalPrimitives";
+import { quotedTemplateTokenAt, type QuotedTemplateState } from "../scalars/quotedTemplateLexical";
+import { isTemplateHoleRecoveryBoundary, templateLiteralClosureAfterBreak } from "./dslStatementKeywords";
 export const DSL_INDENT = "  ";
 
 export type DslTerm = {
@@ -45,46 +48,7 @@ export const splitDslTerms = (line: string): DslTerm[] => {
   return terms;
 };
 
-export const quoteDslString = (value: string) =>
-  `"${value
-    .replace(/\\/g, "\\\\")
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t")
-    .replace(/"/g, "\\\"")}"`;
-
-export const unquoteDslString = (value: string) => {
-  const trimmed = value.trim();
-  if (trimmed.length < 2) return trimmed;
-  const quote = trimmed[0];
-  if ((quote !== "\"" && quote !== "'") || trimmed.at(-1) !== quote) return trimmed;
-  for (let index = 1; index < trimmed.length - 1; index += 1) {
-    if (trimmed[index] === quote && trimmed[index - 1] !== "\\") return trimmed;
-  }
-  const source = trimmed.slice(1, -1);
-  let result = "";
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index];
-    if (char !== "\\" || index === source.length - 1) {
-      result += char;
-      continue;
-    }
-    index += 1;
-    const escaped = source[index];
-    result +=
-      escaped === "n" ? "\n" :
-      escaped === "r" ? "\r" :
-      escaped === "t" ? "\t" :
-      escaped === "\\" || escaped === "\"" || escaped === "'" ? escaped :
-      `\\${escaped}`;
-  }
-  return result;
-};
-
-/** Symbolic scalar operators delimit authored identifiers, never internal IDs. */
-export const isDslSymbolicOperatorChar = (value: string): boolean =>
-  value.length === 1 && "+-*/%^<>=!&|?".includes(value);
-
+export { quoteDslString, unquoteDslString, isDslSymbolicOperatorChar } from "./dslLexicalPrimitives";
 /** A single character allowed in an unquoted bare DSL name/token - anything
  * but whitespace && DSL-structural punctuation. User-authored names
  * (element and Layer names) are frequently non-ASCII
@@ -168,6 +132,12 @@ export type DslLexedLine = {
   endsInBlockComment: boolean;
   /** The physical line ended while a quote was still open. */
   unterminatedQuote?: true;
+  /** Provisional lexical continuation; only the label template parser may authorize it. */
+  templateHoleContinues?: true;
+  /** A physically invalid literal whose closing quote is nevertheless proven. */
+  templateLiteralContinues?: true;
+  startsInTemplateHole?: true;
+  unterminatedTemplateHole?: {line:number;column:number};
 };
 
 export type DslLexedSource = {
@@ -196,6 +166,8 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
   const lexedLines: DslLexedLine[] = [];
   let inBlockComment = options.startsInBlockComment ?? false;
   let blockCommentStart: { line: number; column: number } | null = null;
+  let quoted:QuotedTemplateState|null=null;
+  let holeStart:{line:number;column:number}|null=null;
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const text = lines[lineIndex]!;
@@ -204,7 +176,7 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
     const startsInBlockComment = inBlockComment;
     let codeStart = 0;
     let index = 0;
-    let quote: string | null = null;
+    const startsInTemplateHole=quoted?.inHole===true;
 
     const pushCode = (end: number) => {
       if (end <= codeStart) return;
@@ -225,13 +197,18 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
       }
 
       const char = text[index]!;
-      if (quote) {
-        if (char === quote && !escapedAt(text, index)) quote = null;
+      if (quoted) {
+        const token=quotedTemplateTokenAt(text,index,quoted);
+        if(token==="escape"){index+=Math.min(2,text.length-index);continue;}
+        if(token==="quote"){quoted=null;holeStart=null;}
+        else if(token==="openHole"){quoted.inHole=true;quoted.hadHole=true;holeStart={line:lineIndex+1,column:index+1};index+=2;continue;}
+        else if(token==="closeHole"){quoted.inHole=false;quoted.innerQuote=false;holeStart=null;}
+        else if(token==="innerQuote")quoted.innerQuote=!quoted.innerQuote;
         index += 1;
         continue;
       }
       if ((char === "\"" || char === "'") && !escapedAt(text, index)) {
-        quote = char;
+        quoted = {quote:char,inHole:false};
         index += 1;
         continue;
       }
@@ -269,6 +246,10 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
     for (const comment of comments) {
       for (let offset = comment.start; offset < comment.end; offset += 1) codeCharacters[offset] = " ";
     }
+    const templateHoleContinues=!!quoted?.inHole&&!quoted.innerQuote&&lineIndex+1<lines.length&&!isTemplateHoleRecoveryBoundary(lines[lineIndex+1]!,()=>lines.slice(lineIndex+2),quoted.quote);
+    const templateLiteralContinues=!!quoted?.hadHole&&!quoted.inHole&&lineIndex+1<lines.length&&
+      (!!quoted.recoveringLiteral||templateLiteralClosureAfterBreak(lines.slice(lineIndex+1),quoted.quote));
+    if(templateLiteralContinues&&quoted)quoted.recoveringLiteral=true;
     lexedLines.push({
       text,
       code: codeCharacters.join(""),
@@ -277,8 +258,11 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
       comments,
       startsInBlockComment,
       endsInBlockComment: inBlockComment,
-      ...(quote ? { unterminatedQuote: true } : {})
+      ...(startsInTemplateHole?{startsInTemplateHole:true}:{}),
+      ...(templateHoleContinues?{templateHoleContinues:true}:templateLiteralContinues?{templateLiteralContinues:true}:quoted?{unterminatedQuote:true}:{}),
+      ...(!templateHoleContinues&&quoted?.inHole&&!quoted.innerQuote&&holeStart&&(startsInTemplateHole||lineIndex+1<lines.length)?{unterminatedTemplateHole:holeStart}:{})
     });
+    if(!templateHoleContinues&&!templateLiteralContinues){quoted=null;holeStart=null;}
   }
 
   return {
