@@ -259,6 +259,13 @@ export const scalarExpressionCandidates = (
 
 const HOLE_ROOT_TYPES: readonly ScalarType[] = [{ kind: "string" }, { kind: "number" }];
 
+/** Both owner projections consume the exact same hole position classifier. */
+export const templateHoleScalarContexts=(text:string,contentSpan:ScalarSpan,pos:number):readonly ScalarExpressionCompletionContext[]=>
+  HOLE_ROOT_TYPES.flatMap(type=>{
+    const context=scalarExpressionCompletionContextAt(text,pos,contentSpan,type);
+    return context?[context]:[];
+  });
+
 const scalarCompletionCandidateKey = (candidate: ScalarCompletionCandidate): string =>
   candidate.kind === "argumentName"
     ? `argumentName:${candidate.label}`
@@ -285,9 +292,7 @@ export const templateHoleScalarCandidates = (
 ): readonly ScalarCompletionCandidate[] => {
   const seen = new Set<string>();
   const candidates: ScalarCompletionCandidate[] = [];
-  for (const rootType of HOLE_ROOT_TYPES) {
-    const context = scalarExpressionCompletionContextAt(text, pos, contentSpan, rootType);
-    if (!context) continue;
+  for (const context of templateHoleScalarContexts(text,contentSpan,pos)) {
     for (const candidate of scalarExpressionCandidates(context, deps)) {
       const key = scalarCompletionCandidateKey(candidate);
       if (seen.has(key)) continue;

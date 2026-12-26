@@ -1,0 +1,60 @@
+import { expect,it,vi } from "vitest";
+import * as vscode from "vscode";
+import { mkdtemp,rm,writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { documentFor,editorFor,emitDocumentChange,emitDocumentClose,emitDocumentOpen,emitActiveEditorChange,mocks,setupAuthoredNativeGraph } from "./extensionTestFixture";
+import { activeVscodeMultiDocumentHost } from "./multiDocumentHost";
+
+it("#3058 registered scalar completion applies a Module input at an unfinished numeric initializer",async()=>{
+ const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3058-local-")),path=join(folder,"root.nui");
+ const raw=["nui 1","const RootCount:number=2","module Pattern(width:number) {","const Local:number=3",'const Caption:string="text"',"const Target:number= ","}","instance One=Pattern(width:4)"].join("\r\n");
+ await writeFile(path,raw);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
+ try{
+  const native=doc as unknown as vscode.TextDocument,provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
+  const definitions=mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider,token={isCancellationRequested:false} as vscode.CancellationToken;
+  const pos=raw.indexOf("const Target:number= ")+"const Target:number= ".length;
+  const offered=await provider.provideCompletionItems(native,doc.positionAt(pos) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);
+  const rows=Array.isArray(offered)?offered:offered?.items??[];expect(rows.map(row=>row.label)).toEqual(expect.arrayContaining(["Local","width"]));
+  expect(rows.map(row=>row.label)).not.toContain("RootCount");expect(rows.map(row=>row.label)).not.toContain("Target");expect(rows.map(row=>row.label)).not.toContain("Caption");
+  const item=rows.find(row=>row.label==="width")!,range=item.range as vscode.Range;
+  const edited=raw.slice(0,doc.offsetAt(range.start))+String(item.insertText)+raw.slice(doc.offsetAt(range.end));
+  expect(edited).toEqual(raw.slice(0,pos)+"width"+raw.slice(pos));doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
+  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(pos+2) as vscode.Position,token) as vscode.DefinitionLink[];const decl=edited.indexOf("width:number");expect(links?.[0]?.targetSelectionRange).toMatchObject({start:doc.positionAt(decl),end:doc.positionAt(decl+5)});},{timeout:10000});
+  const cancelled={isCancellationRequested:true} as vscode.CancellationToken;
+  expect(await provider.provideCompletionItems(native,doc.positionAt(pos+2) as vscode.Position,cancelled,{triggerKind:0} as vscode.CompletionContext)).toEqual([]);
+  expect(doc.getText()).toBe(edited);
+ }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
+},20000);
+
+it("#3058 registered scalar completion rejects held stale graph, edit and document replacement",async()=>{
+ const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3058-graph-")),path=join(folder,"root.nui"),libPath=join(folder,"lib.nui");
+ const lib=(value:number,extra=false)=>["nui 1","export module Seed() {",`const N:number=${value}`,...(extra?["const Extra:number=7","export {N,Extra}"]:["export {N}"]),"}"].join("\n");
+ const raw=["nui 1",'import "./lib.nui" as lib',"instance A=lib::Seed()","const Count:number=A.N",'const Name:string="hi"',"const Result:number=Count // retain"].join("\n");
+ await writeFile(path,raw);await writeFile(libPath,lib(2));const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
+ try{
+  const host=activeVscodeMultiDocumentHost()!,native=doc as unknown as vscode.TextDocument,provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider,token={isCancellationRequested:false} as vscode.CancellationToken;
+  const complete=async(at:number)=>await provider.provideCompletionItems(native,doc.positionAt(at) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);
+  const rows=(r:Awaited<ReturnType<typeof complete>>)=>Array.isArray(r)?r:r?.items??[],at=raw.lastIndexOf("Count")+2;
+  const verify=async()=>{const result=rows(await complete(at));expect(result.map(item=>item.label)).toContain("Count");expect(result.map(item=>item.label)).not.toContain("Name");};
+  await vi.waitFor(verify,{timeout:10000});
+  const original=host.completionSemanticSnapshotFor.bind(host);let release!:()=>void,captured!:()=>void;const gate=new Promise<void>(r=>{release=r;}),ready=new Promise<void>(r=>{captured=r;});
+  const held=vi.spyOn(host,"completionSemanticSnapshotFor").mockImplementationOnce(async document=>{const snapshot=await original(document);captured();await gate;return snapshot;});
+  const pending=complete(at);await ready;await writeFile(libPath,lib(5,true));
+  const dependency=documentFor(libPath,`file://${libPath}`,lib(5,true));dependency.languageId="nui";
+  for(const watcher of mocks.savedFileWatchers)watcher.change?.(dependency.uri);
+  await vi.waitFor(async()=>{await verify();const fresh=rows(await complete(at));expect(fresh.map(item=>item.label)).toContain("A::Extra");},{timeout:10000});release();expect(await pending).toEqual([]);held.mockRestore();
+  const modified=raw.replace("const Count:number","const Renamed:number").replace("=Count //","=Renamed //");
+  doc.setSourceText(modified);doc.version++;emitDocumentChange(doc);
+  await vi.waitFor(async()=>{const fresh=rows(await complete(modified.lastIndexOf("Renamed")+2));expect(fresh.map(item=>item.label)).toContain("Renamed");expect(fresh.map(item=>item.label)).not.toContain("Count");},{timeout:10000});
+  let releaseClose!:()=>void,capturedClose!:()=>void;
+  const closeGate=new Promise<void>(r=>{releaseClose=r;}),closeReady=new Promise<void>(r=>{capturedClose=r;});
+  const oldClose=vi.spyOn(host,"completionSemanticSnapshotFor").mockImplementationOnce(async document=>{const snapshot=await original(document);capturedClose();await closeGate;return snapshot;});
+  const pendingClosed=complete(modified.lastIndexOf("Renamed")+2);await closeReady;
+  Object.defineProperty(doc,"isClosed",{value:true,configurable:true});emitDocumentClose(doc);
+  const nextPath=join(folder,"next.nui"),nextText="nui 1\nconst New:number=2\nconst Result:number=New";await writeFile(nextPath,nextText);
+  const next=documentFor(nextPath,`file://${nextPath}`,nextText);next.languageId="nui";mocks.textDocuments=[next];emitDocumentOpen(next);const editor=editorFor(next);mocks.activeTextEditor=editor;emitActiveEditorChange(editor);
+  releaseClose();expect(await pendingClosed).toEqual([]);oldClose.mockRestore();expect(next.getText()).toBe(nextText);
+ }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
+},30000);

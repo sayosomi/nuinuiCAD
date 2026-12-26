@@ -54,7 +54,7 @@ import {
   type SourceLexicalDeclaration, type SourceLexicalNamespaceIndex, type ResolveSourceLexicalPathOptions
 } from "./sourceLexicalNamespaceIndex";
 import {
-  moduleCompletionCandidates, moduleArgumentGeometryArrayContext,
+  moduleCompletionCandidates, moduleArgumentGeometryArrayContext, scalarBindingCompletions,
   isStaticModuleArgumentCompletionOwner,
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
@@ -87,7 +87,7 @@ import {
   scalarFunctionCandidates,
   scalarLiteralCandidates,
   scalarPrefixOperatorCandidates,
-  templateHoleScalarCandidates,
+  templateHoleScalarCandidates, templateHoleScalarContexts,
   typedBindingReferenceCandidates,
   type ScalarCompletionCandidate
 } from "../scalars/typedValueCandidates";
@@ -1632,22 +1632,11 @@ const currentEmptyRootNumericInitializerBindings = (
     diagnostic.code !== "empty-declaration-initializer" || diagnostic.line !== site.line
   )) return [];
 
-  const candidates: DslCompletionCandidate[] = [];
-  for (const declaration of namespace.declarationsByScope.get(rootScopeId) ?? []) {
-    const statement = declaration.statement;
-    if (declaration.statementIndex === statementIndex || declaration.kind !== "typedDeclaration" ||
-        statement.kind !== "typedDeclaration" || statement.initializer.trim() === "") continue;
-    const type = scalarTypeOfDslValueType(statement.valueType);
-    if (!type || !isScalarTypeAssignable(type, { kind: "number" })) continue;
-    const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
-    if (lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId) {
-      candidates.push({
-        kind: "binding",
-        label: declaration.name,
-        identity: bindingIdForStableStatementId(declaration.statementId)
-      });
-    }
-  }
+  const names=new Set((namespace.declarationsByScope.get(rootScopeId)??[]).filter(declaration=>
+    declaration.kind==="typedDeclaration"&&declaration.statement.kind==="typedDeclaration"&&declaration.statement.initializer.trim()!=="").map(row=>row.name));
+  const candidates:DslCompletionCandidate[]=scalarBindingCompletions(names,name=>
+    resolveSourceLexicalDeclaration(namespace,statementIndex,name),()=>null,{kind:"number"},statementIndex)
+    .map(candidate=>({...moduleCandidate(candidate),identity:bindingIdForStableStatementId(candidate.identity!)}));
   return candidates.length && canCompleteEmptyRootNumericInitializer(compiled, position) ? candidates : [];
 };
 
@@ -2515,18 +2504,18 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
             ? context.propertyContext.positionContext.kind === "operand" ? context.propertyContext.positionContext.expectedType : context.propertyContext.positionContext.kind === "operator" ? context.propertyContext.positionContext.rootType : null
             : context.propertyContext.kind === "booleanLiteral" ? { kind: "boolean" as const } : context.propertyContext.expectedType
           : { kind: "string" as const };
-    const moduleExpectedTypes: readonly (ScalarType | null)[] = positionContext?.kind === "operand" &&
-      (positionContext.expectedGeometryType || positionContext.expectedGeometryEndpoint) ? []
-      : positionContext && positionContext.kind !== "operand"
-      ? []
-      : context.kind === "templateHole"
-        ? [{ kind: "string" }, { kind: "number" }]
-        : [expected];
-    candidates = uniqueCandidates([
+    const moduleOperandContexts=context.kind==="templateHole"
+      ? templateHoleScalarContexts(input.lineText,context.contentSpan,input.localPosition)
+      : positionContext?[positionContext]:[];
+    const moduleOperandRequests=moduleOperandContexts.length||context.kind==="templateHole"
+      ? moduleOperandContexts.flatMap(site=>site.kind==="operand"&&!site.expectedGeometryType&&!site.expectedGeometryEndpoint
+        ?[{expectedType:site.expectedType,literalOnly:site.literalOnly}]:[])
+      :[{expectedType:expected,literalOnly:false}];
+    candidates=uniqueCandidates([
       ...candidates,
-      ...moduleExpectedTypes.flatMap((expectedType) =>
-        moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, expectedType)
-          .filter((candidate) => positionContext?.kind !== "operand" || !positionContext.literalOnly || candidate.kind === "literal")
+      ...moduleOperandRequests.flatMap(({expectedType,literalOnly})=>
+        moduleBodyReferenceCandidates(input,position,semantic,compiled,exact,statementIndex,expectedType)
+          .filter(candidate=>!literalOnly||candidate.kind==="literal")
       )
     ]);
   }

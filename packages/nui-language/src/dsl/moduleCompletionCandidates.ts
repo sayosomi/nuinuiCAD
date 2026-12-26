@@ -706,18 +706,20 @@ const scalarWordKindAtRequest = (request?: ModuleCompletionRequest) => {
     : null;
 };
 
-const scalarBindingCompletions = <Parameter>(
+export const scalarBindingCompletions = <Parameter>(
   names: Iterable<string>,
   resolve: (name: string) => ModuleLexicalLookup<Parameter> | null | undefined,
   parameterType: (parameter: Parameter) => ScalarType | null,
-  expectedType: ScalarType | null
+  expectedType: ScalarType | null,
+  currentStatementIndex: number
 ): ModuleCompletionCandidate[] => {
   const result: ModuleCompletionCandidate[] = [];
   for (const name of names) {
     const lookup = resolve(name);
     if (!lookup) continue;
     if (lookup.kind === "iteration") {
-      if (!expectedType || expectedType.kind === "number") result.push({ kind: "binding", label: name, identity: lookup.statementId });
+      const type=lookup.valueType?scalarTypeOfDslValueType(lookup.valueType):{kind:"number" as const};
+      if (type&&(!expectedType||isScalarTypeAssignable(type,expectedType))) result.push({ kind: "binding", label: name, identity: lookup.statementId });
       continue;
     }
     if (lookup.kind === "parameter") {
@@ -727,7 +729,7 @@ const scalarBindingCompletions = <Parameter>(
       }
       continue;
     }
-    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" || lookup.declaration.statement.kind !== "typedDeclaration") continue;
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" || lookup.declaration.statement.kind !== "typedDeclaration" || lookup.declaration.statementIndex===currentStatementIndex) continue;
     const type = scalarTypeOfDslValueType(lookup.declaration.statement.valueType);
     if (!type) continue;
     if (!expectedType) result.push({ kind: "binding", label: name, identity: lookup.declaration.statementId });
@@ -801,10 +803,8 @@ export const currentEmptyModuleNumericInitializerBindings = (
   })) return [];
   return scalarBindingCompletions(names, name => {
     const lookup = resolveModuleLexicalDeclaration(input, statementIndex, name, sitePosition);
-    return isModuleLookupVisibleWithinBody(namespace, lookup, owner.id) &&
-      !(lookup.kind === "resolved" && lookup.declaration.statementIndex === statementIndex)
-      ? lookup : null;
-  }, parameter => scalarTypeOf(parameter.type), { kind: "number" });
+    return isModuleLookupVisibleWithinBody(namespace, lookup, owner.id)?lookup:null;
+  }, parameter => scalarTypeOf(parameter.type), { kind: "number" },statementIndex);
 };
 
 const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number, expected: DslModuleParameterType | ScalarType | null | undefined, request?: ModuleCompletionRequest): ModuleCompletionCandidate[] => {
@@ -836,7 +836,7 @@ const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number
     bodyNames(compiled, statementIndex, request?.scopeId),
     name => visibleLookup(compiled, statementIndex, name, request?.scopeId, request?.sourceOrderIndex)?.lookup,
     parameter => scalarTypeOf(parameter.type),
-    expectedType
+    expectedType,statementIndex
   ));
   const wordKind = scalarWordKindAtRequest(request);
   if (wordKind === "choiceLiteral") {
