@@ -2368,6 +2368,28 @@ export const activate = (
     return { ...captured, result: captured.result };
   };
 
+  // A native ordinary selection is a separate authority from the evaluated
+  // graph. Bind each accepted copy offer to that selection lifetime; a
+  // correct graph/owner alone does not mean it is still the selected shape.
+  const ordinaryGraphCopySelectionGeneration = (session: DocumentSession, identity: CanvasReferenceCopyIdentity): number | null => {
+    const observation = ordinaryDefinitionObservation(session);
+    const selection = observation?.nativeSelection;
+    return identity.graph && observation?.documentVersion === identity.documentVersion &&
+      observation.compiledDocumentRevision === identity.graph.graphRevision &&
+      observation.selectionSubject.kind === "elements" && !observation.previewActive &&
+      selection?.count === 1 && !selection.containsGenerated &&
+      observation.selectedElementIds.length === 1 && observation.selectedElementIds[0] === identity.runtimeElementId
+      ? selection.generation : null;
+  };
+  const graphCopySelectionByIdentity = new WeakMap<CanvasReferenceCopyIdentity,
+    { kind: "ordinary"; generation: number } | { kind: "generated-private"; proof: CanvasGeneratedSelectionProof }>();
+  const copySelectionForGraphIdentityIsCurrent = (session: DocumentSession, identity: CanvasReferenceCopyIdentity): boolean => {
+    const stamp = graphCopySelectionByIdentity.get(identity);
+    return stamp?.kind === "ordinary"
+      ? ordinaryGraphCopySelectionGeneration(session, identity) === stamp.generation
+      : stamp?.kind === "generated-private" && currentNativeGeneratedSelection(session) === stamp.proof;
+  };
+
   const canvasReferenceCopyIdentityIsCurrent = (session: DocumentSession, identity: CanvasReferenceCopyIdentity, forBatch = false): boolean => {
     if (!validCanvasReferenceCopyGeneratedIdentity(identity) ||
       !session.webviewReady || !session.panel.visible ||
@@ -2380,7 +2402,8 @@ export const activate = (
       normalizedSourceFor(session.document.getText()) !== identity.normalizedSource) return false;
     if (!forBatch && (ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) return false;
     if (identity.staleGraph) return currentStaleCanvasReferenceCopy(session, identity) !== null;
-    if (identity.graph) return currentCanvasReferenceCopyGraph(session, identity) !== null;
+    if (identity.graph) return (forBatch || identity.generated !== undefined || copySelectionForGraphIdentityIsCurrent(session, identity)) &&
+      currentCanvasReferenceCopyGraph(session, identity) !== null;
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
     if (!publication) return !identity.localGraph;
     return publication.status === "current" && publication.graph.valid &&
@@ -2391,30 +2414,20 @@ export const activate = (
       identity.localGraph?.sourceRevision === publication.graph.rootSource.sourceRevision;
   };
 
-  const partialCopySelectionByIdentity = new WeakMap<CanvasReferenceCopyIdentity, {
-    idleFence: () => boolean;
-    generation: number;
-  }>();
+  const partialCopyIdleByIdentity = new WeakMap<CanvasReferenceCopyIdentity, () => boolean>();
   const partialReferenceCopyAuthority = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {
     const host = activeVscodeMultiDocumentHost();
     const state = host?.diagnosticsStateFor(session.document);
     const runtime = currentCanvasGraphRuntimePublicationFor(session.document, state)?.canvasRuntime;
-    const observation = ordinaryDefinitionObservation(session);
-    const selection = observation?.nativeSelection;
-    const prior = partialCopySelectionByIdentity.get(identity);
     // Copy is an ordinary selection operation, not an Esc-only Pick receipt.
     // Reuse the native Pick-idleness epoch so a later Pick (including a
     // start followed by cancellation) can never revive an earlier chooser.
-    const idleFence = prior?.idleFence ?? referencePickFeature.captureDraftDefinitionIdle();
+    const idleFence = partialCopyIdleByIdentity.get(identity) ?? referencePickFeature.captureDraftDefinitionIdle();
     if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
         !runtime?.unassignedReferenceDraft || !runtime.evaluationOnly || !runtime.partialEvaluation ||
         !identity.graph || identity.staleGraph || identity.localGraph || identity.localExample || identity.generated ||
         identity.batchSelectionGeneration !== undefined ||
-        !idleFence?.() || observation?.documentVersion !== identity.documentVersion ||
-        observation.compiledDocumentRevision !== identity.graph.graphRevision ||
-        selection?.count !== 1 || selection.containsGenerated || observation.selectionSubject.kind !== "elements" || observation.previewActive ||
-        observation.selectedElementIds[0] !== identity.runtimeElementId ||
-        (prior && prior.generation !== selection.generation) ||
+        !idleFence?.() || graphCopySelectionByIdentity.get(identity)?.kind !== "ordinary" ||
         referencePickFeature.isActiveFor(session.document) ||
         !canvasReferenceCopyIdentityIsCurrent(session, identity)) return null;
     const accepted = currentCanvasReferenceCopyGraph(session, identity);
@@ -2426,7 +2439,7 @@ export const activate = (
         (owner.sourceDocumentId??owner.source?.documentId??(owner.kind==="ordinary"?identity.graph.rootDocumentId:undefined))!==identity.graph.sourceDocumentId||
         owner.sourceStatementId!==identity.graph.sourceStatementId||
         JSON.stringify(owner.origin?.instancePath??[])!==JSON.stringify(identity.graph.instancePath))return null;
-    return { host, snapshot: state.snapshot, accepted, idleFence, generation: selection.generation };
+    return { host, snapshot: state.snapshot, accepted, idleFence };
   };
 
   const clearCanvasReferenceCopy = (session: DocumentSession): void => {
@@ -5789,14 +5802,29 @@ export const activate = (
         if (message.type === "canvasReferenceCopyProof" && !session.referenceCopy.canPublish(message.generation)) return;
         const prepare = (member: CanvasReferenceCopyBatchMember, forBatch: boolean) => {
           const { identity } = member;
+          if (!forBatch && identity.graph && !identity.generated) {
+            if (member.graphPrivateTemplateId) {
+              const proof = currentNativeGeneratedSelection(session);
+              if (proof?.generatedElementId !== identity.runtimeElementId ||
+                  proof.templateElementId !== member.graphPrivateTemplateId ||
+                  proof.graph?.evaluationRequestId !== identity.graph.evaluationRequestId) {
+                return { identity, leaves: [], privateModule: false, unsupported: false, displayName: undefined };
+              }
+              graphCopySelectionByIdentity.set(identity, { kind: "generated-private", proof });
+            } else {
+              const generation = ordinaryGraphCopySelectionGeneration(session, identity);
+              if (generation === null) {
+                return { identity, leaves: [], privateModule: false, unsupported: false, displayName: undefined };
+              }
+              graphCopySelectionByIdentity.set(identity, { kind: "ordinary", generation });
+            }
+          }
           if (currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
             const authority = forBatch ? null : partialReferenceCopyAuthority(session, identity);
             const accepted = authority?.accepted;
             const leaf = accepted ? canvasPartialExampleTailCopyLeaf(accepted.compiled,
               accepted.result.decoded ??= evaluationPayloadToResult(accepted.result.payload), identity.runtimeElementId) : null;
-            if (authority && leaf) partialCopySelectionByIdentity.set(identity, {
-              idleFence: authority.idleFence, generation: authority.generation
-            });
+            if (authority && leaf) partialCopyIdleByIdentity.set(identity, authority.idleFence);
             return { identity, leaves: leaf ? [leaf] : [], privateModule: false, unsupported: false, displayName: undefined };
           }
           // Admission and publish stay synchronous; publish still validates freshness

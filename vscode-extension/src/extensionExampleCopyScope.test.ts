@@ -2,6 +2,7 @@ import {
   commandHandlerFor, copyTestReferenceRoles, documentFor, editorFor, emitDocumentChange, emitPanelViewState, emitTabsChange, emitActiveEditorChange, messageHandlerFor,
   mockTabGroup, mocks, openPanelFor, rawMessageHandlerFor, setup, trackMock, type TestPanel
 } from "./extensionTestFixture";
+import * as vscode from "vscode";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { createElement } from "react";
 import { realpathSync } from "node:fs";
@@ -30,7 +31,10 @@ const invalidationCases=(["source","saved","focus","selection","restart","cancel
   author:localTarget?"local-import" as const:"external" as const,
   nested:true,kind:"point" as const,other:false,draft:true,localTarget,escape:false,interpose
 })));
-it.each([...completeCases,...draftCases,...invalidationCases])("#2701 copy scope $author nested=$nested $kind other=$other draft=$draft local=$localTarget escape=$escape interpose=$interpose",
+const lateSelectionCases=(["local-import","external"] as const).map(author=>({
+  author,nested:true,kind:"point" as const,other:false,draft:false,localTarget:false,escape:false,interpose:"late-selection" as const
+}));
+it.each([...completeCases,...draftCases,...invalidationCases,...lateSelectionCases])("#2701 copy scope $author nested=$nested $kind other=$other draft=$draft local=$localTarget escape=$escape interpose=$interpose",
 async({author,nested,kind,other,draft,localTarget,escape,interpose})=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2701-public-"));
   const root=join(folder,"root.nui"),lib=join(folder,"lib.nui");
@@ -46,6 +50,7 @@ async({author,nested,kind,other,draft,localTarget,escape,interpose})=>{
   const receivers=nested?["One::Demo","Two::Demo"]:["Demo","Other"];
   const source=["nui 1",...(author==="local"?[]:['import "./lib.nui" as lib']),
     ...(author==="external"?[]:module),"example {",
+    ...(interpose==="late-selection"&&author==="local-import"?["instance IO=lib::Dummy()"]:[]),
     ...(nested?["namespace One {",`instance Demo=${callable}(y:0)`,"}","namespace Two {",`instance Demo=${callable}(y:20)`,"}"]:
       [`instance Demo=${callable}(y:0)`,`instance Other=${callable}(y:20)`]),
     `point CheckP=offset(from:${receivers[0]}.P,dx:60,dy:1)`,
@@ -122,8 +127,12 @@ async({author,nested,kind,other,draft,localTarget,escape,interpose})=>{
       postToView(message);
       return Promise.resolve(true);
     });
+    const delayedCopyPublications:Extract<VscodeToExtensionMessage,{type:"canvasReferenceCopyProof"}>[]=[];
     const api:VscodeWebviewApi={postMessage:message=>{
       toHost.push(message);
+      if(interpose==="late-selection"&&message.type==="canvasReferenceCopyProof"){
+        delayedCopyPublications.push(message);return;
+      }
       const request=handle(JSON.parse(JSON.stringify(message))).catch(error=>{errors.push(error);});
       pending.add(request);void request.then(()=>pending.delete(request));
     }};
@@ -154,13 +163,19 @@ async({author,nested,kind,other,draft,localTarget,escape,interpose})=>{
     expect(target).toBeDefined();
     const runPickAndEscape=async(checkActive=false)=>{
       const from=source.indexOf("<?>"),to=from+3;
-      const focusRestorations=mocks.showTextDocument.mock.calls.length;
+      const startedBefore=toHost.filter(message=>message.type==="referencePickResult"&&message.status==="started").length;
+      const canceledBefore=toHost.filter(message=>message.type==="referencePickResult"&&message.status==="canceled").length;
+      const revealsBefore=panel!.reveal.mock.calls.length;
       const start=doc.positionAt(from),end=doc.positionAt(to);
       Object.assign(editor.selection,{anchor:start,active:end,start,end,isEmpty:false});
       editor.selections=[editor.selection];mocks.activeTextEditor=editor;mocks.activeTabInput=new mocks.TabInputText(doc.uri);
       focusSource();
       await act(async()=>{await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();});
-      await vi.waitFor(()=>expect(toHost.some(message=>message.type==="referencePickResult"&&message.status==="started")).toBe(true),{timeout:5000});
+      await vi.waitFor(()=>expect(toHost.filter(message=>message.type==="referencePickResult"&&message.status==="started")).toHaveLength(startedBefore+1),{timeout:5000});
+      // The Webview's receipt is asynchronous. Wait for the Host to admit
+      // the current Pick before checking its later cancellation.
+      await vi.waitFor(()=>expect(panel!.reveal.mock.calls.slice(revealsBefore)).toContainEqual([vscode.ViewColumn.Beside,false]),{timeout:5000});
+      const focusRestorations=mocks.showTextDocument.mock.calls.length;
       focusCanvas();
       if(checkActive){
         await act(async()=>{viewport.focus();await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();await Promise.all([...pending]);});
@@ -169,7 +184,7 @@ async({author,nested,kind,other,draft,localTarget,escape,interpose})=>{
         expect(mocks.showErrorMessage).toHaveBeenCalledWith("nuinuiCAD: Close the active Pick before copying a Canvas reference.");
       }
       await act(async()=>{viewport.focus();fireEvent.keyDown(viewport,{key:"Escape",code:"Escape"});await Promise.all([...pending]);});
-      await vi.waitFor(()=>expect(toHost.some(message=>message.type==="referencePickResult"&&message.status==="canceled")).toBe(true),{timeout:5000});
+      await vi.waitFor(()=>expect(toHost.filter(message=>message.type==="referencePickResult"&&message.status==="canceled")).toHaveLength(canceledBefore+1),{timeout:5000});
       await vi.waitFor(()=>expect(mocks.showTextDocument.mock.calls.length).toBeGreaterThan(focusRestorations),{timeout:5000});
       await act(async()=>{await Promise.all([...pending]);});
       expect(doc.getText()).toBe(source);
@@ -191,6 +206,34 @@ async({author,nested,kind,other,draft,localTarget,escape,interpose})=>{
       await Promise.all([...pending]);
     });
     await vi.waitFor(()=>expect(useCadUiStore.getState().selectedElementId).toBe(target!.elementId));
+    if(interpose==="late-selection"){
+      // The first real proof can be delayed while Canvas selection advances.
+      // The accepted frame is unchanged; the selection itself is not.
+      const first=await vi.waitFor(()=>{
+        const request=delayedCopyPublications.find(message=>message.identity?.runtimeElementId===target!.elementId);
+        expect(request).toBeDefined();return request!;
+      });
+      const nextTarget=[...evaluation.computedGeometry.values()].find(row=>row.kind==="point"&&row.name==="Tip"&&row.y===20)!;
+      const next=worldToScreen({x:-14,y:20},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+      await act(async()=>{
+        fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:next.x,clientY:next.y,pointerId:4});
+        fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:next.x,clientY:next.y,pointerId:4});
+      });
+      await vi.waitFor(()=>expect(useCadUiStore.getState().selectedElementId).toBe(nextTarget.elementId));
+      const latest=await vi.waitFor(()=>{
+        const request=delayedCopyPublications.findLast(message=>message.identity?.runtimeElementId===nextTarget.elementId);
+        expect(request).toBeDefined();return request!;
+      });
+      await act(async()=>{await handle(first);await Promise.all([...pending]);});
+      expect(toView.findLast(message=>message.type==="canvasReferenceCopyProofResult"&&message.generation===first.generation))
+        .toMatchObject({leaves:[]});
+      expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+      await act(async()=>{await handle(latest);await Promise.all([...pending]);});
+      expect(toView.findLast(message=>message.type==="canvasReferenceCopyProofResult"&&message.generation===latest.generation))
+        .toMatchObject({leaves:expect.arrayContaining([expect.objectContaining({sourceText:"Two::Demo.P",exampleTailScope:true})])});
+      expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
+      return;
+    }
     const proof=await vi.waitFor(()=>{
       const request=toHost.findLast(message=>message.type==="canvasReferenceCopyProof"&&message.identity);
       if(request?.type!=="canvasReferenceCopyProof")throw Error("No actual native copy proof");
