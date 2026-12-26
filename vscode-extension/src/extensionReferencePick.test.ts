@@ -3163,7 +3163,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           `point Trial = offset(from: ${form === "endpoint-seed" ? "Rail#end" : "Seed"}, dx:1, dy:0)`,
         ...(form === "group-consumer" ? ["}"] : []), ""].join("\n");
       const old = form === "endpoint-seed" ? "Rail#end" : "Seed";
-      await setupNative(source, "from", old, async ({ doc, host, rust, runAndWaitForPickStart, emit, patches, proof, undo, pickListenerCount, emitAndWaitForPickRetirement }) => {
+      await setupNative(source, "from", old, async ({ doc, host, rust, runAndWaitForPickStart, emit, patches, proof, undo, pickListenerCount, emitAndWaitForPickRetirement, currentCompleted }) => {
         const terminalIdle=pickListenerCount();
         const native = doc as unknown as vscode.TextDocument;
         const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
