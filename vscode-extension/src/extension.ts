@@ -59,7 +59,7 @@ import {
   outputPreviewSourceDiagnosticIdentityMatchesFor
 } from "../../src/vscode/outputPreviewDiagnostics";
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
-import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor, usesLocalModuleGraphForGeometryConstConversion, type DslDiagnostic } from "@nuinuicad/nui-language";
+import { createNuiDiagnosticSourceProjection, analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor, usesLocalModuleGraphForGeometryConstConversion, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, NormalizedSourceRange, SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
 import { canvasDraftSourceDefinitionTarget } from "./canvasDraftSourceDefinition";
@@ -246,10 +246,7 @@ import {
 } from "../../src/components/canvasGrid";
 import { normalizedOffsetAt, normalizedOffsetFromRaw, normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 import { canvasPresentationTextFor } from "./canvasPresentationLocalization";
-import {
-  diagnosticRelatedTextFor,
-  diagnosticMessageFor
-} from "./diagnosticLocalization";
+import { presentVscodeDiagnostic } from "./vscodeDiagnosticPresentation";
 import {
   revealInCanvasNotificationFor,
   type RevealInCanvasPresentationOutcome
@@ -498,27 +495,12 @@ const toVscodeDiagnostic = (
   document: vscode.TextDocument,
   diagnostic: CompilerDiagnostic,
   displayLanguage: string = extensionDisplayLanguage()
-): vscode.Diagnostic => {
-  const severity = diagnostic.severity === "error"
-    ? vscode.DiagnosticSeverity.Error
-    : vscode.DiagnosticSeverity.Warning;
-  const result = new vscode.Diagnostic(
-    toVscodeDiagnosticRange(diagnostic.range),
-    diagnosticMessageFor(diagnostic, displayLanguage),
-    severity
-  );
-  if (diagnostic.code !== undefined) result.code = diagnostic.code;
-  result.source = diagnostic.source;
-  if (diagnostic.relatedInformation && diagnostic.relatedInformation.length > 0) {
-    result.relatedInformation = diagnostic.relatedInformation.map((related) =>
-      new vscode.DiagnosticRelatedInformation(
-        new vscode.Location(document.uri, toVscodeDiagnosticRange(related.range)),
-        diagnosticRelatedTextFor(related, displayLanguage)
-      )
-    );
-  }
-  return result;
-};
+): vscode.Diagnostic => presentVscodeDiagnostic(
+  diagnostic,toVscodeDiagnosticRange(diagnostic.range),diagnostic.source,
+  (diagnostic.relatedInformation??[]).map(related=>({
+    ...related,location:new vscode.Location(document.uri,toVscodeDiagnosticRange(related.range))
+  })),displayLanguage
+);
 
 const toVscodeCanvasThemeWarningDiagnostic = (
   document: vscode.TextDocument,
@@ -2127,45 +2109,37 @@ export const activate = (
   const toVscodeMultiDocumentDiagnostic = (
     root: { document: vscode.TextDocument; normalizedSource: string },
     snapshot: VscodeMultiDocumentDiagnosticSnapshot,
-    diagnostic: VscodeMultiDocumentDiagnostic
+    diagnostic: VscodeMultiDocumentDiagnostic,
+    positionProjectionFor: (source: string) => ReturnType<typeof createNuiDiagnosticSourceProjection>
   ): { key: string; diagnostic: vscode.Diagnostic } | null => {
     const projectionFor = (location: DocumentQualifiedSourceLocation) => {
       const source = sourceSnapshotFor(snapshot, location);
       if (!source) return null;
+      const range=positionProjectionFor(source.normalizedSource).fromOffsets(location.range);
+      if (!range) return null;
       // diagnosticsStateFor(root) proves the open owner. A root-current
       // location must never fall back to the graph's canonical URI.
       if (source.kind === "root-current") {
         return source.documentId === snapshot.graph.rootDocumentId &&
           source.normalizedSource === root.normalizedSource && root.document.version === snapshot.documentVersion
-          ? { source, document: root.document }
+          ? { source, document: root.document, range }
           : null;
       }
       const document = targetDocumentFor(String(source.documentId));
       if (!currentDiagnosticSourceFor(snapshot, source, document)) return null;
-      return { source, document };
+      return { source, document, range };
     };
     const projection = projectionFor(diagnostic.location);
     if (!projection) return null;
-    const { source, document } = projection;
-    const result = new vscode.Diagnostic(
-      normalizedRangeFor(source.normalizedSource, diagnostic.location.range),
-      diagnosticMessageFor(diagnostic, extensionDisplayLanguage()),
-      diagnostic.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
-    );
-    if (diagnostic.code !== undefined) result.code = diagnostic.code;
-    result.source = "nuinuiCAD";
-    if (diagnostic.relatedInformation && diagnostic.relatedInformation.length > 0) {
-      result.relatedInformation = diagnostic.relatedInformation.flatMap((related) => {
-        const projection = projectionFor(related.location);
-        if (!projection) return [];
-        const { source, document } = projection;
-        const uri = document?.uri ?? vscode.Uri.parse(String(source.documentId));
-        return [new vscode.DiagnosticRelatedInformation(
-          new vscode.Location(uri, normalizedRangeFor(source.normalizedSource, related.location.range)),
-          diagnosticRelatedTextFor(related, extensionDisplayLanguage())
-        )];
-      });
-    }
+    const { source, document, range } = projection;
+    const relatedInformation=(diagnostic.relatedInformation??[]).flatMap(related=>{
+      const projection=projectionFor(related.location);
+      if(!projection)return [];
+      const uri=projection.document?.uri??vscode.Uri.parse(String(projection.source.documentId));
+      return [{...related,location:new vscode.Location(uri,toVscodeDiagnosticRange(projection.range))}];
+    });
+    const result=presentVscodeDiagnostic(diagnostic,toVscodeDiagnosticRange(range),"nuinuiCAD",
+      relatedInformation,extensionDisplayLanguage());
     return { key: document?.uri.toString() ?? String(source.documentId), diagnostic: result };
   };
 
@@ -2207,6 +2181,14 @@ export const activate = (
       }
     }
     const seen = new Set<string>();
+    const automaticPositionProjections=new Map<string,ReturnType<typeof createNuiDiagnosticSourceProjection>>();
+    const automaticPositionProjectionFor=(source:string)=>{
+      const cached=automaticPositionProjections.get(source);
+      if(cached)return cached;
+      const projection=createNuiDiagnosticSourceProjection(source);
+      automaticPositionProjections.set(source,projection);
+      return projection;
+    };
     for (const bucket of buckets) {
       if (!host || ![...bucket.targetKeys].some(id => targets.has(id)) ||
           !host.isCurrentUnusedImportDiagnosticSnapshot?.(bucket.document, bucket.snapshot) ||
@@ -2229,13 +2211,9 @@ export const activate = (
         if (seen.has(identity)) continue;
         seen.add(identity);
         const key = open ? documentKey(open) : id;
-        const diagnostic = new vscode.Diagnostic(
-          normalizedRangeFor(source.normalizedSource, location.range),
-          diagnosticMessageFor(row, extensionDisplayLanguage()),
-          row.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
-        );
-        diagnostic.code = row.code;
-        diagnostic.source = "nuinuiCAD";
+        const range=automaticPositionProjectionFor(source.normalizedSource).fromOffsets(location.range);
+        if(!range)continue;
+        const diagnostic=presentVscodeDiagnostic(row,toVscodeDiagnosticRange(range),"nuinuiCAD",[],extensionDisplayLanguage());
         const current = automatic.get(key);
         if (current) current.push(diagnostic);
         else automatic.set(key, [diagnostic]);
@@ -2558,9 +2536,17 @@ export const activate = (
       const targetKeys = new Set(rows.map(row => String(row.location.source.documentId)));
       for (const id of targetKeys) automaticKeys.add(id);
       if (rows.length) nextAutomatic = { document, snapshot: capturedState.snapshot, rows, targetKeys };
+      const positionProjections=new Map<string,ReturnType<typeof createNuiDiagnosticSourceProjection>>();
+      const positionProjectionFor=(source:string)=>{
+        const cached=positionProjections.get(source);
+        if(cached)return cached;
+        const projection=createNuiDiagnosticSourceProjection(source);
+        positionProjections.set(source,projection);
+        return projection;
+      };
       for (const diagnostic of capturedState.snapshot.diagnostics) {
         if (diagnostic.code === "unused-import") continue;
-        const projected = toVscodeMultiDocumentDiagnostic(root, capturedState.snapshot, diagnostic);
+        const projected = toVscodeMultiDocumentDiagnostic(root, capturedState.snapshot, diagnostic, positionProjectionFor);
         if (!projected) continue;
         const bucket = projectedByUri.get(projected.key) ?? [];
         bucket.push(projected.diagnostic);

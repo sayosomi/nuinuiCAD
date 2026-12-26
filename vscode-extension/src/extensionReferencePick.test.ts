@@ -222,20 +222,24 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(state.snapshot.formalOutput?.compiled?.document??null).toBeNull();
         }
       } else {
+        // #2994 preserves the graph's authored primary range rather than rewriting it
+        // to the enclosing statement. The generation policy and severity are unchanged.
         const expected = {
-          "bad-reference": ["Geometry 'Missing' is undefined."],
-          malformed: ["Invalid source reference '<?>x'."],
-          "other-error": ["Invalid source reference '<?>'.", "Geometry 'Missing' is undefined."],
-          unsupported: ["unexpected character '?'"],
-          formal: ["Invalid source reference '<?>'."]
+          "bad-reference": [{ message: "Geometry 'Missing' is undefined.", token: "Missing" }],
+          malformed: [{ message: "Invalid source reference '<?>x'.", token: "<" }],
+          "other-error": [{ message: "Invalid source reference '<?>'.", token: "<" },
+            { message: "Geometry 'Missing' is undefined.", token: "Missing" }],
+          unsupported: [{ message: "unexpected character '?'", token: "?" }],
+          formal: [{ message: "Invalid source reference '<?>'.", token: "<" }]
         } as const;
-        const from = source.indexOf(line), to = from + line.length;
         expect(placeholderRows.map(row => ({
           code: row.code, severity: row.severity, message: row.message,
           from: doc.offsetAt(row.range.start), to: doc.offsetAt(row.range.end)
-        }))).toEqual(expected[mode].map(message => ({
-          code: "module-semantic-invalid", severity: vscode.DiagnosticSeverity.Error, message, from, to
-        })));
+        }))).toEqual(expected[mode].map(({ message, token }) => {
+          const from = source.indexOf(line) + line.indexOf(token);
+          return { code: "module-semantic-invalid", severity: vscode.DiagnosticSeverity.Error,
+            message, from, to: from + token.length };
+        }));
       }
       if(valid){
         const pick=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);

@@ -10668,3 +10668,75 @@ it("#2982 current graph diagnostics retain a healthy saved Record across edit, r
     expect(latestCurrentPublicationFor(uri)?.canvasRuntime).toBeTruthy();
   }finally{host.dispose();}
 });
+
+it("#2994 rejects a delayed saved diagnostic response after the newer repair, preserving the other owner",async()=>{
+  const rootPath="/workspace/issue-2994-order/root.nui";
+  const libraryPath="/workspace/issue-2994-order/library.nui";
+  const otherPath="/workspace/issue-2994-order/other.nui";
+  const oldSource=["nui 1","export module Pattern() {","  point P=coordinate(x:1,y:2)",
+    "  module Read(X:number=P#x) {","    point Out=coordinate(x:X,y:0)","  }","  instance Child=Read()","}"].join("\n");
+  const newSource=oldSource.replace("X:number=P#x","X:number=2");
+  const rootSource=["nui 1",'import "./library.nui" as lib','import "./other.nui" as other',
+    "instance One=lib::Pattern()","instance Two=other::Pattern()"].join("\n");
+  mocks.files.set(libraryPath,encoder.encode(oldSource));
+  mocks.files.set(otherPath,encoder.encode(oldSource));
+  const root=documentFor(rootPath,rootSource);
+  mocks.textDocuments=[root];
+  const host=createVscodeModuleMultiDocumentHost(undefined,true);
+  const savedFileChanged=vi.spyOn(host as unknown as {savedFileChanged:(uri:vscode.Uri,kind:"change")=>Promise<void>},"savedFileChanged");
+  let releaseRead:(bytes:Uint8Array)=>void=()=>{};
+  let restoreReadFile:()=>void=()=>{};
+  const diagnosticKey="diagnostic.module-geometry-reference-in-default";
+  const getCurrent=()=>{
+    const state=host.diagnosticsStateFor(root);
+    if(state.status!=="current"||state.owner!=="multi-document")throw Error("Current graph diagnostic snapshot unavailable");
+    return state.snapshot;
+  };
+  const errorsFor=(snapshot:ReturnType<typeof getCurrent>)=>
+    snapshot.diagnostics.filter(row=>row.presentation?.key===diagnosticKey);
+  host.start();
+  try{
+    await vi.waitFor(()=>expect(errorsFor(getCurrent())).toHaveLength(2));
+    let markReadStarted!:()=>void;
+    const readStarted=new Promise<void>(resolve=>{markReadStarted=resolve;});
+    const delayedRead=new Promise<Uint8Array>(resolve=>{releaseRead=resolve;});
+    let deferNextRead=true;
+    const readFileSpy=vi.spyOn(vscode.workspace.fs,"readFile").mockImplementation(async uri=>{
+      if(uri.fsPath===libraryPath&&deferNextRead){
+        deferNextRead=false;markReadStarted();return delayedRead;
+      }
+      const bytes=mocks.files.get(uri.fsPath);
+      if(!bytes)throw Error(`missing ${uri.fsPath}`);
+      return bytes;
+    });
+    restoreReadFile=()=>readFileSpy.mockRestore();
+    mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
+    const older=savedFileChanged.mock.results.at(-1)?.value;
+    await readStarted;
+    mocks.files.set(libraryPath,encoder.encode(newSource));
+    mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
+    const newer=savedFileChanged.mock.results.at(-1)?.value;
+    await newer;
+    const check=()=>{
+      const snapshot=getCurrent(),errors=errorsFor(snapshot);
+      const at=oldSource.indexOf("P#x"),declaration=oldSource.indexOf("point P")+6;
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.location).toMatchObject({source:{documentId:`file://${otherPath}`},range:{from:at,to:at+3}});
+      expect(errors[0]?.relatedInformation).toEqual([expect.objectContaining({
+        location:{source:expect.objectContaining({documentId:`file://${otherPath}`}),range:{from:declaration,to:declaration+1}}
+      })]);
+      expect([...snapshot.graph.nodes.values()].find(node=>String(node.documentId)===`file://${libraryPath}`)?.artifact.source.normalizedSource).toBe(newSource);
+      return snapshot;
+    };
+    await vi.waitFor(check);
+    const current=check();
+    releaseRead(encoder.encode(oldSource));
+    await older;
+    await vi.waitFor(()=>expect(check()).toBe(current));
+    expect(root.getText()).toBe(rootSource);
+  }finally{
+    releaseRead(encoder.encode(oldSource));
+    restoreReadFile();
+    host.dispose();
+  }
+},15000);
