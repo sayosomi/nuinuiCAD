@@ -545,6 +545,10 @@ const referencesInSelectedCollections = (
         });
         if (member.kind === "binding") visit({ kind: "reference", span: index.span, nameSpan: index.span,
           name: member.bindingId, bindingId: member.bindingId, type: member.type }, lazy, memberActivation, locals);
+        if (member.kind === "recordReference" && field) {
+          const zero:TypedScalarExpression={kind:"numberLiteral",span:index.span,type:{kind:"number"},value:0};
+          visitCollection(member.targetValueId,zero,lazy,memberActivation,locals,nextSeen,field);
+        }
         if (member.kind === "record" && field) for (const leaf of member.fields) {
           if (leaf.recordStatementId !== field.recordStatementId || leaf.fieldIndex !== field.fieldIndex ||
               JSON.stringify(leaf.fieldPath) !== JSON.stringify(field.fieldPath)) continue;

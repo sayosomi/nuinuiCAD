@@ -108,9 +108,9 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
       .replace("Inner(y: 1)", "Inner(y: y)")
       .replace("Inner(y: 2)", "Inner(y: y + 1)");
     const { payloads, wire } = await evaluate(source);
-    const descriptors = wire.bindingVersions?.moduleLocalOptionalRecordIterations;
+    const descriptors = wire.elements.flatMap(element=>element.type==="forGroup"&&element.recordIterationFrame?[element.recordIterationFrame]:[]);
     expect(descriptors).toHaveLength(2);
-    expect(new Set(descriptors?.map(entry => entry.aliasValueId)).size).toBe(2);
+    expect(new Set(descriptors?.map(entry => entry.binderValueId)).size).toBe(2);
     for (const payload of payloads) {
       const rows = payload.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
       const points = payload.computedGeometry.filter(geometry => geometry.kind === "point");
@@ -128,47 +128,41 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
 
   it("rejects forged ordinal order and a missing member instead of treating either as none", async () => {
     const { fixture, options, wire } = await evaluate(program(loop("generic", whole)));
-    const authority = wire.bindingVersions!.moduleLocalOptionalRecordIterations![0]!;
+    const ownerLoop=wire.elements.find(element=>element.type==="forGroup"&&element.recordIterationFrame);
+    if(ownerLoop?.type!=="forGroup"||!ownerLoop.recordIterationFrame)throw Error("missing frame");
+    const authority=ownerLoop.recordIterationFrame;
     const values = wire.bindingVersions!.collectionValues!;
     const firstValueId = authority.memberValueIds[0];
     const reversedSource = values.map(value =>
-      value.valueId === authority.sourceValueId && value.kind === "literal"
+      value.valueId === authority.literalValueId && value.kind === "literal"
         ? { ...value, members: [...value.members].reverse() } : value);
     const missingMember = values.filter(value => value.valueId !== firstValueId);
-    for (const [collectionValues, failedOrdinals] of [
-      [reversedSource, [0, 1, 2]], [missingMember, [0]]
-    ] as const) {
+    for (const collectionValues of [reversedSource,missingMember]) {
       await expect(rust!.evaluateInput({ ...wire, bindingVersions: { ...wire.bindingVersions!, collectionValues } }))
-        .rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
+        .rejects.toThrow(collectionValues===missingMember?/scalar-payload-invalid-field-type: .*nominal singleton or none/:/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
       const ts = evaluateElementsReferencePayload(fixture.elements, {
         ...options, scalarProgram: { ...options.scalarProgram!, collectionValues }
       });
       const rows = ts.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
-      expect(rows).toHaveLength(3);
-      expect(rows.flatMap((row, ordinal) =>
-        ts.errors.some(error => error.elementId === row.generatedElementId) ? [ordinal] : []
-      )).toEqual(failedOrdinals);
-      for (const ordinal of failedOrdinals) {
-        expect(ts.computedGeometry.some(point => point.elementId === rows[ordinal]?.generatedElementId)).toBe(false);
-      }
+      expect(rows).toEqual([]);
+      expect(ts.errors.some(error=>error.elementId===ownerLoop.id)).toBe(true);
+      expect(ts.computedGeometry.some(point=>point.name?.endsWith("Mark"))).toBe(false);
     }
   });
 
   it("rejects swapped present/none descriptor slots without modifying the ordinal scaffold", async () => {
-    const { fixture, options, wire } = await evaluate(program(loop("generic", whole)));
-    const [original] = wire.bindingVersions!.moduleLocalOptionalRecordIterations!;
-    const [first, middle, last] = original!.memberValueIds;
-    const descriptors = [{ ...original!, memberValueIds: [middle!, first!, last!] }];
-    await expect(rust!.evaluateInput({
-      ...wire, bindingVersions: { ...wire.bindingVersions!, moduleLocalOptionalRecordIterations: descriptors }
-    })).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
-    const ts = evaluateElementsReferencePayload(fixture.elements, {
-      ...options, bindingVersions: { ...options.bindingVersions!, moduleLocalOptionalRecordIterations: descriptors }
-    });
-    const rows = ts.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
-    expect(rows).toHaveLength(3);
-    expect(rows.map(row => ts.errors.some(error => error.elementId === row.generatedElementId))).toEqual([true, true, false]);
-    expect(rows.slice(0, 2).some(row => ts.computedGeometry.some(point => point.elementId === row.generatedElementId))).toBe(false);
+    const { options, wire } = await evaluate(program(loop("generic", whole)));
+    const ownerLoop=wire.elements.find(element=>element.type==="forGroup"&&element.recordIterationFrame);
+    if(ownerLoop?.type!=="forGroup"||!ownerLoop.recordIterationFrame)throw Error("missing frame");
+    const original=ownerLoop.recordIterationFrame;
+    const [first,middle,last]=original.memberValueIds;
+    const elements=wire.elements.map(element=>element.id===ownerLoop.id?{...ownerLoop,recordIterationFrame:{...original,memberValueIds:[middle!,first!,last!]}}:element);
+    await expect(rust!.evaluateInput({...wire,elements})).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
+    const ts=evaluateElementsReferencePayload(elements,options);
+    const rows=ts.forGroupGeneratedRows?.filter(row=>row.elementName.endsWith(" Mark"))??[];
+    expect(rows).toEqual([]);
+    expect(ts.errors.some(error=>error.elementId===ownerLoop.id)).toBe(true);
+    expect(ts.computedGeometry.some(point=>point.name?.endsWith("Mark"))).toBe(false);
   });
 
   it("rejects descriptor members from another instance of the same Module", async () => {
@@ -176,31 +170,25 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
       .replace("module Scan()", "module Scan(y: number)")
       .replace("Inner(y: 1)", "Inner(y: y)")
       .replace("Inner(y: 2)", "Inner(y: y + 1)");
-    const { fixture, options, wire } = await evaluate(source);
-    const [a, b] = wire.bindingVersions!.moduleLocalOptionalRecordIterations!;
-    const descriptors = [{ ...a!, memberValueIds: b!.memberValueIds }, b!];
-    await expect(rust!.evaluateInput({
-      ...wire, bindingVersions: { ...wire.bindingVersions!, moduleLocalOptionalRecordIterations: descriptors }
-    })).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
-    const ts = evaluateElementsReferencePayload(fixture.elements, {
-      ...options, bindingVersions: { ...options.bindingVersions!, moduleLocalOptionalRecordIterations: descriptors }
-    });
+    const { options, wire } = await evaluate(source);
+    const [a,b]=wire.elements.flatMap(element=>element.type==="forGroup"&&element.recordIterationFrame?[element]:[]);
+    const elements=wire.elements.map(element=>element.id===a!.id?{...a!,recordIterationFrame:{...a!.recordIterationFrame!,memberValueIds:b!.recordIterationFrame!.memberValueIds}}:element);
+    await expect(rust!.evaluateInput({...wire,elements})).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
+    const ts = evaluateElementsReferencePayload(elements, options);
     const rows = ts.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
-    expect(rows).toHaveLength(6);
-    expect(rows.map(row => ts.errors.some(error => error.elementId === row.generatedElementId)))
-      .toEqual([true, true, true, false, false, false]);
-    expect(rows.slice(0, 3).some(row => ts.computedGeometry.some(point => point.elementId === row.generatedElementId))).toBe(false);
+    expect(rows).toHaveLength(3);
+    expect(ts.errors.some(error=>error.elementId===a!.id)).toBe(true);
+    expect(ts.errors.some(error=>error.elementId===b!.id)).toBe(false);
+    expect(rows.every(row=>ts.computedGeometry.some(point=>point.elementId===row.generatedElementId))).toBe(true);
   });
 
   it("rejects a descriptor detached from its source order", async () => {
     const { wire } = await evaluate(program(loop("generic", whole)));
-    const authority = wire.bindingVersions!.moduleLocalOptionalRecordIterations![0]!;
-    await expect(rust!.evaluateInput({
-      ...wire,
-      bindingVersions: { ...wire.bindingVersions!, moduleLocalOptionalRecordIterations: [
-        { ...authority, sourceOrder: authority.sourceOrder + 0.25 }
-      ] }
-    })).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
+    const ownerLoop=wire.elements.find(element=>element.type==="forGroup"&&element.recordIterationFrame);
+    if(ownerLoop?.type!=="forGroup"||!ownerLoop.recordIterationFrame)throw Error("missing frame");
+    const authority=ownerLoop.recordIterationFrame;
+    const elements=wire.elements.map(element=>element.id===ownerLoop.id?{...ownerLoop,recordIterationFrame:{...authority,sourceOrder:authority.sourceOrder+0.25}}:element);
+    await expect(rust!.evaluateInput({...wire,elements})).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
   });
 
   it("cannot use the loop alias after its authored owner ends", () => {
@@ -226,9 +214,7 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
       binding.elementId === after.id && binding.parameterKey === "x"
         ? { ...binding, typedExpression: probe.typedExpression }
         : binding);
-    const result = await rust!.evaluateInput({ ...wire, scalarExpressionPayload: { ...payload, numericBindings } });
-    expect(result.computedGeometry.some(point => point.elementId === after.id)).toBe(false);
-    expect(result.errors.some(error => error.elementName === "After")).toBe(true);
+    await expect(rust!.evaluateInput({...wire,scalarExpressionPayload:{...payload,numericBindings}})).rejects.toThrow(/inactive owner/);
   });
 
   it.each([[pair(1), [7, 1]], ["none", [83, 89]]] as const)(

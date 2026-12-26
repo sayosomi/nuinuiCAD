@@ -102,7 +102,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, createRecordIterationSourceIndex, createRecordIterationMemberSourceResolver, recordIterationSourceAuthorityFor, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -492,6 +492,48 @@ export const evaluateElements = (
     }
   };
   const activeIterationRecordValues = new Map<string, string>();
+  // Validate every compiled frame structurally before any member or loop
+  // body is evaluated. Invalid or foreign authorities cannot be hidden by
+  // unused bindings, empty arrays, disabled branches, or the evaluation limit.
+  const recordFrameAuthorityByOwner=new Map<string,NonNullable<NonNullable<typeof options.bindingVersions>["recordIterationSourceAuthority"]>[number]>();
+  const validatedRecordFrames=new Map<string,RecordIterationFrameReceipt>();
+  const requiredRecordFrameOwners=new Set<string>();
+  const invalidRecordFrameOwners=new Set<string>();
+  let foreignRecordAuthority=false;
+  for(const authority of options.bindingVersions?.recordIterationSourceAuthority??[]){
+    const foreign=elementsById.get(authority.ownerElementId)?.type!=="forGroup";
+    if(foreign)foreignRecordAuthority=true;
+    if(foreign||recordFrameAuthorityByOwner.has(authority.ownerElementId))invalidRecordFrameOwners.add(authority.ownerElementId);
+    recordFrameAuthorityByOwner.set(authority.ownerElementId,authority);
+  }
+  if(recordFrameAuthorityByOwner.size||elements.some(element=>element.type==="forGroup"&&(element.recordIterationFrame||element.iterationElementValueType?.kind==="record"||element.iterationElementValueType?.kind==="optional"&&element.iterationElementValueType.valueType.kind==="record"))){
+    const values=options.scalarProgram?.collectionValues??[];
+    const sourceIndex=createRecordIterationSourceIndex(values);
+    const resolveRecordFrame=createRecordIterationFrameResolver(values);
+    const resolveMemberSources=createRecordIterationMemberSourceResolver(values);
+    for(const element of elements){
+      if(element.type!=="forGroup")continue;
+      const authority=recordFrameAuthorityByOwner.get(element.id),receipt=element.recordIterationFrame;
+      const type=element.iterationElementValueType;
+      const nominal=type?.kind==="optional"?type.valueType:type;
+      const owner=options.forGroupMutationOwnerByElementId?.get(element.id)??options.moduleForGroupExecutionOwnerByElementId?.get(element.id);
+      const bindingId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
+      const derived=element.iterationSourceValueId&&element.iterationSource&&element.iterationSourceOrder!==undefined&&nominal?.kind==="record"&&nominal.identity&&!element.iterationRecordProjection?.optionalMemberValueIds
+        ?resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,bindingId,nominal.identity,!!element.iterationRecordProjection,type?.kind==="optional")
+        :null;
+      const required=!!authority||!!receipt||!!derived||!!(element.iterationSourceValueId&&nominal?.kind==="record"&&nominal.identity&&(sourceIndex.duplicate||sourceIndex.requiresFrame(element.iterationSourceValueId,nominal.identity)));
+      if(!required)continue;
+      requiredRecordFrameOwners.add(element.id);
+      if(derived&&authority&&receipt&&!sourceIndex.duplicate&&!invalidRecordFrameOwners.has(element.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(element.id,element.iterationSource!,derived,resolveMemberSources(derived.memberValueIds)))&&JSON.stringify(derived)===JSON.stringify(receipt)){
+        validatedRecordFrames.set(element.id,derived);
+      }else invalidRecordFrameOwners.add(element.id);
+    }
+  }
+  if(invalidRecordFrameOwners.size)for(const id of invalidRecordFrameOwners){
+    const owner=elementsById.get(id)??elements.find(element=>element.type==="forGroup")??elements[0];
+    if(owner)errors.push(geometryError(owner,"Record反復の参照元を確認できません。"));
+    else errors.push({elementId:id,elementName:"Record反復",missingDependencyId:id,message:"Record反復の参照元を確認できません。"});
+  }
   const geometryRuntime = {
     actualReads,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
@@ -3171,6 +3213,7 @@ export const evaluateElements = (
         actualReads ? actualReads.member(memberReads[index] ??= new Map(), binding, evaluate) : evaluate();
       let iterationValueOverrides: readonly ScalarEvaluation[] | undefined;
       let iterationRecordFieldOverrides: readonly ReadonlyMap<BindingId, ScalarEvaluation>[] | undefined;
+      let actualRecordFrame:RecordIterationFrameReceipt|null=null;
       let readOptionalRecordFields: ((index: number) => ReadonlyMap<BindingId, ScalarEvaluation>) | undefined;
       let iterationGeometryMembersForLoop: readonly (Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "geometryValueMap" }> | undefined)[] | undefined;
       let optionalGeometryMembersForLoop: import("@nuinuicad/nui-language").OptionalGeometryIterationSource | undefined;
@@ -3235,7 +3278,18 @@ export const evaluateElements = (
         const recordCollection = moduleRecordValueId
           ? collections?.find(candidate => candidate.valueId === moduleRecordValueId)
           : collection;
-        const optionalIds = recordProjection?.optionalMemberValueIds;
+        const frameOwnerId=(sourceElement??forGroupElement).id;
+        const requiresCanonicalFrame=requiredRecordFrameOwners.has(frameOwnerId)||!!forGroupElement.recordIterationFrame;
+        if(requiresCanonicalFrame){
+          const derived=validatedRecordFrames.get(frameOwnerId);
+          if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId)&&derived&&derived.memberValueIds.length===length)actualRecordFrame=derived;
+          if(!actualRecordFrame){
+            if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId))errors.push(geometryError(element,"Record反復の参照元を確認できません。"));
+            return;
+          }
+        }
+        const frameMembers=actualRecordFrame?.memberValueIds;
+        const optionalIds = requiresCanonicalFrame?(iterationType.kind==="optional"?frameMembers:undefined):recordProjection?.optionalMemberValueIds;
         if (recordProjection && optionalIds && optionalIds.length === length) {
           readOptionalRecordFields = index => new Map(recordProjection.fields.map(field => {
             const memberValueId = optionalIds[index];
@@ -3248,9 +3302,10 @@ export const evaluateElements = (
               }, optionalType, sourceOrder) : undefined);
             return [field.bindingId, result ?? unavailableScalarBinding()];
           }));
-        } else if (recordCollection?.kind === "literal" && resolveCollectionRecordField) {
+        } else if ((!requiresCanonicalFrame||actualRecordFrame)&&recordCollection?.kind === "literal" && resolveCollectionRecordField) {
           const recordMembers = iterationValues.map((index) => {
             const member = recordCollection.members[index];
+            if(recordProjection&&actualRecordFrame&&member?.kind==="recordReference")return new Map(recordProjection.fields.map(field=>[field.bindingId,resolveMember(index,field.bindingId,()=>resolveCollectionRecordField(forGroupElement.iterationSourceValueId!,index,field,sourceOrder))] as const));
             if (!member || member.kind !== "record") return new Map<BindingId, ScalarEvaluation>();
             if (moduleRecordValueId && recordProjection) {
               return new Map(recordProjection.fields.map(field => [field.bindingId, resolveMember(index, field.bindingId, () => resolveCollectionRecordField(
@@ -3463,11 +3518,13 @@ export const evaluateElements = (
               position.kind === "literal" && position.type.kind === "number" && position.value.kind === "number" &&
               position.value.value === ordinal);
         });
-      const wholeRecord = moduleWholeRecord ?? (rootWholeRecord || undefined);
-      const wholeRecordMembers = wholeRecord && (() => {
-        const nodes = new Map(options.scalarProgram?.collectionValues?.map(node => [node.valueId, node]));
-        return wholeRecord.memberValueIds.map((memberId, ordinal) => {
-          const statementId = inlineRecordCollectionMemberId(wholeRecord.sourceStatementId, 0, ordinal);
+      const legacyWholeRecord = moduleWholeRecord ?? (rootWholeRecord || undefined);
+      const nodes = new Map(options.scalarProgram?.collectionValues?.map(node=>[node.valueId,node]));
+      const canonicalMembers=actualRecordFrame?.memberValueIds;
+      const canonicalAliasId=actualRecordFrame?.binderValueId;
+      const legacyMembers = legacyWholeRecord && (() => {
+        return legacyWholeRecord.memberValueIds.map((memberId, ordinal) => {
+          const statementId = inlineRecordCollectionMemberId(legacyWholeRecord.sourceStatementId, 0, ordinal);
           if (memberId !== recordValueCollectionIdFor(moduleWholeRecord?.instancePath ?? [], statementId)) return undefined;
           const member = nodes.get(memberId);
           if (rootWholeRecord && (member?.kind === "none") !== rootWholeRecord.explicitNoneOrdinals.includes(ordinal)) return undefined;
@@ -3475,24 +3532,26 @@ export const evaluateElements = (
           const seed = nodes.get(seedId);
           if (member?.kind === "none") return seed === undefined ? memberId : undefined;
           if (member?.kind !== "recordMap" || member.sourceValueId !== seedId ||
-              member.sourceTypeIdentity !== wholeRecord.typeIdentity || member.resultTypeIdentity !== wholeRecord.typeIdentity ||
+              member.sourceTypeIdentity !== legacyWholeRecord.typeIdentity || member.resultTypeIdentity !== legacyWholeRecord.typeIdentity ||
               member.binderFields.length !== 0 || seed?.kind !== "literal" || seed.members.length !== 1) return undefined;
           const record = seed.members[0];
-          return record?.kind === "record" && record.typeIdentity === wholeRecord.typeIdentity &&
+          return record?.kind === "record" && record.typeIdentity === legacyWholeRecord.typeIdentity &&
             record.fields.length === 0 ? memberId : undefined;
         });
       })();
+      const wholeRecordAliasId = canonicalAliasId ?? legacyWholeRecord?.aliasValueId;
+      const wholeRecordMembers = canonicalMembers ?? legacyMembers;
       const rangeBindings = rangeRead ? new Map([[`binding:${iterationBindingId}`, rangeRead]]) : undefined;
       const installIterationBindings = (ordinal: number): void => {
         actualReads?.bindMembers(rangeBindings ?? memberReads[ordinal]);
-        if (!wholeRecord) return;
-        activeIterationRecordValues.delete(wholeRecord.aliasValueId);
+        if (!wholeRecordAliasId) return;
+        activeIterationRecordValues.delete(wholeRecordAliasId);
         const member = wholeRecordMembers?.[ordinal];
-        if (member !== undefined) activeIterationRecordValues.set(wholeRecord.aliasValueId, member);
+        if (member !== undefined) activeIterationRecordValues.set(wholeRecordAliasId, member);
       };
       const withIterationRecord = <T>(run: () => T): T => {
         try { return run(); }
-        finally { if (wholeRecord) activeIterationRecordValues.delete(wholeRecord.aliasValueId); }
+        finally { if (wholeRecordAliasId) activeIterationRecordValues.delete(wholeRecordAliasId); }
       };
       const immutableForGroupPlan = options.bindingVersions?.immutableForGroups?.get(
         mutationOwner?.ownerStatementId ?? (sourceElement ?? element).id

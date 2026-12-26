@@ -926,7 +926,7 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       ["noncanonical descriptor ID", ({ field }) => { Object.assign(field, { bindingId: "made-up" }); }, /noncanonical bindingId/],
       ["malformed path", ({ field }) => { Object.assign(field, { fieldPath: [] }); }, /fieldPath must not be empty/],
       ["duplicate descriptor", ({ fp, field }) => { Object.assign(fp, { fields: [field, field] }); }, /duplicate or noncanonical bindingId/],
-      ["different nominal source", ({ first, second }) => { Object.assign(first, { iterationSourceValueId: second.iterationSourceValueId }); }, /different nominal type/],
+      ["different nominal source", ({ first, second }) => { Object.assign(first, { iterationSourceValueId: second.iterationSourceValueId }); }, /different nominal type|canonical Record projection requires nominal source members/],
       ["different nominal field", ({ field, sp }) => { Object.assign(field, { fieldPath: sp.fields[0]!.fieldPath }); }, /nominal owner or leaf/],
       ["wrong owner", ({ first, sp }) => { Object.assign(first, { iterationRecordProjection: { ...sp, typeIdentity: first.iterationRecordProjection!.typeIdentity } }); }, /nominal owner or leaf/],
       ["wrong descriptor type", ({ field }) => { Object.assign(field, { type: { kind: "string" } }); }, /unique typed member field/],
@@ -1305,11 +1305,11 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     }
 
     const wrongBinder = structuredClone(original);
-    const presentId = live.iterationRecordProjection.optionalMemberValueIds?.[0];
+    const presentId = live.type==="forGroup"?live.recordIterationFrame?.memberValueIds[0]:undefined;
     const member = wrongBinder.bindingVersions?.collectionValues?.find(value => value.valueId === presentId);
     if (member?.kind !== "recordMap") throw new Error("missing canonical present Record constructor");
     Object.assign(member, { binderId: "unrelated-record-map-binder" });
-    await expect(rustStdio!.evaluateInput(wrongBinder)).rejects.toThrow(/optional Record iteration singleton/);
+    await expect(rustStdio!.evaluateInput(wrongBinder)).rejects.toThrow(/Record iteration frame.*compiled owner or members/);
 
     for (const defect of ["missing", "duplicate-owner", "unused-owner", "duplicate-field"] as const) {
       const forged = structuredClone(original);
@@ -1321,7 +1321,7 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
         ...proof.owners, { ...proof.owners[0], ownerId: "unused-loop-owner" }
       ] });
       if (defect === "duplicate-field") Object.assign(proof.schemas[0]!, { requiredNumericFields: [0, 0] });
-      await expect(rustStdio!.evaluateInput(forged), defect).rejects.toThrow(/optional Record iteration/);
+      await expect(rustStdio!.evaluateInput(forged), defect).rejects.toThrow(/optional Record iteration|canonical optional Record projection/);
     }
   });
 
@@ -1341,14 +1341,16 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       const wire = structuredClone(original);
       const [loop, sibling] = wire.elements.filter(element => element.type === "forGroup");
       const projection = loop?.iterationRecordProjection;
-      const ids = [...(projection?.optionalMemberValueIds ?? [])];
+      const frame=loop?.type==="forGroup"?loop.recordIterationFrame:undefined;
+      const siblingFrame=sibling?.type==="forGroup"?sibling.recordIterationFrame:undefined;
+      const ids=[...(frame?.memberValueIds??[])];
       const foreign = sibling?.iterationRecordProjection;
-      if (!loop || !projection || !foreign || ids.length !== 2) throw new Error("missing two real projected sources");
-      if (item === "short-list") Object.assign(projection, { optionalMemberValueIds: ids.slice(0, 1) });
-      if (item === "swapped") Object.assign(projection, { optionalMemberValueIds: [...ids].reverse() });
-      if (item === "duplicate") Object.assign(projection, { optionalMemberValueIds: [ids[0], ids[0]] });
+      if (!loop || !projection || !foreign || !frame || !siblingFrame || ids.length !== 2) throw new Error("missing two real projected sources");
+      if (item === "short-list") Object.assign(frame, { memberValueIds: ids.slice(0, 1) });
+      if (item === "swapped") Object.assign(frame, { memberValueIds: [...ids].reverse() });
+      if (item === "duplicate") Object.assign(frame, { memberValueIds: [ids[0], ids[0]] });
       if (item === "wrong-source") Object.assign(loop, { iterationSourceValueId: sibling.iterationSourceValueId });
-      if (item === "foreign-singleton") Object.assign(projection, { optionalMemberValueIds: [foreign.optionalMemberValueIds?.[0], ids[1]] });
+      if (item === "foreign-singleton") Object.assign(frame, { memberValueIds: [siblingFrame.memberValueIds[0], ids[1]] });
       if (item === "missing-singleton") Object.assign(wire.bindingVersions!, {
         collectionValues: wire.bindingVersions?.collectionValues?.filter(value => value.valueId !== ids[1])
       });
@@ -1371,7 +1373,7 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       }
       await expect(rustStdio!.evaluateInput(wire), item).rejects.toThrow(
         item === "sibling-binding" || item === "non-direct-coalesce"
-          ? /invalid type or inactive owner/ : /record iteration|Record iteration/
+          ? /invalid type or inactive owner/ : /record iteration|Record iteration|canonical (?:optional )?Record projection|record reference member/i
       );
     }
   });
