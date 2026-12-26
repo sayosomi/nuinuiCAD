@@ -66,6 +66,7 @@ export type EvaluateDocumentInput = {
   scalarProgram?: EvaluateElementsOptions["scalarProgram"];
   scalarExpressionPayload?: {
     numericBindings: readonly NumericBindingRuntimeEntry[];
+    geometryCarryPropertyReads?: TypedDependencyGraph["geometryCarryPropertyReads"];
     conditionalDependencyGraph?: Pick<TypedDependencyGraph, "edges"> & { moduleDemand?: ModuleDemandWire & { ordinaryBindingIds: readonly string[]; queryEndpointIds?: readonly string[] } };
   };
   bindingVersions?: RustBindingMutationPayload;
@@ -227,6 +228,7 @@ export const buildRustEvaluationInput = (
       ? {
           scalarExpressionPayload: {
             numericBindings: options.numericBindingEntries ?? [],
+            ...(options.typedDependencyGraph?.geometryCarryPropertyReads?.length ? { geometryCarryPropertyReads: options.typedDependencyGraph.geometryCarryPropertyReads } : {}),
             ...(options.typedDependencyGraph
               ? { conditionalDependencyGraph: { edges: moduleDemand
                   ? [...options.typedDependencyGraph.edges,...(options.typedDependencyGraph.temporalCarryDemandEdges??[])].map(edge=>({

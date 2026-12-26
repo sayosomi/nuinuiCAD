@@ -438,6 +438,7 @@ fn collection_length_only_bypasses_drawable_provenance_for_exact_ordered_shape()
             collection_length: length,
             geometry_value_occurrence: None,
             geometry_value_binder_id: binder.map(str::to_owned),
+            geometry_carry: false,
             geometry_value_point_key: None,
             for_group_template_element_id: None,
             for_group_target_source_order: None,

@@ -538,10 +538,20 @@ pub(crate) fn decode_geometry_property<'a>(
             }))
         }
     };
-    let geometry_value_binder_id = match object
+    let carry_binding = object
+        .get("geometryCarryBindingId")
+        .filter(|value| !value.is_null());
+    let iteration_binding = object
         .get("geometryValueBinderId")
-        .or_else(|| object.get("geometryCarryBindingId"))
-    {
+        .filter(|value| !value.is_null());
+    if carry_binding.is_some() && iteration_binding.is_some() {
+        return Err(issue(
+            Code::InvalidFieldType,
+            "geometryProperty cannot name both an iteration and a carry binding",
+        ));
+    }
+    let geometry_carry = carry_binding.is_some();
+    let geometry_value_binder_id = match iteration_binding.or(carry_binding) {
         None | Some(Value::Null) => None,
         Some(value) => Some(
             value
@@ -567,10 +577,21 @@ pub(crate) fn decode_geometry_property<'a>(
         })?
         .to_owned();
     let stage_path = decode_stage_path(object.get("stagePath"), "geometryProperty node stagePath")?;
-    let geometry_value_point_key = match object
+    let value_point_key = object
         .get("geometryValuePointKey")
-        .or_else(|| object.get("geometryCarryPointKey"))
+        .filter(|value| !value.is_null());
+    let carry_point_key = object
+        .get("geometryCarryPointKey")
+        .filter(|value| !value.is_null());
+    if (geometry_carry && value_point_key.is_some())
+        || (!geometry_carry && carry_point_key.is_some())
     {
+        return Err(issue(
+            Code::InvalidFieldType,
+            "geometryProperty point selector does not match its binding kind",
+        ));
+    }
+    let geometry_value_point_key = match value_point_key.or(carry_point_key) {
         None | Some(Value::Null) => None,
         Some(value) => Some(
             value
@@ -850,6 +871,7 @@ pub(crate) fn decode_geometry_property<'a>(
             collection_length,
             geometry_value_occurrence,
             geometry_value_binder_id,
+            geometry_carry,
             geometry_value_point_key,
             for_group_target_source_order: for_group_template_element_id
                 .as_ref()
