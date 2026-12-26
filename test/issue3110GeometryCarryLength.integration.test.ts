@@ -62,7 +62,7 @@ describe("#3110 geometry collection carry length from canonical snapshot", () =>
     });
   }
   for(const parameterKind of ["init","next","both"] as const)for(const direct of [true,false])it(`local Module parameter as ${parameterKind}, direct=${direct}`,async()=>{
-    const fixture=fixtureFromSource(["nui 1","module Scan(xs:point[]){",...parameterCarryBody(parameterKind,direct),"}",
+    const fixture=fixtureFromSource(["nui 1","const xs:point[]=[(1,0),(2,0),(3,0),(4,0)]","module Scan(xs:point[]){",...parameterCarryBody(parameterKind,direct),"}",
       "const first:point[]=[(1,2)]","const second:point[]=[(3,4),(5,6)]",
       "instance A=Scan(xs:first)","instance B=Scan(xs:second)"].join("\n"),true,true),opts=optionsFor(fixture);
     for(const payload of [evaluateElementsReferencePayload(fixture.elements,opts),await rust.evaluate(fixture.elements,opts)]){
@@ -70,9 +70,19 @@ describe("#3110 geometry collection carry length from canonical snapshot", () =>
       expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual([[1,0],[2,0]]);
     }
   });
+  it("nearer namespace collection shadows the Module parameter, not the outer declaration",async()=>{
+    const fixture=fixtureFromSource(["nui 1","const xs:point[]=[(1,0),(2,0),(3,0),(4,0)]","module Scan(xs:point[]){",
+      "namespace Local {","const xs:point[]=[(1,0),(2,0),(3,0)]",
+      ...parameterCarryBody("both",true),"}","}",
+      "const first:point[]=[(1,2)]","instance A=Scan(xs:first)"].join("\n"),true,true),opts=optionsFor(fixture);
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,opts),await rust.evaluate(fixture.elements,opts)]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual([[3,0]]);
+    }
+  });
   for(const sourceKind of ["local","init","next","both"] as const)for(const direct of [true,false])it(`saved Module instances use distinct final collection lengths (${sourceKind}, direct=${direct})`,async()=>{
     const body=sourceKind==="local"?lengthProgram("if(flag){[(4,2)]}else{[(5,2),(8,3)]}",direct):parameterCarryBody(sourceKind,direct);
-    const library=["nui 1",sourceKind==="local"?"export module Scan(flag:boolean){":"export module Scan(xs:point[]){",...body,"}"].join("\n");
+    const library=["nui 1","const xs:point[]=[(1,0),(2,0),(3,0),(4,0)]",sourceKind==="local"?"export module Scan(flag:boolean){":"export module Scan(xs:point[]){",...body,"}"].join("\n");
     const rootText=["nui 1",'import "./provider.nui" as lib',...(sourceKind==="local"?["instance A=lib::Scan(flag:true)","instance B=lib::Scan(flag:false)"]:[
       "const first:point[]=[(1,2)]","const second:point[]=[(3,4),(5,6)]","instance A=lib::Scan(xs:first)","instance B=lib::Scan(xs:second)"
     ])].join("\n");
