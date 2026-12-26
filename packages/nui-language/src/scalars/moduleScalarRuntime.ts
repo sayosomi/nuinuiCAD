@@ -125,7 +125,7 @@ import type { GenericArrayValueSemantic, GeometryArraySemanticAnalysis } from ".
 import { immutableCarryCollectionValueId } from "./immutableCarryIdentity";
 import { scanScalarSourceLiteral } from "./literalScanner";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import { optionalMatchBinderId } from "./optionalMatchBinder";
+import { optionalMatchBinderId, optionalMatchProjectionBinderId } from "./optionalMatchBinder";
 import { eagerDirectPathDistanceRecipeDependencies, geometryPropertiesIn } from "./typedDependencyGraph";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
 import { resolveSourceLexicalPath, sourceDeclaredValueTypeForDeclaration, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
@@ -4663,7 +4663,7 @@ export const compileModuleScalarRuntime = ({
           const arms = value.arms.map(arm => {
             const armId = `${id}:arm:${arm.label}`;
             appendValue(arm.value, armId, current, seen);
-            return { label: arm.label, valueId: armId, ...(arm.binderId ? { binderId: arm.binderId } : {}) };
+            return { label: arm.label, valueId: armId, binderId: optionalMatchProjectionBinderId(value.span, arm) };
           });
           if (value.scrutinee) {
             const scrutinee = optionalCollectionMatchPresenceProjection(lowerCollectionScalar(value.scrutinee, current ?? undefined));
@@ -5601,7 +5601,7 @@ export const compileModuleScalarRuntime = ({
         for (const arm of value.arms) {
           const armValueId = `${valueId}:arm:${arm.label}`;
           appendConditional(arm.value, armValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition, capturedMatchBinderIds);
-          arms.push({ label: arm.label, valueId: armValueId, ...(arm.binderId ? { binderId: arm.binderId } : {}) });
+          arms.push({ label: arm.label, valueId: armValueId, binderId: optionalMatchProjectionBinderId(value.span, arm) });
         }
         if (!value.scrutinee) return;
         const loweredScrutinee = lowerExpression(
@@ -6124,7 +6124,7 @@ export const compileModuleScalarRuntime = ({
         const arms = value.arms.map((arm) => {
           const armValueId = `${valueId}:arm:${arm.label}`;
           appendRootConditional(arm.value, armValueId, sourceOrder, capturedMatchBinderIds);
-          return { label: arm.label, valueId: armValueId, ...(arm.binderId ? { binderId: arm.binderId } : {}) };
+          return { label: arm.label, valueId: armValueId, binderId: optionalMatchProjectionBinderId(value.span, arm) };
         });
         if (!value.scrutinee) return;
         const scrutinee = lowerExpression(
@@ -6571,10 +6571,11 @@ export const compileModuleScalarRuntime = ({
         for (const arm of value.arms) {
           const armValueId = `${valueId}:arm:${arm.label}`;
           appendForeignValue(arm.value, armValueId, sourceOrder);
+          const binderId = optionalMatchProjectionBinderId(value.span, arm);
           arms.push({
             label: arm.label,
             valueId: armValueId,
-            ...(arm.binderId ? { binderId: `module-document-collection-binder:${encodeIdentityTuple([String(foreign.documentId), arm.binderId])}` } : {})
+            ...(binderId ? { binderId: `module-document-collection-binder:${encodeIdentityTuple([String(foreign.documentId), binderId])}` } : {})
           });
         }
         if (!value.scrutinee) return;

@@ -1,3 +1,4 @@
+import { optionalMatchProjectionBinderId } from "../scalars/optionalMatchBinder";
 import { projectGeometryCollectionAliases } from "./geometryCollectionAliasProjection";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
@@ -3785,13 +3786,14 @@ const compileDslDocumentCore = (
             values.push({ valueId: arm.binderId, kind: "alias", targetValueId: collectionMatchSourceValueId });
             registeredOptionalCollectionBinderIds.add(arm.binderId);
           }
+          const projectionBinderId = optionalMatchProjectionBinderId(collectionValue.span, arm);
           return {
             label: arm.label,
             valueId: armValueId,
             ...(arm.label === "some" && arm.binderId && collectionMatchSourceValueId
               ? { collectionBinderId: arm.binderId }
-              : arm.label === "some" && arm.binderId && binderType
-                ? { binderId: arm.binderId, binderType }
+              : arm.label === "some" && projectionBinderId && binderType
+                ? { binderId: projectionBinderId, binderType }
                 : {})
           };
         });
