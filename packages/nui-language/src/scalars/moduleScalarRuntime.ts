@@ -128,7 +128,8 @@ import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { optionalMatchBinderId, optionalMatchProjectionBinderId } from "./optionalMatchBinder";
 import { eagerDirectPathDistanceRecipeDependencies, geometryPropertiesIn } from "./typedDependencyGraph";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
-import { resolveSourceLexicalPath, sourceDeclaredValueTypeForDeclaration, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
+import { sourceDeclaredValueTypeForDeclaration, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
+import { resolveModuleLexicalPath } from "../dsl/moduleLexicalResolution";
 import { stylePaintIdentity } from "../dsl/dslModuleStyleParameterResolution";
 
 const optionalCollectionMatchBinderType = (
@@ -4006,6 +4007,26 @@ export const compileModuleScalarRuntime = ({
   const requiredModuleRecordCallers = new Map<string, ModuleRequiredRecordCallerAuthority>();
   const authoredLiteralIds = new Set(documentScalarProgram?.collectionValues?.flatMap(node =>
     node.kind === "literal" ? [node.valueId] : []) ?? []);
+  // Share the canonical lexical path resolver between the collection execution
+  // plan and record consumer authority. Parameters compete with declarations
+  // in the defining document, not in the caller or by a raw name comparison.
+  const moduleIterationSourceLookup = (context: InstanceContext, statementIndex: number, rawSource: string) => {
+    const namespace = sourceNamespaceForContext(context);
+    const reference = parseDslSourceReference(rawSource);
+    if (!namespace || reference.kind !== "valid" || reference.reference.occurrenceIndex !== null) return null;
+    const sourceIds = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.statementIdByStatementIndex ?? stableStatementIdByIndex;
+    return resolveModuleLexicalPath({
+      sourceNamespace: namespace,
+      stableStatementIdByIndex: sourceIds,
+      parameterOverlays: [{
+        bodyScopeId: context.definition.bodyScopeId,
+        value: context.definition,
+        parameters: context.definition.parameters.map(parameter => ({
+          index: parameter.parameterIndex, name: parameter.name, value: parameter
+        }))
+      }]
+    }, statementIndex, reference.reference.path);
+  };
   const optionalModuleRecordCallers = new Map<string, ModuleOptionalRecordCallerAuthority>();
   const optionalModuleRecordConsumerOwners = new Map<ElementId, ElementId>();
   const moduleRecordSeeds: BindingSeed[] = [];
@@ -4035,8 +4056,8 @@ export const compileModuleScalarRuntime = ({
             consumer?.enclosing?.statementIndex !== loopBody.statementIndex ||
             loop.enclosing?.statementIndex !== context.definition.statementIndex || !loop.forSource ||
             target.record.binderId !== `binding:iteration:${loopBody.statementId}`) continue;
-        const parameter = context.definition.parameters.find(param => param.name === loop.forSource &&
-          param.definitionStatementId === context.definition.statementId);
+        const sourceLookup = moduleIterationSourceLookup(context, loopBody.statementIndex, loop.forSource);
+        const parameter = sourceLookup?.kind === "parameter" ? sourceLookup.parameter.value : undefined;
         const value = context.instance.parameterBindings.find(binding => binding.parameterIndex === parameter?.parameterIndex)?.value;
         const source = value?.kind === "collection"
           ? sourceNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(value.targetValueId) : undefined;
@@ -10428,11 +10449,10 @@ export const compileModuleScalarRuntime = ({
     if (!body || !moduleBodyStatementIsReachable(context, body)) continue;
     if (entry.statement.kind !== "element" || entry.statement.type !== "forGroup" || !entry.statement.forSource) continue;
 
-    const parsedSource = parseDslSourceReference(entry.statement.forSource);
-    if (parsedSource.kind !== "valid") continue;
     const sourceNamespace = sourceNamespaceForContext(context);
     if (!sourceNamespace) continue;
-    const lookup = resolveSourceLexicalPath(sourceNamespace, entry.sourceStatementIndex, parsedSource.reference.path);
+    const lookup = moduleIterationSourceLookup(context, entry.sourceStatementIndex, entry.statement.forSource);
+    if (!lookup) continue;
     let valueType: DslValueType | null;
     let sourceValueId: string;
     let sourceStatementIndex: number;
@@ -10444,16 +10464,9 @@ export const compileModuleScalarRuntime = ({
         ? immutableCarryCollectionValueId(`binding:${declaration.statementId}`)
         : declaration.statementId;
       sourceStatementIndex = declaration.statementIndex;
-    } else if (
-      lookup.kind === "undefined" &&
-      !parsedSource.reference.path.absolute &&
-      parsedSource.reference.path.segments.length === 1
-    ) {
-      const parameter = context.definition.parameters.find((candidate) =>
-        candidate.definitionStatementId === context.definition.statementId &&
-        candidate.name === parsedSource.reference.path.segments[0]
-      );
-      if (!parameter || !isDslArrayValueType(parameter.valueType)) continue;
+    } else if (lookup.kind === "parameter") {
+      const parameter = lookup.parameter.value;
+      if (!isDslArrayValueType(parameter.valueType)) continue;
       const parameterCollectionType = sourceNamespace.geometryArraySemanticAnalysis?.genericModuleParametersBySlot.get(
         `${parameter.definitionStatementId}:${parameter.parameterIndex}`
       )?.valueType;
