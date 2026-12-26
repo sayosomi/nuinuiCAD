@@ -12,3 +12,10 @@ it("#3136 outside comments, full stale snapshot, and comment-only line cannot se
  for(const marker of ["before","misleading","after","// end"]){const result=queryDslReferencePickTargetResolution({...current,position:text.indexOf(marker)+2});expect(result.kind==="target"&&result.target.multiplicity==="multiple",marker).toBe(false);}
  expect(queryDslReferencePickTargetResolution({...current,position:text.indexOf("出発"),source:{normalizedSource:text,sourceRevision:2}})).toEqual({kind:"none"});
 });
+
+it.each([false,true])("#3136 preceding block trivia is skipped but duplicate argument ownership is rejected (drawable=%s)",drawable=>{
+ const text=(drawable?raw.replace("const Result: path = polyline","line Result = polyline"):raw).replace("P, // 出発","P, /* before */ // 出発"),current=state(text);expect(current.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+ const expected=queryDslReferencePickTargetResolution({...current,position:text.indexOf("[")});const start=text.indexOf("// 出発"),end=text.indexOf("\n",start);for(let position=start;position<=end;position++)expect(queryDslReferencePickTargetResolution({...current,position})).toEqual(expected);
+ const duplicate=text.replace("  closed: false","  points: [P,Q],\n  closed: false"),other=state(duplicate);expect(other.compiled.diagnostics.some(d=>d.code==="construction-argument-duplicate")).toBe(true);
+ const comment=duplicate.indexOf("// 出発"),stop=duplicate.indexOf("\n",comment);for(let position=comment;position<=stop;position++){const result=queryDslReferencePickTargetResolution({...other,position});expect(result.kind==="target"&&result.target.multiplicity==="multiple").toBe(false);}
+});

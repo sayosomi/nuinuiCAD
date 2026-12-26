@@ -2088,11 +2088,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
     },undefined,{nativeTransition:true});
   },60000);
 
-  it.each(["出発","折り返し","帰着","first slash","line end"])("#3136 registered pure polyline comment caret %s opens the same ordered array",async marker=>{
-    const old="[\n    P, // 出発\n    Q, // 折り返し\n    ::P, // 帰着\n  ]";
+  it.each(["出発","折り返し","帰着","first slash","line end","block before"])("#3136 registered pure polyline comment caret %s opens the same ordered array",async marker=>{
+    const old="[\n    P, "+(marker==="block before"?"/* before */ ":"")+"// 出発\n    Q, // 折り返し\n    ::P, // 帰着\n  ]";
     const replacement="[\n    ::P, // 帰着\n    Q, // 折り返し\n    P, // 出発\n  ]";
     const raw=["nui 1","point P = coordinate(x: 0, y: 0)","point Q = coordinate(x: 10, y: 5)","const Result: path = polyline(","  points: "+old+",","  closed: false",")","path Out = from(source: Result)"].join("\n");
-    const offset=marker==="first slash"?raw.indexOf("// 出発"):marker==="line end"?raw.indexOf("\n",raw.indexOf("帰着")):raw.indexOf(marker);
+    const offset=marker==="first slash"?raw.indexOf("// 出発"):marker==="line end"?raw.indexOf("\n",raw.indexOf("帰着")):marker==="block before"?raw.indexOf("出発"):raw.indexOf(marker);
     await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
       const idle=pickListenerCount(),req=await runAndWaitForPickStart();expect(req.mode).toBe("target-bound");expect(req.targetProof?.range).toEqual(proof);const graph=req.graphSnapshot;if(!graph)throw Error("Missing #3136 exact array Pick");
       const session={...graph.session,request:req},rows=session.draft.occurrenceDraft.rows;
