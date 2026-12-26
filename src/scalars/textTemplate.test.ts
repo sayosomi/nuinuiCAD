@@ -492,3 +492,23 @@ describe("compileTextTemplates: runs without any typed declaration in the docume
   });
 
 });
+
+it.each(["\n","\r\n"])("#2924 raw scanner preserves hole ranges without inserting source breaks %j",separator=>{
+  const source=['"A\\n ${','  Width + Height','} B"'].join(separator);
+  const result=scanTextTemplateLiteral(source,fullSpan(source));
+  expect(result.kind).toBe("string");
+  if(result.kind!=="string")return;
+  expect(result.segments).toHaveLength(3);
+  expect(result.segments[0]).toMatchObject({kind:"literal",cooked:"A\n "});
+  const hole=result.segments[1]!;
+  if(hole.kind!=="hole")throw Error("Expected typed hole");
+  expect(source.slice(hole.contentSpan.start,hole.contentSpan.end)).toBe(separator+"  Width + Height"+separator);
+  expect(result.segments[2]).toMatchObject({kind:"literal",cooked:" B"});
+  const ordinary='"A'+separator+'B"';
+  expect(scanTextTemplateLiteral(ordinary,fullSpan(ordinary))).toMatchObject({kind:"error",issueCode:"physical-newline-in-string"});
+});
+
+it.each(["\n","\r\n"])("#2924 rejects physical newline inside scalar literal in a hole %j",separator=>{
+  const source="\"${'A"+separator+"B'}\"";
+  expect(scanTextTemplateLiteral(source,fullSpan(source))).toMatchObject({kind:"error",issueCode:"physical-newline-in-string"});
+});

@@ -2571,8 +2571,13 @@ direct quoted fragment is a text template. Other operands must produce a
 `string` and retain ordinary expression precedence and evaluation. For
 example, `fallback ?? "A" + "B"` is `fallback ?? ("A" + "B")`, not
 `(fallback ?? "A") + "B"`. Break long source
-expressions between operands, not inside quotes. Source line breaks,
-indentation, and `+` insert no displayed characters; use `\n` in a literal
+expressions between operands or within a text interpolation hole. Physical
+source newlines are permitted **only within** the typed expression between
+`${` and `}` of a label text template; opening, closing, operator, and
+parenthesized expression boundaries all use ordinary expression whitespace.
+Literal text outside a hole (including ordinary non-template strings) still
+cannot contain physical newlines. Source line breaks inside holes, indentation,
+and `+` insert no displayed characters; use `\n` or `\r` in a literal
 to display a line break. For example:
 
 ```text

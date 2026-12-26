@@ -1030,6 +1030,9 @@ export type ResolvedModuleParameterBinding = {
   /** Binding lifecycle only; optionality is carried by `parameterValueType`. */
   state: "supplied" | "omitted" | "defaulted";
   value: ModuleArgumentSemantic | null;
+  /** Source-only resolved named geometry members of an existing geometry
+   * literal argument; the runtime uses its unchanged argument carrier. */
+  sourceGeometryCollectionReferences?: readonly ModuleGeometryReferenceSemantic[];
 };
 
 type ResolvedModuleExportBase = {
