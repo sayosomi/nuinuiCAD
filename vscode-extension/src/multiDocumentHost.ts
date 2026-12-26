@@ -542,7 +542,19 @@ type SavedSourceFreshness =
   | { current: true }
   | { current: false; fileUri?: vscode.Uri };
 
+export type ReferenceSearchGap = {
+  file: string;
+  reason: "invalid" | "unreadable" | "unavailable";
+};
+export type ReferenceSearchPartial = {
+  files: readonly ReferenceSearchGap[];
+  workspaceEnumerationFailed: boolean;
+};
+type VscodeReferencesHandled = VscodeMultiDocumentHandled<vscode.Location[]> &
+  { partial?: ReferenceSearchPartial };
+
 type ReverseDiscoveryResult = {
+  partial?: ReferenceSearchPartial;
   rejection?: PublicAliasDiscoveryRejection;
   discovery: MultiDocumentReverseImporterDiscovery;
   indexes: readonly MultiDocumentSemanticOccurrenceIndex[];
@@ -1905,7 +1917,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     position: vscode.Position,
     includeDeclaration: boolean,
     token?: vscode.CancellationToken
-  ): Promise<VscodeMultiDocumentHandled<vscode.Location[]>> {
+  ): Promise<VscodeReferencesHandled> {
     const cancelled = () => token?.isCancellationRequested === true;
     if (cancelled()) return { handled: true, value: [] };
     const query = await this.queryContext(document, position);
@@ -1955,7 +1967,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!query.index.valid) return { handled: true, value: [] };
 
     const reverse: OptionalReverseDiscoveryResult = query.selected.publicIdentity
-      ? await this.discoverReverseImporters(query, query.selected.occurrence.identity, cancelled)
+      ? await this.discoverReverseImporters(query, query.selected.occurrence.identity, cancelled, "references")
       : {
           discovery: undefined,
           indexes: [] as const,
@@ -1965,7 +1977,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         };
     try {
       if (cancelled() || !query.isCurrent() || (query.selected.publicIdentity &&
-        (reverse.discovery?.status !== "complete" || !reverse.isCurrent?.()))) {
+        (!reverse.discovery || reverse.discovery.status === "incomplete" || !reverse.isCurrent?.()))) {
         return { handled: true, value: [] };
       }
       const result = query.compiled?.moduleRuntimeContext
@@ -1982,18 +1994,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         ? [result.declaration, ...result.references]
         : result.references;
       const indexes = [query.index, ...reverse.indexes];
-      return {
-        handled: true,
-        value: locations.flatMap((location) => {
-          const source = this.sourceForLocation(indexes, location.source);
-          return source
-            ? [new vscode.Location(
-                vscode.Uri.parse(String(location.source.documentId)),
-                rangeFor(source.normalizedSource, location.range)
-              )]
-            : [];
-        })
-      };
+      const value: vscode.Location[] = [];
+      for (const location of locations) {
+        const source = this.sourceForLocation(indexes, location.source);
+        if (!source) return { handled: true, value: [] };
+        value.push(new vscode.Location(vscode.Uri.parse(String(location.source.documentId)),
+          rangeFor(source.normalizedSource, location.range)));
+      }
+      if (cancelled() || !query.isCurrent() || (query.selected.publicIdentity && !reverse.isCurrent?.())) {
+        return { handled: true, value: [] };
+      }
+      return { handled: true, value, ...(reverse.partial ? { partial: reverse.partial } : {}) };
     } finally {
       reverse.releaseIdentityAuthorities?.();
     }
@@ -2070,7 +2081,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       ...(publicAlias ? { rejection: { reason: "public-alias-discovery", stage: "changed", file } } : {})
     });
     const reverse: OptionalReverseDiscoveryResult = query.selected.publicIdentity
-      ? await this.discoverReverseImporters(query, query.selected.occurrence.identity, undefined, publicAlias)
+      ? await this.discoverReverseImporters(query, query.selected.occurrence.identity, undefined,
+          publicAlias ? "public-alias-rename" : "complete")
       : {
           discovery: undefined,
           indexes: [] as const,
@@ -5332,8 +5344,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     root: SemanticIndexAuthority,
     identity: DocumentQualifiedSemanticIdentity<string> | null,
     cancelled: () => boolean = () => false,
-    publicAliasRename = false
+    mode: "complete" | "public-alias-rename" | "references" = "complete"
   ): Promise<ReverseDiscoveryResult> {
+    const publicAliasRename = mode === "public-alias-rename";
+    const allowPartial = mode === "references";
+    const files: ReferenceSearchGap[] = [];
+    let workspaceEnumerationFailed = false;
+    const skippedCurrent: (() => boolean)[] = [];
+    const unreadable: { uri: vscode.Uri; isCurrent: () => boolean }[] = [];
     const indexes: MultiDocumentSemanticOccurrenceIndex[] = [];
     const graphs: MultiDocumentImportGraph<unknown>[] = [];
     const compiledByDocument = new Map<DocumentId, CompiledDslDocument>();
@@ -5374,11 +5392,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     };
 
     if (cancelled()) return incomplete();
-    let uris: vscode.Uri[];
+    let uris: vscode.Uri[] = [];
     try {
       uris = await vscode.workspace.findFiles("**/*.nui");
     } catch {
-      return incomplete();
+      if (!allowPartial) return incomplete();
+      workspaceEnumerationFailed = true;
     }
     if (cancelled()) return incomplete();
     const changedOpenDocument = findChangedOpenDocument();
@@ -5396,13 +5415,28 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (state.documentId !== rootId) candidateUris.set(state.documentId, vscode.Uri.parse(state.documentUri));
     }
 
+    if (allowPartial) {
+      for (const { uri } of openDocuments) {
+        const documentId = this.documentIdForUri(uri);
+        if (documentId !== rootId) candidateUris.set(documentId, uri);
+      }
+    }
+    const skip = (uri: vscode.Uri, reason: ReferenceSearchGap["reason"]) => {
+      files.push({ file: uri.fsPath, reason });
+    };
+
     try {
       for (const [documentId, uri] of candidateUris) {
         if (cancelled()) return incomplete();
         const document = this.openDocumentFor(documentId);
         if (document) {
           const state = this.rootByDocumentId.get(documentId);
-          if (!state) return incomplete("unavailable", uri);
+          if (!state) {
+            if (!allowPartial) return incomplete("unavailable", uri);
+            skip(uri, "unavailable");
+            skippedCurrent.push(() => !this.rootByDocumentId.has(documentId));
+            continue;
+          }
           const requestRevision = state.requestRevision;
           if (state.pending) await state.pending;
           if (cancelled() || state.requestRevision !== requestRevision || !root.isCurrent()) {
@@ -5412,10 +5446,25 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           if (search) authorities.push(search);
           if (cancelled() || !search?.isCurrent()) {
             const changed = findChangedOpenDocument();
+            const unavailable = !search && !cancelled() && !changed && root.isCurrent() &&
+              state.requestRevision === requestRevision && !state.pending &&
+              state.diagnosticsStatus === "unavailable" && !state.graph;
+            if (allowPartial && unavailable) {
+              skip(uri, "unavailable");
+              skippedCurrent.push(() => this.rootByDocumentId.get(documentId) === state &&
+                state.requestRevision === requestRevision && !state.pending &&
+                state.diagnosticsStatus === "unavailable" && !state.graph);
+              continue;
+            }
             return changed ? incomplete("changed", changed) : incomplete("unavailable");
           }
-          if (!search.index.valid) return incomplete("invalid", uri,
-            publicAliasRename ? diagnosticFor(search.index, state.compiled) : undefined);
+          if (!search.index.valid) {
+            if (allowPartial) {
+              skip(uri, "invalid");
+              continue;
+            }
+            return incomplete("invalid", uri, publicAliasRename ? diagnosticFor(search.index, state.compiled) : undefined);
+          }
           // File identity discovery needs current import removals as well as hits.
           if (!identity || this.indexMayReferenceIdentity(search.index, identity)) {
             indexes.push(search.index);
@@ -5425,15 +5474,28 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           continue;
         }
 
-        let unreadableSavedRoot: vscode.Uri | undefined;
+        let unreadableSavedRoot: { uri: vscode.Uri; isCurrent: () => boolean } | undefined;
         const built = await this.discoveryIndexForUri(uri, undefined,
-          publicAliasRename ? failedUri => { unreadableSavedRoot = failedUri; } : undefined);
+          publicAliasRename || allowPartial ? (failedUri, isCurrent) => {
+            unreadableSavedRoot = { uri: failedUri, isCurrent };
+          } : undefined);
         if (built) authorities.push(built);
         if (cancelled() || !built?.isCurrent()) {
           const changed = findChangedOpenDocument();
-          return changed ? incomplete("changed", changed) : incomplete("unavailable", unreadableSavedRoot);
+          if (allowPartial && !built && !cancelled() && !changed &&
+              root.isCurrent() && unreadableSavedRoot?.isCurrent()) {
+            skip(uri, "unreadable");
+            unreadable.push(unreadableSavedRoot);
+            skippedCurrent.push(unreadableSavedRoot.isCurrent);
+            continue;
+          }
+          return changed ? incomplete("changed", changed) : incomplete("unavailable", unreadableSavedRoot?.uri);
         }
         if (!built.index.valid) {
+          if (allowPartial) {
+            skip(uri, "invalid");
+            continue;
+          }
           const graph = built.index.graph;
           const artifact = graph.nodes.get(documentId)?.artifact;
           const compiled = built.compiledByDocument.get(documentId);
@@ -5455,8 +5517,23 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }
         }
       }
-      const isCurrent = () => !cancelled() && !findChangedOpenDocument() && authorities.every(authority => authority.isCurrent());
+      const isCurrent = () => !cancelled() && !findChangedOpenDocument() &&
+        authorities.every(authority => authority.isCurrent()) && skippedCurrent.every(current => current());
       if (!isCurrent()) return incomplete("changed", publicAliasRename ? findChangedOpenDocument() : undefined);
+      // An explicitly unreadable saved candidate is a settled gap only
+      // while it remains unreadable and its open/observation authority is
+      // unchanged. A newly readable file requires a fresh search.
+      if (unreadable.length) {
+        const stillUnreadable = await Promise.all(unreadable.map(async entry => {
+          try {
+            await this.readSavedSnapshot(entry.uri);
+            return false;
+          } catch {
+            return entry.isCurrent();
+          }
+        }));
+        if (stillUnreadable.some(current => !current) || !isCurrent()) return incomplete("changed");
+      }
       const freshness = await Promise.all(authorities.map(async (authority): Promise<SavedSourceFreshness> => {
         const graphFreshness = await this.savedGraphFreshness(authority.index.graph, authority.isCurrent);
         if (!graphFreshness.current) return graphFreshness;
@@ -5468,8 +5545,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const stale = freshness.filter(result => !result.current);
       if (stale.length !== 0 || !isCurrent()) return incomplete("changed",
         publicAliasRename ? findChangedOpenDocument() ?? stale.find(result => result.fileUri)?.fileUri : undefined);
+      const partial = allowPartial && (files.length !== 0 || workspaceEnumerationFailed)
+        ? { files, workspaceEnumerationFailed } : undefined;
       return {
-        discovery: { status: "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
+        discovery: { status: partial ? "partial" : "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
+        ...(partial ? { partial } : {}),
         ...(publicAliasRename ? {
           checkAliasSavedAuthority: () => this.checkAliasSavedAuthority(authorities),
           findChangedAliasDiscoveryAuthority: findChangedOpenDocument
@@ -5590,7 +5670,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private async discoveryIndexForUri(
     uri: vscode.Uri,
     savedAuthorityForOpenDocument?: vscode.TextDocument,
-    onSavedRootUnreadable?: (uri: vscode.Uri) => void
+    onSavedRootUnreadable?: (uri: vscode.Uri, isCurrent: () => boolean) => void
   ): Promise<(SemanticIndexAuthority & {
     compiledByDocument: ReadonlyMap<DocumentId, CompiledDslDocument>;
   }) | null> {
@@ -5610,7 +5690,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       try {
         savedRoot = await this.readSavedSnapshot(uri);
       } catch {
-        onSavedRootUnreadable?.(uri);
+        onSavedRootUnreadable?.(uri, rootIsCurrent);
         return null;
       }
       const normalizedSource = savedRoot.normalizedSource;

@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   registerCommand: vi.fn(),
   showErrorMessage: vi.fn(),
   showInformationMessage: vi.fn(),
+  showWarningMessage: vi.fn(),
   showQuickPick: vi.fn(),
   createQuickPick: vi.fn(),
   clipboard: vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined),
@@ -98,6 +99,7 @@ vi.mock("vscode", () => {
       get activeTextEditor() { return mocks.activeEditor; },
       showErrorMessage: mocks.showErrorMessage,
       showInformationMessage: mocks.showInformationMessage,
+      showWarningMessage: mocks.showWarningMessage,
       withProgress: async (_options: unknown, run: (progress: unknown, token: { isCancellationRequested: boolean }) => Promise<unknown>) =>
         run(undefined, { isCancellationRequested: false }),
       showQuickPick: mocks.showQuickPick,
@@ -357,7 +359,7 @@ const latestCurrentPublicationFor = (documentUri: string) => {
 
 afterEach(() => {
   mocks.activeEditor = undefined;
-  for (const mock of [mocks.registerCommand, mocks.showErrorMessage, mocks.showInformationMessage, mocks.showQuickPick, mocks.createQuickPick, mocks.applyEdit, mocks.writeFile]) {
+  for (const mock of [mocks.registerCommand, mocks.showErrorMessage, mocks.showInformationMessage, mocks.showWarningMessage, mocks.showQuickPick, mocks.createQuickPick, mocks.applyEdit, mocks.writeFile]) {
     mock.mockReset();
   }
   mocks.clipboard.mockClear();
@@ -10439,7 +10441,11 @@ it.each([
         ]);
       if (variant === "style") {
         expect(badReads).toBe(4);
-        await expect(host.provideReferences(root, position, true)).resolves.toEqual({ handled: true, value: [] });
+        const references=await host.provideReferences(root,position,true);
+        expect(references).toMatchObject({handled:true,partial:{files:[{file:"/workspace/bad.nui",reason:"invalid"}],workspaceEnumerationFailed:false}});
+        expect(handledValue(references)?.map(value=>[value.uri.fsPath,value.range.start.line,value.range.start.character,value.range.end.character]).sort()).toEqual([
+          ["/workspace/direct.nui",3,25,28],["/workspace/indirect.nui",3,25,28],["/workspace/lib.nui",3,11,14]
+        ]);
       }
     } else {
       const message = {
@@ -10480,3 +10486,89 @@ it.each([
     host.dispose();
   }
 });
+
+
+it.each(["complete","broken-first","broken-middle","broken-last","unreadable","dirty-invalid","enumeration","partial-zero","cancel","stale","unreadable-recovered","saved-drift","invalid-drift","open-drift","caller-declaration","escaped-japanese","many","invalid-root","missing-import","untracked-open"] as const)(
+  "#2915 public References retains only proved current locations: %s",async variant=>{
+    const fileName=(name:string)=>variant==="escaped-japanese"&&name==="lib"?'2915-lib "quoted".nui':`2915-${name}.nui`;
+    const path=(name:string)=>`/workspace/${fileName(name)}`;
+    const publicName=variant==="escaped-japanese"?"先端":"tip";
+    const library=["nui 1","export module Face() {","  point P = coordinate(x: 1, y: 2)",`  export { ${publicName}: P }`,"}"].join("\n");
+    const importToken=(name:string)=>JSON.stringify("./"+fileName(name));
+    const facade=`nui 1\nimport ${importToken("lib")} as lib\nexport lib::Face`;
+    const use=(file:string,member=publicName)=>["nui 1",`import ${importToken(file)} as imported`,"instance A = imported::Face()",`point Q = offset(from: A.${member}, dx: 0, dy: 0)`].join("\n");
+    let rootText=variant==="invalid-root"?library.replace("tip: P","tip: Missing"):library;
+    const root=documentFor(path("lib"),()=>rootText);
+    let openText=use("lib");
+    const open=documentFor(path("open"),()=>openText);
+    const broken=use("lib","missing");
+    const dirty=documentFor(path("bad"),broken,{dirty:true,version:2});
+    const files=new Map([["lib",library],["facade",facade],["direct",use("lib")],["indirect",use("facade")],["other",library],["wrong",use("other")]]);
+    if(variant==="dirty-invalid")files.set("bad",use("lib"));
+    else if(!["complete","enumeration","unreadable","unreadable-recovered","cancel","stale"].includes(variant))files.set("bad",broken);
+    if(variant==="invalid-root")files.set("lib",rootText);
+    if(variant==="missing-import")files.set("bad",use("missing-library"));
+    if(variant==="many")for(let i=1;i<=4;i++)files.set("bad"+i,broken);
+    for(const [name,source] of files)mocks.files.set(path(name),encoder.encode(source));
+    mocks.textDocuments=[root,...(variant==="partial-zero"?[]:[open]),...(variant==="dirty-invalid"?[dirty]:[])];
+    const names=variant==="partial-zero"?["lib","bad"]:["lib","direct","facade","indirect","other","wrong"];
+    if(["broken-first","unreadable","unreadable-recovered","dirty-invalid"].includes(variant))names.unshift("bad");
+    if(variant==="broken-middle")names.splice(2,0,"bad");
+    if(variant==="broken-last"||["saved-drift","invalid-drift","open-drift","caller-declaration","escaped-japanese","many","invalid-root","missing-import","untracked-open"].includes(variant))names.push("bad");
+    if(variant==="many")for(let i=1;i<=4;i++)names.push("bad"+i);
+    const token={isCancellationRequested:false};
+    mocks.findFiles.mockImplementation(async()=>{
+      if(variant==="enumeration")throw Error("workspace unavailable");
+      if(variant==="cancel")token.isCancellationRequested=true;
+      if(variant==="stale")rootText=library+"\n// changed while discovering";
+      return names.map(name=>vscode.Uri.file(path(name)));
+    });
+    const host=createVscodeModuleMultiDocumentHost(undefined,true);
+    const read=vi.mocked(vscode.workspace.fs.readFile);
+    const original=read.getMockImplementation()!;
+    let badReads=0,directReads=0;
+    read.mockImplementation(async uri=>{
+      if(uri.fsPath===path("bad")&&++badReads===2&&["unreadable-recovered","invalid-drift"].includes(variant))
+        mocks.files.set(path("bad"),encoder.encode(use("lib")));
+      if(uri.fsPath===path("direct")&&++directReads===2&&variant==="saved-drift")
+        mocks.files.set(path("direct"),encoder.encode(use("lib")+"\n// saved edit"));
+      if(uri.fsPath===path("direct")&&variant==="open-drift")openText=use("lib")+"\n// open edit";
+      return original(uri);
+    });
+    host.start();
+    try{
+      await vi.waitFor(()=>expect(host.diagnosticsStateFor(root).status).toBe("current"));
+      if(variant!=="partial-zero")await vi.waitFor(()=>expect(host.diagnosticsStateFor(open).status).toBe("current"));
+      if(variant==="dirty-invalid")await vi.waitFor(()=>expect(host.diagnosticsStateFor(dirty).status).toBe("current"));
+      if(variant==="untracked-open")mocks.textDocuments.push(dirty);
+      const p=createNuiReferenceProvider(()=>createLanguageAnalysisSession(library,{stagedRootScalarReferenceRoles:true}),
+        ()=>variant==="escaped-japanese"?"ja":"en");
+      const caller=variant==="caller-declaration";
+      const pos=new vscode.Position(3,caller?26:12);
+      if(variant==="many")mocks.showWarningMessage.mockImplementation(async (_message:string,action:string)=>action);
+      const locations=await p.provideReferences(caller?open:root,pos,{includeDeclaration:caller},token as never);
+      const expectedNames=variant==="enumeration"?["open"]:variant==="partial-zero"?[]:["direct","indirect","open"];
+      const refused=["cancel","stale","unreadable-recovered","saved-drift","invalid-drift","open-drift","invalid-root"].includes(variant);
+      const expected=refused?[]:expectedNames.map(name=>[path(name),3,25,25+publicName.length]);
+      if(caller)expected.push([path("lib"),3,11,14]);
+      expect(locations?.map(l=>[l.uri.fsPath,l.range.start.line,l.range.start.character,l.range.end.character]).sort()).toEqual(expected.sort());
+      if(variant==="complete"||refused)expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+      else{
+        expect(mocks.showWarningMessage).toHaveBeenCalledTimes(1);
+        expect(mocks.showWarningMessage.mock.calls[0]?.[0]).toMatch(variant==="escaped-japanese"?/部分結果.*解析エラー/:/partial/i);
+        if(variant!=="enumeration")expect(mocks.showWarningMessage.mock.calls[0]?.[0]).toContain("2915-bad.nui");
+        if(variant==="partial-zero")expect(mocks.showWarningMessage.mock.calls[0]?.[0]).toContain("zero results does not prove");
+        if(variant==="many"){
+          await vi.waitFor(()=>expect(mocks.showQuickPick).toHaveBeenCalledTimes(1));
+          expect(mocks.showQuickPick.mock.calls[0]?.[0]).toEqual(["bad","bad1","bad2","bad3","bad4"].map(name=>`${path(name)} (invalid source)`));
+        }
+      }
+      expect(mocks.applyEdit).not.toHaveBeenCalled();
+      expect(mocks.writeFile).not.toHaveBeenCalled();
+      if(!refused&&variant!=="complete"){
+        const rename=await host.provideRenameEdits(root,new vscode.Position(3,12),"renamed");
+        expect(rename).toMatchObject({handled:true,value:undefined});
+      }
+    }finally{read.mockImplementation(original);host.dispose();}
+  }
+);
