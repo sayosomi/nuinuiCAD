@@ -1276,6 +1276,7 @@ impl ScalarMutationResolver<'_> {
                     );
                 }
                 if GENERATED {
+                    let diagnostic_count = state.frame_diagnostic_count();
                     if let Some(request) = state.local_loop_inspection.as_mut().filter(|request| {
                         request.generated_legacy.as_ref().is_some_and(|capture| {
                             capture.matches_owner_route(
@@ -1294,7 +1295,7 @@ impl ScalarMutationResolver<'_> {
                                     context.iteration_binding_id,
                                     context.iteration_index,
                                     actual_binder,
-                                    state.errors.len() + state.geometry_value_errors.len(),
+                                    diagnostic_count,
                                 );
                             }
                         }
@@ -1331,6 +1332,7 @@ impl ScalarMutationResolver<'_> {
                 crate::evaluation::geometry_value_runtime::refresh_lazy_geometry_frame(
                     state,
                     &owner.owner_statement_id,
+                    false,
                     |occurrence| self.geometry_requests.refresh_frame_occurrence(occurrence),
                 );
                 version_index = 0;
@@ -1506,6 +1508,7 @@ impl ScalarMutationResolver<'_> {
                     environment,
                     state,
                 )?;
+                let diagnostic_count = state.frame_diagnostic_count();
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     let projected_field = request
                         .record_field_binding()
@@ -1522,7 +1525,7 @@ impl ScalarMutationResolver<'_> {
                         request.retire_generated_frame(
                             &owner.owner_statement_id,
                             InspectionRoute::Ordered,
-                            state.errors.len() + state.geometry_value_errors.len(),
+                            diagnostic_count,
                         );
                     }
                 }
