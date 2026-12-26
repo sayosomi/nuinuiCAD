@@ -781,7 +781,8 @@ describe("#2923 edge endpoint-contact and tangent extension classification",()=>
       const first=offset([[0,0],[10,0]],x!,y!);
       const parallel=offset([[0,delta],[10,delta]],x!,y!);
       // Inputs must still be distinct in the represented coordinates.
-      expect(parallel.start.y).not.toBe(first.start.y);
+      expect(parallel.start).not.toBeNull();expect(first.start).not.toBeNull();
+      expect(parallel.start!.y).not.toBe(first.start!.y);
       for(const swapped of [false,true]){
         const run=(b:ComputedOffsetLine,extensions:boolean)=>findEdgeIntersections(swapped?b:first,swapped?first:b,extensions);
         for(const extensions of [false,true]){
