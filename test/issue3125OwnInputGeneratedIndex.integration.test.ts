@@ -58,4 +58,14 @@ describe("#3125 typed own/other construction input used in generated geometry in
   }
  },60000);
 
+ it("nonpublic Module input cannot be selected through an instance",async()=>{
+  const source=["nui 1","module Secret() {","point Hidden=coordinate(x:1,y:0)","}","instance A=Secret()","for i in range(min:0,max:3,step:1){","point Mark=coordinate(x:0,y:i+10)","}","point Result=coordinate(x:0,y:Mark[A.Hidden#input#x]#y)"].join("\n");
+  let fixture:ReturnType<typeof fixtureFromSource>;
+  try{fixture=fixtureFromSource(source,true,true)}catch(error){expect(String(error)).toContain("failed to compile");return;}
+  const opts=optionsFor(fixture);
+  for(const payload of [evaluateElementsReferencePayload(fixture.elements,opts),await rust.evaluate(fixture.elements,opts)]){
+   expect(payload.errors.length).toBeGreaterThan(0);expect(payload.computedGeometry.filter(row=>row.kind==="point"&&row.name==="Result")).toEqual([]);
+  }
+ },60000);
+
 });
