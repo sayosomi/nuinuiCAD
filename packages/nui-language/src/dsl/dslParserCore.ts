@@ -1752,9 +1752,24 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     }
     if(logical.unterminatedTemplateHole){
       const {line,offset}=logical.unterminatedTemplateHole;
-      diagnostics.push({...diagnostic(line,"テキスト補間の「}」が閉じられていません。","unterminated-interpolation",{
-        segments:[{from:offset,to:offset+2}],sourceRevision:sourceMap.sourceRevision
-      }),exactSpanOnly:true,column:offset-sourceMap.source.lastIndexOf("\n",offset-1)});
+      // Use the same tolerant authored-call parser as the complete statement
+      // path: ordinary strings have no interpolation semantics even when their
+      // bytes look like an opening template hole.
+      const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
+      const partial=parseLine(logical.logicalText,logical.range.startLine,logical.range.endLine,false,project,stagedAuthoredEndpoint).statement;
+      const text=partial?.kind==="element"&&partial.construction==="label"?partial.attrs.find(attr=>attr.key==="text"):undefined;
+      const textOwnsHole=!!text&&!!project({start:text.valueStart,end:text.valueEnd})?.segments.some(segment=>offset>=segment.from&&offset<segment.to);
+      if(textOwnsHole){
+        diagnostics.push({...diagnostic(line,"テキスト補間の「}」が閉じられていません。","unterminated-interpolation",{
+          segments:[{from:offset,to:offset+2}],sourceRevision:sourceMap.sourceRevision
+        }),exactSpanOnly:true,column:offset-sourceMap.source.lastIndexOf("\n",offset-1)});
+      }else{
+        const lineEnd=sourceMap.source.indexOf("\n",offset);
+        const breakOffset=lineEnd<0?logical.range.to:lineEnd;
+        diagnostics.push({...diagnostic(line,"文字列リテラル中にソースの改行を含めることはできません。","physical-newline-in-string",{
+          segments:[{from:breakOffset,to:breakOffset+1}],sourceRevision:sourceMap.sourceRevision
+        }),column:sourceMap.lexicalLines[line-1]!.text.length+1});
+      }
       continue;
     }
     if (logical.physicalNewlineInString) {

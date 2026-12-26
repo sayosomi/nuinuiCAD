@@ -1,5 +1,5 @@
 import { quotedTemplateTokenAt, type QuotedTemplateState } from "../scalars/quotedTemplateLexical";
-import { isTemplateHoleRecoveryBoundary } from "./dslStatementKeywords";
+import { isTemplateHoleRecoveryBoundary, templateLiteralClosureAfterBreak } from "./dslStatementKeywords";
 import { isBareDslIdentifierChar } from "./dslTokens";
 import type { DslSpan } from "./dslTypes";
 
@@ -115,6 +115,11 @@ export const scanDslNesting = (
         if(!isTemplateHoleRecoveryBoundary(source.slice(index+1,end<0?source.length:end),
           ()=>end<0?[]:source.slice(end+1,span.end).split("\n"),quoted.quote))continue;
       }
+      if(quoted?.hadHole&&!quoted.inHole&&
+        (quoted.recoveringLiteral||templateLiteralClosureAfterBreak(source.slice(index+1,span.end).split("\n"),quoted.quote))){
+        quoted.recoveringLiteral=true;
+        continue;
+      }
       quoted=null;
       if (stack.length === 0) topLevelPositions.add(index);
       continue;
@@ -126,7 +131,7 @@ export const scanDslNesting = (
         continue;
       }
       if(token==="quote")quoted=null;
-      else if(token==="openHole"){quoted.inHole=true;index+=1;}
+      else if(token==="openHole"){quoted.inHole=true;quoted.hadHole=true;index+=1;}
       else if(token==="closeHole"){quoted.inHole=false;quoted.innerQuote=false;}
       else if(token==="innerQuote")quoted.innerQuote=!quoted.innerQuote;
       continue;

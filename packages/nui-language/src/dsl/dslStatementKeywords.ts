@@ -1,3 +1,5 @@
+import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
+
 /**
  * Statement-leading spellings accepted by the nui parser.
  *
@@ -111,50 +113,52 @@ export const instanceCompletionLine = (code: string): string => {
 };
 
 
-/** Recognize a positive independent statement header, not just a leading
- * keyword. All authored declaration forms share the name + assignment/type/
- * call/block delimiters; a scalar operand can itself have a keyword name.
- * Statement-specific bare forms use the parser-owned keyword vocabulary. */
+/** Use the canonical typed-expression lexer to distinguish a keyword
+ * used as an operand from an adjacent independent statement header. An
+ * adjacent value/name token cannot continue an ordinary scalar expression.
+ * The few bare block/call shapes have their own established delimiters. */
 const independentTemplateRecoveryHeader = (line: string, opensOnNextLine: () => boolean): boolean => {
   const candidate = line.trim();
   const match = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(candidate);
-  if (!match) return false;
+  if (!match || !dslStatementKeywordSpellings.some(value => value === match[1])) return false;
   const keyword = match[1]!;
-  if (!dslStatementKeywordSpellings.some(value => value === keyword)) return false;
-  const suffix = candidate.slice(keyword.length);
-  const rest = suffix.trimStart();
+  const rest = candidate.slice(keyword.length).trimStart();
   const k = dslStatementKeywords;
-  if (keyword === k.version) return /^\s+\d+(?:\s|$)/.test(suffix);
-  if (keyword === k.conditional) return rest.startsWith("(");
-  if (keyword === k.for) return /^[^\s]+\s+in\s+/.test(rest) || rest.startsWith("(");
-  if (keyword === k.import) return /^\s+["']/.test(suffix);
-  if (keyword === k.export) return rest.startsWith("{") || independentTemplateRecoveryHeader(rest, opensOnNextLine) || /^\s+@?[^\s]+::/.test(suffix);
-  if (keyword === k.example) return rest.startsWith("{") || (!rest && opensOnNextLine());
-  if (keyword === k.constDeclaration && /^instance\s+/.test(rest)) {
-    return independentTemplateRecoveryHeader(rest, opensOnNextLine);
-  }
-  // Bare endpoint/edit calls are distinct from a scalar indexed value.
+  if (keyword === k.conditional && rest.startsWith("(")) return true;
+  if (keyword === k.example && (rest.startsWith("{") ||
+      rest.startsWith("[") && (/\]\s*\{/.test(rest) || opensOnNextLine()) ||
+      !rest && opensOnNextLine())) return true;
+  if (keyword === k.export && rest.startsWith("{")) return true;
   if (/^\[.*\]\s*\(/.test(rest)) return true;
-  if (!/^\s/.test(suffix)) return false;
-  const name = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'#=()[\]{},;:@+*/%^<>!&|?-]+)/.exec(rest);
-  if (!name) return false;
-  const afterName = rest.slice(name[0].length).trimStart().replace(/^\[[^\]]*\]\s*/, "");
-  if (/^(?:=(?!=)|:(?!:)|\(|\{)/.test(afterName)) return true;
-  if (afterName && !afterName.startsWith("//") && !afterName.startsWith("/*")) return false;
-  return keyword === k.layer || ([k.namespace,k.module,k.record,k.style,k.layout] as readonly string[]).includes(keyword) && opensOnNextLine();
+  const scan = tokenizeScalarExpression(candidate, {start:0,end:candidate.length}, {rolePostfix:true});
+  const second = scan.tokens[1];
+  return second?.kind === "reference" || second?.kind === "literal" || second?.kind === "geometryProperty";
 };
 
-const outerLiteralClosesOnLine = (fragment: string, outerQuote: string): boolean => {
-  let quotes = 0;
-  let firstQuote = -1;
+const firstOuterQuoteOnLine = (fragment: string, outerQuote: string): number => {
   for (let index = 0; index < fragment.length; index += 1) {
     if (fragment[index] === "\\") { index += 1; continue; }
-    if (fragment[index] === outerQuote) {
-      if (firstQuote < 0) firstQuote = index;
-      quotes += 1;
-    }
+    if (fragment[index] === outerQuote) return index;
   }
-  return quotes % 2 === 1 && firstQuote >= 0 && /^\s*(?:[,)]|$)/.test(fragment.slice(firstQuote + 1));
+  return -1;
+};
+const outerLiteralClosesOnLine = (fragment: string, outerQuote: string): boolean => {
+  const first = firstOuterQuoteOnLine(fragment, outerQuote);
+  if (first < 0) return false;
+  const tail=fragment.slice(first + 1).trimStart();
+  if (/^[,)]/.test(tail)) return true;
+  // An opening quote at the end of a recognizable declaration line is
+  // not proof that a preceding malformed template owns that declaration.
+  return !tail && !independentTemplateRecoveryHeader(fragment.slice(0,first),()=>false);
+};
+/** Once a possible hole close is reached, only a provable first outer quote
+ * determines whether following physical lines belong to the malformed string.
+ * A declaration-shaped line without quotes could itself be literal text. */
+export const templateLiteralClosureAfterBreak = (lines: Iterable<string>, outerQuote: string): boolean => {
+  for (const fragment of lines) {
+    if (firstOuterQuoteOnLine(fragment, outerQuote) >= 0) return outerLiteralClosesOnLine(fragment, outerQuote);
+  }
+  return false;
 };
 const structureWithoutTrailingComment = (line: string) =>
   line.trim().replace(/\s*(?:\/\/.*|\/\*.*?\*\/\s*)$/, "").trim();
@@ -176,16 +180,11 @@ export const isTemplateHoleRecoveryBoundary = (
   const trimmed = line.trim();
   const structural = structureWithoutTrailingComment(trimmed);
   if (structural === "}" && !outerLiteralClosesOnLine(trimmed, outerQuote)) {
-    const after = Array.from(followingLines());
-    for (let index = 0; index < after.length; index += 1) {
-      const fragment = after[index]!;
-      if (outerLiteralClosesOnLine(fragment, outerQuote)) return false;
-      const code = structureWithoutTrailingComment(fragment);
-      if (!code) continue;
-      if (/^[{}]$/.test(code) || /^}\s*else\b/.test(code)) return true;
-      if (independentTemplateRecoveryHeader(code, () => followingOpensBlock(after.slice(index + 1)))) return true;
-    }
-    return true;
+    // A quote on the remainder of a comment-shaped line is part of that
+    // possible literal; otherwise search subsequent physical lines for the
+    // first closing quote, without consuming real independently quoted code.
+    if (firstOuterQuoteOnLine(trimmed,outerQuote)>=0) return true;
+    return !templateLiteralClosureAfterBreak(followingLines(), outerQuote);
   }
   if (structural === "{" || /^}\s*else\b/.test(structural)) return true;
   return independentTemplateRecoveryHeader(trimmed, () => followingOpensBlock(followingLines()));

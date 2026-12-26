@@ -1350,3 +1350,37 @@ it.each([[["if(true) {"]],[["if(true) { // comment"]],[["if (true) { /* comment 
   expect(compiled.statements.find(row=>row.name==="Inside")?.enclosing).not.toBeNull();
   expect(compiled.statements.find(row=>row.name==="Outside")?.enclosing).toBeNull();
 });
+
+
+it.each(["if(true) {","point Fake=coordinate(x:1,y:2)","layer Fake","} // still literal"])
+("#2924 quarantines declaration-shaped forbidden literal lines %s",body=>{
+  const source=["nui 1",'text T=label(text:"${'," 3","}",body,'tail",anchor:(0,0),size:3)',"point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.map(row=>row.code)).toContain("physical-newline-in-string");
+  expect(compiled.diagnostics.map(row=>row.code)).not.toContain("unterminated-interpolation");
+  expect(compiled.statements.map(row=>row.name).filter(Boolean)).toEqual(["Later"]);
+  expect(compiled.statements.find(row=>row.name==="Later")?.enclosing).toBeNull();
+});
+it("#2924 ordinary unfinished string does not gain label-hole diagnostics",()=>{
+  const source=["nui 1",'const Literal:string="${',"point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.map(row=>row.code)).toContain("physical-newline-in-string");
+  expect(compiled.diagnostics.map(row=>row.code)).not.toContain("unterminated-interpolation");
+  expect(compiled.statements.find(row=>row.name==="Later")?.enclosing).toBeNull();
+});
+
+it.each([
+  ["extend AB#end(to: (30,0))",[]],
+  ["move G::AB(from: (0,0), to: (10,0))",[]],
+  ["point P in draft = coordinate(x:1,y:2)",[]],
+  ["example [Guide] {",["point Inside=coordinate(x:1,y:2)","}"]],
+] as const)("#2924 recovers full independent statement %s after unfinished hole",(header,tail)=>{
+  const start=["nui 1","layer draft","style Guide {","strokeWidth: 1","}","line AB=segment(start:(0,0),end:(5,0))","namespace G {","line AB=segment(start:(0,0),end:(5,0))","}"];
+  const end=[header,...tail,"point Later=coordinate(x:1,y:2)"];
+  const error=['text T=label(text:"${'," 1 +"];
+  const clean=compileDslDocument([...start,...end].join("\n"));
+  const broken=compileDslDocument([...start,...error,...end].join("\n"));
+  const identity=(result:typeof clean)=>result.statements.map(row=>[row.kind,row.name,row.enclosing]);
+  expect(broken.diagnostics.map(row=>row.code)).toContain("unterminated-interpolation");
+  expect(identity(broken)).toEqual(identity(clean));
+});

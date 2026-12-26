@@ -1,7 +1,7 @@
 /** Structural quote tokens shared by template cooking and the source-level
  * comment/nesting scanners. Escapes are recognized before interpolation,
  * while their validity and cooked value remain the literal scanner's job. */
-export type QuotedTemplateState = { quote: "'" | '"'; inHole: boolean; innerQuote?: boolean };
+export type QuotedTemplateState = { quote: "'" | '"'; inHole: boolean; innerQuote?: boolean; hadHole?: boolean; recoveringLiteral?: boolean };
 
 export const quotedTemplateTokenAt = (
   source: string, index: number, state: QuotedTemplateState, end = source.length
