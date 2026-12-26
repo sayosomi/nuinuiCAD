@@ -1,3 +1,4 @@
+import { sourceLanguageQueryAuthority } from "./sourceLanguageQueryAuthority";
 import * as vscode from "vscode";
 import {
   queryDslCompletion,
@@ -131,11 +132,10 @@ export const createNuiCompletionProvider = (
   sessionFor: NuiCompletionSessionFor,
   displayLanguageFor: () => string = () => vscode.env?.language ?? "en"
 ): vscode.CompletionItemProvider => ({
-  provideCompletionItems: (document, position, _token, context) => {
-    if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return [];
+  provideCompletionItems: (document, position, token, context) => {
+    if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui") || token?.isCancellationRequested) return [];
 
     const rawSource = document.getText();
-    const documentVersion = document.version;
     const normalizedSource = normalizedSourceFor(rawSource);
     const session = sessionFor(document);
     if (session.getSource() !== rawSource) session.replaceSource(rawSource);
@@ -144,8 +144,9 @@ export const createNuiCompletionProvider = (
       normalizedSource,
       sourceRevision: session.getSourceRevision()
     };
+    const authority=sourceLanguageQueryAuthority(document,session,rawSource,source,token);
     const projectResult = (querySource: SourceSnapshot, result: DslCompletionQueryResult | null) => {
-      if (!result) return [];
+      if (!result || !authority.isCurrent()) return [];
       const queryPosition = normalizedOffsetAt(querySource.normalizedSource, position);
       if (context?.triggerCharacter === "#") {
         const completionContext = result.context;
@@ -166,10 +167,8 @@ export const createNuiCompletionProvider = (
       return projectResult(source, result);
     }
     return multiDocument.completionSemanticSnapshotFor(document).then(async (snapshot) => {
-      const sourceIsCurrent = () => document.getText() === rawSource && document.version === documentVersion &&
-        session.getSourceRevision() === source.sourceRevision;
-      if (!sourceIsCurrent()) return [];
-      if (!snapshot || snapshot.sourceText !== normalizedSource || snapshot.sourceRevision !== source.sourceRevision) {
+      if (!authority.isCurrent()) return [];
+      if (!snapshot || !authority.matches(snapshot)) {
         return projectResult(source, session.completion(normalizedOffsetAt(normalizedSource, position)));
       }
       const querySource = { normalizedSource: snapshot.sourceText, sourceRevision: snapshot.sourceRevision };
@@ -179,7 +178,7 @@ export const createNuiCompletionProvider = (
         semantic: snapshot
       });
       if (result?.requireCurrentSavedGraph && !(await snapshot.verifyCurrentGraph())) return [];
-      return sourceIsCurrent() ? projectResult(querySource, result) : [];
+      return authority.isCurrent() ? projectResult(querySource, result) : [];
     });
   }
 });
