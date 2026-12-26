@@ -12628,6 +12628,47 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.applyEdit).not.toHaveBeenCalled();
   });
 
+  it("#3103 registered Extract Module captures one geometry collection for two argument uses", async () => {
+    const source=[
+      "nui 1","module M(first:line[],second:line[]) {","}",
+      "line Base=segment(start:(0,0),end:(10,0))",
+      "const lines:line[]=[Base]",
+      "instance Source=M(first: lines,second: lines)"
+    ].join("\n");
+    const expected=[
+      source.slice(0,source.indexOf("instance Source")).trimEnd(),
+      "module PartModule(lines: line[]) {",
+      "  instance Source=M(first: lines,second: lines)",
+      "}","instance Part = PartModule(lines: lines)"
+    ].join("\n");
+    const document=documentFor("/tmp/3103-extract-collection.nui","file:///tmp/3103-extract-collection.nui",source);
+    document.languageId="nui";
+    const editor=editorFor(document);
+    const caret=document.positionAt(source.indexOf("instance Source")+2);
+    editor.selection={start:caret,end:caret,active:caret,anchor:caret};
+    const context=setupAuthoredNativeGraph(editor,document);
+    mocks.showInputBox.mockResolvedValue("Part");
+    mocks.showQuickPick.mockResolvedValue({label:"Use module name: PartModule"});
+    try{
+      editor.edit.mockImplementationOnce(async(run:(builder:TestEditor["editBuilder"])=>void)=>{
+        run(editor.editBuilder);
+        const edits=editor.editBuilder.replace.mock.calls.map(([range,value]:[vscode.Range,string])=>({
+          from:document.offsetAt(range.start),to:document.offsetAt(range.end),value
+        }));
+        const next=edits.sort((a,b)=>b.from-a.from).reduce((text,{from,to,value})=>text.slice(0,from)+value+text.slice(to),source);
+        expect(next).toBe(expected);
+        document.setSourceText(next);document.version++;
+        return true;
+      });
+      commandHandlerFor("nuinuiCAD.extractModule")!();
+      await vi.waitFor(()=>expect(mocks.showInformationMessage).toHaveBeenCalledOnce());
+      expect(document.getText()).toBe(expected);
+      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+      expect(mocks.applyEdit).not.toHaveBeenCalled();
+    }finally{context.subscriptions.forEach(entry=>entry.dispose());}
+  });
+
   it("#1915 preserves imported Module refusal and leaves the saved library and same-name Source untouched", async () => {
     const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1915-import-"));
     const root = join(directory, "main.nui");

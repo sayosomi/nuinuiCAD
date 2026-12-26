@@ -218,6 +218,23 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
     ].join("\n"));
   });
 
+  it.each([false,true])("#3103 extracts two collection arguments referring to one canonical array exactly once (authored=%s)",authored=>{
+    const source=[
+      "nui 1","module M(first:line[],second:line[]) {","}",
+      "line Base=segment(start:(0,0),end:(10,0))",
+      "const lines:line[]=[Base]",
+      "instance Source=M(first: lines,second: lines)"
+    ].join("\n");
+    const {result}=planAt(source,5,{authored:authored?true:undefined});
+    expect(result.status,JSON.stringify(result)).toBe("planned");
+    if(result.status!=="planned")return;
+    expect(result.dependencies.map(dependency=>[dependency.typeText,dependency.argumentSource])).toEqual([["line[]","lines"]]);
+    const transformed=applyLineSplices(source,result.splices);
+    expect(transformed).toContain("instance Source=M(first: lines,second: lines)");
+    expect(transformed).toContain("instance Part = Extracted(lines: lines)");
+    expect(compileCurrent(transformed,"3103-two-args",authored?true:undefined).diagnostics).toEqual([]);
+  });
+
   it("preserves nested Module definitions, instances, and loop iteration identities inside a moved Module", () => {
     const source = [
       "nui 1",
