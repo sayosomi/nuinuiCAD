@@ -1819,6 +1819,31 @@ export const queryDslReferencePickTargetResolution = ({
   let unsupportedOperand = false;
   const noteUnsupportedOperand = () => { unsupportedOperand = true; };
   let exactCandidate = targetCandidateAt(source, position, compiled, map, queryCache, undefined, noteUnsupportedOperand);
+  // A line-end comment is trivia, not an authored operand. Its preceding
+  // lexical code boundary can authorize only the existing whole-array
+  // target, and only when that exact bracket span contains the entire
+  // comment and the caret. Never reuse a nearby single/other argument.
+  if(!exactCandidate&&!unsupportedOperand&&statementsOnLine.length){
+    const statement=statementsOnLine[0]!.statement;
+    const localPrefix=source.normalizedSource.slice(statement.range.from,Math.max(line.from,statement.range.from));
+    const lineIndex=statement.range.startLine-1+(localPrefix.match(/\n/g)?.length??0);
+    const lexical=map.lexicalLines[lineIndex];
+    const comment=lexical?.comments.find(item=>item.kind==="line"&&line.from+item.start<=position&&position<=line.from+item.end);
+    if(comment&&lexical?.code.slice(0,comment.start).trim()){
+      const boundary=line.from+comment.start;
+      const candidate=targetCandidateAt(source,boundary,compiled,map,queryCache);
+      const target=candidate?.target;
+      const owner=target&&compiled.statements[target.sourceAnchor.statementIndex];
+      if(candidate&&target&&target.multiplicity==="multiple"&&target.role==="geometry"&&
+        (owner?.kind==="element"||owner?.kind==="typedDeclaration")&&
+        source.normalizedSource[target.range.from]==="["&&source.normalizedSource[target.range.to-1]==="]"&&
+        target.range.from<boundary&&line.from+comment.end<target.range.to&&containsRange(target.range,position)){
+        return {kind:"target",target:targetWithActivation(candidate,target.activationRange??candidate.region)};
+      }
+      // Other comments retain existing resolution behavior; no new target
+      // is inferred from the failed array proof.
+    }
+  }
   if (!exactCandidate && !unsupportedOperand && position > 0 &&
       compiled.stagedRootScalarReferenceRoles &&
       /^[,)]$/.test(source.normalizedSource[position] ?? "") && /[^\s]/.test(source.normalizedSource[position - 1]!)) {

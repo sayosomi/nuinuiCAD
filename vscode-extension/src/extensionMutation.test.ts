@@ -571,7 +571,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     redo: () => Promise<unknown>;
     pickListenerCount:()=>number;
     waitForPickRetirement:(idle:number)=>Promise<void>;
-  }) => Promise<R>, savedPath?: string,options?:{nativeTransition?:true}) => {
+  }) => Promise<R>, savedPath?: string,options?:{nativeTransition?:true;caretOffset?:number}) => {
     const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2b2-")));
     const root = savedPath ?? join(dir, "root.nui");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
@@ -590,8 +590,9 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const from=pureLabel!==null?raw.lastIndexOf(pureLabel+": "+value)+pureLabel.length+2:key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
       const to = from + value.length;
       const labelCaret=key.startsWith("pure-key:")?from-(pureLabel?.length??0)-2+1:null;
-      const anchor = doc.positionAt(labelCaret??from), active = doc.positionAt(labelCaret??to);
-      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: labelCaret!==null });
+      const pointCaret=options?.caretOffset??labelCaret;
+      const anchor = doc.positionAt(pointCaret??from), active = doc.positionAt(pointCaret??to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: pointCaret!==null });
       editor.selections = [editor.selection];
       mocks.evaluateRust = rust.evaluateInput;
       mocks.actualNativeRustProcess=nativeProcess;
@@ -2085,6 +2086,44 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);
       expect(doc.getText()).toBe(expected);await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
     },undefined,{nativeTransition:true});
+  },60000);
+
+  it.each(["出発","折り返し","帰着","first slash","line end"])("#3136 registered pure polyline comment caret %s opens the same ordered array",async marker=>{
+    const old="[\n    P, // 出発\n    Q, // 折り返し\n    ::P, // 帰着\n  ]";
+    const replacement="[\n    ::P, // 帰着\n    Q, // 折り返し\n    P, // 出発\n  ]";
+    const raw=["nui 1","point P = coordinate(x: 0, y: 0)","point Q = coordinate(x: 10, y: 5)","const Result: path = polyline(","  points: "+old+",","  closed: false",")","path Out = from(source: Result)"].join("\n");
+    const offset=marker==="first slash"?raw.indexOf("// 出発"):marker==="line end"?raw.indexOf("\n",raw.indexOf("帰着")):raw.indexOf(marker);
+    await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
+      const idle=pickListenerCount(),req=await runAndWaitForPickStart();expect(req.mode).toBe("target-bound");expect(req.targetProof?.range).toEqual(proof);const graph=req.graphSnapshot;if(!graph)throw Error("Missing #3136 exact array Pick");
+      const session={...graph.session,request:req},rows=session.draft.occurrenceDraft.rows;
+      expect(session.orderedOccurrences?.min).toBe(2);expect(rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2]);expect(new Set(rows.map(row=>row.rowKey)).size).toBe(3);expect(rows[0]?.reference).toEqual(rows[2]?.reference);
+      if(marker!=="出発"){const retired=waitForPickRetirement(idle);await emit(graph.result);await emit({...graph.result,status:"canceled"});await retired;expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);return;}
+      const moved=moveVscodeReferencePickCanvasDraft(moveVscodeReferencePickCanvasDraft(session,rows[2]!.rowKey,0),rows[0]!.rowKey,2),result=confirmVscodeReferencePickCanvasSession(moved).result;
+      if(!result)throw Error("Missing occurrence confirmation");await emit(graph.result);await emit(result);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));const expected=raw.slice(0,proof.from)+replacement+raw.slice(proof.to);expect(doc.getText()).toBe(expected);await undo();expect(doc.getText()).toBe(raw);await redo();expect(doc.getText()).toBe(expected);
+    },undefined,{nativeTransition:true,caretOffset:offset});
+  },60000);
+
+  it.each(["drawable","paths","sources","stale"] as const)("#3136 registered ordered construction comment scope %s",async mode=>{
+    const points=mode==="drawable"||mode==="stale",key=points?"points":mode;
+    const old=points?"[\n P, // one\n Q, // two\n ::P, // three\n]":"[\n Edge, // one\n Cross, // two\n Return, // three\n ::Edge, // repeat\n]";
+    const call=points?`polyline(points: ${old},closed:false)`:mode==="paths"?`join(paths: ${old},closed:false)`:`offset(sources: ${old},distance:1,side:@left,closed:false)`;
+    const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:20)","line Edge=segment(start:P,end:Q)","line Cross=segment(start:Q,end:R)","line Return=segment(start:R,end:P)",`${mode==="drawable"?"line Result":"const Result:path"}=${call}`,"path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:"+key,old,async({runAndWaitForPickStart,proof,doc,patches,emit,pickListenerCount,waitForPickRetirement})=>{
+      const idle=pickListenerCount(),req=await runAndWaitForPickStart();expect(req.mode).toBe("target-bound");expect(req.targetProof?.range).toEqual(proof);const graph=req.graphSnapshot;if(!graph)throw Error("Missing exact #3136 ordered construction Pick");
+      const session={...graph.session,request:req},rows=session.draft.occurrenceDraft.rows;expect(session.orderedOccurrences?.min).toBe(points?2:1);expect(rows.map(row=>row.sourceOrdinal)).toEqual(points?[0,1,2]:[0,1,2,3]);expect(rows[0]?.reference).toEqual(rows.at(-1)?.reference);
+      const retired=waitForPickRetirement(idle);await emit(graph.result);
+      if(mode==="stale"){const result=confirmVscodeReferencePickCanvasSession(removeVscodeReferencePickCanvasDraft(session,rows[2]!.rowKey)).result;if(!result)throw Error("Missing stale proof");doc.setSourceText(raw+"\n// source changed");doc.version++;emitDocumentChange(doc);await emit(result);await retired;expect(doc.getText()).toBe(raw+"\n// source changed");}
+      else{await emit({...graph.result,status:"canceled"});await retired;expect(doc.getText()).toBe(raw);}
+      expect(patches).toEqual([]);
+    },undefined,{nativeTransition:true,caretOffset:raw.indexOf("// two")+3});
+  },60000);
+
+  it("#3136 registered array-adjacent outside comment never creates an ordered edit",async()=>{
+    const old="[\n P, // one\n Q, // two\n]";const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)","const Result:path=polyline(points: "+old+", // outside", "closed:false)","path Out=from(source:Result)"].join("\n");
+    await setupNative(raw,"pure:points",old,async({run,replies,patches,doc})=>{
+      await run();expect(replies().filter(reply=>reply.type==="referencePickStartRequest"&&reply.mode==="target-bound")).toEqual([]);expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+    },undefined,{nativeTransition:true,caretOffset:raw.indexOf("outside")+2});
   },60000);
 
   it("#3005 registered multiline comments follow exact moved occurrence",async()=>{
