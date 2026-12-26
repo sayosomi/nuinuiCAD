@@ -2622,12 +2622,18 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
     logicalRange.to += suffix?.length ?? 0;
   }
-  if (context.kind === "moduleQualifiedMember" && context.authoredModuleMember &&
-      candidates.some(candidate => candidate.kind === "geometry" && /#(?:start|end)$/.test(candidate.label))) {
-    // Replacing a point-array member also replaces its existing endpoint.
-    // The receiver, comma and next array member stay outside the edit.
-    const endpoint = input.lineText.slice(logicalRange.to).match(/^#(?:start|end)(?![\p{L}\p{N}_#])/u);
-    logicalRange.to += endpoint?.[0].length ?? 0;
+  if (candidates.some(candidate => candidate.kind === "geometry" && /#(?:start|end)$/.test(candidate.sourceText ?? candidate.label))) {
+    // A complete endpoint candidate replaces the complete authored endpoint
+    // reference irrespective of how the operand was classified (array member,
+    // Module argument, onLine, namespace, or explicit definition root).
+    // Parse the path rather than assuming the caret is at the end of its
+    // identifier. Consume only the exact endpoint suffix, never an adjacent
+    // argument or a chained property such as #start#x.
+    const selector = parseDslSourceReferenceAt(input.lineText, logicalRange.from, input.lineText.length,
+      { rolePostfix: true, allowIncompleteProperty: true });
+    const pathEnd = selector.kind === "valid" ? selector.reference.pathRange.end : logicalRange.to;
+    const endpoint = input.lineText.slice(pathEnd).match(/^#(?:start|end)(?![\p{L}\p{N}_#])/u);
+    if (endpoint) logicalRange.to = Math.max(logicalRange.to, pathEnd + endpoint[0].length);
   }
   if (compiled?.namespaceTransition && exact && context.kind === "moduleQualifiedMember" && !context.authoredModuleMember) {
     const namespace = compiled.sourceLexicalNamespace;
