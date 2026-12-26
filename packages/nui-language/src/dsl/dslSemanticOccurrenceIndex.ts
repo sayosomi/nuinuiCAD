@@ -1867,13 +1867,22 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   };
   const addSpecialScalarOccurrences = (
     statementIndex: number,
-    expression: Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames" | "references" | "sourceOptionalMatchBindings"> | null | undefined
+    expression: (Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames" | "references" | "sourceOptionalMatchBindings"> & Partial<Pick<ModuleScalarExpressionSemantic, "geometryProperties">>) | null | undefined
   ) => {
     collectScalarMatchBindings(statementIndex,expression);
     for (const reference of expression?.references ?? []) {
       if (reference.optionalGeometryMatch) addGeometry(statementIndex,reference.optionalGeometryMatch);
       if (reference.target?.kind === "valueForBinder" && reference.resolution === "resolved") {
         readValueMatchSite(reference.target.binderId, reference.nameSpan);
+      }
+      if (reference.collectionValueId && reference.resolution === "resolved") {
+        readValueMatchSite(reference.collectionValueId, reference.nameSpan);
+      }
+    }
+    for (const property of expression?.geometryProperties ?? []) {
+      const target = property.target;
+      if (target?.kind === "collectionValueLength" && target.sourceLocalMatchBinder) {
+        readValueMatchSite(target.valueId, property.elementNameSpan);
       }
     }
     if (compiled.sourceLexicalNamespace?.namespaceTransition) {
@@ -2150,6 +2159,9 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }), "reference");
   };
   const traversedCollectionCoordinates = new Set<string>();
+  const traversedCollectionRecords=new Set<string>();
+  const inlineCollectionRecords=new Map([...analysis.rootRecordValuesByStatementId.values(),...analysis.definitions.flatMap(def=>def.recordValues)]
+    .filter(record=>record.value.inlineCollectionMember?.conditional).map(record=>[record.value.statementId,record]));
   const inlineCollectionCoordinates = new Map(analysis.geometryValues.filter(value => value.inlineCollectionCoordinate).map(value => [value.statementId, value]));
   const addCollectionControlFlowOccurrences = (
     statementIndex: number,
@@ -2198,6 +2210,15 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
             traversedCollectionCoordinates.add(operand.statementId);
             addScalar(operand.construction.x ?? undefined);
             addScalar(operand.construction.y ?? undefined);
+            continue;
+          }
+        }
+        if(member.target.kind==="recordValue"){
+          const record=inlineCollectionRecords.get(member.target.statementId);
+          const owner=record?.value.inlineCollectionMember;
+          if(record?.valueExpression&&owner?.span.start===member.sourceSpan.start&&owner.span.end===member.sourceSpan.end){
+            traversedCollectionRecords.add(record.value.statementId);
+            addRecordValueExpression(statementIndex,record.valueExpression);
             continue;
           }
         }
@@ -2385,6 +2406,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
   }
   for (const recordValue of analysis.rootRecordValuesByStatementId.values()) {
+    if(traversedCollectionRecords.has(recordValue.value.statementId))continue;
     if (recordValue.valueExpression) addRecordValueExpression(recordValue.value.statementIndex, recordValue.valueExpression);
     else for (const field of recordValue.fields) addRecordFieldValueExpressionOccurrences(recordValue.value.statementIndex, field.valueExpression);
   }
@@ -2454,6 +2476,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       for (const field of mapped.fields) addRecordMapScalarExpression(mapped.statementIndex, field.body);
     }
     for (const recordValue of definition.recordValues) {
+      if(traversedCollectionRecords.has(recordValue.value.statementId))continue;
       if (recordValue.target && recordValue.value.reference) {
         addModuleRecordTarget(compiled, add, recordValue.value.statementIndex, recordValue.target, recordValue.value.reference.span);
       }
