@@ -280,6 +280,7 @@ const diagnosticKey = (diagnostic: VscodeMultiDocumentDiagnostic): string => JSO
   diagnostic.severity,
   diagnostic.code,
   diagnostic.presentation ?? null,
+  diagnostic.suffixPresentation ?? null,
   diagnostic.code === undefined && diagnostic.presentation === undefined ? diagnostic.message : null,
   diagnostic.location,
   (diagnostic.relatedInformation ?? []).map((related) => ({
@@ -308,8 +309,8 @@ export const projectVscodeModuleDiagnostics = (
       projectionFor(source.normalizedSource).fromOffsets(location.range) ? source : null;
   };
   const graphAuthoredSummaryKeys = new Set<string>();
-  const summaryKey = (row: {code?: string;message:string;location:DocumentQualifiedSourceLocation}) =>
-    JSON.stringify([row.code,row.message,row.location]);
+  const summaryKey = (row: Pick<VscodeMultiDocumentDiagnostic,"code"|"message"|"location"|"presentation"|"suffixPresentation"|"severity">) =>
+    JSON.stringify([row.severity,row.code,row.message,row.presentation??null,row.suffixPresentation??null,row.location]);
   const add = (diagnostic: VscodeMultiDocumentDiagnostic | null): void => {
     if (diagnostic) diagnostics.push(diagnostic);
   };
@@ -472,7 +473,7 @@ export const projectVscodeModuleDiagnostics = (
         raw.presentation.parameters?.reference === "<?>" && physical?.sourceRevision === root.sourceRevision && seg &&
         seg.from >= marker.from && seg.to <= marker.to && seg.to > seg.from) continue;
     if (raw) {
-      graphAuthoredSummaryKeys.add(summaryKey(diagnostic));
+      graphAuthoredSummaryKeys.add(summaryKey({...diagnostic,severity:"error"}));
       const source=sourceForLocation(diagnostic.location);
       if (!source) continue;
       const projected=projectDslDiagnostic(projectionFor(source.normalizedSource),sourceIdentityOf(source),raw);
@@ -524,7 +525,7 @@ export const projectVscodeModuleDiagnostics = (
       }
       if (location.source.kind === "dependency-saved" && diagnosticCompiled.moduleRuntimeContext?.graph !== graph) continue;
       const source=sourceForLocation(location);
-      if (!source || graphAuthoredSummaryKeys.has(summaryKey({...diagnostic,location}))) continue;
+      if (!source || (!diagnostic.relatedInformation?.length && graphAuthoredSummaryKeys.has(summaryKey({...diagnostic,location})))) continue;
       // A document-qualified compiler diagnostic is never reinterpreted as
       // a root line/column. Its exact owner is the only position authority.
       add(projectDslDiagnostic(projectionFor(source.normalizedSource),sourceIdentityOf(source),diagnostic));
