@@ -12,6 +12,7 @@ import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import {
   cancelCanvasSelectionSession,
   canvasSelectionForElement,
+  canvasSelectionForTarget,
   canvasSelectionSnapshot,
   extendSelectionByOffset,
   finalizeCanvasSelectionSession,
@@ -278,6 +279,43 @@ describe("ephemeral Canvas overlap selection", () => {
     expect(useCadDocumentStore.getState().redoCanvasSelection()).toBe(true);
     expect(useCadUiStore.getState().selectedElementId).toBe("a");
   });
+});
+
+it("#2951 plans ordinary and generated pointer membership from an explicit presentation without changing selection", () => {
+  const fixture = fixtureFromSource([
+    "nui 1", "point A=coordinate(x:0,y:0)", "point C=coordinate(x:20,y:0)",
+    "for i in range(min:0,max:1,step:1) {", "point Mark=coordinate(x:i*6,y:5)", "}"
+  ].join("\n"));
+  const evaluated=evaluateElementsReference(fixture.elements,optionsFor(fixture));
+  expect(evaluated.errors).toEqual([]);
+  const rawIndex=indexGeneratedCanvasSelection({elements:fixture.elements,evaluation:evaluated,frame:{}});
+  useCadDocumentStore.setState({...initialCadDocumentState(),elements:fixture.elements});
+  useCadUiStore.setState(initialCadUiState());
+  publishTestCanvasSelectionEligibility(fixture.elements,canvasPresentationEligibleElementIds({
+    elements:fixture.elements,evaluation:evaluated,showCanvasPoints:true
+  }));
+  useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(rawIndex);
+  const index=useCadUiStore.getState().generatedCanvasSelectionEligibility!;
+  const a=fixture.elements.find(element=>element.name==="A")!.id, c=fixture.elements.find(element=>element.name==="C")!.id;
+  const [g1,g2]=[...index.values()];
+  expect(g1?.visibilityToken).toBeDefined();expect(g2?.visibilityToken).toBeDefined();
+  const member1={...g1!,kind:"generated" as const}, member2={...g2!,kind:"generated" as const};
+  const ordinaryC={kind:"ordinary" as const,elementId:c}, ordinaryA={kind:"ordinary" as const,elementId:a};
+  const baseline:SelectionSnapshot={selectedElementId:c,selectedElementIds:[c],selectionAnchorElementId:c,
+    canvasMembers:[ordinaryC,member1],canvasPrimaryId:g1!.generatedElementId,canvasAnchorId:g1!.generatedElementId};
+  const eligibility=new Set([a,c]);
+  const before=canvasSelectionSnapshot(),docBefore=useCadDocumentStore.getState();
+  const plan=(id:string,mode:"replace"|"add"|"toggle"|"range")=>canvasSelectionForTarget(
+    fixture.elements,baseline,id,mode,eligibility,index);
+  expect(plan(a,"add")).toMatchObject({canvasMembers:[ordinaryC,member1,ordinaryA],canvasPrimaryId:a,canvasAnchorId:a});
+  expect(plan(g1!.generatedElementId,"toggle")).toMatchObject({canvasMembers:[ordinaryC],canvasPrimaryId:c,canvasAnchorId:c});
+  expect(plan(g2!.generatedElementId,"replace")).toMatchObject({canvasMembers:[member2],canvasPrimaryId:g2!.generatedElementId});
+  expect(plan(g2!.generatedElementId,"range")).toBeNull();
+  expect(plan("retired","replace")).toBeNull();
+  expect(canvasSelectionForTarget(fixture.elements,baseline,a,"replace",new Set([c]),index)).toBeNull();
+  expect(canvasSelectionSnapshot()).toEqual(before);
+  expect(useCadDocumentStore.getState().selectionPast).toBe(docBefore.selectionPast);
+  expect(useCadDocumentStore.getState().sourceText).toBe(docBefore.sourceText);
 });
 
 it("#2161 retains ordered mixed selection and never restores a retired visibility token", () => {

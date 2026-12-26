@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   hitTestCanvasGeometry,
   hitTestCanvasGeometryAll,
+  hitTestCanvasGeometryFrame,
   hitTestCanvasGeometryReceipts,
   hitTestLineMeasurementReceipts,
   hitTestLineMeasurementCandidates,
@@ -246,6 +247,43 @@ describe("#2951 factual Canvas hit receipts", () => {
       { elementId: "rear", name: "same", kind: "line", part: { kind: "stroke", distancePx: 0 }, order: 3, paintRank: 1 }
     ]);
     expect(hitTestCanvasGeometryAll(args)).toEqual(result.map(({elementId, name, kind}) => ({elementId, name, kind})));
+  });
+
+  it("derives the non-fill hit fact from the same frame before identity deduplication", () => {
+    const common={
+      screen:{x:20,y:20},points:[],
+      polylines:[{polyline:polyline(),points:[{x:0,y:0},{x:50,y:0},{x:50,y:50}]}],
+      isFilledInterior:(id:string)=>id==="polyline",
+      paintRank:new Map([["polyline",1]])
+    };
+    const onlyFill=hitTestCanvasGeometryFrame({...common,lines:[]});
+    expect(onlyFill).toEqual({hits:[{elementId:"polyline",kind:"polyline",name:"Outline"}],hasNonFillHit:false});
+    const overlapping={...common,lines:[{line:line("polyline","same owner"),start:{x:0,y:20},end:{x:40,y:20}}]};
+    const frame=hitTestCanvasGeometryFrame(overlapping);
+    expect(frame.hits).toEqual(onlyFill.hits); // fill wins same-ID ordering, but stroke fact still exists
+    expect(frame.hasNonFillHit).toBe(true);
+    expect(frame.hasNonFillHit).toBe(hitTestCanvasGeometryAll({...overlapping,isFilledInterior:undefined}).length>0);
+    expect(hitTestCanvasGeometryReceipts(overlapping)[0]?.part.kind).toBe("fillInterior");
+    const hidden={...overlapping,paintRank:new Map<string,number>()};
+    expect(hitTestCanvasGeometryFrame(hidden)).toEqual({hits:[],hasNonFillHit:false});
+  });
+
+  it("does not walk a thousand stroke candidates twice just to distinguish fill-only selection",()=>{
+    let reads=0;
+    const lines=Array.from({length:1000},(_,i)=>({
+      line:line("candidate-"+i,"same"),start:{get x(){reads++;return 0;},y:100+i*10},end:{x:50,y:100+i*10}
+    }));
+    const args={screen:{x:20,y:20},lines,points:[],
+      polylines:[{polyline:polyline(),points:[{x:0,y:0},{x:50,y:0},{x:50,y:50}]}],
+      isFilledInterior:(id:string)=>id==="polyline"};
+    const before=hitTestCanvasGeometryAll(args);
+    const ordinary=hitTestCanvasGeometryAll({...args,isFilledInterior:undefined});
+    const twoQueryReads=reads;
+    reads=0;
+    const frame=hitTestCanvasGeometryFrame(args);
+    expect(frame.hits).toEqual(before);expect(frame.hasNonFillHit).toBe(ordinary.length>0);
+    expect(frame.hits).toHaveLength(1);expect(frame.hasNonFillHit).toBe(false);
+    expect(reads).toBeGreaterThan(0);expect(reads*2).toBe(twoQueryReads);
   });
 
   it("distinguishes actual text/image containment and the particular mirror path hit", () => {
