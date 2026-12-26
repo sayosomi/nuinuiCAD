@@ -716,3 +716,42 @@ it.each(["root","module","example"] as const)("#3120 registered F2/F12/Shift+F12
   const binder=[occurrence("root.nui",root,"some Bound","Bound","Selected"),occurrence("root.nui",root,"Index+Bound-1","Bound","Selected")];
   await rename(texts,binder,binder,undefined,{requestedName:"Selected",selected:binder,undoRedo:true});
 },20000);
+
+it.each(["root","module","example"] as const)("#3123 registered optional geometry match binders (%s)",async scope=>{
+  for(const result of ["scalar","geometry","scalar-input"] as const){
+    const body=[
+      "point Start=coordinate(x:0,y:0)","point Item=coordinate(x:99,y:99)",
+      "const Original:point?=coordinate(x:5,y:0)","const Input:number?=2","const Other:number=3",
+      result==="scalar"?"const Chosen:number=match Original {none=>0 some Item=>distance(Start,Item)+Item#x}"
+      :result==="geometry"?"const Chosen:point=match Original {none=>coordinate(x:0,y:100) some Item=>offset(from:Item,dx:Item#x+Start#x,dy:100)}"
+      :"const Chosen:point=match Input {none=>coordinate(x:0,y:100) some Item=>coordinate(x:Item+Other,y:100)}",
+      result==="scalar"?"point Result=coordinate(x:Chosen,y:100)":"point Result=from(source:Chosen)"
+    ];
+    const source=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern() {":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+    const edits=[occurrence("root.nui",source,"some Item","Item","Selected"),
+      ...(result==="scalar"?[occurrence("root.nui",source,"Start,Item","Item","Selected"),occurrence("root.nui",source,"Item#x","Item","Selected")]
+        :result==="geometry"?[occurrence("root.nui",source,"from:Item","Item","Selected"),occurrence("root.nui",source,"Item#x","Item","Selected")]
+        :[occurrence("root.nui",source,"Item+Other","Item","Selected")])];
+    await rename({"root.nui":source,"lib.nui":library},edits,edits,result==="scalar-input"?"Other":"Start",{requestedName:"Selected",selected:edits,undoRedo:true});
+  }
+},30000);
+
+it("#3123 registered saved Module optional match binder retains provider ownership",async()=>{
+  const lib=["nui 1","export module Scan(Input:point?) {","point Start=coordinate(x:0,y:0)",
+    "const Chosen:number=match Input {none=>0 some Item=>distance(Start,Item)+Item#x}",
+    "point Result=coordinate(x:Chosen,y:100)","export {Result}","}"].join("\n");
+  const root=["nui 1",'import "./lib.nui" as lib',"point Item=coordinate(x:3,y:0)",
+    "instance One=lib::Scan(Input:Item)","instance Two=lib::Scan(Input:none)"].join("\n");
+  const edits=[occurrence("lib.nui",lib,"some Item","Item","Selected"),occurrence("lib.nui",lib,"Start,Item","Item","Selected"),
+    occurrence("lib.nui",lib,"Item#x","Item","Selected")];
+  await rename({"root.nui":root,"lib.nui":lib},edits,edits,"Start",{requestedName:"Selected",selected:edits});
+},30000);
+
+it.each(["root","module","example"] as const)("#3123 registered direct construction match binders (%s)",async scope=>{
+  const body=["point Start=coordinate(x:0,y:99)","const Original:point?=coordinate(x:5,y:99)",
+    "point Result=coordinate(x:match (Original) {none=>0 some Item=>distance(Start,Item)+Item#x},y:100)"];
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[
+    scope==="module"?"module Pattern() {":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+  const edits=[occurrence("root.nui",root,"some Item","Item","Selected"),occurrence("root.nui",root,"Start,Item","Item","Selected"),occurrence("root.nui",root,"Item#x","Item","Selected")];
+  await rename({"root.nui":root,"lib.nui":library},edits,edits,"Start",{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);

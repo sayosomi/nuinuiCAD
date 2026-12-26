@@ -3,7 +3,7 @@ import { optionalMatchBinderId, authoredOptionalMatchBindings, type AuthoredOpti
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdentity";
 import { resolvedIndexedForGroupTemplatePath } from "./moduleSemanticAnalysis";
-import { addModuleGeometryValueExpressionOccurrences,type ModuleGeometryOccurrenceInput } from "./moduleGeometryValueReferenceTraversal";
+import { addModuleGeometryValueExpressionOccurrences,authoredGeometryValueMatchBindings,type ModuleGeometryOccurrenceInput } from "./moduleGeometryValueReferenceTraversal";
 import { moduleParameterByName } from "./geometryArraySemanticAnalysis";
 import { authoredRootStructuredPointListReferences } from "./dslAuthoredGeometrySemanticSites";
 import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBinding } from "./rootNumericConstructionInputs";
@@ -1742,6 +1742,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       return;
     }
     if (target.kind === "geometryValueForBinder") {
+      if (target.matchSource) return; // canonical optional-match receipt publishes this local reference
       const physical = physicalRange(compiled, statementIndex, nameSpan);
       if (!physical) return;
       add("reference", physical.from, physical.to, { kind: "typed", bindingId: target.binderId });
@@ -1870,6 +1871,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   ) => {
     collectScalarMatchBindings(statementIndex,expression);
     for (const reference of expression?.references ?? []) {
+      if (reference.optionalGeometryMatch) addGeometry(statementIndex,reference.optionalGeometryMatch);
       if (reference.target?.kind === "valueForBinder" && reference.resolution === "resolved") {
         readValueMatchSite(reference.target.binderId, reference.nameSpan);
       }
@@ -2321,6 +2323,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   // Pure geometry construction inputs are semantic reference occurrences too.
   // Reuse the existing value-expression traversal and resolved scalar targets.
   for (const value of analysis.geometryValues) {
+    if (value.valueExpression) for (const site of authoredGeometryValueMatchBindings(value.valueExpression)) collectMatch(value.statementIndex,site);
     if (value.ownerModuleDefinitionStatementId !== null&&!isInlineGeometryOperand(value)) continue;
     const expression = value.valueExpression ?? (value.construction
       ? { kind: "construction" as const, span: value.construction.span, construction: value.construction }
@@ -2329,7 +2332,8 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     addModuleGeometryValueExpressionOccurrences(
       expression,
       reference => addGeometry(value.statementIndex, reference),
-      scalar => addRecordMapScalarExpression(value.statementIndex, scalar)
+      scalar => addRecordMapScalarExpression(value.statementIndex, scalar),
+      undefined,(id,name,span,body,visit)=>withValueMatchSite(value.statementIndex,id,name,span,body,visit)
     );
   }
   for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {

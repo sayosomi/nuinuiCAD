@@ -362,7 +362,11 @@ const remapTypedExpressionBindingIds = (
     case "optionalMember":
       return {
         ...expression,
-        target: expression.target?.kind === "geometryProperty"
+        target: expression.target?.kind === "geometryPresence"
+          ? { ...expression.target, target: (expression.target.target.kind === "forGroupOccurrence" ||
+              expression.target.target.kind === "geometryCollectionIndex") && expression.target.target.index
+            ? { ...expression.target.target, index: remap(expression.target.target.index) } : expression.target.target }
+          : expression.target?.kind === "geometryProperty"
           ? {
               ...expression.target,
               receiver: expression.target.receiver.kind === "geometryValue"
@@ -436,6 +440,13 @@ const remapTypedExpressionCollectionValueIds = (
           ? { ...expression.target, collectionValueId: collectionValueIdFor(expression.target.collectionValueId) }
           : expression.target?.kind === "collectionLength"
             ? { ...expression.target, collectionValueId: collectionValueIdFor(expression.target.collectionValueId) }
+            : expression.target?.kind === "geometryPresence"
+              ? { ...expression.target, target: expression.target.target.kind === "geometryCollectionIndex"
+                ? { ...expression.target.target, collectionValueId: collectionValueIdFor(expression.target.target.collectionValueId),
+                    index: expression.target.target.index ? remapTypedExpressionCollectionValueIds(expression.target.target.index, collectionValueIdFor) : null }
+                : expression.target.target.kind === "forGroupOccurrence" && expression.target.target.index
+                  ? { ...expression.target.target, index: remapTypedExpressionCollectionValueIds(expression.target.target.index, collectionValueIdFor) }
+                  : expression.target.target }
             : expression.target?.kind === "geometryProperty"
               ? {
                   ...expression.target,
@@ -1137,7 +1148,7 @@ const lowerScalarPropertyAst = (
           reference.span.start === recordIndex.receiver.span.start && reference.span.end === recordIndex.receiver.span.end)) {
           return visit(recordIndex);
         }
-        const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
+        const reference = semantic.references.find(ref => (ref.authoredMember || ref.optionalGeometryMatch) && ref.span.start === node.span.start && ref.span.end === node.span.end);
         if (reference) return { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span };
         const input = projectAuthoredConstructionInput(node);
         // The exact root slot is owned by document construction analysis.
@@ -1155,7 +1166,7 @@ const lowerScalarPropertyAst = (
           property.span.start === node.span.start && property.span.end === node.span.end)) return visit(indexed);
         const sourceProperty = semantic.geometryProperties.find(property =>
           ((property.resolution === "resolved" &&
-            (property.target?.kind === "sourceGeometryProperty" ||
+            (property.target?.kind === "sourceGeometryProperty" || property.target?.kind === "geometryValueForBinder" ||
              (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index === null))) ||
            (property.resolution === "deferred" && property.authoredModuleMember && property.target?.kind === "deferredModuleExportProperty")) &&
           property.span.start === node.span.start && property.span.end === node.span.end);
@@ -1375,7 +1386,7 @@ const typecheckGeometryTargetFor = (
       binderId: target.binderId,
       statementId: target.statementId,
       statementIndex: -1,
-      geometryType: occurrence.endpointKey ? "path" : target.sourceElementType,
+      geometryType,
       ...(pointKey ? { pointKey } : {})
     };
   }
@@ -1468,13 +1479,20 @@ const typecheckGeometryTargetFor = (
   };
 };
 
+type ResolvedGeometryOperandRequest = ModuleGeometryBuiltinArgumentSemantic | {
+  kind: "geometryMatch";
+  reference: import("../dsl/moduleSemanticTypes").ModuleGeometryReferenceSemantic;
+  expectedGeometryType: ModuleGeometryInterfaceType;
+  span: { start: number; end: number };
+  endpointKey?: never;
+};
 export const lowerExpression = (
   semantic: ModuleScalarExpressionSemantic,
   bindingForTarget: (target: ModuleScalarSourceTarget, name: string, statementIndex: number) => Binding | undefined,
   catalogBindings: ReadonlyMap<BindingId, Binding>,
   geometryPropertyForTarget?: (target: ModuleGeometryPropertySourceTarget) => ModuleGeometryPropertyRuntimeTarget | undefined,
   collectionLengthForTarget?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "collectionValueLength" | "collectionParameterLength" | "deferredModuleCollectionExportLength" }>) => number | undefined,
-  geometryBuiltinForTarget?: (occurrence: ModuleGeometryBuiltinArgumentSemantic) => ScalarExpressionResolvedGeometryTarget | undefined,
+  geometryBuiltinForTarget?: (occurrence: ResolvedGeometryOperandRequest) => ScalarExpressionResolvedGeometryTarget | undefined,
   collectionValueIdFor: (valueId: string) => string = (valueId: string) => valueId,
   collectionSourceOrderFor: (sourceOrder: number) => number = (sourceOrder: number) => sourceOrder,
   recordParameterCollectionForTarget?: (
@@ -1482,7 +1500,7 @@ export const lowerExpression = (
   ) => { collectionValueId: string; targetSourceOrder: number } | undefined,
   rootInputTarget?: RootNumericInputSlotTargets,
   capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map(),
-  absentOptionalGeometryParameter?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "parameterProperty" }>) => boolean,
+  absentOptionalGeometryParameter?: (target: { definitionStatementId:string;parameterIndex:number }) => boolean,
   scalarSourceName?: (bindingId: BindingId) => string | null | undefined,
   optionalRecordIteration?: {
     ownerId: ElementId;
@@ -1875,7 +1893,7 @@ export const lowerExpression = (
       }
       geometryPropertyReferences.set(property.span.start, {
         kind: "geometryValueForBinder",
-        binderId: property.target.binderId,
+        binderId: capturedMatchBinderIds.get(property.target.binderId) ?? property.target.binderId,
         property: property.target.property,
         ...(property.target.pointKey ? { pointKey: property.target.pointKey } : {}),
         targetSourceOrder: -1,
@@ -2030,6 +2048,16 @@ export const lowerExpression = (
         const capturedBinder = capturedMatchBinder(reference);
         if (capturedBinder) {
           typecheckResolutions.push({ kind: "resolvedType", bindingId: capturedBinder.runtimeId, type: capturedBinder.type });
+          return;
+        }
+        if (reference?.optionalGeometryMatch && isDslOptionalValueType(reference.optionalGeometryMatch.valueType)) {
+          const operand = reference.optionalGeometryMatch;
+          const required = dslRequiredValueTypeOf(operand.valueType);
+          const explicitNone = operand.target?.kind === "parameter" && absentOptionalGeometryParameter?.(operand.target);
+          const target = !explicitNone && isDslGeometryValueType(required) ? geometryBuiltinForTarget?.({
+            kind:"geometryMatch",reference:operand,expectedGeometryType:required.kind,span:operand.span
+          }) : undefined;
+          typecheckResolutions.push({ kind:"resolvedOptionalGeometryMatch",type:reference.optionalGeometryMatch.valueType,target:target??null,...(explicitNone?{explicitNone:true as const}:{}) });
           return;
         }
         if (reference?.optionalCollectionMatch) {
@@ -2232,7 +2260,7 @@ export const lowerExpression = (
             ? geometryBuiltinFor(sourceArgument.span.start)
             : undefined;
           if (parameterType && typeof parameterType === "string" && occurrence) {
-            if (sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex") {
+            if ((sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex") && !boundNames.has(sourceArgument.name)) {
               typecheckResolutions.push({ kind: "resolvedGeometry", target: typecheckGeometryTargetFor(occurrence) });
             }
             if (sourceArgument.kind === "collectionIndex") collectTypecheckResolutions(sourceArgument.index, boundNames);
@@ -2305,6 +2333,29 @@ export const lowerExpression = (
     geometryPropertyReferences,
     optionalMemberReferences
   });
+  // Scalar match arms are pure: the binder aliases the exact immutable
+  // receiver proven present by the selected discriminator. Preserve the
+  // source binder identity in semantic metadata; use its canonical runtime
+  // occurrence for reads, never resolve the authored name again.
+  const scalarGeometryMatchTargets = new Map<BindingId, ScalarExpressionResolvedGeometryTarget>();
+  const matchPropertyForTarget = (
+    node: Extract<TypedScalarExpression,{kind:"geometryProperty"}>,
+    target: ScalarExpressionResolvedGeometryTarget
+  ): typeof node => {
+    const rest = { ...node, elementId: null, geometryValueBinderId: undefined, targetSourceOrder: -1,
+      ...(target.stagePath ? {stagePath:target.stagePath} : {}) };
+    const pointKey = node.geometryValuePointKey ?? target.pointKey;
+    switch(target.kind) {
+      case "geometryValue": return {...rest, geometryValueOccurrence:target.occurrence,...(pointKey?{geometryValuePointKey:pointKey}:{})};
+      case "geometryValueForBinder": return {...rest,geometryValueBinderId:target.binderId,...(pointKey?{geometryValuePointKey:pointKey}:{})};
+      case "geometryCarry": return {...rest,geometryCarryBindingId:target.bindingId,...(pointKey?{geometryCarryPointKey:pointKey}:{})};
+      case "forGroupOccurrence": return {...rest,forGroupOccurrenceTemplateElementId:target.templateElementId,
+        forGroupOccurrenceIndex:target.index,targetSourceOrder:target.targetSourceOrder,...(pointKey?{forGroupOccurrencePointKey:pointKey}:{})};
+      case "geometryCollectionIndex": return {...rest,geometryCollectionPropertyArgument:{kind:"geometryReference",expectedGeometryType:target.geometryType,target},
+        geometryCollectionDeclaredMemberType:target.geometryType,...(pointKey?{geometryCollectionPointKey:pointKey}:{})};
+      default: return {...rest,elementId:target.statementId,targetSourceOrder:target.statementIndex};
+    }
+  };
   const lowerGeometryProperties = (node: TypedScalarExpression): { node: TypedScalarExpression; references: InitializerReference[] } => {
     if (node.kind === "reference" && node.bindingId &&
         optionalMemberReferences.get(node.span.start)?.iterationFieldBindingId === node.bindingId) {
@@ -2325,6 +2376,8 @@ export const lowerExpression = (
       };
     }
     if (node.kind === "geometryProperty") {
+      const matchTarget = node.geometryValueBinderId ? scalarGeometryMatchTargets.get(node.geometryValueBinderId) : undefined;
+      if (matchTarget) return {node:matchPropertyForTarget(node,matchTarget),references:[]};
       if (node.collectionValueId) {
         return { node: { ...node, collectionValueId: collectionValueIdFor(node.collectionValueId) }, references: [] };
       }
@@ -2358,7 +2411,7 @@ export const lowerExpression = (
             ...(resolved.pointKey ? { forGroupOccurrencePointKey: resolved.pointKey } : {})
           } : {}),
           ...(resolved.kind === "value" ? { geometryValueOccurrence: resolved.occurrence } : {}),
-          ...(resolved.kind === "binder" ? { geometryValueBinderId: resolved.binderId } : {}),
+          ...(resolved.kind === "binder" ? { geometryValueBinderId: enclosingMatchBinderIds.get(resolved.binderId) ?? resolved.binderId } : {}),
           ...(resolved.kind === "carry" ? {
             geometryCarryBindingId: resolved.bindingId,
             ...(resolved.pointKey ? { geometryCarryPointKey: resolved.pointKey } : {})
@@ -2419,8 +2472,17 @@ export const lowerExpression = (
         const id = arm.binderId;
         const added = id !== undefined && !enclosingMatchBinderIds.has(id);
         if (added) enclosingMatchBinderIds.set(id, id);
+        const geometrySource = scrutinee.node.kind === "optionalMember" && scrutinee.node.target?.kind === "geometryPresence"
+          ? scrutinee.node.target.target : undefined;
+        const previous = id ? scalarGeometryMatchTargets.get(id) : undefined;
+        if (id && geometrySource && arm.label === "some") scalarGeometryMatchTargets.set(id,geometrySource);
         try { return { arm, lowered: lowerGeometryProperties(arm.expression) }; }
-        finally { if (added) enclosingMatchBinderIds.delete(id); }
+        finally {
+          if (id && geometrySource) {
+            if (previous) scalarGeometryMatchTargets.set(id,previous); else scalarGeometryMatchTargets.delete(id);
+          }
+          if (added) enclosingMatchBinderIds.delete(id);
+        }
       });
       return {
         node: {
@@ -2435,7 +2497,13 @@ export const lowerExpression = (
       const args = node.args.map((argument, argumentIndex) => {
         if (argument.kind === "geometryReference" || argument.kind === "geometryEndpoint") {
           const occurrence = geometryBuiltinForCallArgument(node, argumentIndex);
-          const loweredTarget = occurrence ? geometryBuiltinForTarget?.(occurrence) : undefined;
+          const operand=occurrence?.reference.target?unwrapModuleGeometrySourceTarget(occurrence.reference.target):undefined;
+          const binder=operand?.target.kind==="geometryValueForBinder"?operand.target.binderId:undefined;
+          const bound=binder?scalarGeometryMatchTargets.get(binder):undefined;
+          const loweredTarget=bound&&occurrence?{
+            ...bound,geometryType:occurrence.endpointKey?"path" as const:occurrence.expectedGeometryType,
+            ...(operand?.pointKey?{pointKey:operand.pointKey}:{})
+          }:(occurrence?geometryBuiltinForTarget?.(occurrence):undefined);
           // The checked argument owns its typed index in the actual consumer
           // scope. Geometry-owner resolution may have separately lowered the
           // same index in the producer scope (without root input bindings).
@@ -2466,7 +2534,7 @@ export const lowerExpression = (
   // Captured match binders already live in the enclosing evaluator frame.
   // Keep their canonical ID in the typed operand, not as a catalog dependency.
   const scalarDependencyReferences = references.filter((reference) =>
-    !reference.optionalCollectionMatch && !capturedMatchBinder(reference));
+    !reference.optionalCollectionMatch && !reference.optionalGeometryMatch && !capturedMatchBinder(reference));
   const resolutions = scalarDependencyReferences.map((reference) => bindingResolutionFor(
     reference.target && ["parameter", "recordField", "moduleLocal", "documentBinding", "iteration", "valueForBinder", "deferredModuleScalarExport"].includes(reference.target.kind)
       ? bindingForTarget(reference.target as ModuleScalarSourceTarget, reference.name, reference.span.start)
@@ -7042,7 +7110,7 @@ export const compileModuleScalarRuntime = ({
         };
   };
   const resolvedGeometryBuiltinForContext = (
-    occurrence: ModuleGeometryBuiltinArgumentSemantic,
+    occurrence: ResolvedGeometryOperandRequest,
     context: InstanceContext,
     expectedGeometryType?: ModuleGeometryInterfaceType
   ): ScalarExpressionResolvedGeometryTarget | undefined => {
@@ -7073,7 +7141,7 @@ export const compileModuleScalarRuntime = ({
         executionPositionForValue(context.path, sourceTarget.targetSourceOrder)
       );
       if (!lowered) {
-        recordUnresolvedGeometryEndpoint(occurrence, moduleGeometryEndpointOwnerFor(occurrence, context));
+        if ("builtinName" in occurrence) recordUnresolvedGeometryEndpoint(occurrence, moduleGeometryEndpointOwnerFor(occurrence, context));
       }
       return lowered;
     }
@@ -7083,7 +7151,7 @@ export const compileModuleScalarRuntime = ({
       resolvedGeometryType
     );
     if (!lowered) {
-      recordUnresolvedGeometryEndpoint(occurrence, moduleGeometryEndpointOwnerFor(occurrence, context));
+      if ("builtinName" in occurrence) recordUnresolvedGeometryEndpoint(occurrence, moduleGeometryEndpointOwnerFor(occurrence, context));
       return undefined;
     }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
@@ -7149,7 +7217,7 @@ export const compileModuleScalarRuntime = ({
     };
   };
   const resolvedGeometryBuiltinForRoot = (
-    occurrence: ModuleGeometryBuiltinArgumentSemantic
+    occurrence: ResolvedGeometryOperandRequest
   ): ScalarExpressionResolvedGeometryTarget | undefined => {
     if (!moduleGeometryRuntime || !occurrence.reference.target) return undefined;
     const sourceTarget = occurrence.reference.target;
@@ -7179,7 +7247,7 @@ export const compileModuleScalarRuntime = ({
           : sourceTarget.targetSourceOrder
       );
       if (!lowered) {
-        recordUnresolvedGeometryEndpoint(occurrence, rootGeometryEndpointOwnerFor(occurrence));
+        if ("builtinName" in occurrence) recordUnresolvedGeometryEndpoint(occurrence, rootGeometryEndpointOwnerFor(occurrence));
       }
       return lowered;
     }
@@ -7189,7 +7257,7 @@ export const compileModuleScalarRuntime = ({
       resolvedGeometryType
     );
     if (!lowered) {
-      recordUnresolvedGeometryEndpoint(occurrence, rootGeometryEndpointOwnerFor(occurrence));
+      if ("builtinName" in occurrence) recordUnresolvedGeometryEndpoint(occurrence, rootGeometryEndpointOwnerFor(occurrence));
       return undefined;
     }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
@@ -7339,6 +7407,13 @@ export const compileModuleScalarRuntime = ({
     moduleInitializers.set(ownerBindingId, lowered.expression);
     for (const reference of lowered.references) moduleReferences.push({ ...reference, fromBindingId: ownerBindingId });
   };
+  const contextOptionalGeometryParameterAbsent = (context:InstanceContext, target:{definitionStatementId:string;parameterIndex:number}) => {
+    if (target.definitionStatementId !== context.definition.statementId) return false;
+    const binding = context.instance.parameterBindings.find(candidate => candidate.parameterIndex === target.parameterIndex);
+    return Boolean(binding && isDslOptionalValueType(binding.parameterValueType) &&
+      isDslGeometryValueType(dslRequiredValueTypeOf(binding.parameterValueType)) &&
+      (binding.state === "omitted" || binding.value?.kind === "none"));
+  };
   const lowerForContext = (
     semantic: ModuleScalarExpressionSemantic, context: InstanceContext, ownerBindingId: BindingId,
     ownerStatementIndex = context.instance.statementIndex, useStatementIndex?: number
@@ -7356,13 +7431,7 @@ export const compileModuleScalarRuntime = ({
       (target) => recordParameterCollectionForTargetContext(target, context),
       undefined,
       undefined,
-      (target) => {
-        if (target.definitionStatementId !== context.definition.statementId) return false;
-        const binding = context.instance.parameterBindings.find(candidate => candidate.parameterIndex === target.parameterIndex);
-        return Boolean(binding && isDslOptionalValueType(binding.parameterValueType) &&
-          isDslGeometryValueType(dslRequiredValueTypeOf(binding.parameterValueType)) &&
-          (binding.state === "omitted" || binding.value?.kind === "none"));
-      },
+      target => contextOptionalGeometryParameterAbsent(context,target),
       runtimeScalarSourceName
     );
     reportUnavailableAuthoredReads({ line: statements[ownerStatementIndex]?.line ?? 1 }, lowered);
@@ -8052,7 +8121,7 @@ export const compileModuleScalarRuntime = ({
         target.elementInterfaceType === "point" && parseGeometryArrayDeferredModuleExportId(target.collectionValueId) !== null);
       const existingOverlay = indexedExportedPoint || constructionMeasurement || site.expression.optionalMembers?.length ||
         site.expression.geometryProperties.some(property => property.authoredModuleMember || property.authoredOrdinaryMember) ||
-        site.expression.references.some(reference => reference.authoredMember || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
+        site.expression.references.some(reference => reference.authoredMember || reference.optionalGeometryMatch || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
         site.expression.geometryProperties.some(property => property.target?.kind === "recordField");
       if (!site.parameterKey || (!mixedModuleProperty && !existingOverlay)) continue;
       const optionalIterationOwnerId = element.parentGroupId;
@@ -8577,7 +8646,7 @@ export const compileModuleScalarRuntime = ({
   const geometryValueProgramEntries: GeometryValueProgramEntry[] = [];
   const geometryCarryNextPrograms = new Map<string, GeometryValueProgramNode>();
 
-  const lowerGeometryValueScalar = (semantic: ModuleScalarExpressionSemantic, context?: InstanceContext) => {
+  const lowerGeometryValueScalar = (semantic: ModuleScalarExpressionSemantic, context?: InstanceContext, captures: ReadonlyMap<BindingId, BindingId> = new Map()) => {
     appendGeometryRecordFieldProjection?.(semantic, context ?? null);
     // The immutable constructor already owns the exact semantic input
     // reference. Join that receipt to the same private document slot used
@@ -8604,7 +8673,8 @@ export const compileModuleScalarRuntime = ({
           (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
           (valueId) => collectionValueIdFor(valueId, context),
           (sourceOrder) => sourceOrder >= 0 ? runtimeEventPositionForValue(context.path, sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, context)
+          (target) => recordParameterCollectionForTargetContext(target, context), undefined, captures,
+          target=>contextOptionalGeometryParameterAbsent(context,target)
         )
       : lowerExpression(
           semantic,
@@ -8615,7 +8685,7 @@ export const compileModuleScalarRuntime = ({
           resolvedGeometryBuiltinForRoot,
           (valueId) => collectionValueIdFor(valueId, null),
           (sourceOrder) => sourceOrder >= 0 ? runtimeEventPositionForValue([], sourceOrder) : sourceOrder,
-          undefined,rootInputs
+          undefined,rootInputs,captures
         );
     return lowered.expression;
   };
@@ -8623,17 +8693,18 @@ export const compileModuleScalarRuntime = ({
   const lowerGeometryValuePoint = (
     reference: import("../dsl/moduleSemanticTypes").ModuleGeometryReferenceSemantic,
     context: InstanceContext | undefined,
-    executionPosition: number
+    executionPosition: number,
+    captures: ReadonlyMap<BindingId, BindingId> = new Map()
   ): GeometryValueProgramPoint | undefined => {
     if (reference.coordinate?.x && reference.coordinate.y) {
       return {
         kind: "coordinate",
-        x: lowerGeometryValueScalar(reference.coordinate.x, context),
-        y: lowerGeometryValueScalar(reference.coordinate.y, context)
+        x: lowerGeometryValueScalar(reference.coordinate.x, context, captures),
+        y: lowerGeometryValueScalar(reference.coordinate.y, context, captures)
       };
     }
     if (reference.target?.kind === "geometryValueForBinder") {
-      const binderId = geometryBinderIdForContext(reference.target, context);
+      const binderId = captures.get(reference.target.binderId) ?? geometryBinderIdForContext(reference.target, context);
       if (!binderId) return undefined;
       return {
         kind: "target",
@@ -8642,7 +8713,8 @@ export const compileModuleScalarRuntime = ({
           binderId,
           statementId: reference.target.statementId,
           statementIndex: executionPosition,
-          geometryType: reference.target.sourceElementType,
+          geometryType: reference.target.pointKey ? "point" : reference.target.sourceElementType,
+          ...(reference.target.pointKey ? {pointKey:reference.target.pointKey} : {}),
           ...(reference.target.stagePath ? { stagePath: reference.target.stagePath } : {})
         }
       };
@@ -8711,7 +8783,7 @@ export const compileModuleScalarRuntime = ({
           targetSourceOrder: lowered.targetSourceOrder >= 0
             ? executionPositionForValue(path, lowered.targetSourceOrder)
             : lowered.targetSourceOrder,
-          index: lowered.index ? lowerGeometryValueScalar(lowered.index, context) : null,
+          index: lowered.index ? lowerGeometryValueScalar(lowered.index, context, captures) : null,
           geometryType: lowered.geometryType,
           ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}),
           ...(resolvedStagePath ? { stagePath: resolvedStagePath } : {})
@@ -8749,12 +8821,13 @@ export const compileModuleScalarRuntime = ({
   const lowerGeometryValuePath = (
     reference: import("../dsl/moduleSemanticTypes").ModuleGeometryReferenceSemantic,
     context: InstanceContext | undefined,
-    executionPosition: number
+    executionPosition: number,
+    captures: ReadonlyMap<BindingId, BindingId> = new Map()
   ): GeometryValueProgramPath | undefined => {
     const target = reference.target;
     const declaredInterfaceType = geometryInterfaceTypeForReference(reference, context) ?? reference.expectedGeometryKind;
     if (reference.target?.kind === "geometryValueForBinder") {
-      const binderId = geometryBinderIdForContext(reference.target, context);
+      const binderId = captures.get(reference.target.binderId) ?? geometryBinderIdForContext(reference.target, context);
       if (!binderId) return undefined;
       return {
         kind: "target",
@@ -8763,7 +8836,8 @@ export const compileModuleScalarRuntime = ({
           binderId,
           statementId: reference.target.statementId,
           statementIndex: executionPosition,
-          geometryType: reference.target.sourceElementType,
+          geometryType: reference.target.pointKey ? "point" : reference.target.sourceElementType,
+          ...(reference.target.pointKey ? {pointKey:reference.target.pointKey} : {}),
           ...(reference.target.stagePath ? { stagePath: reference.target.stagePath } : {})
         }
       };
@@ -8814,7 +8888,7 @@ export const compileModuleScalarRuntime = ({
           targetSourceOrder: lowered.targetSourceOrder >= 0
             ? executionPositionForValue(path, lowered.targetSourceOrder)
             : lowered.targetSourceOrder,
-          index: lowered.index ? lowerGeometryValueScalar(lowered.index, context) : null,
+          index: lowered.index ? lowerGeometryValueScalar(lowered.index, context, captures) : null,
           geometryType: lowered.geometryType,
           ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}),
           ...(resolvedStagePath ? { stagePath: resolvedStagePath } : {})
@@ -8893,27 +8967,28 @@ export const compileModuleScalarRuntime = ({
     value: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic,
     expression: import("../dsl/moduleSemanticTypes").ModuleGeometryValueExpressionSemantic,
     context: InstanceContext | undefined,
-    executionPosition: number
+    executionPosition: number,
+    captures: ReadonlyMap<BindingId, BindingId> = new Map()
   ): GeometryValueProgramNode | undefined => {
     if (expression.kind === "reference") {
       const lowered = expression.reference.expectedGeometryKind === "point"
-        ? lowerGeometryValuePoint(expression.reference, context, executionPosition)
-        : lowerGeometryValuePath(expression.reference, context, executionPosition);
+        ? lowerGeometryValuePoint(expression.reference, context, executionPosition, captures)
+        : lowerGeometryValuePath(expression.reference, context, executionPosition, captures);
       return lowered?.kind === "target" ? { kind: "reference", target: lowered.target } : undefined;
     }
     if (expression.kind === "construction") {
       return addGeometryValueProgramEntry(
         { ...value, valueExpression: null, construction: expression.construction },
         context,
-        false
+        false, captures
       );
     }
     if (expression.kind === "none") {
       return { kind: "none" };
     }
     if (expression.kind === "coalesce") {
-      const left = lowerGeometryValueExpression(value, expression.left, context, executionPosition);
-      const right = lowerGeometryValueExpression(value, expression.right, context, executionPosition);
+      const left = lowerGeometryValueExpression(value, expression.left, context, executionPosition, captures);
+      const right = lowerGeometryValueExpression(value, expression.right, context, executionPosition, captures);
       return left && right ? { kind: "coalesce", left, right } : undefined;
     }
     if (expression.kind === "if") {
@@ -8928,23 +9003,46 @@ export const compileModuleScalarRuntime = ({
               ? materializedConditionalGroupConditions.find(candidate => candidate.elementId === owner.elementId)?.expression ?? null
               : null;
           })()
-        : expression.condition ? lowerGeometryValueScalar(expression.condition, context) : null;
+        : expression.condition ? lowerGeometryValueScalar(expression.condition, context, captures) : null;
       const thenBranch = expression.thenBranch
-        ? lowerGeometryValueExpression(value, expression.thenBranch, context, executionPosition)
+        ? lowerGeometryValueExpression(value, expression.thenBranch, context, executionPosition, captures)
         : undefined;
       const elseBranch: GeometryValueProgramNode = expression.elseBranch
-        ? lowerGeometryValueExpression(value, expression.elseBranch, context, executionPosition) ?? { kind: "none" as const }
+        ? lowerGeometryValueExpression(value, expression.elseBranch, context, executionPosition, captures) ?? { kind: "none" as const }
         : { kind: "none" as const };
       return condition && thenBranch
         ? { kind: "if", condition, thenBranch, elseBranch }
         : undefined;
     }
-    const scrutinee = expression.scrutinee ? lowerGeometryValueScalar(expression.scrutinee, context) : null;
+    const geometryScrutinee = expression.geometryScrutinee;
+    const explicitNone = geometryScrutinee?.target?.kind === "parameter" && context &&
+      contextOptionalGeometryParameterAbsent(context,geometryScrutinee.target);
+    const loweredGeometryScrutinee = geometryScrutinee && !explicitNone
+      ? geometryScrutinee.expectedGeometryKind === "point"
+        ? lowerGeometryValuePoint(geometryScrutinee, context, executionPosition, captures)
+        : lowerGeometryValuePath(geometryScrutinee, context, executionPosition, captures)
+      : undefined;
+    const scrutinee: TypedScalarExpression | null = geometryScrutinee
+      ? explicitNone ? {kind:"noneLiteral",span:geometryScrutinee.span,type:{kind:"optional",valueType:{kind:"boolean"}}}
+      : loweredGeometryScrutinee?.kind === "target" && loweredGeometryScrutinee.target.kind !== "geometryInputTarget"
+        ? { kind: "optionalMember", span: geometryScrutinee.span, receiverSpan: geometryScrutinee.span,
+            operatorSpan: {start: geometryScrutinee.span.end,end: geometryScrutinee.span.end},
+            memberSpan: {start: geometryScrutinee.span.end,end: geometryScrutinee.span.end}, member: "presence",
+            target: { kind: "geometryPresence", target: loweredGeometryScrutinee.target },
+            type: { kind: "optional", valueType: { kind: "boolean" } } }
+        : null
+      : expression.scrutinee ? lowerGeometryValueScalar(expression.scrutinee, context, captures) : null;
     const arms = expression.arms.flatMap((arm) => {
-      const lowered = arm.expression
-        ? lowerGeometryValueExpression(value, arm.expression, context, executionPosition)
+      const binder = arm.label === "some" && arm.binder && scrutinee &&
+        (geometryScrutinee || optionalCollectionMatchBinderType(scrutinee)?.kind === "scalar")
+        ? optionalMatchBinderId(expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
         : undefined;
-      return lowered ? [{ label: arm.label, expression: lowered }] : [];
+      const binderId = binder ? moduleCollectionBinderIdFor([...(context?.path ?? []), value.statementId], binder) : undefined;
+      const armCaptures = binder && binderId ? new Map([...captures, [binder, binderId]]) : captures;
+      const lowered = arm.expression
+        ? lowerGeometryValueExpression(value, arm.expression, context, executionPosition, armCaptures)
+        : undefined;
+      return lowered ? [{ label: arm.label, ...(binderId ? geometryScrutinee ? { geometryBinderId: binderId } : { binderId } : {}), expression: lowered }] : [];
     });
     return scrutinee && arms.length === expression.arms.length ? { kind: "match", scrutinee: remapTypedExpressionCollectionValueIds(optionalCollectionMatchPresenceProjection(scrutinee),
       id => collectionValueIdFor(id, context ?? null)), arms } : undefined;
@@ -9032,7 +9130,8 @@ export const compileModuleScalarRuntime = ({
       const requiredType = dslRequiredValueTypeOf(valueType);
       if (!isDslGeometryValueType(requiredType)) continue;
       const fieldValue = recordFieldValueExpressionAt(selectedExpression, fieldPath, requiredType.kind);
-      if (fieldValue?.kind !== "geometry" || !fieldValue.expression || fieldValue.expression.kind === "reference") continue;
+      if (fieldValue?.kind !== "geometry" || !fieldValue.expression ||
+          (fieldValue.expression.kind === "reference" && !isDslOptionalValueType(valueType))) continue;
       const occurrence = geometryValueOccurrenceForRecordField(selectedTarget, fieldPath, path);
       const virtualValue: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic = {
         statementId: occurrence.sourceStatementId,
@@ -9068,12 +9167,13 @@ export const compileModuleScalarRuntime = ({
   const addGeometryValueProgramEntry = (
     value: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic,
     context?: InstanceContext,
-    emit = true
+    emit = true,
+    captures: ReadonlyMap<BindingId, BindingId> = new Map()
   ): GeometryValueProgramNode | undefined => {
     const path = context?.path ?? [];
     const executionPosition = runtimeEventPositionForValue(path, value.statementIndex);
     if (value.valueExpression) {
-      const expression = lowerGeometryValueExpression(value, value.valueExpression, context, executionPosition);
+      const expression = lowerGeometryValueExpression(value, value.valueExpression, context, executionPosition, captures);
       if (!expression) return undefined;
       if (emit) {
         geometryValueProgramEntries.push({
@@ -9090,8 +9190,8 @@ export const compileModuleScalarRuntime = ({
     }
     if (value.initializer) {
       const lowered = value.initializer.expectedGeometryKind === "point"
-        ? lowerGeometryValuePoint(value.initializer, context, executionPosition)
-        : lowerGeometryValuePath(value.initializer, context, executionPosition);
+        ? lowerGeometryValuePoint(value.initializer, context, executionPosition, captures)
+        : lowerGeometryValuePath(value.initializer, context, executionPosition, captures);
       if (!lowered) return undefined;
       const construction: GeometryValueProgramNode = lowered.kind === "target"
         ? { kind: "reference", target: lowered.target }
@@ -9112,69 +9212,69 @@ export const compileModuleScalarRuntime = ({
     if (!value.construction) return undefined;
     const construction = value.construction.kind === "extractInterval"
       ? (() => {
-          const source = lowerGeometryValuePath(value.construction.source, context, executionPosition);
-          const left = typeof value.construction.left === "string" ? value.construction.left : lowerGeometryValuePoint(value.construction.left, context, executionPosition);
-          const right = typeof value.construction.right === "string" ? value.construction.right : lowerGeometryValuePoint(value.construction.right, context, executionPosition);
+          const source = lowerGeometryValuePath(value.construction.source, context, executionPosition, captures);
+          const left = typeof value.construction.left === "string" ? value.construction.left : lowerGeometryValuePoint(value.construction.left, context, executionPosition, captures);
+          const right = typeof value.construction.right === "string" ? value.construction.right : lowerGeometryValuePoint(value.construction.right, context, executionPosition, captures);
           return source && left && right ? { kind: "extractInterval" as const, source, left, right } : null;
         })()
       : value.construction.kind === "coordinate"
       ? value.construction.x && value.construction.y
         ? {
             kind: "coordinate" as const,
-            x: lowerGeometryValueScalar(value.construction.x, context),
-            y: lowerGeometryValueScalar(value.construction.y, context)
+            x: lowerGeometryValueScalar(value.construction.x, context, captures),
+            y: lowerGeometryValueScalar(value.construction.y, context, captures)
           }
         : null
       : value.construction.kind === "offsetPoint"
         ? (() => {
-            const from = lowerGeometryValuePoint(value.construction.from, context, executionPosition);
-            const dx = value.construction.dx ? lowerGeometryValueScalar(value.construction.dx, context) : null;
-            const dy = value.construction.dy ? lowerGeometryValueScalar(value.construction.dy, context) : null;
+            const from = lowerGeometryValuePoint(value.construction.from, context, executionPosition, captures);
+            const dx = value.construction.dx ? lowerGeometryValueScalar(value.construction.dx, context, captures) : null;
+            const dy = value.construction.dy ? lowerGeometryValueScalar(value.construction.dy, context, captures) : null;
             return from && dx && dy ? { kind: "offsetPoint" as const, from, dx, dy } : null;
           })()
       : value.construction.kind === "polarPoint"
         ? (() => {
-            const from = lowerGeometryValuePoint(value.construction.from, context, executionPosition);
-            const angleDeg = value.construction.angle ? lowerGeometryValueScalar(value.construction.angle, context) : null;
-            const distance = value.construction.distance ? lowerGeometryValueScalar(value.construction.distance, context) : null;
+            const from = lowerGeometryValuePoint(value.construction.from, context, executionPosition, captures);
+            const angleDeg = value.construction.angle ? lowerGeometryValueScalar(value.construction.angle, context, captures) : null;
+            const distance = value.construction.distance ? lowerGeometryValueScalar(value.construction.distance, context, captures) : null;
             return from && angleDeg && distance ? { kind: "polarPoint" as const, from, angleDeg, distance } : null;
           })()
       : value.construction.kind === "between"
         ? (() => {
-            const start = lowerGeometryValuePoint(value.construction.start, context, executionPosition);
-            const end = lowerGeometryValuePoint(value.construction.end, context, executionPosition);
-            const placement = lowerGeometryValueScalar(value.construction.placement.value, context);
+            const start = lowerGeometryValuePoint(value.construction.start, context, executionPosition, captures);
+            const end = lowerGeometryValuePoint(value.construction.end, context, executionPosition, captures);
+            const placement = lowerGeometryValueScalar(value.construction.placement.value, context, captures);
             return start && end && placement
               ? { kind: "between" as const, start, end, placement: { kind: value.construction.placement.kind, value: placement } }
               : null;
           })()
       : value.construction.kind === "onLine"
         ? (() => {
-            const line = lowerGeometryValuePath(value.construction.line, context, executionPosition);
-            const placement = lowerGeometryValueScalar(value.construction.placement.value, context);
+            const line = lowerGeometryValuePath(value.construction.line, context, executionPosition, captures);
+            const placement = lowerGeometryValueScalar(value.construction.placement.value, context, captures);
             return line && placement
               ? { kind: "onLine" as const, line, endpointKey: value.construction.endpointKey, placement: { kind: value.construction.placement.kind, value: placement } }
               : null;
           })()
       : value.construction.kind === "intersection"
         ? (() => {
-            const line1 = lowerGeometryValuePath(value.construction.line1, context, executionPosition);
-            const line2 = lowerGeometryValuePath(value.construction.line2, context, executionPosition);
-            const index = value.construction.index ? lowerGeometryValueScalar(value.construction.index, context) : null;
-            const extensions = value.construction.extensions ? lowerGeometryValueScalar(value.construction.extensions, context) : null;
+            const line1 = lowerGeometryValuePath(value.construction.line1, context, executionPosition, captures);
+            const line2 = lowerGeometryValuePath(value.construction.line2, context, executionPosition, captures);
+            const index = value.construction.index ? lowerGeometryValueScalar(value.construction.index, context, captures) : null;
+            const extensions = value.construction.extensions ? lowerGeometryValueScalar(value.construction.extensions, context, captures) : null;
             return line1 && line2 && index && extensions
               ? { kind: "intersection" as const, line1, line2, index, extensions }
               : null;
           })()
       : value.construction.kind === "commonTangent"
         ? (() => {
-            const first = lowerGeometryValuePath(value.construction.first, context, executionPosition);
-            const second = lowerGeometryValuePath(value.construction.second, context, executionPosition);
+            const first = lowerGeometryValuePath(value.construction.first, context, executionPosition, captures);
+            const second = lowerGeometryValuePath(value.construction.second, context, executionPosition, captures);
             const tangentKind = value.construction.tangentKind
-              ? lowerGeometryValueScalar(value.construction.tangentKind, context)
+              ? lowerGeometryValueScalar(value.construction.tangentKind, context, captures)
               : null;
             const side = value.construction.side
-              ? lowerGeometryValueScalar(value.construction.side, context)
+              ? lowerGeometryValueScalar(value.construction.side, context, captures)
               : null;
             return first && second && tangentKind && side
               ? { kind: "commonTangent" as const, first, second, tangentKind, side }
@@ -9182,80 +9282,80 @@ export const compileModuleScalarRuntime = ({
           })()
       : value.construction.kind === "tangentOffset"
         ? (() => {
-            const line = lowerGeometryValuePath(value.construction.line, context, executionPosition);
-            const base = lowerGeometryValuePoint(value.construction.base, context, executionPosition);
-            const angleDeg = value.construction.angle ? lowerGeometryValueScalar(value.construction.angle, context) : null;
-            const curveSide = value.construction.curveSide ? lowerGeometryValueScalar(value.construction.curveSide, context) : null;
-            const distance = value.construction.distance ? lowerGeometryValueScalar(value.construction.distance, context) : null;
+            const line = lowerGeometryValuePath(value.construction.line, context, executionPosition, captures);
+            const base = lowerGeometryValuePoint(value.construction.base, context, executionPosition, captures);
+            const angleDeg = value.construction.angle ? lowerGeometryValueScalar(value.construction.angle, context, captures) : null;
+            const curveSide = value.construction.curveSide ? lowerGeometryValueScalar(value.construction.curveSide, context, captures) : null;
+            const distance = value.construction.distance ? lowerGeometryValueScalar(value.construction.distance, context, captures) : null;
             return line && base && distance
               ? { kind: "tangentOffset" as const, line, base, angleDeg, curveSide, distance }
               : null;
           })()
       : value.construction.kind === "bezierExtremePoint"
         ? (() => {
-            const source = lowerGeometryValuePath(value.construction.source, context, executionPosition);
-            const segmentIndex = value.construction.segmentIndex ? lowerGeometryValueScalar(value.construction.segmentIndex, context) : null;
-            const direction = value.construction.direction ? lowerGeometryValueScalar(value.construction.direction, context) : null;
+            const source = lowerGeometryValuePath(value.construction.source, context, executionPosition, captures);
+            const segmentIndex = value.construction.segmentIndex ? lowerGeometryValueScalar(value.construction.segmentIndex, context, captures) : null;
+            const direction = value.construction.direction ? lowerGeometryValueScalar(value.construction.direction, context, captures) : null;
             return source && segmentIndex && direction
               ? { kind: "bezierExtremePoint" as const, source, segmentIndex, direction }
               : null;
           })()
       : value.construction.kind === "bezierBulgePoint"
         ? (() => {
-            const source = lowerGeometryValuePath(value.construction.source, context, executionPosition);
-            const segmentIndex = value.construction.segmentIndex ? lowerGeometryValueScalar(value.construction.segmentIndex, context) : null;
+            const source = lowerGeometryValuePath(value.construction.source, context, executionPosition, captures);
+            const segmentIndex = value.construction.segmentIndex ? lowerGeometryValueScalar(value.construction.segmentIndex, context, captures) : null;
             return source && segmentIndex
               ? { kind: "bezierBulgePoint" as const, source, segmentIndex }
               : null;
           })()
       : value.construction.kind === "segment"
         ? (() => {
-            const start = lowerGeometryValuePoint(value.construction.start, context, executionPosition);
-            const end = lowerGeometryValuePoint(value.construction.end, context, executionPosition);
+            const start = lowerGeometryValuePoint(value.construction.start, context, executionPosition, captures);
+            const end = lowerGeometryValuePoint(value.construction.end, context, executionPosition, captures);
             return start && end ? { kind: "segment" as const, start, end } : null;
           })()
       : value.construction.kind === "polarLine"
         ? (() => {
-            const start = lowerGeometryValuePoint(value.construction.start, context, executionPosition);
-            const angleDeg = value.construction.angle ? lowerGeometryValueScalar(value.construction.angle, context) : null;
-            const length = value.construction.length ? lowerGeometryValueScalar(value.construction.length, context) : null;
+            const start = lowerGeometryValuePoint(value.construction.start, context, executionPosition, captures);
+            const angleDeg = value.construction.angle ? lowerGeometryValueScalar(value.construction.angle, context, captures) : null;
+            const length = value.construction.length ? lowerGeometryValueScalar(value.construction.length, context, captures) : null;
             return start && angleDeg && length ? { kind: "polarLine" as const, start, angleDeg, length } : null;
           })()
       : value.construction.kind === "arc"
           ? (() => {
-            const center = lowerGeometryValuePoint(value.construction.center, context, executionPosition);
-            const radius = value.construction.radius ? lowerGeometryValueScalar(value.construction.radius, context) : null;
-            const startAngleDeg = value.construction.start ? lowerGeometryValueScalar(value.construction.start, context) : null;
-            const endAngleDeg = value.construction.end ? lowerGeometryValueScalar(value.construction.end, context) : null;
-            const direction = value.construction.direction ? lowerGeometryValueScalar(value.construction.direction, context) : null;
+            const center = lowerGeometryValuePoint(value.construction.center, context, executionPosition, captures);
+            const radius = value.construction.radius ? lowerGeometryValueScalar(value.construction.radius, context, captures) : null;
+            const startAngleDeg = value.construction.start ? lowerGeometryValueScalar(value.construction.start, context, captures) : null;
+            const endAngleDeg = value.construction.end ? lowerGeometryValueScalar(value.construction.end, context, captures) : null;
+            const direction = value.construction.direction ? lowerGeometryValueScalar(value.construction.direction, context, captures) : null;
             return center && radius && startAngleDeg && endAngleDeg && direction
               ? { kind: "arc" as const, center, radius, startAngleDeg, endAngleDeg, direction }
               : null;
             })()
             : value.construction.kind === "through"
             ? (() => {
-              const point1 = lowerGeometryValuePoint(value.construction.point1, context, executionPosition);
-              const point2 = lowerGeometryValuePoint(value.construction.point2, context, executionPosition);
-              const point3 = lowerGeometryValuePoint(value.construction.point3, context, executionPosition);
-              const startAngleDeg = value.construction.start ? lowerGeometryValueScalar(value.construction.start, context) : null;
-              const endAngleDeg = value.construction.end ? lowerGeometryValueScalar(value.construction.end, context) : null;
+              const point1 = lowerGeometryValuePoint(value.construction.point1, context, executionPosition, captures);
+              const point2 = lowerGeometryValuePoint(value.construction.point2, context, executionPosition, captures);
+              const point3 = lowerGeometryValuePoint(value.construction.point3, context, executionPosition, captures);
+              const startAngleDeg = value.construction.start ? lowerGeometryValueScalar(value.construction.start, context, captures) : null;
+              const endAngleDeg = value.construction.end ? lowerGeometryValueScalar(value.construction.end, context, captures) : null;
               return point1 && point2 && point3 && startAngleDeg && endAngleDeg
                 ? { kind: "through" as const, point1, point2, point3, startAngleDeg, endAngleDeg }
                 : null;
             })()
             : value.construction.kind === "bezier"
               ? (() => {
-                const start = lowerGeometryValuePoint(value.construction.start, context, executionPosition);
-                const end = lowerGeometryValuePoint(value.construction.end, context, executionPosition);
-                const startAngleDeg = value.construction.startAngle ? lowerGeometryValueScalar(value.construction.startAngle, context) : null;
-                const startLength = value.construction.startLength ? lowerGeometryValueScalar(value.construction.startLength, context) : null;
-                const endAngleDeg = value.construction.endAngle ? lowerGeometryValueScalar(value.construction.endAngle, context) : null;
-                const endLength = value.construction.endLength ? lowerGeometryValueScalar(value.construction.endLength, context) : null;
+                const start = lowerGeometryValuePoint(value.construction.start, context, executionPosition, captures);
+                const end = lowerGeometryValuePoint(value.construction.end, context, executionPosition, captures);
+                const startAngleDeg = value.construction.startAngle ? lowerGeometryValueScalar(value.construction.startAngle, context, captures) : null;
+                const startLength = value.construction.startLength ? lowerGeometryValueScalar(value.construction.startLength, context, captures) : null;
+                const endAngleDeg = value.construction.endAngle ? lowerGeometryValueScalar(value.construction.endAngle, context, captures) : null;
+                const endLength = value.construction.endLength ? lowerGeometryValueScalar(value.construction.endLength, context, captures) : null;
                 const intermediates = value.construction.intermediates.flatMap((intermediate) => {
-                  const point = lowerGeometryValuePoint(intermediate.point, context, executionPosition);
-                  const angleDeg = intermediate.angle ? lowerGeometryValueScalar(intermediate.angle, context) : null;
-                  const incomingLength = intermediate.incomingLength ? lowerGeometryValueScalar(intermediate.incomingLength, context) : null;
-                  const outgoingLength = intermediate.outgoingLength ? lowerGeometryValueScalar(intermediate.outgoingLength, context) : null;
+                  const point = lowerGeometryValuePoint(intermediate.point, context, executionPosition, captures);
+                  const angleDeg = intermediate.angle ? lowerGeometryValueScalar(intermediate.angle, context, captures) : null;
+                  const incomingLength = intermediate.incomingLength ? lowerGeometryValueScalar(intermediate.incomingLength, context, captures) : null;
+                  const outgoingLength = intermediate.outgoingLength ? lowerGeometryValueScalar(intermediate.outgoingLength, context, captures) : null;
                   return point && angleDeg && incomingLength && outgoingLength
                     ? [{ point, angleDeg, incomingLength, outgoingLength }]
                     : [];
@@ -9266,27 +9366,27 @@ export const compileModuleScalarRuntime = ({
               })()
               : value.construction.kind === "transformCopy"
                 ? (() => {
-                    const startPoint = lowerGeometryValuePoint(value.construction.startPoint, context, executionPosition);
+                    const startPoint = lowerGeometryValuePoint(value.construction.startPoint, context, executionPosition, captures);
                     const endPoint = value.construction.endPoint
-                      ? lowerGeometryValuePoint(value.construction.endPoint, context, executionPosition)
+                      ? lowerGeometryValuePoint(value.construction.endPoint, context, executionPosition, captures)
                       : null;
-                    const scale = value.construction.scale ? lowerGeometryValueScalar(value.construction.scale, context) : null;
-                    const angleDeg = value.construction.angleDeg ? lowerGeometryValueScalar(value.construction.angleDeg, context) : null;
-                    const mirrorX = value.construction.mirrorX ? lowerGeometryValueScalar(value.construction.mirrorX, context) : null;
+                    const scale = value.construction.scale ? lowerGeometryValueScalar(value.construction.scale, context, captures) : null;
+                    const angleDeg = value.construction.angleDeg ? lowerGeometryValueScalar(value.construction.angleDeg, context, captures) : null;
+                    const mirrorX = value.construction.mirrorX ? lowerGeometryValueScalar(value.construction.mirrorX, context, captures) : null;
                     const operand = value.construction.source;
                     const source = operand.expectedGeometryKind === "point"
-                      ? lowerGeometryValuePoint(operand, context, executionPosition)
-                      : lowerGeometryValuePath(operand, context, executionPosition);
+                      ? lowerGeometryValuePoint(operand, context, executionPosition, captures)
+                      : lowerGeometryValuePath(operand, context, executionPosition, captures);
                     return startPoint && endPoint !== undefined && scale && angleDeg && mirrorX && source?.kind === "target"
                       ? { kind: "transformCopy" as const, startPoint, endPoint, scale, angleDeg, mirrorX, source }
                       : null;
                   })()
                 : value.construction.kind === "mirrorCopy"
                   ? (() => {
-                      const axis1 = lowerGeometryValuePoint(value.construction.axis1, context, executionPosition);
-                      const axis2 = lowerGeometryValuePoint(value.construction.axis2, context, executionPosition);
+                      const axis1 = lowerGeometryValuePoint(value.construction.axis1, context, executionPosition, captures);
+                      const axis2 = lowerGeometryValuePoint(value.construction.axis2, context, executionPosition, captures);
                       const baseLines = value.construction.baseLines.flatMap((source) => {
-                        const lowered = lowerGeometryValuePath(source, context, executionPosition);
+                        const lowered = lowerGeometryValuePath(source, context, executionPosition, captures);
                         return lowered ? [lowered] : [];
                       });
                       return axis1 && axis2 && baseLines.length === value.construction.baseLines.length
@@ -9298,14 +9398,14 @@ export const compileModuleScalarRuntime = ({
                     const reference = value.construction.collection;
                     const collection = reference ? lowerGeometryValueCollection(reference.targetValueId, path) : undefined;
                     const sources = value.construction.sources.flatMap((source) => {
-                      const lowered = lowerGeometryValuePath(source, context, executionPosition);
+                      const lowered = lowerGeometryValuePath(source, context, executionPosition, captures);
                       return lowered ? [lowered] : [];
                     });
-                    const distance = value.construction.distance ? lowerGeometryValueScalar(value.construction.distance, context) : null;
-                    const side = value.construction.side ? lowerGeometryValueScalar(value.construction.side, context) : null;
-                    const closed = value.construction.closed ? lowerGeometryValueScalar(value.construction.closed, context) : null;
+                    const distance = value.construction.distance ? lowerGeometryValueScalar(value.construction.distance, context, captures) : null;
+                    const side = value.construction.side ? lowerGeometryValueScalar(value.construction.side, context, captures) : null;
+                    const closed = value.construction.closed ? lowerGeometryValueScalar(value.construction.closed, context, captures) : null;
                     const suppressTrimWarnings = value.construction.suppressTrimWarnings
-                      ? lowerGeometryValueScalar(value.construction.suppressTrimWarnings, context)
+                      ? lowerGeometryValueScalar(value.construction.suppressTrimWarnings, context, captures)
                       : null;
                     return distance && side && closed && suppressTrimWarnings && (!reference || collection) && sources.length === value.construction.sources.length
                       ? { kind: "offsetPath" as const, sources, ...(collection ? { collection } : {}), distance, side, closed, suppressTrimWarnings }
@@ -9316,10 +9416,10 @@ export const compileModuleScalarRuntime = ({
                     const reference = value.construction.collection;
                     const collection = reference ? lowerGeometryValueCollection(reference.targetValueId, path) : undefined;
                     const paths = value.construction.paths.flatMap((source) => {
-                      const lowered = lowerGeometryValuePath(source, context, executionPosition);
+                      const lowered = lowerGeometryValuePath(source, context, executionPosition, captures);
                       return lowered ? [lowered] : [];
                     });
-                    const closed = value.construction.closed ? lowerGeometryValueScalar(value.construction.closed, context) : null;
+                    const closed = value.construction.closed ? lowerGeometryValueScalar(value.construction.closed, context, captures) : null;
                     return closed && (!reference || collection) && paths.length === value.construction.paths.length
                       ? { kind: "joinedPath" as const, paths, ...(collection ? { collection } : {}), closed }
                       : null;
@@ -9328,10 +9428,10 @@ export const compileModuleScalarRuntime = ({
                 const reference = value.construction.collection;
                 const collection = reference ? lowerGeometryValueCollection(reference.targetValueId, path) : undefined;
                 const points = value.construction.points.flatMap((point) => {
-                  const lowered = lowerGeometryValuePoint(point, context, executionPosition);
+                  const lowered = lowerGeometryValuePoint(point, context, executionPosition, captures);
                   return lowered ? [lowered] : [];
                 });
-                const closed = value.construction.closed ? lowerGeometryValueScalar(value.construction.closed, context) : null;
+                const closed = value.construction.closed ? lowerGeometryValueScalar(value.construction.closed, context, captures) : null;
                 return closed && (!reference || collection) && points.length === value.construction.points.length
                   ? { kind: "polyline" as const, points, ...(collection ? { collection } : {}), closed }
                   : null;

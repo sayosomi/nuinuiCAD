@@ -20,7 +20,8 @@ export type AuthoredOptionalMatchBinding = {
 
 export const authoredOptionalMatchBindings = (
   expression:TypedScalarExpression,
-  projectedOperands:ReadonlyMap<string,readonly TypedScalarExpression[]> = new Map()
+  projectedOperands:ReadonlyMap<string,readonly TypedScalarExpression[]> = new Map(),
+  geometryReferenceUses: readonly {binderId:string;name:string;span:DslSpan}[] = []
 ):readonly AuthoredOptionalMatchBinding[] => {
   const sites:Array<AuthoredOptionalMatchBinding&{referenceSpans:DslSpan[]}>=[],active=new Map<string,typeof sites[number]>();
   const read=(id:string|null|undefined,name:string,span:DslSpan)=>{
@@ -43,6 +44,7 @@ export const authoredOptionalMatchBindings = (
       case "collectionIndex":read(node.collectionValueId,node.name,node.nameSpan);if(node.collectionSelection)visit(node.collectionSelection.index);visit(node.index);break;
       case "geometryProperty":
         read(node.collectionValueId,node.elementName,node.elementNameSpan);
+        read(node.geometryValueBinderId,node.elementName,node.elementNameSpan);
         if(node.forGroupOccurrenceIndex)visit(node.forGroupOccurrenceIndex);
         if(node.geometryCollectionPropertyArgument){
           const receiver=node.geometryCollectionPropertyArgument.target;
@@ -63,7 +65,7 @@ export const authoredOptionalMatchBindings = (
           sites.push(owner);
           const previous=active.get(arm.binderId);
           active.set(arm.binderId,owner);
-          try{visit(arm.expression);}finally{if(previous)active.set(arm.binderId,previous);else active.delete(arm.binderId);}
+          try{visit(arm.expression); for(const use of geometryReferenceUses)if(use.binderId===arm.binderId)read(use.binderId,use.name,use.span);}finally{if(previous)active.set(arm.binderId,previous);else active.delete(arm.binderId);}
         }
         break;
     }

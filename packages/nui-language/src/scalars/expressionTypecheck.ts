@@ -59,7 +59,18 @@ const BOOLEAN_TYPE: Extract<ScalarType, { kind: "boolean" }> = { kind: "boolean"
 export const optionalCollectionMatchPresenceProjection = (
   expression: TypedScalarExpression
 ): TypedScalarExpression => {
-  if (expression.kind !== "reference" || !expression.optionalCollectionMatch) return expression;
+  const original = expression;
+  while (expression.kind === "group") expression = expression.expression;
+  if (expression.kind !== "reference") return original;
+  if (expression.optionalGeometryMatch !== undefined) {
+    if (expression.optionalGeometryMatchExplicitNone) return { kind:"noneLiteral",span:expression.span,type:{kind:"optional",valueType:BOOLEAN_TYPE} };
+    return { kind: "optionalMember", span: expression.span, receiverSpan: expression.span,
+      operatorSpan: { start: expression.span.end, end: expression.span.end },
+      memberSpan: { start: expression.span.end, end: expression.span.end }, member: "presence",
+      target: expression.optionalGeometryMatch ? {kind:"geometryPresence",target:expression.optionalGeometryMatch} : null,
+      type: {kind:"optional",valueType:BOOLEAN_TYPE} };
+  }
+  if (!expression.optionalCollectionMatch) return original;
   const match = expression.optionalCollectionMatch;
   return {
     kind: "optionalMember",
@@ -553,6 +564,10 @@ const checkNode = (
       if (resolution.kind === "resolvedType") {
         return { kind: "reference", span: node.span, nameSpan: node.nameSpan, name: node.name, bindingId: resolution.bindingId, type: resolution.type };
       }
+      if (resolution.kind === "resolvedOptionalGeometryMatch") {
+        return {kind:"reference",span:node.span,nameSpan:node.nameSpan,name:node.name,bindingId:null,
+          type:resolution.type,optionalGeometryMatch:resolution.target,...(resolution.explicitNone?{optionalGeometryMatchExplicitNone:true as const}:{})};
+      }
       if (resolution.kind === "resolvedOptionalCollectionMatch") {
         return {
           kind: "reference",
@@ -704,7 +719,8 @@ const checkNode = (
           geometryCarryBindingId: resolved.bindingId,
           ...(resolved.pointKey ? { geometryCarryPointKey: resolved.pointKey } : {})
         } : {}),
-        ...(resolved?.kind === "geometryValueForBinder" ? { geometryValueBinderId: resolved.binderId } : {}),
+        ...(resolved?.kind === "geometryValueForBinder" ? { geometryValueBinderId: resolved.binderId,
+          ...(resolved.pointKey ? { geometryValuePointKey: resolved.pointKey } : {}) } : {}),
         ...(resolved?.kind === "forGroupOccurrence" ? {
           forGroupOccurrenceTemplateElementId: resolved.templateElementId,
           forGroupOccurrenceIndex: occurrenceIndex,
@@ -890,7 +906,10 @@ const checkNode = (
         addDiagnostic: (diagnostic) => addDiagnostic(state, diagnostic)
       });
 
-      const collectionMatch = checkedScrutinee.kind === "reference" ? checkedScrutinee.optionalCollectionMatch : undefined;
+      let referenceScrutinee = checkedScrutinee;
+      while (referenceScrutinee.kind === "group") referenceScrutinee = referenceScrutinee.expression;
+      const collectionMatch = referenceScrutinee.kind === "reference" ? referenceScrutinee.optionalCollectionMatch : undefined;
+      const geometryMatch = referenceScrutinee.kind === "reference" && referenceScrutinee.optionalGeometryMatch !== undefined;
       const scrutinee = optionalCollectionMatchPresenceProjection(checkedScrutinee);
 
       const armResults = node.arms.map((arm) => {
@@ -898,7 +917,7 @@ const checkNode = (
           ? scalarTypeOfDslValueType(optional.underlyingType)
           : null;
         const isCollectionBinder = Boolean(collectionMatch && optional.scrutineeIsOptional && arm.label === "some" && arm.binder);
-        const binderId = optional.scrutineeIsOptional && arm.label === "some" && arm.binder && (someValueType || isCollectionBinder)
+        const binderId = optional.scrutineeIsOptional && arm.label === "some" && arm.binder && (someValueType || isCollectionBinder || geometryMatch)
           ? optionalMatchBinderId(node.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
           : undefined;
         const binderEntry = binderId && someValueType
@@ -1053,10 +1072,11 @@ const checkNode = (
           (parameterType === "point" || parameterType === "line")
         ) {
           if (sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex" || sourceArgument.kind === "geometryProperty") {
-            const resolution = sourceArgument.kind === "geometryProperty"
+            const localGeometry = sourceArgument.kind !== "geometryProperty" && state.localBindings.has(sourceArgument.name);
+            const resolution = sourceArgument.kind === "geometryProperty" || localGeometry
               ? null
               : nextReferenceResolution(state, sourceArgument.name, sourceArgument.span.start);
-            let target = sourceArgument.kind === "geometryProperty"
+            let target = sourceArgument.kind === "geometryProperty" || localGeometry
               ? state.geometryBuiltinArguments?.get(sourceArgument.span.start) ?? null
               : resolution?.kind === "resolvedGeometry" ? resolution.target : null;
             if (sourceArgument.kind === "collectionIndex") {
@@ -1161,10 +1181,11 @@ const checkNode = (
           return { kind: "geometryReference", expectedGeometryType: parameterType, target };
         }
         if (sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex" || sourceArgument.kind === "geometryProperty") {
-          const resolution = sourceArgument.kind === "geometryProperty"
+          const localGeometry = sourceArgument.kind !== "geometryProperty" && state.localBindings.has(sourceArgument.name);
+          const resolution = sourceArgument.kind === "geometryProperty" || localGeometry
             ? null
             : nextReferenceResolution(state, sourceArgument.name, sourceArgument.span.start);
-          target = sourceArgument.kind === "geometryProperty"
+          target = sourceArgument.kind === "geometryProperty" || localGeometry
             ? state.geometryBuiltinArguments?.get(sourceArgument.span.start) ?? null
             : resolution?.kind === "resolvedGeometry" ? resolution.target : null;
           if (sourceArgument.kind === "collectionIndex") {
@@ -1176,8 +1197,7 @@ const checkNode = (
             if (!checkOperandType(state, index, NUMBER_TYPE)) argumentsAreValid = false;
             if (target?.kind === "forGroupOccurrence" || target?.kind === "geometryCollectionIndex") target = { ...target, index };
           }
-          if ((sourceArgument.kind === "geometryProperty" && target === null) ||
-            (sourceArgument.kind !== "geometryProperty" && (resolution?.kind !== "resolvedGeometry" || resolution.target === null))) {
+          if (target === null) {
             argumentsAreValid = false;
           } else if (target && !isModuleGeometryInterfaceAssignable(target.geometryType, parameterType)) {
             argumentsAreValid = false;

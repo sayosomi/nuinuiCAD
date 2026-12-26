@@ -4182,6 +4182,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             .collect(),
         optional_geometry_iteration_sources,
         explicit_none_geometry_binders: std::collections::HashSet::new(),
+        geometry_match_scalar_bindings: HashMap::new(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
@@ -5587,19 +5588,51 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 );
             }
         }
-        if let (Some(graph), Some(_)) = (
-            conditional_dependency_graph
-                .as_ref()
-                .filter(|graph| graph.has_activation() || module_demand_execution.is_some()),
-            scalar_mutation_resolver
+        if !linear_mutation_ordering_active && scalar_mutation_resolver.is_none() {
+            let resolver = scalar_binding_resolver
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
-                .or_else(|| {
-                    scalar_binding_resolver
-                        .as_ref()
-                        .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
-                }),
-        ) {
+                .unwrap_or(&empty_geometry_value_resolver);
+            let mut geometry_value_indices = (0..geometry_value_program.len()).collect::<Vec<_>>();
+            geometry_value_indices.sort_by(|left, right| {
+                geometry_value_execution_positions[*left]
+                    .total_cmp(&geometry_value_execution_positions[*right])
+                    .then_with(|| left.cmp(right))
+            });
+            for geometry_value_index in geometry_value_indices {
+                let entry = &geometry_value_program[geometry_value_index];
+                if evaluated_geometry_value_entries[geometry_value_index]
+                    || !release_allowed[geometry_value_index]
+                    || geometry_value_execution_positions[geometry_value_index]
+                        > pending_geometry_position
+                {
+                    continue;
+                }
+                if conditional_dependency_graph.as_ref().is_some_and(|graph| {
+                    !graph.geometry_value_prerequisites_are_ready(
+                        &geometry_value_endpoint_id(&entry.occurrence),
+                        &conditional_branch_selections,
+                        &evaluated_geometry_value_entries,
+                        &geometry_value_index_by_endpoint_id,
+                    )
+                }) {
+                    continue;
+                }
+                if !entry.lazy {
+                    geometry_value_runtime::evaluate_geometry_value_entry(
+                        entry, resolver, &mut state,
+                    );
+                }
+                evaluated_geometry_value_entries[geometry_value_index] = true;
+            }
+        }
+        // Controllers may depend only on geometry. In that case there is
+        // no scalar declaration resolver, but the same controller scheduler
+        // must still release the selected geometry prerequisites.
+        if let Some(graph) = conditional_dependency_graph
+            .as_ref()
+            .filter(|graph| graph.has_activation() || module_demand_execution.is_some())
+        {
             let mut changed = false;
             let mut non_style_activated = false;
             let mut progressed = true;
@@ -5627,9 +5660,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                     .as_ref()
                                     .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
                             });
-                        let Some(resolver) = resolver else {
-                            continue;
-                        };
+                        let resolver = resolver.unwrap_or(&empty_geometry_value_resolver);
                         let evaluation = evaluate_scalar_expression_with_document_resolver(
                             &selector.expression,
                             resolver,
@@ -5741,7 +5772,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             );
                         }
                     }
-                    let Some(resolver) = scalar_mutation_resolver
+                    let resolver = scalar_mutation_resolver
                         .as_ref()
                         .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
                         .or_else(|| {
@@ -5749,9 +5780,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 .as_ref()
                                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
                         })
-                    else {
-                        continue;
-                    };
+                        .unwrap_or(&empty_geometry_value_resolver);
                     if candidate
                         .prerequisite_endpoint_ids
                         .iter()
@@ -5775,11 +5804,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         let Some((entry_index, entry)) = controller_entry else {
                             continue;
                         };
-                        let Some(path_start) = candidate.controller_id.rfind(":coalesce:") else {
+                        let Some(path_start) = candidate.controller_id.rfind(":controller:") else {
                             continue;
                         };
                         let Ok(path) = serde_json::from_str::<Vec<String>>(
-                            &candidate.controller_id[path_start + ":coalesce:".len()..],
+                            &candidate.controller_id[path_start + ":controller:".len()..],
                         ) else {
                             continue;
                         };
@@ -5797,12 +5826,28 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             "right".to_owned()
                         }
                     } else {
-                        let Some(expression) = candidate.expression else {
-                            continue;
+                        let evaluation = if let Some((_, entry)) = controller_entry
+                            .filter(|_| candidate.controller_id.contains(":controller:"))
+                        {
+                            let Some(path_start) = candidate.controller_id.rfind(":controller:")
+                            else {
+                                continue;
+                            };
+                            let Ok(path) = serde_json::from_str::<Vec<String>>(
+                                &candidate.controller_id[path_start + ":controller:".len()..],
+                            ) else {
+                                continue;
+                            };
+                            let Some(value)=geometry_value_runtime::evaluate_geometry_value_scalar_controller_at_path(entry,&path,resolver,&mut state) else {continue;};
+                            value
+                        } else {
+                            let Some(expression) = candidate.expression else {
+                                continue;
+                            };
+                            evaluate_scalar_expression_with_document_resolver(
+                                expression, resolver, &state,
+                            )
                         };
-                        let evaluation = evaluate_scalar_expression_with_document_resolver(
-                            expression, resolver, &state,
-                        );
                         let ScalarEvaluation::Ok { value, r#type } = evaluation else {
                             continue;
                         };
@@ -5876,6 +5921,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         )
                     });
                 }
+                // A selected branch can make earlier immutable geometry or
+                // scalar bindings ready. Re-enter the same release/activation
+                // loop before observing the dependent drawable under the new
+                // order. The ordered resolver retains its advanced versions.
+                continue 'elements;
             }
         }
         if let Some(demand) = module_demand_execution.as_ref() {
@@ -6025,44 +6075,6 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .copied()
                     .unwrap_or(evaluation_position) as f64,
             );
-        if !linear_mutation_ordering_active && scalar_mutation_resolver.is_none() {
-            let resolver = scalar_binding_resolver
-                .as_ref()
-                .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
-                .unwrap_or(&empty_geometry_value_resolver);
-            let mut geometry_value_indices = (0..geometry_value_program.len()).collect::<Vec<_>>();
-            geometry_value_indices.sort_by(|left, right| {
-                geometry_value_execution_positions[*left]
-                    .total_cmp(&geometry_value_execution_positions[*right])
-                    .then_with(|| left.cmp(right))
-            });
-            for geometry_value_index in geometry_value_indices {
-                let entry = &geometry_value_program[geometry_value_index];
-                if evaluated_geometry_value_entries[geometry_value_index]
-                    || !geometry_value_release_allowed[geometry_value_index]
-                    || geometry_value_execution_positions[geometry_value_index]
-                        > current_geometry_execution_position
-                {
-                    continue;
-                }
-                if conditional_dependency_graph.as_ref().is_some_and(|graph| {
-                    !graph.geometry_value_prerequisites_are_ready(
-                        &geometry_value_endpoint_id(&entry.occurrence),
-                        &conditional_branch_selections,
-                        &evaluated_geometry_value_entries,
-                        &geometry_value_index_by_endpoint_id,
-                    )
-                }) {
-                    continue;
-                }
-                if !entry.lazy {
-                    geometry_value_runtime::evaluate_geometry_value_entry(
-                        entry, resolver, &mut state,
-                    );
-                }
-                evaluated_geometry_value_entries[geometry_value_index] = true;
-            }
-        }
         run_ready_transformation_recipes!();
         let active_scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver> =
             scalar_mutation_resolver

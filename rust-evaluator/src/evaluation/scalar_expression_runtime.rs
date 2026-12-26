@@ -1285,6 +1285,29 @@ pub(crate) fn lookup_optional_geometry_property(
     r#type: &ScalarType,
     current_source_order: Option<f64>,
 ) -> ScalarEvaluation {
+    if let ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { target } = target {
+        let result = current_source_order
+            .ok_or(GeometryBuiltinRuntimeError::Unavailable)
+            .and_then(|order| optional_geometry_target_present(state, resolver, order, target));
+        return match result {
+            Ok(present) if matches!(r#type, ScalarType::Optional { value_type } if value_type.as_ref() == &ScalarType::Boolean) => {
+                ScalarEvaluation::Ok {
+                    r#type: r#type.clone(),
+                    value: if present {
+                        ScalarValue::Boolean(true)
+                    } else {
+                        ScalarValue::None
+                    },
+                }
+            }
+            _ => ScalarEvaluation::Error {
+                r#type: r#type.clone(),
+                issue_code: "evaluation-geometry-property-unavailable".to_owned(),
+                binding_id: None,
+                context: None,
+            },
+        };
+    }
     let ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty {
         reference,
         receiver,
@@ -1533,6 +1556,9 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         self.resolver.defer_geometry_materialization(demand);
     }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        if let Some(value) = self.state.geometry_match_scalar_bindings.get(binding_id) {
+            return value.clone();
+        }
         self.state.actual_reads.read("binding", binding_id);
 
         if let Some(GeometryInputTarget::RangeNumber(value)) =
@@ -1704,7 +1730,8 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
             | ScalarExpressionResolvedOptionalMemberTarget::RecordField { .. } => self
                 .resolver
                 .resolve_optional_collection_member(target, r#type, self.state),
-            ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { .. }
+            | ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
                 lookup_optional_geometry_property(
                     self.state,
                     self.resolver,
