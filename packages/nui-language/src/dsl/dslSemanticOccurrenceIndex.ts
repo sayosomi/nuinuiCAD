@@ -1649,9 +1649,13 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
     if (target.kind === "geometryCollectionIndexProperty" || target.kind === "collectionIndex") {
       const deferred = parseGeometryArrayDeferredModuleExportId(target.collectionValueId);
-      if (deferred) addDeferredGeometryArrayExportReference(compiled, add, statementIndex, target.nameSpan,
-        deferred.instanceStatementId, deferred.exportName, "collection");
-      return;
+      if (deferred) {
+        addDeferredGeometryArrayExportReference(compiled, add, statementIndex, target.nameSpan,
+          deferred.instanceStatementId, deferred.exportName, "collection");
+        return;
+      }
+      // Ordinary local collection references still use the existing lexical
+      // path occurrence below. A non-deferred target is not a public slot.
     }
     if (target.kind === "collectionValueLength") {
       const identity = semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId });
