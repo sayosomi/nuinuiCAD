@@ -76,3 +76,58 @@ it("#3056 registered local Record completion supports unfinished input",async()=
   expect(doc.getText()).toBe(changed);
  }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
 },20000);
+
+it("#3056 registered Unicode Record completion excludes the supplied sibling",async()=>{
+ const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3056-unicode-")),path=join(folder,"root.nui");
+ const raw=["nui 1","record Fit(幅:number,gap:number=1)","module Read(input:Fit) {","const Local:Fit=Fit(幅:2,gap:3)","}","const Copy:Fit=Fit(gap:3,幅:2)","instance I=Read(input:Fit(幅:2,gap:3))"].join("\n");
+ await writeFile(path,raw);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
+ try{
+  const provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider,native=doc as unknown as vscode.TextDocument,token={isCancellationRequested:false} as vscode.CancellationToken;
+  for(const marker of ["const Local:Fit=Fit(幅:2,","const Copy:Fit=Fit(","instance I=Read(input:Fit(幅:2,"]){
+   const position=raw.indexOf(marker)+marker.length;
+   const candidate=await vi.waitFor(async()=>{
+    const result=await provider.provideCompletionItems(native,doc.positionAt(position) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);
+    const rows=Array.isArray(result)?result:result?.items??[];
+    expect(rows.map(row=>row.label)).toEqual(["gap"]);return rows[0]!;
+   });
+   const range=candidate.range as vscode.Range;
+   expect(raw.slice(0,doc.offsetAt(range.start))+String(candidate.insertText)+raw.slice(doc.offsetAt(range.end))).toBe(raw);
+  }
+  expect(doc.getText()).toBe(raw);
+ }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
+},30000);
+
+it.each(["ga","ga: 3 + 4"] as const)("#3056 registered unfinished nested Record label (%s) retains the bound nominal owner",async label=>{
+ const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3056-partial-")),path=join(folder,"root.nui");
+ const raw=["nui 1","record Fit(幅:number,gap:number=1)","module Read(input:Fit) {","}",`instance I=Read(input:Fit(  幅:  2 ,  ${label}))`].join("\n");
+ await writeFile(path,raw);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
+ try{
+  const provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider,token={isCancellationRequested:false} as vscode.CancellationToken,native=doc as unknown as vscode.TextDocument;
+  const pos=raw.lastIndexOf("ga")+2;
+  const candidate=await vi.waitFor(async()=>{
+   const rows=await provider.provideCompletionItems(native,doc.positionAt(pos) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);
+   const items=Array.isArray(rows)?rows:rows?.items??[];
+   expect(items.map(row=>row.label)).toEqual(["gap"]);return items[0]!;
+  });
+  const range=candidate.range as vscode.Range;
+  expect(raw.slice(0,doc.offsetAt(range.start))+String(candidate.insertText)+raw.slice(doc.offsetAt(range.end))).toBe(raw.slice(0,pos-2)+(label==="ga"?"gap: ":"gap: 3 + 4")+raw.slice(pos-2+label.length));
+  expect(doc.getText()).toBe(raw);
+ }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
+},30000);
+
+it("#3056 registered incomplete saved Record constructor stays on the imported type",async()=>{
+ const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3056-saved-partial-")),path=join(folder,"root.nui"),libPath=join(folder,"lib.nui");
+ const lib=["nui 1","export record Fit(幅:number,gap:number=1)","export module Read(input:Fit) {","}"].join("\n");
+ const raw=["nui 1",'import "./lib.nui" as lib',"record Fit(幅:number,gap:number=1,unrelated:number=0)","instance I=lib::Read(input:lib::Fit(幅:2, ga: 3 + 4))"].join("\n");
+ await writeFile(path,raw);await writeFile(libPath,lib);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
+ try{
+  const provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider,native=doc as unknown as vscode.TextDocument,token={isCancellationRequested:false} as vscode.CancellationToken;
+  const pos=raw.lastIndexOf("ga")+2;
+  const result=await vi.waitFor(async()=>{
+   const rows=await provider.provideCompletionItems(native,doc.positionAt(pos) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);
+   const items=Array.isArray(rows)?rows:rows?.items??[];expect(items.map(row=>row.label)).toEqual(["gap"]);return items[0]!;
+  });
+  const range=result.range as vscode.Range;
+  expect(raw.slice(0,doc.offsetAt(range.start))+String(result.insertText)+raw.slice(doc.offsetAt(range.end))).toBe(raw.slice(0,pos-2)+"gap"+raw.slice(pos));
+ }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
+},30000);

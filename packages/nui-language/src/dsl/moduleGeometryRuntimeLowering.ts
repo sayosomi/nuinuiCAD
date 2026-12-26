@@ -47,6 +47,7 @@ export type RuntimeGeometryCollectionNode =
       sourceValueId: string;
       scalarSource?: true;
       sourceStatementId: string;
+      authoredSourceStatementId?: string;
       instancePath: readonly string[];
       binderId: string;
       geometryType: "point" | "line" | "path";
@@ -55,7 +56,7 @@ export type RuntimeGeometryCollectionNode =
       executionPosition: number;
     }
   | { kind: "if"; condition: ModuleScalarExpressionSemantic; sourceOrder: number; sourcePath: readonly string[]; thenBranch: RuntimeGeometryCollectionNode; elseBranch: RuntimeGeometryCollectionNode }
-  | { kind: "match"; scrutinee: ModuleScalarExpressionSemantic; sourceOrder: number; sourcePath: readonly string[]; arms: readonly { label: string; value: RuntimeGeometryCollectionNode }[] }
+  | { kind: "match"; sourceStatementId: string; branchPath: string; scrutinee: ModuleScalarExpressionSemantic; sourceOrder: number; sourcePath: readonly string[]; arms: readonly { label: string; binderId?: string; value: RuntimeGeometryCollectionNode }[] }
   | { kind: "coalesce"; leftBranch: RuntimeGeometryCollectionNode; rightBranch: RuntimeGeometryCollectionNode };
 
 export type GeometryValueMapPendingTarget = {
@@ -102,6 +103,7 @@ export type GeometryCollectionInputTargetSource = {
   targetSourceOrder: number;
   value: RuntimeGeometryCollectionNode;
   currentPath?: readonly string[];
+  ownerPath?:readonly string[];
 };
 
 export type RuntimeGeometryInputTarget = Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "forGroupOccurrence" }> | GeometryInputTargetSource | GeometryCollectionInputTargetSource | ForGroupOccurrenceInputTargetSource | GeometryValueMapPendingTarget;
@@ -906,14 +908,14 @@ export const sourceAliasForTarget = (
       type CollectionValue = NonNullable<NonNullable<ReturnType<RecordCollectionLookup>>["value"]>;
       // Project canonical record leaves through the shared field resolver,
       // retaining selected collection controls and their defining Module path.
-      const project = (value: CollectionValue, path: readonly string[], binders: ReadonlyMap<string, string> = new Map(), seen: ReadonlySet<string> = new Set()): RuntimeGeometryCollectionNode | null => {
+      const project = (value: CollectionValue, path: readonly string[], sourceStatementId:string, branchPath:string, binders: ReadonlyMap<string, string> = new Map(), seen: ReadonlySet<string> = new Set()): RuntimeGeometryCollectionNode | null => {
         if (value.kind === "none") return { kind: "none" };
         if (value.kind === "alias") {
           const id = binders.get(value.targetValueId) ?? value.targetValueId;
           const key = `${pathKey(path)}:${id}`;
           if (seen.has(key)) return null;
           const source = recordCollectionLookup?.(id, path);
-          return source?.value ? project(source.value, source.path, binders, new Set([...seen, key])) : null;
+          return source?.value ? project(source.value, source.path, id,"",binders, new Set([...seen, key])) : null;
         }
         if (value.kind === "literal") {
           const aliases = value.members.map(member => member.target.kind === "recordValue"
@@ -922,26 +924,26 @@ export const sourceAliasForTarget = (
             ? { kind: "leaf", aliases: aliases as Exclude<GeometryAlias, { kind: "collectionIndex" }>[] } : null;
         }
         if (value.kind === "if" && value.condition) {
-          const thenBranch = project(value.thenValue, path, binders, seen), elseBranch = project(value.elseValue, path, binders, seen);
+          const thenBranch = project(value.thenValue, path, sourceStatementId,branchPath+":then",binders, seen), elseBranch = project(value.elseValue, path, sourceStatementId,branchPath+":else",binders, seen);
           return thenBranch && elseBranch ? { kind: "if", condition: value.condition, sourceOrder: indexed.targetSourceOrder, sourcePath: path, thenBranch, elseBranch } : null;
         }
         if (value.kind === "coalesce") {
-          const leftBranch = project(value.left, path, binders, seen), rightBranch = project(value.right, path, binders, seen);
+          const leftBranch = project(value.left, path, sourceStatementId,branchPath+":left",binders, seen), rightBranch = project(value.right, path, sourceStatementId,branchPath+":right",binders, seen);
           return leftBranch && rightBranch ? { kind: "coalesce", leftBranch, rightBranch } : null;
         }
         if (value.kind === "match" && value.scrutinee) {
           const scrutineeId = value.scrutinee.references.find(reference => reference.optionalCollectionMatch)?.optionalCollectionMatch?.collectionValueId;
           const arms = value.arms.map(arm => {
             const bindings = arm.binderId && scrutineeId ? new Map([...binders, [arm.binderId, scrutineeId]]) : binders;
-            const branch = project(arm.value, path, bindings, seen);
-            return branch ? { label: arm.label, value: branch } : null;
+            const branch = project(arm.value, path, sourceStatementId,branchPath+":arm:"+arm.label,bindings, seen);
+            return branch ? { label: arm.label, binderId:arm.binderId, value: branch } : null;
           });
-          return arms.every(arm => arm !== null) ? { kind: "match", scrutinee: value.scrutinee, sourceOrder: indexed.targetSourceOrder, sourcePath: path, arms: arms as { label: string; value: RuntimeGeometryCollectionNode }[] } : null;
+          return arms.every(arm => arm !== null) ? { kind: "match", sourceStatementId,branchPath,scrutinee: value.scrutinee, sourceOrder: indexed.targetSourceOrder, sourcePath: path, arms: arms as { label: string; value: RuntimeGeometryCollectionNode }[] } : null;
         }
         return null;
       };
       if (collection?.value && ["if", "match", "coalesce", "alias"].includes(collection.value.kind)) {
-        const value = project(collection.value, collection.path);
+        const value = project(collection.value, collection.path,indexed.collectionValueId,"");
         if (value && value.kind !== "leaf") return { kind: "collectionIndex", target: indexTarget, members: [], value };
       }
     }

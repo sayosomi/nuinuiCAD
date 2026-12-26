@@ -180,7 +180,7 @@ export type RecordValueSemantic = {
   valueExpression: RecordValueExpressionSemantic | null;
   declaredValueType?: DslValueType;
   /** An immutable literal occurrence owned by an authored collection statement. */
-  inlineCollectionMember?: { collectionStatementId: string; span: DslSpan };
+  inlineCollectionMember?: { collectionStatementId: string; span: DslSpan; conditional?: true };
 };
 
 export type RecordModuleParameterSemantic = {
@@ -1154,7 +1154,7 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
   ) => {
     const parsed = parseGeometryArrayExpression(text, span);
     let literalOrdinal = 0;
-    const visit = (expression: GeometryArrayExpression): void => {
+    const visit = (expression: GeometryArrayExpression, conditional=false): void => {
       if (expression.kind === "literal") {
         const ordinal = literalOrdinal++;
         for (const [index, member] of expression.members.entries()) {
@@ -1168,11 +1168,11 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             typeIdentity: typeReference.typeIdentity, constructor: leaf.constructor, reference: null,
             valueExpression: { kind: "constructor", span: member.span, constructor: leaf.constructor, valueType: recordType },
             declaredValueType: recordType,
-            inlineCollectionMember: { collectionStatementId: owner, span: member.span } });
+            inlineCollectionMember: { collectionStatementId: owner, span: member.span, ...(conditional?{conditional:true as const}:{}) } });
         }
-      } else if (expression.kind === "if") { visit(expression.thenBranch); if (expression.elseBranch) visit(expression.elseBranch); }
-      else if (expression.kind === "match") for (const arm of expression.arms) visit(arm.expression);
-      else if (expression.kind === "coalesce") { visit(expression.left); visit(expression.right); }
+      } else if (expression.kind === "if") { visit(expression.thenBranch,true); if (expression.elseBranch) visit(expression.elseBranch,true); }
+      else if (expression.kind === "match") for (const arm of expression.arms) visit(arm.expression,true);
+      else if (expression.kind === "coalesce") { visit(expression.left,true); visit(expression.right,true); }
     };
     if (parsed.expression) visit(parsed.expression);
   };
