@@ -652,12 +652,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const diagnostics: DslDiagnostic[] = [];
   const localDiagnosticsByStatement = new Map<number, LocalDiagnostic[]>();
   let suppressLocalDiagnostics = false;
+  // The legacy inline geometry collection runtime owns its diagnostics.
+  // Collect only the diagnostics of a source-only reference proof locally;
+  // a failed proof cannot contribute an occurrence or alter runtime errors.
+  let sourceCollectionProofDiagnostics: LocalDiagnostic[] | null = null;
   // Root record scalar fields are also projected through the shared scalar
   // lowering owner. When generalized fields are validated here, keep scalar
   // diagnostics on that existing owner while allowing geometry/collection/
   // nested-record validation to report from this semantic pass.
   let suppressScalarRecordFieldDiagnostics = false;
   const addLocal = (statementIndex: number, local: LocalDiagnostic) => {
+    if (sourceCollectionProofDiagnostics) { sourceCollectionProofDiagnostics.push(local); return; }
     if (suppressLocalDiagnostics && local.code !== "module-collection-index-type" &&
       local.code !== EXAMPLE_OCCURRENCE_INACCESSIBLE && local.code !== "geometry-member-requires-dot" &&
       !local.code.startsWith("module-record-") && local.code !== "module-optional-value-required" && !local.code.startsWith("module-instance-view-")) return;
@@ -9310,19 +9315,40 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               };
             }
           }
-          // Legacy geometry literals are evaluated by the geometry array runtime.
-          // Publish only an independent source member proof from the same typed
-          // collection owner; do not alter the execution value or its diagnostics.
-          const sourceCollectionLiteral = !value && parameterArrayType && isDslGeometryValueType(parameterArrayType.elementType)
+          // The legacy geometry array runtime still evaluates literal members.
+          // Source language services need the canonical resolved geometry
+          // reference (including public member, qualified path and exact span),
+          // not a separately parsed identity or an execution-binding change.
+          const sourceGeometryCollectionReferences = !value && parameterArrayType && isDslGeometryValueType(parameterArrayType.elementType)
             ? (() => {
-                const parsed=parseGeometryArrayExpression(argument.value,undefined,input.stagedRootScalarReferenceRoles);
-                if(parsed.expression?.kind!=="literal"||parsed.diagnostics.length)return undefined;
-                const proof=sourceNamespace.geometryArraySemanticAnalysis?.resolveTypedArrayLiteralAt({
-                  statementIndex,statementId:statementIdAt(stableStatementIdByIndex,statementIndex),
-                  expectedType:parameterArrayType,expectedValueType:requiredParameterValueType!,
-                  literal:parsed.expression,expressionOffset:argument.valueSpan.start,allowPointCoordinates:true
+                const parsed = parseGeometryArrayExpression(argument.value, undefined, input.stagedRootScalarReferenceRoles);
+                if (parsed.expression?.kind !== "literal" || parsed.diagnostics.length) return undefined;
+                const type = parameterArrayType.elementType;
+                if (!isDslGeometryValueType(type)) return undefined;
+                return parsed.expression.members.flatMap(member => {
+                  // Literal coordinates are not declarations; the legacy
+                  // runtime does not support numeric-expression coordinates here.
+                  const authored = input.stagedRootScalarReferenceRoles
+                    ? parseDslAuthoredGeometryOperandReference(member.text) : null;
+                  if (!authored && parseDslSourceReference(member.text).kind!=="valid") return [];
+                  const span = {start:argument.valueSpan.start+member.span.start,end:argument.valueSpan.start+member.span.end};
+                  const diagnostics: LocalDiagnostic[] = [];
+                  const previous=sourceCollectionProofDiagnostics;
+                  sourceCollectionProofDiagnostics=diagnostics;
+                  try {
+                    const reference=resolveGeometry(statementIndex,ownerIndex,member.text,span,type.kind==="point"?"point":"line",{
+                      expectedInterfaceType:type.kind,expectedValueType:type,allowCoordinate:false,
+                      role:type.kind==="point"?"pointReference":"lineReference"
+                    });
+                    // Public geometry resolves in the later exact callee
+                    // publication phase; its deferred owner/member proof is
+                    // the same one used by ordinary geometry source tokens.
+                    return reference.target && !diagnostics.length &&
+                      (reference.resolution==="resolved"||
+                        reference.resolution==="deferred"&&reference.target.kind==="deferredModuleExport")
+                      ? [reference] : [];
+                  } finally { sourceCollectionProofDiagnostics=previous; }
                 });
-                return proof?.value?.kind==="literal"&&!proof.diagnostics.length?proof.value:undefined;
               })() : undefined;
           parameterBindings.push({
             parameterIndex: parameter.parameterIndex,
@@ -9335,7 +9361,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             usesDefault: false,
             state: "supplied",
             value,
-            ...(sourceCollectionLiteral ? {sourceCollectionLiteral} : {})
+            ...(sourceGeometryCollectionReferences?.length ? {sourceGeometryCollectionReferences} : {})
           });
         }
       }
@@ -10944,7 +10970,10 @@ export const decorateDocumentQualifiedModuleSemantics = (
       : null,
     parameterBindings: instance.parameterBindings.map((binding) => ({
       ...binding,
-      value: binding.value ? mapArgument(binding.value) : null
+      value: binding.value ? mapArgument(binding.value) : null,
+      ...(binding.sourceGeometryCollectionReferences ? {
+        sourceGeometryCollectionReferences: binding.sourceGeometryCollectionReferences.map(mapGeometryReference)
+      } : {})
     }))
   }));
   const callEdges = analysis.callEdges.map((edge) => ({

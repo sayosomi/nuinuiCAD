@@ -2289,8 +2289,9 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       if (binding.argumentIndex !== null && value?.kind === "collection") {
         addResolvedCollectionSource(compiled,add,instance.statementIndex,value.span,value.targetValueId);
       }
-      const literal=value?.kind==="collectionLiteral"?value.value:binding.sourceCollectionLiteral;
+      const literal=value?.kind==="collectionLiteral"?value.value:undefined;
       if(binding.argumentIndex!==null&&literal) addCollectionControlFlowOccurrences(instance.statementIndex,literal);
+      for(const reference of binding.sourceGeometryCollectionReferences ?? []) addGeometry(instance.statementIndex,reference);
     }
   }
 };

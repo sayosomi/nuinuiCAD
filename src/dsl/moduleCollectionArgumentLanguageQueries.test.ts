@@ -125,7 +125,8 @@ instance A=Relay(numbers:[value,17],points:[P,(3,4)])`;
     expect(queryDslDefinition({...state,position:source.indexOf(",17")+1})).toBeNull();
     const pointBinding=state.semantic.compiled.moduleSemanticAnalysis?.instances[0]?.parameterBindings[1];
     expect(pointBinding?.value).toBeNull();
-    expect(pointBinding?.sourceCollectionLiteral?.members.map(member=>member.target.kind)).toEqual(["geometry","coordinate"]);
+    expect(pointBinding?.sourceGeometryCollectionReferences).toHaveLength(1);
+    expect(pointBinding?.sourceGeometryCollectionReferences?.[0]?.resolution).toBe("resolved");
     const renamedPoint=planDslRenameEditsResult(state,source.indexOf("point P")+6,"Renamed");
     expect(renamedPoint.status).toBe("ok");
     if(renamedPoint.status==="ok"){
@@ -164,6 +165,61 @@ point Marker=coordinate(x:A.out[0]#x,y:B.out[0]#x)`;
         const changed=apply(source,rename.plan.edits);
         expect(errors(snapshot(changed))).toEqual([]);
       }
+    }
+  });
+
+  it("keeps a valid public geometry literal member and its receiver linked to exact source identities",()=>{
+    const source=`nui 1
+module Relay(input:point[]) {
+  const Alias:point[]=input
+  export {out:Alias}
+}
+module Producer() {
+  point val=coordinate(x:13,y:0)
+  export {value:val}
+}
+const value:number=99
+instance p=Producer()
+instance A=Relay(input:[p.value])
+point Marker=coordinate(x:A.out[0]#x,y:value)`;
+    const state=snapshot(source);
+    expect(errors(state)).toEqual([]);
+    const slot=range(source.indexOf("value:val"),"value"), member=range(source.indexOf("p.value")+2,"value");
+    const local=range(source.indexOf("const value")+6,"value"), localRead=range(source.lastIndexOf("value"),"value");
+    expect(queryDslDefinition({...state,position:member.from+1})).toMatchObject({declarationRange:slot,referenceRange:member});
+    expect(queryDslReferences({...state,position:slot.from+1})).toMatchObject({referenceRanges:[member]});
+    expect(queryDslReferences({...state,position:local.from+1})).toMatchObject({referenceRanges:[localRead]});
+    const receiver=range(source.indexOf("instance p")+9,"p"), use=range(source.indexOf("p.value"),"p");
+    expect(queryDslDefinition({...state,position:use.from})).toMatchObject({declarationRange:receiver,referenceRange:use});
+    for(const position of [slot.from+1,member.from+1]){
+      const rename=planDslRenameEditsResult(state,position,"published");
+      expect(rename.status,JSON.stringify(rename)).toBe("ok");
+      if(rename.status==="ok"){
+        expect(rename.plan.edits.map(({from,to})=>({from,to}))).toEqual([slot,member]);
+        expect(errors(snapshot(apply(source,rename.plan.edits)))).toEqual([]);
+      }
+    }
+    const binding=state.semantic.compiled.moduleSemanticAnalysis?.instances[1]?.parameterBindings[0];
+    expect(binding?.value).toBeNull();
+    expect(binding?.sourceGeometryCollectionReferences?.[0]?.target?.kind).toBe("deferredModuleExport");
+  });
+
+  it("does not invent a public member occurrence for a private or unknown inline geometry reference",()=>{
+    for (const name of ["hidden","missing"]) {
+      const source=`nui 1
+module Relay(input:point[]) {
+ const Alias:point[]=input
+}
+module Producer() {
+  point hidden=coordinate(x:13,y:0)
+}
+instance p=Producer()
+instance A=Relay(input:[p.${name}])`;
+      const state=snapshot(source);
+      const member=source.indexOf("p."+name)+2;
+      expect(queryDslDefinition({...state,position:member+1})).toBeNull();
+      const privateDecl=source.indexOf("point hidden")+6;
+      expect(queryDslReferences({...state,position:privateDecl+1})?.referenceRanges??[]).toEqual([]);
     }
   });
 

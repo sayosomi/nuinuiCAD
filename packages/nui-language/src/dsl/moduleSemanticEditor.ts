@@ -749,7 +749,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
           add(statementIndex,{start:value.span.start+path.start,end:value.span.start+path.end},target);
         }
       }
-      const literal=binding.value?.kind==="collectionLiteral"?binding.value.value:binding.sourceCollectionLiteral;
+      const literal=binding.value?.kind==="collectionLiteral"?binding.value.value:undefined;
       if (binding.argumentIndex !== null && literal) {
         for(const member of literal.members) {
           if(member.expression){addScalarExpression(statementIndex,member.expression);continue;}
@@ -761,6 +761,8 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
           }
         }
       }
+      for(const reference of binding.sourceGeometryCollectionReferences ?? [])
+        addGeometryReference(compiled,statementIndex,reference,add,addSourceTarget);
     }
   }
   for (const [statementId, references] of analysis.rootGeometryReferencesByStatementId) {

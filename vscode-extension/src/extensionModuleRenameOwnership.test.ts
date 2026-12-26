@@ -522,3 +522,28 @@ point Marker=coordinate(x:A.out.length,y:B.out.length)`;
   await rename(texts,edits,edits,undefined,{requestedName:"renamed",selected:edits,undoRedo:true});
   await evaluate(texts,[{name:"Marker",x:2,y:2}],edits);
 },20000);
+
+it("#3103 registered inline public geometry member retains saved export identity",async()=>{
+  const lib=`nui 1
+export module Producer() {
+  point val=coordinate(x:13,y:0)
+  export {value:val}
+}`;
+  const root=`nui 1
+import "./lib.nui" as lib
+module Relay(input:point[]) {
+  const Alias:point[]=input
+  export {out:Alias}
+}
+const value:number=99
+instance p=lib::Producer()
+instance A=Relay(input:[p.value])
+point Marker=coordinate(x:A.out[0]#x,y:value)`;
+  const edits=[
+    occurrence("lib.nui",lib,"value:val","value","published"),
+    occurrence("root.nui",root,"p.value","value","published")
+  ];
+  const texts={"root.nui":root,"lib.nui":lib};
+  await rename(texts,edits,[...edits],undefined,{requestedName:"published",selected:edits});
+  await evaluate(texts,[{name:"Marker",x:13,y:99}],edits);
+},20000);
