@@ -1375,3 +1375,52 @@ it.each(["public", "backing"] as const)("#2398 applies a %s direct-const split a
     ]);
   }
 });
+
+it.each(["number","point","path"] as const)("#3103 saved callee %s[] retains both argument value occurrences and local rename",async type=>{
+  const library=savedSource("collection-library","collection-v1",`nui 1
+export module Relay(input:${type}[]) {
+  const Alias:${type}[]=input
+  export {out:Alias}
+}`);
+  const body=type==="number"?"const items:number[]=[13,21]":type==="point"
+    ?"point Shape=coordinate(x:13,y:0)\nconst items:point[]=[Shape,Shape]"
+    :"line Shape=segment(start:(0,0),end:(10,0))\nconst items:path[]=[Shape,Shape]";
+  const text=`nui 1
+import "./lib.nui" as lib
+${body}
+instance A=lib::Relay(input:items)
+instance B=lib::Relay(input:items)
+point Marker=coordinate(x: A.out.length,y:B.out.length)`;
+  const root=rootSource("collection-root",text);
+  const dependencies=new Map([[root.documentId+"|./lib.nui",library]]);
+  const {graph,compiled}=await buildRoot(root,dependencies,undefined,undefined,true);
+  expect(compiled.diagnostics).toEqual([]);
+  const view=projectMultiDocumentModuleSemanticDocumentView({source:root,compiled});
+  const index=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[view]});
+  const position=text.indexOf("const items")+6;
+  const declaration={from:position,to:position+5};
+  const argumentsAt=[...text.matchAll(/input:items/g)].map(match=>({from:match.index+6,to:match.index+11}));
+  for(const range of argumentsAt) expect(queryMultiDocumentDefinition({index,documentId:root.documentId,position:range.from+1})).toMatchObject({
+    reference:{range},target:{source:{documentId:root.documentId},range:declaration}
+  });
+  expect(queryMultiDocumentReferences({index,documentId:root.documentId,position:position+1})).toMatchObject({
+    declaration:{source:{documentId:root.documentId},range:declaration},
+    references:argumentsAt.map(range=>({source:{documentId:root.documentId},range}))
+  });
+  const rename=planDslRenameEditsResult({source:{normalizedSource:text,sourceRevision:root.sourceRevision},
+    semantic:{compiled,sourceRevision:root.sourceRevision}},position+1,"renamed");
+  expect(rename.status,JSON.stringify(rename)).toBe("ok");
+  if(rename.status!=="ok")return;
+  const edits=rename.plan.edits;
+  expect(edits.map(({from,to})=>({from,to}))).toEqual([declaration,...argumentsAt]);
+  const changed=[...edits].reverse().reduce((source,edit)=>source.slice(0,edit.from)+edit.newText+source.slice(edit.to),text);
+  expect(changed).toContain("input:renamed");
+  const after=await buildRoot(rootSource(root.documentId,changed,2),dependencies,graph.nodes.get(root.documentId)?.artifact.statementIdByStatementIndex,undefined,true);
+  expect(after.compiled.diagnostics).toEqual([]);
+  for(const doc of [compiled,after.compiled]){
+    if(!isLastGoodDslDocument(doc))throw new Error("missing graph compilation");
+    const evaluated=evaluateElements(doc.document.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:doc.document.evaluationLimitIndex}));
+    expect(evaluated.errors).toEqual([]);
+    expect([...evaluated.computedGeometry.values()].find(value=>value.name==="Marker")).toMatchObject({kind:"point",x:2,y:2});
+  }
+});
