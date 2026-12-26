@@ -841,6 +841,20 @@ it.each(["root","example"] as const)("#3174 next Record field retains definition
  await rename({"root.nui":root,"lib.nui":library},edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
 },30000);
 
+it.each([false,true])("#3176 external Record Graph local Rename (Module instance=%s)",async withInstance=>{
+ const lib=["nui 1","export record P(v:number)","export module Anchor(){","point A=coordinate(x:0,y:0)","export {A}","}"].join("\n");
+ const root=["nui 1",'import "./lib.nui" as l',...(withInstance?["instance Dep=l::Anchor()"]:[]),"const Item:l::P=l::P(v:11)","point Marker=coordinate(x:Item.v,y:0)"].join("\n");
+ const edits=[occurrence("root.nui",root,"const Item","Item","Selected"),occurrence("root.nui",root,"Item.v","Item","Selected")];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,"Marker",{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);
+
+for (const alias of ["l", "lib"]) it(`#3176 local Rename with unrelated external Record via ${alias}`, async () => {
+ const lib="nui 1\nexport record P(v:number)";
+ const root=["nui 1",`import "./lib.nui" as ${alias}`,`const A:${alias}::P=${alias}::P(v:2)`,"const Item:number=1","const Bbb:number=Item","point Marker=coordinate(x:Bbb,y:0)"].join("\n");
+ const edits=[occurrence("root.nui",root,"const Item","Item","Selected"),occurrence("root.nui",root,"number=Item","Item","Selected")];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,"Marker",{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);
+
 it.each(["root","module","example","saved-inner","saved-outer"] as const)("#3155 registered Record collection constructor lexical binder (%s)",async scope=>{
   const saved=scope.startsWith("saved-");
   const record="record Pack(xs:number[],value:number)";
