@@ -1,6 +1,6 @@
 import { expect,it } from "vitest";
 import { isDslTypoSuggestionDiagnosticCode,type NuiQuickFixPlan } from "@nuinuicad/nui-language";
-import { quickFixCoverageFixtures,quickFixCoverageRequired,missingQuickFixCoverage } from "./quickFixAuthorityFixtures";
+import { quickFixCoverageFixtures,quickFixCoverageRequired,missingQuickFixCoverage,quickFixRequiredReceipts,missingQuickFixRouteCoverage } from "./quickFixAuthorityFixtures";
 
 const planAuthority={
   "typed-variable":"Core descriptor with exact source snapshot; choice or declared-type command",
@@ -33,3 +33,5 @@ it("#2993 missing exercised route receipt cannot pass",()=>{
   receipts.delete("module-unknown-argument");
   expect(missingQuickFixCoverage(receipts).sort()).toEqual(["module-unknown-argument","unknown-construction"]);
 });
+
+it("#2993 detects loss of refusal execution for every active route",()=>{for(const receipt of quickFixRequiredReceipts){const completed=new Set(quickFixRequiredReceipts);completed.delete(receipt);expect(missingQuickFixRouteCoverage(completed)).toEqual([receipt]);}});
