@@ -1281,9 +1281,10 @@ export const analyzeTypedDeclarations = ({
     const fieldOwner = additional?.directAuthoredRecordField && sourceNamespace
       ? staticSourceOwnerForStatement(sourceNamespace,binding.statementIndex) : null;
     const recordField = binding.declaredType?.kind === "string" && fieldOwner?.boundary.kind === "root";
-    const publicName = (!additional || recordField) && (authored.kind === "reference" || authored.kind === "referenceAccess")
+    const inputInitializer = additional?.sourceAuthoredExpression === "numericConstructionInput";
+    const publicName = (!additional || recordField || inputInitializer) && (authored.kind === "reference" || authored.kind === "referenceAccess")
       ? authoredPublicScalarSourceName?.(sourceStatementIndexFor(binding), authored.span) : undefined;
-    const inputSlot = !additional && authored.kind === "geometryProperty" && !authored.occurrenceIndex &&
+    const inputSlot = (!additional || inputInitializer) && authored.kind === "geometryProperty" && !authored.occurrenceIndex &&
       authored.property.startsWith("input.")
       ? additionalRecordPropertyResolver?.({ statementIndex: binding.statementIndex, node: authored }) : undefined;
     const inputBindingId = inputSlot && !inputSlot.issue && inputSlot.resolution.kind === "resolvedType"
@@ -1292,7 +1293,7 @@ export const analyzeTypedDeclarations = ({
       : inputBindingId ? { kind: "alias" as const, bindingId: inputBindingId }
       : recordField && additional?.sourceAuthoredExpression === "recordFieldDefault"
         ? authored.kind === "stringLiteral" ? { kind: "anonymous" as const } : undefined
-      : recordField || additional?.sourceAuthoredExpression === "numericConstructionInput"
+      : recordField || inputInitializer
         ? classifyScalarInitializer(parsed.ast, null, node => node.kind === "reference" &&
             !node.localArgumentDotSpan && resolved.length === 1 && resolved[0]?.kind === "resolved"
           ? { kind: "alias", bindingId: resolved[0].binding.id } : undefined)

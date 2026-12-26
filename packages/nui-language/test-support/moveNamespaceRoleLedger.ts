@@ -449,7 +449,7 @@ export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderL
   if(localBuiltinRoles.has(row.id))dispositions.single["inside-to-inside"]=provedConstruction("single-builtin-local-binder",
     "Actual numeric or choice builtin argument includes an internal optional match binder; its identity and evaluation survive the moved drawing.");
   if(row.id==="builtin.sourceName.0.0")dispositions.single["inside-to-inside"]=provedConstruction("single-self-provenance",
-    "Module self-authored-input provenance remains bound; the known root text-template compilation refusal has an explicit no-admission witness.");
+    "Root and Module self-authored-input provenance remains bound after a namespace move.");
   if(selfInputRoles.has(row.id))dispositions.single["inside-to-inside"]=provedConstruction("single-self-input",
     "Root and Module drawing's own explicitly authored numeric-input read remains distinct from an evaluated self dependency.");
   if(selfInputRoles.has(row.id))dispositions.namespace["inside-to-inside"]=provedConstruction("namespace-builtin-geometry",

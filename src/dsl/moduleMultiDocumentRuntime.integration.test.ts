@@ -159,6 +159,30 @@ const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument
   ));
 };
 
+it("#3033 shares authored input provenance across a saved Module and distinct lexical owners", async () => {
+  const root = rootSource("file:///input-provenance/root.nui", [
+    "nui 1", 'import "./lib.nui" as lib',
+    "const Size:number=9", "const Supplied:number=5", "instance A=lib::Pattern()", "instance B=lib::Pattern(Width:Supplied)",
+    "namespace Origin {", " const Size:number=3",
+    ' text Result=label(text:sourceName(Result#input#size) ?? "none",anchor:(0,0),size:Size)',
+    "}", "namespace Other {", " const Different:number=4",
+    ' text Result=label(text:sourceName(Result#input#size) ?? "none",anchor:(0,0),size:Different)', "}",
+    'text Public=label(text:sourceName(Public#input#size) ?? "none",anchor:(0,0),size:A.Visible)'
+  ].join("\n"));
+  const library = savedSource("file:///input-provenance/lib.nui", "input-provenance", [
+    "nui 1", "const Default:number=2", "export module Pattern(Width:number=Default) {",
+    ' text Note=label(text:sourceName(Note#input#size) ?? "none",anchor:(0,0),size:Width)',
+    " const Private:number=Width", " export { Visible:Private }", "}"
+  ].join("\n"));
+  const {compiled} = await compileImported(root, new Map([[root.documentId+"|./lib.nui",library]]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(result.errors).toEqual([]);
+    expect([...result.computedGeometry.values()].flatMap(row=>row.kind==="text"?[`${row.text}:${row.fontSize}`]:[]).sort())
+      .toEqual(["Default:2","Different:4","Size:3","Supplied:5","Visible:2"]);
+  }
+});
+
 it.each([false,true])("does not evaluate geometry-value intervals of an inactive saved Module (active=%s)",async active=>{
   const libraryText=["nui 1","export module Piece(guide: path) {","namespace Five {","namespace Deep {",
     "line L=segment(start:(0,0),end:(100,0))",
