@@ -886,3 +886,10 @@ it.each(["root","module","example"] as const)("#3163 registered saved external o
  const edits=[occurrence("root.nui",text,"some Item","Item","Selected"),occurrence("root.nui",text,"=>Item","Item","Selected")];
  await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
 },30000);
+
+it.each([false,true])("#3182 registered Graph Style reference identity, without instance (import=%s)",async saved=>{
+ const lib="nui 1\nexport record P(v:number)";
+ const root=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),"style Ink {","width: 2px,","}","line Edge=segment(start:(0,0),end:(20,0))","group All=[Edge]","apply All(style: Ink)"].join("\n");
+ const edits=[occurrence("root.nui",root,"style Ink {","Ink","Brush"),occurrence("root.nui",root,"style: Ink","Ink","Brush")];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Brush",selected:edits,undoRedo:true});
+},30000);
