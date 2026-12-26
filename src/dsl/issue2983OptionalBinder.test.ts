@@ -315,11 +315,11 @@ it.each(ownerFixtures)("#2983 existing typed owner %s publishes local identity",
  expect(await evaluated(query.semantic.compiled)).toEqual([[[3,0]],[[3,0]]]);
 });
 
-it.each([false,true])("#3155 navigation and rename visit inline Record constructor within the collection frame (Module=%s)",async module=>{
+it.each([false,true,"exported"] as const)("#3155 navigation and rename visit inline Record constructor within the collection frame (Module=%s)",async module=>{
   const body=["const Item:number=90","const Input:number?=7","const A:Pack[]=[Pack(xs:[1,2],value:2)]",
     "const B:Pack[]=match Input {none=>A some Item=>[Pack(xs:[Item,Item+1],value:Item)]}",
     "point Result=coordinate(x:B[0].value,y:B[0].xs[1])"];
-  const raw=["nui 1","record Pack(xs:number[],value:number)",...(module?["module Pattern(){",...body,"}","instance One=Pattern()"]:body)].join("\n");
+  const raw=["nui 1","record Pack(xs:number[],value:number)",...(module?[module==="exported"?"export module Pattern(){":"module Pattern(){",...body,"}","instance One=Pattern()"]:body)].join("\n");
   const query=await fixture(raw);
   expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   const all=[...raw.matchAll(/\bItem\b/g)].map(row=>row.index!);
