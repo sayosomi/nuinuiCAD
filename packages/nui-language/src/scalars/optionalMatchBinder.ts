@@ -8,6 +8,18 @@ export const optionalMatchBinderId = (
 import type { DslSpan } from "../dsl/dslTypes";
 import { inheritedCallLocalArgument,type TypedScalarExpression,type ScalarExpressionResolvedGeometryTarget } from "./typedExpressionAst";
 
+/** A validated optional some arm needs an identity in a scalar collection
+ * projection even when its source collection has no executable scalar locals.
+ * Keep that transport identity separate from lexical admission: only the
+ * semantic arm's binderId can authorize references in its body.
+ */
+export const optionalMatchProjectionBinderId = (
+  matchSpan: DslSpan,
+  arm: { label: string; binder?: string; binderId?: string; labelSpan: DslSpan; binderSpan?: DslSpan }
+): string | undefined => arm.binderId ?? (arm.label === "some" && arm.binder
+  ? optionalMatchBinderId(matchSpan.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
+  : undefined);
+
 /** Source-only evidence. The runtime binder ID is used only to join the
  * reference to its active typed arm during this traversal, never stored in
  * the authored identity or parsed to recover source coordinates. */
