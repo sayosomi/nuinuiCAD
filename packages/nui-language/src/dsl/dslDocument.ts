@@ -58,9 +58,11 @@ import {
   buildBindingVersionGraph,
   geometryCollectionCarrySourceIdFor,
   rootIterationRecordAliasValueId,
+  recordIterationBinderValueIdFor,
   type ImmutableGeometryCarryTargetPlan,
   type BindingVersionGraph
 } from "../scalars/bindingVersions";
+import { createRecordIterationFrameResolver, recordIterationSourceAuthorityFor, type RecordIterationSourceAuthority } from "../scalars/recordIterationFrame";
 import { compileTextTemplates, type TextTemplateAst } from "../scalars/textTemplate";
 import { projectLocalNameOfCall } from "./dslReferenceNameSemantics";
 import { buildTypedDependencyGraph, typedDependencyEndpointId, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
@@ -105,11 +107,12 @@ import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import { geometryAliasForSourceElement, geometryValueOccurrenceForRecordField, propertyForAlias } from "./moduleGeometryRuntimeLowering";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
-import { inlineRecordCollectionMemberId, parseRecordConstructorFields } from "./recordSemanticAnalysis";
+import { parseRecordConstructorFields } from "./recordSemanticAnalysis";
 import { buildRootGeometryValueProgram } from "./moduleGeometryValueProgram";
 import { compileModuleScalarRuntime, indexedRecordFieldPaths, lowerExpression, moduleRecordCollectionBinderFieldIdForPath, moduleRecordExportFieldBindingIdFor, moduleScalarExportBindingIdentityFor, moduleScalarExportBindingSeeds, type ModuleScalarRuntimeCompilation } from "../scalars/moduleScalarRuntime";
 import {
   canonicalDirectRecordArrayMember,
+  recordIterationLiteralMembers,
   directNumericRecordIterationValueIdFor,
   recordDefaultKeyFor,
   recordFieldContentsCollectionValueIdFor,
@@ -3387,16 +3390,13 @@ const compileDslDocumentCore = (
               !sourceId || !literal || literal.ownerModuleDefinitionStatementIndex !== null ||
               literal.value?.kind !== "literal" || sourceStatement?.bindingKind !== "const" ||
               parsedSource.reference.occurrenceIndex !== null) return [];
-          const members = literal.value.members.map((member, index) => {
-            const statementId = inlineRecordCollectionMemberId(sourceId, 0, index);
-            const valueId = recordValueCollectionIdFor([], statementId);
-            if (member.sourceText.trim() === "none") return { valueId, absent: true };
-            const value = sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.get(statementId);
-            return member.target.kind === "recordValue" && member.target.statementId === statementId &&
-              value?.typeIdentity === definition.statementId && value.inlineCollectionMember?.collectionStatementId === sourceId
-              ? { valueId, absent: false } : null;
-          });
-          if (members.some(member => !member)) return [];
+          const receipt = recordIterationLiteralMembers(sourceId, literal.value,
+            sourceLexicalNamespace.recordSemanticAnalysis ?? undefined, definition.statementId, true);
+          if (!receipt) return [];
+          const members = receipt.map(member => ({
+            valueId: recordValueCollectionIdFor([], member.kind === "none" ? member.statementId : member.value.statementId),
+            absent: member.kind === "none"
+          }));
           if (lookup.kind !== "resolved") return [];
           optionalRootSourceAuthority.set(element.id, {
             ownerId: stableId,
@@ -7442,15 +7442,47 @@ const compileDslDocumentCore = (
       const optionalFields = optionalProjection?.fields.filter(field => readOptionalIterationFields.has(field.bindingId));
       const activeOptionalProjection = bindingVersions && optionalProjection && optionalFields?.length
         ? { ...optionalProjection, fields: optionalFields } : undefined;
-      const iterationRecordProjection = !literalCollectionValueIds.has(valueId)
+      let iterationRecordProjection = !literalCollectionValueIds.has(valueId)
         ? undefined
         : activeOptionalProjection ?? (element.carries?.length
           ? iterationRecordProjections.get(element.id)
           : hasLiteralRootRecordProjection ? literalRootIterationRecordProjections.get(element.id) : undefined);
       const numericIterationValueId = directNumericRecordIterationValueIdFor(valueId);
-      const iterationSourceValueId = hasLiteralRootRecordProjection && iterationRecordProjection &&
+      let iterationSourceValueId = hasLiteralRootRecordProjection && iterationRecordProjection &&
         literalCollectionValueIds.has(numericIterationValueId) ? numericIterationValueId : valueId;
-      const wholeCandidates = bindingVersions && rootOptionalRecordCandidates.get(element.id);
+      // The root loop uses the same selected binder and nominal Record
+      // reference roster as a materialized Module loop. Derive each alias
+      // from its lexical iteration identity, not its spelling.
+      const semanticSource=sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(valueId);
+      const frameNominal=dslRequiredValueTypeOf(semanticSource?.valueType.elementType);
+      let canonicalFrame=false;
+      if(bindingVersions&&scalarProgram&&frameNominal?.kind==="record"&&frameNominal.identity&&semanticSource?.value?.kind==="literal"){
+        const binderId=recordIterationBinderValueIdFor(`binding:iteration:${element.id}`);
+        const aliases=[...(sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.values()??[])].filter(alias=>
+          alias.reference?.iterationStatementId===element.id&&alias.typeIdentity===frameNominal.identity&&
+          alias.reference.targetTypeIdentity===frameNominal.identity&&!alias.constructor&&!alias.valueExpression);
+        const graph=scalarProgram.collectionValues??[];
+        const aliasIds=new Set(aliases.map(alias=>recordValueCollectionIdFor([],alias.statementId)));
+        if(iterationRecordProjection||aliasIds.size&&graph.some(node=>node.kind==="alias"&&aliasIds.has(node.targetValueId)||node.kind==="recordField"&&aliasIds.has(node.sourceValueId))){
+          const members=recordIterationLiteralMembers(valueId,semanticSource.value,sourceLexicalNamespace.recordSemanticAnalysis,frameNominal.identity,
+            isDslOptionalValueType(semanticSource.valueType.elementType));
+          const refs=members?.map(member=>({kind:"recordReference" as const,typeIdentity:frameNominal.identity!,
+            targetValueId:recordValueCollectionIdFor([],member.kind==="none"?member.statementId:member.value.statementId),
+            origin:member.kind==="none"?"none" as const:member.inline?"inline" as const:"named" as const,
+            explicitNone:member.kind==="none"}));
+          const nodes=new Map(graph.map(node=>[node.valueId,node]));
+          if(refs?.every(member=>member.explicitNone||nodes.has(member.targetValueId))&&nodes.has(valueId)&&(refs.length>0||aliasIds.size>0||!!iterationRecordProjection)){
+            for(const member of refs)if(member.explicitNone&&!nodes.has(member.targetValueId))nodes.set(member.targetValueId,{kind:"none",valueId:member.targetValueId});
+            nodes.set(valueId,{valueId,kind:"literal",members:refs.map(({kind,typeIdentity,targetValueId,origin})=>({kind,typeIdentity,targetValueId,origin}))});
+            for(const valueId of aliasIds)nodes.set(valueId,{valueId,kind:"alias",targetValueId:binderId});
+            scalarProgram={...scalarProgram,collectionValues:[...nodes.values()]};
+            canonicalFrame=true;
+            iterationSourceValueId=valueId;
+            if(iterationRecordProjection)iterationRecordProjection={typeIdentity:frameNominal.identity,fields:iterationRecordProjection.fields};
+          }
+        }
+      }
+      const wholeCandidates = !canonicalFrame && bindingVersions ? rootOptionalRecordCandidates.get(element.id) : undefined;
       const wholeSource = wholeCandidates && optionalRootSourceAuthority.get(element.id);
       const wholeAlias = wholeCandidates && wholeSource && (() => {
         const collections = scalarProgram?.collectionValues ?? [];
@@ -7487,7 +7519,7 @@ const compileDslDocumentCore = (
           explicitNoneOrdinals: candidate.explicitNoneOrdinals
         };
       })();
-      if (iterationRecordProjection?.optionalMemberValueIds) {
+      if (activeOptionalProjection && iterationRecordProjection) {
         const authority = optionalRootSourceAuthority.get(element.id);
         if (!authority) throw new Error("optional Record iteration lost its lexical Source authority");
         const { statementIndex: sourceStatementIndex, ...owner } = authority;
@@ -7501,7 +7533,8 @@ const compileDslDocumentCore = (
         ...element,
         iterationSourceValueId,
         iterationSourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(declaration.statementIndex) ?? declaration.statementIndex,
-        iterationElementValueType: iterationRecordProjection && valueType.elementType.kind === "record"
+        iterationElementValueType: canonicalFrame && semanticSource ? semanticSource.valueType.elementType
+          : iterationRecordProjection && valueType.elementType.kind === "record"
           ? { ...valueType.elementType, identity: iterationRecordProjection.typeIdentity }
           : (iterationRecordProjection?.optionalMemberValueIds || wholeAlias) && isDslOptionalValueType(valueType.elementType) &&
             valueType.elementType.valueType.kind === "record"
@@ -7542,6 +7575,23 @@ const compileDslDocumentCore = (
       owners: optionalRecordOwners,
       schemas: [...optionalRecordSchemaIds].map(id => optionalRootNominalSchemas.get(id)!)
     };
+  }
+  // Publish the same receipt for root and generated Module loop owners,
+  // after all source descriptors have been finalized.
+  if(scalarProgram?.collectionValues){
+    const resolveRecordFrame=createRecordIterationFrameResolver(scalarProgram.collectionValues);
+    const frameAuthorities:RecordIterationSourceAuthority[]=[];
+    compiled.elements=compiled.elements.map(element=>{
+      if(element.type!=="forGroup"||!element.iterationSourceValueId||element.iterationSourceOrder===undefined)return element;
+      const nominal=dslRequiredValueTypeOf(element.iterationElementValueType);
+      if(nominal?.kind!=="record"||!nominal.identity)return element;
+      const owner=moduleScalarCompilation?.forGroupMutationOwnerByElementId.get(element.id);
+      const iterationId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
+      const receipt=resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,iterationId,nominal.identity,!!element.iterationRecordProjection,element.iterationElementValueType?.kind==="optional");
+      if(receipt&&element.iterationSource)frameAuthorities.push(recordIterationSourceAuthorityFor(element.id,element.iterationSource,receipt));
+      return receipt?{...element,recordIterationFrame:receipt}:element;
+    });
+    if(bindingVersions&&frameAuthorities.length)bindingVersions.recordIterationSourceAuthority=frameAuthorities;
   }
   projectGeometryCollectionAliases(geometryCollectionNodesByValueId, scalarProgram?.collectionValues ?? []);
   // Geometry carry initializer and next each own an authored cardinality

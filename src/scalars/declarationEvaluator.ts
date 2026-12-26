@@ -425,6 +425,10 @@ export const createScalarProgramCollectionResolver = (
     }
     if (collection.kind !== "literal") return { status: "error", type: field.type, issueCode: "evaluation-collection-index-unavailable" };
     const member = collection.members[index];
+    if (member?.kind === "recordReference") {
+      if ((field.fieldPath?.[0]?.recordStatementId ?? field.recordStatementId) !== member.typeIdentity) return { status: "error", type: field.type, issueCode: "evaluation-runtime-value-type-mismatch" };
+      return recordFieldFor(member.targetValueId, 0, field, sourceOrder, nextSeen, localBindings, collectionCarrySnapshots);
+    }
     if (!member || member.kind !== "record") return { status: "error", type: field.type, issueCode: "evaluation-runtime-value-type-mismatch" };
     const memberField = member.fields.find((candidate) => recordFieldPathMatches(candidate, field));
     if (!memberField) return { status: "error", type: field.type, issueCode: "evaluation-runtime-value-type-mismatch" };
@@ -628,7 +632,7 @@ export const createScalarProgramCollectionResolver = (
     }
     const member = collection.members[index];
     if (!member) return { status: "error", type: elementType, issueCode: "evaluation-collection-index-invalid" };
-    if (member.kind === "record") return { status: "error", type: elementType, issueCode: "evaluation-runtime-value-type-mismatch" };
+    if (member.kind === "record" || member.kind === "recordReference") return { status: "error", type: elementType, issueCode: "evaluation-runtime-value-type-mismatch" };
     if (member.kind === "binding") reads?.readMember(localBindings, member.bindingId);
     const value = member.kind === "literal"
       ? { status: "ok" as const, type: member.type, value: member.value }
