@@ -977,6 +977,7 @@ export type ModuleGeometryValueSemantic = {
   /** A compiler-owned optional expression read by a match, never a drawable. */
   inlineMatchScrutinee?: true;
   inlineMatchCapturedBindings?:readonly string[];
+  inlineMatchCaptureGeometryOwner?: string;
   declaredInterfaceType: ModuleGeometryInterfaceType;
   /** Full canonical declaration type, including the optional wrapper. */
   declaredValueType?: DslValueType;

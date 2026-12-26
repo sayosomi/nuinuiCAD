@@ -774,6 +774,7 @@ export const geometryValueProgramDependencies = (
       for (const arm of node.arms) construction(arm.expression, [...guards, {
         controllerId,
         branch: `match:${arm.label}`,
+        ...(arm.label==="some"&&arm.binderId?{controllerBinderId:arm.binderId}:{}),
         ...(selected === undefined
           ? { controllerExpression: node.scrutinee }
           : { staticSelection: arm.label === selected ? "selected" as const : "unselected" as const })
@@ -1372,6 +1373,7 @@ export type TypedDependencyControllerCandidate = {
   expression?: TypedScalarExpression;
   branches: readonly string[];
   prerequisiteEndpointIds: readonly string[];
+  lexicalGuards?: readonly TypedDependencyActivationGuard[];
 };
 
 /**
@@ -1391,6 +1393,7 @@ export const typedDependencyControllerCandidates = (
     expression?: TypedScalarExpression;
     branches: Set<string>;
     prerequisites: Set<string>;
+    lexicalGuards?: readonly TypedDependencyActivationGuard[];
   }>();
   const controllerPrerequisites = new Map<string, TypedDependencyEdge[]>();
   for (const edge of graph.edges) {
@@ -1411,7 +1414,8 @@ export const typedDependencyControllerCandidates = (
         kind,
         ...(guard.controllerExpression ? { expression: guard.controllerExpression } : {}),
         branches: new Set<string>(),
-        prerequisites: new Set<string>()
+        prerequisites: new Set<string>(),
+        ...(prefix.some(item=>item.controllerBinderId) ? {lexicalGuards:prefix} : {})
       };
       // Module atomicity forwards the producer's activation onto downstream
       // consumers. Those consumers do not own the controller: adding their
@@ -1434,7 +1438,8 @@ export const typedDependencyControllerCandidates = (
     kind: candidate.kind,
     ...(candidate.expression ? { expression: candidate.expression } : {}),
     branches: [...candidate.branches],
-    prerequisiteEndpointIds: [...candidate.prerequisites]
+    prerequisiteEndpointIds: [...candidate.prerequisites],
+    ...(candidate.lexicalGuards ? {lexicalGuards:candidate.lexicalGuards} : {})
   }));
 };
 
@@ -1997,6 +2002,9 @@ export const buildTypedDependencyGraph = ({
       entry.runtimeElementId === snapshot.instanceId
     )?.runtimeIdentity?.path ?? [];
     for (const entry of geometryValueProgram ?? []) {
+      // Inline operands belong to the selected consumer, not to the Module's
+      // eagerly completed snapshot (there may be no reached lexical frame).
+      if (entry.inlineCaptureBindingIds !== undefined) continue;
       if (entry.occurrence.instancePath.length < instancePath.length ||
         !instancePath.every((part, index) => entry.occurrence.instancePath[index] === part)) continue;
       const geometryValue: TypedDependencyEndpoint = {

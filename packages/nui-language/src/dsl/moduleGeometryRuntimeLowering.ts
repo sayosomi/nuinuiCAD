@@ -984,7 +984,7 @@ export const sourceAliasForTarget = (
         const span = expression.value.sourceSpan;
         return { kind: "collectionIndex", members: [], value: collection.geometryCollection, target: {
           kind: "collectionIndex", collectionValueId: expression.value.targetValueId, collectionLength: null, targetSourceOrder: -1,
-          elementInterfaceType: target.valueType.kind, expectedGeometryKind: target.valueType.kind === "point" ? "point" : "line", expectedInterfaceType: target.valueType.kind,
+          elementInterfaceType: fieldGeometryType.kind, expectedGeometryKind: fieldGeometryType.kind === "point" ? "point" : "line", expectedInterfaceType: fieldGeometryType.kind,
           index: { ast: { kind: "numberLiteral", span, value: target.collectionIndex }, type: { kind: "number" }, references: [], geometryProperties: [], geometryBuiltinArguments: [] },
           source: expression.value.targetValueId, referenceSpan: span, nameSpan: span, ...(target.pointKey ? { pointKey: target.pointKey } : {})
         } };

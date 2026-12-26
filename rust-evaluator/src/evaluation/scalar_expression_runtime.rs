@@ -1153,7 +1153,7 @@ pub(crate) fn lookup_geometry_property_with_resolver(
         let dependent = if style.paint_reads.contains_key(slot) {
             let Some(result) = resolve_effective_style_paint(
                 state,
-                resolver.unwrap_or(&super::geometry_value_runtime::EmptyBindingResolver),
+                resolver.unwrap_or(&super::geometry_value_runtime::EmptyBindingResolver::default()),
                 element_id,
                 if slot == "color" { "color" } else { "fill" },
                 stage_path,
@@ -1892,6 +1892,31 @@ pub(crate) fn evaluate_document_typed_expression_in_frame(
     )
 }
 
+pub(crate) fn with_lexical_geometry_bindings<T>(
+    state: &mut EvaluationState,
+    bindings: impl IntoIterator<Item = (String, ScalarEvaluation)>,
+    run: impl FnOnce(&mut EvaluationState) -> T,
+) -> T {
+    let previous = bindings
+        .into_iter()
+        .map(|(id, value)| {
+            let old = state
+                .geometry_match_scalar_bindings
+                .insert(id.clone(), value);
+            (id, old)
+        })
+        .collect::<Vec<_>>();
+    let result = run(state);
+    for (id, value) in previous.into_iter().rev() {
+        if let Some(value) = value {
+            state.geometry_match_scalar_bindings.insert(id, value);
+        } else {
+            state.geometry_match_scalar_bindings.remove(&id);
+        }
+    }
+    result
+}
+
 /// Resume the reached expression only after the canonical geometry owner has
 /// materialized its selected occurrence. Failed demands are bounded by the
 /// resolver's request guard; their existing geometry diagnostics remain intact.
@@ -1907,31 +1932,15 @@ pub(crate) fn drive_expression_geometry_demands(
         let demand = resolver
             .take_geometry_materialization_demand()
             .expect("suspended geometry lookup owns a demand");
-        let previous = demand
-            .captured_bindings
-            .iter()
-            .map(|(id, value)| {
-                (
-                    id.clone(),
-                    state
-                        .geometry_match_scalar_bindings
-                        .insert(id.clone(), value.clone()),
-                )
-            })
-            .collect::<Vec<_>>();
-        let _ = super::line_geometry_input::materialize_geometry_input_target_for_geometry_value(
-            demand.target.as_ref(),
-            resolver,
-            state,
-            demand.source_order,
-        );
-        for (id, value) in previous.into_iter().rev() {
-            if let Some(value) = value {
-                state.geometry_match_scalar_bindings.insert(id, value);
-            } else {
-                state.geometry_match_scalar_bindings.remove(&id);
-            }
-        }
+        with_lexical_geometry_bindings(state, demand.captured_bindings, |state| {
+            let _ =
+                super::line_geometry_input::materialize_geometry_input_target_for_geometry_value(
+                    demand.target.as_ref(),
+                    resolver,
+                    state,
+                    demand.source_order,
+                );
+        });
     }
 }
 
