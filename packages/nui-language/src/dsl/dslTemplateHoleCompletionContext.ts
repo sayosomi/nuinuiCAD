@@ -27,5 +27,10 @@ export const templateHoleContentSpanAt = (lineText: string, valueSpan: DslSpan, 
   if (pos < valueSpan.start || pos > valueSpan.end) return null;
   const scan = scanLabelTextTemplate(lineText, { start: valueSpan.start, end: pos });
   if (scan?.kind !== "error" || scan.issueCode !== "unterminated-interpolation" || scan.span.end !== pos) return null;
-  return { start: scan.span.start + 2, end: pos };
+  const start=scan.span.start+2;
+  // A completed hole has a canonical full operand span. Keep the partial
+  // span only when the enclosing string cannot yet be scanned.
+  const complete=pos<valueSpan.end?scanLabelTextTemplate(lineText,valueSpan):null;
+  const hole=complete?.kind==="string"?complete.segments.find(segment=>segment.kind==="hole"&&segment.contentSpan.start===start&&segment.contentSpan.end>=pos):null;
+  return hole?.kind==="hole"?hole.contentSpan:{start,end:pos};
 };

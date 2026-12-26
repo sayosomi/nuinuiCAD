@@ -10,6 +10,8 @@
 // symbol requires which operand type, mirroring expressionTypecheck.ts's own
 // SIMPLE_BINARY_RULES/unary rule), never a resolution against document data.
 
+import { parseScalarExpression } from "./expressionParser";
+import { scalarExpressionChildren, type ScalarExpressionAst } from "./expressionAst";
 import { tokenizeScalarExpression, type ScalarExpressionOperatorSymbol, type ScalarExpressionToken } from "./expressionTokenizer";
 import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "./builtinFunctions";
 import type { ScalarSpan } from "./literalScanner";
@@ -99,7 +101,7 @@ type BuiltinArgumentCompletionExpectation = {
   readonly expectedNamedReference?: "nameOf" | "sourceName";
 };
 
-const callContextAt = (tokens: readonly ScalarExpressionToken[], anchorIndex: number): ScalarCallContext | null => {
+const callContextAt = (tokens: readonly ScalarExpressionToken[], anchorIndex: number, skipTransparentGroups = false): ScalarCallContext | null => {
   let nesting = 0;
   for (let index = anchorIndex; index >= 0; index -= 1) {
     const token = tokens[index];
@@ -113,7 +115,10 @@ const callContextAt = (tokens: readonly ScalarExpressionToken[], anchorIndex: nu
       continue;
     }
     const functionToken = tokens[index - 1];
-    if (!functionToken || functionToken.kind !== "literal" || functionToken.choiceMarker || functionToken.literal.kind !== "choice") return null;
+    if (!functionToken || functionToken.kind !== "literal" || functionToken.choiceMarker || functionToken.literal.kind !== "choice") {
+      if(skipTransparentGroups && (!functionToken || ["operator","leftParen","comma","colon"].includes(functionToken.kind)))continue;
+      return null;
+    }
     const definition = getBuiltinFunctionDefinition(functionToken.literal.raw);
     return definition ? { openingIndex: index, definition } : null;
   }
@@ -198,7 +203,7 @@ const builtinArgumentCompletionExpectationAt = (
     return scalarExpectation(expectedOperandType(precedingToken, rootType));
   }
   if (precedingIndex < 0) return scalarExpectation(expectedOperandType(precedingToken, rootType));
-  const call = callContextAt(tokens, precedingIndex);
+  const call = callContextAt(tokens, precedingIndex, true);
   if (!call) {
     return scalarExpectation(expectedOperandType(precedingToken, rootType));
   }
@@ -266,24 +271,45 @@ export const scalarOperandWordEndingAt = (text: string, pos: number, boundarySta
   return null;
 };
 
-/** Optional assignment applies to a whole reference operand, not a bare
- * name that is only the first operand of a larger expression. The same word
- * scanner proves the suffix as well as the prefix. */
-export const isWholeScalarReferenceOperand = (text: string, span: ScalarSpan, position: number): boolean => {
-  const trimmedEnd = span.start + text.slice(span.start, span.end).trimEnd().length;
-  if (!text.slice(span.start, trimmedEnd).trim()) return true;
-  const word = scalarOperandWordEndingAt(text, trimmedEnd, span.start);
-  return word?.kind === "reference" && word.from <= position && position <= word.to &&
-    text.slice(span.start, word.from).trim() === "";
+/** The canonical AST, not token adjacency, identifies a reference that
+ * supplies the result of an expression. Parentheses and value branches
+ * preserve that context; arithmetic, calls and receiver chains do not. */
+const containsResultReferenceAt = (node:ScalarExpressionAst,position:number):boolean => {
+  if(position<node.span.start||position>node.span.end)return false;
+  switch(node.kind){
+    case "reference":return node.nameSpan.start<=position&&position<=node.nameSpan.end;
+    case "group":return containsResultReferenceAt(node.expression,position);
+    case "valueIf":return containsResultReferenceAt(node.thenBranch,position)||
+      Boolean(node.elseBranch&&containsResultReferenceAt(node.elseBranch,position));
+    case "valueMatch":return node.arms.some(arm=>containsResultReferenceAt(arm.expression,position));
+    default:return false;
+  }
 };
 
-/** The existing coalesce operator requires an optional left operand. */
+export const isWholeScalarReferenceOperand = (text: string, span: ScalarSpan, position: number): boolean => {
+  const {ast}=parseScalarExpression(text,span,{rolePostfix:true});
+  if(ast)return containsResultReferenceAt(ast,position);
+  // An empty/incomplete group can still prove a direct operand without
+  // manufacturing a parsed document. Do not infer a type across operators.
+  const effectivePos=scalarOperandWordEndingAt(text,position,span.start)?.from??position;
+  const prefix=tokenizeScalarExpression(text,{start:span.start,end:effectivePos});
+  const suffix=tokenizeScalarExpression(text,{start:position,end:span.end});
+  return !prefix.error&&!suffix.error&&prefix.tokens.every(token=>token.kind==="leftParen")&&
+    suffix.tokens.every(token=>token.kind==="rightParen");
+};
+
+/** The existing coalesce operator requires an optional left operand.
+ * Traverse the compiler's real expression tree, including nested arguments. */
 export const isScalarReferenceCoalesceLeft = (text: string, span: ScalarSpan, position: number): boolean => {
-  const {tokens,error}=tokenizeScalarExpression(text,span);
-  if(error||tokens.length<2)return false;
-  const [head,next]=tokens;
-  return head.kind==="reference" && head.span.start<=position && position<=head.span.end &&
-    next.kind==="operator" && next.value==="??";
+  if(!text.slice(span.start,span.end).includes("??"))return false;
+  const {ast}=parseScalarExpression(text,span,{rolePostfix:true});
+  if(!ast)return false;
+  const visit=(node:ScalarExpressionAst):boolean=>{
+    if(position<node.span.start||position>node.span.end)return false;
+    if(node.kind==="binary"&&node.operator==="??"&&containsResultReferenceAt(node.left,position))return true;
+    return scalarExpressionChildren(node).some(visit);
+  };
+  return visit(ast);
 };
 
 /**
@@ -355,14 +381,17 @@ export const scalarExpressionCompletionContextAt = (
     return { kind: "operator", from: pos, to: pos, precedingToken: classification.precedingToken, rootType };
   }
 
+  const expected=classification.precedingToken
+    ? builtinArgumentCompletionExpectationAt(tokens,classification.precedingToken,rootType)
+    : {expectedType:rootType};
+  const wholeResult=expected.expectedType===null&&rootType&&wordMatch?.kind==="reference"&&isWholeScalarReferenceOperand(text,span,pos);
   return {
     kind: "operand",
     from: wordMatch ? wordMatch.from : pos,
     to: pos,
     literalOnly: wordMatch?.kind === "choiceLiteral",
     ...(rootType && isScalarReferenceCoalesceLeft(text,span,pos) ? {requiresOptionalBinding:true as const} : {}),
-    ...(classification.precedingToken
-      ? builtinArgumentCompletionExpectationAt(tokens, classification.precedingToken, rootType)
-      : { expectedType: rootType })
+    ...expected,
+    ...(wholeResult&&expected.expectedType===null&&!expected.expectedGeometryType&&!expected.expectedGeometryEndpoint&&!expected.expectedNamedReference?{expectedType:rootType}:{})
   };
 };

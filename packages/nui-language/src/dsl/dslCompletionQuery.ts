@@ -93,9 +93,7 @@ import {
 } from "../scalars/typedValueCandidates";
 import { formatBuiltinFunctionSignatures, getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
-import {
-  type ScalarExpressionCompletionContext
-} from "../scalars/scalarExpressionPositionClassifier";
+import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
 import type { ScalarExpressionType, ScalarType } from "../scalars/types";
 import {
   numericGeometryPropertiesForStaticTarget,
@@ -2440,6 +2438,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const statementIndex = strictStatementIndex >= 0
     ? strictStatementIndex
     : statementIndexForAuthoring(compiled, authoring ?? undefined, exact);
+  let moduleScalarOperandRange:DslCompletionRange|null=null;
   let moduleArgumentGeometryInterface: "point"|"line"|"path"|null = null;
   let moduleArgumentRecordTypeIdentity:string|null=null;
   let moduleRecordLabelRange:DslCompletionRange|null=null;
@@ -2457,6 +2456,11 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         const parameters = currentModuleDefinitionParametersAt(compiled, input, statementIndex, exact);
         const parameter=parameters?.find(parameter => parameter.name === argument.key);
         const parameterKind=parameter?.type?.kind;
+        const scalarParameter=scalarTypeOfDslValueType(parameter?.type);
+        if(context.kind==="moduleArgumentValue"&&scalarParameter){
+          const operand=scalarExpressionCompletionContextAt(lineText,localPosition,argument.valueSpan,scalarParameter);
+          if(operand?.kind==="operand")moduleScalarOperandRange={from:operand.from,to:operand.to};
+        }
         if(context.kind==="moduleArgumentValue"&&argument.valueSpan.start===context.from)moduleArgumentRecordTypeIdentity=parameter?.recordTypeIdentity??null;
         if(context.kind==="moduleArgumentValue"&&parameter?.recordTypeIdentity){
           const opener=lineText.indexOf("(",argument.valueSpan.start);
@@ -2552,11 +2556,11 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
 
   const recordWholeWhitespace=context.kind==="recordInitializer"&&context.slot==="whole"?context.editWhitespace:moduleRecordOperandEdit;
   if(recordWholeWhitespace&&(recordWholeWhitespace.leading||recordWholeWhitespace.trailing))candidates=candidates.map(candidate=>candidate.kind==="record"||candidate.kind==="recordConstructor"?{...candidate,sourceText:recordWholeWhitespace.leading+(candidate.sourceText??candidate.label)+recordWholeWhitespace.trailing}:candidate);
-  const logicalRange = moduleRecordLabelRange&&candidates.length>0&&candidates.every(c=>c.kind==="argumentName")?moduleRecordLabelRange:moduleRecordOperandEdit&&candidates.some(c=>c.kind==="record"||c.kind==="recordConstructor")?{from:moduleRecordOperandEdit.from,to:moduleRecordOperandEdit.to}:replacementRangeInLogicalText(input.lineText, context);
+  const logicalRange = moduleRecordLabelRange&&candidates.length>0&&candidates.every(c=>c.kind==="argumentName")?moduleRecordLabelRange:moduleRecordOperandEdit&&candidates.some(c=>c.kind==="record"||c.kind==="recordConstructor")?{from:moduleRecordOperandEdit.from,to:moduleRecordOperandEdit.to}:moduleScalarOperandRange??replacementRangeInLogicalText(input.lineText, context);
   // The scalar classifier owns the prefix at the caret; insertion owns the
   // complete identifier token. Keep suffix characters outside adjacent
   // operators, template delimiters, and the next argument untouched.
-  const scalarOperand=context.kind==="typedInitializer"||context.kind==="conditionExpression"||context.kind==="propertyScalarValue"||context.kind==="templateHole"||context.kind==="moduleArgumentValue";
+  const scalarOperand=context.kind==="typedInitializer"||context.kind==="conditionExpression"||context.kind==="propertyScalarValue"||context.kind==="templateHole"||context.kind==="moduleArgumentValue"||context.kind==="parameter"&&context.parameter.definition.kind==="number";
   if(scalarOperand&&candidates.some(candidate=>candidate.kind==="binding")&&
      /^[\p{L}_][\p{L}\p{N}_]*$/u.test(input.lineText.slice(logicalRange.from,input.localPosition))){
     const suffix=input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];

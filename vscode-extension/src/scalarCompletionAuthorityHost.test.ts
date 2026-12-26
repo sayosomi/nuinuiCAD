@@ -64,7 +64,7 @@ it("#3058 registered scalar completion rejects held stale graph, edit and docume
 
 it("#3058 registered optional scalar insertion preserves exact token and nested required argument compatibility",async()=>{
  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3058-optional-")),path=join(folder,"root.nui");
- const raw=["nui 1","const Maybe:number?=none","const Other:number=2","const Target:number?=Other","module M(width:number?) {","const Local:number=2",'text T=label(text:"${round(Local)}",anchor:none,size:1)',"}","instance I=M()"].join("\r\n");
+ const raw=["nui 1","const Maybe:number?=none","const Other:number=2","const Target:number?=Other","module M(width:number?) {","const Local:number=2",'text T=label(text:"${round(Local)}",anchor:none,size:1)',"}","instance I=M(width:round(Other))","instance J=M(width:(Maybe))"].join("\r\n");
  await writeFile(path,raw);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
  try{
   const native=doc as unknown as vscode.TextDocument,provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
@@ -76,6 +76,15 @@ it("#3058 registered optional scalar insertion preserves exact token and nested 
   expect(doc.offsetAt(range.start)).toBe(pos);expect(doc.offsetAt(range.end)).toBe(pos+5);
   const nested=await complete(raw.indexOf("round(Local)")+8);
   expect(nested.map(row=>row.label)).toContain("Local");expect(nested.map(row=>row.label)).not.toContain("width");
+  const argStart=raw.indexOf("Other",raw.indexOf("instance I="));
+  const argRows=await complete(argStart+2),argItem=argRows.find(row=>row.label==="Other")!;
+  expect(argItem).toBeDefined();expect(argRows.map(row=>row.label)).not.toContain("Maybe");
+  const argRange=argItem.range as vscode.Range;expect(doc.offsetAt(argRange.start)).toBe(argStart);expect(doc.offsetAt(argRange.end)).toBe(argStart+5);
+  expect(raw.slice(0,argStart)+String(argItem.insertText)+raw.slice(argStart+5)).toBe(raw);
+  const groupedStart=raw.indexOf("Maybe",raw.indexOf("instance J="));
+  const groupedRows=await complete(groupedStart+2),groupedItem=groupedRows.find(row=>row.label==="Maybe")!;
+  expect(groupedItem).toBeDefined();const groupedRange=groupedItem.range as vscode.Range;
+  expect(doc.offsetAt(groupedRange.start)).toBe(groupedStart);expect(doc.offsetAt(groupedRange.end)).toBe(groupedStart+5);
   const edited=raw.slice(0,pos)+String(item.insertText)+raw.slice(pos+5);
   expect(edited).toBe(raw.slice(0,pos)+"Maybe"+raw.slice(pos+5));doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
   await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(pos+2) as vscode.Position,token) as vscode.DefinitionLink[];const decl=edited.indexOf("Maybe");expect(links?.[0]?.targetSelectionRange).toMatchObject({start:doc.positionAt(decl),end:doc.positionAt(decl+5)});},{timeout:10000});
