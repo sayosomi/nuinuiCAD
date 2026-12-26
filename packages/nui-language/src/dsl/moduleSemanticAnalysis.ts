@@ -154,7 +154,8 @@ import type {
   ResolvedModuleParameter,
   ResolvedModuleParameterBinding
 } from "./moduleSemanticTypes";
-import { conditionalPointExportValueId, unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
+import { conditionalPointExportValueId, unwrapModuleGeometrySourceTarget, isInlineGeometryOperand } from "./moduleSemanticTypes";
+import { geometryArrayCoordinateSource } from "./geometryArrayCoordinate";
 import type {
   RecordConstructorFieldSemantic,
   RecordDefinitionSemantic,
@@ -652,12 +653,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const diagnostics: DslDiagnostic[] = [];
   const localDiagnosticsByStatement = new Map<number, LocalDiagnostic[]>();
   let suppressLocalDiagnostics = false;
+  // The legacy inline geometry collection runtime owns its diagnostics.
+  // Collect only the diagnostics of a source-only reference proof locally;
+  // a failed proof cannot contribute an occurrence or alter runtime errors.
+  let sourceCollectionProofDiagnostics: LocalDiagnostic[] | null = null;
   // Root record scalar fields are also projected through the shared scalar
   // lowering owner. When generalized fields are validated here, keep scalar
   // diagnostics on that existing owner while allowing geometry/collection/
   // nested-record validation to report from this semantic pass.
   let suppressScalarRecordFieldDiagnostics = false;
   const addLocal = (statementIndex: number, local: LocalDiagnostic) => {
+    if (sourceCollectionProofDiagnostics) { sourceCollectionProofDiagnostics.push(local); return; }
     if (suppressLocalDiagnostics && local.code !== "module-collection-index-type" &&
       local.code !== EXAMPLE_OCCURRENCE_INACCESSIBLE && local.code !== "geometry-member-requires-dot" &&
       !local.code.startsWith("module-record-") && local.code !== "module-optional-value-required" && !local.code.startsWith("module-instance-view-")) return;
@@ -683,7 +689,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const definitionStates: DefinitionState[] = [];
   const stateByIndex = new Map<number, DefinitionState>();
   const geometryValuesByStatementIndex = new Map<number, ModuleGeometryValueSemantic>();
-  const inlinePointOffsetValues = new Map<StatementIdentity, ModuleGeometryValueSemantic>();
+  const inlineGeometryOperandValues = new Map<StatementIdentity, ModuleGeometryValueSemantic>();
   const geometryCarryNextValues: ModuleGeometryValueSemantic[] = [];
   const instances: ModuleInstanceSemantic[] = [];
   const definitions = statements
@@ -5656,7 +5662,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     while (expression?.kind === "group") expression = expression.expression;
     if (expression?.kind !== "pointOffset") return null;
     const statementId = `${statementIdAt(stableStatementIdByIndex, statementIndex)}:inline-point-offset:${span.start}`;
-    const cached = inlinePointOffsetValues.get(statementId);
+    const cached = inlineGeometryOperandValues.get(statementId);
     if (cached) return cached;
     const semantic = parseGeometryValueExpression({
       statementIndex, ownerIndex, source, node: expression, expectedInterfaceType: "point",
@@ -5683,8 +5689,37 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ownerModuleDefinitionStatementIndex: ownerIndex, exported: false, initializer: null,
       construction: semantic.construction, valueExpression: null, backingTarget: null
     };
-    inlinePointOffsetValues.set(statementId, value);
+    inlineGeometryOperandValues.set(statementId, value);
     return value;
+  }
+
+  // Array coordinates are anonymous geometry operands, not scalar strings.
+  // Register their typed point construction using the same source owner and
+  // immutable geometry program as the other inline geometry operands.
+  function registerCollectionCoordinate(
+    statementIndex: number,
+    ownerIndex: number | null,
+    source: string,
+    span: DslSpan,
+    analyze: (raw: string, span: DslSpan) => ModuleScalarExpressionSemantic | null
+  ): void {
+    const xSpan = coordinateComponent(source, span, "x");
+    const ySpan = coordinateComponent(source, span, "y");
+    if (!xSpan || !ySpan) return;
+    const target = geometryArrayCoordinateSource(source.slice(span.start, span.end), statementIdAt(stableStatementIdByIndex, statementIndex), span.start);
+    if (!target?.operandValueId) return;
+    const statementId = target.operandValueId;
+    if (inlineGeometryOperandValues.has(statementId)) return;
+    const x = analyze(source.slice(xSpan.start, xSpan.end), xSpan);
+    const y = analyze(source.slice(ySpan.start, ySpan.end), ySpan);
+    if (!x || !y) return;
+    inlineGeometryOperandValues.set(statementId, {
+      statementId, statementIndex, name: "(collection coordinate)", declaredInterfaceType: "point",
+      declaredValueType: { kind: "point" }, inlineCollectionCoordinate: true,
+      ownerModuleDefinitionStatementId: ownerIndex === null ? null : statementIdAt(stableStatementIdByIndex, ownerIndex),
+      ownerModuleDefinitionStatementIndex: ownerIndex, exported: false, initializer: null,
+      construction: { kind: "coordinate", span, x, y }, valueExpression: null, backingTarget: null
+    });
   }
 
   const geometryValueExpressionHasConstruction = (node: ScalarExpressionAst): boolean => {
@@ -9245,6 +9280,27 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               value = scalar ? { kind: "scalar", expression: scalar } : noneArgumentSemantic(parameter, argument.valueSpan);
             }
           } else if (parameterArrayType) {
+            // The callee contract is already resolved, including a saved
+            // Module. Coordinate members are resolved in the caller scope.
+            if (parameterArrayType.elementType.kind === "point") {
+              const parsed = parseGeometryArrayExpression(argument.value, undefined, input.stagedRootScalarReferenceRoles);
+              const source = input.logicalTextByStatementIndex?.get(statementIndex) ?? `${" ".repeat(argument.valueSpan.start)}${argument.value}`;
+              if (parsed.expression?.kind === "literal") {
+                for (const member of parsed.expression.members) {
+                  const span = { start: argument.valueSpan.start + member.span.start, end: argument.valueSpan.start + member.span.end };
+                  registerCollectionCoordinate(statementIndex, ownerIndex, source, span,
+                    (raw, componentSpan) => analyzeExpression(statementIndex, ownerIndex, raw, componentSpan, { kind: "number" },
+                      reference => ownerIndex === null
+                        ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
+                        : resolveBodyScalar(statementIndex, ownerIndex, reference),
+                      undefined, reference => resolveGeometryProperty(statementIndex, ownerIndex, reference),
+                      reference => resolveGeometry(statementIndex, ownerIndex, reference.name, reference.span, reference.expectedGeometryType, {
+                        expectedInterfaceType: reference.expectedGeometryType,
+                        role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
+                      })));
+                }
+              }
+            }
             value = collectionArgumentSemantic(
               statementIndex,
               ownerIndex,
@@ -9310,6 +9366,41 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               };
             }
           }
+          // The legacy geometry array runtime still evaluates literal members.
+          // Source language services need the canonical resolved geometry
+          // reference (including public member, qualified path and exact span),
+          // not a separately parsed identity or an execution-binding change.
+          const sourceGeometryCollectionReferences = !value && parameterArrayType && isDslGeometryValueType(parameterArrayType.elementType)
+            ? (() => {
+                const parsed = parseGeometryArrayExpression(argument.value, undefined, input.stagedRootScalarReferenceRoles);
+                if (parsed.expression?.kind !== "literal" || parsed.diagnostics.length) return undefined;
+                const type = parameterArrayType.elementType;
+                if (!isDslGeometryValueType(type)) return undefined;
+                return parsed.expression.members.flatMap(member => {
+                  // Literal coordinates are not declarations; the legacy
+                  // runtime does not support numeric-expression coordinates here.
+                  const authored = input.stagedRootScalarReferenceRoles
+                    ? parseDslAuthoredGeometryOperandReference(member.text) : null;
+                  if (!authored && parseDslSourceReference(member.text).kind!=="valid") return [];
+                  const span = {start:argument.valueSpan.start+member.span.start,end:argument.valueSpan.start+member.span.end};
+                  const diagnostics: LocalDiagnostic[] = [];
+                  const previous=sourceCollectionProofDiagnostics;
+                  sourceCollectionProofDiagnostics=diagnostics;
+                  try {
+                    const reference=resolveGeometry(statementIndex,ownerIndex,member.text,span,type.kind==="point"?"point":"line",{
+                      expectedInterfaceType:type.kind,expectedValueType:type,allowCoordinate:false,
+                      role:type.kind==="point"?"pointReference":"lineReference"
+                    });
+                    // Public geometry resolves in the later exact callee
+                    // publication phase; its deferred owner/member proof is
+                    // the same one used by ordinary geometry source tokens.
+                    return reference.target && !diagnostics.length &&
+                      (reference.resolution==="resolved"||
+                        reference.resolution==="deferred"&&reference.target.kind==="deferredModuleExport")
+                      ? [reference] : [];
+                  } finally { sourceCollectionProofDiagnostics=previous; }
+                });
+              })() : undefined;
           parameterBindings.push({
             parameterIndex: parameter.parameterIndex,
             parameterName: parameter.name,
@@ -9320,7 +9411,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             argumentSpan: argument.valueSpan,
             usesDefault: false,
             state: "supplied",
-            value
+            value,
+            ...(sourceGeometryCollectionReferences?.length ? {sourceGeometryCollectionReferences} : {})
           });
         }
       }
@@ -9653,6 +9745,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     addDiagnostic: (diagnostic: ModuleScalarLocalDiagnostic) => void,
     localBindings: readonly CollectionControlFlowBinding[] = []
   ): void {
+    if (value.kind === "literal") {
+      for (const member of value.members) {
+        if (!member.target || typeof member.target !== "object" || !("kind" in member.target) || member.target.kind !== "coordinate") continue;
+        registerCollectionCoordinate(statementIndex, ownerIndex, source, member.sourceSpan,
+          (raw, span) => analyzeScalar(raw, span, { kind: "number" }, localBindings));
+      }
+    }
     if (value.kind === "literal" && "valueType" in value && value.members.some(member =>
       member.target && typeof member.target === "object" && "kind" in member.target && member.target.kind === "scalarExpression")) {
       const scalarType = scalarTypeOfDslValueType(value.valueType.elementType);
@@ -10532,7 +10631,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     mappedGeometryCollectionBodies: mappedGeometryCollectionBodiesByDefinition.get(definition.statementIndex) ?? [],
     localGeometryValues: [
       ...(localGeometryValuesByDefinition.get(definition.statementIndex) ?? []),
-      ...[...inlinePointOffsetValues.values()].filter(value => value.ownerModuleDefinitionStatementIndex === definition.statementIndex)
+      ...[...inlineGeometryOperandValues.values()].filter(value => value.ownerModuleDefinitionStatementIndex === definition.statementIndex)
     ],
     immutableCarries: immutableCarriesByDefinition.get(definition.statementIndex) ?? [],
     recordValues: recordValuesByDefinition.get(definition.statementIndex) ?? [],
@@ -10621,7 +10720,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   }
   const definitionsByStatementId = new Map(semanticDefinitions.map((definition) => [definition.statementId, definition] as const));
   const instancesByStatementId = new Map(instances.map((instance) => [instance.statementId, instance] as const));
-  const geometryValues = [...geometryValuesByStatementIndex.values(), ...inlinePointOffsetValues.values()].sort((left, right) => left.statementIndex - right.statementIndex);
+  const geometryValues = [...geometryValuesByStatementIndex.values(), ...inlineGeometryOperandValues.values()].sort((left, right) => left.statementIndex - right.statementIndex);
   const geometryValuesByStatementId = new Map(geometryValues.map((value) => [value.statementId, value] as const));
   const result: ModuleSemanticAnalysis = {
     ...(input.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true } : {}),
@@ -10929,7 +11028,10 @@ export const decorateDocumentQualifiedModuleSemantics = (
       : null,
     parameterBindings: instance.parameterBindings.map((binding) => ({
       ...binding,
-      value: binding.value ? mapArgument(binding.value) : null
+      value: binding.value ? mapArgument(binding.value) : null,
+      ...(binding.sourceGeometryCollectionReferences ? {
+        sourceGeometryCollectionReferences: binding.sourceGeometryCollectionReferences.map(mapGeometryReference)
+      } : {})
     }))
   }));
   const callEdges = analysis.callEdges.map((edge) => ({
@@ -11035,7 +11137,7 @@ export const decorateDocumentQualifiedModuleSemantics = (
     })),
     geometryValues,
     geometryValuesByStatementId: new Map(geometryValues.map((value) => [value.statementId, value] as const)),
-    geometryValuesByStatementIndex: new Map(geometryValues.filter(value => !value.inlinePointOffset).map((value) => [value.statementIndex, value] as const)),
+    geometryValuesByStatementIndex: new Map(geometryValues.filter(value => !isInlineGeometryOperand(value)).map((value) => [value.statementIndex, value] as const)),
     definitionsByQualifiedIdentity,
     instancesByQualifiedIdentity
   };
