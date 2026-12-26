@@ -19,7 +19,7 @@ import {
   type DependencySavedSourceSnapshot,
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
-import { moduleSemanticIdentityKey } from "@nuinuicad/nui-language";
+import { moduleSemanticIdentityKey, type ResolvedModuleExport, type ModuleDocumentationMetadata } from "@nuinuicad/nui-language";
 
 const rootSource = (source: string): RootCurrentSourceSnapshot => ({
   kind: "root-current",
@@ -1071,6 +1071,26 @@ it("#3054 same-spelled local and saved Modules retain exact definition, paramete
  ].join("\n");
  const {compiled,context}=await compileImported(source,libs);
  expect(context.valid,JSON.stringify(compiled.diagnostics)).toBe(true);
+ const exportApplicability={
+  geometry:"existing typed geometry completion and public Hover",
+  scalar:"existing typed binding completion and public Hover",
+  record:"whole-record completion checked in separate applicable fixture; graph eligibility separate #3056; public Hover",
+  collection:"geometry collection completion checked in separate applicable fixture; scalar collection eligibility separate #3058; public Hover"
+ } as const satisfies Record<ResolvedModuleExport["kind"],string>;
+ const documentationTargets={
+  definition:"callee completion/Signature Help; no new callee Hover",
+  parameters:"argument label completion/Signature Help; no new parameter-label Hover",
+  exports:"legacy declaration-backed public member docs only; ordinary private declaration docs do not leak",
+  sourceSlots:"authored public-slot completion where eligible and existing public member Hover"
+ } as const satisfies Record<keyof ModuleDocumentationMetadata,string>;
+ for(const id of ["a","b"]){
+  const definition=context.analysisFor(documentIdFromHost(id))!.definitions[0]!;
+  expect([...new Set(definition.exports.map(row=>row.kind))].sort()).toEqual(Object.keys(exportApplicability).sort());
+  const metadata=context.moduleDocumentationFor(definition.identity)!;
+  expect(Object.keys(metadata).sort()).toEqual(Object.keys(documentationTargets).sort());
+  expect(metadata.sourceSlots?.map(row=>row.entryIndex)).toEqual([0,1,2,3]);
+  expect(metadata.exports).toEqual([]); // no legacy declaration-backed public docs are authored
+ }
  const semantic={compiled,sourceRevision:1,sourceText:source},snapshot={normalizedSource:source,sourceRevision:1};
  const doc=(text:string)=>({variants:[{locale:"en",markdown:text}]});
  const signatureIds=new Set<string>();
