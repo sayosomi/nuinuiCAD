@@ -56,7 +56,7 @@ import { formatDslReferencePath,type DslReferencePath,parseDslReferenceToken, pa
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { projectAuthoredOrdinaryMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type ScalarExpressionAst } from "../scalars/expressionAst";
-import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
+import { moduleRecordFieldExpressionFor, scalarRecordFieldPaths, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { validateChoiceMatchExhaustiveness, validateOptionalMatchExhaustiveness } from "../scalars/expressionTypecheck";
 import { optionalMatchBinderId } from "../scalars/optionalMatchBinder";
 import { parseDslConstructionInvocation } from "./dslCallParser";
@@ -160,7 +160,6 @@ import { geometryArrayCoordinateSource } from "./geometryArrayCoordinate";
 import type {
   RecordConstructorFieldSemantic,
   RecordDefinitionSemantic,
-  RecordFieldSemantic,
   RecordFieldIdentity,
   RecordTypeIdentity,
   RecordValueExpressionSemantic
@@ -8208,17 +8207,27 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
   };
 
-  const scalarRecordFieldPathsFor = (
-    definition: RecordDefinitionSemantic,
-    prefix: readonly RecordFieldIdentity[] = []
-  ): readonly { field: RecordFieldSemantic; path: readonly RecordFieldIdentity[]; type: ScalarExpressionType }[] => readableRecordFields(definition).flatMap((field) => {
-    const path = [...prefix, field.identity];
-    const type = scalarExpressionTypeOfDslValueType(field.type);
-    if (type) return [{ field, path, type }];
-    if (field.type.kind !== "record") return [];
-    const nested = recordDefinitionFor(field.type.identity ?? null);
-    return nested ? scalarRecordFieldPathsFor(nested, path) : [];
-  });
+  const scalarRecordFieldPathsFor = (definition: RecordDefinitionSemantic) =>
+    scalarRecordFieldPaths(recordAnalysis, definition);
+
+  const recordValueFieldExpressionsFor = (
+    expression: ModuleRecordValueExpressionSemantic, definition: RecordDefinitionSemantic
+  ): ModuleRecordValueSemantic["fieldExpressions"] => [
+    ...definition.fields.map(field => {
+      const type = scalarExpressionTypeOfDslValueType(field.type);
+      return {
+        field: field.identity,
+        expression: type ? moduleRecordFieldExpressionFor(expression, { ...field, type }) : null,
+        valueExpression: expression.kind === "constructor"
+          ? expression.constructor.fields.find(candidate => candidate.field.fieldIndex === field.fieldIndex)?.valueExpression ?? null
+          : null
+      };
+    }),
+    ...scalarRecordFieldPathsFor(definition).filter(({path}) => path.length > 1).map(({field,path,type}) => ({
+      field: field.identity, fieldPath: path,
+      expression: moduleRecordFieldExpressionFor(expression, {...field,type,fieldPath:path})
+    }))
+  ];
 
   const moduleRecordValueExpressionFromAst = ({
     statementIndex,
@@ -8547,16 +8556,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         suppressScalarRecordFieldDiagnostics = previousSuppressScalarRecordFieldDiagnostics;
       }
       if (!valueExpression || !definition) continue;
-      const fieldExpressions = definition.fields.map((field) => {
-        const type = scalarExpressionTypeOfDslValueType(field.type);
-        return {
-          field: field.identity,
-          expression: type ? moduleRecordFieldExpressionFor(valueExpression!, { ...field, type }) : null,
-          valueExpression: valueExpression.kind === "constructor"
-            ? valueExpression.constructor.fields.find((candidate) => candidate.field.fieldIndex === field.fieldIndex)?.valueExpression ?? null
-            : null
-        };
-      });
+      const fieldExpressions = recordValueFieldExpressionsFor(valueExpression, definition);
       const target: ModuleRecordSourceTarget = {
         kind: "recordValue",
         statementId: value.statementId,
@@ -10838,17 +10838,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               value.constructor.fields
             )
           : [];
-        const fieldExpressions = valueExpression && recordDefinitionFor(value.typeIdentity)
-          ? recordDefinitionFor(value.typeIdentity)!.fields.map((field) => {
-              const type = scalarExpressionTypeOfDslValueType(field.type);
-              return {
-                field: field.identity,
-                expression: type ? moduleRecordFieldExpressionFor(valueExpression, { ...field, type }) : null,
-                valueExpression: valueExpression.kind === "constructor"
-                  ? valueExpression.constructor.fields.find((candidate) => candidate.field.fieldIndex === field.fieldIndex)?.valueExpression ?? null
-                  : null
-              };
-            })
+        const recordDefinition = recordDefinitionFor(value.typeIdentity);
+        const fieldExpressions = valueExpression && recordDefinition
+          ? recordValueFieldExpressionsFor(valueExpression, recordDefinition)
           : value.constructor
             ? fields.map((field) => ({
                 field: field.field,

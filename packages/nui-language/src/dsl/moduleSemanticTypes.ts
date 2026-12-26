@@ -1114,9 +1114,11 @@ export type ModuleRecordValueSemantic = {
   target: ModuleRecordSourceTarget | null;
   fields: readonly ModuleRecordConstructorFieldSemantic[];
   valueExpression: ModuleRecordValueExpressionSemantic | null;
-  /** One scalar expression per declared field for dynamic record values. */
+  /** Scalar projections retain their complete nominal path; direct fields
+   * also carry their authored constructor value for editing. */
   fieldExpressions: readonly {
     field: RecordFieldIdentity;
+    fieldPath?: readonly RecordFieldIdentity[];
     expression: ModuleScalarExpressionSemantic | null;
     valueExpression?: ModuleRecordFieldValueExpressionSemantic | null;
   }[];
