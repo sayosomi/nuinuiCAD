@@ -1,5 +1,5 @@
 import type { DslModuleExportEntry } from "./dslTypes";
-import type { ModuleDefinitionSemantic, ModuleParameterSlot, ModuleSourceExportEntry, ResolvedModuleParameter } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleParameterSlot, ModuleSourceExportEntry, ResolvedModuleParameter, ResolvedModuleScalarExport } from "./moduleSemanticTypes";
 
 /** Direct publication uses the existing input binding. A public slot is
  * separate from its owning parameter and does not allocate a value/figure. */
@@ -10,6 +10,11 @@ export const directExportParameterName = (entry:DslModuleExportEntry):string|und
 
 export const isRequiredDirectExportParameter=(parameter:ResolvedModuleParameter):boolean =>
   parameter.required&&!parameter.optional&&parameter.defaultValue===null&&!!parameter.valueType;
+
+export const directPrimitiveExportType=(parameter:ResolvedModuleParameter)=>{
+  const type=parameter.valueType;
+  return isRequiredDirectExportParameter(parameter)&&(type?.kind==="number"||type?.kind==="boolean"||type?.kind==="string")?type:undefined;
+};
 
 export const isDirectGeometryExportParameter=(parameter:ResolvedModuleParameter):boolean =>
   isRequiredDirectExportParameter(parameter)&&
@@ -47,3 +52,25 @@ export const directGeometryParameterForExport=(
     target.pointKey||target.stagePath?.some(part=>part!=="final")||reference.valueType?.kind!==parameter.valueType?.kind)return;
   return parameter;
 };
+
+/** Scalar publication uses the same direct input descriptor, not a local
+ * const declaration or a second execution binding. */
+export const directScalarParameterForExport=(
+  definition:Pick<ModuleDefinitionSemantic,"statementId"|"statementIndex"|"identity"|"parameters">,
+  slot:ModuleSourceExportEntry
+):ResolvedModuleParameter|undefined=>{
+  const parameter=directParameterForExport(definition,slot);
+  return parameter&&directPrimitiveExportType(parameter)?parameter:undefined;
+};
+
+export const moduleOperandExportId=(blockStatementId:string,entryIndex:number)=>
+  `module-export-operand:${JSON.stringify([blockStatementId,entryIndex])}`;
+
+/** The public slot may refer to an existing declaration or a direct input.
+ * All editor/graph consumers use the same source identity distinction. */
+export const scalarPublicSlotBackingMatches=(
+  definition:ModuleDefinitionSemantic,exported:ResolvedModuleScalarExport,slot:ModuleSourceExportEntry
+):boolean=>slot.directParameter
+  ?!!directScalarParameterForExport(definition,slot)&&exported.exportedStatementId===moduleOperandExportId(slot.blockStatementId,slot.entryIndex)&&
+    exported.exportedStatementIndex===slot.blockStatementIndex
+  :slot.targetStatementId===exported.exportedStatementId&&slot.targetStatementIndex===exported.exportedStatementIndex;

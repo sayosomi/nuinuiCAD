@@ -4,7 +4,7 @@ import { compileAuthoredSourceOperationCandidate } from "../document/sourceAutho
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
-import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
+import { moduleScalarExportBindingIdentityFor } from "../scalars/moduleScalarRuntime";
 import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import { constructionFor } from "./dslConstructions";
 import { parseDslCallStatement } from "./dslCallParser";
@@ -631,8 +631,11 @@ const scalarExportEndpointKey = (compiled: LastGoodDslDocument) => {
     const path = context?.runtimePathForInstance([], instance) ?? [instance.statementId];
     for (const member of definition.exports) {
       if (member.kind !== "scalar") continue;
-      owners.set(moduleScalarBindingIdFor(path, definition.statementId, member.exportedStatementId), {
-        local: [member.name, member.exportedStatementIndex],
+      const identity=moduleScalarExportBindingIdentityFor(path,definition,member);
+      if(!identity)continue;
+      const parameter=identity.parameterIndex===undefined?undefined:definition.parameters.find(item=>item.parameterIndex===identity.parameterIndex);
+      owners.set(identity.bindingId, {
+        local: parameter?[parameter.name,instance.statementIndex]:[member.name, member.exportedStatementIndex],
         published: [`${instance.name}::${member.name}`, instance.statementIndex]
       });
     }

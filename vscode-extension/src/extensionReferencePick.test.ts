@@ -2086,6 +2086,43 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     },undefined,undefined,lib);
   });
 
+  it("#2910 registered primitive input publication exact saved graph and F12",async()=>{
+    const lib=["nui 1","export module Relay(input:number) {","export {out:input}","}"].join("\n");
+    const raw=["nui 1",'import "./lib.nui" as lib',"instance A=lib::Relay(input:3)","instance B=lib::Relay(input:8)",
+      "const X:number=A.out","const Y:number=B.out","point Read=coordinate(x:X,y:Y)"].join("\n");
+    await setupNative(raw,raw.indexOf("A.out"),"A.out",async({host,doc,rust,savedPath,patches})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const snapshot=await host.languageSemanticSnapshotFor(native);
+      const compiled=snapshot?.compiled;
+      if(!snapshot||!compiled||!isLastGoodDslDocument(compiled))throw Error("Missing exact scalar publication");
+      const {queryDslEvaluationResult,moduleParameterScalarBindingIdFor}=await import("@nuinuicad/nui-language");
+      for(const name of ["A","B"]){
+        const use=raw.indexOf(name+".out")+2;
+        const definition=await host.provideDefinition(native,doc.positionAt(use) as vscode.Position);
+        expect(definition).toMatchObject({handled:true,value:[{targetUri:{fsPath:savedPath},targetSelectionRange:{start:{line:2,character:8},end:{line:2,character:11}}}]});
+        const instance=compiled.moduleSemanticAnalysis!.instances.find(row=>row.name===name)!;
+        const context=compiled.moduleRuntimeContext!,def=context.definitionFor(instance.callee?.definitionIdentity)!;
+        const binding=moduleParameterScalarBindingIdFor(context.runtimePathForInstance([],instance),def.statementId,"0");
+        const pos=doc.positionAt(use);
+        expect(queryDslEvaluationResult(compiled,{line:pos.line,character:pos.character})?.moduleExport?.bindingId).toBe(binding);
+      }
+      const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:3,y:8});
+      const state=host.diagnosticsStateFor(native);
+      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing saved graph receipt");
+      expect(await host.isSavedGraphSnapshotCurrent(native,state.snapshot)).toBe(true);
+      await writeFile(savedPath,lib.replace("export {out:input}","const Value:number=input+1\nexport {out:Value}"));
+      expect(await host.isSavedGraphSnapshotCurrent(native,state.snapshot)).toBe(false);
+      const refreshed=await vi.waitFor(async()=>{
+        const next=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!next||next===compiled||!isLastGoodDslDocument(next))throw Error("Await exact refreshed public binding");return next;
+      });
+      const updated=evaluationPayloadToResult(await rust.evaluate(refreshed.document.elements,buildEvaluationOptions({compiledDocument:refreshed,evaluationLimitIndex:undefined})));
+      expect([...updated.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:4,y:9});
+      expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+    },undefined,undefined,lib);
+  },60000);
+
   const savedStageSource = (scope: string, op: string) => {
     const form = op === "move" ? "move <?>(from: <?>, to: <?>)" : op === "mirrorMove" ? "mirrorMove <?>(axis1: <?>, axis2: <?>)" : op === "extend" ? "extend <?>(to: <?>)" : "edge [<?>, <?>](index:0)";
     const body = [

@@ -184,11 +184,11 @@ it.each([true, false])("#1967 resolves each public slot to its own authored targ
 it.each([
   ["first: P, again: P", "module-export-target-duplicate", "P"],
   ["tip: Missing", "module-export-reference-unresolved", "Missing"],
-  ["tip: n", "module-export-reference-ineligible", "n"],
+  ["tip: maybe", "module-export-reference-ineligible", "maybe"],
   ["tip: G", "module-export-reference-ineligible", "G"],
   ["tip: Outer", "module-export-reference-ineligible", "Outer"]
 ] as const)("#1967 rejects %s at the canonical target boundary", (entries, code, token) => {
-  const source = ["nui 1", "point Outer = coordinate(x: 8, y: 9)", "module M(n: number) {",
+  const source = ["nui 1", "point Outer = coordinate(x: 8, y: 9)", "module M(n: number, maybe: number?) {",
     "  point P = coordinate(x: n, y: 0)", "  namespace G {", "    point Q = coordinate(x: 0, y: 1)", "  }",
     "  export { " + entries + " }", "}"].join("\n");
   const result = compileFreshCanonicalText(source);

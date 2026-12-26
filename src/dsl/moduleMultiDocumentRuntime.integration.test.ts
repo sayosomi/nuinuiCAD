@@ -5360,7 +5360,7 @@ it.each(["literal", "immutable", "derived"] as const)("#2910 %s point input stay
   expect(invalid.document).toBeNull();
 });
 
-it.each(["point?", "line?", "path?", "number", "point[]"] as const)("#2910 excludes non-required or non-single-geometry input %s", async type => {
+it.each(["point?", "line?", "path?", "number?", "number=3", "point[]"] as const)("#2910 excludes optional/default or not-yet-approved collection input %s", async type => {
   const text = ["nui 1", "module M(input:" + type + ") {", "  export { out:input }", "}"].join("\n");
   const compiled = (await compileImported(rootSource("out-of-scope-input", text), new Map(), undefined, undefined, true)).compiled;
   expect(compiled.diagnostics.map(d => d.code)).toContain("module-export-reference-ineligible");
@@ -5403,3 +5403,84 @@ it.each(["point","line","path"] as const)("#2910 direct inputs stay usable from 
     expect(compiled.document.elements.filter(row=>row.name==="out")).toEqual([]);
   }finally{await rust.dispose();}
 },60000);
+
+it.each(["number","boolean","string"].flatMap(kind=>[false,true].flatMap(imported=>[false,true].map(shorthand=>({kind,imported,shorthand})))))(
+  "#2910 primitive direct input $kind $imported $shorthand",async({kind,imported,shorthand})=>{
+    const values=kind==="number"?["3","8"]:kind==="boolean"?["true","false"]:['"alpha"','"beta"'];
+    const expectedValues=kind==="number"?[3,8]:kind==="boolean"?[true,false]:["alpha","beta"];
+    const published=shorthand?"input":"out";
+    const declaration=["export module Relay(input:"+kind+") {","export {"+(shorthand?"input":"out:input")+"}","}"].join("\n");
+    const source=["nui 1",...(imported?['import "./lib.nui" as lib']:[declaration]),
+      "instance A="+(imported?"lib::":"")+"Relay(input:"+values[0]+")",
+      "instance B="+(imported?"lib::":"")+"Relay(input:"+values[1]+")",
+      "const X:"+kind+"=A."+published,"const Y:"+kind+"=B."+published,
+      kind==="number"?"point Read=coordinate(x:X,y:Y)":kind==="boolean"?"point Read=coordinate(x:if(X){3}else{8},y:if(Y){3}else{8})":"text Read=label(text:X,anchor:(0,0),size:3)"].join("\n");
+    const root=rootSource("2910-scalar-root",source),lib=savedSource("2910-scalar-lib","2910-scalar-a","nui 1\n"+declaration);
+    const {compiled,graph}=await compileImported(root,new Map(imported?[[root.documentId+"|./lib.nui",lib]]:[]),undefined,undefined,true);
+    expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+    if(!isLastGoodDslDocument(compiled)||!compiled.moduleRuntimeContext)throw Error("Expected direct primitive publication");
+    const context=compiled.moduleRuntimeContext,index=buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[projectMultiDocumentModuleSemanticDocumentView({source:root,compiled})]});
+    const defining=imported?lib:root,exportAt=defining.normalizedSource.indexOf("export {"+published)+"export {".length;
+    for(const receiver of ["A","B"]){
+      const at=source.indexOf(receiver+"."+published)+2;
+      expect(queryMultiDocumentDefinition({index,documentId:root.documentId,position:at})?.target).toMatchObject({source:{documentId:defining.documentId},range:{from:exportAt,to:exportAt+published.length}});
+    }
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);
+      for(const [i,name] of ["A","B"].entries()){
+        const instance=compiled.moduleSemanticAnalysis!.instances.find(row=>row.name===name)!;
+        const definition=context.definitionFor(instance.callee?.definitionIdentity)!;
+        const path=context.runtimePathForInstance([],instance);
+        const binding=moduleParameterScalarBindingIdFor(path,definition.statementId,"0");
+        const slot=definition.exports.find(row=>row.name===published)!;
+        expect(slot.sourceSlot?.directParameter?.parameterIndex).toBe(0);
+        expect(result.computedScalarBindings?.get(binding)).toMatchObject({status:"ok",value:{kind,value:expectedValues[i]}});
+        expect(result.computedScalarBindings?.has(moduleScalarBindingIdFor(path,definition.statementId,slot.exportedStatementId))).toBe(false);
+        const consumer=compiled.bindingAnalysis?.catalog.bindingsById.values();
+        const named=[...consumer??[]].find(row=>row.name===(i===0?"X":"Y"));
+        expect(named).toBeDefined();expect(result.computedScalarBindings?.get(named!.id)).toMatchObject({status:"ok",value:{kind,value:expectedValues[i]}});
+      }
+    }finally{await rust.dispose();}
+  },60000);
+
+it.each([false,true])("#2910 mixed direct geometry and primitive with nested forwarding, calculationOnly=%s",async calculationOnly=>{
+  const source=["nui 1","module Relay(p:point,n:number) {","export {point_out:p,number_out:n}","}",
+    "module Outer(base:point,size:number) {",(calculationOnly?"const ":"")+"instance Inner=Relay(p:base,n:size)",
+    "const Value:number=Inner.number_out+1","point PointRead=offset(from:Inner.point_out,dx:Value,dy:0)","export {value:Value,point_out:PointRead}","}",
+    "point P=coordinate(x:10,y:20)","instance A=Outer(base:P,size:3)","instance B=Outer(base:P,size:8)",
+    "point R=coordinate(x:A.value,y:B.value)","point R2=offset(from:A.point_out,dx:0,dy:2)"].join("\n");
+  const {compiled}=await compileImported(rootSource("2910-mixed",source),new Map(),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing nested direct binding");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(row=>row.name==="R")).toMatchObject({x:4,y:9});
+    expect([...result.computedGeometry.values()].find(row=>row.name==="R2")).toMatchObject({x:14,y:22});
+  }finally{await rust.dispose();}
+},60000);
+
+it("#2910 direct primitive public value inspection resolves actual input binding",async()=>{
+  const {queryDslEvaluationResult}=await import("@nuinuicad/nui-language");
+  const source=["nui 1",'import "./lib.nui" as lib',"instance A=lib::M(n:3)","const X:number=A.out","point P=coordinate(x:X,y:0)"].join("\n");
+  const root=rootSource("2910-inspection",source),lib=savedSource("2910-inspection-lib","2910-inspection-a",
+    "nui 1\nexport module M(n:number) {\nexport {out:n}\n}");
+  const {compiled,context}=await compileImported(root,new Map([[root.documentId+"|./lib.nui",lib]]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing scalar source inspection");
+  const instance=compiled.moduleSemanticAnalysis!.instances.find(row=>row.name==="A")!,definition=context.definitionFor(instance.callee?.definitionIdentity)!;
+  const bindingId=moduleParameterScalarBindingIdFor(context.runtimePathForInstance([],instance),definition.statementId,"0");
+  const query=queryDslEvaluationResult(compiled,{line:3,character:source.split("\n")[3]!.lastIndexOf("out")+1});
+  expect(query?.moduleExport?.bindingId).toBe(bindingId);
+  expect(query?.moduleExport?.versionId).toBe(compiled.bindingVersions?.versionIdsByBindingId.get(bindingId)?.[0]);
+});
+
+it.each(["style","record"] as const)("#2910 direct string keeps specialized const-only boundary %s",async mode=>{
+  const source=["nui 1","module Palette(seed:string) {","export {Ink:seed}","}",
+    'instance A=Palette(seed:"#123456")',...(mode==="record"?["record Colors(first:string)","const C:Colors=Colors(first:A.Ink)"]:
+      ["style S {","color: A.Ink","}","line Edge [S]=segment(start:(0,0),end:(1,1))"])].join("\n");
+  const {compiled}=await compileImported(rootSource("2910-special",source),new Map(),undefined,undefined,true);
+  expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
+});

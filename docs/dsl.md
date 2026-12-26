@@ -110,7 +110,7 @@ error. See [Module exports](dsl/en/modules.md#arguments-and-exports).
 A const can be declared once in the Module export table, for example
 `export { const Ink: string = "#D0FBB2" }`. It is also an ordinary
 const inside that Module.
-A required `point`, `line`, or `path` Module input may be exported directly,
+A required single geometry or primitive Module input may be exported directly,
 for example `export { print_origin: base }`. No duplicate drawable is created.
 The slot is read-only. A directly exported point can serve as a print origin
 when it resolves to the exact ordinary named caller point.
