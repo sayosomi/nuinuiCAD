@@ -22,8 +22,7 @@ import {
   type ModuleGeometrySourceTarget,
   type ModuleInstanceSemantic,
   type ModuleScalarSourceTarget,
-  type ResolvedModuleParameter,
-  type ResolvedModuleExport
+  type ResolvedModuleParameter
 } from "./moduleSemanticTypes";
 import { scopeChain, type ScopeId } from "../scalars/lexicalScopeIndex";
 import { matchingDslDelimiter, scanCallArgs, type ScannedArg } from "./dslArgScanner";

@@ -1099,7 +1099,8 @@ it("#3054 same-spelled local and saved Modules retain exact definition, paramete
   const call=source.slice(position,source.indexOf(")",position)),active=position+call.indexOf("count:")+7;
   const signature=queryDslSignatureHelp({source:snapshot,position:active,semantic});
   expect(signature?.activeParameter,instance).toBe(2);
-  const variant=signature?.signatures[0]!;
+  const variant=signature?.signatures[0];
+  if(!variant)throw new Error("Expected module signature variant");
   expect(variant.authoredDocumentation).toEqual({variants:[{locale:"ja",markdown:tag+" 定義"},{locale:"en",markdown:tag+" definition"}]});
   expect(variant.parameters.map(p=>p.name)).toEqual(["value","side","count"]);
   expect(variant.parameters[2]).toMatchObject({type:"number",defaultValue:String(count),authoredDocumentation:doc(tag+" count")});
