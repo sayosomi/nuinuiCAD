@@ -4981,10 +4981,15 @@ const compileDslDocumentCore = (
           return provenRecordPublicStringReferences(statementIndex, field.value, field.valueSpan, expression);
         });
       };
+      const rootScalarSiteForStatementIndex = (statementIndex: number) => {
+        const id = stableStatementIdByIndex.get(statementIndex);
+        return (id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined)
+          ?? moduleSemanticCompilation.rootNonDeclarationScalarExpressionsByStatementIndex?.get(statementIndex);
+      };
       const authoredScalarReferences = (statementIndex: number) => {
         if (!options.stagedRootScalarReferenceRoles) return [];
         const id = stableStatementIdByIndex.get(statementIndex);
-        const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+        const site = rootScalarSiteForStatementIndex(statementIndex);
         const drawableReferences = id ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id)
           ?.flatMap(entry => entry.expression.references) : undefined;
         return [...site?.expression.references ?? [], ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? [],
@@ -5134,9 +5139,7 @@ const compileDslDocumentCore = (
         node: Extract<import("../scalars/expressionAst").ScalarExpressionAst, { kind: "geometryProperty" }>;
       }) => {
         const statementId = stableStatementIdByIndex.get(statementIndex);
-        const scalarSite = statementId
-          ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(statementId)
-          : undefined;
+        const scalarSite = rootScalarSiteForStatementIndex(statementIndex);
         const sites = [
           ...(scalarSite ? [scalarSite] : []),
           ...(statementId ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(statementId) ?? [] : [])
@@ -5389,19 +5392,17 @@ const compileDslDocumentCore = (
           return reference?.target?.kind === "deferredModuleScalarExport" ? reference.target.exportName : undefined;
         } : undefined,
         authoredStaticNames: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
-          const id = stableStatementIdByIndex.get(statementIndex);
-          return id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id)?.expression.staticNames : undefined;
+          return rootScalarSiteForStatementIndex(statementIndex)?.expression.staticNames;
         } : undefined,
         authoredPublicCollections: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
-          const id = stableStatementIdByIndex.get(statementIndex);
-          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const site = rootScalarSiteForStatementIndex(statementIndex);
           return new Map(site?.expression.references.flatMap(ref => ref.target?.kind === "deferredModuleCollectionExport" &&
             ref.resolution === "resolved" && ref.authoredCollectionIndexSpan
             ? [[ref.authoredCollectionIndexSpan.start, ref.authoredCollectionIndexSpan.end] as const] : []) ?? []);
         } : undefined,
         authoredOrdinaryMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
-          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const site = rootScalarSiteForStatementIndex(statementIndex);
           const value = id ? moduleSemanticCompilation.rootRecordValuesByStatementId.get(id) : undefined;
           const reads = [
             ...site?.expression.geometryProperties ?? [],

@@ -6353,7 +6353,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             diagnostic: issue(
               "module-optional-value-required",
               reference.span,
-              `optional module parameter「${reference.elementName}」は optional member access または明示的な optional 解決が必要です。`,
+              `optional Record「${reference.elementName}」は optional member access または明示的な optional 解決が必要です。`,
               { relatedSources: relatedForParameter(lookup.definition, lookup.parameter.index), presentation: { key: "diagnostic.module-optional-value-required", parameters: { name: reference.elementName } } }
             )
           };
@@ -6554,8 +6554,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? definitionStates.find((candidate) => candidate.statementId === recordParameterTarget.definitionStatementId)
         : undefined;
       if (
-        recordParameterTarget && !record.optionalMatchBinder &&
-        isDslOptionalValueType(parameterDefinition?.parameters[recordParameterTarget.parameterIndex]?.valueType) &&
+        !record.optionalMatchBinder &&
+        (isDslOptionalValueType(record.valueType) ||
+          Boolean(recordParameterTarget && isDslOptionalValueType(parameterDefinition?.parameters[recordParameterTarget.parameterIndex]?.valueType))) &&
         !reference.allowOptionalTraversal
       ) {
         return {
@@ -6567,7 +6568,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             reference.elementNameSpan,
             `optional module parameter「${reference.elementName}」は optional member access または明示的な optional 解決が必要です。`,
             {
-              relatedSources: parameterDefinition ? relatedForParameter(parameterDefinition, recordParameterTarget.parameterIndex) : [],
+              relatedSources: parameterDefinition && recordParameterTarget ? relatedForParameter(parameterDefinition, recordParameterTarget.parameterIndex) : [],
               presentation: { key: "diagnostic.module-optional-value-required", parameters: { name: reference.elementName } }
             }
           )
@@ -9760,21 +9761,30 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   // for editor completion/navigation/rename. Reuse this analysis' resolved
   // target instead of asking the editor to resolve `instance::member` again.
   const rootScalarExpressionsByStatementId = new Map<StatementIdentity, ModuleScalarExpressionSite>(rootGeometryValueScalarSites);
+  const rootNonDeclarationScalarExpressionsByStatementIndex = new Map<number, ModuleScalarExpressionSite>();
   for (const [statementIndex, statement] of statements.entries()) {
-    if (
-      statement.kind !== "typedDeclaration" ||
-      moduleOwnerIndexOf(statements, statementIndex) !== null ||
-      !scalarExpressionTypeOfDslValueType(statement.valueType) ||
-      !statement.payloadSpans.initializer
-    ) continue;
-    const initializerSpan = statement.payloadSpans.initializer;
+    if (moduleOwnerIndexOf(statements, statementIndex) !== null) continue;
+    // next is an authored scalar initializer in the loop's lexical scope,
+    // just like a typed const. Publish its exact member-resolution evidence
+    // through the same source site rather than re-resolving a dotted token.
+    const nextOwner = statement.kind === "next" && statement.enclosing?.statementIndex !== undefined
+      ? statements[statement.enclosing.statementIndex] : undefined;
+    const valueType = statement.kind === "typedDeclaration" ? statement.valueType
+      : statement.kind === "next" && nextOwner?.kind === "element" && nextOwner.type === "forGroup"
+        ? nextOwner.forCarries?.find(carry => carry.name === statement.name)?.valueType : undefined;
+    const initializerSpan = statement.kind === "typedDeclaration" ? statement.payloadSpans.initializer
+      : statement.kind === "next" ? statement.expressionSpan : undefined;
+    const rawInitializer = statement.kind === "typedDeclaration" ? statement.initializer
+      : statement.kind === "next" ? statement.expression : undefined;
+    const scalarType = scalarExpressionTypeOfDslValueType(valueType);
+    if (!scalarType || !initializerSpan || rawInitializer === undefined) continue;
     const diagnosticsBefore = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
     const expression = analyzeExpression(
       statementIndex,
       null,
-      statement.initializer,
+      rawInitializer,
       initializerSpan,
-      scalarExpressionTypeOfDslValueType(statement.valueType),
+      scalarType,
       (reference) => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
       undefined,
       (reference) => resolveGeometryProperty(statementIndex, null, reference),
@@ -9812,11 +9822,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
     }
     if (expression) {
-      rootScalarExpressionsByStatementId.set(statementIdAt(stableStatementIdByIndex, statementIndex), {
-        parameterKey: null,
-        span: initializerSpan,
-        expression
-      });
+      const site = { parameterKey: null, span: initializerSpan, expression };
+      if (statement.kind === "next") rootNonDeclarationScalarExpressionsByStatementIndex.set(statementIndex, site);
+      else rootScalarExpressionsByStatementId.set(statementIdAt(stableStatementIdByIndex, statementIndex), site);
     }
   }
 
@@ -11083,6 +11091,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ...(numericConstructionInputSites.length ? { numericConstructionInputSites } : {}),
     callEdges,
     rootScalarExpressionsByStatementId,
+    rootNonDeclarationScalarExpressionsByStatementIndex,
     rootElementScalarExpressionsByStatementId,
     ...(rootScalarSourceReferenceDiagnostics.size?{rootScalarSourceReferenceDiagnostics}:{}),
     ...(rootScalarSourceCheckedDiagnostics.size?{rootScalarSourceCheckedDiagnostics}:{}),
@@ -11404,6 +11413,10 @@ export const decorateDocumentQualifiedModuleSemantics = (
       { ...site, expression: mapExpression(site.expression) }
     ] as const)
   );
+  const rootNonDeclarationScalarExpressionsByStatementIndex = new Map(
+    [...analysis.rootNonDeclarationScalarExpressionsByStatementIndex ?? []].map(([statementIndex, site]) =>
+      [statementIndex, { ...site, expression: mapExpression(site.expression) }] as const)
+  );
   const rootElementScalarExpressionsByStatementId = new Map(
     [...analysis.rootElementScalarExpressionsByStatementId].map(([statementId, sites]) => [
       statementId,
@@ -11458,6 +11471,7 @@ export const decorateDocumentQualifiedModuleSemantics = (
     instancesByStatementId: new Map(instances.map((instance) => [instance.statementId, instance] as const)),
     callEdges,
     rootScalarExpressionsByStatementId,
+    rootNonDeclarationScalarExpressionsByStatementIndex,
     rootElementScalarExpressionsByStatementId,
     ...(analysis.stylePaintSites ? {
       stylePaintSites: analysis.stylePaintSites.map(site => ({ ...site, expression: mapExpression(site.expression) }))

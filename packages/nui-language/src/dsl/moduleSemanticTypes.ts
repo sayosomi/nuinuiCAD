@@ -1405,6 +1405,8 @@ export type ModuleSemanticAnalysis = {
   callEdges: readonly ModuleCallEdge[];
   /** Source-only qualified scalar references in root typed declarations. */
   rootScalarExpressionsByStatementId: ReadonlyMap<StatementIdentity, ModuleScalarExpressionSite>;
+  /** Authored scalar sites without their own declaration identity (e.g. next). */
+  rootNonDeclarationScalarExpressionsByStatementIndex?: ReadonlyMap<number, ModuleScalarExpressionSite>;
   /** Authored numeric input sites selected by the same-Module scalar resolver. */
   numericConstructionInputSites?: readonly import("./dslConstructionInputMetadata").NumericConstructionInputSourceSite[];
   /** Source-only numeric scalar expressions in root geometry inputs. */

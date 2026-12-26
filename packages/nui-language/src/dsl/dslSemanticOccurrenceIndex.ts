@@ -2355,9 +2355,14 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       undefined,(id,name,span,body,visit)=>withValueMatchSite(value.statementIndex,id,name,span,body,visit)
     );
   }
-  for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
-    const statementIndex = statementIndexForId(compiled, statementId);
-    if (statementIndex === undefined) continue;
+  const rootScalarSites = [
+    ...[...analysis.rootScalarExpressionsByStatementId].flatMap(([statementId, site]) => {
+      const statementIndex = statementIndexForId(compiled, statementId);
+      return statementIndex === undefined ? [] : [[statementIndex, site] as const];
+    }),
+    ...analysis.rootNonDeclarationScalarExpressionsByStatementIndex ?? []
+  ];
+  for (const [statementIndex, site] of rootScalarSites) {
     for (const reference of site.expression.references) {
       if (reference.target?.kind === "recordField") {
         addRecordFieldReference(statementIndex, { nameSpan: reference.nameSpan, target: reference.target });

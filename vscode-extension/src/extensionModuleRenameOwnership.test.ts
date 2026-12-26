@@ -832,3 +832,11 @@ for(const scope of ["root","module","example","saved"] as const) {
     await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Index",selected:edits,undoRedo:scope!=="saved"});
   },30000);
 }
+
+it.each(["root","example"] as const)("#3174 next Record field retains definition and rename identity (%s)",async scope=>{
+ const body=["const Inputs:number[]=[7,99,23]","for item in Inputs carry total:number=0 {",
+   "const typed:Pair?=Pair(x:item)","const chosen:Pair=typed ?? Pair(x:0)","point Mark=coordinate(x:chosen.x,y:0)","next total=total+chosen.x","}","point Total=coordinate(x:total,y:0)"];
+ const root=["nui 1","record Pair(x:number)",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:["example {",...body,"}"])].join("\n");
+ const edits=[occurrence("root.nui",root,"const chosen","chosen","Selected"),occurrence("root.nui",root,"x:chosen.x","chosen","Selected"),occurrence("root.nui",root,"total+chosen.x","chosen","Selected")];
+ await rename({"root.nui":root,"lib.nui":library},edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);
