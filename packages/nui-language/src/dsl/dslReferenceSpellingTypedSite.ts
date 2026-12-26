@@ -5,7 +5,7 @@ import type { GeometryInputTarget } from "../types/geometry";
 import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue, GeometryArraySemanticValue } from "./geometryArraySemantics";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
-import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
+import { collectionLengthForValueId, collectionSelectionUpperBoundForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordFieldContentsIdForOrdinal, recordScalarBindingIdForPath, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
@@ -1306,11 +1306,12 @@ const indexedRecordFieldSpellingAt = (
     if (actual.node.name !== indexed.source + "." + property.property) return null;
     if (firstIndex.kind === "numberLiteral" && Number.isInteger(firstIndex.value) && firstIndex.value >= 0) {
       const member = indexed.members?.[firstIndex.value];
-      if (!member || member.typeIdentity !== indexed.typeIdentity || !projection ||
+      const count=indexed.collectionLength??indexed.members?.length??collectionSelectionUpperBoundForValueId(arrays,statementId);
+      if ((member&&member.typeIdentity!==indexed.typeIdentity)||(!member&&(count===null||firstIndex.value>=count))||!projection ||
           actual.node.collectionValueId !== recordFieldContentsIdForOrdinal(indexed,firstIndex.value,path,id=>id)) return null;
     } else {
       const selection=actual.node.collectionSelection;
-      const count=indexed.collectionLength??indexed.members?.length;
+      const count=indexed.collectionLength??indexed.members?.length??collectionSelectionUpperBoundForValueId(arrays,statementId);
       if(actual.node.collectionValueId!==null||!selection||count===undefined||count===null||
          selection.candidateValueIds.length!==count||!sameSpan(selection.index.span,local(firstIndex.span))||
          selection.index.type?.kind!=="number"||selection.candidateValueIds.some((id,i)=>
