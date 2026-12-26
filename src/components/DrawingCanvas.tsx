@@ -251,6 +251,12 @@ type CanvasClickPresentation = {
   showCanvasFills?: boolean;
 };
 
+const clickSelectionModeForModifiers = (modifiers: {metaKey:boolean;ctrlKey:boolean;shiftKey:boolean}): CanvasSelectionMode =>
+  modifiers.metaKey || modifiers.ctrlKey ? "toggle" : modifiers.shiftKey ? "add" : "replace";
+
+const clickReleaseMatches = (event:{button:number;altKey:boolean;metaKey:boolean;ctrlKey:boolean;shiftKey:boolean},mode:CanvasSelectionMode):boolean =>
+  event.button===0&&!event.altKey&&clickSelectionModeForModifiers(event)===mode;
+
 const sameClickSelectionSubject = (left:CadSelectionSubject,right:CadSelectionSubject):boolean =>
   left.kind === right.kind && (left.kind !== "binding" || (right.kind === "binding" && left.bindingId === right.bindingId));
 
@@ -2194,12 +2200,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
   };
 
-  const selectionModeFor = (intent: PendingCanvasPointerIntent) =>
-    intent.modifiers.metaKey || intent.modifiers.ctrlKey
-      ? "toggle" as const
-      : intent.modifiers.shiftKey
-        ? "add" as const
-        : "replace" as const;
+  const selectionModeFor = (intent: PendingCanvasPointerIntent) => clickSelectionModeForModifiers(intent.modifiers);
 
   const clearHoveredElement = useCallback(() => {
     hoverPointerRef.current = null;
@@ -4157,6 +4158,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const pending = pendingPointerStateRef.current;
     if (pending.kind === "waiting") {
       const deferredBlank = deferredBlankGestureRef.current;
+      if(deferredBlank?.pointerId===event.pointerId&&deferredBlank.readonlyOverlapOrigin&&(event.buttons&1)===0)
+        deferredBlank.readonlyOverlapOrigin.cancelled=true;
       if (deferredBlank?.pointerId === event.pointerId && !deferredBlank.release && (event.buttons & 1) !== 0) {
         const { start } = pending.intent;
         deferredBlank.peakHeldDistance = Math.max(deferredBlank.peakHeldDistance,
@@ -4310,8 +4313,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       retireClickSelectionGesture(event.pointerId);
       const { clientX, clientY } = click.intent.start;
       if (click.cancelled || canvasModalMode || overlapCandidateSessionRef.current || panDragRef.current ||
-          event.button !== 0 || event.altKey ||
-          (event.metaKey || event.ctrlKey ? "toggle" : event.shiftKey ? "add" : "replace") !== click.selectionMode ||
+          !clickReleaseMatches(event,click.selectionMode) ||
           Math.hypot(event.clientX - clientX, event.clientY - clientY) >= POINT_DRAG_THRESHOLD_PX) return;
       const screen = screenPointForPointerEvent({ currentTarget: event.currentTarget, clientX, clientY });
       if (click.kind === "readonlyPointOverlap") {
@@ -4354,6 +4356,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       const deferredBlank = deferredBlankGestureRef.current;
       if (deferredBlank?.blankOnlyAfterCaptureLoss) return;
       if (deferredBlank?.pointerId === event.pointerId && !deferredBlank.release) {
+        const pending=pendingPointerStateRef.current;
+        if(deferredBlank.readonlyOverlapOrigin&&pending.kind==="waiting"&&!clickReleaseMatches(event,selectionModeFor(pending.intent)))
+          deferredBlank.readonlyOverlapOrigin.cancelled=true;
         deferredBlank.release = {
           clientX: event.clientX, clientY: event.clientY,
           unmodifiedPrimary: event.button === 0 && !event.shiftKey && !event.metaKey && !event.ctrlKey
@@ -4429,6 +4434,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerLeave = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const deferred=deferredBlankGestureRef.current;
+    if(deferred?.pointerId===event.pointerId&&deferred.readonlyOverlapOrigin)deferred.readonlyOverlapOrigin.cancelled=true;
     if (clickSelectionGesture.current?.intent.pointerId === event.pointerId) clickSelectionGesture.current.cancelled = true;
     if (staleReferenceClick.current?.pointerId === event.pointerId) staleReferenceClick.current = null;
     markReactPointerEvent(event);
