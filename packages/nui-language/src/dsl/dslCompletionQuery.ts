@@ -53,7 +53,7 @@ import {
   type SourceLexicalDeclaration, type SourceLexicalNamespaceIndex, type ResolveSourceLexicalPathOptions
 } from "./sourceLexicalNamespaceIndex";
 import {
-  moduleCompletionCandidates,
+  moduleCompletionCandidates, moduleArgumentGeometryArrayContext,
   isStaticModuleArgumentCompletionOwner,
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
@@ -1999,14 +1999,8 @@ const queryCandidates = (
   if (context.kind === "geometryArrayValue") {
     if (input.lineText.slice(context.from, input.localPosition).trimStart().startsWith("@")) return [];
     const moduleCandidates = moduleCandidatesAt(context, input, position, semantic, compiled, exact, statementIndex, recovery);
-    const authored=compiled?.stagedRootScalarReferenceRoles??(compiled?.moduleSemanticAnalysis??compiled?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
-    const geometryCandidates=authored&&context.mode==="member"&&context.expectedType.elementType==="point"
-      ? moduleCandidates.map(candidate=>{
-        const label=candidate.label.replace(/\.(start|end)$/, "#$1");
-        return label===candidate.label?candidate:{...candidate,label,sourceText:label};
-      }):moduleCandidates;
     const binderCandidate = geometryValueForBinderCandidate(compiled, position, statementIndex);
-    return binderCandidate ? [...geometryCandidates, binderCandidate] : geometryCandidates;
+    return binderCandidate ? [...moduleCandidates, binderCandidate] : moduleCandidates;
   }
   if (context.kind === "elementParameter") {
     if (!compiled || !exact) return [];
@@ -2468,6 +2462,18 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     }
   }
   let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery, rankTransformationOwnerTypo, namespaceTransition);
+  const arrayContext=context.kind==="geometryArrayValue"?context:compiled&&exact&&context.kind==="moduleArgumentValue"
+    ?moduleArgumentGeometryArrayContext(compiled,statementIndex,context.argumentIndex,{
+      compiled,cursorPosition:position,kind:"value",statementIndex,argumentIndex:context.argumentIndex,
+      logicalCursorPosition:input.localPosition,liveStatementText:input.lineText,sourceText:sourceTextForLogicalInput(input),
+      argumentValueSpan:{start:context.from,end:context.to}
+    }):null;
+  const pointArrayMember=arrayContext?.mode==="member"&&arrayContext.expectedType.elementType==="point";
+  const pointOperandWithEndpoints=pointArrayMember||context.kind==="moduleArgumentValue"&&moduleArgumentGeometryInterface==="point";
+  if(stagedAuthoredReferenceRoles&&pointOperandWithEndpoints)candidates=candidates.map(candidate=>{
+    const label=candidate.label.replace(/\.(start|end)$/, "#$1");
+    return label===candidate.label?candidate:{...candidate,label,sourceText:label};
+  });
 
   // Module scalar references are intentionally additive to ordinary scalar
   // candidates, but only through the existing source semantic Module owner.
@@ -2548,10 +2554,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     const geometryKindForInterface=(type:"point"|"line"|"path"):DslGeometryReferenceKind=>type==="line"?"strictLine":type;
     const geometryKind=context.kind==="parameter"?dslGeometryReferenceKindForParameter(context.parameter)
       :context.kind==="geometryValueInitializer"?geometryKindForInterface(context.declaredType)
-      :context.kind==="geometryArrayValue"&&context.mode==="member"?geometryKindForInterface(context.expectedType.elementType)
+      :arrayContext?.mode==="member"?geometryKindForInterface(arrayContext.expectedType.elementType)
       :context.kind==="moduleArgumentValue"&&moduleArgumentGeometryInterface?geometryKindForInterface(moduleArgumentGeometryInterface):null;
     const geometryKinds:DslGeometryReferenceKind[]=geometryKind?[geometryKind]:[];
-    if(context.kind==="geometryArrayValue"&&context.mode==="member"&&context.expectedType.elementType==="point")geometryKinds.push("lineEndpointReference");
+    if(pointOperandWithEndpoints)geometryKinds.push("lineEndpointReference");
     const rooted:DslCompletionCandidate[]=geometryKinds.flatMap(kind=>sourceGeometryDeclarations(compiled,statementIndex,kind,true).map(candidate=>{
       const text=stagedAuthoredReferenceRoles&&kind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
       return {...candidate,label:text,sourceText:text};

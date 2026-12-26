@@ -249,6 +249,7 @@ it("#3055 direct Module argument completion uses the exact typed root owner",()=
  const prefix=["nui 1","point Same=coordinate(x:9,y:0)","point B=coordinate(x:0,y:0)","line Rail=segment(start:Same,end:B)","curve Curve=bezier(start:Same,end:B,startLength:2,endLength:2)","module Use(p:point,l:line,n:number) {","}","namespace Inside {","point Same=coordinate(x:1,y:0)","line Rail=segment(start:(1,0),end:(2,0))"].join("\n");
  for(const [statement,token,selected,unwanted] of [
   ["instance U=Use(p: ::Sa,l:Rail,n:0)","::Sa","::Same","::Rail"],
+  ["instance U=Use(p: ::Ra,l:Rail,n:0)","::Ra","::Rail#start","::Curve"],
   ["instance U=Use(p:Same,l: ::Ra,n:0)","::Ra","::Rail","::Curve"]
  ] as const){
   const raw=prefix+"\n"+statement+"\n}",state=compile(raw),offset=raw.lastIndexOf(token)+token.length;
@@ -259,7 +260,7 @@ it("#3055 direct Module argument completion uses the exact typed root owner",()=
   const insertion=dslCompletionInsertionTextFor(candidate!,result!.category,result!.replacementRange,raw);
   const edited=raw.slice(0,result!.replacementRange.from)+insertion+raw.slice(result!.replacementRange.to);
   expect(edited).toEqual(raw.replace(token,selected));
-  const completed=compile(edited,8),name=selected.slice(2),definition=prefix.indexOf(" "+name+"=")+1,at=edited.lastIndexOf(selected)+2;
+  const completed=compile(edited,8),name=declarationName(selected.slice(2)),definition=prefix.indexOf(" "+name+"=")+1,at=edited.lastIndexOf(selected)+2;
   expect(completed.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   expect(queryDslDefinition({...completed,position:at+1})?.declarationRange).toEqual({from:definition,to:definition+name.length});
  }
@@ -285,4 +286,23 @@ it.each(["Ra","::Ra","::Rail#st"])("#3055 array endpoint completion inserts cano
  const sourceIndex=completed.compiled.statements.findIndex(row=>row.namePhysicalSpan?.segments[0]?.from===definition);
  const memberValue=completed.compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find(row=>row.name==="Result")?.value;
  expect(memberValue).toMatchObject({kind:"literal",members:[{target:{kind:"geometry",statementIndex:sourceIndex,pointKey:"start"}}]});
+});
+
+it("#3055 Module collection argument literal uses the same typed member root proof",()=>{
+ const prefix=["nui 1","point Same=coordinate(x:9,y:0)","point B=coordinate(x:0,y:0)","line Rail=segment(start:Same,end:B)","const Set:point[]=[Same]","module Use(arr:point[]) {","}","namespace Inside {","point Same=coordinate(x:1,y:0)"].join("\n");
+ for(const [operand,token,selected] of [["[::Sa]","::Sa","::Same"],["[::Ra]","::Ra","::Rail#start"]] as const){
+  const raw=prefix+`\ninstance U=Use(arr:${operand})\n}`,state=compile(raw),offset=raw.lastIndexOf(token)+token.length;
+  const result=queryDslCompletion({...state,position:offset,stagedAuthoredReferenceRoles:true});
+  const candidate=result?.candidates.find(row=>row.sourceText===selected||row.label===selected);
+  expect(candidate,operand+" "+JSON.stringify(result)).toBeDefined();
+  const insertion=dslCompletionInsertionTextFor(candidate!,result!.category,result!.replacementRange,raw);
+  const edited=raw.slice(0,result!.replacementRange.from)+insertion+raw.slice(result!.replacementRange.to);
+  expect(edited).toEqual(raw.slice(0,offset-token.length)+selected+raw.slice(offset));
+  expect(compile(edited,8).compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ }
+ // Whole-array Module argument has a separate collection slot. Do not offer
+ // an individual geometry or endpoint even when its source spelling matches.
+ const raw=prefix+"\ninstance U=Use(arr: ::Sa)\n}",state=compile(raw);
+ const result=queryDslCompletion({...state,position:raw.lastIndexOf("::Sa")+4,stagedAuthoredReferenceRoles:true});
+ expect(result?.candidates.filter(row=>row.kind==="geometry")??[]).toEqual([]);
 });
