@@ -39,12 +39,13 @@ import type { BindingReferenceSite } from "./bindingResolution";
 import { propertyBindingOccurrenceKey } from "./propertyBindingCompiler";
 import { namespaceResolutionDiagnostic, unresolvedReferenceMessage } from "./typedDeclarationAnalysis";
 import { parseScalarExpression } from "./expressionParser";
+import { authoredOptionalMatchBindings,type AuthoredOptionalMatchBinding } from "./optionalMatchBinder";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { typecheckScalarExpression } from "./expressionTypecheck";
 import { authoredGeometryIterationPropertyResolver, resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
 import { eagerRecipeMeasurementDependencies } from "./typedDependencyGraph";
 import { createElementNameContext } from "../model/elementNames";
-import type { ScalarExpressionAst } from "./expressionAst";
+import { scalarExpressionChildren, type ScalarExpressionAst } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedReference, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationOperation, TransformationRecipe, TransformationStageSelection } from "../dsl/transformationRecipes";
 import { prepareRecordScalarExpressionFromCatalog, type RecordScalarPropertyIssue } from "./recordScalarLowering";
@@ -76,6 +77,8 @@ export type CompiledNumericBinding = {
   expression: string;
   references: readonly CompiledNumericBindingReference[];
   typedExpression?: TypedScalarExpression;
+  /** Authored logical spans, independent of the evaluator-local expression offsets. */
+  sourceOptionalMatchBindings?: { statementIndex:number; bindings:readonly AuthoredOptionalMatchBinding[] };
   /** The typed occurrence reads an authored input scalar slot; the legacy
    * numeric spelling must not add a final-geometry edge. */
   hasTypedNumericInputSlot?: true;
@@ -249,45 +252,8 @@ const sourceNameSpanInExpression = (
 const controllerReferenceSpansIn = (ast: ScalarExpressionAst | null): ReadonlySet<string> => {
   const spans = new Set<string>();
   const collect = (node: ScalarExpressionAst): void => {
-    switch (node.kind) {
-      case "reference":
-        spans.add(`${node.span.start}:${node.span.end}`);
-        return;
-      case "geometryProperty":
-        if (node.occurrenceIndex) collect(node.occurrenceIndex);
-        return;
-      case "recordFieldCollectionIndex":
-        if (node.receiver.occurrenceIndex) collect(node.receiver.occurrenceIndex);
-        collect(node.index);
-        return;
-      case "unary":
-        collect(node.operand);
-        return;
-      case "binary":
-        collect(node.left);
-        collect(node.right);
-        return;
-      case "group":
-        collect(node.expression);
-        return;
-      case "valueIf":
-        collect(node.condition);
-        collect(node.thenBranch);
-        if (node.elseBranch) collect(node.elseBranch);
-        return;
-      case "valueMatch":
-        collect(node.scrutinee);
-        node.arms.forEach((arm) => collect(arm.expression));
-        return;
-      case "collectionIndex":
-        collect(node.index);
-        return;
-      case "call":
-        node.args.forEach((argument) => collect(argument.expression));
-        return;
-      default:
-        return;
-    }
+    if (node.kind === "reference") spans.add(`${node.span.start}:${node.span.end}`);
+    else scalarExpressionChildren(node).forEach(collect);
   };
   const visitControllerOperand = (node: ScalarExpressionAst): void => {
     switch (node.kind) {
@@ -314,43 +280,18 @@ const controllerReferenceSpansIn = (ast: ScalarExpressionAst | null): ReadonlySe
     }
   };
   const visit = (node: ScalarExpressionAst): void => {
-    switch (node.kind) {
-      case "valueIf":
-        collect(node.condition);
-        visit(node.thenBranch);
-        if (node.elseBranch) visit(node.elseBranch);
-        return;
-      case "valueMatch":
-        collect(node.scrutinee);
-        node.arms.forEach((arm) => visit(arm.expression));
-        return;
-      case "unary":
-        visit(node.operand);
-        return;
-      case "binary":
-        if (node.operator === "??") {
-          visitControllerOperand(node.left);
-          visit(node.right);
-          return;
-        }
-        visit(node.left);
-        visit(node.right);
-        return;
-      case "group":
-        visit(node.expression);
-        return;
-      case "collectionIndex":
-        visit(node.index);
-        return;
-      case "recordFieldCollectionIndex":
-        if (node.receiver.occurrenceIndex) visit(node.receiver.occurrenceIndex);
-        visit(node.index);
-        return;
-      case "call":
-        node.args.forEach((argument) => visit(argument.expression));
-        return;
-      default:
-        return;
+    if (node.kind === "valueIf") {
+      collect(node.condition);
+      visit(node.thenBranch);
+      if (node.elseBranch) visit(node.elseBranch);
+    } else if (node.kind === "valueMatch") {
+      collect(node.scrutinee);
+      node.arms.forEach(arm => visit(arm.expression));
+    } else if (node.kind === "binary" && node.operator === "??") {
+      visitControllerOperand(node.left);
+      visit(node.right);
+    } else {
+      scalarExpressionChildren(node).forEach(visit);
     }
   };
   if (ast) visit(ast);
@@ -922,7 +863,11 @@ export const compileNumericBindings = ({
         });
         if (typedChecked.diagnostics.length > 0 || typedChecked.type === null) {
           const hasInvalidChoiceLiteral = typedChecked.diagnostics.some((issue) => issue.code === "invalid-choice-literal");
-          if (candidate.localArgumentSources || geometryResolution || hasLegacyOwnedReference || hasGeometryProperty || hasInvalidChoiceLiteral) {
+          const hasExplicitControlFlow = (node: ScalarExpressionAst): boolean =>
+            node.kind === "valueMatch" || node.kind === "valueIf" || (node.kind === "binary" && node.operator === "??") ||
+            scalarExpressionChildren(node).some(hasExplicitControlFlow);
+          if (candidate.localArgumentSources || geometryResolution || hasLegacyOwnedReference || hasGeometryProperty || hasInvalidChoiceLiteral ||
+              hasExplicitControlFlow(prepared.ast)) {
             for (const issue of typedChecked.diagnostics) diagnostics.push(diagnosticAt(
               spans,
               candidate.statement,
@@ -1066,7 +1011,12 @@ export const compileNumericBindings = ({
       if (candidate.transformationIdentity && references.length === 0 &&
           !(stagedRootScalarReferenceRoles && typedExpression &&
             (recipeMeasurementDependencies.length > 0 || candidate.source.includes("#")))) continue;
+      const shift=(span:DslSpan):DslSpan=>({start:span.start+candidate.valueSpan.start,end:span.end+candidate.valueSpan.start});
+      const sourceMatchBindings=typedExpression?authoredOptionalMatchBindings(typedExpression).map(site=>({
+        ...site,declarationSpan:shift(site.declarationSpan),bodySpan:shift(site.bodySpan),referenceSpans:site.referenceSpans.map(shift)
+      })):[];
       const binding: CompiledNumericBinding = {
+        ...(sourceMatchBindings.length?{sourceOptionalMatchBindings:{statementIndex:candidate.statementIndex,bindings:sourceMatchBindings}}:{}),
         parameterKey: candidate.parameterKey,
         expression: candidate.expression,
         references,

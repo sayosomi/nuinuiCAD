@@ -524,6 +524,28 @@ export type ScalarExpressionAst =
   | ScalarValueIfExpressionNode
   | ScalarValueMatchExpressionNode;
 
+/** All immediate expression operands, including authored postfix selectors.
+ * This is syntactic traversal only; callers still own lexical scope,
+ * projection and lazy/control-flow rules. */
+export const scalarExpressionChildren = (node: ScalarExpressionAst): readonly ScalarExpressionAst[] => {
+  switch (node.kind) {
+    case "referenceAccess": return [node.receiver, ...node.postfix.flatMap(part => part.kind === "index" ? [part.index] : [])];
+    case "geometryProperty": return node.occurrenceIndex ? [node.occurrenceIndex] : [];
+    case "collectionIndex": return [node.index];
+    case "recordFieldCollectionIndex": return [...(node.receiver.occurrenceIndex ? [node.receiver.occurrenceIndex] : []), node.index];
+    case "optionalMember": return [node.receiver];
+    case "unary": return [node.operand];
+    case "binary": return [node.left, node.right];
+    case "pointOffset": return [node.from, node.dx, node.dy];
+    case "group": return [node.expression];
+    case "call": return node.args.map(argument => argument.expression);
+    case "valueIf": return [node.condition, node.thenBranch, ...(node.elseBranch ? [node.elseBranch] : [])];
+    case "valueMatch": return [node.scrutinee, ...node.arms.map(arm => arm.expression)];
+    case "numberLiteral": case "stringLiteral": case "booleanLiteral": case "noneLiteral":
+    case "unresolvedChoiceLiteral": case "reference": return [];
+  }
+};
+
 export type ScalarExpressionIssueCode =
   | "reserved-module-identifier"
   | "unexpected-token"

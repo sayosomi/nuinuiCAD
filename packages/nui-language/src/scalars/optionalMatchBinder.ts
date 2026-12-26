@@ -4,3 +4,70 @@ export const optionalMatchBinderId = (
   labelStart: number,
   binderStart: number
 ): string => `optional-match-binder:${matchStart}:${labelStart}:${binderStart}`;
+
+import type { DslSpan } from "../dsl/dslTypes";
+import { inheritedCallLocalArgument,type TypedScalarExpression,type ScalarExpressionResolvedGeometryTarget } from "./typedExpressionAst";
+
+/** Source-only evidence. The runtime binder ID is used only to join the
+ * reference to its active typed arm during this traversal, never stored in
+ * the authored identity or parsed to recover source coordinates. */
+export type AuthoredOptionalMatchBinding = {
+  name:string;
+  declarationSpan:DslSpan;
+  bodySpan:DslSpan;
+  referenceSpans:readonly DslSpan[];
+};
+
+export const authoredOptionalMatchBindings = (
+  expression:TypedScalarExpression,
+  projectedOperands:ReadonlyMap<string,readonly TypedScalarExpression[]> = new Map()
+):readonly AuthoredOptionalMatchBinding[] => {
+  const sites:Array<AuthoredOptionalMatchBinding&{referenceSpans:DslSpan[]}>=[],active=new Map<string,typeof sites[number]>();
+  const read=(id:string|null|undefined,name:string,span:DslSpan)=>{
+    const owner=id?active.get(id):undefined;
+    if(owner?.name===name&&owner.bodySpan.start<=span.start&&span.end<=owner.bodySpan.end&&
+       !owner.referenceSpans.some(row=>row.start===span.start&&row.end===span.end))owner.referenceSpans.push(span);
+  };
+  const target=(value:ScalarExpressionResolvedGeometryTarget|null)=>{
+    if(value&&"index" in value&&value.index)visit(value.index);
+  };
+  const visit=(node:TypedScalarExpression):void=>{
+    // Only operands with their original typechecked binder IDs may be joined.
+    // Avoid revisiting projected children that share their parent's start.
+    const projected = projectedOperands.get(node.span.start + ":" + node.span.end);
+    if (projected) for (const operand of projected) {
+      if (node.span.start < operand.span.start && operand.span.end <= node.span.end) visit(operand);
+    }
+    switch(node.kind){
+      case "reference":read(node.bindingId,node.name,node.nameSpan);break;
+      case "collectionIndex":read(node.collectionValueId,node.name,node.nameSpan);visit(node.index);break;
+      case "geometryProperty":
+        read(node.collectionValueId,node.elementName,node.elementNameSpan);
+        if(node.forGroupOccurrenceIndex)visit(node.forGroupOccurrenceIndex);
+        if(node.geometryCollectionPropertyArgument){
+          const receiver=node.geometryCollectionPropertyArgument.target;
+          if(receiver?.kind==="geometryCollectionIndex")read(receiver.collectionValueId,node.elementName,node.elementNameSpan);
+          target(receiver);
+        }
+        break;
+      case "unary":visit(node.operand);break;
+      case "binary":visit(node.left);visit(node.right);break;
+      case "group":if(!node[inheritedCallLocalArgument])visit(node.expression);break;
+      case "call":for(const arg of node.args){if(arg.kind==="scalar")visit(arg.expression);else target(arg.target);}break;
+      case "valueIf":visit(node.condition);visit(node.thenBranch);visit(node.elseBranch);break;
+      case "valueMatch":
+        visit(node.scrutinee);
+        for(const arm of node.arms){
+          if(!arm.binder||!arm.binderId||!arm.binderSpan){visit(arm.expression);continue;}
+          const owner={name:arm.binder,declarationSpan:arm.binderSpan,bodySpan:arm.expression.span,referenceSpans:[] as DslSpan[]};
+          sites.push(owner);
+          const previous=active.get(arm.binderId);
+          active.set(arm.binderId,owner);
+          try{visit(arm.expression);}finally{if(previous)active.set(arm.binderId,previous);else active.delete(arm.binderId);}
+        }
+        break;
+    }
+  };
+  visit(expression);
+  return sites;
+};

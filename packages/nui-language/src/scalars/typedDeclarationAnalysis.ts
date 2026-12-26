@@ -1,3 +1,4 @@
+import { collectionMatchBinderPropertyMetadata } from "../dsl/moduleScalarExpression";
 import { staticSourceOwnerForStatement } from "../dsl/sourceLexicalNamespaceIndex";
 import { projectLocalNameOfCall } from "../dsl/dslReferenceNameSemantics";
 import { classifyScalarInitializer, createScalarSourceNameLookup, scalarSourceOriginStep, unwrapScalarInitializer } from "./scalarSourceNames";
@@ -568,6 +569,12 @@ const collectionMatchBindersByNodeStartForAst = (
 ): ReadonlyMap<number, readonly CollectionMatchBinder[]> => {
   const byNodeStart = new Map<number, readonly CollectionMatchBinder[]>();
   const visit = (node: ScalarExpressionAst, binders: readonly CollectionMatchBinder[]): void => {
+    if (node.kind === "referenceAccess") {
+      byNodeStart.set(node.span.start, binders);
+      visit(node.receiver, binders);
+      for (const part of node.postfix) if (part.kind === "index") visit(part.index, binders);
+      return;
+    }
     if (node.kind === "geometryProperty" || node.kind === "collectionIndex") {
       byNodeStart.set(node.span.start, binders);
       if (node.kind === "geometryProperty" && node.occurrenceIndex) visit(node.occurrenceIndex, binders);
@@ -596,7 +603,7 @@ const collectionMatchBindersByNodeStartForAst = (
               targetSourceOrder: collectionMatch.targetSourceOrder
             }
           : null;
-        visit(arm.expression, binder ? [...binders, binder] : binders);
+        visit(arm.expression, binder ? [...binders.filter(outer => outer.name !== binder.name), binder] : arm.binder ? binders.filter(outer => outer.name !== arm.binder) : binders);
       }
       return;
     }
@@ -1536,15 +1543,7 @@ export const analyzeTypedDeclarations = ({
         additionalGeometryPropertyResolver: ({ node }) => {
           const collectionMatchBinders = collectionMatchBindersByNodeStartByBindingId.get(binding.id)?.get(node.span.start) ?? [];
           const binder = [...collectionMatchBinders].reverse().find((candidate) => candidate.name === node.elementName);
-          if (binder && node.property === "length") {
-            return {
-              kind: "collection",
-              collectionValueId: binder.bindingId,
-              collectionLength: binder.collectionLength,
-              targetSourceOrder: binder.targetSourceOrder,
-              type: { kind: "number" }
-            };
-          }
+          if (binder) return collectionMatchBinderPropertyMetadata({ ...binder, collectionValueId: binder.bindingId }, node);
           return additionalGeometryPropertyResolver?.({
             statementIndex: sourceStatementIndexFor(binding),
             node,

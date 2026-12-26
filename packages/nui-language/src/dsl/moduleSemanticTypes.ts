@@ -36,7 +36,7 @@ export type ModuleParameterSlot = {
   definitionIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
 };
 
-export type ModuleRecordSourceTarget =
+export type ModuleRecordSourceTarget = (
   | {
       kind: "recordCollectionIndex";
       collectionValueId: string;
@@ -92,6 +92,10 @@ export type ModuleRecordSourceTarget =
       referenceSpan: DslSpan;
       instanceSpan: DslSpan;
       memberSpan: DslSpan;
+    }) & {
+      /** Source ownership of a selected optional match alias. Evaluation
+       * continues to use the resolved backing Record target. */
+      sourceLocalMatchBinderId?: BindingId;
     };
 
 export type ModuleRecordFieldSourceTarget = {
@@ -405,6 +409,8 @@ export type ModuleGeometryPropertySourceTarget =
     }
   | {
       kind: "collectionValueLength";
+      /** This receiver belongs to an authored match arm, not a document declaration. */
+      sourceLocalMatchBinder?: true;
       statementId: StatementIdentity;
       statementIndex: number;
       valueId: string;
@@ -417,6 +423,8 @@ export type ModuleGeometryPropertySourceTarget =
        * The source AST index is retained here until the common scalar checker
        * produces the typed index carried by the resolved geometry target. */
       kind: "geometryCollectionIndexProperty";
+      /** This receiver belongs to an authored match arm, not a document declaration. */
+      sourceLocalMatchBinder?: true;
       collectionValueId: string;
       collectionLength: number | null;
       targetSourceOrder: number;
@@ -542,6 +550,7 @@ export type ModuleScalarExpressionSemantic = {
   ast: ScalarExpressionAst;
   staticNames?: readonly ModuleStaticNameReference[];
   authoredReferenceRoles?: true;
+  sourceOptionalMatchBindings?:readonly import("../scalars/optionalMatchBinder").AuthoredOptionalMatchBinding[];
   /** Compile-only earlier argument references, keyed by primary use offset. */
   localArgumentOccurrences?: ReadonlyMap<number, ModuleScalarExpressionSemantic>;
   checkedBezierArgument?: import("../scalars/typedExpressionAst").TypedScalarExpression;

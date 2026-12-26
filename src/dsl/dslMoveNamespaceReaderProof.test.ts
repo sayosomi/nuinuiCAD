@@ -343,6 +343,7 @@ afterAll(()=>{
   }
   for(const mode of ["record","generated"]){
     expect(executed.has(["single-index-no-admission",mode,""].join("/"))).toBe(true);
+    expect(executed.has(["single-index-match-binder",mode,""].join("/"))).toBe(true);
     expect(executed.has(["single-self-input-index",mode,""].join("/"))).toBe(true);
   }
   for(const role of singleSelfInputIndexRoles)add("single-self-input-index",role,"single","inside-to-inside");
@@ -1032,16 +1033,34 @@ it.each(rootDeclarativeReaders)("#2946 Module-private declarative readers $id",a
   receipt("namespace-declarative",id);
 });
 
-it.each(["record","generated"] as const)("#2946 independently refuses unresolved indexed match binder %s",async mode=>{
-  const body=mode==="record"?"Items[Bound].xs[Bound]":"Mark[Bound]#x";
+it.each(["record","generated"] as const)("#2946 independently refuses unresolved indexed match operand %s",async mode=>{
+  const body=mode==="record"?"Items[Missing].xs[Bound]":"Mark[Missing]#x";
   const raw=["nui 1","record Bundle(xs:number[])","module Pattern(Optional:number?) {","  const Items:Bundle[]=[Bundle(xs:[2,3])]",
     "  for i in range(min:0,max:1,step:1) {","    point Mark=coordinate(x:i,y:0)","  }","  namespace Dest {","  }",
     "  namespace Moved {",`    point Result=coordinate(x:0,y:match Optional {none=>0 some Bound=>${body}})`,"  }","}",
     "instance One=Pattern(Optional:0)","instance Two=Pattern(Optional:1)",""].join("\n");
   const {source,compiled}=await compileModule(raw,undefined,true);
-  expect(compiled.diagnostics.some(row=>row.code==="module-undefined-reference"&&row.message.includes("Bound"))).toBe(true);
+  expect(compiled.diagnostics.some(row=>row.code==="module-undefined-reference"&&row.message.includes("Missing"))).toBe(true);
   expect(queryMoveElementSource(source,compiled,raw.indexOf("point Result")+6)).toBeNull();
   receipt("single-index-no-admission",mode);
+});
+
+it.each(["record","generated"] as const)("#2983 namespace move preserves the resolved indexed match binder %s",async mode=>{
+  const operand=mode==="record"?"Items[Bound].xs[Bound]":"Mark[Bound]#x";
+  const drawing=`point Result=coordinate(x:0,y:match Optional {none=>0 some Bound=>${operand}})`;
+  const head=["nui 1","record Bundle(xs:number[])","module Pattern(Optional:number?) {","  const Items:Bundle[]=[Bundle(xs:[2,3]),Bundle(xs:[4,5])]",
+    "  for i in range(min:0,max:1,step:1) {","    point Mark=coordinate(x:i,y:0)","  }","  namespace Dest {"];
+  const end=["}","instance One=Pattern(Optional:0)","instance Two=Pattern(Optional:1)",""];
+  const raw=[...head,"  }","  namespace Moved {","    "+drawing,"  }",...end].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const target=queryMoveElementSource(source,compiled,raw.indexOf("point Result")+6)!;
+  expect(target).not.toBeNull();
+  const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
+  const refusal:string[]=[];
+  const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  expect(refusal).toEqual([]);
+  expect(plan?.candidateSource.normalizedSource).toBe([...head,"    "+drawing,"  }","  namespace Moved {","  }",...end].join("\n"));
+  receipt("single-index-match-binder",mode);
 });
 
 it("#3034 nested Module geometry default produces a precise diagnostic without move admission",async()=>{

@@ -95,7 +95,8 @@ interface TraversalState {
   readonly resolveChoiceLiteral?: ScalarExpressionTypecheckContext["resolveChoiceLiteral"];
   resolveLocalArgument?: ScalarExpressionTypecheckContext["resolveLocalArgument"];
   readonly resolveSourceName?: ScalarExpressionTypecheckContext["resolveSourceName"];
-  readonly localBindings: Map<string, { id: string; type: ScalarType } | { id: string; collectionValueType: import("../dsl/dslValueTypes").DslArrayValueType }>;
+  readonly observeProjectedOperand?: ScalarExpressionTypecheckContext["observeProjectedOperand"];
+  readonly localBindings: Map<string, { id: string; type: ScalarType } | { id: string; collectionValueType: import("../dsl/dslValueTypes").DslArrayValueType } | {invalid:true}>;
 }
 
 type ScalarCallArgumentStyle = "positional" | "named" | "mixed";
@@ -530,6 +531,10 @@ const checkNode = (
       }
       const local = state.localBindings.get(node.name);
       if (local) {
+        // The authored match arm owns even an ill-typed local binder.
+        // Its scrutinee already carries the root diagnostic; never consume
+        // an external resolution for this syntactically local reference.
+        if("invalid" in local)return {kind:"reference",span:node.span,nameSpan:node.nameSpan,name:node.name,bindingId:null,type:null};
         if ("collectionValueType" in local) {
           addDiagnostic(state, {
             code: "scalar-type-mismatch",
@@ -655,6 +660,7 @@ const checkNode = (
         ? checkNode(receiver.occurrenceIndex, NUMBER_TYPE, state)
         : null;
       const occurrenceIndexOk = occurrenceIndex === null || checkOperandType(state, occurrenceIndex, NUMBER_TYPE);
+      if (occurrenceIndex && occurrenceIndexOk) state.observeProjectedOperand?.(node.span, occurrenceIndex);
       const name = `${receiver.elementName}.${receiver.property}`;
       const resolution = nextReferenceResolution(state, name, node.span.start);
       const index = checkNode(node.index, NUMBER_TYPE, state);
@@ -900,9 +906,9 @@ const checkNode = (
           : binderId && isCollectionBinder && collectionMatch
             ? { id: binderId, collectionValueType: collectionMatch.valueType }
             : undefined;
-        const binderName = binderEntry ? arm.binder : null;
+        const binderName = arm.binder;
         const previous = binderName ? state.localBindings.get(binderName) : undefined;
-        if (binderName && binderEntry) state.localBindings.set(binderName, binderEntry);
+        if (binderName) state.localBindings.set(binderName, binderEntry??{invalid:true});
         try {
           const expression = checkNode(arm.expression, expectedType, state);
           return { arm, expression, ...(binderId ? { binderId } : {}), ...(someValueType ? { binderType: someValueType } : {}) };
@@ -1291,7 +1297,8 @@ export const typecheckScalarExpression = (
     resolveChoiceLiteral: context.resolveChoiceLiteral,
     resolveLocalArgument: context.resolveLocalArgument,
     resolveSourceName: context.resolveSourceName,
-    localBindings: new Map()
+    observeProjectedOperand: context.observeProjectedOperand,
+    localBindings: new Map(context.initialLocalBindings)
   };
   const typed = checkNode(ast, context.expectedType, state);
   if (state.cursor !== state.references.length) {

@@ -491,7 +491,12 @@ export interface ScalarExpressionTypecheckDiagnostic {
  * convention). The caller assembles this array; this module never calls the
  * resolver itself.
  */
+export type ScalarExpressionLocalBinding = { id: string; type: ScalarType } | { id: string; collectionValueType: import("../dsl/dslValueTypes").DslArrayValueType } | { invalid: true };
+
 export interface ScalarExpressionTypecheckContext {
+  readonly initialLocalBindings?: ReadonlyMap<string, ScalarExpressionLocalBinding>;
+  /** Source-only typed operands projected away from the runtime AST. */
+  readonly observeProjectedOperand?: (owner: ScalarSpan, operand: TypedScalarExpression) => void;
   /** Closed call-owner resolution for a primary `.name` node. The supplied
    * expression is already typechecked at its authored argument site. */
   readonly resolveLocalArgument?: (name: string, span: ScalarSpan) => TypedScalarExpression | undefined;
