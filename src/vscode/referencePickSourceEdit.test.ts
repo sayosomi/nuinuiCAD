@@ -732,3 +732,16 @@ describe("#3005 occurrence-aware ordered Source edits",()=>{
     }
   });
 });
+
+it("#3005 independently proved dynamic closed count",()=>{
+ const list="[P, Q, R, P]";
+ const source=["nui 1","const C:boolean=true","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)","point R=coordinate(x:10,y:0)","line Result=polyline(points:"+list+",closed:C)"].join("\n");
+ const {compiled,position,proof}=fixture(source,list,1,true);
+ expect(compiled.diagnostics).toEqual([]);
+ const P={base:"P"},Q={base:"Q"},R={base:"R"};
+ if(!isLastGoodDslDocument(compiled))throw Error("Expected valid dynamic closed fixture");
+ const initial=evaluateElementsReference(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+ expect([...initial.errors]).toEqual([]);
+ const plan=planVscodeReferencePickSourceEdit({source:{normalizedSource:source,sourceRevision:REVISION},compiled,normalizedSourceOffset:position,targetProof:proof,allowedCandidateReferences:[P,Q,R],requiresGraphDraftValidation:true,references:[P,Q],occurrences:[{reference:P,sourceOrdinal:0},{reference:Q,sourceOrdinal:1}]});
+ expect(plan).toBeNull();
+});

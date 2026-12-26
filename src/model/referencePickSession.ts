@@ -15,7 +15,7 @@ import {
 import {
   moveReferencePickOccurrence, referencePickOccurrenceReferences,
   removeReferencePickOccurrence, seedReferencePickOccurrenceDraft, toggleReferencePickOccurrence,
-  type ReferencePickOccurrenceDraft
+  type ReferencePickOccurrenceRow, type ReferencePickOccurrenceDraft
 } from "./referencePickOrderedOccurrences";
 
 export type ReferencePickSessionStatus = "active" | "confirmed" | "canceled";
@@ -122,9 +122,9 @@ export const referencePickDraftProjectionIsCurrent = (session: ReferencePickSess
 
 export const filterReferencePickDraftRows = (
   session: ReferencePickSession,
-  keep: (reference: CanonicalGeometrySourceReference) => boolean
+  keep: (reference: CanonicalGeometrySourceReference, row: ReferencePickOccurrenceRow) => boolean
 ): ReferencePickSession => {
-  const rows = session.occurrenceDraft.rows.filter(row => keep(row.reference));
+  const rows = session.occurrenceDraft.rows.filter(row => keep(row.reference,row));
   return rows.length === session.occurrenceDraft.rows.length
     ? session : withOccurrenceDraft(session, { ...session.occurrenceDraft, rows });
 };

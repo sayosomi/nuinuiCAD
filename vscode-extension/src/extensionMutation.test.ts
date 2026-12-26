@@ -1955,11 +1955,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
     },undefined,{nativeTransition:true});
   },60000);
 
-  it.each(["cancel","unchanged","legacy","forged","new-duplicate","wrong-ordinal","too-few","too-few-closed","reorder"] as const)(
+  it.each(["cancel","unchanged","legacy","forged","new-duplicate","wrong-ordinal","too-few","too-few-closed","too-few-dynamic","too-few-grouped","explicit-edit","reorder"] as const)(
     "#3005 registered drawing duplicate row %s",async(mode)=>{
-      const old="[P, Q, ::P, R]",closed=mode==="too-few-closed";
+      const old="[P, Q, ::P, R]",closed=mode==="too-few-closed"||mode==="too-few-dynamic"||mode==="too-few-grouped";
       const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)","point R=coordinate(x:20,y:10)",
-        "line Result=polyline(points: "+old+",closed:"+closed+")"].join("\n");
+        ...(mode==="too-few-dynamic"?["const C:boolean=true"]:[]),"line Result=polyline(points: "+old+",closed:"+(mode==="too-few-dynamic"?"C":mode==="too-few-grouped"?"(true)":closed)+")"].join("\n");
       await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
         const idle=pickListenerCount(),req=await runAndWaitForPickStart(),graph=req.graphSnapshot;
         if(!graph)throw Error("Missing drawing duplicate Pick");
@@ -1975,7 +1975,13 @@ describe("#2570 S2b2 registered mutation contract", () => {
         else if(mode==="forged")await emit({...confirmation,occurrences:[confirmation.occurrences[0],confirmation.occurrences[1],confirmation.occurrences[0],confirmation.occurrences[3]]});
         else if(mode==="new-duplicate")await emit({...confirmation,occurrences:confirmation.occurrences.map((row,index)=>index===2?{...row,sourceOrdinal:null}:row)});
         else if(mode==="wrong-ordinal")await emit({...confirmation,occurrences:confirmation.occurrences.map((row,index)=>index===0?{...row,sourceOrdinal:1}:row)});
-        else if(mode==="too-few"||mode==="too-few-closed"){
+        else if(mode==="explicit-edit"){
+          const count=mocks.showInformationMessage.mock.calls.length;
+          mocks.showInformationMessage.mockResolvedValue("Replace selection");
+          await emit({...graph.result,status:"explicit-edit",reference:rows[0]!.reference});
+          expect(mocks.showInformationMessage.mock.calls).toHaveLength(count);
+        }
+        else if(mode==="too-few"||mode==="too-few-closed"||mode==="too-few-dynamic"||mode==="too-few-grouped"){
           const keep=closed?2:1;
           expect(session.orderedOccurrences?.min).toBe(closed?3:2);
           let invalid=session;for(const row of rows.slice(keep))invalid=removeVscodeReferencePickCanvasDraft(invalid,row.rowKey);

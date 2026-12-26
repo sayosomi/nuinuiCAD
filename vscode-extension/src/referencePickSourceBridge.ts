@@ -9,6 +9,7 @@ import {
   referencePickReferenceKey,
   referencePickTargetProofFor,
   referencePickAuthoredText,
+  orderedReferencePickList,
   sameReferencePickTargetProof,
   type VscodeReferencePickTargetProof,
   type VscodeReferencePickSnapshotProvenance,
@@ -16,8 +17,10 @@ import {
   type VscodeReferencePickNumericCandidate,
   type VscodeReferencePickNumericPropertyDraft,
   type VscodeReferencePickResult,
-  type VscodeReferencePickStartRequest
+  type VscodeReferencePickStartRequest,
+  type VscodeReferencePickStartedResult
 } from "../../src/vscode/referencePickProtocol";
+import { referencePickHasExistingDuplicate } from "../../src/vscode/referencePickSeedIdentity";
 import { planVscodeReferencePickSourceEdit, planVscodeReferencePickExplicitEdit } from "../../src/vscode/referencePickSourceEdit";
 import type { CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
@@ -72,6 +75,8 @@ type BridgeState = {
   phase: BridgePhase;
   allowedCandidateReferences: readonly CanonicalGeometrySourceReference[] | null;
   retainedImmutableReferences: readonly CanonicalGeometrySourceReference[];
+  orderedOccurrences?: {min:number;max?:number};
+  authoredDuplicateList:boolean;
   allowedNumericCandidates: readonly VscodeReferencePickNumericCandidate[] | null;
   sessionMode: "target-bound" | "browse";
   snapshot?: VscodeReferencePickSnapshotProvenance;
@@ -105,6 +110,7 @@ export const createVscodeReferencePickSourceBridge = ({
   preserveUnchangedSource,
   validateGraphDraftEdit,
   verifiedRetainedReferencesForStart,
+  verifiedOrderedOccurrencesForStart,
   terminalGraphRoot,
   postMessage
 }: {
@@ -124,6 +130,7 @@ export const createVscodeReferencePickSourceBridge = ({
   preserveUnchangedSource?: true;
   validateGraphDraftEdit?: (plan: { range: { from: number; to: number }; replacement: string }) => Promise<boolean|{isCurrent:()=>boolean}>;
   verifiedRetainedReferencesForStart?:()=>readonly CanonicalGeometrySourceReference[]|undefined;
+  verifiedOrderedOccurrencesForStart?:()=>VscodeReferencePickStartedResult["orderedOccurrences"];
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
   postMessage: (message: VscodeReferencePickStartRequest | VscodeReferencePickCancelRequest) => unknown;
 }): VscodeReferencePickSourceBridge => {
@@ -196,6 +203,10 @@ export const createVscodeReferencePickSourceBridge = ({
     const targetProof = target ? referencePickTargetProofFor(source.normalizedSource, target) : null;
     if (!browse && (!targetProof || (expectedTargetProof && !sameReferencePickTargetProof(targetProof, expectedTargetProof)))) return null;
 
+    const authoredList=targetProof&&orderedReferencePickList(targetProof,semantic?.compiled?.stagedRootScalarReferenceRoles);
+    const authoredDuplicateList=!!(authoredList&&target&&semantic?.compiled&&
+      referencePickHasExistingDuplicate(authoredList.entries.map(entry=>entry.reference),semantic.compiled,target));
+
     const request: VscodeReferencePickStartRequest = {
       type: "referencePickStartRequest",
       requestId,
@@ -216,6 +227,7 @@ export const createVscodeReferencePickSourceBridge = ({
       sessionMode: browse ? "browse" : "target-bound",
       allowedCandidateReferences: null,
       retainedImmutableReferences: [],
+      authoredDuplicateList,
       allowedNumericCandidates: null,
       browseReferences: [],
       browseNumericCandidates: []
@@ -270,6 +282,12 @@ export const createVscodeReferencePickSourceBridge = ({
         !retained.every(isCanonicalReferencePickReference)||JSON.stringify(retained)!==JSON.stringify(verifiedRetained))){
         cancel();return "rejected";
       }
+      const ordered=verifiedOrderedOccurrencesForStart?.();
+      if(JSON.stringify(result.orderedOccurrences)!==JSON.stringify(ordered)||ordered&&
+        (!validateGraphDraftEdit||current.request.targetProof?.multiplicity!=="multiple"||result.sessionMode==="browse")){
+        cancel();return "rejected";
+      }
+      current.orderedOccurrences=ordered;
       current.retainedImmutableReferences=retained;
       current.sessionMode = result.sessionMode ?? "target-bound";
       current.snapshot = result.snapshot;
@@ -297,6 +315,7 @@ export const createVscodeReferencePickSourceBridge = ({
         await writeCanonicalReferenceToClipboard(selected, property, stagedAuthoredGeometry);
         return "active";
       }
+      if(current.orderedOccurrences||current.authoredDuplicateList)return "rejected";
       const canonicalText = referencePickAuthoredText(selected, property, stagedAuthoredGeometry);
       if (!isOpenDocument(document) || document.version !== current.request.documentVersion) { cancel(); return "stale"; }
       current.phase = "confirming";

@@ -1091,6 +1091,7 @@ export const startVscodeReferencePickCanvasSession = ({
     status: "started",
     sessionMode: "target-bound",
     candidateReferences: referencePickCandidateReferences(candidates),
+    ...(session.orderedOccurrences?{orderedOccurrences:session.orderedOccurrences}:{}),
     ...(retainedImmutableReferences.length?{retainedImmutableReferences}:{}),
     browseReferences: referencePickCandidateReferences(presentedCandidates),
     browseNumericCandidates: uniqueNumericCandidates(presentedCandidates),

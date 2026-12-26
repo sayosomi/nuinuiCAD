@@ -1,3 +1,4 @@
+import { parseScalarExpression } from "../scalars/expressionParser";
 import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
 import { constructionArgumentSource, ordinaryConstructionArgumentState } from "./dslConstructionArgumentSource";
 import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget, pureConstructionReferenceSourceFor } from "./dslPureConstructionReferenceSource";
@@ -247,11 +248,17 @@ export const orderedConstructionReferenceSelectionCount = (
   const argument=spec?.args.find(arg=>arg.arg===(pure?.label??drawable?.label));
   const minimum=argument?.orderedListMinimum;
   if(!minimum)return baseline;
-  const flag=minimum.whenTrue?.argument;
-  const knownTrue=!!flag&&(statement.kind==="element"
-    ?statement.attrs.find(attr=>attr.key===flag)?.value.trim()==="true"
-    :pureOwner?.argumentValues.get(flag)==="true");
-  return {...baseline,min:Math.max(baseline.min,knownTrue?minimum.whenTrue!.minimum:minimum.open)};
+  const flag=minimum.unlessFalse?.argument;
+  const source=flag&&(statement.kind==="element"
+    ?statement.attrs.find(attr=>attr.key===flag)?.value.trim()
+    :pureOwner?.argumentValues.get(flag));
+  // Missing flag uses the construction default (open). A nonliteral
+  // expression may be true for any Module occurrence; preserve the stronger
+  // minimum without triggering a second evaluation. Grouped false is exact.
+  let ast=source?parseScalarExpression(source,{start:0,end:source.length}).ast:null;
+  while(ast?.kind==="group")ast=ast.expression;
+  const mayBeTrue=!!source&&!(ast?.kind==="booleanLiteral"&&ast.value===false);
+  return {...baseline,min:Math.max(baseline.min,mayBeTrue?minimum.unlessFalse!.minimum:minimum.open)};
 };
 
 const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{

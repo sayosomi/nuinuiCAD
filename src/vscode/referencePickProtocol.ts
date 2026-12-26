@@ -97,6 +97,8 @@ export type VscodeReferencePickStartedResult = VscodeReferencePickResultBase & {
   candidateReferences: readonly CanonicalGeometrySourceReference[];
   /** Existing authored list members proved without a drawable identity. */
   retainedImmutableReferences?: readonly CanonicalGeometrySourceReference[];
+  /** Host graph proof of closed-list occurrence editing; no generic explicit insertion. */
+  orderedOccurrences?: {min:number;max?:number};
   numericCandidates?: readonly VscodeReferencePickNumericCandidate[];
   browseReferences?: readonly CanonicalGeometrySourceReference[];
   browseNumericCandidates?: readonly VscodeReferencePickNumericCandidate[];

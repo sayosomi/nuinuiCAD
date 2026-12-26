@@ -81,7 +81,8 @@ const candidatesVisibleInCanvasLayers = (
 const visibleDraftForCandidates = (
   draft: ReferencePickSession,
   candidates: readonly ReferencePickCandidate[],
-  retained: VscodeReferencePickCanvasSession["retainedImmutableReferences"]
+  retained: VscodeReferencePickCanvasSession["retainedImmutableReferences"],
+  preserveAuthoredOccurrences:boolean
 ): ReferencePickSession => {
   const referenceIsVisible = (reference: ReferencePickSession["draftReferences"][number], numeric = false) =>
     candidates.some(candidate => candidate.options.some(option =>
@@ -98,8 +99,8 @@ const visibleDraftForCandidates = (
     ));
 
   const retainedKeys = new Set(draft.multiplicity === "multiple" ? retained?.map(referencePickDraftKey) : []);
-  const filteredDraft = filterReferencePickDraftRows(draft,reference =>
-    retainedKeys.has(referencePickDraftKey(reference)) || referenceIsVisible(reference));
+  const filteredDraft = filterReferencePickDraftRows(draft,(reference,row) =>
+    (preserveAuthoredOccurrences&&row.sourceOrdinal!==null)||retainedKeys.has(referencePickDraftKey(reference)) || referenceIsVisible(reference));
   const hover = draft.hover && hoverIsVisible(draft.hover) ? draft.hover : null;
   let numericProperty = draft.numericProperty;
   if (numericProperty) {
@@ -141,7 +142,7 @@ const visibleSessionForCanvasLayers = <TSession extends VscodeReferencePickCanva
   const browseCandidates = session.browseCandidates
     ? candidatesVisibleInCanvasLayers(session.browseCandidates, presentation)
     : undefined;
-  const draft = visibleDraftForCandidates(session.draft, candidates, session.retainedImmutableReferences);
+  const draft = visibleDraftForCandidates(session.draft, candidates, session.retainedImmutableReferences, !!session.orderedOccurrences);
   const sameCandidates = candidates.length === session.candidates.length &&
     candidates.every((candidate, index) => candidate === session.candidates[index]);
   const sameBrowseCandidates = browseCandidates === undefined
@@ -616,7 +617,7 @@ export const useVSCodeReferencePickSession = ({
 
   const browse = useCallback(() => {
     const current = sessionRef.current;
-    if (!current) return;
+    if (!current||current.orderedOccurrences) return;
     const safe = sessionWithLiveDraftVisibility(current, pickLayerPresentationRef.current);
     replaceSession({ ...safe, target: null, mode: "browse",
       candidates: (safe.browseCandidates ?? safe.candidates).map(c => ({ ...c, options: c.options.map(o => ({ ...o,

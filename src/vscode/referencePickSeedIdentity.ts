@@ -62,3 +62,26 @@ export const retainedReferenceForSeed = (
     return other!==null&&sameReferencePickSourceIdentity(identity,other);
   })??exact;
 };
+
+/** A closed list may contain two spellings of the same authored identity.
+ * Detect that fact independently of Canvas visibility/publication: the
+ * explicit-edit fallback must not destroy occurrence semantics even when
+ * a graph receipt has not been published. */
+export const referencePickHasExistingDuplicate = (
+  seeds:readonly CanonicalGeometrySourceReference[],
+  compiled:CompiledDslDocument,target:DslReferencePickTarget
+):boolean=>{
+  const seen=new Set<string>();
+  const proven: {reference:CanonicalGeometrySourceReference;identity:NonNullable<ReturnType<typeof referencePickSourceIdentityAtTarget>>}[]=[];
+  for(const reference of seeds){
+    const key=referencePickAuthoredReferenceKey(reference);
+    if(seen.has(key))return true;
+    seen.add(key);
+    const identity=referencePickSourceIdentityAtTarget(compiled,target,reference);
+    if(identity){
+      if(proven.some(other=>sameReferenceOccurrenceAndPoint(reference,other.reference)&&sameReferencePickSourceIdentity(identity,other.identity)))return true;
+      proven.push({reference,identity});
+    }
+  }
+  return false;
+};

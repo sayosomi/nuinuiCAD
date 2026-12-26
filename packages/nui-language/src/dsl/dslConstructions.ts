@@ -14,8 +14,8 @@ export type DslArgSpec = {
   positional?: boolean;
   special?: DslArgSpecial;
   /** Minimum authored member count for a whole-list editor. Conditional
-   * minimum applies when the corresponding construction flag is known true. */
-  orderedListMinimum?: { open: number; whenTrue?: { argument: string; minimum: number } };
+   * minimum applies unless the corresponding construction flag is proved false. */
+  orderedListMinimum?: { open: number; unlessFalse?: { argument: string; minimum: number } };
 };
 
 export type DslPureValueInterface = "point" | "line" | "path";
@@ -171,7 +171,7 @@ const constructionSpecs: DslConstructionSpec[] = [
     construction: "polyline",
     elementType: "polyline",
     pureValueInterface: "path",
-    args: [{ ...special("points", "points", true), orderedListMinimum:{open:2,whenTrue:{argument:"closed",minimum:3}} }, arg("closed")],
+    args: [{ ...special("points", "points", true), orderedListMinimum:{open:2,unlessFalse:{argument:"closed",minimum:3}} }, arg("closed")],
   },
   { category: "line", construction: "split", elementType: "splitLine", args: [required("source", "baseLineId"), required("at", "splitPoint")] },
   {

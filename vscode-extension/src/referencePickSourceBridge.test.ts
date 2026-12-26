@@ -1153,3 +1153,17 @@ it.each(["duplicate","cancel","change","refuse","throw"] as const)("claims the c
   expect(bridge.refusal?.()).toBe(mode==="change"?"source-changed":mode==="refuse"||mode==="throw"?"runtime-unproved":null);
   bridge.dispose();
 });
+
+it.each(["[P,Q,P]","[P,Q,::P]"])("#3005 explicit-edit cannot replace an ordered duplicate list %s",async old=>{
+ const source=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)","line Result=polyline(points:"+old+",closed:false)"].join("\n");
+ const document=createDocument(source),editor=createEditor(document);mocks.textDocuments=[document];
+ const from=source.indexOf(old),to=from+old.length;editor.selection={start:document.positionAt(from),end:document.positionAt(to),active:document.positionAt(to)};
+ const analysis=createLanguageAnalysisSession(source);
+ const bridge=createVscodeReferencePickSourceBridge({editor:editor as never,languageAnalysisSession:analysis,requestId:3005,normalizedSourceOffset:from+1,validateGraphDraftEdit:async()=>true,postMessage:vi.fn()});
+ const request=bridge.start()!;expect(request.targetProof?.oldText).toBe(old);
+ const base={type:"referencePickResult" as const,requestId:request.requestId,documentUri:request.documentUri,documentVersion:request.documentVersion,targetProof:request.targetProof};
+ expect(await bridge.handleResult({...base,status:"started",sessionMode:"target-bound",candidateReferences:[{base:"P"},{base:"Q"}],browseReferences:[{base:"P"},{base:"Q"}]})).toBe("started");
+ mocks.showInformationMessage.mockImplementation(async(_message,_opts,action)=>action);
+ const outcome=await bridge.handleResult({...base,status:"explicit-edit",reference:{base:"Q"}});
+ expect(outcome).toBe("rejected");expect(document.getText()).toBe(source);expect(mocks.showInformationMessage).not.toHaveBeenCalled();bridge.dispose();
+});

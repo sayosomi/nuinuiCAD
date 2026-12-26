@@ -97,6 +97,7 @@ const coherentSessionStructure=(graph:Graph):boolean=>{
       !record(draft.selectionCount)||!Number.isSafeInteger(draft.selectionCount.min)||draft.selectionCount.min<0||
       (draft.selectionCount.max!==undefined&&(!Number.isSafeInteger(draft.selectionCount.max)||draft.selectionCount.max<draft.selectionCount.min)))return false;
   const occurrenceCount=session.orderedOccurrences;
+  if(JSON.stringify(occurrenceCount)!==JSON.stringify(result.orderedOccurrences))return false;
   if(occurrenceCount!==undefined&&(!record(occurrenceCount)||session.mode==="browse"||
       target.multiplicity!=="multiple"||!Number.isSafeInteger(occurrenceCount.min)||occurrenceCount.min<1||
       (occurrenceCount.max!==undefined&&(!Number.isSafeInteger(occurrenceCount.max)||occurrenceCount.max<occurrenceCount.min))))return false;

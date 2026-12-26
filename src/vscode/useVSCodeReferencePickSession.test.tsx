@@ -139,7 +139,7 @@ const resultMessages = (api: ReturnType<typeof createApi>) => api.postMessage.mo
     message?.type === "referencePickResult"
   );
 
-const layerVisibilityGraphFixture = async ({ importedMembership = "implicit" }: { importedMembership?: "implicit" | "explicit" } = {}) => {
+const layerVisibilityGraphFixture = async ({ importedMembership = "implicit", ordered = false }: { importedMembership?: "implicit" | "explicit"; ordered?:boolean } = {}) => {
   const [workspace, language, { buildEvaluationOptions }, { projectCanvasLayerPresentation, canvasLayerSourceDocumentFor }, { projectReferencePickGraphSnapshot }] = await Promise.all([
     import("@nuinuicad/nui-language/workspace"),
     import("@nuinuicad/nui-language"),
@@ -155,7 +155,7 @@ const layerVisibilityGraphFixture = async ({ importedMembership = "implicit" }: 
     "layer seam_layer",
     "point root_default = coordinate(x: 0, y: 0)",
     "point root_marker in seam_layer = coordinate(x: 20, y: 0)",
-    "point target = offset(from: root_default, dx: 1, dy: 0)",
+    ...(ordered?["point root_other in seam_layer=coordinate(x:30,y:10)","line target=polyline(points:[root_default,root_marker,root_default,root_other],closed:false)"]:["point target = offset(from: root_default, dx: 1, dy: 0)"]),
     "instance N = probe::Probe(x: 30)"
   ].join("\n");
   const dependencySource = importedMembership === "explicit"
@@ -184,7 +184,7 @@ const layerVisibilityGraphFixture = async ({ importedMembership = "implicit" }: 
     compiledDocument: compiled as Parameters<typeof buildEvaluationOptions>[0]["compiledDocument"],
     evaluationLimitIndex: compiled.document.evaluationLimitIndex
   }));
-  const normalizedSourceOffset = normalizedSource.indexOf("from: root_default") + "from: r".length;
+  const normalizedSourceOffset = ordered?normalizedSource.indexOf("[root_default,root_marker")+2:normalizedSource.indexOf("from: root_default") + "from: r".length;
   const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset,
     semantic: { sourceRevision: source.sourceRevision, sourceText: normalizedSource, compiled } });
   if (!target) throw new Error("layer visibility fixture has no target");
@@ -691,6 +691,31 @@ it("#1621 filters a host graph Pick snapshot by the live Canvas Layers before ex
   expect(hook.result.current.session?.candidates.flatMap(candidate => candidate.options.map(option => option.reference.base)))
     .not.toContain("root_default");
   expect(hook.result.current.session?.candidates.map(candidate => candidate.elementId)).not.toContain(fixture.elementIdFor("marker"));
+  hook.unmount();
+});
+
+it("#3005 hiding a layer never deletes original duplicate rows or implicitly commits",async()=>{
+  const fixture=await layerVisibilityGraphFixture({ordered:true}),api=createApi();
+  let canvasLayerPresentation=fixture.presentationFor(new Set());
+  const hook=renderHook(()=>useVSCodeReferencePickSession({api,currentContextFor:()=>fixture.context,
+    currentReferencePickAuthorityFor:version=>version===DOCUMENT_VERSION?{documentVersion:DOCUMENT_VERSION,normalizedSource:fixture.context.source.normalizedSource}:null,
+    canvasLayerPresentation}));
+  dispatch(structuredClone({...fixture.request,graphSnapshot:fixture.graphSnapshot}) as VscodeReferencePickStartRequest);
+  expect(hook.result.current.session?.orderedOccurrences?.min).toBe(2);
+  expect(hook.result.current.session?.draft.occurrenceDraft.rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2,3]);
+  canvasLayerPresentation=fixture.presentationFor(new Set([fixture.defaultLayerId]));hook.rerender();
+  expect(hook.result.current.session?.draft.occurrenceDraft.rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2,3]);
+  act(()=>hook.result.current.confirm());act(()=>hook.result.current.browse());act(()=>hook.result.current.insert());
+  expect(hook.result.current.session?.mode).toBe("target-bound");
+  expect(resultMessages(api).map(row=>row.status)).toEqual(["started"]);
+  canvasLayerPresentation=fixture.presentationFor(new Set());hook.rerender();
+  expect(hook.result.current.session?.draft.occurrenceDraft.rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2,3]);
+  canvasLayerPresentation=fixture.presentationFor(new Set([fixture.defaultLayerId]));hook.rerender();
+  act(()=>hook.result.current.removeDraftEntry("seed:0"));act(()=>hook.result.current.removeDraftEntry("seed:2"));
+  act(()=>hook.result.current.confirm());
+  expect(resultMessages(api).at(-1)).toMatchObject({status:"confirmed",references:[{base:"root_marker"},{base:"root_other"}],occurrences:[
+    {reference:{base:"root_marker"},sourceOrdinal:1},{reference:{base:"root_other"},sourceOrdinal:3}
+  ]});
   hook.unmount();
 });
 

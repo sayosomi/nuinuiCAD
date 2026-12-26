@@ -138,7 +138,7 @@ export const referencePickModeStatusModelFor = ({
           ...(onCancel ? [{ label: "キャンセル", onClick: onCancel }] : [])
         ] : undefined,
     secondaryActions: targetBound ? [
-      ...(onBrowse ? [{ label: "参照を閲覧", onClick: onBrowse }] : []),
+      ...(onBrowse&&!session.orderedOccurrences ? [{ label: "参照を閲覧", onClick: onBrowse }] : []),
       ...(onCopy ? [{ label: "参照をコピー", onClick: onCopy, disabled: !selected }] : [])
     ] : undefined,
     targetLabel: referencePickTargetLabelFor({ session, context }),
