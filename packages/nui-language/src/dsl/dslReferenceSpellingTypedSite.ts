@@ -6,7 +6,7 @@ import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue, GeometryArraySemanticValue } from "./geometryArraySemantics";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
-import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordFieldContentsCollectionValueIdFor, recordFieldContentsIdForOrdinal, recordScalarBindingIdForPath, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
+import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordFieldContentsIdForOrdinal, recordScalarBindingIdForPath, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { scalarExpressionChildren,projectAuthoredRecordFieldCollectionIndex,type ScalarExpressionAst,type ScalarReferenceNode } from "../scalars/expressionAst";
