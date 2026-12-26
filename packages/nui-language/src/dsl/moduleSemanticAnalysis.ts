@@ -2064,6 +2064,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     type: ScalarType | null;
   };
   const collectionMapLexicalBindings = new WeakMap<GeometryArrayMappedValue, readonly CollectionControlFlowBinding[]>();
+  const inlineRecordCollectionBindings = new Map<StatementIdentity, readonly CollectionControlFlowBinding[]>();
   type GeometryMatchLocalBinding = CollectionControlFlowBinding & {
     geometry?: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }>;
   };
@@ -8469,99 +8470,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const rootRecordValuesByStatementId = new Map<StatementIdentity, ModuleRecordValueSemantic>();
   const rootMappedScalarCollectionBodies = new Map<string, ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number]>();
   const rootMappedRecordCollectionBodies: ModuleSemanticAnalysis["mappedRecordCollectionBodies"][number][] = [];
-  for (const value of recordAnalysis?.valuesByStatementId.values() ?? []) {
-    if (moduleOwnerIndexOf(statements, value.statementIndex) !== null || !value.typeIdentity) continue;
-    const statement = statements[value.statementIndex];
-    const initializerSpan = statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined;
-    if (!initializerSpan || statement?.kind !== "typedDeclaration") continue;
-    const source = input.logicalTextByStatementIndex?.get(value.statementIndex) ?? `${" ".repeat(initializerSpan.start)}${statement.initializer}`;
-    const definition = recordDefinitionFor(value.typeIdentity);
-    const hasGeneralizedFields = Boolean(definition?.fields.some((field) => scalarTypeOfDslValueType(field.type) === null));
-    const previous: boolean = suppressLocalDiagnostics;
-    const previousSuppressScalarRecordFieldDiagnostics: boolean = suppressScalarRecordFieldDiagnostics;
-    const inlineCollection = value.inlineCollectionMember ? sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(value.inlineCollectionMember.collectionStatementId) : null;
-    const lazyInlineRecord = Boolean(inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType));
-    const stagedQualifiedReference = input.stagedRootScalarReferenceRoles && value.reference &&
-      (value.reference.deferredAuthoredModuleExport || parseDslReferenceToken(value.reference.name).segments.length > 1);
-    suppressLocalDiagnostics = !stagedQualifiedReference && !lazyInlineRecord && !hasGeneralizedFields && !(value.valueExpression?.kind === "match" && value.valueExpression.optionalRecordMatch);
-    suppressScalarRecordFieldDiagnostics = !lazyInlineRecord && hasGeneralizedFields;
-    let valueExpression: ModuleRecordValueExpressionSemantic | null = null;
-    try {
-      if (value.valueExpression) {
-        valueExpression = moduleRecordValueExpressionFor({
-          statementIndex: value.statementIndex,
-          ownerIndex: null,
-          source,
-          expression: value.valueExpression,
-          expectedTypeIdentity: value.typeIdentity
-        });
-      } else if (value.constructor) {
-        const reference = recordReferenceSemantic(value.statementIndex, null, statement.initializer, initializerSpan, value.typeIdentity);
-        valueExpression = reference.constructor
-          ? { kind: "constructor", span: initializerSpan, constructor: reference.constructor }
-          : null;
-      } else if (value.reference) {
-        const reference = recordReferenceSemantic(value.statementIndex, null, value.reference.name, value.reference.span, value.typeIdentity);
-        valueExpression = reference.target
-          ? { kind: "reference", span: value.reference.span, reference }
-          : null;
-      }
-    } finally {
-      suppressLocalDiagnostics = previous;
-      suppressScalarRecordFieldDiagnostics = previousSuppressScalarRecordFieldDiagnostics;
-    }
-    if (!valueExpression || !definition) continue;
-    const fieldExpressions = definition.fields.map((field) => {
-      const type = scalarExpressionTypeOfDslValueType(field.type);
-      return {
-        field: field.identity,
-        expression: type ? moduleRecordFieldExpressionFor(valueExpression!, { ...field, type }) : null,
-        valueExpression: valueExpression.kind === "constructor"
-          ? valueExpression.constructor.fields.find((candidate) => candidate.field.fieldIndex === field.fieldIndex)?.valueExpression ?? null
-          : null
-      };
-    });
-    const target: ModuleRecordSourceTarget = {
-      kind: "recordValue",
-      statementId: value.statementId,
-      statementIndex: value.statementIndex,
-      typeIdentity: value.typeIdentity,
-      ...((valueExpression.kind === "coalesce" || valueExpression.kind === "match" && valueExpression.optionalRecordMatch) ? { valueExpressionKind: valueExpression.kind } : {})
-    };
-    rootRecordValuesByStatementId.set(value.statementId, {
-      value,
-      target,
-      fields: valueExpression.kind === "constructor" ? valueExpression.constructor.fields : [],
-      valueExpression,
-      fieldExpressions,
-      declaredValueType: value.declaredValueType
-    });
-  }
-  for (const value of sourceNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
-    if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
-    const mappedValues: DslArrayMappedValue[] = [];
-    const collect = (candidate: DslArraySemanticValue<GenericArraySourceTarget>) => {
-      if (candidate.kind === "map") {
-        mappedValues.push(candidate);
-        return;
-      }
-      if (candidate.kind === "if") {
-        collect(candidate.thenValue);
-        collect(candidate.elseValue);
-        return;
-      }
-      if (candidate.kind === "match") {
-        for (const arm of candidate.arms) collect(arm.value);
-      }
-    };
-    collect(value.value);
-    const statement = statements[value.statementIndex];
-    if (statement?.kind !== "typedDeclaration") continue;
-    for (const mapped of mappedValues) {
-      const body = moduleRecordCollectionBodyFor({ value, mapped, statement, ownerIndex: null });
-      if (body) rootMappedRecordCollectionBodies.push(body);
-    }
-  }
   operandExportBinding.bind = (definition, blockIndex, blockId, entry, entryIndex) => {
     const savedDiagnostics = localDiagnosticsByStatement.get(blockIndex)?.slice() ?? [];
     // The two ordinary overloads are disjoint in kind. Probe both against
@@ -10061,6 +9969,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     if (value.kind === "literal") {
       for (const member of value.members) {
+        if(member.target&&typeof member.target==="object"&&"kind" in member.target&&member.target.kind==="recordValue"&&"statementId" in member.target&&typeof member.target.statementId==="string"){
+          const record=recordAnalysis?.valuesByStatementId.get(member.target.statementId);
+          if(record?.inlineCollectionMember?.span.start===member.sourceSpan.start&&record.inlineCollectionMember.span.end===member.sourceSpan.end&&record.statementIndex===statementIndex){
+            inlineRecordCollectionBindings.set(record.statementId,localBindings);
+          }
+        }
         if (!member.target || typeof member.target !== "object" || !("kind" in member.target) || member.target.kind !== "coordinate") continue;
         registerCollectionCoordinate(statementIndex, ownerIndex, source, member.sourceSpan,
           (raw, span) => analyzeScalar(raw, span, { kind: "number" }, localBindings), localBindings, conditionalMember);
@@ -10294,6 +10208,101 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (value.ownerModuleDefinitionStatementIndex !== null) continue;
     analyzeRootCollectionControlFlow(value.value, value.statementIndex, value.source);
   }
+  for (const value of recordAnalysis?.valuesByStatementId.values() ?? []) {
+    if (moduleOwnerIndexOf(statements, value.statementIndex) !== null || !value.typeIdentity) continue;
+    const statement = statements[value.statementIndex];
+    const initializerSpan = statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined;
+    if (!initializerSpan || statement?.kind !== "typedDeclaration") continue;
+    const source = input.logicalTextByStatementIndex?.get(value.statementIndex) ?? `${" ".repeat(initializerSpan.start)}${statement.initializer}`;
+    const definition = recordDefinitionFor(value.typeIdentity);
+    const hasGeneralizedFields = Boolean(definition?.fields.some((field) => scalarTypeOfDslValueType(field.type) === null));
+    const previous: boolean = suppressLocalDiagnostics;
+    const previousSuppressScalarRecordFieldDiagnostics: boolean = suppressScalarRecordFieldDiagnostics;
+    const inlineCollection = value.inlineCollectionMember ? sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(value.inlineCollectionMember.collectionStatementId) : null;
+    const lazyInlineRecord = Boolean(value.inlineCollectionMember?.conditional || inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType));
+    const stagedQualifiedReference = input.stagedRootScalarReferenceRoles && value.reference &&
+      (value.reference.deferredAuthoredModuleExport || parseDslReferenceToken(value.reference.name).segments.length > 1);
+    suppressLocalDiagnostics = !stagedQualifiedReference && !lazyInlineRecord && !hasGeneralizedFields && !(value.valueExpression?.kind === "match" && value.valueExpression.optionalRecordMatch);
+    suppressScalarRecordFieldDiagnostics = !lazyInlineRecord && hasGeneralizedFields;
+    let valueExpression: ModuleRecordValueExpressionSemantic | null = null;
+    try {
+      if (value.valueExpression) {
+        valueExpression = moduleRecordValueExpressionFor({
+          statementIndex: value.statementIndex,
+          ownerIndex: null,
+          source,
+          expression: value.valueExpression,
+          expectedTypeIdentity: value.typeIdentity,
+          localBindings:inlineRecordCollectionBindings.get(value.statementId)
+        });
+      } else if (value.constructor) {
+        const reference = recordReferenceSemantic(value.statementIndex, null, statement.initializer, initializerSpan, value.typeIdentity);
+        valueExpression = reference.constructor
+          ? { kind: "constructor", span: initializerSpan, constructor: reference.constructor }
+          : null;
+      } else if (value.reference) {
+        const reference = recordReferenceSemantic(value.statementIndex, null, value.reference.name, value.reference.span, value.typeIdentity);
+        valueExpression = reference.target
+          ? { kind: "reference", span: value.reference.span, reference }
+          : null;
+      }
+    } finally {
+      suppressLocalDiagnostics = previous;
+      suppressScalarRecordFieldDiagnostics = previousSuppressScalarRecordFieldDiagnostics;
+    }
+    if (!valueExpression || !definition) continue;
+    const fieldExpressions = definition.fields.map((field) => {
+      const type = scalarExpressionTypeOfDslValueType(field.type);
+      return {
+        field: field.identity,
+        expression: type ? moduleRecordFieldExpressionFor(valueExpression!, { ...field, type }) : null,
+        valueExpression: valueExpression.kind === "constructor"
+          ? valueExpression.constructor.fields.find((candidate) => candidate.field.fieldIndex === field.fieldIndex)?.valueExpression ?? null
+          : null
+      };
+    });
+    const target: ModuleRecordSourceTarget = {
+      kind: "recordValue",
+      statementId: value.statementId,
+      statementIndex: value.statementIndex,
+      typeIdentity: value.typeIdentity,
+      ...((valueExpression.kind === "coalesce" || valueExpression.kind === "match" && valueExpression.optionalRecordMatch) ? { valueExpressionKind: valueExpression.kind } : {})
+    };
+    rootRecordValuesByStatementId.set(value.statementId, {
+      value,
+      target,
+      fields: valueExpression.kind === "constructor" ? valueExpression.constructor.fields : [],
+      valueExpression,
+      fieldExpressions,
+      declaredValueType: value.declaredValueType
+    });
+  }
+  for (const value of sourceNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
+    if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
+    const mappedValues: DslArrayMappedValue[] = [];
+    const collect = (candidate: DslArraySemanticValue<GenericArraySourceTarget>) => {
+      if (candidate.kind === "map") {
+        mappedValues.push(candidate);
+        return;
+      }
+      if (candidate.kind === "if") {
+        collect(candidate.thenValue);
+        collect(candidate.elseValue);
+        return;
+      }
+      if (candidate.kind === "match") {
+        for (const arm of candidate.arms) collect(arm.value);
+      }
+    };
+    collect(value.value);
+    const statement = statements[value.statementIndex];
+    if (statement?.kind !== "typedDeclaration") continue;
+    for (const mapped of mappedValues) {
+      const body = moduleRecordCollectionBodyFor({ value, mapped, statement, ownerIndex: null });
+      if (body) rootMappedRecordCollectionBodies.push(body);
+    }
+  }
+
 
   const geometryMapScalarResolver = (
     mapped: GeometryArrayMappedValue, statementId: string, statementIndex: number, ownerIndex: number | null
@@ -10749,7 +10758,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               ownerIndex: definition.statementIndex,
               source: recordSource,
               expression: value.valueExpression,
-              expectedTypeIdentity: value.typeIdentity
+              expectedTypeIdentity: value.typeIdentity,
+              localBindings:inlineRecordCollectionBindings.get(value.statementId)
             })
           : value.constructor
             ? (() => {

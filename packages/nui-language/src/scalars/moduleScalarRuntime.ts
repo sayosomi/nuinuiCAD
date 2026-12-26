@@ -3425,7 +3425,7 @@ export const compileModuleScalarRuntime = ({
       const inlineCollection = recordValue.value.inlineCollectionMember
         ? definitionSourceNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(recordValue.value.inlineCollectionMember.collectionStatementId)
         : null;
-      if (inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) continue;
+      if (recordValue.value.inlineCollectionMember?.conditional || inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) continue;
       if (!recordValue.value.typeIdentity || !recordValue.target) continue;
       const recordDefinition = definitionSourceNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(recordValue.value.typeIdentity);
       if (!recordDefinition) continue;
