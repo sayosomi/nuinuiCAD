@@ -1539,3 +1539,16 @@ it("#2982 preserves an independent genuine scalar error without running invalid 
   expect(compiled.diagnostics.some(row=>row.code==="module-scalar-type-mismatch")).toBe(true);
   expect(compiled.diagnostics.some(row=>row.code==="record-type-undefined"||row.code==="record-constructor-undefined")).toBe(false);
 });
+
+it.each([
+  ["const Alpha:number=Beta+1","const Beta:number=Alpha+1"],
+  ["point Alpha=offset(from: Beta,dx:1,dy:0)","point Beta=offset(from: Alpha,dx:1,dy:0)"]
+] as const)("#2982 retains an independently proved root dependency cycle (%s)",async(first,second)=>{
+  const source=diagnosticGraph2982("Guide::P","Top").replace("example {",first+"\n"+second+"\nexample {");
+  const root=rootSource("2982-root",source,52);
+  const lib=savedSource("2982-lib","v1","nui 1\nexport record Options(value:number=7)\n");
+  const {compiled}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(row=>row.message.includes("namespace/container"))).toBe(true);
+  expect(compiled.diagnostics.some(row=>row.code==="dependency-cycle"&&row.message.includes("Alpha")&&row.message.includes("Beta"))).toBe(true);
+});

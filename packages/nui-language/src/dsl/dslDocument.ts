@@ -60,7 +60,7 @@ import {
 } from "../scalars/bindingVersions";
 import { compileTextTemplates, type TextTemplateAst } from "../scalars/textTemplate";
 import { projectLocalNameOfCall } from "./dslReferenceNameSemantics";
-import { buildTypedDependencyGraph, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
+import { buildTypedDependencyGraph, typedDependencyEndpointId, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
 import { compileImmutableCarries, type ImmutableCarryCompilation } from "../scalars/immutableCarryCompiler";
 import { captureGeometryCarryProgram, isLoopLocalGeometryValue } from "./geometryCarryProgramCapture";
 import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdentity";
@@ -2560,7 +2560,7 @@ const compileDslDocumentCore = (
   const canDeferIndependentFatal = earlyFatalDiagnostics.length > 0 &&
     earlyFatalDiagnostics.every((item) => projectedIndependentDiagnostics?.has(item) === true) &&
     canFinalizeModuleDiagnostics;
-  const rejectPreflight = (): CompiledDslDocument => {
+  const rejectPreflight = (independentDiagnostics: readonly DslDiagnostic[]=[]): CompiledDslDocument => {
     return {
       document: null,
       ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
@@ -2572,7 +2572,7 @@ const compileDslDocumentCore = (
       diagnostics: [...(hasModuleStatements && earlyFatalDiagnostics.length
         ? baseDiagnostics.filter(item => item.code !== "output-public-layer-reference-unavailable" &&
           item.code !== "style-public-color-reference-unavailable")
-        : baseDiagnostics), ...(diagnosticGraphRootDiagnostics??[])],
+        : baseDiagnostics), ...(diagnosticGraphRootDiagnostics??[]), ...independentDiagnostics],
       spans,
       sourceElementsByStatementIndex: sourceElementsFor(compiled),
       ...(compiled.transformationRecipes ? { transformationRecipes: compiled.transformationRecipes } : {}),
@@ -2582,14 +2582,6 @@ const compileDslDocumentCore = (
     };
   };
   if (earlyFatalDiagnostics.length > 0 && !canDeferIndependentFatal) return rejectPreflight();
-  // The exact graph has already diagnosed authored names, types, and
-  // exported members. No runtime materialization is authorized, so lowering
-  // numeric consumers against an empty runtime binding table would invent
-  // unresolved inputs. Retain independent structural/compiler diagnostics
-  // and the authoritative semantic diagnostics instead. The private draft
-  // binding pass still needs its existing dependency-only proof; it cannot
-  // be published as an ordinary compiled document.
-  if(diagnosticGraphRoot&&!unassignedGraphBindingOnly)return rejectPreflight();
 
   const rootGeometryValuePropertyResolver = sourceLexicalNamespace
     ? ({ statementIndex, node, provisionalQualifiedPoint = false }: {
@@ -7618,6 +7610,37 @@ const compileDslDocumentCore = (
       geometryValueOccurrenceKey(entry.occurrence)
     ) ?? entry.executionPosition
   }));
+  const dependencyCycleDiagnostics=(cycles:NonNullable<typeof typedDependencyGraph>["cycles"]):DslDiagnostic[]=>cycles.map(cycle=>{
+      const statementIndex = cycle.statementIndices[0] ?? 0;
+      const statement = parsed.statements[statementIndex];
+      return withDiagnosticPresentation({
+        severity: "error" as const,
+        line: statement?.line ?? 1,
+        column: 1,
+        code: "dependency-cycle",
+        message: `依存関係 cycle: ${cycle.names.join(" -> ")}`,
+        presentation: { key: "diagnostic.dependency-cycle", parameters: { names: cycle.names.join(" -> ") } }
+      });
+    });
+  if(diagnosticGraphRoot&&!unassignedGraphBindingOnly){
+    // Lowering cannot publish unresolved runtime-input errors when no exact
+    // Module execution is admitted. The existing typed dependency graph
+    // nevertheless proves independent cycles among current authored root
+    // bindings/drawables; retain those positive structural diagnostics.
+    const endpoints=new Map((typedDependencyGraph?.edges??[]).flatMap(edge=>[
+      [typedDependencyEndpointId(edge.from),edge.from] as const,
+      [typedDependencyEndpointId(edge.to),edge.to] as const
+    ]));
+    const exactCycles=(typedDependencyGraph?.cycles??[]).filter(cycle=>cycle.endpointIds.every(id=>{
+      const endpoint=endpoints.get(id);
+      if(!endpoint||endpoint.kind==="missing"||endpoint.kind==="module-occurrence")return false;
+      const index=endpoint.statementIndex;
+      return diagnosticGraphRoot.statementIdByStatementIndex.get(index)!==undefined&&
+        diagnosticGraphRoot.statementIdByStatementIndex.get(index)===stableStatementIdByIndex?.get(index)&&
+        parsed.statements[index]!==undefined&&includeStatement(parsed.statements[index]!,index);
+    }));
+    return rejectPreflight(dependencyCycleDiagnostics(exactCycles));
+  }
   const finalDiagnostics = [
     ...(applyProjection?.diagnostics??[]),
     ...extractHeadMarkers.map(({ slot, statementIndex, line }) => ({
@@ -7632,18 +7655,7 @@ const compileDslDocumentCore = (
     ...(textTemplateCompilation ? textTemplateCompilation.diagnostics : []),
     ...(propertyReferenceSyntaxCompilation ? propertyReferenceSyntaxCompilation.diagnostics : [])
     ,...carryCollectionDiagnostics,
-    ...(typedDependencyGraph?.cycles ?? []).map((cycle) => {
-      const statementIndex = cycle.statementIndices[0] ?? 0;
-      const statement = parsed.statements[statementIndex];
-      return withDiagnosticPresentation({
-        severity: "error" as const,
-        line: statement?.line ?? 1,
-        column: 1,
-        code: "dependency-cycle",
-        message: `依存関係 cycle: ${cycle.names.join(" -> ")}`,
-        presentation: { key: "diagnostic.dependency-cycle", parameters: { names: cycle.names.join(" -> ") } }
-      });
-    })
+    ...dependencyCycleDiagnostics(typedDependencyGraph?.cycles??[])
   ].map(withDiagnosticPresentation);
   // Same missing-attribute-value carve-out as the earlier fatal gate above.
   if (diagnosticGraphRoot || finalDiagnostics.some((item) => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE && !item.isolatedExtractPart)) {
