@@ -9833,10 +9833,13 @@ export const compileModuleScalarRuntime = ({
       const runtimeValueId = moduleCollectionValueIdFor(context.path, sourceValueId);
       const node = geometryCollectionNodesByValueId.get(runtimeValueId);
       if (node) {
-        geometryCollectionNodesByValueId.set(
-          geometryArrayDeferredModuleExportId(context.instance.statementId, exported.name),
-          node
-        );
+        const exportValueId = geometryArrayDeferredModuleExportId(context.instance.statementId, exported.name);
+        geometryCollectionNodesByValueId.set(exportValueId, node);
+        // Exported geometry collections use the same canonical authority
+        // edge as ordinary aliases, including the exact instance owner.
+        if (![...(documentScalarProgram?.collectionValues ?? []), ...moduleCollectionValues].some(value => value.valueId === exportValueId)) {
+          moduleCollectionValues.push({ valueId: exportValueId, kind: "alias", targetValueId: runtimeValueId });
+        }
       }
     }
   }

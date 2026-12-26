@@ -149,4 +149,37 @@ describe("#3160 geometry collection lexical match frame",()=>{
 
  });
 
+ it("Rust validates map source ownership and rejects erasing the authored control edge",async()=>{
+  const lines=["const K:number?=12","const R:point[]=match K {none=>[(1,2)] some V=>[(V+9,5)]}","const O:point[]=match K {none=>[(1,2)] some V=>[(V+50,5)]}","const A:point[]?=if(false){R}","const C:point[]=A ?? O","const I:point[]=if(true){C}else{R}","const M:point[]=for p in I {coordinate(x:p#x+1,y:2)}","point Marker=coordinate(x:I[0]#x,y:M[0]#x)"];
+  const f=fixtureFromSource(source("Root",lines),true,true);
+  const opts=optionsFor(f),nodes=opts.geometryCollectionNodesByValueId!;
+  const mapEntry=[...nodes].find(([,node])=>node.kind==="geometryValueMap");
+  expect(mapEntry).toBeDefined();
+  const [mapId,map]=mapEntry!;
+  if(map.kind!=="geometryValueMap"||map.source.kind!=="value")throw Error("expected map source");
+  const mapSourceId=map.source.valueId,control=nodes.get(mapSourceId);
+  if(control?.kind!=="if"||control.elseBranch.kind!=="match")throw Error("expected controlled map source");
+  const inline=new Map(nodes);
+  inline.set(mapId,{...map,source:{kind:"node",node:control}});
+  const result=await rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:inline});
+  expect(result.errors).toEqual([]);
+  expect(result.computedGeometry.find(g=>g.kind==="point"&&g.name==="Marker")).toMatchObject({x:62,y:63});
+  const foreign=[...nodes].map(([,node])=>node).find(node=>node.kind==="match"&&node.matchValueId!==control.elseBranch.matchValueId);
+  expect(foreign).toBeDefined();
+  const invalidControls=[
+    {...control,condition:{kind:"booleanLiteral" as const,value:false,type:{kind:"boolean" as const},span:{start:0,end:1}}},
+    {...control,elseBranch:foreign!},
+    {...control,thenBranch:control.elseBranch},
+    {...control,thenBranch:control.elseBranch.arms[0]!.value},
+  ];
+  for(const malformed of invalidControls){
+    const forged=new Map(nodes);
+    forged.set(mapId,{...map,source:{kind:"node",node:malformed}});
+    await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:forged})).rejects.toThrow(/geometry collection.*owner/i);
+  }
+  const erased=new Map(nodes);
+  erased.set(mapSourceId,{...control,thenBranch:control.elseBranch.arms[0]!.value});
+  await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:erased})).rejects.toThrow(/geometry collection.*owner/i);
+ });
+
 });

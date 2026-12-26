@@ -210,37 +210,97 @@ pub(crate) fn validate_geometry_collection_match_authority(
         }
         Ok(())
     }
-    // When the consumer carries a collection identity, follow the scalar
-    // graph's canonical aliases and branch edges to that exact producer.
-    // A second valid match with identical text is not the same declaration.
+    // Geometry maps have a cardinality alias in the scalar graph. Keep
+    // that alias edge distinct from ordinary declaration aliases: a map is
+    // not the same geometry as its source even though their lengths agree.
+    fn map_projection_id(source_statement_id: &str, instance_path: &[String]) -> String {
+        let (statement, suffix) = source_statement_id
+            .split_once(":map:")
+            .map_or((source_statement_id, String::new()), |(owner, branch)| {
+                (owner, format!(":{branch}"))
+            });
+        let owner = if instance_path.is_empty() {
+            statement.to_owned()
+        } else {
+            let mut parts = instance_path.to_vec();
+            parts.push(statement.to_owned());
+            format!(
+                "module-collection:{}",
+                super::conditional_dependency_runtime::encode_identity_tuple(&parts)
+            )
+        };
+        format!("{owner}{suffix}")
+    }
+    fn projection_edge<'a>(value: &'a ValidatedScalarProgramCollectionValue) -> Option<&'a str> {
+        match value {
+            ValidatedScalarProgramCollectionValue::Alias(next) => Some(next),
+            ValidatedScalarProgramCollectionValue::RecordField {
+                source_value_id, ..
+            } => Some(source_value_id),
+            _ => None,
+        }
+    }
+    fn verify_map_source(
+        source: &super::types::GeometryInputCollectionSource,
+        map_id: &str,
+        projection: &Projection<'_>,
+    ) -> Result<(), EvaluationCommandError> {
+        use super::types::GeometryInputCollectionSource as Source;
+        let Some(ValidatedScalarProgramCollectionValue::Alias(expected_source)) =
+            projection.get(map_id).copied()
+        else {
+            return Err(invalid(format!(
+                "geometry collection map disagrees with collection owner {map_id}"
+            )));
+        };
+        match source {
+            Source::Node(node) => verify_owner(node, expected_source, projection),
+            Source::Value(id) | Source::Scalar { value_id: id, .. } => {
+                if id != expected_source {
+                    return Err(invalid(
+                        "geometry collection map source disagrees with collection owner",
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+    // Follow the canonical owner route in both directions. A geometry control
+    // cannot replace another owner's node, and a required canonical control
+    // cannot disappear merely because the received child is a Leaf or None.
     fn verify_owner(
         node: &GeometryInputCollectionNode,
         value_id: &str,
         projection: &Projection<'_>,
     ) -> Result<(), EvaluationCommandError> {
-        if !matches!(
-            node,
-            GeometryInputCollectionNode::Match { .. }
-                | GeometryInputCollectionNode::If { .. }
-                | GeometryInputCollectionNode::Coalesce { .. }
-        ) {
-            return Ok(());
-        }
+        let map_id = match node {
+            GeometryInputCollectionNode::GeometryValueMap {
+                source_statement_id,
+                instance_path,
+                ..
+            } => Some(map_projection_id(source_statement_id, instance_path)),
+            _ => None,
+        };
         let mut id = value_id;
         let mut seen = HashSet::new();
         loop {
-            let next = match projection.get(id).copied() {
-                Some(ValidatedScalarProgramCollectionValue::Alias(next)) => next,
-                Some(ValidatedScalarProgramCollectionValue::RecordField {
-                    source_value_id,
-                    ..
-                }) => source_value_id,
-                _ => break,
+            if let GeometryInputCollectionNode::GeometryValueMap { source, .. } = node {
+                if map_id.as_deref() == Some(id) {
+                    return verify_map_source(source, id, projection);
+                }
+            }
+            let Some(next) = projection.get(id).copied().and_then(projection_edge) else {
+                break;
             };
             if !seen.insert(id) {
                 return Err(invalid("geometry collection match authority alias cycle"));
             }
             id = next;
+        }
+        if let Some(map_id) = map_id {
+            return Err(invalid(format!(
+                "geometry collection map disagrees with collection owner {value_id} ({map_id})"
+            )));
         }
         match (node, projection.get(id).copied()) {
             (
@@ -303,14 +363,25 @@ pub(crate) fn validate_geometry_collection_match_authority(
                 verify_owner(left_branch, left_value_id, projection)?;
                 verify_owner(right_branch, right_value_id, projection)?;
             }
-            // All control nodes reached this function must follow the exact
-            // scalar owner edge. Otherwise an unrelated valid inner Match
-            // could be laundered through an unvalidated outer If/Coalesce.
-            _ => {
+            (
+                GeometryInputCollectionNode::Match { .. }
+                | GeometryInputCollectionNode::If { .. }
+                | GeometryInputCollectionNode::Coalesce { .. },
+                _,
+            )
+            | (
+                _,
+                Some(
+                    ValidatedScalarProgramCollectionValue::Match { .. }
+                    | ValidatedScalarProgramCollectionValue::If { .. }
+                    | ValidatedScalarProgramCollectionValue::Coalesce { .. },
+                ),
+            ) => {
                 return Err(invalid(
                     "geometry collection matchValueId disagrees with collection owner kind",
-                ));
+                ))
             }
+            _ => {}
         }
         Ok(())
     }
@@ -376,8 +447,17 @@ pub(crate) fn validate_geometry_collection_match_authority(
                 visit(right_branch, projection)?;
             }
             GeometryInputCollectionNode::GeometryValueMap {
-                source, program, ..
+                source,
+                program,
+                source_statement_id,
+                instance_path,
+                ..
             } => {
+                // An inline source may appear below a map in a payload that
+                // has no outer collection target. Recover the same authored
+                // map cardinality edge rather than trusting its inner owner.
+                let map_id = map_projection_id(source_statement_id, instance_path);
+                verify_map_source(source, &map_id, projection)?;
                 if let super::types::GeometryInputCollectionSource::Node(source) = source {
                     visit(source, projection)?;
                 }
