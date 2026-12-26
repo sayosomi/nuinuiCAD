@@ -282,7 +282,7 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
     for (const comment of comments) {
       for (let offset = comment.start; offset < comment.end; offset += 1) codeCharacters[offset] = " ";
     }
-    const templateHoleContinues=!!quoted?.inHole&&!quoted.innerQuote&&lineIndex+1<lines.length&&!isTemplateHoleRecoveryBoundary(lines[lineIndex+1]!,lines[lineIndex+2],quoted.quote);
+    const templateHoleContinues=!!quoted?.inHole&&!quoted.innerQuote&&lineIndex+1<lines.length&&!isTemplateHoleRecoveryBoundary(lines[lineIndex+1]!,()=>lines.slice(lineIndex+2),quoted.quote);
     lexedLines.push({
       text,
       code: codeCharacters.join(""),

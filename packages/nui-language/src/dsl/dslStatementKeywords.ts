@@ -111,37 +111,51 @@ export const instanceCompletionLine = (code: string): string => {
 };
 
 
-/** A still-open interpolation cannot capture the next independent named
- * statement. Scalar operands and the hole's own closing brace are not such
- * a boundary. */
-export const isTemplateHoleRecoveryBoundary=(line:string,followingLine?:string,outerQuote?: string):boolean=>{
-  const trimmed=line.trim();
-  // A bare closing brace before a new statement can be the containing
-  // block's close. If instead followed by literal text, it closes the hole
-  // and exposes the forbidden physical newline in the literal body.
-  const named=(value:string):boolean=>{
-    const candidate=value.trim();
-    if (/^(?:if|for)\s*\(.*\)\s*\{$/.test(candidate)) return true;
-    const match=/^([A-Za-z_][A-Za-z0-9_]*)[ \t]+([^\s])/.exec(candidate);
-    return !!match&&!/[+*/%<>=!&|?.#:[\]()-]/.test(match[2]!)&&
-      dslStatementKeywordSpellings.some(candidate=>candidate===match[1]);
+/** A still-open interpolation cannot capture an independent statement.
+ * The next physical line may instead be whitespace within a typed expression.
+ * A bare close is especially ambiguous: it can close the hole or its
+ * containing DSL block. Search only until a credible independent declaration
+ * or the quoted literal's own closing delimiter establishes ownership. */
+export const isTemplateHoleRecoveryBoundary = (
+  line: string, followingLines: () => Iterable<string>, outerQuote: string
+): boolean => {
+  const trimmed = line.trim();
+  const named = (value: string): boolean => {
+    const candidate = value.trim();
+    // Conditional headers need no space after the keyword and may place the
+    // block brace on the next line or have a trailing comment.
+    if (/^(?:if|for)\s*\(/.test(candidate)) return true;
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)[ \t]+([^\s])/.exec(candidate);
+    // A keyword-shaped scalar with spaced access/operator syntax is an
+    // expression operand, not a new declaration.
+    return !!match && !/[+*/%<>=!&|?.#:[\]()-]/.test(match[2]!) &&
+      dslStatementKeywordSpellings.some(keyword => keyword === match[1]);
   };
-  if(trimmed==="}"){
-    if (followingLine && outerQuote) {
-      // Literal text after the hole closes may start with a keyword. An
-      // unmatched outer closing quote followed by call syntax belongs to the
-      // original label and exposes the physical-newline diagnostic.
-      let quotes=0;
-      let firstQuote=-1;
-      for(let index=0;index<followingLine.length;index+=1){
-        if(followingLine[index]==="\\"){index+=1;continue;}
-        if(followingLine[index]===outerQuote){if(firstQuote<0)firstQuote=index;quotes+=1;}
+  if (trimmed === "}") {
+    for (const fragment of followingLines()) {
+      // A plain literal line may start with any keyword or be blank. Its
+      // unmatched outer closing quote is evidence it belongs to the label.
+      let quotes = 0;
+      let firstQuote = -1;
+      for (let index = 0; index < fragment.length; index += 1) {
+        if (fragment[index] === "\\") { index += 1; continue; }
+        if (fragment[index] === outerQuote) {
+          if (firstQuote < 0) firstQuote = index;
+          quotes += 1;
+        }
       }
-      if(quotes%2===1&&firstQuote>=0&&
-        /^\s*[,)]/.test(followingLine.slice(firstQuote+1)))return false;
+      if (quotes % 2 === 1 && firstQuote >= 0 &&
+          /^\s*(?:[,)]|$)/.test(fragment.slice(firstQuote + 1))) return false;
+      const code = fragment.trim();
+      if (!code || code.startsWith("//") || code.startsWith("/*")) continue;
+      if (/^[{}]$/.test(code) || /^}\s*else\b/.test(code)) return true;
+      // Keyword-like body text with no declaration punctuation (e.g.
+      // "text literal") is not a strong enough boundary after a possible
+      // template close. A real declaration header is.
+      if (named(code) && (/[=({:[\]]/.test(code) || /^(?:nui|layer)\s+\S+\s*$/.test(code))) return true;
     }
-    return followingLine===undefined||!followingLine.trim()||named(followingLine)||/^[{}]$/.test(followingLine.trim());
+    return true;
   }
-  if(trimmed==="{"||trimmed==="} else {")return true;
+  if (trimmed === "{" || /^}\s*else\b/.test(trimmed)) return true;
   return named(trimmed);
 };

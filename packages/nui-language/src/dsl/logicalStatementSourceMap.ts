@@ -491,6 +491,12 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
         cursor+=1;
         continue;
       }
+      // A continued template whose hole closed but whose outer string still
+      // crosses a physical boundary is invalid even if a blank line prevents
+      // ordinary statement collection from continuing.
+      if(line.startsInTemplateHole&&line.unterminatedQuote&&cursor+1<lines.length){
+        physicalNewlineInString??={line:cursor+1,offset:lineEnd};
+      }
       const nesting = scanDslNesting(codeSource, {
         start: starts[firstLine]!,
         end: lineEnd
