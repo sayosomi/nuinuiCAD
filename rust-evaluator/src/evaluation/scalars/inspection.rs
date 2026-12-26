@@ -1613,7 +1613,7 @@ fn collection_length_node(node: &Node) -> bool {
         Node::GeometryProperty {
             element_id, property, collection_value_id: Some(id), collection_length,
             target_source_order, r#type: ScalarType::Number,
-            geometry_value_occurrence: None, geometry_value_binder_id: None,
+            geometry_value_occurrence: None, geometry_value_binder_id: None, geometry_carry: false,
             geometry_value_point_key: None, for_group_template_element_id: None,
             for_group_target_source_order: None, for_group_index: None,
             geometry_collection_property_argument: None, geometry_collection_declared_member_type: None,
