@@ -525,9 +525,56 @@ pub(crate) fn validate_geometry_collection_match_authority(
     if let Some(versions) = versions {
         for plan in versions.immutable_for_groups.values() {
             for carry in &plan.geometry_collection_carries {
-                for source in [&carry.initializer, &carry.next] {
-                    if let ValidatedImmutableGeometryCollectionSource::Node(node) = source {
-                        visit(node, &projection)?;
+                for (phase, source) in [("initializer", &carry.initializer), ("next", &carry.next)]
+                {
+                    let authority_id = format!(
+                        "geometry-carry-source:{}",
+                        super::conditional_dependency_runtime::encode_identity_tuple(&[
+                            carry.collection_value_id.clone(),
+                            phase.to_owned()
+                        ])
+                    );
+                    let authority =
+                        projection
+                            .get(authority_id.as_str())
+                            .copied()
+                            .ok_or_else(|| {
+                                invalid("geometry collection carry source has no canonical owner")
+                            })?;
+                    match (source, authority) {
+                        (
+                            ValidatedImmutableGeometryCollectionSource::Value(value_id),
+                            ValidatedScalarProgramCollectionValue::Alias(expected),
+                        ) if value_id == expected => {}
+                        (
+                            ValidatedImmutableGeometryCollectionSource::Node(node),
+                            ValidatedScalarProgramCollectionValue::Alias(expected),
+                        ) => {
+                            if expected.starts_with("carry-collection:") {
+                                if !matches!(node.as_ref(), GeometryInputCollectionNode::CarryReference { collection_value_id, .. } if collection_value_id == expected)
+                                {
+                                    return Err(invalid("geometry collection carry source disagrees with collection owner"));
+                                }
+                            } else {
+                                visit_owned(node, expected, &projection)?;
+                            }
+                        }
+                        (
+                            ValidatedImmutableGeometryCollectionSource::Node(node),
+                            ValidatedScalarProgramCollectionValue::Literal(members),
+                        ) if matches!(node.as_ref(), GeometryInputCollectionNode::Leaf { targets } if targets.len() == members.len()) =>
+                        {
+                            visit(node, &projection)?;
+                        }
+                        (
+                            ValidatedImmutableGeometryCollectionSource::Node(node),
+                            ValidatedScalarProgramCollectionValue::None,
+                        ) if matches!(node.as_ref(), GeometryInputCollectionNode::None) => {}
+                        _ => {
+                            return Err(invalid(
+                                "geometry collection carry source disagrees with collection owner",
+                            ))
+                        }
                     }
                 }
             }

@@ -182,4 +182,34 @@ describe("#3160 geometry collection lexical match frame",()=>{
   await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:erased})).rejects.toThrow(/geometry collection.*owner/i);
  });
 
+ for(const scope of ["Root","Module"] as const)for(const phase of ["initializer","next"] as const)it(`Rust verifies ${scope} carry ${phase} source control against the actual owner`,async()=>{
+  const lines=["const K:number?=12","const R:point[]=match K {none=>[(1,2)] some V=>[(V+9,5)]}","const O:point[]=match K {none=>[(1,2)] some V=>[(V+50,5)]}","const I:point[]=if(true){O}else{R}",
+    `for i in range(min:0,max:0,step:1) carry a:point[]=${phase==="initializer"?"I":"R"} {`,
+    `next a=${phase==="initializer"?"a":"I"}`,"}","line Final=segment(start:a[0],end:(99,0))"];
+  const f=fixtureFromSource(source(scope,lines),true,true),opts=optionsFor(f),versions=opts.bindingVersions!;
+  const plans=versions.immutableForGroups!;
+  const found=[...plans].find(([,plan])=>plan.geometryCollectionCarries?.length);
+  expect(found).toBeDefined();
+  const [owner,plan]=found!,carry=plan.geometryCollectionCarries![0]!,original=carry[phase];
+  if(original.kind!=="value")throw Error("expected authored carry source");
+  const nodes=opts.geometryCollectionNodesByValueId!,control=nodes.get(original.valueId);
+  if(control?.kind!=="if"||control.elseBranch.kind!=="match")throw Error("expected if carry");
+  const replace=(replacement:typeof carry.initializer)=>{
+    const changed=new Map(plans);
+    changed.set(owner,{...plan,geometryCollectionCarries:[{...carry,[phase]:replacement}]});
+    return {...opts,bindingVersions:{...versions,immutableForGroups:changed}};
+  };
+  const valid=await rust.evaluate(f.elements,replace({kind:"node",node:control}));
+  expect(valid.errors).toEqual([]);
+  expect(valid.computedGeometry.find(g=>g.kind==="line"&&g.name?.includes("Final"))).toMatchObject({kind:"line",start:{x:62,y:5}});
+  const invalidNodes=[
+    {...control,condition:{kind:"booleanLiteral" as const,value:false,type:{kind:"boolean" as const},span:{start:0,end:1}}},
+    {...control,thenBranch:control.elseBranch},
+    control.elseBranch.arms[0]!.value,
+    {kind:"none" as const}
+  ];
+  for(const node of invalidNodes)await expect(rust.evaluate(f.elements,replace({kind:"node",node}))).rejects.toThrow(/geometry collection.*owner/i);
+  await expect(rust.evaluate(f.elements,replace({kind:"value",valueId:control.elseBranch.matchValueId}))).rejects.toThrow(/geometry collection.*owner/i);
+ });
+
 });
