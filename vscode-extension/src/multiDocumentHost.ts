@@ -553,6 +553,12 @@ export type ReferenceSearchPartial = {
 type VscodeReferencesHandled = VscodeMultiDocumentHandled<vscode.Location[]> &
   { partial?: ReferenceSearchPartial };
 
+type SavedSearchFailureWitness = {
+  uri: vscode.Uri;
+  isCurrent: () => boolean;
+  verify: () => Promise<boolean>;
+};
+
 type ReverseDiscoveryResult = {
   partial?: ReferenceSearchPartial;
   rejection?: PublicAliasDiscoveryRejection;
@@ -5351,7 +5357,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const files: ReferenceSearchGap[] = [];
     let workspaceEnumerationFailed = false;
     const skippedCurrent: (() => boolean)[] = [];
-    const unreadable: { uri: vscode.Uri; isCurrent: () => boolean }[] = [];
+    const failedSavedReads: SavedSearchFailureWitness[] = [];
     const indexes: MultiDocumentSemanticOccurrenceIndex[] = [];
     const graphs: MultiDocumentImportGraph<unknown>[] = [];
     const compiledByDocument = new Map<DocumentId, CompiledDslDocument>();
@@ -5424,6 +5430,22 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const skip = (uri: vscode.Uri, reason: ReferenceSearchGap["reason"]) => {
       files.push({ file: uri.fsPath, reason });
     };
+    const retainFailure = (witness: SavedSearchFailureWitness) => {
+      failedSavedReads.push(witness);
+      skippedCurrent.push(witness.isCurrent);
+    };
+    const retainInvalidGraph = (graph: MultiDocumentImportGraph<unknown>): boolean => {
+      for (const edge of graph.edges) {
+        if (edge.status !== "failed") continue;
+        // Stale/canceled authorities are not a settled invalid candidate.
+        if (edge.failureReason === "stale" || edge.failureReason === "canceled") return false;
+        if (edge.failureReason !== "missing" && edge.failureReason !== "unreadable") continue;
+        const target = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
+        if (!target) return false;
+        retainFailure(this.savedSearchFailureWitness(target, edge.failureReason));
+      }
+      return true;
+    };
 
     try {
       for (const [documentId, uri] of candidateUris) {
@@ -5460,6 +5482,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }
           if (!search.index.valid) {
             if (allowPartial) {
+              if (!retainInvalidGraph(search.index.graph)) return incomplete("changed");
               skip(uri, "invalid");
               continue;
             }
@@ -5474,25 +5497,23 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           continue;
         }
 
-        let unreadableSavedRoot: { uri: vscode.Uri; isCurrent: () => boolean } | undefined;
+        let unreadableSavedRoot: SavedSearchFailureWitness | undefined;
         const built = await this.discoveryIndexForUri(uri, undefined,
-          publicAliasRename || allowPartial ? (failedUri, isCurrent) => {
-            unreadableSavedRoot = { uri: failedUri, isCurrent };
-          } : undefined);
+          publicAliasRename || allowPartial ? witness => { unreadableSavedRoot = witness; } : undefined);
         if (built) authorities.push(built);
         if (cancelled() || !built?.isCurrent()) {
           const changed = findChangedOpenDocument();
           if (allowPartial && !built && !cancelled() && !changed &&
               root.isCurrent() && unreadableSavedRoot?.isCurrent()) {
             skip(uri, "unreadable");
-            unreadable.push(unreadableSavedRoot);
-            skippedCurrent.push(unreadableSavedRoot.isCurrent);
+            retainFailure(unreadableSavedRoot);
             continue;
           }
           return changed ? incomplete("changed", changed) : incomplete("unavailable", unreadableSavedRoot?.uri);
         }
         if (!built.index.valid) {
           if (allowPartial) {
+            if (!retainInvalidGraph(built.index.graph)) return incomplete("changed");
             skip(uri, "invalid");
             continue;
           }
@@ -5520,20 +5541,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const isCurrent = () => !cancelled() && !findChangedOpenDocument() &&
         authorities.every(authority => authority.isCurrent()) && skippedCurrent.every(current => current());
       if (!isCurrent()) return incomplete("changed", publicAliasRename ? findChangedOpenDocument() : undefined);
-      // An explicitly unreadable saved candidate is a settled gap only
-      // while it remains unreadable and its open/observation authority is
-      // unchanged. A newly readable file requires a fresh search.
-      if (unreadable.length) {
-        const stillUnreadable = await Promise.all(unreadable.map(async entry => {
-          try {
-            await this.readSavedSnapshot(entry.uri);
-            return false;
-          } catch {
-            return entry.isCurrent();
-          }
-        }));
-        if (stillUnreadable.some(current => !current) || !isCurrent()) return incomplete("changed");
-      }
       const freshness = await Promise.all(authorities.map(async (authority): Promise<SavedSourceFreshness> => {
         const graphFreshness = await this.savedGraphFreshness(authority.index.graph, authority.isCurrent);
         if (!graphFreshness.current) return graphFreshness;
@@ -5547,11 +5554,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         publicAliasRename ? findChangedOpenDocument() ?? stale.find(result => result.fileUri)?.fileUri : undefined);
       const partial = allowPartial && (files.length !== 0 || workspaceEnumerationFailed)
         ? { files, workspaceEnumerationFailed } : undefined;
+      // Seal successful saved samples and failed reads together. Checking
+      // missing roots/edges in a separate earlier pass could publish a
+      // stale partial result if the file recovered during later reads.
+      if (partial) {
+        const seal = await this.checkSavedSearchAuthority(authorities, failedSavedReads);
+        if (!seal.current || !isCurrent()) return incomplete("changed", seal.current ? undefined : seal.fileUri);
+      }
       return {
         discovery: { status: partial ? "partial" : "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
         ...(partial ? { partial } : {}),
         ...(publicAliasRename ? {
-          checkAliasSavedAuthority: () => this.checkAliasSavedAuthority(authorities),
+          checkAliasSavedAuthority: () => this.checkSavedSearchAuthority(authorities),
           findChangedAliasDiscoveryAuthority: findChangedOpenDocument
         } : {}),
         releaseIdentityAuthorities
@@ -5562,8 +5576,28 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
   }
 
-  private async checkAliasSavedAuthority(
-    authorities: readonly SemanticIndexAuthority[]
+  private savedSearchFailureWitness(
+    uri: vscode.Uri, reason: "missing" | "unreadable", rootIsCurrent: () => boolean = () => true
+  ): SavedSearchFailureWitness {
+    const documentId = canonicalVscodeDocumentId(uri);
+    const uriToken = this.savedObservationTokenByUri.get(uri.toString());
+    const documentToken = this.savedObservationTokenByDocumentId.get(documentId);
+    const isCurrent = () => rootIsCurrent() && canonicalVscodeDocumentId(uri) === documentId &&
+      this.savedObservationTokenByUri.get(uri.toString()) === uriToken &&
+      this.savedObservationTokenByDocumentId.get(documentId) === documentToken;
+    return { uri, isCurrent, verify: async () => {
+      try {
+        await this.readSavedSnapshot(uri);
+        return false;
+      } catch (error) {
+        return isCurrent() && (fileNotFound(error) ? "missing" : "unreadable") === reason;
+      }
+    } };
+  }
+
+  private async checkSavedSearchAuthority(
+    authorities: readonly SemanticIndexAuthority[],
+    failedReads: readonly SavedSearchFailureWitness[] = []
   ): Promise<SavedSourceFreshness> {
     const sources = new Map<DocumentId, DependencySavedSourceSnapshot>();
     const collect = (source: DependencySavedSourceSnapshot): boolean => {
@@ -5592,17 +5626,22 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const uriToken = this.savedObservationTokenByUri.get(uriKey);
       const documentToken = this.savedObservationTokenByDocumentId.get(source.documentId);
       return {
-        source, uri,
+        uri,
+        verify: () => this.savedSourceStillCurrent(source),
         stillOwned: () => this.savedObservationTokenByUri.get(uriKey) === uriToken &&
           this.savedObservationTokenByDocumentId.get(source.documentId) === documentToken
       };
     });
+    const checks = [...batch, ...failedReads.map(witness => ({
+      uri: witness.uri, verify: witness.verify, stillOwned: witness.isCurrent
+    }))];
     // A complete first pass may overlap a write to a file already sampled by
-    // another read. Confirm the batch once, not one lane at a time or in a retry
-    // loop. This is bounded sampling, not an atomic workspace snapshot.
+    // another read (including recovery of a failed read). Confirm the batch
+    // once, not one lane at a time or in a retry loop. Bounded sampling is not
+    // an atomic workspace snapshot.
     for (let pass = 0; pass < 2; pass += 1) {
-      const current = await Promise.all(batch.map(({ source }) => this.savedSourceStillCurrent(source)));
-      const changed = batch.find((entry, index) => !current[index] || !entry.stillOwned());
+      const current = await Promise.all(checks.map(entry => entry.verify()));
+      const changed = checks.find((entry, index) => !current[index] || !entry.stillOwned());
       if (changed) return { current: false, fileUri: changed.uri };
     }
     return { current: true };
@@ -5670,7 +5709,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private async discoveryIndexForUri(
     uri: vscode.Uri,
     savedAuthorityForOpenDocument?: vscode.TextDocument,
-    onSavedRootUnreadable?: (uri: vscode.Uri, isCurrent: () => boolean) => void
+    onSavedRootUnreadable?: (witness: SavedSearchFailureWitness) => void
   ): Promise<(SemanticIndexAuthority & {
     compiledByDocument: ReadonlyMap<DocumentId, CompiledDslDocument>;
   }) | null> {
@@ -5689,8 +5728,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       let savedRoot: DependencySavedSourceSnapshot;
       try {
         savedRoot = await this.readSavedSnapshot(uri);
-      } catch {
-        onSavedRootUnreadable?.(uri, rootIsCurrent);
+      } catch (error) {
+        onSavedRootUnreadable?.(this.savedSearchFailureWitness(uri,
+          fileNotFound(error) ? "missing" : "unreadable", rootIsCurrent));
         return null;
       }
       const normalizedSource = savedRoot.normalizedSource;

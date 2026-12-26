@@ -10572,3 +10572,33 @@ it.each(["complete","broken-first","broken-middle","broken-last","unreadable","d
     }finally{read.mockImplementation(original);host.dispose();}
   }
 );
+
+it.each(["unreadable-recovery-late","missing-dependency-recovery-late","import-path-complete-only"] as const)("independent #2915 %s", async mode=>{
+  const library="nui 1\nexport module Face(){\n point P=coordinate(x:1,y:2)\n export {tip:P}\n}";
+  const reader=(lib:string)=>"nui 1\nimport "+JSON.stringify("./"+lib+".nui")+" as lib\ninstance A=lib::Face()\npoint Q=offset(from:A.tip,dx:0,dy:0)";
+  const root=documentFor("/workspace/lib.nui",library);
+  const open=documentFor("/workspace/open.nui",reader("lib"));
+  mocks.textDocuments=[root,open];
+  mocks.files.set("/workspace/lib.nui",encoder.encode(library));
+  mocks.files.set("/workspace/direct.nui",encoder.encode(reader("lib")));
+  if(mode==="missing-dependency-recovery-late") mocks.files.set("/workspace/bad.nui",encoder.encode(reader("new")));
+  const original=vi.mocked(vscode.workspace.fs.readFile).getMockImplementation()!;
+  let direct=0;
+  vi.mocked(vscode.workspace.fs.readFile).mockImplementation(async uri=>{
+    if(uri.fsPath==="/workspace/direct.nui"&&++direct===2){
+      if(mode==="unreadable-recovery-late")mocks.files.set("/workspace/bad.nui",encoder.encode(reader("lib")));
+      if(mode==="missing-dependency-recovery-late")mocks.files.set("/workspace/new.nui",encoder.encode("nui 1\nimport \"./lib.nui\" as lib\nexport lib::Face"));
+    }
+    return original(uri);
+  });
+  mocks.findFiles.mockResolvedValue(["lib","bad","direct"].map(n=>vscode.Uri.file("/workspace/"+n+".nui")));
+  const host=createVscodeModuleMultiDocumentHost(undefined,true);host.start();
+  try{
+    await vi.waitFor(()=>expect(host.diagnosticsStateFor(root).status).toBe("current"));
+    await vi.waitFor(()=>expect(host.diagnosticsStateFor(open).status).toBe("current"));
+    const p=createNuiReferenceProvider(()=>createLanguageAnalysisSession(library,{stagedRootScalarReferenceRoles:true}),()=>"en");
+    const locations=await p.provideReferences(mode==="import-path-complete-only"?open:root,new vscode.Position(mode==="import-path-complete-only"?1:3,mode==="import-path-complete-only"?11:10),{includeDeclaration:false},undefined as never);
+    expect(locations).toEqual([]);
+    expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+  } finally {vi.mocked(vscode.workspace.fs.readFile).mockImplementation(original);host.dispose();}
+});
