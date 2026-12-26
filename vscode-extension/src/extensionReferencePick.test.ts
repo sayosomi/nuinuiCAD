@@ -7182,7 +7182,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     { mode:"lexical-shadow", spelling:"Sibling::In.Out", starts:[[111,40]] }
   ] as const)("#2630 registered $mode placeholder uses exact saved public Export $spelling", async ({mode,spelling,starts}) => {
     const {source,dependency} = exportedDraftFixture(mode);
-    await setupNative(source,"start","<?>",async({doc,host,proof,runAndWaitForPickStart,emit,patches,rust})=>{
+    await setupNative(source,"start","<?>",async({doc,proof,runAndWaitForPickStart,emit,patches,rust,pickListenerCount,waitForPickRetirement,currentCompleted})=>{
+      const idle=pickListenerCount();
       const started=await runAndWaitForPickStart().then(request=>{
         if (!request?.graphSnapshot || request.mode !== "target-bound") throw Error("Expected a current registered draft pick");
         expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",expectedGeometryInterface:"point"});
@@ -7193,15 +7194,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect([...new Set(spellings)].sort()).toEqual(qualified);
       const selected = started.candidateReferences.find(reference => sourceReferenceText(reference, true) === spelling);
       if (!selected) throw Error("Missing exact saved public Export " + spelling);
+      const retired=waitForPickRetirement(idle);
       await emit(started);
       await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected]});
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:spelling}]));
-      expect(doc.getText()).toBe(source.slice(0,proof.from)+spelling+source.slice(proof.to));
-      const completed=await vi.waitFor(async()=>{
-        const current=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
-        if(!current || !isLastGoodDslDocument(current))throw Error("Expected completed saved graph");
-        return current;
-      });
+      await retired;
+      expect(patches).toEqual([{...proof,text:spelling}]);
+      const expected=source.slice(0,proof.from)+spelling+source.slice(proof.to);
+      expect(doc.getText()).toBe(expected);
+      const completed=await currentCompleted(expected);
       const evaluated=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
         buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
       expect(evaluated.errors).toEqual([]);
