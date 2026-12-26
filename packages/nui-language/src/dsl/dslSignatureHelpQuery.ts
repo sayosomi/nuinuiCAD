@@ -22,10 +22,10 @@ import {
 } from "./moduleDocumentation";
 import { createCadElement } from "../model/elementFactory";
 import {
+  builtinParameterTypeDisplayName,
   getBuiltinFunctionDefinition,
   type BuiltinFunctionDefinition,
-  type BuiltinFunctionSignature,
-  type BuiltinParameterType
+  type BuiltinFunctionSignature
 } from "../scalars/builtinFunctions";
 import {
   scalarTypeForParameterDefinition,
@@ -86,14 +86,6 @@ export type DslSignatureHelpQueryInput = {
 const scalarTypeName = (type: ScalarType): string =>
   type.kind === "choice" ? `choice(${type.options.join(", ")})` : type.kind;
 
-const builtinTypeName = (type: BuiltinParameterType): string =>
-  typeof type === "string"
-    ? type
-    : type.kind === "anyChoice"
-      ? "choice(...)"
-      : type.kind === "geometryEndpoint"
-        ? "endpoint"
-        : type.kind === "namedReference" ? "ref" : scalarTypeName(type);
 
 const moduleTypeName = (type: DslModuleParameterType | null): string | undefined => {
   if (!type) return undefined;
@@ -255,7 +247,7 @@ const builtinParameter = (
   return {
     identity: `builtin:${callableName}:${signatureIndex}:${parameterIndex}`,
     name: named,
-    type: builtinTypeName(parameter.type),
+    type: builtinParameterTypeDisplayName(parameter.type),
     optional: false,
     positional: !("name" in parameter),
     ...(allowedValuesFor(scalarType) ? { allowedValues: allowedValuesFor(scalarType) } : {}),

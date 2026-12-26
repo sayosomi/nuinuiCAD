@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_FUNCTION_DEFINITIONS, type BuiltinFunctionName, compileDslDocument, parseDslSnapshot,
+import { builtinParameterTypeDisplayName, BUILTIN_FUNCTION_DEFINITIONS, type BuiltinFunctionName, compileDslDocument, parseDslSnapshot,
   queryDslCompletion, queryDslSignatureHelp, queryDslReferenceNameBuiltinHoverTarget } from "@nuinuicad/nui-language";
 
 type Oracle = { returnType: string; parameters: readonly (readonly string[])[]; names?: readonly string[] };
@@ -57,4 +57,53 @@ describe("#2996 canonical function and overload coverage",()=>{
     }
     expect([...covered].sort()).toEqual(Object.keys(oracles).sort());
   });
+});
+
+it("#2996 explicitly classifies every parameter type, including kinds not used by today's registry",()=>{
+  // The return type annotation and kind record make unclassified additions
+  // visible to type checking independently of the current function table.
+  const cases = {
+    number:[{kind:"number"},"number"],string:[{kind:"string"},"string"],boolean:[{kind:"boolean"},"boolean"],
+    choice:[{kind:"choice",options:["left","right"]},"choice(left, right)"],
+    anyChoice:[{kind:"anyChoice"},"choice(...)"],geometryEndpoint:[{kind:"geometryEndpoint"},"endpoint"],
+    namedReference:[{kind:"namedReference"},"ref"],
+    point:["point","point"],line:["line","line"],path:["path","path"]
+  } satisfies Record<import("@nuinuicad/nui-language").BuiltinParameterType extends infer T
+    ? T extends {kind:infer Kind extends string}?Kind:T extends string?T:never:never,
+    readonly [import("@nuinuicad/nui-language").BuiltinParameterType,string]>;
+  for(const [parameter,text] of Object.values(cases))expect(builtinParameterTypeDisplayName(parameter)).toBe(text);
+});
+
+it("#2996 named completion and signature help agree on one nested, multiline call without erasing the full signature",()=>{
+  const prefix="nui 1\n// Unicode 日本語😀\nconst Value:number=round(\n  spreadAngle(";
+  const before=prefix;
+  const beforeHelp=queryDslSignatureHelp({source:sourceFor(before),position:before.length});
+  expect(beforeHelp?.signatures[0]?.name).toBe("spreadAngle");
+  expect(beforeHelp?.signatures[0]?.parameters.map(row=>row.name)).toEqual(["length","spread"]);
+  const candidates=completionFor(before,before.length);
+  expect(candidates?.candidates.filter(row=>["length","spread"].includes(row.label)).map(row=>row.label)).toEqual(["length","spread"]);
+  const filled=prefix+"spread: 15, ";
+  const remaining=completionFor(filled,filled.length);
+  expect(remaining?.candidates.filter(row=>["length","spread"].includes(row.label)).map(row=>row.label)).toEqual(["length"]);
+  const help=queryDslSignatureHelp({source:sourceFor(filled),position:filled.length});
+  expect(help?.activeParameter).toBeUndefined(); // blank named slot is not positional
+  expect(help?.signatures[0]?.parameters.map(row=>row.name)).toEqual(["length","spread"]);
+  const named=prefix+"spread: ";
+  expect(queryDslSignatureHelp({source:sourceFor(named),position:named.length})?.activeParameter).toBe(1);
+  const typo=prefix+"sid: ";
+  expect(queryDslSignatureHelp({source:sourceFor(typo),position:typo.length})?.activeParameter).toBeUndefined();
+  const outer=prefix+"spread:15,length:30), ";
+  const outerHelp=queryDslSignatureHelp({source:sourceFor(outer),position:outer.length});
+  expect(outerHelp).toMatchObject({activeSignature:1,activeParameter:1});
+  expect(outerHelp?.signatures.map(row=>row.name)).toEqual(["round","round"]);
+});
+it.each(["nameOf","sourceName"] as const)("#2996 only the real %s callee has a function-name Hover",name=>{
+  const source="nui 1\n// "+name+"(Ghost)\nconst "+name+":number=1\nconst Text:string=\""+name+"(Ghost)\"\nconst Name:string="+name+"(A)";
+  const matches=[...source.matchAll(new RegExp(name,"g"))];
+  for(const [index,match] of matches.entries()){
+    const result=queryDslReferenceNameBuiltinHoverTarget({source:sourceFor(source),position:match.index!+1});
+    if(index===matches.length-1){
+      expect(result).toEqual({name,signature:details(name,oracles[name]),range:{from:match.index,to:match.index!+name.length}});
+    }else expect(result).toBeNull();
+  }
 });
