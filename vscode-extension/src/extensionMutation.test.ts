@@ -7401,14 +7401,15 @@ it.each(["separate","same-zero","same-future","nested-prefix","nested-future","c
   }
 }));
 
-it.each(["if","for","unknown-provider","inactive","shared-future"] as const)(
+it.each(["if","for","collection","carry","collection-carry","unknown-provider","inactive","shared-future"] as const)(
   "#3074 registered completed provider and caller-only dynamic control (%s)",withRegisteredHostProof(async mode=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3074-dynamic-caller-"));
   const path=join(folder,"root.nui"),library=join(folder,"lib.nui");
   const provider=mode==="unknown-provider"?"for i in range(min:0,max:B#x,step:10) {":"for i in range(min:0,max:1,step:1) {";
   const mark="line Mark=segment(start:A,end:(i*10,10))",token="Mark[1]#end",read=`point Read=offset(from:${token},dx:1,dy:0)`;
-  const caller=mode==="for"?"for j in range(min:0,max:B#x,step:10) {":mode==="inactive"?"if (false) {":"if (A#x == 0) {";
-  const body=mode==="shared-future"?[provider,mark,caller,read,"}","}"]:[provider,mark,"}",caller,read,"}"];
+  const caller=mode==="for"?"for j in range(min:0,max:B#x,step:10) {":mode==="collection"?"for j in Ns {":
+    mode==="carry"?"for j in range(min:0,max:1,step:1) carry Prev:point=A {":mode==="collection-carry"?"for j in Ns carry Prev:point=A {":mode==="inactive"?"if (false) {":"if (A#x == 0) {";
+  const body=mode==="shared-future"?[provider,mark,caller,read,"}","}"]:[provider,mark,"}",...(mode==="collection"||mode==="collection-carry"?["const Ns:number[]=[0,1]"]:[]),caller,read,...(mode==="carry"||mode==="collection-carry"?["next Prev=Read"]:[]),"}"];
   const source=["nui 1",'import "./lib.nui" as lib',"instance Supplier=lib::M()",
     "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",...body].join("\n");
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
@@ -7429,7 +7430,7 @@ it.each(["if","for","unknown-provider","inactive","shared-future"] as const)(
       expect(prepared.rustEligible).toBe(true);
       return {compiled,result:await evaluatePreparedRust(prepared,rust.evaluateInput)};
     };
-    const original=await capture(source),future=mode==="shared-future",allowed=mode==="if"||mode==="for";
+    const original=await capture(source),future=mode==="shared-future",allowed=mode==="if"||mode==="for"||mode==="collection"||mode==="carry"||mode==="collection-carry";
     expect(original.result.errors.length>0).toBe(future);
     const points=(frame:typeof original,name:string)=>{
       const template=frame.compiled.document.elements.find(row=>row.name===name)!;
@@ -7440,7 +7441,7 @@ it.each(["if","for","unknown-provider","inactive","shared-future"] as const)(
     };
     if(mode==="inactive")expect(points(original,"Read")).toEqual([null]);
     else if(future)expect(points(original,"Read")[0]).toBeNull();
-    else expect(points(original,"Read")).toEqual(mode==="for"?[{x:11,y:10},{x:11,y:10}]:[{x:mode==="unknown-provider"?101:11,y:10}]);
+    else expect(points(original,"Read")).toEqual(mode==="for"||mode==="collection"||mode==="carry"||mode==="collection-carry"?[{x:11,y:10},{x:11,y:10}]:[{x:mode==="unknown-provider"?101:11,y:10}]);
     const choices=[`::${token}`,token,"::Mark[1]"];
     mocks.writeReferenceClipboard.mockClear();mocks.showQuickPick.mockClear();
     mocks.showQuickPick.mockImplementation(async(items:readonly {text?:string}[])=>{
@@ -7472,15 +7473,18 @@ it.each(["if","for","unknown-provider","inactive","shared-future"] as const)(
   }
 }));
 
-it.each(["if-geometry","if-ordinal","dynamic-loop","unknown-provider","inactive"] as const)(
+it.each(["if-geometry","if-ordinal","dynamic-loop","collection","carry","collection-carry","unknown-provider","inactive"] as const)(
   "#3074 registered indexed mutation under independent caller control (%s)",withRegisteredHostProof(async mode=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3074-dynamic-selector-"));
   const path=join(folder,"root.nui"),library=join(folder,"lib.nui");
   const provider=mode==="unknown-provider"?"for i in range(min:0,max:B#x,step:10) {":"for i in range(min:0,max:1,step:1) {";
-  const caller=mode==="if-ordinal"?"if (i == 1) {":mode==="dynamic-loop"?"for j in range(min:0,max:B#x,step:10) {":mode==="inactive"?"if (false) {":"if (A#x == 0) {";
+  const caller=mode==="if-ordinal"?"if (i == 1) {":mode==="dynamic-loop"?"for j in range(min:0,max:B#x,step:10) {":
+    mode==="collection"?"for j in Ns {":mode==="carry"?"for j in range(min:0,max:1,step:1) carry Prev:point=A {":
+    mode==="collection-carry"?"for j in Ns carry Prev:point=A {":mode==="inactive"?"if (false) {":"if (A#x == 0) {";
   const token="Mark[1]",selector=`reverse ${token}()`,read=`point Read=offset(from:${token}#end,dx:1,dy:0)`;
   const source=["nui 1",'import "./lib.nui" as lib',"instance Supplier=lib::M()",
-    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",provider,"line Mark=segment(start:A,end:(i*10,10))",caller,selector,"}","}",read].join("\n");
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",...(mode==="collection"||mode==="collection-carry"?["const Ns:number[]=[0,1]"]:[]),
+    provider,"line Mark=segment(start:A,end:(i*10,10))",caller,selector,...(mode==="carry"||mode==="collection-carry"?["next Prev=A"]:[]),"}","}",read].join("\n");
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
   let context:ReturnType<typeof setup>|undefined;
   try{

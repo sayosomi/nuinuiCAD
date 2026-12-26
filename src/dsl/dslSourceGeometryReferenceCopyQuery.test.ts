@@ -863,12 +863,15 @@ it("#3074 conditional local transformation declaration stays exactly scoped",()=
 });
 
 
-it.each(["root","module","example"].flatMap(scope=>["if (A#x == 0) {","for j in range(min:0,max:B#x,step:10) {"].map(header=>({scope,header}))))("#3074 completed static provider is independent of caller-only control $scope $header",({scope,header})=>{
+const independentCallerHeaders=["if (A#x == 0) {","for j in range(min:0,max:B#x,step:10) {","for j in Ns {",
+  "for j in range(min:0,max:1,step:1) carry Prev:point=A {","for j in Ns carry Prev:point=A {"] as const;
+it.each(["root","module","example"].flatMap(scope=>independentCallerHeaders.map(header=>({scope,header}))))("#3074 completed static provider is independent of caller-only control $scope $header",({scope,header})=>{
   const read="point Read=offset(from:Mark[1]#end,dx:1,dy:0)";
   const prefix=["nui 1",...scope==="module"?["module M() {"]:scope==="example"?["example {"]:[]];
   const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
-    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(i*10,10))","}",header,read];
-  const suffix=["}",...scope==="root"?[]:["}"],...scope==="module"?["instance Call=M()"]:[]];
+    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(i*10,10))","}",
+    ...(header.startsWith("for j in Ns")?["const Ns:number[]=[0,1]"]:[]),header,read];
+  const suffix=[...(header.includes(" carry ")?["next Prev=Read"]:[]),"}",...scope==="root"?[]:["}"],...scope==="module"?["instance Call=M()"]:[]];
   const initial=view([...prefix,...body,...suffix]);expect(initial.compiled.diagnostics).toEqual([]);
   const choices=initial.at("Mark[1]#end");
   expect(choices.map(row=>row.text)).toEqual(scope==="example"?["Mark[1]#end","Mark[1]"]:["::Mark[1]#end","Mark[1]#end","::Mark[1]"]);
@@ -878,6 +881,23 @@ it.each(["root","module","example"].flatMap(scope=>["if (A#x == 0) {","for j in 
     expect(sourceCopyTarget(next.compiled,"Copied")).toMatchObject({kind:"forGroupOccurrence",statementIndex:next.compiled.statements.findIndex(row=>row.name==="Mark"),index:{ast:{kind:"numberLiteral",value:1}},
       ...(choice.kind==="whole"?{}:{pointKey:"end"})});
   }
+});
+
+it.each(["root","module","example"].flatMap(scope=>["const Ns:number[]=[]","const Empty:number[]=[]\nconst Ns:number[]=Empty"].map(collection=>({scope,collection}))))(
+  "#3074 does not copy inside a known empty caller collection $scope $collection",({scope,collection})=>{
+  const initial=view(["nui 1",...(scope==="module"?["module M() {"]:scope==="example"?["example {"]:[]),
+    "point A=coordinate(x:0,y:0)","for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}",
+    ...collection.split("\n"),"for j in Ns {","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}",
+    ...(scope==="root"?[]:["}"]),...(scope==="module"?["instance Call=M()"]:[])]);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(initial.at("Mark[1]#end")).toEqual([]);
+});
+it("#3074 completed static provider is independent of a formal collection caller",()=>{
+  const initial=view(["nui 1","module M(Ns:number[]) {","point A=coordinate(x:0,y:0)",
+    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:A,end:(10,10))","}",
+    "for j in Ns {","point Read=offset(from:Mark[1]#end,dx:1,dy:0)","}","}","instance Call=M(Ns:[0,1])"]);
+  expect(initial.compiled.diagnostics).toEqual([]);
+  expect(initial.at("Mark[1]#end").map(row=>row.text)).toEqual(["::Mark[1]#end","Mark[1]#end","::Mark[1]"]);
 });
 
 it.each([
@@ -907,11 +927,13 @@ it.each([
  expect(initial.at(token).map(row=>row.text)).toEqual(available?[`::${token}`,token,`::Mark[${ordinal}]`]:[]);
 });
 
-it.each(["root","module","example"].flatMap(scope=>["if (A#x == 0) {","if (i == 1) {","for j in range(min:0,max:B#x,step:10) {"].map(header=>({scope,header}))))(
+it.each(["root","module","example"].flatMap(scope=>[...independentCallerHeaders,"if (i == 1) {"].map(header=>({scope,header}))))(
   "#3074 indexed mutation uses the compiler recipe and final provider census under $scope $header",({scope,header})=>{
  const prefix=["nui 1",...scope==="module"?["module M() {"]:scope==="example"?["example {"]:[]];
- const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","for i in range(min:0,max:1,step:1) {",
-   "line Mark=segment(start:A,end:(i*10,10))",header,"reverse Mark[1]()","}","}","point Read=offset(from:Mark[1]#end,dx:1,dy:0)"];
+ const body=["point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+   ...(header.startsWith("for j in Ns")?["const Ns:number[]=[0,1]"]:[]),"for i in range(min:0,max:1,step:1) {",
+   "line Mark=segment(start:A,end:(i*10,10))",header,"reverse Mark[1]()",
+   ...(header.includes(" carry ")?["next Prev=A"]:[]),"}","}","point Read=offset(from:Mark[1]#end,dx:1,dy:0)"];
  const suffix=[...scope==="root"?[]:["}"],...scope==="module"?["instance Call=M()"]:[]];
  const initial=view([...prefix,...body,...suffix]);expect(initial.compiled.diagnostics).toEqual([]);
  const choices=initial.at("reverse Mark[1]",9);
