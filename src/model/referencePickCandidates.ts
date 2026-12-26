@@ -56,7 +56,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { directPublishedGeometryResolverForPick, exampleTransformCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { directPublishedGeometryResolverForPick, exampleTransformCopyReference, savedGeneratedPublicCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { shadowedModuleLinePickScope, sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, pickGeometryForOwner, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -745,6 +745,7 @@ export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
   /** Copy-only proof for a coordinate authored directly in the current Example. */
   ownExampleCoordinate?: true;
   exampleTailScope?: true;
+  savedGeneratedPublicCopy?: true;
   identity: {
     runtimeElementId: ElementId;
     sourceStatementId: string;
@@ -963,7 +964,12 @@ export const referencePickCandidateForSelectedElement = ({
   const resolved = resolveSelectedEntry(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const { element, entry, actualGeometryInterface, context, identity } = resolved;
-  const ordinary = canonicalReferenceForEntry(entry, element, context);
+  const savedGenerated=singleCanvasCopy&&stagedAuthoredMembers&&entry.origin?.kind==="moduleBody"&&
+    entry.origin.sourceDocumentId!==compiled.moduleRuntimeContext?.rootDocumentId&&
+    entry.statement.kind==="element"&&entry.statement.extractPart&&entry.statement.type==="materializedPath";
+  const savedPublic=savedGenerated?savedGeneratedPublicCopyReference(compiled,evaluation,selectedElementId):null;
+  if(savedGenerated&&!savedPublic)return null;
+  const ordinary = savedPublic?.reference??canonicalReferenceForEntry(entry, element, context);
   const exampleCoordinate = !ordinary && singleCanvasCopy ? exampleCoordinateCopyReference(entry, element, context) : null;
   const exampleTail = singleCanvasCopy && !ordinary && !exampleCoordinate && !entry.instancePath.length &&
     !compiled.diagnostics.some(diagnostic => diagnostic.severity === "error") &&
@@ -980,7 +986,9 @@ export const referencePickCandidateForSelectedElement = ({
     geometry, element, entry, actualGeometryInterface, reference, context,
     new Map([[selectedElementId, element]]), true
   );
-  const copyOptions = exampleTail ? options?.filter(option => option.kind !== "numericProperty" &&
+  const copyOptions = savedPublic ? options?.filter(option=>option.kind==="geometry"||
+    option.kind==="point"&&savedPublic.endpointKeys.some(key=>key===option.reference.pointKey)) :
+    exampleTail ? options?.filter(option => option.kind !== "numericProperty" &&
     option.reference.pointKey === undefined && option.reference.occurrenceIndex === undefined) : options;
   if (!copyOptions?.length) return null;
   const pathFor = referencePickPresentationPathFor(compiled);
@@ -993,8 +1001,9 @@ export const referencePickCandidateForSelectedElement = ({
   const examplePartInstance = examplePart && compiled.moduleSemanticAnalysis?.instancesByStatementId.get(entry.instancePath[0]!);
   const nestedExamplePart = examplePartInstance && (staticSourceOwnerForStatement(context.namespace, examplePartInstance.statementIndex)?.scopes.length ?? 0) > 0;
   return { elementId: selectedElementId, actualGeometryInterface, options: presented, geometry, identity,
+    ...(savedPublic ? { savedGeneratedPublicCopy: true } : {}),
     ...(exampleCoordinate ? { ownExampleCoordinate: true } : {}),
-    ...(exampleTail || nestedExamplePart ? { exampleTailScope: true } : {}) };
+    ...(exampleTail || nestedExamplePart || savedPublic?.exampleTailScope ? { exampleTailScope: true } : {}) };
 };
 
 const resolveGeneratedRoot = (

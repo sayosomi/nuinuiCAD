@@ -1,3 +1,4 @@
+import { runAndObserveRegisteredPickStart } from "./registeredPickStartTestAdapter";
 import { verifyOccupiedConstructionPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
 import type { PreparedRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import type { EvaluationResult } from "../../src/types/geometry";
@@ -208,6 +209,13 @@ const createPanel = () => {
   );
   return { panel, webviewListeners, disposeListeners };
 };
+
+const runAndWaitForCommandPickStart = (panel:ReturnType<typeof createPanel>["panel"], run = ()=>mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!()) =>
+  runAndObserveRegisteredPickStart({
+    postMessage:panel.webview.postMessage,showErrorMessage:mocks.showErrorMessage,
+    activeDocument:()=>mocks.activeTextEditor?.document,
+    run
+  });
 
 const createBridge = () => ({
   start: vi.fn(() => ({ type: "referencePickStartRequest" })),
@@ -1583,9 +1591,10 @@ namespace Outer {
     const start = async () => {
       panel.webview.postMessage.mockClear();
       panel.reveal.mockClear();
-      await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
-      await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "referencePickStartRequest" })));
-      const request = panel.webview.postMessage.mock.calls.find(([item]) => item.type === "referencePickStartRequest")![0] as VscodeReferencePickStartRequest;
+      panel.webview.postMessage.mockResolvedValue(true);
+      const request = await runAndWaitForCommandPickStart(panel);
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "referencePickStartRequest" }));
+      expect(panel.webview.postMessage.mock.calls.find(([item]) => item.type === "referencePickStartRequest")?.[0]).toBe(request);
       let result = request.graphSnapshot?.result;
       if (!result) {
         const source = { normalizedSource: text, sourceRevision: language.getSourceRevision() };
@@ -2311,13 +2320,15 @@ it("#1849 keeps a record-only Pick on the ordinary route even when reuse is unav
     rustTransport
   });
   try {
-    await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
-    await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    panel.webview.postMessage.mockResolvedValue(true);
+    const request=await runAndWaitForCommandPickStart(panel);
+    expect(request).toEqual(expect.objectContaining({
       type: "referencePickStartRequest",
       graphSnapshot: expect.objectContaining({
         result: expect.objectContaining({ status: "started", browseReferences: expect.arrayContaining([{ base: "Seam" }]) })
       })
-    })));
+    }));
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(request);
     expect(rustTransport).toHaveBeenCalledExactlyOnceWith(runtime!.preparedRustEvaluation.input);
     expect(verifyPreparedGraph).not.toHaveBeenCalled();
     expect(evaluatePreparedGraph).not.toHaveBeenCalled();
@@ -2355,14 +2366,16 @@ it.each((["C", "F"] as const).flatMap(relation => [false, true].map(reuse => ({ 
   const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session,
     ensureCanvas: async () => ({ document: editor.document, panel, isAuthoritativeReady: () => true, verifyPreparedGraph,evaluatePreparedGraph }) as never,
     rustTransport: transport });
-  await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
-  await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ graphSnapshot: expect.any(Object) })));
+  panel.webview.postMessage.mockResolvedValue(true);
+  const publication=await runAndWaitForCommandPickStart(panel);
+  expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({ graphSnapshot: expect.any(Object) }));
   expect(verifyPreparedGraph).toHaveBeenCalledWith(semantic);
   // The real cache admits only raw native payloads with an exact key census.
   expect(evaluatePreparedGraph).toHaveBeenCalledTimes(1);
   expect(transport).toHaveBeenCalledTimes(reuse ? 0 : 1);
   expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({ semanticSnapshot: semantic }));
   const message = panel.webview.postMessage.mock.calls.map(([m]) => m).find(m => m.graphSnapshot);
+  expect(message).toBe(publication);
   const roundTrip = JSON.parse(JSON.stringify(message));
   expect(roundTrip.graphSnapshot.result.status).toBe("started");
   expect(roundTrip.graphSnapshot.result.candidateReferences).toContainEqual({ base: "A" });
@@ -2428,16 +2441,20 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session,
       ensureCanvas: ensureCanvas as never, rustTransport: transport });
 
-    await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
-    expect(ensureCanvas).toHaveBeenCalledWith(editor.document);
-    if (!warm) {
-      expect(mocks.bridgeFactory).not.toHaveBeenCalled();
-      ready = true;
-      for (const listener of [...webviewListeners]) listener({ type: "webviewAuthoritativeDocumentReady" });
-    }
-    await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(
+    panel.webview.postMessage.mockResolvedValue(true);
+    const publication=await runAndWaitForCommandPickStart(panel,async()=>{
+      const completed=await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
+      expect(ensureCanvas).toHaveBeenCalledWith(editor.document);
+      if (!warm) {
+        expect(mocks.bridgeFactory).not.toHaveBeenCalled();
+        ready = true;
+        for (const listener of [...webviewListeners]) listener({ type: "webviewAuthoritativeDocumentReady" });
+      }
+      return completed;
+    });
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ graphSnapshot: expect.any(Object) })
-    ));
+    );
 
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
       semanticSnapshot: expect.objectContaining({ sourceDocumentUri, rootDocumentId }),
@@ -2445,6 +2462,7 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     }));
     expect(transport).toHaveBeenCalledTimes(1);
     const message = panel.webview.postMessage.mock.calls.map(([value]) => value).find(value => value.graphSnapshot);
+    expect(message).toBe(publication);
     const wire = JSON.parse(JSON.stringify(message));
     expect(wire.graphSnapshot).toMatchObject({ documentUri: sourceDocumentUri, rootDocumentId });
     expect(wire.graphSnapshot.result.status).toBe("started");
@@ -2519,12 +2537,13 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
     rustTransport: async () => evaluationResultToPayload(evaluation)
   });
   try {
-    await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
-    await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    panel.webview.postMessage.mockResolvedValue(true);
+    const message=await runAndWaitForCommandPickStart(panel);
+    expect(message).toEqual(expect.objectContaining({
       type: "referencePickStartRequest", mode: "target-bound", graphSnapshot: expect.any(Object)
-    })));
-    const message = panel.webview.postMessage.mock.calls.map(([value]) => value).find(value => value.graphSnapshot);
-    const started = JSON.parse(JSON.stringify(message.graphSnapshot.result)) as VscodeReferencePickStartedResult;
+    }));
+    expect(panel.webview.postMessage.mock.calls.map(([value]) => value).find(value => value.graphSnapshot)).toBe(message);
+    const started = JSON.parse(JSON.stringify(message.graphSnapshot!.result)) as VscodeReferencePickStartedResult;
     expect(started.status).toBe("started");
     for (const base of excluded) expect(started.candidateReferences).not.toContainEqual(expect.objectContaining({ base }));
     const picks = bases.map(base => {
@@ -2671,14 +2690,13 @@ it.each([["::Rail", "none"], ["Rail", "none"], ["::Rail", "after-start"], ["Rail
       rustTransport:transport.evaluateInput
     });
     try {
-      await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
-      const message=await vi.waitFor(()=>{
-        const frame=vi.mocked(panel.webview.postMessage).mock.calls.map(x=>x[0]).find(x=>x?.graphSnapshot);
-        if(!frame) throw Error("No exact Host frame");
-        return frame;
-      },{timeout:3000});
-      const result=message.graphSnapshot.result;
-      expect(result.targetProof.oldText).toBe("Alt");
+      panel.webview.postMessage.mockResolvedValue(true);
+      const publication=await runAndWaitForCommandPickStart(panel);
+      const frame=vi.mocked(panel.webview.postMessage).mock.calls.map(x=>x[0]).find(x=>x?.graphSnapshot);
+      expect(frame).toBe(publication);
+      if(!publication.graphSnapshot) throw Error("No exact Host frame");
+      const result=publication.graphSnapshot.result;
+      expect(result.targetProof?.oldText).toBe("Alt");
       expect(result.candidateReferences).toEqual(expect.arrayContaining([{base:"Rail"},{base:"::Rail"}]));
       expect(result.candidateReferences).not.toContainEqual({base:"Dependent"});
       expect(result.candidateReferences).not.toContainEqual({base:"NotAPath"});
@@ -2812,13 +2830,12 @@ it.each([
   const start = async () => {
     panel.webview.postMessage.mockClear();
     panel.reveal.mockClear();
-    await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
-    const request = await vi.waitFor(() => {
-      const frame = panel.webview.postMessage.mock.calls.map(([item]) => item)
-        .find(item => item.type === "referencePickStartRequest") as VscodeReferencePickStartRequest | undefined;
-      if (!frame) throw new Error("Missing the registered Source Pick request");
-      return frame;
-    });
+    panel.webview.postMessage.mockResolvedValue(true);
+    const request = await runAndWaitForCommandPickStart(panel);
+    const frame = panel.webview.postMessage.mock.calls.map(([item]) => item)
+      .find(item => item.type === "referencePickStartRequest") as VscodeReferencePickStartRequest | undefined;
+    if (!frame) throw new Error("Missing the registered Source Pick request");
+    expect(frame).toBe(request);
     expect(request.mode).toBe("target-bound");
     const started=request.graphSnapshot?.result;
     if (!started) throw new Error("Missing Rust-backed graph Pick receipt");

@@ -15,24 +15,17 @@ import { type VscodeMultiDocumentHost, type VscodeMultiDocumentDiagnosticsState 
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { activate } from "./extension";
 
-import { observeRegisteredPickStart, type RegisteredPickStartOptions } from "./registeredPickStartObserver";
+import { type RegisteredPickStartOptions } from "./registeredPickStartObserver";
+import { runAndObserveRegisteredPickStart } from "./registeredPickStartTestAdapter";
 
 // Observe the actual postMessage transport; never poll at a per-test
 // one-second deadline around asynchronous native graph publication.
 export const runAndWaitForRegisteredPickStart = (
   canvas:TestPanel,run:NonNullable<ReturnType<typeof commandHandlerFor>>,options?:RegisteredPickStartOptions
-) => {
-  const document=mocks.activeTextEditor?.document;
-  const version=document?.version,rawSource=document?.getText();
-  return observeRegisteredPickStart({
-    postMessage:canvas.webview.postMessage,showErrorMessage:mocks.showErrorMessage,run,
-    registerCleanup:registerReleasingTestCleanup,options,
-    ...(document&&version!==undefined&&rawSource!==undefined?{expectedSource:{
-      documentUri:document.uri.toString(),documentVersion:version,normalizedSource:rawSource.replace(/\r\n/g,"\n"),
-      isCurrent:()=>mocks.activeTextEditor?.document===document&&document.version===version&&document.getText()===rawSource
-    }}:{})
-  });
-};
+) => runAndObserveRegisteredPickStart({
+  postMessage:canvas.webview.postMessage,showErrorMessage:mocks.showErrorMessage,run,options,
+  activeDocument:()=>mocks.activeTextEditor?.document
+});
 
 export const complete = [
     "nui 1", 'import "./lib.nui" as lib',

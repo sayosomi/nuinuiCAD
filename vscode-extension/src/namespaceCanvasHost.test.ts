@@ -422,16 +422,18 @@ it("C1 follow-up fixture: actual overlapped generated parts have their authored 
   },undefined,undefined,library,undefined,{namespaceTransition:true});
 });
 
-const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end")=>{
-  const {integratedRevealSource,integratedRevealLibrary}=await import("../../test/revealCopyIntegratedFixture");
-  const raw=integratedRevealSource;
-  return setupNative(raw,raw.indexOf("source:A.Edge")+7,"A.Edge",async({currentCompleted,doc,editor,panel,replies,rust,patches,savedPath})=>{
+const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end"|"A.Edge#start",reversed=false,interrupt?:"cancel"|"selection")=>{
+  const {integratedRevealSource,integratedRevealLibrary,reversedGeneratedPublicLibrary}=await import("../../test/revealCopyIntegratedFixture");
+  const name=reversed?"Hem":"Edge";
+  const raw=reversed?integratedRevealSource.replaceAll(".Edge",".Hem"):integratedRevealSource;
+  const library=reversed?reversedGeneratedPublicLibrary:integratedRevealLibrary;
+  return setupNative(raw,raw.indexOf("source:A."+name)+7,"A."+name,async({currentCompleted,doc,editor,panel,replies,rust,patches,savedPath})=>{
     const compiled=await currentCompleted(raw);
     const elements=compiled.document.elements;
     const evaluation=evaluationPayloadToResult(await rust.evaluate(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
     expect(evaluation.errors).toEqual([]);
-    const a= [...evaluation.computedGeometry.values()].find(row=>row.name==="Edge"&&row.kind==="offsetLine"&&row.start?.x===10)!;
-    const b= [...evaluation.computedGeometry.values()].find(row=>row.name==="Edge"&&row.kind==="offsetLine"&&row.start?.x===50)!;
+    const a= [...evaluation.computedGeometry.values()].find(row=>row.name==="Edge"&&row.kind==="offsetLine"&&row.start?.x===(reversed?20:10))!;
+    const b= [...evaluation.computedGeometry.values()].find(row=>row.name==="Edge"&&row.kind==="offsetLine"&&row.start?.x===(reversed?60:50))!;
     const generated=[...evaluation.computedGeometry.values()].find(row=>row.name==="LocalEdge"&&row.kind==="offsetLine")!;
     const tip=[...evaluation.computedGeometry.values()].find(row=>row.name==="Tip"&&row.kind==="point"&&row.x===90)!;
     expect([a?.elementId,b?.elementId,generated?.elementId,tip?.elementId].every(Boolean)).toBe(true);
@@ -446,16 +448,16 @@ const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end")=>{
       editor.selections=[editor.selection];
     };
     const witnesses=[
-      ["source:A.Edge",7,"::A.Edge",a.elementId],
-      ["from:A.Edge#start",5,"::A.Edge#start",a.elementId],
-      ["from:A.Edge#end",5,"::A.Edge#end",a.elementId],
-      ["from:B.Edge#start",5,"::B.Edge#start",b.elementId],
+      ["source:A."+name,7,"::A."+name,a.elementId],
+      ["from:A."+name+"#start",5,"::A."+name+"#start",a.elementId],
+      ["from:A."+name+"#end",5,"::A."+name+"#end",a.elementId],
+      ["from:B."+name+"#start",5,"::B."+name+"#start",b.elementId],
       ["source:Generated.LocalEdge",7,"::Generated.LocalEdge",generated.elementId],
       ["from:Generated.LocalEdge#start",5,"::Generated.LocalEdge#start",generated.elementId],
       ["from:Generated.LocalEdge#end",5,"::Generated.LocalEdge#end",generated.elementId],
       ["from:Tip",5,"Face::Tip",tip.elementId]
     ] as const;
-    for(const [token,offset,copy,id] of replaceSavedFor ? [] : witnesses){
+    for(const [token,offset,copy,id] of replaceSavedFor||interrupt ? [] : witnesses){
       caret(raw.lastIndexOf(token)+offset);
       const previous=replies().filter(message=>message.type==="canvasNavigationRequest").length;
       await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
@@ -486,12 +488,14 @@ const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end")=>{
     const railA=[...evaluation.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Rail"&&row.start.x===0)!;
     const railB=[...evaluation.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Rail"&&row.start.x===40)!;
     const rootTip=[...evaluation.computedGeometry.values()].find(row=>row.kind==="point"&&row.name==="Tip"&&row.x===1)!;
+    const hidden=[...evaluation.computedGeometry.values()].filter(row=>row.kind==="offsetLine"&&row.name==="Hidden");
+    if(reversed)expect(hidden).toHaveLength(2);
     const canvasCases=[
       [generated,"Generated.LocalEdge"],[generated,"Generated.LocalEdge#start"],[generated,"Generated.LocalEdge#end"],
-      [railA,"A.Rail"],[railB,"B.Rail#end"],[rootTip,"Face::Tip"],[tip,"Face::Tip"],[a,null],[b,null]
+      [railA,"A.Rail"],[railB,"B.Rail#end"],[rootTip,"Face::Tip"],[tip,"Face::Tip"],[a,"A."+name],[a,"A."+name+"#start"],[a,"A."+name+"#end"],[b,"B."+name],[b,"B."+name+"#start"],[b,"B."+name+"#end"],...hidden.map(row=>[row,null] as const)
     ] as const;
     for(const [index,[subject,copy]] of canvasCases.entries()){
-      if(replaceSavedFor && copy!==replaceSavedFor)continue;
+      if(replaceSavedFor && copy!==replaceSavedFor||interrupt&&copy!=="A.Edge#start")continue;
       expect(subject).toBeDefined();
       const owner=sourceOwnerForRuntimeElementId(compiled,subject.elementId)!;
       expect(owner).toBeDefined();
@@ -505,12 +509,11 @@ const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end")=>{
       if(copy===null){
         expect(proof.leaves).toEqual([]);
         const before=mocks.writeReferenceClipboard.mock.calls.length;
-        const opened=replies().filter(message=>message.type==="canvasReferenceCopyOpen").length;
         await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
-        expect(replies().filter(message=>message.type==="canvasReferenceCopyOpen")).toHaveLength(opened);
         expect(mocks.writeReferenceClipboard.mock.calls).toHaveLength(before);
         continue;
       }
+      if(subject===a||subject===b)expect(proof.leaves.map(item=>item.sourceText)).toEqual([(subject===a?"A.":"B.")+name,(subject===a?"A.":"B.")+name+"#start",(subject===a?"A.":"B.")+name+"#end"]);
       const leaf=proof.leaves.find(item=>item.sourceText===copy);
       expect(leaf).toBeDefined();
       if(subject===tip)expect(leaf).toMatchObject({exampleTailScope:true});
@@ -524,10 +527,12 @@ const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end")=>{
       expect(replies().slice(start)).toContainEqual(expect.objectContaining({
         type:"canvasReferenceCopyConfirm",requestId:open.requestId,generation,leafKey:leaf!.key
       }));
-      if(replaceSavedFor)writeFileSync(savedPath,integratedRevealLibrary.replace("dx:10","dx:20"));
+      if(replaceSavedFor)writeFileSync(savedPath,library.replace("dx:10","dx:20"));
+      if(interrupt==="cancel")await handle({...open,type:"canvasReferenceCopyCancel"});
+      if(interrupt==="selection")await handle({type:"canvasReferenceCopyProof",incarnationId:panel.incarnationId!,generation:generation+1,identity:null});
       await handle({...open,type:"canvasReferenceCopyConfirmed",leafKey:leaf!.key});
-      expect(mocks.writeReferenceClipboard.mock.calls.slice(before)).toEqual(replaceSavedFor?[]:[[copy]]);
-      if(replaceSavedFor)return {source:doc.getText(),raw,patches};
+      expect(mocks.writeReferenceClipboard.mock.calls.slice(before)).toEqual(replaceSavedFor||interrupt?[]:[[copy]]);
+      if(replaceSavedFor||interrupt)return {source:doc.getText(),raw,patches};
     }
     if(replaceSavedFor)throw Error("Missing saved Canvas copy case");
     // Output Preview uses the same fixture, actual registered command and
@@ -559,7 +564,7 @@ const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end")=>{
       await receiveOutput({type:"outputPreviewRevealResult",requestId:request.requestId,documentVersion:doc.version,status:"resolved",outputKey:revealed.outputKey});
     }
     return {source:doc.getText(),raw,patches};
-  },undefined,undefined,integratedRevealLibrary,undefined,{namespaceTransition:true});
+  },undefined,undefined,library,undefined,{namespaceTransition:true});
 };
 
 it("#2947 registered four operations share the same saved and generated fixture",withRegisteredHostProof(async()=>{
@@ -568,7 +573,57 @@ it("#2947 registered four operations share the same saved and generated fixture"
 }));
 
 // A detected change invalidates this Host's graph, so each race owns a fresh publication.
-it.each(["A.Rail","B.Rail#end"] as const)("#3070 rejects %s replaced after the Canvas confirmation request",async copy=>{
+it.each(["A.Rail","B.Rail#end","A.Edge#start"] as const)("#3070 rejects %s replaced after the Canvas confirmation request",async copy=>{
   const {source,raw,patches}=await runIntegratedFixture(copy);
   expect(source).toBe(raw);expect(patches).toEqual([]);
 });
+
+it("#3025 public alias and reversed endpoints are exact registered Canvas copy leaves",withRegisteredHostProof(async()=>{
+  const {source,raw,patches}=await runIntegratedFixture(undefined,true);
+  expect(source).toBe(raw);expect(patches).toEqual([]);
+}));
+
+it.each(["selection","cancel"] as const)("#3025 no clipboard after %s invalidates generated path confirmation",async interrupt=>{
+  const {source,raw,patches}=await runIntegratedFixture(undefined,false,interrupt);
+  expect(source).toBe(raw);expect(patches).toEqual([]);
+});
+
+it("#3025 imported generated public alias in a named Example uses its own static tail",withRegisteredHostProof(async()=>{
+  const {reversedGeneratedPublicLibrary}=await import("../../test/revealCopyIntegratedFixture");
+  const raw=['nui 1','import "./lib.nui" as lib','example {','namespace G {','namespace H {',
+    'instance A=lib::Panel(base:(0,0))','}','}','}'].join('\n');
+  await setupNative(raw,raw.indexOf('instance A')+9,'A',async({currentCompleted,doc,panel,replies,rust,patches})=>{
+    const compiled=await currentCompleted(raw);
+    const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+    expect(evaluation.errors).toEqual([]);
+    const edge=[...evaluation.computedGeometry.values()].find(row=>row.kind==='offsetLine'&&row.name==='Edge')!;
+    expect(edge).toMatchObject({start:{x:20,y:0},end:{x:10,y:0}});
+    const owner=sourceOwnerForRuntimeElementId(compiled,edge.elementId)!;
+    const publication=await vi.waitFor(()=>{
+      const found=replies().findLast(message=>message.type==='multiDocumentGraphPublication'&&message.status==='current'&&!!message.canvasRuntime&&!message.canvasRuntime.identityOnly);
+      if(found?.type!=='multiDocumentGraphPublication'||found.status!=='current'||!found.canvasRuntime)throw Error('Missing graph');
+      return found;
+    });
+    const hostDocumentUri=String(publication.graph.rootDocumentId),graphRevision=publication.graph.revision,sourceRevision=publication.graph.rootSource.sourceRevision;
+    const handle=messageHandlerFor(panel);
+    await handle({type:'rustEvaluationRequest',id:42,input:publication.canvasRuntime!.preparedRustEvaluation.input,canvasGraphIdentity:{documentVersion:doc.version,graphRevision,sourceRevision,hostDocumentUri}});
+    expect(replies()).toContainEqual(expect.objectContaining({type:'rustEvaluationResponse',id:42}));
+    mocks.activeTabInput=new mocks.TabInputWebview('nuinuiCAD.canvas');panel.active=true;
+    const generation=1;
+    await handle({type:'canvasReferenceCopyProof',generation,incarnationId:panel.incarnationId,identity:{generation,incarnationId:panel.incarnationId!,documentVersion:doc.version,hostDocumentUri,normalizedSource:raw,runtimeElementId:edge.elementId,
+      graph:{rootDocumentId:hostDocumentUri,graphRevision,sourceRevision,evaluationRequestId:42,sourceStatementId:owner.sourceStatementId,sourceDocumentId:owner.sourceDocumentId??hostDocumentUri,instancePath:owner.origin?.instancePath??[]}}});
+    const proof=replies().findLast(message=>message.type==='canvasReferenceCopyProofResult'&&message.generation===generation);
+    if(proof?.type!=='canvasReferenceCopyProofResult')throw Error('Missing proof');
+    expect(proof.leaves.map(leaf=>leaf.sourceText)).toEqual(['G::H::A.Hem','G::H::A.Hem#start','G::H::A.Hem#end']);
+    expect(proof.leaves.every(leaf=>leaf.exampleTailScope)).toBe(true);
+    const leaf=proof.leaves[1]!;
+    const before=mocks.writeReferenceClipboard.mock.calls.length,start=replies().length;
+    await commandHandlerFor('nuinuiCAD.copyCanvasReference')!();
+    const open=replies().slice(start).find(message=>message.type==='canvasReferenceCopyOpen');
+    if(open?.type!=='canvasReferenceCopyOpen')throw Error('Missing invocation');
+    await handle({...open,type:'canvasReferenceCopyLeaf',leafKey:leaf.key});
+    await handle({...open,type:'canvasReferenceCopyConfirmed',leafKey:leaf.key});
+    expect(mocks.writeReferenceClipboard.mock.calls.slice(before)).toEqual([[leaf.sourceText]]);
+    expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+  },undefined,undefined,reversedGeneratedPublicLibrary,undefined,{namespaceTransition:true});
+}));
