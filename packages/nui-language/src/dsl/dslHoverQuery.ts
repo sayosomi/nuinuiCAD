@@ -1,6 +1,7 @@
 import { dslCallAuthoringContextAt } from "./dslCallAuthoringContext";
 import { formatBuiltinFunctionSignatures, getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
-import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
+import type { ModuleDocumentation } from "./moduleDocumentation";
+import { languageModuleDefinitionForIdentity,moduleLanguageDocumentationAuthority } from "./moduleLanguageAuthority";
 import { qualifySemanticIdentity } from "../document/multiDocumentPrimitives";
 import { queryDslLocalArgumentUse } from "./dslLocalArgumentQueries";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
@@ -180,7 +181,8 @@ export const queryDslModuleExportDocumentationHoverTarget = ({
 };
 
 export const moduleDocumentationForHoverOccurrence = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, occurrence: DslSemanticOccurrence
+  source: SourceSnapshot, compiled: CompiledDslDocument, occurrence: DslSemanticOccurrence,
+  documentation=moduleLanguageDocumentationAuthority(compiled)
 ): ModuleDocumentation | null => {
   const analysis = compiled.moduleSemanticAnalysis;
   if (!analysis || occurrence.identity.kind !== "module" || occurrence.identity.target.kind !== "moduleExportSlot") return null;
@@ -189,21 +191,13 @@ export const moduleDocumentationForHoverOccurrence = (
   if (target.documentId !== undefined && (!context?.valid || !context.graph.valid ||
       context.graph.rootSource.normalizedSource !== source.normalizedSource ||
       (context.graph.rootSource.kind !== "root-current" || context.graph.rootSource.sourceRevision !== source.sourceRevision))) return null;
-  const definition = target.documentId !== undefined
-    ? context?.definitionFor(qualifySemanticIdentity(target.documentId, target.moduleStatementId))
-    : analysis.definitionsByStatementId.get(target.moduleStatementId);
+  const definition=languageModuleDefinitionForIdentity(compiled,target.moduleStatementId,
+    target.documentId!==undefined?qualifySemanticIdentity(target.documentId,target.moduleStatementId):undefined);
   if (!definition) return null;
   const exported = definition.exports.find(entry => entry.sourceSlot?.blockStatementId === target.statementId &&
     entry.sourceSlot.entryIndex === target.entryIndex);
   if (!exported?.sourceSlot) return null;
-  const metadata = target.documentId !== undefined
-    ? context?.moduleDocumentationFor(definition.identity)
-    : buildModuleDocumentationMetadata({
-        statements: compiled.statements, spans: compiled.spans,
-        definitionStatementIndex: definition.statementIndex, parameterIndexes: [], exports: [],
-        statementIdByStatementIndex: new Map([[exported.sourceSlot.blockStatementIndex, target.statementId]])
-      });
-  return documentationForModuleExportMetadata(metadata, exported);
+  return documentation.exported(definition,exported);
 };
 
 /** Computed record fields have static source hover, without materializing evaluation. */

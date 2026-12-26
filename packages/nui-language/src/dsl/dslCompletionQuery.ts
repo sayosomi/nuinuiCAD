@@ -74,16 +74,8 @@ import {
   type ModuleCompletionParameterMetadata
 } from "./moduleCompletionCandidates";
 import { geometryArrayDeclarationCompletionContextAt } from "./dslGeometryArrayCompletionContext";
-import {
-  buildModuleDocumentationIndex,
-  documentationForModuleDefinition,
-  documentationForModuleDefinitionMetadata,
-  documentationForModuleExport,
-  documentationForModuleExportMetadata,
-  documentationForModuleParameter,
-  documentationForModuleParameterMetadata,
-  type ModuleDocumentation
-} from "./moduleDocumentation";
+import type { ModuleDocumentation } from "./moduleDocumentation";
+import { languageModuleDefinitionForIdentity,languageModuleDefinitionForInstance,moduleLanguageDocumentationAuthority,exportIdentityForCandidate } from "./moduleLanguageAuthority";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
@@ -344,13 +336,7 @@ const currentModuleDefinitionParametersAt = (
   const instance = statement?.kind === "moduleInstance" && statementId
     ? compiled.moduleSemanticAnalysis?.instancesByStatementId.get(statementId)
     : undefined;
-  const semanticDefinition = instance?.callee?.definition ??
-    (instance?.callee?.definitionIdentity
-      ? compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
-      : undefined) ??
-    (instance?.callee
-      ? compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(instance.callee.definitionStatementId)
-      : undefined);
+  const semanticDefinition = languageModuleDefinitionForInstance(compiled,instance);
   if (semanticDefinition) {
     return semanticDefinition.parameters.map((parameter) => ({
       name: parameter.name,
@@ -2301,41 +2287,17 @@ const attachModuleDocumentation = (
     context.kind !== "moduleQualifiedMember" && !authoredModuleMember
   ) return candidates;
 
-  const documentationIndex = buildModuleDocumentationIndex({
-    statements: compiled.statements,
-    spans: compiled.spans,
-    semanticAnalysis: analysis
-  });
+  const documentation = moduleLanguageDocumentationAuthority(compiled);
   const withDocumentation = (
     candidate: DslCompletionCandidate,
-    documentation: ModuleDocumentation | null
-  ): DslCompletionCandidate => documentation
-    ? { ...candidate, documentation }
-    : candidate;
-
-  const importedDefinitionForIdentity = (identity: string) => {
-    const runtime = compiled.moduleRuntimeContext;
-    if (!runtime?.valid) return null;
-    for (const document of runtime.documentsById.values()) {
-      const definition = document.moduleSemanticAnalysis.definitionsByQualifiedIdentity?.get(identity);
-      if (!definition || !definition.identity) continue;
-      return {
-        definition,
-        metadata: runtime.moduleDocumentationFor(definition.identity)
-      };
-    }
-    return null;
-  };
+    value: ModuleDocumentation | null
+  ): DslCompletionCandidate => value ? { ...candidate, documentation: value } : candidate;
 
   if (context.kind === "moduleCallee") {
     return candidates.map((candidate) => {
       if (candidate.kind !== "module" || !candidate.identity) return candidate;
-      const definition = analysis.definitionsByStatementId.get(candidate.identity);
-      if (definition) return withDocumentation(candidate, documentationForModuleDefinition(documentationIndex, definition));
-      const imported = importedDefinitionForIdentity(candidate.identity);
-      return imported
-        ? withDocumentation(candidate, documentationForModuleDefinitionMetadata(imported.metadata))
-        : candidate;
+      const definition = documentation.candidateDefinition(candidate.identity);
+      return definition ? withDocumentation(candidate,documentation.definition(definition)) : candidate;
     });
   }
 
@@ -2346,22 +2308,8 @@ const attachModuleDocumentation = (
       if (candidate.kind !== "argumentName") return candidate;
       const parameter = parameters.find((entry) => entry.name === candidate.label);
       if (!parameter) return candidate;
-      const imported = Boolean(
-        parameter.definitionIdentity &&
-        compiled.moduleRuntimeContext &&
-        parameter.definitionIdentity.documentId !== compiled.moduleRuntimeContext.rootDocumentId
-      );
-      const localDocumentation = imported
-        ? null
-        : documentationForModuleParameter(documentationIndex, parameter);
-      if (localDocumentation) return withDocumentation(candidate, localDocumentation);
-      const importedDocumentation = compiled.moduleRuntimeContext
-        ? documentationForModuleParameterMetadata(
-            compiled.moduleRuntimeContext.moduleDocumentationFor(parameter.definitionIdentity),
-            parameter
-          )
-        : null;
-      return withDocumentation(candidate, importedDocumentation);
+      const definition=languageModuleDefinitionForIdentity(compiled,parameter.definitionStatementId,parameter.definitionIdentity);
+      return definition?withDocumentation(candidate,documentation.parameter(definition,parameter)):candidate;
     });
   }
 
@@ -2376,37 +2324,15 @@ const attachModuleDocumentation = (
   );
   if (qualifier.kind !== "resolved" || qualifier.declaration.kind !== "moduleInstance") return candidates;
   const instance = analysis.instancesByStatementId.get(qualifier.declaration.statementId);
-  const definition = instance?.callee?.definition ??
-    (instance?.callee?.definitionIdentity
-      ? compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
-      : undefined) ??
-    (instance?.callee
-      ? analysis.definitionsByStatementId.get(instance.callee.definitionStatementId)
-      : undefined);
+  const definition = languageModuleDefinitionForInstance(compiled,instance);
   if (!definition) return candidates;
-  const importedDocumentation = compiled.moduleRuntimeContext?.valid
-    ? instance?.callee?.documentation ?? (
-        definition.identity
-          ? compiled.moduleRuntimeContext.moduleDocumentationFor(definition.identity)
-          : undefined
-      )
-    : undefined;
 
   return candidates.map((candidate) => {
-    if (candidate.kind !== "binding" && candidate.kind !== "geometry") return candidate;
-    const exported = definition.exports.find((entry) => entry.name === candidate.label);
+    if (candidate.kind !== "binding" && candidate.kind !== "geometry" && candidate.kind !== "record") return candidate;
+    const exported = definition.exports.find((entry) => entry.name === candidate.label &&
+      candidate.identity===exportIdentityForCandidate(compiled,definition,entry));
     if (!exported) return candidate;
-    const imported = Boolean(
-      definition.identity &&
-      compiled.moduleRuntimeContext &&
-      definition.identity.documentId !== compiled.moduleRuntimeContext.rootDocumentId
-    );
-    const localDocumentation = imported
-      ? null
-      : documentationForModuleExport(documentationIndex, exported);
-    return localDocumentation
-      ? withDocumentation(candidate, localDocumentation)
-      : withDocumentation(candidate, documentationForModuleExportMetadata(importedDocumentation, exported));
+    return withDocumentation(candidate,documentation.exported(definition,exported));
   });
 };
 
