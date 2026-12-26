@@ -54,6 +54,7 @@ const witnesses = {
   revealDerived: ["src/dsl/dslCanvasRevealRuntime.test.ts", "#2951 reveals the exact owner of an arc center or Bezier intermediate without requiring a hit"],
   mirror: ["src/components/DrawingCanvas.test.ts", "#2558 selects the same display-only owner from either disconnected mirror stroke"],
   mirrorOverlap: ["src/components/DrawingCanvas.test.ts", "#2558 reuses normal overlapping line choices and refuses zero-width and hidden mirrors"],
+  mirrorReveal: ["vscode-extension/src/extensionMutation.test.ts", "#2611 nested Module reveal"],
   mirrorHost: ["vscode-extension/src/extensionMutation.test.ts", "#2558 real Canvas mirror click reaches registered F12"],
   hiddenPointDrag: ["src/vscode/VSCodeDrawingCanvas.test.tsx", "#2401 hidden ordinary points admit only the eligible root drag"],
   hiddenPointGesture: ["src/components/DrawingCanvas.test.ts", "#2401 drags a proved point with ordinary point display off"],
@@ -149,7 +150,7 @@ const extraRows={
     overlap:verify(4,"Mirror navigation has its own identity.","mirrorOverlap"),
     hover:verify(5,"Named mirror navigation in an overlap is not an ordinary source line; a lone mirror label still obeys Geometry Names.","mirrorModifierHover"),
     pick:na("Mirror preview is not a typed Pick geometry operand."),
-    reveal:verify(7,"When Source resolution is proved, apply the existing navigation identity; #2611 owns Source resolution.","mirrorHost")
+    reveal:verify(7,"Apply only the exact same-document mirror owner; ambiguous or external commands cannot change this Canvas.","mirrorReveal")
   },
   fillOnly:{
     hit:verify(2,"Use actual eligible painted interior and paint rank.","fill"),
