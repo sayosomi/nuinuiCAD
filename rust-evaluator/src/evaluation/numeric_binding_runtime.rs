@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::errors::geometry_error;
@@ -476,10 +477,9 @@ fn owns_geometry_carry_property(
                 | "endPoint.x"
                 | "endPoint.y"
         ),
-        (
-            GeometryInterfaceType::Line | GeometryInterfaceType::Path,
-            Some("start" | "end" | "center"),
-        ) => matches!(property, "x" | "y"),
+        (GeometryInterfaceType::Line | GeometryInterfaceType::Path, Some("start" | "end")) => {
+            matches!(property, "x" | "y")
+        }
         _ => false,
     };
     if !supported {
@@ -510,7 +510,14 @@ fn owns_geometry_carry_property(
             return false;
         };
         inside_loop |= parent_id == owner_id;
-        owns_scope |= Some(parent_id) == owner_parent;
+        if Some(parent_id) == owner_parent {
+            if element_type(parent) == Some("conditionalGroup")
+                && owner_element.get("conditionalBranch") != element.get("conditionalBranch")
+            {
+                return false;
+            }
+            owns_scope = true;
+        }
         match element_type(parent) {
             Some("forGroup" | "group" | "conditionalGroup") => element = parent,
             Some("moduleInstance") => {
@@ -520,6 +527,52 @@ fn owns_geometry_carry_property(
         }
     }
     inside_loop || ((owner_parent.is_none() || owns_scope) && consumer_order > owner.exit)
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GeometryCarryPropertyRead {
+    element_id: String,
+    parameter_key: String,
+    start: usize,
+    end: usize,
+    binding_id: String,
+    element_name: String,
+    property: String,
+    point_key: Option<String>,
+}
+
+fn geometry_carry_reads(
+    payload: Option<&Value>,
+) -> Result<HashSet<GeometryCarryPropertyRead>, String> {
+    let Some(payload) = payload else {
+        return Ok(HashSet::new());
+    };
+    let rows: Vec<GeometryCarryPropertyRead> = serde_json::from_value(payload.clone())
+        .map_err(|_| payload_error("invalid compiled geometry carry property receipts"))?;
+    let mut reads = HashSet::new();
+    let mut sites = HashSet::new();
+    for row in rows {
+        if row.element_id.is_empty()
+            || row.parameter_key.is_empty()
+            || row.binding_id.is_empty()
+            || row.element_name.is_empty()
+            || row.property.is_empty()
+            || row.end <= row.start
+            || !sites.insert((
+                row.element_id.clone(),
+                row.parameter_key.clone(),
+                row.start,
+                row.end,
+            ))
+            || !reads.insert(row)
+        {
+            return Err(payload_error(
+                "invalid or duplicate compiled geometry carry property receipt",
+            ));
+        }
+    }
+    Ok(reads)
 }
 
 struct RecordIterationAdmission<'a> {
@@ -558,15 +611,21 @@ fn has_unowned_nested_ordered_loop(
     })
 }
 
+struct GeometryBindingAdmission<'a, 'source> {
+    iterations: &'a HashMap<&'source str, (String, &'source str)>,
+    carries: &'a HashMap<&'source str, GeometryCarryOwner<'source>>,
+    reads: &'a HashSet<GeometryCarryPropertyRead>,
+}
+
 fn validate_typed_expression_runtime_targets(
     expression: &TypedScalarExpression,
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
-    consumer_id: &str,
-    geometry_iteration_by_owner: &HashMap<&str, (String, &str)>,
+    consumer: (&str, &str),
     record_iteration: &RecordIterationAdmission<'_>,
-    geometry_carries: &HashMap<&str, GeometryCarryOwner<'_>>,
+    geometry: &GeometryBindingAdmission<'_, '_>,
 ) -> Result<(), String> {
+    let (consumer_id, parameter_key) = consumer;
     let mut pending = vec![(expression, Vec::<&str>::new())];
     let mut declared_local_binding_ids = HashSet::new();
     while let Some((node, local_binding_ids)) = pending.pop() {
@@ -626,6 +685,8 @@ fn validate_typed_expression_runtime_targets(
                 }
             }
             TypedScalarExpression::GeometryProperty {
+                span,
+                element_name,
                 element_id,
                 geometry_value_binder_id,
                 geometry_carry,
@@ -653,14 +714,23 @@ fn validate_typed_expression_runtime_targets(
                         || for_group_index.is_some()
                         || geometry_collection_property_argument.is_some()
                         || !(if *geometry_carry {
-                            owns_geometry_carry_property(
+                            geometry.reads.contains(&GeometryCarryPropertyRead {
+                                element_id: consumer_id.to_owned(),
+                                parameter_key: parameter_key.to_owned(),
+                                start: span.start,
+                                end: span.end,
+                                binding_id: binder_id.to_owned(),
+                                element_name: element_name.clone(),
+                                property: property.clone(),
+                                point_key: geometry_value_point_key.clone(),
+                            }) && owns_geometry_carry_property(
                                 consumer_id,
                                 binder_id,
                                 property,
                                 geometry_value_point_key.as_deref(),
                                 elements_by_id,
                                 record_iteration.versions,
-                                geometry_carries,
+                                geometry.carries,
                             )
                         } else {
                             owns_geometry_iteration_property(
@@ -668,7 +738,7 @@ fn validate_typed_expression_runtime_targets(
                                 binder_id,
                                 property,
                                 elements_by_id,
-                                geometry_iteration_by_owner,
+                                geometry.iterations,
                             )
                         })
                     {
@@ -832,6 +902,7 @@ fn validate_numeric_bindings_payload(
         valid_binding_ids,
         &HashMap::new(),
         None,
+        None,
     )
 }
 
@@ -841,6 +912,7 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
     valid_binding_ids: &HashSet<&str>,
     geometry_iteration_by_owner: &HashMap<&str, (String, &str)>,
     binding_versions: Option<&ValidatedBindingVersions>,
+    carry_read_payload: Option<&Value>,
 ) -> Result<Vec<ValidatedNumericBinding>, String> {
     let mut record_iteration_fields = HashMap::new();
     if let Some(versions) = binding_versions {
@@ -887,9 +959,15 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
         fields: record_iteration_fields,
         versions: binding_versions,
     };
+    let carry_reads = geometry_carry_reads(carry_read_payload)?;
     let geometry_carries = binding_versions
         .map(|versions| geometry_carry_owners(versions, elements_by_id))
         .unwrap_or_default();
+    let geometry = GeometryBindingAdmission {
+        iterations: geometry_iteration_by_owner,
+        carries: &geometry_carries,
+        reads: &carry_reads,
+    };
     let array = payload
         .as_array()
         .ok_or_else(|| payload_error("numericBindings must be an array"))?;
@@ -950,10 +1028,9 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
                 typed_expression,
                 elements_by_id,
                 valid_binding_ids,
-                element_id.as_str(),
-                geometry_iteration_by_owner,
+                (element_id.as_str(), parameter_key.as_str()),
                 &record_iteration,
-                &geometry_carries,
+                &geometry,
             )?;
         }
         let element = elements_by_id

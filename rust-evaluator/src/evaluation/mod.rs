@@ -950,6 +950,10 @@ fn decode_numeric_bindings(
         &valid_binding_ids,
         &geometry_iteration_by_owner,
         binding_versions,
+        input
+            .scalar_expression_payload
+            .as_ref()
+            .and_then(|value| value.get("geometryCarryPropertyReads")),
     )
     .map(Some)
     .map_err(|message| EvaluationCommandError {

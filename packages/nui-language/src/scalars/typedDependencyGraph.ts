@@ -184,6 +184,19 @@ export type TypedTransformationDependencyPlan = {
  * incoming state; phase endpoints are distinct execution demands. */
 export type ModuleCarryCollectionAccess={valueId:string;kind:string;ordinal:number};
 export type ModuleCarryPhase = {bindingId:BindingId;ownerElementId:ElementId;instanceId:ElementId;accessEndpointId:string;initializerEndpointId:string;nextEndpointId:string;collectionAccess?:ModuleCarryCollectionAccess};
+/** Exact authored occurrence already resolved by the scalar compiler.
+ * Runtime uses this for carry reads because pure namespaces have no drawable
+ * parent and must not be recovered from names or geometric containment. */
+export type GeometryCarryPropertyRead = {
+  elementId: ElementId;
+  parameterKey: string;
+  start: number;
+  end: number;
+  bindingId: BindingId;
+  elementName: string;
+  property: string;
+  pointKey?: string;
+};
 export type TypedDependencyGraph = {
   edges: readonly TypedDependencyEdge[];
   directByEndpointId: ReadonlyMap<string, readonly TypedDependencyEdge[]>;
@@ -205,6 +218,7 @@ export type TypedDependencyGraph = {
   /** Direct call ownership supplied by scalar lowering (not inferred from
    * runtime binding ID syntax, and not the transitive edit-impact membership). */
   readonly moduleBindingOwnerById?: ReadonlyMap<BindingId, ElementId>;
+  readonly geometryCarryPropertyReads?: readonly GeometryCarryPropertyRead[];
   readonly temporalCarryDemandEdges?: readonly TypedDependencyEdge[];
   readonly moduleCarryPhases?:readonly ModuleCarryPhase[];
 };
@@ -2019,6 +2033,7 @@ export const buildTypedDependencyGraph = ({
       });
     }
   }
+  const geometryCarryPropertyReads: GeometryCarryPropertyRead[] = [];
   if (bindingAnalysis) for (const { elementId, source, namespace: key, materialized } of numericOccurrences.values()) {
     const statementIndex = elementStatementIndex.get(elementId) ?? 0;
     // Module lowering has already projected field/property occurrences into
@@ -2044,6 +2059,11 @@ export const buildTypedDependencyGraph = ({
       }, key);
     }
     if (source.typedExpression) for (const reference of geometryPropertiesIn(source.typedExpression)) {
+      if (reference.geometryCarryBindingId && reference.elementName) geometryCarryPropertyReads.push({
+        elementId, parameterKey: source.parameterKey, start: reference.span.start, end: reference.span.end,
+        bindingId: reference.geometryCarryBindingId, elementName: reference.elementName, property: reference.property,
+        ...(reference.geometryCarryPointKey ? { pointKey: reference.geometryCarryPointKey } : {})
+      });
       const reader=elementEndpoint(elementsById,elementId,statementIndex);
       if (addIndexedInputOwnerDependency(reader, reference, key)||deferIndexedGeometryOwner(reader,reference,key)) continue;
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
@@ -3809,6 +3829,7 @@ export const buildTypedDependencyGraph = ({
     Object.defineProperty(result, "scalarCollectionOccurrences", { value: scalarCollectionsById });
   if(moduleOccurrenceOwnedEndpoints.size)
     Object.defineProperty(result,"moduleOccurrenceOwnedEndpoints",{value:moduleOccurrenceOwnedEndpoints});
+  if(geometryCarryPropertyReads.length)Object.defineProperty(result,"geometryCarryPropertyReads",{value:geometryCarryPropertyReads});
   if(temporalEdges.length)Object.defineProperty(result,"temporalCarryDemandEdges",{value:temporalEdges});
   if(moduleCarryPhases.length)Object.defineProperty(result,"moduleCarryPhases",{value:moduleCarryPhases});
   if(moduleBindingOwnerById?.size)
