@@ -13,6 +13,8 @@ const body=(expression:string, optional="1")=>[
   "const I:number=1",
   "const J:number=0",
   "const Values:number[]=[7,8]",
+  "point Start=coordinate(x:0,y:0)",
+  "point End=coordinate(x:1,y:0)",
   "const Items:Pack[]=[Pack(xs:[2,3],ys:[10,11]),Pack(xs:[7,8],ys:[20,21])]",
   `point Result=coordinate(x:${expression},y:100)`
 ];
@@ -32,6 +34,8 @@ describe("#3120 typed Record array member's owned array field",()=>{
   ["Items[0].xs[1]",3,"1"],
   ["Items[I].xs[J+1]",8,"1"],
   ["Items[J].ys[I]",11,"1"],
+  ["Items[distance(Start,End)].xs[1]",8,"1"],
+  ["Items[match Optional {none=>0 some Bound=>distance(Start,End)+Bound-1}].xs[1]",8,"1"],
   ["Items[I].xs[1]+Items[J].ys[1]",19,"1"],
   ["Items[I].xs[1]+Items[J].xs[1]",11,"1"],
   ["if (true) {Items[I].xs[1]} else {Items[99].ys[6]}",8,"1"],
@@ -55,6 +59,15 @@ describe("#3120 typed Record array member's owned array field",()=>{
   }
  },60000);
  for(const scope of ["Root","Example","Module"]) {
+  it(`${scope}: measurement ordinal of a scalar Record field uses the same resolver`,async()=>{
+   const lines=["point Start=coordinate(x:0,y:0)","point End=coordinate(x:1,y:0)",
+    "const Items:Packet[]=[Packet(value:3),Packet(value:8)]","point Result=coordinate(x:Items[distance(Start,End)].value,y:100)"];
+   const f=fixtureFromSource(["nui 1","record Packet(value:number)",...(scope==="Root"?lines:[scope==="Example"?"example {":"module Pattern(){",...lines,"}",...(scope==="Module"?["instance One=Pattern()"]:[])])].join("\n"),true,true),options=optionsFor(f);
+   for(const payload of [evaluateElementsReferencePayload(f.elements,options),await rust.evaluate(f.elements,options)]){
+    expect(payload.errors).toEqual([]);
+    expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([8]);
+   }
+  },60000);
   it(`${scope}: record contents selection retains each iteration's local index`,async()=>{
    const lines=body("Items[I].xs[1]").slice(0,-1);
    lines.push("for i in range(min:0,max:1,step:1){"," point Result=coordinate(x:Items[i].xs[1],y:100+i)","}");

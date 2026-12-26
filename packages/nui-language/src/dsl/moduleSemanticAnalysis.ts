@@ -3209,10 +3209,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     return declarations;
   };
-  // All authored geometry ordinals use the same typed scalar, property and
+  // All authored geometry and Record ordinals use the same typed scalar, property and
   // builtin-argument resolver. The property and measurement grammar paths
   // supply the scope of their consumer, never a separate reference scan.
-  const analyzeGeometryOrdinal = (
+  const analyzeAuthoredOrdinal = (
     statementIndex: number,
     ownerIndex: number | null,
     raw: string,
@@ -3273,7 +3273,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
     const analyzeGeometryIndex = (raw: string, indexSpan: DslSpan) =>
-      analyzeGeometryOrdinal(statementIndex, ownerIndex, raw, indexSpan, options);
+      analyzeAuthoredOrdinal(statementIndex, ownerIndex, raw, indexSpan, options);
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const statement = statements[statementIndex];
     const requiresTypedPresentEndpoint = options.requirePresentTypedSource === true ||
@@ -6601,7 +6601,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? (() => {
             const indexSpan = reference.occurrenceIndexSpan ?? reference.occurrenceIndex.span;
             const source = input.logicalTextByStatementIndex?.get(statementIndex);
-            return analyzeGeometryOrdinal(statementIndex, ownerIndex, source?.slice(indexSpan.start, indexSpan.end) ?? "", indexSpan, {
+            return analyzeAuthoredOrdinal(statementIndex, ownerIndex, source?.slice(indexSpan.start, indexSpan.end) ?? "", indexSpan, {
               scalarResolver: candidate => resolveIndexedScalar(statementIndex, ownerIndex, reference.scalarMatchBinders ?? [], candidate),
               geometryPropertyResolver: candidate => resolveGeometryProperty(statementIndex, ownerIndex, {
                 ...candidate, scalarMatchBinders: [...(reference.scalarMatchBinders ?? []), ...(candidate.scalarMatchBinders ?? [])]
@@ -7194,18 +7194,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const requiredElement = dslRequiredValueTypeOf(valueType?.elementType);
       const element = requiredElement?.kind === "record" ? requiredElement : null;
       const indexSource = input.logicalTextByStatementIndex?.get(statementIndex) ?? trimmed;
-      const indexSemantic = analyzeExpression(
-        statementIndex,
-        ownerIndex,
-        indexSource.slice(node.index.span.start, node.index.span.end),
-        node.index.span,
-        { kind: "number" },
-        reference => resolveIndexedScalar(statementIndex, ownerIndex, localBindings, reference),
-        undefined,
-        reference => resolveGeometryProperty(statementIndex, ownerIndex, {
-          ...reference, scalarMatchBinders: [...localBindings, ...(reference.scalarMatchBinders ?? [])]
-        }),
-        undefined
+      const indexSemantic = analyzeAuthoredOrdinal(
+        statementIndex, ownerIndex,
+        indexSource.slice(node.index.span.start, node.index.span.end), node.index.span, {
+          scalarResolver: reference => resolveIndexedScalar(statementIndex, ownerIndex, localBindings, reference),
+          geometryPropertyResolver: reference => resolveGeometryProperty(statementIndex, ownerIndex, {
+            ...reference, scalarMatchBinders: [...localBindings, ...(reference.scalarMatchBinders ?? [])]
+          })
+        }
       );
       if (!collectionAnalysis || !element || element.identity !== expectedTypeIdentity || !indexSemantic || indexSemantic.type?.kind !== "number") {
         return invalid("invalid", `collection「${base}」の element 型が expected record 型と一致しません。`, baseSpan, [], { key: "diagnostic.module-record-invalid-reference", parameters: { name: base } });
