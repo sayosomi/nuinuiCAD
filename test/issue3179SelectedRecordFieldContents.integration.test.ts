@@ -97,4 +97,13 @@ describe("#3179 selected Record field contents",()=>{
    }
  });
 
+ for(const scope of ["root","example","module"] as const) it(`nested nominal array field path ${scope}`,async()=>{
+   const body=["const K:number?=7","const P:Pack=Pack(xs:[10,20])","const Q:Pack=Pack(xs:[1,2,3])","const Items:Outer[]=match K {none=>[Outer(inner:Q)] some N=>[Outer(inner:P)]}","const I:number=0","const J:number=1","const Selected:Outer=Items[I]","const Alias:Outer=Selected","point Result=coordinate(x:0,y:Alias.inner.xs[J])","point Length=coordinate(x:Alias.inner.xs.length,y:0)"];
+   const src=["nui 1","record Pack(xs:number[])","record Outer(inner:Pack)",...(scope==="root"?body:[scope==="example"?"example {":"module Scan(){",...body,"}",...(scope==="module"?["instance One=Scan()"]:[])])].join("\n");
+   const f=fixtureFromSource(src,true,true),opts=optionsFor(f);
+   for(const value of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+     expect(value.errors).toEqual([]);expect(value.computedGeometry.flatMap(g=>g.kind==="point"?[[g.x,g.y]]:[])).toEqual([[0,20],[2,0]]);
+   }
+ });
+
 });
