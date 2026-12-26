@@ -87,9 +87,9 @@ import type { LastGoodDslDocument } from "./document/canonicalDocument";
 import {
   nuiDiagnosticsForState,
   toNuiDiagnostic,
-  type NuiDiagnostic,
-  type NuiDiagnosticRange
+  type NuiDiagnostic
 } from "./nuiDiagnostics";
+import { sameNuiDiagnosticFingerprint, type NuiDiagnosticFingerprint } from "./nuiDiagnosticFingerprint";
 import { registerNuiLanguageSessionDocument } from "./internal/nuiLanguageSessionDocument";
 
 const normalizedSourceFor = (sourceText: string): string => sourceText.replace(/\r\n/g, "\n");
@@ -108,11 +108,7 @@ export type NuiSourceValueStepResult = {
   backward: DslSourceValueStepPlan | null;
 };
 
-export type NuiQuickFixInput = {
-  source: "nuinuiCAD";
-  code: string;
-  range: NuiDiagnosticRange;
-};
+export type NuiQuickFixInput = NuiDiagnosticFingerprint;
 
 export type NuiQuickFixDiagnosticFingerprint = NuiQuickFixInput;
 
@@ -165,21 +161,6 @@ const exactSourceFor = (sourceText: string, sourceRevision: number): SourceSnaps
   normalizedSource: normalizedSourceFor(sourceText),
   sourceRevision
 });
-
-const samePosition = (
-  left: { line: number; character: number },
-  right: { line: number; character: number }
-): boolean => left.line === right.line && left.character === right.character;
-
-const sameRange = (
-  left: NuiDiagnosticRange,
-  right: NuiDiagnosticRange
-): boolean => samePosition(left.start, right.start) && samePosition(left.end, right.end);
-
-const sameFingerprint = (
-  left: NuiQuickFixInput,
-  right: NuiDiagnostic
-): boolean => right.source === left.source && right.code === left.code && sameRange(left.range, right.range);
 
 const dslDiagnosticsFor = (compiled: CompiledDslDocument): readonly DslDiagnostic[] => [
   ...compiled.diagnostics,
@@ -550,12 +531,12 @@ export class NuiLanguageSession {
     if (!semantic) return [];
 
     const projectedDiagnostics = this.diagnostics();
-    const target = projectedDiagnostics.find((diagnostic) => sameFingerprint(input, diagnostic));
+    const target = projectedDiagnostics.find((diagnostic) => sameNuiDiagnosticFingerprint(input, diagnostic));
     if (!target) return [];
 
     const rawDiagnostic = dslDiagnosticsFor(semantic.compiled).find((diagnostic) => {
       const projected = toNuiDiagnostic(rawSourceText, diagnostic);
-      return projected ? sameFingerprint(input, projected) : false;
+      return projected ? sameNuiDiagnosticFingerprint(input, projected) : false;
     });
     if (!rawDiagnostic) return [];
 
@@ -589,7 +570,7 @@ export class NuiLanguageSession {
       );
       for (const [index, diagnostic] of semantic.compiled.diagnostics.entries()) {
         const projected = toNuiDiagnostic(rawSourceText, diagnostic);
-        if (!projected || !sameFingerprint(input, projected)) continue;
+        if (!projected || !sameNuiDiagnosticFingerprint(input, projected)) continue;
         for (const descriptor of descriptorsByDiagnostic[index] ?? []) {
           plans.push({
             kind: "typed-variable",

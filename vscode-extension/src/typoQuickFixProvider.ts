@@ -1,11 +1,12 @@
 import * as vscode from "vscode";
 import {
   isDslTypoSuggestionDiagnosticCode,
+  nuiDiagnosticFingerprintFor, sameNuiDiagnosticFingerprint, nuiDiagnosticFingerprintKey, nuiDiagnosticRangesIntersect,
+  type NuiDiagnosticFingerprint,
   type DslTypoSuggestionDiagnosticCode,
   type NuiLanguageSession,
   type NuiQuickFixPlan
 } from "@nuinuicad/nui-language";
-import { type CompilerDiagnostic, type CompilerDiagnosticRange } from "./compilerDiagnostics";
 import { createTranslator, resolveLocale } from "./localization";
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
@@ -19,11 +20,7 @@ export const nuiTypoQuickFixSelector: vscode.DocumentSelector = {
 export const NUI_TYPO_QUICK_FIX_APPLY_COMMAND = "nuinuiCAD.applyTypoQuickFix";
 const SEARCH = "search-typo-corrections";
 
-type Fingerprint = {
-  source: "nuinuiCAD";
-  code: DslTypoSuggestionDiagnosticCode;
-  range: CompilerDiagnosticRange;
-};
+type Fingerprint = NuiDiagnosticFingerprint<DslTypoSuggestionDiagnosticCode>;
 
 type SearchPayload = {
   kind: typeof SEARCH;
@@ -40,26 +37,10 @@ type SearchPayload = {
 
 export type NuiTypoQuickFixSessionFor = (document: vscode.TextDocument) => NuiLanguageSession;
 type TypoPlan = Extract<NuiQuickFixPlan, { kind: "typo-suggestion" }>;
-type Position = { line: number; character: number };
-
-const comparePosition = (a: Position, b: Position) => a.line - b.line || a.character - b.character;
-const sameRange = (a: CompilerDiagnosticRange, b: CompilerDiagnosticRange) =>
-  comparePosition(a.start, b.start) === 0 && comparePosition(a.end, b.end) === 0;
-const intersects = (a: CompilerDiagnosticRange, b: CompilerDiagnosticRange) =>
-  comparePosition(a.start, b.end) <= 0 && comparePosition(b.start, a.end) <= 0;
-
 const supported = (document: vscode.TextDocument) =>
   document.uri.scheme === "file" && document.fileName.endsWith(".nui");
-const sameDiagnostic = (expected: Fingerprint, actual: { source?: string; code?: unknown; range: CompilerDiagnosticRange }) =>
-  actual.source === expected.source && actual.code === expected.code && sameRange(actual.range, expected.range);
-const fingerprintFor = (d: CompilerDiagnostic): Fingerprint | undefined =>
-  d.source === "nuinuiCAD" && typeof d.code === "string" && isDslTypoSuggestionDiagnosticCode(d.code)
-    ? { source: d.source, code: d.code, range: d.range }
-    : undefined;
-
-const fingerprintKey = ({ source, code, range }: Fingerprint) =>
-  JSON.stringify([source, code, range.start.line, range.start.character, range.end.line, range.end.character]);
-
+const fingerprintFor = (value:unknown):Fingerprint|undefined =>
+  nuiDiagnosticFingerprintFor(value,isDslTypoSuggestionDiagnosticCode);
 const identities = new WeakMap<object, number>();
 let nextIdentity = 0;
 const identityOf = (owner: object): number => {
@@ -84,7 +65,7 @@ export const createNuiTypoQuickFixProvider = (
 
     const candidates = context.diagnostics.filter(d =>
       d.source === "nuinuiCAD" && typeof d.code === "string" && isDslTypoSuggestionDiagnosticCode(d.code) &&
-      (!range || intersects(range, d.range)));
+      (!range || nuiDiagnosticRangesIntersect(range, d.range)));
     if (!candidates.length) return [];
 
     const uri = document.uri.toString();
@@ -102,13 +83,13 @@ export const createNuiTypoQuickFixProvider = (
     const seen = new Set<vscode.Diagnostic>();
     for (const diagnostic of session.diagnostics()) {
       const fingerprint = fingerprintFor(diagnostic);
-      const target = fingerprint && candidates.find(d => sameDiagnostic(fingerprint, d));
+      const target = fingerprint && candidates.find(d => sameNuiDiagnosticFingerprint(fingerprint, d));
       if (!fingerprint || !target || seen.has(target)) continue;
       seen.add(target);
       const payload: SearchPayload = {
         kind: SEARCH, uri, documentVersion, rawSource, sourceRevision,
         documentIdentity: identityOf(document), sessionIdentity: identityOf(session), compilationIdentity,
-        targetDiagnostic: fingerprint, targetKey: fingerprintKey(fingerprint)
+        targetDiagnostic: fingerprint, targetKey: nuiDiagnosticFingerprintKey(fingerprint)
       };
       const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
       action.diagnostics = [target];
@@ -121,24 +102,14 @@ export const createNuiTypoQuickFixProvider = (
 });
 
 const isIndex = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
-const isPosition = (value: unknown): value is Position => {
-  if (!value || typeof value !== "object") return false;
-  const p = value as Partial<Position>;
-  return isIndex(p.line) && isIndex(p.character);
-};
-const isFingerprint = (value: unknown): value is Fingerprint => {
-  if (!value || typeof value !== "object") return false;
-  const d = value as Partial<Fingerprint>;
-  return d.source === "nuinuiCAD" && typeof d.code === "string" && isDslTypoSuggestionDiagnosticCode(d.code) &&
-    isPosition(d.range?.start) && isPosition(d.range?.end) && comparePosition(d.range.start, d.range.end) <= 0;
-};
+const isFingerprint = (value:unknown):value is Fingerprint => !!fingerprintFor(value);
 const isSearchPayload = (value: unknown): value is SearchPayload => {
   if (!value || typeof value !== "object") return false;
   const p = value as Partial<SearchPayload>;
   return p.kind === SEARCH && typeof p.uri === "string" && typeof p.rawSource === "string" &&
     isIndex(p.documentVersion) && isIndex(p.sourceRevision) && isIndex(p.documentIdentity) &&
     isIndex(p.sessionIdentity) && isIndex(p.compilationIdentity) && isFingerprint(p.targetDiagnostic) &&
-    p.targetKey === fingerprintKey(p.targetDiagnostic) &&
+    p.targetKey === nuiDiagnosticFingerprintKey(p.targetDiagnostic) &&
     !("candidate" in value) && !("replacementRange" in value) && !("expectedTypedText" in value);
 };
 
@@ -178,7 +149,7 @@ export const createNuiTypoQuickFixApplyHandler = (
       }
     };
     const session = exactSession();
-    if (!session || !session.diagnostics().some(d => sameDiagnostic(payload.targetDiagnostic, d))) return;
+    if (!session || !session.diagnostics().some(d => sameNuiDiagnosticFingerprint(payload.targetDiagnostic, d))) return;
     if (exactSession() !== session) return;
 
     const request = ++generation;
