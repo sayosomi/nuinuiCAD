@@ -8346,7 +8346,8 @@ export const compileModuleScalarRuntime = ({
 
   const lowerGeometryInputTarget = (
     source: RuntimeGeometryInputTarget,
-    consumedByModule = false
+    consumedByModule = false,
+    captures:ReadonlyMap<BindingId,BindingId> = new Map()
   ): GeometryInputTarget | null => {
     if (source.kind === "geometryValueMapPending") {
       const loweredSource = geometryInputTargetForAlias(source.source);
@@ -8399,7 +8400,7 @@ export const compileModuleScalarRuntime = ({
               (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
               (valueId) => collectionValueIdFor(valueId, context),
               (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-              (target) => recordParameterCollectionForTargetContext(target, context)
+              (target) => recordParameterCollectionForTargetContext(target, context),undefined,captures
             ).expression
           : lowerExpression(
               source.index,
@@ -8409,7 +8410,7 @@ export const compileModuleScalarRuntime = ({
               rootCollectionLengthFor,
               resolvedGeometryBuiltinForRoot,
               (valueId) => collectionValueIdFor(valueId, null),
-              (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder
+              (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,undefined,undefined,captures
             ).expression
         : null;
       return {
@@ -8437,7 +8438,7 @@ export const compileModuleScalarRuntime = ({
           (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
           (valueId) => collectionValueIdFor(valueId, context),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, context)
+          (target) => recordParameterCollectionForTargetContext(target, context),undefined,captures
         )
       : lowerExpression(
           source.target.index,
@@ -8448,7 +8449,7 @@ export const compileModuleScalarRuntime = ({
           resolvedGeometryBuiltinForRoot,
           (valueId) => collectionValueIdFor(valueId, null),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, null)
+          (target) => recordParameterCollectionForTargetContext(target, null),undefined,captures
         );
     const members = source.members.flatMap((member) => {
       const lowered = geometryInputTargetForAlias(member);
@@ -8474,7 +8475,8 @@ export const compileModuleScalarRuntime = ({
     source: RuntimeGeometryInputTarget,
     context: InstanceContext | undefined,
     executionPosition: number,
-    geometryType: ModuleGeometryInterfaceType
+    geometryType: ModuleGeometryInterfaceType,
+    captures:ReadonlyMap<BindingId,BindingId> = new Map()
   ): GeometryValueProgramTarget | undefined => {
     if (source.kind === "geometryValueMapPending") {
       if (!isModuleGeometryInterfaceAssignable(source.geometryType, geometryType)) return undefined;
@@ -8488,7 +8490,7 @@ export const compileModuleScalarRuntime = ({
         ...(source.stagePath ? { stagePath: source.stagePath } : {})
       };
     }
-    const lowered = lowerGeometryInputTarget(source, context !== undefined);
+    const lowered = lowerGeometryInputTarget(source, context !== undefined,captures);
     if (!lowered) return undefined;
     if (lowered.kind === "collectionIndex") {
       return { kind: "geometryInputTarget", target: lowered, geometryType };
@@ -8750,13 +8752,13 @@ export const compileModuleScalarRuntime = ({
           : null);
       if (!indexed) return undefined;
       if ("mode" in indexed) return lowerGeometryValueAnchor(indexed, executionPosition);
-      const target = geometryValueProgramTargetForInput(indexed, context, executionPosition, "point");
+      const target = geometryValueProgramTargetForInput(indexed, context, executionPosition, "point",captures);
       return target ? { kind: "target", target } : undefined;
     }
     const stagePath = "stagePath" in reference.target ? reference.target.stagePath : undefined;
     if (reference.target.kind === "recordFieldValue") {
       const input = moduleGeometryRuntime.resolveInputTarget?.(reference.target, path);
-      const selected = input ? geometryValueProgramTargetForInput(input, context, executionPosition, "point") : null;
+      const selected = input ? geometryValueProgramTargetForInput(input, context, executionPosition, "point",captures) : null;
       if (selected) return { kind: "target", target: selected };
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(reference.target, path, "point");
@@ -8874,13 +8876,13 @@ export const compileModuleScalarRuntime = ({
           ? { kind: "collectionIndex" as const, target, members: [], currentPath: path }
           : null);
       if (!indexed) return undefined;
-      const indexedProgramTarget = geometryValueProgramTargetForInput(indexed, context, executionPosition, declaredInterfaceType);
+      const indexedProgramTarget = geometryValueProgramTargetForInput(indexed, context, executionPosition, declaredInterfaceType,captures);
       return indexedProgramTarget ? { kind: "target", target: indexedProgramTarget } : undefined;
     }
     const stagePath = "stagePath" in target ? target.stagePath : undefined;
     if (target.kind === "recordFieldValue") {
       const input = moduleGeometryRuntime.resolveInputTarget?.(target, path);
-      const selected = input ? geometryValueProgramTargetForInput(input, context, executionPosition, declaredInterfaceType) : null;
+      const selected = input ? geometryValueProgramTargetForInput(input, context, executionPosition, declaredInterfaceType,captures) : null;
       if (selected) return { kind: "target", target: selected };
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(target, path, declaredInterfaceType);

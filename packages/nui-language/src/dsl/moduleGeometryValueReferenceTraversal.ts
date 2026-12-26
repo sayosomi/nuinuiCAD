@@ -21,8 +21,17 @@ export const addModuleGeometryValueExpressionOccurrences = (
   const addScalar = (scalar: ModuleScalarExpressionSemantic | null) => {
     if (scalar) addScalarReferences?.(scalar);
     for (const property of scalar?.geometryProperties ?? []) addGeometry(property);
-    for (const argument of scalar?.geometryBuiltinArguments ?? []) addGeometry(argument.reference);
+    for (const argument of scalar?.geometryBuiltinArguments ?? []) visitGeometryReference(argument.reference);
   };
+  function visitGeometryReference(reference:ModuleGeometryReferenceSemantic):void{
+    addGeometry(reference);
+    // The selected member's authored ordinal and coordinate operands have
+    // their own lexical scalar receipts even when the outer geometry
+    // result is represented by a single typed target.
+    const target=reference.target;
+    if(target?.kind==="collectionIndex"||target?.kind==="forGroupOccurrence")addScalar(target.index);
+    if(reference.coordinate){addScalar(reference.coordinate.x);addScalar(reference.coordinate.y);}
+  }
   const visitConstruction = (value: unknown): void => {
     if (value === null || typeof value !== "object") return;
     if (Array.isArray(value)) {
@@ -30,7 +39,7 @@ export const addModuleGeometryValueExpressionOccurrences = (
       return;
     }
     if ("expectedGeometryKind" in value && "resolution" in value && "span" in value) {
-      addGeometry(value as ModuleGeometryReferenceSemantic);
+      visitGeometryReference(value as ModuleGeometryReferenceSemantic);
       return;
     }
     if ("ast" in value && "geometryProperties" in value) {
@@ -45,7 +54,7 @@ export const addModuleGeometryValueExpressionOccurrences = (
   };
   const visit = (current: ModuleGeometryValueExpressionSemantic): void => {
     if (current.kind === "reference") {
-      addGeometry(current.reference);
+      visitGeometryReference(current.reference);
       return;
     }
     if (current.kind === "construction") {
@@ -65,7 +74,7 @@ export const addModuleGeometryValueExpressionOccurrences = (
       return;
     }
     addScalar(current.scrutinee);
-    if (current.geometryScrutinee) addGeometry(current.geometryScrutinee);
+    if (current.geometryScrutinee) visitGeometryReference(current.geometryScrutinee);
     for (const arm of current.arms) if (arm.expression) {
       const body=arm.expression;
       if (withMatchArm && arm.label==="some"&&arm.binder&&arm.binderSpan)

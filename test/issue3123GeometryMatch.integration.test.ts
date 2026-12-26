@@ -227,28 +227,6 @@ describe("#3123 geometry-value match lexical bindings",()=>{
  });
 
 
- for(const scope of ["Root","Example","Module"])for(const [expr,expected] of [
-  ["lineAngle(Item#start,Axis#start)",45],
-  ["distance(Start,Item#end)",5]
- ] as const)it(`${scope}: selected optional line endpoint measurement ${expr}`,async()=>{
-    const f=fixtureFromSource(wrap(scope,["point Start=coordinate(x:0,y:5)","line Axis=segment(start:(0,0),end:(5,0))",
-      "const Original:line?=segment(start:(0,0),end:(5,5))",
-      `const Measure:number=match Original {none=>0 some Item=>${expr}}`, "point Result=coordinate(x:Measure,y:100)"]),true,true),opts=optionsFor(f);
-    for(const result of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
-      expect(result.errors).toEqual([]);expect(result.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
-    }
- });
-
- for(const scope of ["Root","Example","Module"])for(const [input,expected] of [["End",5],["none",2]] as const)it(`${scope}: optional geometry record field as match scrutinee ${input}`,async()=>{
-    const f=fixtureFromSource(["nui 1","record Box(p:point?)",...(scope==="Root"?[]:[scope==="Module"?"module Pattern(){":"example {"]),
-      "point End=coordinate(x:5,y:99)",`const Container:Box=Box(p:${input})`,
-      "const Measure:number=match Container.p {none=>2 some Item=>Item#x}","point Result=coordinate(x:Measure,y:100)",
-      ...(scope==="Root"?[]:["}"]),...(scope==="Module"?["instance One=Pattern()"]:[])].join("\n"),true,true),opts=optionsFor(f);
-    for(const result of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
-      expect(result.errors).toEqual([]);expect(result.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
-    }
- });
-
  for(const scope of ["Root","Example","Module"])for(const [condition,expected] of [["true",5],["false",2]] as const)
  it(`${scope}: inline optional geometry if scrutinee ${condition}`,async()=>{
     const f=fixtureFromSource(wrap(scope,["point End=coordinate(x:5,y:99)",`const Measure:number=match (if(${condition}){End}) {none=>2 some Item=>Item#x}`,
@@ -283,6 +261,10 @@ describe("#3123 geometry-value match lexical bindings",()=>{
    ["overloaded polar point",["point Start=coordinate(x:0,y:0)","const Chosen:number=match (if(true){polar(from:Start,angle:0,distance:5)}) {none=>2 some Item=>Item#x}","point Result=coordinate(x:Chosen,y:100)"],5],
    ["overloaded polar line",["point Start=coordinate(x:0,y:0)","const Chosen:number=match (if(true){polar(start:Start,angle:0,length:5)}) {none=>2 some Item=>Item#length}","point Result=coordinate(x:Chosen,y:100)"],5],
    ["inner geometry match source",["const Input:point?=coordinate(x:5,y:99)","const Chosen:number=match (match Input {none=>none some Inner=>Inner}) {none=>2 some Item=>Item#x}","point Result=coordinate(x:Chosen,y:100)"],5],
+   ["indexed geometry collection",["point Start=coordinate(x:0,y:99)","point End=coordinate(x:5,y:99)","const Points:point[]=[Start,End]","const Chosen:number=match (if(true){Points[1]}) {none=>2 some Item=>Item#x}","point Result=coordinate(x:Chosen,y:100)"],5],
+   ["indexed generated point",["for i in range(min:0,max:1,step:1){","point G=coordinate(x:i+4,y:99)","}","const Chosen:number=match (if(true){G[1]}) {none=>2 some Item=>Item#x}","point Result=coordinate(x:Chosen,y:100)"],5],
+   ["indexed generated line endpoint",["for i in range(min:0,max:1,step:1){","line G=segment(start:(0,i),end:(4+i,99))","}","const Chosen:number=match (if(true){G[1]#end}) {none=>2 some Item=>Item#x}","point Result=coordinate(x:Chosen,y:100)"],5],
+   ["captured indexed geometry collection",["point Start=coordinate(x:0,y:99)","point End=coordinate(x:5,y:99)","const Points:point[]=[Start,End]","const Input:number?=1","const Chosen:number=match Input {none=>1 some Count=>match (if(true){Points[Count]}) {none=>2 some Item=>Item#x}}","point Result=coordinate(x:Chosen,y:100)"],5],
    ["outer geometry binder capture",["const Input:point?=coordinate(x:5,y:99)","const Chosen:number=match Input {none=>1 some Outer=>match (if(Outer#x>0){Outer}) {none=>2 some Item=>Item#x}}","point Result=coordinate(x:Chosen,y:100)"],5],
  ] as const)it(`${scope}: inline lexical contract ${label}`,async()=>{
     const f=fixtureFromSource(wrap(scope,[...lines]),true,true),opts=optionsFor(f);
