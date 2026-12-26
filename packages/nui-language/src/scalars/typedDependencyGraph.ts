@@ -2463,7 +2463,10 @@ export const buildTypedDependencyGraph = ({
     // known: the selected runtime carry must have completed. Body-local
     // reads instead observe the incoming frame and must not introduce a cycle.
     const localBindingRead=from.kind==="binding"&&(bindingVersions?.versionIdsByBindingId.get(from.id)??[]).some(id=>bindingVersions?.versionsById.get(id)?.control.ownerChain.some(control=>control.kind==="forGroup"&&control.ownerStatementId===slot.ownerStatementId));
-    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>geometryValueOccurrenceKey(entry.occurrence)===from.id&&entry.frameOwnerIds?.includes(slot.ownerStatementId));
+    // A lazy geometry value is evaluated on demand in its consumer's frame;
+    // it is not an eager scheduling owner. Pulling its captured carry back
+    // to the completed loop would create a false dependency cycle.
+    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>geometryValueOccurrenceKey(entry.occurrence)===from.id&&(entry.lazy||entry.frameOwnerIds?.includes(slot.ownerStatementId)));
     let current=from.kind==="element"?from.id:from.kind==="style-property"||from.kind==="geometry-stage"?from.ownerId:undefined;
     while(current&&current!==owner.id)current=elementsById.get(current)?.parentGroupId;
     const escaped=!moduleCarryDemandOnly&&!temporalCarryDemand&&!localBindingRead&&!localValueRead&&current!==owner.id;
@@ -3123,8 +3126,10 @@ export const buildTypedDependencyGraph = ({
           const node = source.kind === "node" ? source.node : geometryCollectionNodesByValueId?.get(source.valueId);
           // Snapshotting a collection captures identities, not selected geometry.
           // Initializer and next snapshots may capture external eager values.
-          // Only an unconditional eager value needs release here. Conditional and
-          // lazy leaves keep their existing consumer-owned activation boundary.
+          // Eager geometry values need release before the completed carry can
+          // become a dependency. Keep their actual branch guards attached:
+          // an unselected member must not constrain release or fail the loop.
+          // Lazy leaves retain the consumer-owned activation boundary.
           if (node) for (const dependency of geometryInputTargetsInCollectionNode(node, undefined, geometryCollectionNodesByValueId,
             (mapped, guards) => addGeometryRangeBounds(from, mapped, guards, `${plan.ownerStatementId}:${carry.bindingId}:range-source`)
           )) {
@@ -3132,9 +3137,9 @@ export const buildTypedDependencyGraph = ({
               if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, dependency.guards.slice(0, index), `${plan.ownerStatementId}:${carry.bindingId}:selector`);
             }
             const target = dependency.target;
-            if (dependency.guards.length || target.kind !== "geometryValue") continue;
+            if (target.kind !== "geometryValue") continue;
             if (geometryValueProgram?.some(entry => geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(target.occurrence) && entry.lazy)) continue;
-            addGeometryInputTargetDependency(from, target, [], `${plan.ownerStatementId}:${carry.bindingId}:${source === carry.initializer ? "initializer" : "next"}`);
+            addGeometryInputTargetDependency(from, target, dependency.guards, `${plan.ownerStatementId}:${carry.bindingId}:${source === carry.initializer ? "initializer" : "next"}`);
           }
         }
       } finally {
