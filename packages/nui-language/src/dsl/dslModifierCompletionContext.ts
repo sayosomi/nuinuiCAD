@@ -18,7 +18,7 @@ import {
 export type DslModifierCompletionContext =
   | { kind: "modifierReference"; from: number; to: number }
   | { kind: "modifierProperty"; from: number; to: number; options: readonly string[] }
-  | { kind: "modifierValue"; from: number; to: number; modifierLine: number; property: ModifierPropertyKey; publicColorReceiver?: DslReferencePath };
+  | { kind: "modifierValue"; from: number; to: number; modifierLine: number; property: ModifierPropertyKey; valueSpan?:{from:number;to:number}; publicColorReceiver?: DslReferencePath };
 
 const lineAt = (source: string, offset: number) => {
   const before = source.slice(0, offset);
@@ -294,24 +294,27 @@ export const dslModifierCompletionContextAt = (
   const key = property[1] ?? "";
   const colon = code.indexOf(":");
   if (colon >= 0 && current.local >= colon + 1 && modifierPropertyMetadata(key)) {
-    const range = tokenRange(code, current.local, /[^\s,]/);
+    const token = tokenRange(code, current.local, /[^\s,]/);
+    const range={from:Math.max(colon+1,token.from),to:token.to};
+    const end=scanDslNesting(code,{start:colon+1,end:code.length}).topLevelCommas[0]??code.length;
+    const valueSpan={from:current.start+colon+1,to:current.start+end};
     if (isModifierColorProperty(key)) {
       const start = Math.max(colon + 1, range.from);
-      const token = code.slice(start, range.to);
-      if (token.startsWith("#")) return null;
-      if (token.includes(".")) {
-        const reference = modifierPublicColorReference(key, token, true);
+      const value = code.slice(start, range.to);
+      if (value.startsWith("#")) return null;
+      if (value.includes(".")&&!value.includes("#")) {
+        const reference = modifierPublicColorReference(key, value, true);
         if (!reference) return null;
         const from = start + reference.member.nameRange.start;
         const to = start + reference.member.nameRange.end;
         if (current.local < from || current.local > to) return null;
         return { kind: "modifierValue", from: current.start + from, to: current.start + to,
-          modifierLine, property: key, publicColorReceiver: reference.receiver.path };
+          modifierLine, property: key, valueSpan, publicColorReceiver: reference.receiver.path };
       }
     }
-    return { kind: "modifierValue", from: current.start + range.from, to: current.start + range.to, modifierLine, property: key as ModifierPropertyKey };
+    return { kind: "modifierValue", from: current.start + range.from, to: current.start + range.to, modifierLine, property: key as ModifierPropertyKey,valueSpan };
   }
-  if (colon < 0) {
+  if (colon < 0 || current.local <= colon) {
     const range = tokenRange(code, current.local, /[A-Za-z0-9_]/);
     const used = authoredProperties(compiled, modifierLine, current.line);
     return { kind: "modifierProperty", from: current.start + range.from, to: current.start + range.to, options: modifierPropertySchema.map((entry) => entry.key).filter((entry) => !used.has(entry)) };

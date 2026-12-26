@@ -7,7 +7,7 @@
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
 import type { DslSpan } from "./dslTypes";
 import { isWholeScalarReferenceOperand, scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
-import type { ScalarType } from "../scalars/types";
+import type { ScalarType,ScalarExpressionType } from "../scalars/types";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, nominalRecordTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import {
@@ -19,6 +19,7 @@ export type TypedDeclarationInitializerCompletionContext = {
   declaredType: ScalarType;
   positionContext: ScalarExpressionCompletionContext;
   geometryProperty?: TypedGeometryPropertyCompletionContext;
+  expectedPropertyExpressionType?: ScalarExpressionType;
   optionalInitializerStart?: true;
 };
 
@@ -99,6 +100,7 @@ export const typedDeclarationInitializerCompletionContext = (
     return {
       declaredType,
       geometryProperty,
+      ...(isDslOptionalValueType(statement.valueType)?{expectedPropertyExpressionType:statement.valueType}:{}),
       positionContext: {
         kind: "operand",
         from: geometryProperty.from,
