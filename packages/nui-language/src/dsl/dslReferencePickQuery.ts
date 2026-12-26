@@ -1819,6 +1819,45 @@ export const queryDslReferencePickTargetResolution = ({
   let unsupportedOperand = false;
   const noteUnsupportedOperand = () => { unsupportedOperand = true; };
   let exactCandidate = targetCandidateAt(source, position, compiled, map, queryCache, undefined, noteUnsupportedOperand);
+  // A line-end comment is trivia, not an authored operand. Its preceding
+  // lexical code boundary can authorize only the existing whole-array
+  // target, and only when that exact bracket span contains the entire
+  // comment and the caret. Never reuse a nearby single/other argument.
+  if(!unsupportedOperand&&statementsOnLine.length){
+    const statement=statementsOnLine[0]!.statement;
+    const localPrefix=source.normalizedSource.slice(statement.range.from,Math.max(line.from,statement.range.from));
+    const lineIndex=statement.range.startLine-1+(localPrefix.match(/\n/g)?.length??0);
+    const lexical=map.lexicalLines[lineIndex];
+    const comment=lexical?.comments.find(item=>item.kind==="line"&&line.from+item.start<=position&&position<=line.from+item.end);
+    if(comment&&lexical?.code.slice(0,comment.start).trim()){
+      const commentStart=line.from+comment.start;
+      // Lexical code masks intervening block comments and all whitespace.
+      // Only the end of real code before the line comment is a probe.
+      const boundary=line.from+lexical.code.slice(0,comment.start).trimEnd().length;
+      const candidate=exactCandidate??targetCandidateAt(source,boundary,compiled,map,queryCache);
+      const target=candidate?.target;
+      const owner=target&&compiled.statements[target.sourceAnchor.statementIndex];
+      if(candidate&&target&&target.multiplicity==="multiple"&&target.role==="geometry"&&
+        (owner?.kind==="element"||owner?.kind==="typedDeclaration")&&
+        source.normalizedSource[target.range.from]==="["&&source.normalizedSource[target.range.to-1]==="]"&&
+        target.range.from<commentStart&&line.from+comment.end<target.range.to&&containsRange(target.range,position)){
+        if(owner.kind==="typedDeclaration"){
+          const slot=pureConstructionSlotForTarget(compiled,target);
+          if(!slot||slot.multiplicity!=="multiple"||slot.structure!=="list")return {kind:"none"};
+        }else{
+          const call=dslCallAuthoringContextAt(source,boundary,{sourceMap:map});
+          const argument=call?.kind==="construction"?activeCallArgument(call):null;
+          if(!call||!argument?.scanned?.key||call.sourceOrderAnchor.statementRange.from!==target.sourceAnchor.statementRange.from||call.sourceOrderAnchor.statementRange.to!==target.sourceAnchor.statementRange.to)return {kind:"none"};
+          const open=call.callee.logicalOpenParen,close=matchingDslDelimiter(call.logicalText,open);
+          const args=scanCallArgs(call.logicalText,{start:open+1,end:close<0?call.logicalText.length:close}).args;
+          if(args.filter(arg=>arg.key===argument.scanned!.key).length!==1)return {kind:"none"};
+        }
+        return {kind:"target",target:targetWithActivation(candidate,target.activationRange??candidate.region)};
+      }
+      // Other comments retain existing resolution behavior; no new target
+      // is inferred from the failed array proof.
+    }
+  }
   if (!exactCandidate && !unsupportedOperand && position > 0 &&
       compiled.stagedRootScalarReferenceRoles &&
       /^[,)]$/.test(source.normalizedSource[position] ?? "") && /[^\s]/.test(source.normalizedSource[position - 1]!)) {
