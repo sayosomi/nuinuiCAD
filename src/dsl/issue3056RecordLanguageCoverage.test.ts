@@ -76,7 +76,8 @@ it("#3056 two saved nominal records with the same name keep exact field owner an
 it("#3056 all authored Record field roles are classified in constructor, member and computed Hover",async()=>{
  const raw=["nui 1","record Seam(wide:number,allowance:number=5) {","const notch:number=self.wide+self.allowance","}","const Seed:Seam=Seam(wide:3)","module Read(s:Seam) {","const V:Seam=s","const N:number=V.notch","export {N}","}","instance A=Read(s:Seam(wide:2,allowance:3))","const B:Seam=Seam(wide:7,allowance:9)","const X:number=B.notch"].join("\n");
  const state=await compile(raw,true);expect(state.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
- const def=state.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementIndex.get(1)!;
+ const def=state.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementIndex.get(1);
+ if(!def)throw new Error("Expected Record definition");
  const roles=[...def.fields.map(f=>({name:f.name,role:f.defaultInitializer?"default":"required"})),...(def.computedFields??[]).map(f=>({name:f.name,role:"computed"}))];
  expect(roles).toEqual([{name:"wide",role:"required"},{name:"allowance",role:"default"},{name:"notch",role:"computed"}]);
  type FieldPosition="constructor"|"Module constructor"|"member"|"Module member"|"self";
