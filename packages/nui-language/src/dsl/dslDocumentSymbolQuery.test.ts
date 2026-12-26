@@ -76,14 +76,14 @@ describe("DSL document symbol query", () => {
           name: "Panel", detail: "group", kind: "namespace",
           range: { from: 30, to: 237 }, selectionRange: { from: 38, to: 43 },
           children: [{
-            name: "if (true)", detail: "", kind: "namespace",
+            name: "if (true)", detail: "if", kind: "namespace",
             range: { from: 46, to: 233 }, selectionRange: { from: 50, to: 52 },
             children: [
               {
-                name: "THEN", detail: "", kind: "namespace",
+                name: "THEN", detail: "then", kind: "namespace",
                 range: { from: 46, to: 161 }, selectionRange: { from: 50, to: 52 },
                 children: [{
-                  name: "for i", detail: "", kind: "namespace",
+                  name: "for i", detail: "for", kind: "namespace",
                   range: { from: 62, to: 160 }, selectionRange: { from: 68, to: 71 },
                   children: [{
                     name: "Top", detail: "point", kind: "property",
@@ -93,7 +93,7 @@ describe("DSL document symbol query", () => {
                 }]
               },
               {
-                name: "ELSE", detail: "", kind: "namespace",
+                name: "ELSE", detail: "else", kind: "namespace",
                 range: { from: 161, to: 233 }, selectionRange: { from: 161, to: 173 },
                 children: [{
                   name: "Seam", detail: "line", kind: "field",
@@ -122,12 +122,14 @@ describe("DSL document symbol query", () => {
     expect(parsed.statements).toHaveLength(1501);
     expect(symbols).toHaveLength(250);
     expect(nodeCount(symbols)).toBe(1125);
-    // Preserve the independent original full-tree oracle except the two
+    // Preserve the independent original full-tree oracle except the
     // explicitly approved display-only kind labels.
     const oldDetail=(nodes:typeof symbols):typeof symbols=>nodes.map(node=>{
       if(node.kind==="module")expect(node.detail).toBe("module");
       if(node.kind==="object")expect(node.detail).toBe("instance");
-      return {...node,detail:node.kind==="module"||node.kind==="object"?"":node.detail,children:oldDetail(node.children)};
+      const branch=node.name==="THEN"?"then":node.name==="ELSE"?"else":node.name.startsWith("if (")?"if":node.name.startsWith("for ")?"for":null;
+      if(branch)expect(node.detail).toBe(branch);
+      return {...node,detail:node.kind==="module"||node.kind==="object"||branch?"":node.detail,children:oldDetail(node.children)};
     });
     expect(fingerprint(oldDetail(symbols))).toBe("1aa914991657f1ee");
   });
@@ -142,8 +144,8 @@ describe("DSL document symbol query", () => {
     expect(partial.symbols).toHaveLength(1);
     expect(partial.symbols).toEqual([{name:"Draft",detail:"namespace",kind:"namespace",
       range:{from:6,to:56},selectionRange:{from:16,to:21},children:[
-        {name:"if (true)",detail:"",kind:"namespace",range:{from:24,to:56},selectionRange:{from:26,to:28},children:[
-          {name:"THEN",detail:"",kind:"namespace",range:{from:24,to:56},selectionRange:{from:26,to:28},children:[]}
+        {name:"if (true)",detail:"if",kind:"namespace",range:{from:24,to:56},selectionRange:{from:26,to:28},children:[
+          {name:"THEN",detail:"then",kind:"namespace",range:{from:24,to:56},selectionRange:{from:26,to:28},children:[]}
         ]}
       ]}]);
   });
@@ -201,4 +203,49 @@ it("identifies namespace versus instance and both generated declaration heads wi
   expect(symbols.find(n=>n.name==="Maker")?.detail).toBe("module");
   expect(symbols.find(n=>n.name==="Set")?.detail).toBe("group (geometry set)");
   for(const head of heads.slice(2))expect(head.children.map(n=>n.name)).toEqual(["Part"]);
+});
+
+it("#2990 parsed statement-kind census and every displayed detail cover modern and retained diagnostic-only syntax",()=>{
+  const current=[
+    "nui 1",'import "./lib.nui" as lib',"export lib::Pocket","record R(x:number) {","const C:number=x+1","}",
+    "style Ink {","width:2px,","}","layer Draft","namespace N {","point A=coordinate(x:0,y:0)","}",
+    "group Set=[N::A]","apply Set(style:Ink)","layout Paper {","place Set(at:(0,0))","}",
+    "svg S(layout:Paper,layers:[Draft])","print P(layout:Paper,layers:[Draft],paper:a4,overlap:0)",
+    "module M() {","const N:number=2","point A=coordinate(x:0,y:0)","export { A }","}",
+    "instance I=M()","const instance J=M()","example {","point P=coordinate(x:0,y:0)","}",
+    "for i in range(min:0,max:1,step:1) carry count:number=0 {","next count=count+1","}",
+    "if (true) {","point Then=coordinate(x:1,y:1)","} else {","point Else=coordinate(x:2,y:2)","}",
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","line Rail=segment(start:A,end:B)",
+    "curve Bezier=bezier(start:A,end:B)","arc Round=arc(center:A,radius:3,start:0,end:90)",
+    'text Label=label(text:"x",anchor:A)','image Image=image(source:"image.png",origin:A)',
+    "path Plain=from(source:Rail)","point = coordinate(x:0,y:0)",
+    "extract E(source:Rail,parts:[Part:A..B])","transformCopy T(startPoint:A,endPoint:B,parts:[Part:Rail])","move A(from:A,to:B)"
+  ].join("\n");
+  const retained="nui 1\ngroup G {\npoint P=coordinate(x:0,y:0)\n}\nstyle Ink {\nfor @Print {\nwidth:2px,\n}\n}";
+  const source=snapshotFor(current),parsed=parseDslSnapshot(source,true,true);
+  const legacy=queryFor(retained);
+  const census={
+    version:"hidden",import:"hidden",fileReExport:"hidden",recordDefinition:"hidden",recordComputedField:"hidden",
+    modifierDefinition:"style",modifierProperty:"hidden",modifierProfileBlock:"hidden",layerDeclaration:"hidden",
+    namespace:"namespace",element:"dynamic",geometrySet:"group (geometry set)",geometrySetApply:"hidden",
+    layout:"hidden",place:"hidden",svg:"hidden",print:"hidden",moduleDefinition:"module",typedDeclaration:"const",
+    moduleExportBlock:"hidden",moduleInstance:"instance / const instance",example:"example",next:"hidden",
+    extract:"extract / transformCopy",transformation:"hidden",blockEnd:"hidden",blockElse:"hidden",group:"group"
+  } as const satisfies Record<import("./dslTypes").DslStatement["kind"],string>;
+  expect([...new Set([...parsed.statements,...legacy.parsed.statements].map(row=>row.kind))].sort()).toEqual(Object.keys(census).sort());
+  const flatten=(nodes:ReturnType<typeof queryDslDocumentSymbols>,parent=""):string[]=>nodes.flatMap(node=>{
+    expect(node.detail.trim(),parent+node.name).not.toBe("");
+    expect(node.range.from).toBeLessThanOrEqual(node.selectionRange.from);
+    expect(node.range.to).toBeGreaterThanOrEqual(node.selectionRange.to);
+    const path=parent+node.name;
+    return [path+" — "+node.detail,...flatten(node.children,path+"/")];
+  });
+  expect(flatten(queryDslDocumentSymbols({source,statements:parsed.statements,sourceMap:parsed.sourceMap}))).toEqual([
+    "Ink — style","N — namespace","N/A — point","Set — group (geometry set)","M — module","M/N — const","M/A — point",
+    "I — instance","J — const instance","example — example","example/P — point","for i — for",
+    "if (true) — if","if (true)/THEN — then","if (true)/THEN/Then — point","if (true)/ELSE — else","if (true)/ELSE/Else — point",
+    "A — point","B — point","Rail — line","Bezier — curve","Round — arc","Label — text","Image — image",
+    "E — extract","E/Part — path","T — transformCopy","T/Part — path"
+  ]);
+  expect(flatten(legacy.symbols)).toEqual(["G — group","G/P — point","Ink — style"]);
 });
