@@ -38,4 +38,3 @@ export const unquoteDslString = (value: string) => {
 /** Symbolic scalar operators delimit authored identifiers, never internal IDs. */
 export const isDslSymbolicOperatorChar = (value: string): boolean =>
   value.length === 1 && "+-*/%^<>=!&|?".includes(value);
-
