@@ -1868,13 +1868,22 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   };
   const addSpecialScalarOccurrences = (
     statementIndex: number,
-    expression: Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames" | "references" | "sourceOptionalMatchBindings"> | null | undefined
+    expression: (Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames" | "references" | "sourceOptionalMatchBindings"> & Partial<Pick<ModuleScalarExpressionSemantic, "geometryProperties">>) | null | undefined
   ) => {
     collectScalarMatchBindings(statementIndex,expression);
     for (const reference of expression?.references ?? []) {
       if (reference.optionalGeometryMatch) addGeometry(statementIndex,reference.optionalGeometryMatch);
       if (reference.target?.kind === "valueForBinder" && reference.resolution === "resolved") {
         readValueMatchSite(reference.target.binderId, reference.nameSpan);
+      }
+      if (reference.collectionValueId && reference.resolution === "resolved") {
+        readValueMatchSite(reference.collectionValueId, reference.nameSpan);
+      }
+    }
+    for (const property of expression?.geometryProperties ?? []) {
+      const target = property.target;
+      if (target?.kind === "collectionValueLength" && target.sourceLocalMatchBinder) {
+        readValueMatchSite(target.valueId, property.elementNameSpan);
       }
     }
     if (compiled.sourceLexicalNamespace?.namespaceTransition) {

@@ -44,6 +44,7 @@ import {
   type ModuleGeometryPropertyReferenceInput,
   type ModuleGeometryPropertyReferenceResolution,
   type ModuleCollectionIndexReferenceResolution,
+  type ModuleCollectionMatchBinder,
   type ModuleOptionalCollectionMatchResolution,
   type ModuleScalarLocalDiagnostic,
   type ModuleScalarReferenceResolution,
@@ -2062,6 +2063,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     name: string;
     bindingId: string | null;
     type: ScalarType | null;
+    collection?: ModuleCollectionMatchBinder;
+  };
+  const inheritedCollectionBinders = (bindings: readonly CollectionControlFlowBinding[]) => {
+    const visible = new Map(bindings.map(binding => [binding.name, binding]));
+    return [...visible.values()].flatMap(binding => binding.collection ? [binding.collection] : []);
   };
   const collectionMapLexicalBindings = new WeakMap<GeometryArrayMappedValue, readonly CollectionControlFlowBinding[]>();
   const inlineRecordCollectionBindings = new Map<StatementIdentity, readonly CollectionControlFlowBinding[]>();
@@ -2154,14 +2160,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expectedTypeRelatedSources: readonly DiagnosticRelatedSource[] = [],
     earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>,
     authoredValueForBinder?: { name: string; onRejectedMember: (span: DslSpan) => void },
-    referenceContext: "ordinary" | "moduleDefault" = "ordinary"
+    referenceContext: "ordinary" | "moduleDefault" = "ordinary",
+    lexicalBindings: readonly CollectionControlFlowBinding[] = []
   ) => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const local: LocalDiagnostic[] = [];
     const isMappedBinder = (name: string, span: DslSpan) => {
       if (geometryMatchBindingForPath(statementIndex, name)) return true;
-      if (!authoredValueForBinder) return false;
       const path = parseDslReferenceToken(name);
+      if (!path.absolute && lexicalBindings.some(binding => binding.name === path.segments[0])) return true;
+      if (!authoredValueForBinder) return false;
       if (path.absolute || path.segments[0] !== authoredValueForBinder.name) return false;
       authoredValueForBinder.onRejectedMember(span);
       return true;
@@ -2177,11 +2185,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           ? { ...resolution, diagnostic: { ...resolution.diagnostic, span: reference.span } }
           : resolution;
       },
-      resolveCollectionIndex: (reference) => resolveCollectionIndex(
-        lookupIndex,
-        ownerIndex,
-        reference
-      ),
+      resolveCollectionIndex: (reference) => {
+        const path = parseDslReferenceToken(reference.name);
+        const local = !path.absolute && path.segments.length === 1
+          ? [...lexicalBindings].reverse().find(binding => binding.name === path.segments[0]) : undefined;
+        if (local) {
+          return { target: null, type: null, resolution: "invalid",
+            collectionValueId: null, collectionLength: null, targetSourceOrder: null,
+            diagnostic: issue("module-collection-index-type", reference.span, "match の局所束縛は collection 添字として使用できません。") };
+        }
+        return resolveCollectionIndex(lookupIndex, ownerIndex, reference);
+      },
       resolveOptionalCollectionMatch: (reference) => resolveOptionalCollectionMatch(
         lookupIndex,
         ownerIndex,
@@ -2333,9 +2347,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   return { node, resolution: { target, type: target.type, resolution: "resolved", authoredOrdinaryMember: true } };
                 }
               }
-              const resolution = geometryPropertyResolver?.({ ...ordinary, scalarMatchBinders });
+              const scopeBindings = [...lexicalBindings, ...(scalarMatchBinders ?? [])];
+              const lexicalPath = parseDslReferenceToken(receiver.name);
+              const local = !lexicalPath.absolute && lexicalPath.segments.length === 1
+                ? [...scopeBindings].reverse().find(binding => binding.name === lexicalPath.segments[0]) : undefined;
+              const resolution = geometryPropertyResolver?.({ ...ordinary, scalarMatchBinders: scopeBindings });
               const target = resolution?.target;
-              if (resolution?.diagnostic && (resolution.diagnostic.code === "module-record-field-unknown" ||
+              // A diagnostic proved by the actual local scalar binder is
+              // authoritative. Do not drop it and expose an outer collection.
+              if (resolution?.diagnostic && (Boolean(local?.type) || resolution.diagnostic.code === "module-record-field-unknown" ||
                   (resolution.diagnostic.code === "module-optional-value-required" && target?.kind === "recordField"))) {
                 return { node: ordinary, resolution: { ...resolution, authoredOrdinaryMember: true } };
               }
@@ -2628,6 +2648,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           role:reference.expectedGeometryType==="point"?"pointReference":"lineReference"
         }) : undefined),
       earlierCallArguments,
+      inheritedCollectionMatchBinders: inheritedCollectionBinders(lexicalBindings),
       diagnostics: local
     });
     const statement = statements[statementIndex];
@@ -7795,7 +7816,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             }
           ),
           undefined,
-          earlierCallArguments
+          earlierCallArguments, undefined, "ordinary", localBindings
         );
       suppressLocalDiagnostics = previousSuppressLocalDiagnostics;
       return expression ? { kind: "scalar", expression } : null;
@@ -7890,6 +7911,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         expectedValueType: expectedType,
         expression: parsed.expression,
         resolveArrayReference: (sourceText, sourceSpan) => {
+          const path = parseDslReferenceToken(sourceText);
+          const binding = !path.absolute && path.segments.length === 1
+            ? [...localBindings].reverse().find(candidate => candidate.name === path.segments[0])
+            : undefined;
+          if (binding) return binding.collection
+            ? { kind: "resolved", targetValueId: binding.collection.bindingId, valueType: binding.collection.valueType }
+            : { kind: "invalid", diagnostic: { code: "array-reference-invalid", message: "局所束縛は collection ではありません。", span: sourceSpan } };
           const target = arrayValueReferenceForRecordField(statementIndex, ownerIndex, sourceText, sourceSpan);
           return target
             ? { kind: "resolved", targetValueId: target.targetValueId, valueType: target.valueType }
@@ -7952,7 +7980,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             reference => resolveGeometryProperty(statementIndex, ownerIndex, {
               ...reference, scalarMatchBinders: [...localBindings, ...(reference.scalarMatchBinders ?? [])]
             }),
-            undefined
+            undefined, undefined, undefined, undefined, "ordinary", localBindings
           );
           return expression
             ? { kind: "resolved", value: { elementType, target: { kind: "scalarExpression", statementId: `record-field:${member.span.start}`, statementIndex } } }
@@ -7972,7 +8000,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           reference => collectionControlFlowBindingFor(statementIndex, bindings, reference) ?? (ownerIndex === null
             ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
             : resolveBodyScalar(statementIndex, ownerIndex, reference)), undefined,
-          reference => resolveGeometryProperty(statementIndex, ownerIndex, reference)),
+          reference => resolveGeometryProperty(statementIndex, ownerIndex, reference), undefined,
+          undefined, undefined, undefined, "ordinary", bindings),
         diagnostic => addLocal(statementIndex, diagnostic), localBindings);
       return { kind: "collection", valueType: requiredExpectedType, value: resolved.value };
     }
@@ -10060,9 +10089,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const someType = value.scrutinee?.type?.kind === "optional"
         ? scalarTypeOfDslValueType(value.scrutinee.type.valueType)
         : null;
+      const collection = value.scrutinee?.references.find(reference => reference.optionalCollectionMatch)?.optionalCollectionMatch;
       for (const arm of value.arms) {
-        const armBindings = arm.label === "some" && arm.binder && arm.binderId && someType
-          ? [...localBindings, { name: arm.binder, bindingId: arm.binderId, type: someType }]
+        const armBindings = arm.label === "some" && arm.binder && arm.binderId
+          ? [...localBindings, { name: arm.binder, bindingId: arm.binderId, type: someType,
+              ...(collection ? { collection: { name: arm.binder, bindingId: arm.binderId,
+                valueType: collection.valueType, collectionValueId: arm.binderId,
+                collectionLength: collection.collectionLength, targetSourceOrder: collection.targetSourceOrder } } : {}) }]
           : localBindings;
         analyzeCollectionControlFlow(statementIndex, ownerIndex, source, arm.value, analyzeScalar, addDiagnostic, armBindings, true);
       }
