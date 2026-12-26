@@ -6414,7 +6414,7 @@ export const compileModuleScalarRuntime = ({
       // Root scalar collections are already owned by documentScalarProgram;
       // only nominal-record collections need the module runtime projection.
       if (value.value.kind === "none") continue;
-      if (value.value.kind === "if" || value.value.kind === "match") {
+      if (value.value.kind === "if" || value.value.kind === "match" || value.value.kind==="coalesce") {
         if (value.valueType.elementType.kind === "record") {
           appendRootConditional(value.value, valueId, value.statementIndex);
         }

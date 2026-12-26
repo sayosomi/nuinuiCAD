@@ -1,3 +1,4 @@
+import {collectionMappedValuesOf} from "./geometryArraySemantics";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { optionalMatchBinderId, authoredOptionalMatchBindings, type AuthoredOptionalMatchBinding } from "../scalars/optionalMatchBinder";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
@@ -15,7 +16,7 @@ import { resolveRecordStylePaint, resolveStyleModuleParameter } from "./dslModul
 import { readDslPublicLayerVisibilityTarget, resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
 import { moduleScalarExportBindingIdentityFor } from "../scalars/moduleScalarRuntime";
 import { preferredDslCaretHits } from "./dslCaretTarget";
-import { recordDefaultKeyFor, recordComputedReceiverKeyFor, recordScalarBindingIdForPath } from "../scalars/recordScalarLowering";
+import { recordDefaultKeyFor, recordComputedReceiverKeyFor, recordScalarBindingIdForPath, recordFieldContentsCollectionIdentityFor, recordValueCollectionIdentityFor } from "../scalars/recordScalarLowering";
 import { readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
@@ -512,36 +513,8 @@ const addTypedOccurrences = (
     }
   }
   for (const value of compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValues ?? []) {
-    if (value.value?.kind !== "map") continue;
-    const binderIdentity: DslSemanticIdentity = { kind: "typed", bindingId: value.value.binderId };
-    addPhysicalOccurrence(add, compiled, value.statementIndex, value.value.binderSpan, binderIdentity, "declaration");
-    if (value.value.body) addExpression(value.statementIndex, value.value.body);
-    const statement = compiled.statements[value.statementIndex];
-    const logical = statement
-      ? compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from)
-      : undefined;
-    const sourceText = logical?.logicalText.slice(value.value.sourceSpan.start, value.value.sourceSpan.end) ?? "";
-    const sourceReference = parseDslSourceReference(sourceText);
-    if (sourceReference.kind === "valid") {
-      const path = parseDslReferenceToken(sourceReference.reference.pathText);
-      const lookup = compiled.sourceLexicalNamespace
-        ? resolveSourceLexicalPathSegments(compiled.sourceLexicalNamespace, value.statementIndex, path)
-        : null;
-      const sourceDeclaration = lookup?.lookup.kind === "resolved" ? lookup.lookup.declaration : null;
-      const sourceBinding = sourceDeclaration?.kind === "typedDeclaration"
-        ? compiled.bindingAnalysis?.catalog.bindings.find((candidate) =>
-            candidate.kind === "typed" && candidate.statementIndex === sourceDeclaration.statementIndex && !isSyntheticRecordBinding(candidate.id)
-          )
-        : undefined;
-      const sourceIdentity = sourceBinding
-        ? { kind: "typed" as const, bindingId: sourceBinding.id }
-        : sourceDeclaration
-          ? declarationIdentity(compiled, sourceDeclaration)
-          : null;
-      addQualifiedPathOccurrences(value.statementIndex, {
-        start: value.value.sourceSpan.start + sourceReference.reference.pathRange.start,
-        end: value.value.sourceSpan.start + sourceReference.reference.pathRange.end
-      }, sourceIdentity);
+    for(const mapped of collectionMappedValuesOf(value.value)){
+      if(mapped.body)addExpression(value.statementIndex,mapped.body);
     }
   }
   for (const reference of analysis.initializerReferences) {
@@ -1346,6 +1319,28 @@ const addDeferredGeometryArrayExportReference = (
 };
 
 const addResolvedCollectionSource = (compiled:CompiledDslDocument,add:AddOccurrence,statementIndex:number,span:DslSpan,targetValueId:string) => {
+  const recordField=recordFieldContentsCollectionIdentityFor(targetValueId);
+  const record=recordField&&recordValueCollectionIdentityFor(recordField.recordCollectionValueId);
+  if(recordField&&record&&!record.path.length){
+    const mapped=(compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValues??[])
+      .flatMap(value=>collectionMappedValuesOf(value.value)).find(value=>value.binderId===record.statementId);
+    const authored=compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(record.statementId);
+    const physical=physicalRange(compiled,statementIndex,span);
+    if((mapped||authored)&&physical){
+      const source=compiled.spans.sourceMap.source;
+      const parsed=parseDslSourceReferenceAt(source,physical.from,physical.to,{rolePostfix:true});
+      if(parsed.kind==="valid"&&parsed.end===physical.to){
+        const fields=parsed.reference.postfix?.filter(selector=>selector.kind==="member"&&!selector.optional)??[];
+        if(fields.length===recordField.fieldPath.length&&(!mapped||parsed.reference.pathText===mapped.binder)){
+          const path=parsed.reference.pathRange;
+          if(mapped)add("reference",path.start,path.end,{kind:"typed",bindingId:mapped.binderId});
+          else addLocalRecordValueReference(compiled,add,statementIndex,{start:span.start+path.start-physical.from,end:span.start+path.end-physical.from},record.statementId);
+          for(const [index,field] of fields.entries())if(field.kind==="member")add("reference",field.nameRange.start,field.nameRange.end,recordFieldIdentityOccurrence(recordField.fieldPath[index]!));
+          return;
+        }
+      }
+    }
+  }
   const carry=sourceCarryIndex(compiled).byCollectionId.get(targetValueId);
   if(carry){
     const parsed=parsedGeometryArrayReferenceAt(compiled,statementIndex,span);
@@ -1368,6 +1363,12 @@ const addResolvedCollectionSource = (compiled:CompiledDslDocument,add:AddOccurre
 const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const analysis = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
   if (!analysis) return;
+  // Generic map declarations and their sources belong to source semantics,
+  // even in an exported library without local runtime bindings.
+  for(const value of analysis.genericValues)for(const mapped of collectionMappedValuesOf(value.value)){
+    addPhysicalOccurrence(add,compiled,value.statementIndex,mapped.binderSpan,{kind:"typed",bindingId:mapped.binderId},"declaration");
+    addResolvedCollectionSource(compiled,add,value.statementIndex,mapped.sourceSpan,mapped.sourceValueId);
+  }
 
   const addReference = (
     statementIndex: number,
@@ -2281,7 +2282,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   };
   const collectionAnalysis = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
   for (const value of [...collectionAnalysis?.genericValues ?? [],...compiled.sourceCarryCollectionValues??[]]) {
-    if (value.value?.kind === "literal" || value.value?.kind === "alias" || value.value?.kind === "if" || value.value?.kind === "match") {
+    if (value.value?.kind === "literal" || value.value?.kind === "alias" || value.value?.kind === "if" || value.value?.kind === "match" || value.value?.kind==="coalesce") {
       addCollectionControlFlowOccurrences(value.statementIndex, value.value);
     }
   }
@@ -2291,6 +2292,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
   }
   for (const mapped of analysis.mappedRecordCollectionBodies) {
+    addRecordValueExpression(mapped.statementIndex,mapped.expression);
     for (const field of mapped.fields) addRecordMapScalarExpression(mapped.statementIndex, field.body);
   }
   for (const { statementIndex, references } of authoredRootStructuredPointListReferences(compiled, analysis)) {
@@ -2464,6 +2466,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         expression=>collectScalarMatchBindings(mapped.statementIndex,expression));
     }
     for (const mapped of definition.mappedRecordCollectionBodies ?? []) {
+      addRecordValueExpression(mapped.statementIndex,mapped.expression);
       for (const field of mapped.fields) addRecordMapScalarExpression(mapped.statementIndex, field.body);
     }
     for (const recordValue of definition.recordValues) {

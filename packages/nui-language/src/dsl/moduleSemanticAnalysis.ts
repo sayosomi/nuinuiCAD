@@ -10279,22 +10279,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   }
   for (const value of sourceNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
     if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
-    const mappedValues: DslArrayMappedValue[] = [];
-    const collect = (candidate: DslArraySemanticValue<GenericArraySourceTarget>) => {
-      if (candidate.kind === "map") {
-        mappedValues.push(candidate);
-        return;
-      }
-      if (candidate.kind === "if") {
-        collect(candidate.thenValue);
-        collect(candidate.elseValue);
-        return;
-      }
-      if (candidate.kind === "match") {
-        for (const arm of candidate.arms) collect(arm.value);
-      }
-    };
-    collect(value.value);
+    const mappedValues=collectionMappedValuesOf(value.value);
     const statement = statements[value.statementIndex];
     if (statement?.kind !== "typedDeclaration") continue;
     for (const mapped of mappedValues) {
@@ -10542,25 +10527,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (value.ownerModuleDefinitionStatementIndex !== definition.statementIndex || analyzedCarryValues.has(value.value)) continue;
       analyzeModuleCollectionControlFlow(value.statementIndex, value.source, value.value);
     }
-    const genericMappedValuesOf = (value: DslArraySemanticValue<GenericArraySourceTarget> | null): DslArrayMappedValue[] => {
-      const mappedValues: DslArrayMappedValue[] = [];
-      const collect = (candidate: DslArraySemanticValue<GenericArraySourceTarget>) => {
-        if (candidate.kind === "map") {
-          mappedValues.push(candidate);
-          return;
-        }
-        if (candidate.kind === "if") {
-          collect(candidate.thenValue);
-          collect(candidate.elseValue);
-          return;
-        }
-        if (candidate.kind === "match") {
-          for (const arm of candidate.arms) collect(arm.value);
-        }
-      };
-      if (value) collect(value);
-      return mappedValues;
-    };
     const mappedScalarCollectionBodies: ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number][] = [];
     const mappedRecordCollectionBodies: NonNullable<ModuleDefinitionSemantic["mappedRecordCollectionBodies"]>[number][] = [];
     const genericCollectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
@@ -10570,7 +10536,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (statement?.kind !== "typedDeclaration") continue;
       const initializerSpan = statement.payloadSpans.initializer;
       if (!initializerSpan) continue;
-      for (const mapped of genericMappedValuesOf(value.value)) {
+      for (const mapped of collectionMappedValuesOf(value.value)) {
         if (mapped.sourceElementType.kind === "record" || mapped.resultElementType.kind === "record") continue;
         const sourceElementType = scalarTypeOfDslValueType(mapped.sourceElementType);
         const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
@@ -10631,7 +10597,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           });
         }
       }
-      for (const mapped of genericMappedValuesOf(value.value)) {
+      for (const mapped of collectionMappedValuesOf(value.value)) {
         const body = moduleRecordCollectionBodyFor({
           value,
           mapped,
