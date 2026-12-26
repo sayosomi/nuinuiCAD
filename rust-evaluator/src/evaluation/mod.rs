@@ -47,6 +47,7 @@ mod for_group_generic_runtime_tests;
 #[cfg(test)]
 mod for_group_tests;
 mod generated_legacy_range_inspection;
+mod geometry_collection_authority;
 mod geometry_value_kernels;
 mod geometry_value_runtime;
 #[cfg(test)]
@@ -1138,6 +1139,21 @@ fn evaluate_document_with_schedule_capture(
     )?;
     let geometry_input_targets =
         decode_geometry_input_targets(input.geometry_input_targets.as_ref())?;
+    geometry_collection_authority::validate_geometry_collection_match_authority(
+        &geometry_collection_nodes,
+        &geometry_input_targets,
+        &geometry_value_program,
+        binding_versions.as_ref(),
+        binding_versions
+            .as_ref()
+            .map(|p| p.collection_values.as_slice())
+            .or_else(|| {
+                scalar_program
+                    .as_ref()
+                    .map(|p| p.collection_values.as_slice())
+            })
+            .unwrap_or(&[]),
+    )?;
     let module_parameter_occurrence_targets = decode_module_parameter_occurrence_targets(&input)?;
     let conditional_dependency_graph = decode_conditional_dependency_graph(
         input
@@ -3811,6 +3827,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         optional_geometry_iteration_sources,
         conditional_dependency_graph,
     } = decoded;
+    let carry_release_occurrences = geometry_collection_authority::carry_release_occurrences(
+        &geometry_collection_nodes,
+        binding_versions.as_ref(),
+    );
     let drawable_inspection_selector = input
         .inspection_selector
         .as_ref()
@@ -4183,7 +4203,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             .collect(),
         optional_geometry_iteration_sources,
         explicit_none_geometry_binders: std::collections::HashSet::new(),
-        geometry_match_scalar_bindings: HashMap::new(),
+        geometry_match_scalar_bindings: Default::default(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
@@ -5575,6 +5595,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         dependency_execution_position,
                         release_allowed: &release_allowed,
                         source_position_fence: linear_mutation_ordering_active,
+                        carry_release_occurrences: &carry_release_occurrences,
                         prerequisites_ready: &|entry, _state, evaluated| {
                             conditional_dependency_graph.as_ref().map_or(true, |graph| {
                                 graph.geometry_value_prerequisites_are_ready(
@@ -6078,6 +6099,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             dependency_execution_position,
                             release_allowed: &geometry_value_release_allowed,
                             source_position_fence: linear_mutation_ordering_active,
+                            carry_release_occurrences: &carry_release_occurrences,
                             prerequisites_ready: &|entry, _state, evaluated| {
                                 conditional_dependency_graph.as_ref().map_or(true, |graph| {
                                     graph.geometry_value_prerequisites_are_ready(
@@ -7145,6 +7167,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         })
                         .collect::<Vec<_>>(),
                     source_position_fence: linear_mutation_ordering_active,
+                    carry_release_occurrences: &carry_release_occurrences,
                     prerequisites_ready: &|entry, _state, evaluated| {
                         conditional_dependency_graph.as_ref().map_or(true, |graph| {
                             graph.geometry_value_prerequisites_are_ready(
@@ -7231,6 +7254,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             .map(|_| f64::INFINITY),
                         release_allowed: &terminal_release_allowed,
                         source_position_fence: linear_mutation_ordering_active,
+                        carry_release_occurrences: &carry_release_occurrences,
                         prerequisites_ready: &|entry, _state, evaluated| {
                             conditional_dependency_graph.as_ref().map_or(true, |graph| {
                                 graph.geometry_value_prerequisites_are_ready(

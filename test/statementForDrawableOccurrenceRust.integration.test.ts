@@ -415,10 +415,9 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     const reversed = structuredClone(wire);
     requiredLiteral(reversed).members.reverse();
     await expect(rustStdio.evaluateInput(reversed)).rejects.toThrow();
-    const proof = wire.bindingVersions?.moduleRequiredRecordCallerAuthority;
-    expect(proof?.filter(caller => caller.sourceValueId.startsWith("statement:typedDeclaration:"))).toHaveLength(6);
-    expect(proof?.filter(caller => caller.sourceValueId.startsWith("record-iteration-fields:"))).toHaveLength(1);
-    expect(proof?.filter(caller => caller.sourceValueId === first.targetValueId)).toHaveLength(1);
+    const frames=owners.flatMap(owner=>owner.recordIterationFrame?[owner.recordIterationFrame]:[]);
+    expect(frames.filter(frame=>frame.literalValueId===first.targetValueId)).toHaveLength(2);
+    expect(new Set(frames.map(frame=>frame.binderValueId)).size).toBe(frames.length);
     const mutatedDuplicate = structuredClone(wire);
     const repeatedMembers = requiredLiteral(mutatedDuplicate).members;
     repeatedMembers[1] = repeatedMembers[0]!;
@@ -433,20 +432,20 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     requiredLiteral(substituted).members[0] = otherCaller.members[0];
     await expect(rustStdio.evaluateInput(substituted)).rejects.toThrow();
     const missingProof = structuredClone(wire);
-    delete missingProof.bindingVersions?.moduleRequiredRecordCallerAuthority;
+    const missingFrame=missingProof.elements.find(element=>element.id===owners[0]?.id);
+    if(missingFrame?.type!=="forGroup")throw Error("missing frame owner");
+    delete missingFrame.recordIterationFrame;
     await expect(rustStdio.evaluateInput(missingProof)).rejects.toThrow();
     const escaped = structuredClone(wire);
     const entries = escaped.scalarExpressionPayload?.numericBindings ?? [];
     const firstRead = entries.find(entry => entry.elementId === fixture.elements.find(element => element.parentGroupId === owners[0]?.id && element.type === "freePoint")?.id);
     const secondRead = entries.find(entry => entry.elementId === fixture.elements.find(element => element.parentGroupId === owners[1]?.id && element.type === "freePoint")?.id);
-    if (firstRead?.typedExpression?.kind !== "reference" || secondRead?.typedExpression?.kind !== "reference") {
-      throw new Error("missing exact per-instance field reads");
-    }
-    firstRead.typedExpression.bindingId = secondRead.typedExpression.bindingId;
+    if (firstRead?.typedExpression?.kind !== "collectionIndex" || secondRead?.typedExpression?.kind !== "collectionIndex") throw Error("missing exact per-instance collection reads");
+    firstRead.typedExpression.collectionValueId=secondRead.typedExpression.collectionValueId;
     await expect(rustStdio.evaluateInput(escaped)).rejects.toThrow(/inactive owner/);
-    const indirect = structuredClone(wire);
+    const indirect = structuredClone(escaped);
     const original = indirect.scalarExpressionPayload?.numericBindings?.find(entry => entry.elementId === firstRead.elementId);
-    if (original?.typedExpression?.kind !== "reference") throw new Error("missing direct field root");
+    if (original?.typedExpression?.kind !== "collectionIndex") throw Error("missing indirect field root");
     const left = original.typedExpression;
     original.typedExpression = {
       kind: "binary", operator: "+", left,
@@ -510,9 +509,9 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     ].join("\n"), true);
     const { options, reference, rust } = await evaluateBoth(fixture);
     const graph = buildRustEvaluationInput(fixture.elements, options).bindingVersions!;
-    const callers = graph.moduleOptionalRecordCallerAuthority ?? [];
-    expect(callers).toHaveLength(1);
-    const noneId = callers[0]!.members[1]!.valueId;
+    const frame=fixture.elements.flatMap(element=>element.type==="forGroup"&&element.recordIterationFrame?[element.recordIterationFrame]:[])[0];
+    expect(frame).toBeDefined();
+    const noneId=frame!.memberValueIds[1]!;
     expect(graph.collectionValues?.filter(value => value.valueId === noneId)).toEqual([{ kind: "none", valueId: noneId }]);
     for (const result of [reference, rust]) {
       expect(result.errors).toEqual([]);
@@ -541,46 +540,44 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       })).toEqual([7, 83, 7, 83, 23, 83]);
     }
     const wire = buildRustEvaluationInput(fixture.elements, options);
-    const ids = wire.bindingVersions?.moduleRecordIterationAuthority ?? [];
-    const callers = wire.bindingVersions?.moduleOptionalRecordCallerAuthority ?? [];
-    expect(ids).toHaveLength(3);
-    expect(callers).toHaveLength(2);
-    expect(ids[0]?.callerSourceValueId).toBe(ids[1]?.callerSourceValueId);
-    for (const variant of ["wrong caller", "member order", "wrong none", "missing member", "missing none", "wrong ordinal"] as const) {
-      const changed = structuredClone(wire);
-      const versions = changed.bindingVersions!;
-      const loop = changed.elements.find(element => element.id === ids[0]!.elementId);
-      if (loop?.type !== "forGroup" || !loop.iterationRecordProjection?.optionalMemberValueIds) throw new Error("missing optional projection");
-      const members = [...loop.iterationRecordProjection.optionalMemberValueIds];
-      if (variant === "wrong caller") {
-        const alias = versions.collectionValues?.find(value => value.valueId === ids[0]!.parameterValueId);
-        if (alias?.kind !== "alias") throw new Error("missing named caller alias");
-        alias.targetValueId = ids[2]!.callerSourceValueId;
-        loop.iterationRecordProjection.optionalMemberValueIds = callers[1]!.members.map(member => member.valueId);
-      } else if (variant === "member order") {
-        loop.iterationRecordProjection.optionalMemberValueIds = members.reverse();
+    const owners=wire.elements.flatMap(element=>element.type==="forGroup"&&element.recordIterationFrame?[element]:[]);
+    expect(owners).toHaveLength(3);
+    const a=owners[0]!.recordIterationFrame!,b=owners[1]!.recordIterationFrame!,c=owners[2]!.recordIterationFrame!;
+    expect(a.literalValueId).toBe(b.literalValueId);
+    expect(a.literalValueId).not.toBe(c.literalValueId);
+    for (const variant of ["wrong caller","member order","wrong none","missing member","missing none","wrong ordinal"] as const) {
+      const changed=structuredClone(wire);
+      const loop=changed.elements.find(element=>element.id===owners[0]!.id);
+      if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing frame");
+      const collections=changed.bindingVersions!.collectionValues!;
+      if(variant==="wrong caller") {
+        const alias=collections.find(value=>value.valueId===loop.iterationSourceValueId);
+        if(alias?.kind!=="alias")throw Error("missing caller alias");
+        alias.targetValueId=c.literalValueId;
+      } else if(variant==="member order") {
+        loop.recordIterationFrame={...loop.recordIterationFrame,memberValueIds:[...a.memberValueIds].reverse()};
+      } else if(variant==="wrong ordinal"){
+        const caller=collections.find(value=>value.valueId===a.literalValueId);
+        if(caller?.kind!=="literal")throw Error("missing exact source literal");
+        caller.members.reverse();
       } else {
-        const collections = versions.collectionValues ?? [];
-        if (variant === "wrong ordinal") {
-          const caller = collections.find(value => value.valueId === ids[0]!.callerSourceValueId);
-          if (caller?.kind !== "literal" || caller.members[0]?.kind !== "literal") throw new Error("missing ordinal scaffold");
-          caller.members[0].value = { kind: "number", value: 1 };
-        } else {
-          versions.collectionValues = variant === "missing member" || variant === "missing none"
-            ? collections.filter(value => value.valueId !== members[variant === "missing none" ? 1 : 0])
-            : collections.map(value => value.valueId === members[0] ? { kind: "none", valueId: value.valueId } : value);
-        }
+        changed.bindingVersions!.collectionValues=variant==="wrong none"
+          ? collections.map(value=>value.valueId===a.memberValueIds[0]?{kind:"none",valueId:value.valueId}:value)
+          : collections.filter(value=>value.valueId!==a.memberValueIds[variant==="missing none"?1:0]);
       }
-      await expect(rustStdio.evaluateInput(changed), variant).rejects.toThrow();
+      await expect(rustStdio.evaluateInput(changed),variant).rejects.toThrow();
     }
     const alias = fixtureFromSource([
       "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)", "const Alias: Pair = A",
       "const supplied: Pair?[] = [Alias, none]", "module Scan(items: Pair?[]) {", "for item in items {",
       "point Mark = coordinate(x: item?.x ?? 83, y: 0)", "}", "}", "instance S = Scan(items: supplied)"
     ].join("\n"), true);
-    const unsupported = buildRustEvaluationInput(alias.elements, optionsFor(alias));
-    expect(unsupported.bindingVersions?.moduleOptionalRecordCallerAuthority).toBeUndefined();
-    expect(unsupported.bindingVersions?.moduleRecordIterationAuthority).toBeUndefined();
+    const supported = buildRustEvaluationInput(alias.elements, optionsFor(alias));
+    expect(supported.elements.some(element=>element.type==="forGroup"&&element.recordIterationFrame)).toBe(true);
+    for(const payload of [evaluateElementsReferencePayload(alias.elements,optionsFor(alias)),await rustStdio.evaluateInput(supported)]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.filter(point=>point.kind==="point").map(point=>point.x)).toEqual([7,83]);
+    }
   });
 
   it("#2519 refuses a same-shaped but different nominal caller Record", () => {
@@ -616,7 +613,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       statementMap: compiled.statementMap, majorVersion: compiled.majorVersion } });
     const elements = compiled.document.elements;
     const wire = buildRustEvaluationInput(elements, options);
-    expect(wire.bindingVersions?.moduleRecordIterationAuthority).toHaveLength(1);
+    expect(wire.elements.filter(element=>element.type==="forGroup"&&element.recordIterationFrame)).toHaveLength(1);
     for (const payload of [evaluateElementsReferencePayload(elements, options), await rustStdio.evaluateInput(wire)]) {
       const result = evaluationPayloadToResult(payload);
       expect(result.errors).toEqual([]);
@@ -753,7 +750,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       typeIdentity: recordId,
       fields: [{ ...fieldPath[0], bindingId, fieldPath, type: { kind: "optional", valueType: { kind: "number" } } }]
     });
-    expect(loop.iterationRecordProjection?.optionalMemberValueIds?.length).toBe(expected.length);
+    expect(loop.type==="forGroup"?loop.recordIterationFrame?.memberValueIds.length:undefined).toBe(expected.length);
     expect(wire.scalarExpressionPayload?.numericBindings.find(entry => entry.elementId === mark.id)?.typedExpression)
       .toMatchObject({ kind: "binary", operator: "??", left: { kind: "reference", bindingId } });
     const { reference, rust } = await evaluateBoth(fixture);
@@ -792,7 +789,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     }
   });
 
-  it("#2496 does not borrow a sibling's nominal field or follow an alias chain", async () => {
+  it("#2496 follows an alias chain without borrowing a sibling nominal field", async () => {
     const fixture = fixtureFromSource([
       "nui 1", "record Pair(x: number)", "record Other(x: number)",
       "const pairs: Pair?[] = [Pair(x: 7), none]", "const others: Other?[] = [none, Other(x: 31)]",
@@ -824,9 +821,8 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     for (const result of [reference, rust]) {
       expect(occurrencePointsFor(fixture, result, left.id).map(({ point }) => point.x)).toEqual([7, 83]);
       expect(occurrencePointsFor(fixture, result, right.id).map(({ point }) => point.x)).toEqual([47, 31]);
-      expect(result.errors.map(error => error.elementId)).toEqual([
-        `${chain.id}@${chain.parentGroupId}:0`, `${chain.id}@${chain.parentGroupId}:1`
-      ]);
+      expect(occurrencePointsFor(fixture,result,chain.id).map(({point})=>point.x)).toEqual([7,83]);
+      expect(result.errors).toEqual([]);
     }
   });
 

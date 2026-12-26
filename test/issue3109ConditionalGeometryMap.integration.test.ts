@@ -36,12 +36,15 @@ describe("#3109 conditional collection keeps selected geometry map members",()=>
       expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual([[7,2],[11,3]]);
     }
   });
-  it(scope+" rejects a scalar match binder not supported by geometry member evaluation (#3160)",()=>{
-    const f=source(scope,["for i in range(min:0,max:1,step:1){",
+  it(scope+" selects scalar match binder in geometry member evaluation (#3160)",async()=>{
+    const f=fixtureFromSource(source(scope,["for i in range(min:0,max:1,step:1){",
       "const selector:number?=if(i==0){1}",
       "const local:point[]=match selector {none=>[(5,2),(8,3)] some N=>[(N+3,2)]}",
-      "point Marker=coordinate(x:local[0]#x,y:2)","}"]);
-    expect(()=>fixtureFromSource(f,true,true)).toThrow(/module-undefined-reference/);
+      "point Marker=coordinate(x:local[0]#x,y:2)","}"]),true,true),opts=optionsFor(f);
+    for(const p of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+      expect(p.errors).toEqual([]);
+      expect(p.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual([[4,2],[5,2]]);
+    }
   });
   it(scope+" nested frames preserve the enclosing map while refreshing the inner map",async()=>{
     const f=fixtureFromSource(source(scope,["for i in range(min:0,max:1,step:1){",

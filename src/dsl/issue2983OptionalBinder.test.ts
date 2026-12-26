@@ -314,3 +314,34 @@ it.each(ownerFixtures)("#2983 existing typed owner %s publishes local identity",
  expect.soft(planDslRenameEditsResult(query,use+1,"Renamed")).toMatchObject({status:"ok",plan:{edits:[{...range,expectedText:"Item",newText:"Renamed"},{...reference,expectedText:"Item",newText:"Renamed"}]}});
  expect(await evaluated(query.semantic.compiled)).toEqual([[[3,0]],[[3,0]]]);
 });
+
+it.each([false,true,"exported"] as const)("#3155 navigation and rename visit inline Record constructor within the collection frame (Module=%s)",async module=>{
+  const body=["const Item:number=90","const Input:number?=7","const A:Pack[]=[Pack(xs:[1,2],value:2)]",
+    "const B:Pack[]=match Input {none=>A some Item=>[Pack(xs:[Item,Item+1],value:Item)]}",
+    "point Result=coordinate(x:B[0].value,y:B[0].xs[1])"];
+  const raw=["nui 1","record Pack(xs:number[],value:number)",...(module?[module==="exported"?"export module Pattern(){":"module Pattern(){",...body,"}","instance One=Pattern()"]:body)].join("\n");
+  const query=await fixture(raw);
+  expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const all=[...raw.matchAll(/\bItem\b/g)].map(row=>row.index!);
+  const declarationRange={from:all[1]!,to:all[1]!+4},referenceRanges=all.slice(2).map(from=>({from,to:from+4}));
+  for(const range of referenceRanges){
+    expect(queryDslDefinition({...query,position:range.from+1})?.declarationRange).toEqual(declarationRange);
+    expect(queryDslReferences({...query,position:range.from+1})).toMatchObject({declarationRange,referenceRanges});
+  }
+  expect(planDslRenameEditsResult(query,all[2]!+1,"Selected")).toMatchObject({status:"ok",plan:{edits:[declarationRange,...referenceRanges].map(range=>({...range,newText:"Selected",expectedText:"Item"}))}});
+});
+
+it.each([false,true] as const)("#3155 collection binder declaration, whole alias and index share Source identity (Module=%s)",async module=>{
+ const body=["const N:number[]=[90,91]","const K:number[]?=[7,8]","const Items:Pack[]=[Pack(xs:[2,3],value:3)]",
+  "const Choice:Pack[]=match K {none=>Items some N=>[Pack(xs:N,value:N[0])]}","point Result=coordinate(x:Choice[0].value,y:Choice[0].xs[1])"];
+ const raw=["nui 1","record Pack(xs:number[],value:number)",...(module?["module Pattern(){",...body,"}","instance One=Pattern()"]:body)].join("\n");
+ const query=await fixture(raw);
+ expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ const all=[...raw.matchAll(/\bN\b/g)].map(row=>row.index!);
+ const declarationRange={from:all[1]!,to:all[1]!+1},referenceRanges=all.slice(2).map(from=>({from,to:from+1}));
+ for(const range of referenceRanges){
+  expect(queryDslDefinition({...query,position:range.from})?.declarationRange).toEqual(declarationRange);
+  expect(queryDslReferences({...query,position:range.from})).toMatchObject({declarationRange,referenceRanges});
+ }
+ expect(planDslRenameEditsResult(query,all[2]!,"Selected")).toMatchObject({status:"ok",plan:{edits:[declarationRange,...referenceRanges].map(range=>({...range,newText:"Selected",expectedText:"N"}))}});
+});

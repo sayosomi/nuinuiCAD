@@ -1,5 +1,6 @@
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { ScalarExpressionType } from "../scalars/types";
+import type { RecordIterationFrameReceipt } from "../scalars/recordIterationFrame";
 import type { ScalarProgramRecordField } from "../scalars/scalarProgram";
 import type { DslNonArrayValueType } from "../dsl/dslValueTypes";
 import type { printOrientationValues, printPaperOptions } from "../dsl/dslPrintLayoutAttributes";
@@ -314,8 +315,10 @@ export type GeometryInputCollectionNode =
       frameOwnerIds?: readonly string[];
     }
   | { kind: "if"; condition: TypedScalarExpression; sourceOrder: number; thenBranch: GeometryInputCollectionNode; elseBranch: GeometryInputCollectionNode }
-  | { kind: "match"; scrutinee: TypedScalarExpression; sourceOrder: number; arms: readonly { label: string; value: GeometryInputCollectionNode }[] }
-  | { kind: "coalesce"; leftBranch: GeometryInputCollectionNode; rightBranch: GeometryInputCollectionNode };
+  | { kind: "match"; matchValueId: string; scrutinee: TypedScalarExpression; sourceOrder: number; arms: readonly { label: string; binderId?: string; value: GeometryInputCollectionNode }[] }
+  | { kind: "coalesce"; leftBranch: GeometryInputCollectionNode; rightBranch: GeometryInputCollectionNode }
+  /** Evaluation-only frozen lexical frame, never accepted from compiler IPC. */
+  | { kind: "capturedMatch"; bindings: readonly (readonly [string,import("../scalars/types").ScalarEvaluation])[]; branch: GeometryInputCollectionNode };
 
 export type GeometryInputTarget =
   /** Evaluator-only failure of one frozen collection member. It is not a
@@ -640,6 +643,8 @@ export type ForGroupElement = CadElementBase & {
   /** Exact nui1 source-level element type for collection iteration, including
    * geometry and nominal-record members that are not ScalarType values. */
   iterationElementValueType?: DslNonArrayValueType;
+  /** Canonical selected Record frame receipt, independent from the evaluator. */
+  recordIterationFrame?: RecordIterationFrameReceipt;
   /** Compiler-only receipt from the root loop's lexical declaration and literal members. */
   rootOptionalRecordUse?: {
     aliasStatementId: string;
