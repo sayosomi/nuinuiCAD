@@ -123,6 +123,7 @@ const sessionFor = (requestId, target, routeCandidates, role = "geometry") => ({
     multiplicity: "single",
     hover: null,
     draftReferences: [],
+    occurrenceDraft: { rows: [], nextNewRow: 0 },
     numericProperty: role === "numericPropertyBase" ? {
       target: { kind: "propertySelectionRequired" },
       stage: "geometrySelection",

@@ -33,7 +33,7 @@ export * from "./dsl/dslReferencePickQuery";
 export { structuredPickScope, structuredAuthoredPickScope } from "./dsl/moduleUnassignedReference";
 export { pureConstructionGraphDraftSlotsFor } from "./dsl/moduleUnassignedReference";
 export { pureConstructionDraftSourceAt, pureConstructionDraftReplacementMatches, completedPureConstructionSourceAt, occupiedPureConstructionPickSource } from "./dsl/dslPureConstructionReferenceSource";
-export { occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, ordinaryConstructionDraftReplacementMatches, occupiedStructuredPickSource, occupiedStructuredPickCollectionSeed, structuredReplacementMatches } from "./dsl/dslStructuredReferenceSource";
+export { orderedConstructionReferenceSelectionCount, occupiedImmutableGeometryReferenceSource, occupiedConstructionPickSource, ordinaryConstructionDraftOwnerAt, ordinaryConstructionDraftSource, ordinaryConstructionDraftReplacementMatches, occupiedStructuredPickSource, occupiedStructuredPickCollectionSeed, structuredReplacementMatches } from "./dsl/dslStructuredReferenceSource";
 export * from "./dsl/dslSourceValueStepQuery";
 export * from "./dsl/dslReferenceSpellingQuery";
 export { proveGraphModuleBodyOrigin, proveModuleInstance, sameRuntimePath } from "./dsl/dslModuleScalarSourceProof";

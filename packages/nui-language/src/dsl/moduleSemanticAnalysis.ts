@@ -1,3 +1,4 @@
+import { directExportParameterName, directParameterExportSlot, directPrimitiveExportType, directCollectionExportType, isDirectRecordExportParameter, isDirectGeometryExportParameter, moduleOperandExportId } from "./moduleDirectParameterExport";
 import { geometryValueSupportsDerivedPoint, numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { modifierConstReference, modifierStylePaintRead, modifierOptionalPaintCoalesce } from "./dslModifierAuthoring";
@@ -823,7 +824,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
   };
 
-  type BoundExportTable = { slots: readonly ModuleSourceExportEntry[]; operands: readonly ResolvedModuleGeometryExport[] };
+  type BoundExportTable = { slots: readonly ModuleSourceExportEntry[]; operands: readonly ResolvedModuleExport[] };
   const exportBlocks = new Map<number, readonly { index: number; entries: readonly import("./dslTypes").DslModuleExportEntry[] }[]>();
   const boundExportTables = new Map<number, BoundExportTable>();
   const bindingExportTables = new Set<number>();
@@ -844,17 +845,53 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   // Mixed tables have no callable projection before the resolver is installed.
   const operandExportBinding: { bind?: (definition: DefinitionState, blockIndex: number, blockId: string,
     entry: import("./dslTypes").DslModuleExportEntry, entryIndex: number) =>
-      { kind: "operand"; targetKey: string; value: ResolvedModuleGeometryExport } | undefined } = {};
+      { kind: "operand"; targetKey: string; value: ResolvedModuleExport } | undefined } = {};
   let hasOperandExport = false;
+  const directRecordDefinitionFor=(parameter:ResolvedModuleParameter)=>{
+    if(!isDirectRecordExportParameter(parameter))return undefined;
+    const record=recordDefinitionFor(parameter.recordTypeIdentity);
+    return record&&record.fields.every(field=>field.type.kind==="number")&&!record.computedFields?.length?record:undefined;
+  };
+  const isDirectValueParameter=(parameter:ResolvedModuleParameter)=>!!(
+    directPrimitiveExportType(parameter)||directCollectionExportType(parameter)||directRecordDefinitionFor(parameter));
   for (const definition of definitionStates) {
     const blocks = definition.bodyStatementIndexes.flatMap(index => {
       const statement = statements[index];
       return statement?.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definition.statementIndex
-        ? [{ index, entries: statement.entries }] : [];
+        ? [{ index, entries: statement.entries.map(entry=>{
+            const name=directExportParameterName(entry);
+            if(!name||entry.referenceOperand)return entry;
+            const resolved=resolveModuleLexicalDeclaration(index,definition.statementIndex,name);
+            return resolved.kind==="parameter"&&resolved.definition.statementId===definition.statementId&&
+              (isDirectGeometryExportParameter(resolved.parameter.parameter)||isDirectValueParameter(resolved.parameter.parameter))?{...entry,referenceOperand:name}:entry;
+          }) }] : [];
     });
     if (blocks.length) exportBlocks.set(definition.statementIndex, blocks);
     hasOperandExport ||= blocks.some(block => block.entries.some(entry => entry.referenceOperand && !entry.unassignedDraftExcluded));
   }
+  const directValueParameterAt=(definition:DefinitionState,blockIndex:number,entry:import("./dslTypes").DslModuleExportEntry)=>{
+    const name=directExportParameterName(entry);
+    if(!name||name!==entry.referenceOperand)return undefined;
+    const lookup=resolveModuleLexicalDeclaration(blockIndex,definition.statementIndex,name);
+    return lookup.kind==="parameter"&&lookup.definition.statementId===definition.statementId&&isDirectValueParameter(lookup.parameter.parameter)
+      ?lookup.parameter.parameter:undefined;
+  };
+  const bindDirectValueInput=(definition:DefinitionState,blockIndex:number,blockId:string,entry:import("./dslTypes").DslModuleExportEntry,entryIndex:number)=>{
+    const parameter=directValueParameterAt(definition,blockIndex,entry);
+    if(!parameter)return undefined;
+    const type=directPrimitiveExportType(parameter),collection=directCollectionExportType(parameter),record=directRecordDefinitionFor(parameter);
+    const slotId=moduleOperandExportId(blockId,entryIndex);
+    const sourceSlot:ModuleSourceExportEntry={...entry,blockStatementId:blockId,blockStatementIndex:blockIndex,entryIndex,
+      declarationStatementIds:[],targetStatementId:definition.statementId,targetStatementIndex:definition.statementIndex,directParameter:directParameterExportSlot(parameter)};
+    const common={name:entry.name,
+      ownerModuleDefinitionStatementId:definition.statementId,exportedStatementId:slotId,exportedStatementIndex:blockIndex,sourceOrder:blockIndex,sourceSlot,
+      ...(input.documentId?{exportedIdentity:qualifySemanticIdentity(input.documentId,slotId)}:{})};
+    const value:ResolvedModuleExport|undefined=type?{...common,kind:"scalar",bindingKind:"const",declaredType:type}:
+      collection?{...common,kind:"collection",valueType:collection}:
+      record&&parameter.recordTypeIdentity?{...common,kind:"record",typeIdentity:parameter.recordTypeIdentity,definition:record,valueType:parameter.valueType??undefined,
+        backingTarget:{kind:"recordParameter",...directParameterExportSlot(parameter),typeIdentity:parameter.recordTypeIdentity}}:undefined;
+    return value?{kind:"operand" as const,targetKey:JSON.stringify(["parameter",[definition.statementId,parameter.parameterIndex],null,null]),value}:undefined;
+  };
   const boundExportTableFor = (definitionIndex: number): BoundExportTable | undefined => {
     const cached = boundExportTables.get(definitionIndex);
     if (cached) return cached;
@@ -863,14 +900,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const blockId = blocks && stableStatementIdByIndex.get(blocks[0]!.index);
     if (!definition || !blocks || !blockId || bindingExportTables.has(definitionIndex)) return undefined;
     const bind = operandExportBinding.bind;
-    if (!bind && blocks.some(block => block.entries.some(entry => entry.referenceOperand && !entry.unassignedDraftExcluded))) return undefined;
+    if (!bind && blocks.some(block => block.entries.some(entry => entry.referenceOperand && !entry.unassignedDraftExcluded&&!directValueParameterAt(definition,block.index,entry)))) return undefined;
     bindingExportTables.add(definitionIndex);
     try {
       const table = resolveModuleExportTable(moduleResolutionInputFor(defaultParameterOverlaysFor(definitionIndex)),
-        blocks, definition.bodyScopeId, reportExportFailure, bind && ((index, entry, entryIndex) =>
-          bind(definition, index, blockId, entry, entryIndex)));
+        blocks, definition.bodyScopeId, reportExportFailure, (index, entry, entryIndex) =>
+          bindDirectValueInput(definition,index,blockId,entry,entryIndex)??bind?.(definition, index, blockId, entry, entryIndex));
       const slots: ModuleSourceExportEntry[] = [];
-      const operands: ResolvedModuleGeometryExport[] = [];
+      const operands: ResolvedModuleExport[] = [];
       for (const row of table?.entries.values() ?? []) {
         if (row.kind === "operand") {
           if (row.value.sourceSlot) slots.push(row.value.sourceSlot);
@@ -1056,7 +1093,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const external = callee.definition?.exports.find(item => item.name === name);
     const table = !callee.definition ? boundExportTableFor(callee.definitionStatementIndex) : undefined;
     const slot = external?.sourceSlot ?? table?.slots.find(item => item.name === name && item.layerKeywordSpan === undefined);
-    const operand = table?.operands.find(item => item.sourceSlot === slot);
+    const operand = table?.operands.find((item):item is ResolvedModuleGeometryExport=>item.kind==="geometry"&&item.sourceSlot === slot);
     if (slot?.conditionalPoint) return { invalid: true };
     const local = !callee.definition && !operand && slot ? statements[slot.targetStatementIndex] : undefined;
     const localCategory = local?.kind === "element" && isGeometryDeclarationCategory(local.category) ? local.category : null;
@@ -2595,7 +2632,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const localModuleExportDeclaration = (definition: DefinitionState | null | undefined, name: string) => {
     if (!definition) return undefined;
-    const slot = boundExportTableFor(definition.statementIndex)?.slots.find(candidate => candidate.name === name && candidate.layerKeywordSpan === undefined && !candidate.geometryOperand);
+    const slot = boundExportTableFor(definition.statementIndex)?.slots.find(candidate => candidate.name === name && candidate.layerKeywordSpan === undefined && !candidate.geometryOperand&&!candidate.directParameter);
     return slot ? { statementIndex: slot.targetStatementIndex, statement: statements[slot.targetStatementIndex], slot } : undefined;
   };
 
@@ -2629,9 +2666,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ? resolveModuleCallee(qualified.instance.statementIndex, moduleOwnerIndexOf(statements, qualified.instance.statementIndex), receiver.moduleName).callee
       : undefined);
     const operand = calleeHint && (calleeHint.definition
-      ? calleeHint.definition.exports.find(item => item.kind === "geometry" && item.sourceSlot?.referenceOperand && item.name === qualified.exportName)
+      ? calleeHint.definition.exports.find(item => item.sourceSlot?.referenceOperand && item.name === qualified.exportName)
       : boundExportTableFor(calleeHint.definitionStatementIndex)?.operands.find(item => item.name === qualified.exportName));
-    if (operand?.kind === "geometry") return operand;
+    if (operand?.kind === "geometry"||operand?.kind==="scalar") return operand;
     const externalDefinition = instance?.callee?.definition;
     if (externalDefinition) {
       const exported = externalDefinition.exports.find((candidate) => candidate.name === qualified.exportName);
@@ -2721,6 +2758,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : null;
     }
     const definition = instance?.callee && stateByIndex.get(instance.callee.definitionStatementIndex);
+    const direct=definition&&boundExportTableFor(definition.statementIndex)?.operands.find(candidate=>candidate.name===qualified.exportName);
+    if(direct?.kind==="collection")return direct;
     const named = localModuleExportDeclaration(definition, qualified.exportName);
     if (!named) {
       const privateMember = definition?.bodyStatementIndexes.find(statementIndex => {
@@ -3003,6 +3042,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : exported ? { kind: "other" } : null;
     }
     const definition = instance?.callee && stateByIndex.get(instance.callee.definitionStatementIndex);
+    const direct=definition&&boundExportTableFor(definition.statementIndex)?.operands.find(candidate=>candidate.name===qualified.exportName);
+    if(direct?.kind==="record")return direct;
     const named = localModuleExportDeclaration(definition, qualified.exportName);
     const value = named && recordAnalysis?.valuesByStatementIndex.get(named.statementIndex);
     if (!value?.typeIdentity) return named ? { kind: "other" } : null;
@@ -8261,10 +8302,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // its typed lowering retain the actual interface rather than the probe.
     const backingTarget = target.kind === "forGroupOccurrence" || target.kind === "collectionIndex" || target.kind === "deferredModuleExport"
       ? { ...target, expectedInterfaceType: interfaceType } : target;
+    const direct=target.kind==="parameter"&&directExportParameterName(entry)===entry.referenceOperand&&target.definitionStatementId===definition.statementId&&
+      !target.pointKey&&!target.stagePath?.some(part=>part!=="final")
+      ?definition.parameters.find(parameter=>parameter.parameterIndex===target.parameterIndex&&parameter.name===entry.referenceOperand&&isDirectGeometryExportParameter(parameter)):undefined;
     const sourceSlot = { ...entry, blockStatementId: blockId, blockStatementIndex: blockIndex, entryIndex,
+      ...(direct?{directParameter:directParameterExportSlot(direct)}:{}),
       declarationStatementIds: [], targetStatementId: backingId, targetStatementIndex: backingIndex,
       geometryOperand: { ...reference, target: backingTarget } };
-    const slotId = `module-export-operand:${JSON.stringify([blockId, entryIndex])}`;
+    const slotId = moduleOperandExportId(blockId,entryIndex);
     const value = {
       kind: "geometry" as const, category: null, interfaceType,
       name: entry.name, ownerModuleDefinitionStatementId: definition.statementId,
@@ -10351,7 +10396,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const recordById = new Map(definitionRecordValues.map(value => [value.value.statementId, value]));
       const collectionById = new Map(definitionCollections.map(value => [value.statementId, value]));
       for (const slot of table.slots) {
-        if (slot.geometryOperand) continue;
+        if (slot.geometryOperand||slot.directParameter) continue;
         const index = slot.targetStatementIndex;
         const statement = statements[index];
         const carrier = { name: slot.name, ownerModuleDefinitionStatementId: definition.statementId,

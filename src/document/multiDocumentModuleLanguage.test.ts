@@ -256,6 +256,12 @@ describe("#1890 coordinated public member proof", () => {
     });
     expect(references?.references.map(item => [item.source.documentId, item.range]))
       .toEqual([[root.documentId, range(a)], [root.documentId, range(again)]]);
+    expect(queryMultiDocumentReferences({
+      index, documentId: root.documentId, position: a + 1, reverseImporters: { status: "partial", indexes: [] }
+    })).toEqual(references);
+    expect(queryMultiDocumentReferences({
+      index, documentId: root.documentId, position: a + 1, reverseImporters: { status: "incomplete", indexes: [] }
+    })).toBeNull();
     const ownerSource = rootSource(left.documentId, memberText);
     const owner = await buildRoot(ownerSource, new Map(), ids, undefined, true);
     const ownerIndex = buildMultiDocumentSemanticOccurrenceIndex({
@@ -988,15 +994,17 @@ describe("host-neutral multi-document Module language adapter", () => {
 
   it("rejects incomplete public reverse discovery before document proofs run", async () => {
     const fixture = await directFixture();
-    const result = planMultiDocumentRename({
-      index: fixture.libraryIndex,
-      documentId: fixture.libraryRoot.documentId,
-      position: libraryText.indexOf("Pocket") + 1,
-      newName: "Bag",
-      reverseImporters: { status: "incomplete" },
-      proveDocument: fixture.proof
-    });
-    expect(result).toEqual({ status: "rejected", reason: "incomplete-discovery" });
+    for(const reverseImporters of [{status:"incomplete"},{status:"partial",indexes:[]}] as const){
+      const result = planMultiDocumentRename({
+        index: fixture.libraryIndex,
+        documentId: fixture.libraryRoot.documentId,
+        position: libraryText.indexOf("Pocket") + 1,
+        newName: "Bag",
+        reverseImporters,
+        proveDocument: fixture.proof
+      });
+      expect(result).toEqual({ status: "rejected", reason: "incomplete-discovery" });
+    }
   });
 });
 

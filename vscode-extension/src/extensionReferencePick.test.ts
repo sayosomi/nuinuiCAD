@@ -2037,6 +2037,136 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },dir,root);
     }finally{await rm(dir,{recursive:true,force:true});}
   });
+  it("#2910 registered saved Host formal output point input",async()=>{
+    const lib=["nui 1","export module Back(base:point) {","point End=offset(from:base,dx:10,dy:5)","line Edge=segment(start:base,end:End)","export { print_origin:base }","}"].join("\n");
+    const raw=["nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:10,y:20)","point Q=coordinate(x:50,y:60)",
+      "instance A=lib::Back(base:P)","namespace Outer {","namespace Inner {","instance B=lib::Back(base:Q)","}","}","group G=Outer::*",
+      "point Read=offset(from:Outer::Inner::B.print_origin,dx:1,dy:2)",
+      "layout L {","place A(origin:A.print_origin,at:(100,110))","place G(origin:Outer::Inner::B.print_origin,at:(130,150),angle:90)","}",
+      "svg S(layout:L,layers:[default])","print Pout(layout:L,layers:[default],paper:a4,orientation:portrait,overlap:10)","example {","point Preview=coordinate(x:9,y:9)","}"].join("\n");
+    await setupNative(raw,raw.indexOf("A.print_origin"),"A.print_origin",async({host,doc,rust,savedPath,patches})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const state=await vi.waitFor(()=>{
+        const v=host.diagnosticsStateFor(native);
+        if(v.status!=="current"||v.owner!=="multi-document")throw Error("no current saved graph");
+        return v;
+      });
+      expect(state.snapshot.compiled?.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+      const formalSnapshot=state.snapshot.formalOutput;
+      const formal=formalSnapshot?.compiled;
+      if(!formal||!isLastGoodDslDocument(formal))throw Error("no formal output");
+      expect(formal.document.elements.some(e=>e.name==="Preview"||e.name==="print_origin")).toBe(false);
+      const rootPoints=formal.document.elements.filter(e=>e.name==="P"||e.name==="Q");
+      expect(formal.document.layouts[0]?.placements.map(p=>p.origin)).toEqual(rootPoints.map(p=>({kind:"point",pointId:p.id})));
+      const v=evaluationPayloadToResult(await rust.evaluate(formal.document.elements,buildEvaluationOptions({compiledDocument:formal,evaluationLimitIndex:undefined})));
+      expect(v.errors).toEqual([]);
+      expect([...v.computedGeometry.values()].find(g=>g.name==="Read")).toMatchObject({x:51,y:62});
+      const {buildOutputPlan}=await import("../../src/output/outputCore");
+      for(const output of [...formal.document.svgOutputs,...formal.document.printOutputs]){
+        const edges=buildOutputPlan({compiledDocument:formal,evaluation:v,output}).drawables.filter(e=>e.name==="Edge");
+        expect(edges).toMatchObject([{start:{x:100,y:110},end:{x:110,y:115}},{start:{x:130,y:150},end:{x:125,y:160}}]);
+      }
+      expect(await readFile(savedPath,"utf8")).toBe(lib);
+      expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+      if(!formalSnapshot)throw Error("missing exact formal snapshot");
+      expect(await host.isSavedGraphSnapshotCurrent(native,formalSnapshot)).toBe(true);
+      await writeFile(savedPath,lib.replace("print_origin:base","print_origin:End"));
+      expect(await host.isSavedGraphSnapshotCurrent(native,formalSnapshot)).toBe(false);
+      const refreshed=await vi.waitFor(()=>{
+        const current=host.diagnosticsStateFor(native);
+        if(current.status!=="current"||current.owner!=="multi-document"||current.snapshot===state.snapshot)throw Error("no refreshed graph");
+        return current.snapshot.formalOutput?.compiled;
+      });
+      if(!refreshed||!isLastGoodDslDocument(refreshed))throw Error("missing refreshed formal graph");
+      const refreshedOrigins=refreshed.document.layouts[0]?.placements.map(p=>p.origin);
+      expect(refreshedOrigins).not.toEqual(formal.document.layouts[0]?.placements.map(p=>p.origin));
+      const result=evaluationPayloadToResult(await rust.evaluate(refreshed.document.elements,buildEvaluationOptions({compiledDocument:refreshed,evaluationLimitIndex:undefined})));
+      expect([...result.computedGeometry.values()].find(g=>g.name==="Read")).toMatchObject({x:61,y:67});
+      expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+    },undefined,undefined,lib);
+  });
+
+  it("#2910 registered primitive input publication exact saved graph and F12",async()=>{
+    const lib=["nui 1","export module Relay(input:number) {","export {out:input}","}"].join("\n");
+    const raw=["nui 1",'import "./lib.nui" as lib',"instance A=lib::Relay(input:3)","instance B=lib::Relay(input:8)",
+      "const X:number=A.out","const Y:number=B.out","point Read=coordinate(x:X,y:Y)"].join("\n");
+    await setupNative(raw,raw.indexOf("A.out"),"A.out",async({host,doc,rust,savedPath,patches})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const snapshot=await host.languageSemanticSnapshotFor(native);
+      const compiled=snapshot?.compiled;
+      if(!snapshot||!compiled||!isLastGoodDslDocument(compiled))throw Error("Missing exact scalar publication");
+      const {queryDslEvaluationResult,moduleParameterScalarBindingIdFor}=await import("@nuinuicad/nui-language");
+      for(const name of ["A","B"]){
+        const use=raw.indexOf(name+".out")+2;
+        const definition=await host.provideDefinition(native,doc.positionAt(use) as vscode.Position);
+        expect(definition).toMatchObject({handled:true,value:[{targetUri:{fsPath:savedPath},targetSelectionRange:{start:{line:2,character:8},end:{line:2,character:11}}}]});
+        const instance=compiled.moduleSemanticAnalysis!.instances.find(row=>row.name===name)!;
+        const context=compiled.moduleRuntimeContext!,def=context.definitionFor(instance.callee?.definitionIdentity)!;
+        const binding=moduleParameterScalarBindingIdFor(context.runtimePathForInstance([],instance),def.statementId,"0");
+        const pos=doc.positionAt(use);
+        expect(queryDslEvaluationResult(compiled,{line:pos.line,character:pos.character})?.moduleExport?.bindingId).toBe(binding);
+      }
+      const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:3,y:8});
+      const state=host.diagnosticsStateFor(native);
+      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing saved graph receipt");
+      expect(await host.isSavedGraphSnapshotCurrent(native,state.snapshot)).toBe(true);
+      await writeFile(savedPath,lib.replace("export {out:input}","const Value:number=input+1\nexport {out:Value}"));
+      expect(await host.isSavedGraphSnapshotCurrent(native,state.snapshot)).toBe(false);
+      const refreshed=await vi.waitFor(async()=>{
+        const next=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!next||next===compiled||!isLastGoodDslDocument(next))throw Error("Await exact refreshed public binding");return next;
+      });
+      const updated=evaluationPayloadToResult(await rust.evaluate(refreshed.document.elements,buildEvaluationOptions({compiledDocument:refreshed,evaluationLimitIndex:undefined})));
+      expect([...updated.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:4,y:9});
+      expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+    },undefined,undefined,lib);
+  },60000);
+
+  it.each(["Pair","number[]","point[]"])("#2910 registered aggregate input publication saved graph %s",async type=>{
+    const lib=["nui 1",...(type==="Pair"?["export record Pair(value:number)"]:[]),
+      "export module Relay(input:"+type+", alternate:"+type+") {","export {out:input}","}"].join("\n");
+    const input=type==="Pair"?["lib::Pair(value:3)","lib::Pair(value:8)"]:type==="number[]"?["[3,5]","[8,9]"]:["[P,Q]","[R,Q]"];
+    const alternate=type==="Pair"?["lib::Pair(value:13)","lib::Pair(value:18)"]:type==="number[]"?["[13,14,15]","[18]"]:["[P2,Q,R]","[R2]"];
+    const selector=type==="Pair"?".value":type==="number[]"?"[0]":"[0]#x";
+    const raw=["nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:3,y:4)","point Q=coordinate(x:5,y:6)","point R=coordinate(x:8,y:9)",
+      "point P2=coordinate(x:13,y:14)","point R2=coordinate(x:18,y:19)",
+      "instance A=lib::Relay(input:"+input[0]+",alternate:"+alternate[0]+")",
+      "instance B=lib::Relay(input:"+input[1]+",alternate:"+alternate[1]+")",
+      "point Read=coordinate(x:A.out"+selector+",y:B.out"+selector+")",
+      ...(type==="Pair"?[]:["point Count=coordinate(x:A.out.length,y:B.out.length)"])].join("\n");
+    await setupNative(raw,raw.indexOf("A.out"),"A.out",async({host,doc,rust,savedPath,patches})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const compiled=(await host.languageSemanticSnapshotFor(native))?.compiled;
+      if(!compiled||!isLastGoodDslDocument(compiled))throw Error("Missing exact aggregate publication");
+      const evaluate=async(current:typeof compiled, coordinates:{x:number,y:number},lengths:{x:number,y:number})=>{
+        const result=evaluationPayloadToResult(await rust.evaluate(current.document.elements,buildEvaluationOptions({compiledDocument:current,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject(coordinates);
+        if(type!=="Pair")expect([...result.computedGeometry.values()].find(row=>row.name==="Count")).toMatchObject(lengths);
+      };
+      const checkF12=async()=>{
+        for(const name of ["A","B"]){
+          const use=raw.indexOf(name+".out")+2;
+          const definition=await host.provideDefinition(native,doc.positionAt(use) as vscode.Position);
+          const line=type==="Pair"?3:2;
+          expect(definition).toMatchObject({handled:true,value:[{targetUri:{fsPath:savedPath},targetSelectionRange:{start:{line,character:8},end:{line,character:11}}}]});
+        }
+      };
+      await checkF12();await evaluate(compiled,{x:3,y:8},{x:2,y:2});
+      const state=host.diagnosticsStateFor(native);
+      if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing saved graph receipt");
+      await writeFile(savedPath,lib.replace("out:input","out:alternate"));
+      expect(await host.isSavedGraphSnapshotCurrent(native,state.snapshot)).toBe(false);
+      const refreshed=await vi.waitFor(async()=>{
+        const current=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!current||current===compiled||!isLastGoodDslDocument(current))throw Error("Await current aggregate graph");
+        return current;
+      });
+      await evaluate(refreshed,{x:13,y:18},{x:3,y:1});await checkF12();
+      expect(doc.getText()).toBe(raw);expect(patches).toEqual([]);
+    },undefined,undefined,lib);
+  },60000);
+
   const savedStageSource = (scope: string, op: string) => {
     const form = op === "move" ? "move <?>(from: <?>, to: <?>)" : op === "mirrorMove" ? "mirrorMove <?>(axis1: <?>, axis2: <?>)" : op === "extend" ? "extend <?>(to: <?>)" : "edge [<?>, <?>](index:0)";
     const body = [
@@ -5346,14 +5476,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, libraryFixture);
   });
 
-  it("#2655 does not claim support for an unbound bare parameter publication", () => {
+  it("#2910 makes the former #2655 negative case a valid required input publication without widening optional inputs", () => {
     const source = [
       "nui 1", "export module Face(Base: point) {", "point Q=coordinate(x:55,y:11)", "export { Point: Q, Fixed: Base }", "}",
       "example {", "point A=coordinate(x:0,y:0)", "instance Demo=Face(Base:A)", "line Trial=segment(start:A,end:Demo.Fixed)", "}", ""
     ].join("\n");
     const completed = compileDslDocument(source);
-    expect(completed.document).toBeNull();
-    expect(completed.diagnostics.some(issue => issue.severity === "error" && issue.line === 4)).toBe(true);
+    expect(completed.document).not.toBeNull();
+    expect(completed.diagnostics.filter(issue => issue.severity === "error")).toEqual([]);
+    const optional = compileDslDocument(source.replace("Base: point)", "Base: point?)"));
+    expect(optional.document).toBeNull();
+    expect(optional.diagnostics.some(issue => issue.severity === "error" && issue.line === 4 &&
+      issue.code === "module-export-reference-ineligible")).toBe(true);
   });
 
   it("#2655 does not guess the binding of an ambiguous occupied parameter alias", async () => {
@@ -6078,7 +6212,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each(["stale dependency", "missing Rust Text"] as const)("#2628 scoped Text saved graph: refuses %s at completion", async failure => {
     const source = textProbe("Module", ["anchor"]);
     await setupNative(source, textSlotStart(source, "anchor"), "<?>", async rig => {
-      const pick = await startTextPick(rig, "anchor");
+      const pick = await startTextPick(rig, "anchor", true);
       let intervened = false;
       mocks.evaluateRust = async input => {
         const result = await rig.rust.evaluateInput(input);
@@ -6095,9 +6229,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       };
       const errorsBefore = mocks.showErrorMessage.mock.calls.length;
       await pick.complete();
-      await vi.waitFor(() => expect(intervened &&
-        (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
-          rig.replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true));
+      // Confirmation is queued asynchronously; observe its actual terminal
+      // listener lifetime rather than imposing a one-second polling deadline.
+      if (!pick.terminal) throw Error("Missing Text Pick terminal observation");
+      expect(await pick.terminal).toMatchObject({
+        requestId:pick.result.requestId, documentUri:pick.result.documentUri,
+        documentVersion:pick.result.documentVersion, finalVersion:pick.result.documentVersion,
+        edits:0, canvasVisible:true
+      });
+      expect(intervened).toBe(true);
+      expect(mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+        rig.replies().some(reply => reply.type === "referencePickCancelRequest")).toBe(true);
       expect(rig.patches).toEqual([]);
       expect(rig.doc.getText()).toBe(source);
     });

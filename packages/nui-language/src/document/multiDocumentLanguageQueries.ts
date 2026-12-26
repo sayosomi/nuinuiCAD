@@ -470,6 +470,7 @@ export const queryMultiDocumentDefinition = (input: {
 
 export type MultiDocumentReverseImporterDiscovery =
   | { status: "complete"; indexes: readonly MultiDocumentSemanticOccurrenceIndex[] }
+  | { status: "partial"; indexes: readonly MultiDocumentSemanticOccurrenceIndex[] }
   | { status: "incomplete"; indexes?: readonly MultiDocumentSemanticOccurrenceIndex[] };
 
 /** A nested public member is searchable without making it a file-level export. */
@@ -689,7 +690,7 @@ const queryIndexesFor = (
 ): readonly MultiDocumentSemanticOccurrenceIndex[] | null => {
   if (!root.valid || !publicMemberAuthorityIsCurrent(root, identity)) return null;
   if (!isMultiDocumentPublicIdentity(root, identity)) return [root];
-  if (!discovery || discovery.status !== "complete") return null;
+  if (!discovery || discovery.status === "incomplete") return null;
   return [root, ...discovery.indexes];
 };
 
@@ -701,7 +702,8 @@ export type MultiDocumentReferencesResult = {
 
 /**
  * References consumes only a host-supplied, semantically analyzed reverse
- * discovery universe. Incomplete discovery fails closed; no text search exists.
+ * discovery universe. Explicitly settled partial discovery is read-only;
+ * incomplete or stale discovery fails closed. No text search exists.
  */
 export const queryMultiDocumentReferences = (input: {
   index: MultiDocumentSemanticOccurrenceIndex;
