@@ -129,3 +129,46 @@ it("#2989 used and mutually exclusive arguments never change the canonical full 
     }
   }
 });
+
+it("#2989 active argument follows its authored name rather than definition or typing order",()=>{
+  for(const [key,row] of Object.entries(roster)){
+    if(!row.source)continue;
+    for(const [index,arg] of row.signature.entries()){
+      const previous=row.signature.filter(name=>name!==arg).reverse().map(name=>name+": 1").join(",\n ");
+      const statement=row.source+(previous?previous+",\n ":"")+arg+": ";
+      const {signature}=query(statement);
+      expect(signature?.activeParameter,key+":"+arg).toBe(index);
+      expect(signature?.signatures[0]?.parameters[index]?.name,key+":"+arg).toBe(arg);
+    }
+    const {signature}=query(row.source+"notADeclaredArgument: ");
+    expect(signature?.activeParameter,key).toBeUndefined();
+    expect(signature?.signatures[0]?.parameters.map(row=>row.name),key).toEqual(row.signature);
+  }
+});
+
+it("#2989 signature metadata preserves required references, default values, choices and structural lists",()=>{
+  const metadata=(statement:string)=>{
+    const {signature}=query(statement);
+    return signature?.signatures[0]?.parameters.map(({name,type,optional,defaultValue,allowedValues})=>[name,type,optional,defaultValue,allowedValues]);
+  };
+  expect(metadata("point P=between(")).toEqual([
+    ["start","point",false,undefined,undefined],["end","point",false,undefined,undefined],
+    ["distance","number",true,undefined,undefined],["ratio","number",true,"0.5",undefined]
+  ]);
+  expect(metadata("line L=offset(")).toEqual([
+    ["sources",undefined,false,undefined,undefined],["distance","number",true,"10",undefined],
+    ["side","choice(right, left)",true,"right",["right","left"]],
+    ["closed","boolean",true,"false",["true","false"]],["suppressTrimWarnings","boolean",true,"false",["true","false"]]
+  ]);
+  expect(metadata("point P=coordinate(")).toEqual([
+    ["x","number",true,"0",undefined],["y","number",true,"0",undefined]
+  ]);
+  expect(metadata("transformCopy T(")).toEqual([
+    ["startPoint","point",false,undefined,undefined],["endPoint","point",true,"startPoint",undefined],
+    ["scale","number",true,"1",undefined],["angleDeg","number",true,"0",undefined],
+    ["mirrorX","boolean",true,"false",undefined],["parts",undefined,false,undefined,undefined]
+  ]);
+  expect(query("transformCopy T(parts: ").signature?.activeParameter).toBe(5);
+  expect(query("transformCopy T(parts:[Part: A], angleDeg: ").signature?.activeParameter).toBe(3);
+  expect(query("transformCopy T(unknown: ").signature?.activeParameter).toBeUndefined();
+});
