@@ -212,3 +212,146 @@ it("#2989 numeric input Hover describes the exact construction and authored expr
   expect(session.numericConstructionInputHover(at+1)?.markdown).toContain("dx: 11");
   expect(session.numericConstructionInputHover(at+1)?.markdown).not.toContain("7+8");
 });
+
+// Independent signature contract by argument order: type, required/optional,
+// and registered default. A dash means no established single nui1 type.
+// Choice options are checked as a distinct list, never only label text.
+const signatureMetadataRoster:Record<string,string>={
+ "point:coordinate":"number?=0|number?=0",
+ "point:from":"point!",
+ "point:offset":"point!|number?=0|number?=0",
+ "point:polar":"point!|number?=0|number?=0",
+ "point:between":"point!|point!|number?|number?=0.5",
+ "point:onLine":"-!|number?|number?=0.5",
+ "point:intersection":"line!|line!|number?=0|boolean?=true",
+ "point:tangentOffset":"line!|point!|number?=0|choice(convex, concave)?|number?=0",
+ "point:bezierExtremePoint":"line!|number?=0|number!=0",
+ "point:bezierBulgePoint":"line!|number?=0",
+ "line:segment":"point!|point!",
+ "line:from":"line!",
+ "line:polar":"point!|number?=0|number?=100",
+ "line:commonTangent":"line!|line!|choice(external, internal)!=external|choice(left, right)!=left",
+ "line:offset":"-!|number?=10|choice(right, left)?=right|boolean?=false|boolean?=false",
+ "line:join":"path[]!|boolean?=false",
+ "line:polyline":"point[]!|boolean?=false",
+ "line:split":"line!|point!",
+ "line:mirrorCopy":"point!|point!|-!",
+ "path:from":"line!",
+ "transformation:edge":"number?=0",
+ "transformation:extend":"point!",
+ "transformation:move":"point!|point?|number?=1|number?=0|boolean?=false",
+ "transformation:mirrorMove":"point!|point!",
+ "transformation:reverse":"",
+ "curve:bezier":"point!|point!|number?=0|number?=30|number?=0|number?=30|-?",
+ "arc:arc":"point!|number?=30|number?=0|number?=90|choice(counterclockwise, clockwise)?=counterclockwise",
+ "arc:through":"point!|point!|point!|number?=0|number?=90",
+ "arc:corner":"-!|-!|number?=10|number?=0",
+ "text:label":"string!|point?|number?=3|number?|choice(topLeft, bottomLeft, topRight, bottomRight, topCenter, bottomCenter)?",
+ "image:image":"string!|point!|number?=1|number?=1|number?=300|number?=11.811023622047244|number?=1|number?=0|boolean?=false",
+ "for:":"number!=0|number!=2|number!=1"
+};
+it("#2989 full signature metadata census matches the independently specified types and defaults",()=>{
+ expect(Object.keys(signatureMetadataRoster).sort()).toEqual(Object.keys(roster).filter(key=>roster[key]!.source).sort());
+ for(const [key,value] of Object.entries(signatureMetadataRoster)){
+  const params=query(roster[key]!.source!).signature!.signatures[0]!.parameters;
+  expect(params.map(p=>(p.type??"-")+(p.optional?"?":"!")+(p.defaultValue===undefined?"":"="+p.defaultValue)).join("|"),key).toBe(value);
+  for(const p of params){
+   const expected=p.type==="boolean"?["true","false"]:p.type?.startsWith("choice(")?p.type.slice(7,-1).split(", "):undefined;
+   expect(p.allowedValues,key+":"+p.name).toEqual(expected);
+  }
+ }
+});
+
+// Complete authored constructions (not invented runtime defaults). Numeric
+// #input Hover applies to ordinary authored numeric inputs only. An alternate
+// fixture is supplied where two exclusive arguments cannot coexist.
+const hoverFixtures:Record<string,{args:string;numeric:Record<string,string>}[]>={
+ "point:coordinate":[{args:"x:2+3,y:7",numeric:{x:"2+3",y:"7"}}],
+ "point:from":[{args:"source:A",numeric:{}}],
+ "point:offset":[{args:"from:A,dx:2+3,dy:7",numeric:{dx:"2+3",dy:"7"}}],
+ "point:polar":[{args:"from:A,angle:30,distance:7",numeric:{angle:"30",distance:"7"}}],
+ "point:between":[{args:"start:A,end:B,distance:2",numeric:{distance:"2"}},{args:"start:A,end:B,ratio:0.5",numeric:{ratio:"0.5"}}],
+ "point:onLine":[{args:"from:L1,distance:2",numeric:{distance:"2"}},{args:"from:L1,ratio:0.5",numeric:{ratio:"0.5"}}],
+ "point:intersection":[{args:"line1:L1,line2:L2,index:0,extensions:true",numeric:{index:"0"}}],
+ "point:tangentOffset":[{args:"line:Curve,base:A,angle:30,distance:3",numeric:{angle:"30",distance:"3"}},{args:"line:Curve,base:A,curveSide:@convex,distance:3",numeric:{distance:"3"}}],
+ "point:bezierExtremePoint":[{args:"source:Curve,segmentIndex:0,direction:10",numeric:{segmentIndex:"0",direction:"10"}}],
+ "point:bezierBulgePoint":[{args:"source:Curve,segmentIndex:0",numeric:{segmentIndex:"0"}}],
+ "line:segment":[{args:"start:A,end:B",numeric:{}}],
+ "line:from":[{args:"source:L1",numeric:{}}],
+ "line:polar":[{args:"start:A,angle:30,length:6",numeric:{angle:"30",length:"6"}}],
+ "line:commonTangent":[{args:"first:Circ,second:Circ2,kind:@external,side:@left",numeric:{}}],
+ "line:offset":[{args:"sources:[L1],distance:6,side:@left,closed:false,suppressTrimWarnings:false",numeric:{distance:"6"}}],
+ "line:join":[{args:"paths:[L1,L2],closed:false",numeric:{}}],
+ "line:polyline":[{args:"points:[A,B,C],closed:false",numeric:{}}],
+ "line:split":[{args:"source:L1,at:A",numeric:{}}],
+ "line:mirrorCopy":[{args:"axis1:A,axis2:B,baseLines:[L1]",numeric:{}}],
+ "path:from":[{args:"source:L1",numeric:{}}],
+ "curve:bezier":[{args:"start:A,end:B,startAngle:0,startLength:3,endAngle:10,endLength:4,intermediates:[]",numeric:{startAngle:"0",startLength:"3",endAngle:"10",endLength:"4"}}],
+ "arc:arc":[{args:"center:A,radius:6,start:0,end:90,direction:@counterclockwise",numeric:{radius:"6",start:"0",end:"90"}}],
+ "arc:through":[{args:"point1:A,point2:B,point3:C,start:0,end:90",numeric:{start:"0",end:"90"}}],
+ "arc:corner":[{args:"end1:L1#end,end2:L2#start,radius:3,index:0",numeric:{radius:"3",index:"0"}}],
+ "text:label":[{args:'text:"test",anchor:A,size:3,angleDeg:10,anchorPosition:@topLeft',numeric:{size:"3",angleDeg:"10"}}],
+ "image:image":[{args:'source:"guide.png",origin:A,naturalWidthPx:10,naturalHeightPx:20,sourceDpi:300,targetPixelsPerMm:10,scale:2,angleDeg:10,mirrorX:false',numeric:{naturalWidthPx:"10",naturalHeightPx:"20",sourceDpi:"300",targetPixelsPerMm:"10",scale:"2",angleDeg:"10"}}]
+};
+const hoverPrelude=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)","point C=coordinate(x:20,y:20)",
+ "line L1=segment(start:A,end:B)","line L2=segment(start:B,end:C)",
+ "curve Curve=bezier(start:A,end:B,startAngle:0,startLength:3,endAngle:0,endLength:3)",
+ "arc Circ=arc(center:A,radius:3,start:0,end:180)","arc Circ2=arc(center:B,radius:3,start:0,end:180)"].join("\n");
+it("#2989 every drawable argument is classified for existing authored numeric input Hover",()=>{
+ const nonDraw=/^(transformation|mutation|group|if|for):/;
+ expect(Object.keys(hoverFixtures).sort()).toEqual(Object.keys(roster).filter(key=>!nonDraw.test(key)).sort());
+ for(const [key,fixtures] of Object.entries(hoverFixtures)){
+  const row=roster[key]!;
+  const numericFromSignature=signatureMetadataRoster[key]!.split("|").flatMap((type,index)=>type.startsWith("number")?[row.signature[index]!]:[]);
+  expect([...new Set(fixtures.flatMap(f=>Object.keys(f.numeric)))].sort(),key).toEqual([...numericFromSignature].sort());
+  for(const fixture of fixtures){
+   for(const arg of row.signature){
+    const raw=hoverPrelude+"\n"+row.source+fixture.args+")\nconst Read:number=P#input#"+arg;
+    const state=createNuiLanguageSession(raw,{stagedRootScalarReferenceRoles:true});
+    const from=raw.lastIndexOf("#input#")+7;
+    const result=state.numericConstructionInputHover(from+1);
+    const expected=fixture.numeric[arg];
+    if(expected!==undefined)expect(result,key+":"+arg+" / "+fixture.args).toMatchObject({range:{from,to:from+arg.length},markdown:expect.stringContaining(arg+": "+expected)});
+    else expect(result,key+":"+arg+" / "+fixture.args).toBeNull();
+   }
+  }
+ }
+});
+
+// A local numeric reference is not a new Hover feature: it requires two
+// compatible numeric cells in the same invocation, with the producer first.
+// One-slot calls and mutually exclusive distance/ratio pairs are not applicable.
+it("#2989 local numeric input Hover covers every compatible producer cell, with non-applicable calls classified",()=>{
+ for(const [key,fixtures] of Object.entries(hoverFixtures)){
+  const eligible=new Set<string>();
+  for(const fixture of fixtures){
+   const names=Object.keys(fixture.numeric);
+   if(names.length<2){
+    // A sole numeric cell cannot read itself, and an exclusive alternative
+    // that is not written cannot be resolved as an earlier cell.
+    for(const name of names){
+     const raw=hoverPrelude+"\n"+roster[key]!.source+fixture.args.replace(name+":"+fixture.numeric[name],name+":."+name)+")";
+     const at=raw.lastIndexOf("."+name)+1,state=createNuiLanguageSession(raw,{stagedRootScalarReferenceRoles:true});
+     expect(state.localArgumentHover(at+1),key+":"+name+" self").toBeNull();
+     expect(state.completion(at+1)?.candidates.map(candidate=>candidate.label)??[]).not.toContain(name);
+    }
+    continue;
+   }
+   for(const producer of names){
+    const reader=names.find(name=>name!==producer)!;
+    const producerValue=fixture.numeric[producer]!,readerValue=fixture.numeric[reader]!;
+    const escape=(value:string)=>value.replace(/[.*+?^$${}()|[\]\\]/g,"\\$&");
+    const withoutProducer=fixture.args.replace(new RegExp("(^|,)"+producer+":"+escape(producerValue)+"(?=,|$)"),"").replace(/^,/,"");
+    const args=producer+":"+producerValue+","+withoutProducer.replace(new RegExp("(^|,)"+reader+":"+escape(readerValue)+"(?=,|$)"),"$1"+reader+":."+producer);
+    const raw=hoverPrelude+"\n"+roster[key]!.source+args+")";
+    const at=raw.lastIndexOf("."+producer)+1;
+    const state=createNuiLanguageSession(raw,{stagedRootScalarReferenceRoles:true});
+    expect(state.completion(at+1)?.candidates.map(candidate=>candidate.label),key+":"+producer).toContain(producer);
+    expect(state.localArgumentHover(at+1),key+":"+producer+" -> "+reader).toMatchObject({range:{from:at,to:at+producer.length},markdown:expect.stringContaining("`number`")});
+    eligible.add(producer);
+   }
+  }
+  const expected=[...new Set(fixtures.filter(f=>Object.keys(f.numeric).length>=2).flatMap(f=>Object.keys(f.numeric)))].sort();
+  expect([...eligible].sort(),key).toEqual(expected);
+ }
+});
