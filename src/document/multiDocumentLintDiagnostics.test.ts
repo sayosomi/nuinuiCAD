@@ -5,6 +5,7 @@ import {
 import {
   analyzeAuthoredModuleSemanticsForLint,
   analyzeMultiDocumentLintDiagnostics,
+  provenUnusedMultiDocumentImports,
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
   buildMultiDocumentSemanticOccurrenceIndex,
@@ -372,6 +373,10 @@ describe("multi-document unused-import lint diagnostics", () => {
     }));
     const from = source.indexOf("unused");
     expect(result.analysis.valid).toBe(true);
+    const unused = provenUnusedMultiDocumentImports({graph:result.graph,moduleAnalysis:result.analysis});
+    const directives = result.graph.nodes.get(result.graph.rootDocumentId)!.artifact.imports;
+    expect(unused).toHaveLength(1);
+    expect(unused[0]).toBe(directives.find(directive=>directive.alias==="unused"));
     expect(result.diagnostics).toEqual([expect.objectContaining({
       severity: "warning", code: "unused-import",
       location: {
@@ -388,6 +393,8 @@ describe("multi-document unused-import lint diagnostics", () => {
     const other = await buildFixture(source, dependencies);
     const index = buildMultiDocumentSemanticOccurrenceIndex({ graph });
     expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis, occurrenceIndex: index })).toHaveLength(1);
+    expect(provenUnusedMultiDocumentImports({graph,moduleAnalysis:analysis,occurrenceIndex:index})[0]).toBe(graph.nodes.get(graph.rootDocumentId)!.artifact.imports[0]);
+    expect(provenUnusedMultiDocumentImports({graph,moduleAnalysis:other.analysis,occurrenceIndex:index})).toEqual([]);
     expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: other.analysis })).toEqual([]);
     expect(analyzeMultiDocumentLintDiagnostics({
       graph, moduleAnalysis: analysis, occurrenceIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: other.graph })
@@ -400,6 +407,7 @@ describe("multi-document unused-import lint diagnostics", () => {
       expect(analyzeMultiDocumentLintDiagnostics({
         graph, moduleAnalysis: analysis, occurrenceIndex: { ...index, sourceByDocument }
       })).toEqual([]);
+      expect(provenUnusedMultiDocumentImports({ graph, moduleAnalysis:analysis, occurrenceIndex:{...index,sourceByDocument} })).toEqual([]);
     }
   });
 
