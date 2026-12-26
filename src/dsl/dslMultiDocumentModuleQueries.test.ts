@@ -1119,10 +1119,10 @@ it("#3054 same-spelled local and saved Modules retain exact definition, paramete
    const candidate=result?.candidates.find(c=>c.label===member);
    const hover=queryDslModuleExportDocumentationHoverTarget({source:snapshot,position:from+1,semantic});
    if(role){
-    // This exact-current graph lane has no whole-record or scalar-array
-    // completion; #3056/#3058 cover their eligibility. It does have precise
-    // authored Hover for both, and may not borrow another slot's docs.
-    if(role==="record"||role==="collection")expect(candidate,instance+"."+member).toBeUndefined();
+    // #3056 supplies local nominal Record completion. Saved whole-record
+    // and scalar-array eligibility are distinct from the public Hover proof.
+    // When completion is available, it must retain the exact slot docs.
+    if(role==="collection"||(role==="record"&&tag!=="Local"))expect(candidate,instance+"."+member).toBeUndefined();
     else expect(candidate?.documentation,instance+"."+member).toEqual(doc(tag+" "+role));
     expect(hover,instance+"."+member).toEqual({range:{from,to:from+member.length},documentation:doc(tag+" "+role)});
    }else{
