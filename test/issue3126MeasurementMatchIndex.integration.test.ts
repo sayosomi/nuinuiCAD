@@ -1,6 +1,6 @@
 import { dirname,join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll,beforeAll,describe,expect,it } from "vitest";
+import { afterAll,beforeAll,describe,expect,inject,it } from "vitest";
 import {compileDslDocument,createModuleRuntimeContext} from "@nuinuicad/nui-language";
 import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost} from "@nuinuicad/nui-language/workspace";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
@@ -17,7 +17,11 @@ const body=(value:string,index:string)=>[
 ];
 describe("#3126 measurement geometry argument uses typed optional match index",()=>{
  let rust:ReturnType<typeof createRustStdioParityClient>;
- beforeAll(()=>{rust=createRustStdioParityClient(repoRoot)},120000);
+ beforeAll(()=>{
+  const prebuiltBinaryPath=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof prebuiltBinaryPath!=="string"||!prebuiltBinaryPath)throw new Error("missing immutable Rust stdio");
+  rust=createRustStdioParityClient(repoRoot,{prebuiltBinaryPath});
+ },120000);
  afterAll(()=>rust?.dispose());
  for(const module of [false,true])for(const [value,index,expected] of [
   ["2","match B {none=>0 some Inner=>1}",1],
