@@ -326,6 +326,7 @@ export const moduleExportShorthandSlotAt = (
 
 const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | null): ModuleSemanticTarget | null => {
   if (!target) return null;
+  if ("sourceLocalMatchBinderId" in target && target.sourceLocalMatchBinderId) return null;
   // Numeric construction-input references have a separate verified authored
   // receiver projection; their lowering slot is not a source declaration.
   if (target.kind === "moduleLocal" && isModuleNumericConstructionInputSlotId(target.statementId)) return null;
@@ -343,7 +344,7 @@ const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | nu
   if (target.kind === "recordField" || target.kind === "recordFieldValue") return sourceTarget(target.record);
   if (target.kind === "constructionInput") return { kind: "moduleSource", statementId: target.ownerStatementId };
   if (target.kind === "deferredModuleRecordExport") return { kind: "moduleSource", statementId: target.exportedStatementId };
-  if (target.kind === "collectionValueLength") return { kind: "moduleSource", statementId: target.statementId };
+  if (target.kind === "collectionValueLength") return target.sourceLocalMatchBinder ? null : { kind: "moduleSource", statementId: target.statementId };
   if (target.kind === "collectionValue") return { kind: "moduleSource", statementId: target.statementId };
   if (target.kind === "collectionParameter") return { kind: "moduleParameter", slot: {
     definitionStatementId: target.definitionStatementId,

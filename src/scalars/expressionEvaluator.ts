@@ -49,6 +49,9 @@ export interface ScalarEvaluationEnvironment {
    */
   lookupBinding(bindingId: BindingId): ScalarEvaluation;
 
+  /** A delegated selector must evaluate in this lexical scalar frame, not a fresh document frame. */
+  lexicalScalarFrame?: true;
+
   /** Document-bound property reads are already resolved to stable IDs. */
   lookupGeometryProperty?: (reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>) => ScalarEvaluation;
 
@@ -291,7 +294,19 @@ function* evaluateGeometryProperty(
   if ((!node.elementId && !node.geometryValueOccurrence && !node.geometryValueBinderId && !node.forGroupOccurrenceTemplateElementId && !node.geometryCarryBindingId && !node.geometryCollectionPropertyArgument) || node.targetSourceOrder === null || !environment.lookupGeometryProperty) {
     return { status: "error", type: node.type, issueCode: "evaluation-geometry-property-unavailable" };
   }
-  const result = yield* readBindingDependency(() => environment.lookupGeometryProperty!(node));
+  let selected = node;
+  // The document callback owns the selected occurrence, not its lexical
+  // index. Resolve that operand before crossing a local-frame boundary.
+  const localIndex = environment.lexicalScalarFrame && node.forGroupOccurrenceTemplateElementId
+    ? node.forGroupOccurrenceIndex : null;
+  if (localIndex && localIndex.kind !== "numberLiteral") {
+    const index = yield* evaluateTypedExpressionSteps(localIndex, environment);
+    if (index.status === "error") return propagateError(node.type, index);
+    if (index.value.kind !== "number" || !Number.isInteger(index.value.value) || index.value.value < 0)
+      return { status: "error", type: node.type, issueCode: "evaluation-collection-index-invalid" };
+    selected = { ...node, forGroupOccurrenceIndex: { kind: "numberLiteral", span: localIndex.span, value: index.value.value, type: { kind: "number" } } };
+  }
+  const result = yield* readBindingDependency(() => environment.lookupGeometryProperty!(selected));
   if (result.status === "error") return result;
   if (!scalarExpressionTypesEqual(node.type, result.type) || !scalarValueMatchesType(result.type, result.value)) {
     return { status: "error", type: node.type, issueCode: "evaluation-runtime-value-type-mismatch" };
@@ -717,6 +732,7 @@ function* evaluateValueMatch(
   const selectedEnvironment = scrutineeType.kind === "optional" && selected.label === "some" && selected.binderId && selected.binderType && scrutineeValue.kind !== "none"
     ? {
         ...environment,
+        lexicalScalarFrame: true as const,
         lookupBinding: (bindingId: string): ScalarEvaluation => bindingId === selected.binderId
           ? { status: "ok", type: selected.binderType!, value: scrutineeValue }
           : environment.lookupBinding(bindingId)

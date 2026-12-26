@@ -253,6 +253,63 @@ struct LocalBindingEnvironment<'a, E: ScalarEvaluationEnvironment + ?Sized> {
     binding: ScalarEvaluation,
 }
 
+impl<E: ScalarEvaluationEnvironment + ?Sized> LocalBindingEnvironment<'_, E> {
+    #[allow(clippy::too_many_arguments)]
+    fn lookup_selected_generated_property<'node>(
+        &self,
+        template_element_id: &str,
+        index: &'node TypedScalarExpression,
+        point_key: Option<&str>,
+        stage_path: Option<&[String]>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+        observer: Option<&mut ExpressionObserver<'node, '_>>,
+    ) -> ScalarEvaluation {
+        // Evaluate the delegated selector in the current lexical frame;
+        // the document runtime receives only its selected ordinal.
+        match evaluate_typed_expression_internal(index, self, observer) {
+            ScalarEvaluation::Ok {
+                value: ScalarValue::Number(value),
+                ..
+            } if value.is_finite() && value.fract() == 0.0 && value >= 0.0 => {
+                let (start, end) = super::condition_evaluation_trace::node_span(index);
+                let selected = TypedScalarExpression::NumberLiteral {
+                    span: super::types::ScalarSpan { start, end },
+                    value,
+                    r#type: ScalarType::Number,
+                };
+                self.base.lookup_for_group_geometry_property(
+                    template_element_id,
+                    Some(&selected),
+                    point_key,
+                    stage_path,
+                    property,
+                    target_source_order,
+                    property_type,
+                )
+            }
+            ScalarEvaluation::Error {
+                issue_code,
+                binding_id,
+                context,
+                ..
+            } => ScalarEvaluation::Error {
+                r#type: property_type.clone(),
+                issue_code,
+                binding_id,
+                context,
+            },
+            _ => ScalarEvaluation::Error {
+                r#type: property_type.clone(),
+                issue_code: "evaluation-collection-index-invalid".to_owned(),
+                binding_id: None,
+                context: None,
+            },
+        }
+    }
+}
+
 impl<E: ScalarEvaluationEnvironment + ?Sized> ScalarEvaluationEnvironment
     for LocalBindingEnvironment<'_, E>
 {
@@ -324,7 +381,41 @@ impl<E: ScalarEvaluationEnvironment + ?Sized> ScalarEvaluationEnvironment
         target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        self.base.lookup_for_group_geometry_property(
+        match index {
+            Some(index) if !matches!(index, TypedScalarExpression::NumberLiteral { .. }) => self
+                .lookup_selected_generated_property(
+                    template_element_id,
+                    index,
+                    point_key,
+                    stage_path,
+                    property,
+                    target_source_order,
+                    property_type,
+                    None,
+                ),
+            _ => self.base.lookup_for_group_geometry_property(
+                template_element_id,
+                index,
+                point_key,
+                stage_path,
+                property,
+                target_source_order,
+                property_type,
+            ),
+        }
+    }
+    fn lookup_for_group_geometry_property_observed<'node>(
+        &self,
+        template_element_id: &str,
+        index: &'node TypedScalarExpression,
+        point_key: Option<&str>,
+        stage_path: Option<&[String]>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+        observer: &mut ExpressionObserver<'node, '_>,
+    ) -> ScalarEvaluation {
+        self.lookup_selected_generated_property(
             template_element_id,
             index,
             point_key,
@@ -332,6 +423,7 @@ impl<E: ScalarEvaluationEnvironment + ?Sized> ScalarEvaluationEnvironment
             property,
             target_source_order,
             property_type,
+            Some(observer),
         )
     }
     fn lookup_geometry_builtin_target(

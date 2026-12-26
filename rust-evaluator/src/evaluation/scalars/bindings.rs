@@ -11,8 +11,9 @@ use super::super::scalar_expression_runtime::{
     lookup_for_group_geometry_property, lookup_geometry_collection_length,
     lookup_geometry_collection_presence, lookup_geometry_property,
     lookup_geometry_property_with_resolver, lookup_geometry_value_binder_property,
-    lookup_geometry_value_property, resolve_for_group_geometry_builtin_target,
-    resolve_geometry_collection_endpoint_target, ForGroupGeometryPropertyRequest,
+    lookup_geometry_value_property, lookup_optional_geometry_property,
+    resolve_for_group_geometry_builtin_target, resolve_geometry_collection_endpoint_target,
+    ForGroupGeometryPropertyRequest,
 };
 use super::expression_evaluator::{
     evaluate_typed_expression, static_expression_type, ExpressionEvaluation,
@@ -2280,6 +2281,28 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
             &mut HashSet::new(),
             self.local_bindings.unwrap_or(&empty_bindings),
         )
+    }
+
+    fn lookup_optional_member(
+        &self,
+        target: &ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        match target {
+            ScalarExpressionResolvedOptionalMemberTarget::CollectionLength { .. }
+            | ScalarExpressionResolvedOptionalMemberTarget::RecordField { .. } => self
+                .resolver
+                .resolve_optional_collection_member(target, r#type, self.state),
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
+                lookup_optional_geometry_property(
+                    self.state,
+                    self.resolver,
+                    target,
+                    r#type,
+                    Some(self.source_order),
+                )
+            }
+        }
     }
 
     fn lookup_geometry_builtin_target(

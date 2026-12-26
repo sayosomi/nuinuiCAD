@@ -1,3 +1,4 @@
+import { projectGeometryCollectionAliases } from "./geometryCollectionAliasProjection";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
 import { isOrdinaryBlankReferenceArgument } from "./dslConstructionArgumentSource";
@@ -7422,6 +7423,7 @@ const compileDslDocumentCore = (
       schemas: [...optionalRecordSchemaIds].map(id => optionalRootNominalSchemas.get(id)!)
     };
   }
+  projectGeometryCollectionAliases(geometryCollectionNodesByValueId, scalarProgram?.collectionValues ?? []);
   if (geometryCollectionNodesByValueId.size > 0 || optionalGeometryIterationSources.size > 0) {
     compiled = {
       ...compiled,
