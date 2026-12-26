@@ -2689,6 +2689,7 @@ export const compileModuleScalarRuntime = ({
   collectionCarryValues?: readonly ScalarProgramCollection[];
   collectionCarrySemanticValues?: readonly GenericArrayValueSemantic[];
   geometryCollectionCarryInputs?: readonly (ImmutableGeometryCollectionCarry & {
+    ownerDocumentId?: import("../document/multiDocumentPrimitives").DocumentId;
     ownerStatementId: string;
     ownerStatementIndex: number;
     carryName: string;
@@ -10079,6 +10080,7 @@ export const compileModuleScalarRuntime = ({
       });
     }
     for (const carry of geometryCollectionCarryInputs) {
+      if ((carry.ownerDocumentId ?? rootDocumentId) !== (context.definitionDocumentId ?? rootDocumentId)) continue;
       const body = context.definition.bodyStatements.find((candidate) => candidate.statementId === carry.ownerStatementId);
       if (!body || body.statementKind !== "element") continue;
       const sourceStatement = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.statements[carry.ownerStatementIndex]
