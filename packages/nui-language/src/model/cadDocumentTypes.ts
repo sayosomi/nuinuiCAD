@@ -316,6 +316,9 @@ export type GeometryInputCollectionNode =
   | { kind: "coalesce"; leftBranch: GeometryInputCollectionNode; rightBranch: GeometryInputCollectionNode };
 
 export type GeometryInputTarget =
+  /** Evaluator-only failure of one frozen collection member. It is not a
+   * compiler-authored operand and must not invalidate unselected members. */
+  | { kind: "capturedUnavailable"; geometryType: "point" | "line" | "path"; issueCode: string }
   | { kind: "drawable"; elementId: ElementId; geometryType: "point" | "line" | "path"; pointKey?: string; stagePath?: readonly string[]; sourceText?: string }
   | {
       /** Immutable statement-for geometry carry resolved by the evaluator's

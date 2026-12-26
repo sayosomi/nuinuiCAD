@@ -1,7 +1,8 @@
+import { isInlineGeometryOperand } from "./moduleSemanticTypes";
 import { directParameterForExport } from "./moduleDirectParameterExport";
 import { isModuleNumericConstructionInputSlotId } from "./dslConstructionInputMetadata";
 import { addModuleGeometryValueExpressionOccurrences } from "./moduleGeometryValueReferenceTraversal";
-import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveAuthoredSourceGeometryDeclaration } from "./sourceLexicalNamespaceIndex";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
@@ -20,12 +21,13 @@ import type {
   ModuleSourceExportEntry,
   ResolvedModuleExport
 } from "./moduleSemanticTypes";
+import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
 import type { DslSpan } from "./dslTypes";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { DocumentId, DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
 import type { BindingId } from "../scalars/bindingCatalog";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
-import { isDslGeometryValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 
 /** Source identity used by editor operations. It deliberately contains no
  * runtime element id && no name-derived registry key. */
@@ -155,6 +157,43 @@ export const canonicalModuleSemanticTarget = (
   const local = { ...target };
   delete local.documentId;
   return local;
+};
+
+/** Project the already-resolved collection ID through the same Module
+ * target representation as ordinary scalar/geometry references. */
+export const moduleCollectionSourceTarget = (
+  compiled: CompiledDslDocument, targetValueId: string
+): ModuleSemanticTarget | null => {
+  const collections = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
+  if (!collections) return null;
+  const value = collections.genericValuesByStatementId.get(targetValueId) ?? collections.valuesByStatementId.get(targetValueId);
+  if (value) return { kind: "moduleSource", statementId: value.statementId };
+  const matches = (candidate: {definitionStatementId:string;parameterIndex:number}) =>
+    targetValueId === `${candidate.definitionStatementId}:parameter:${candidate.parameterIndex}`;
+  const parameter = collections.genericModuleParameters.find(matches) ?? collections.moduleParameters.find(matches);
+  return parameter ? {kind:"moduleParameter",slot:{
+    definitionStatementId:parameter.definitionStatementId,parameterIndex:parameter.parameterIndex
+  }} : null;
+};
+
+/** The literal carrier may also contain synthetic values (numbers, coordinates
+ * or evaluated scalar expressions). Only compiler-proved authored targets
+ * have a source token. Scalar expression children use the expression walk. */
+export const moduleCollectionMemberSourceTarget = (
+  compiled: CompiledDslDocument, target: GenericArraySourceTarget, statementIndex: number
+): ModuleSemanticTarget | null => {
+  if (target.kind === "moduleParameter" || target.kind === "moduleParameterValue") {
+    return {kind:"moduleParameter",slot:{definitionStatementId:target.definitionStatementId,parameterIndex:target.parameterIndex}};
+  }
+  if (target.kind === "scalarBinding") return compiled.bindingAnalysis?.catalog.bindingsById.has(target.bindingId)
+    ? {kind:"documentBinding",bindingId:target.bindingId} : null;
+  if (target.kind === "geometry" || target.kind === "geometryValue" || target.kind === "recordValue" || target.kind === "scalarValue") {
+    const source = compiled.statements[target.statementIndex];
+    if (!source?.nameSpan || target.statementIndex === statementIndex ||
+        compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex)!==target.statementId) return null;
+    return {kind:"moduleSource",statementId:target.statementId};
+  }
+  return null;
 };
 
 export const publicSlotTarget = (source: ModuleSourceExportEntry, moduleStatementId: StatementIdentity, documentId?: DocumentId):
@@ -511,7 +550,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     // An inline point expression can materialize a private geometry value,
     // which does not introduce an authored declaration. Its operand sites
     // are indexed separately by the canonical geometry-value traversal.
-    if (target?.kind === "geometryValue" && analysis.geometryValuesByStatementId.get(target.statementId)?.inlinePointOffset) return;
+    if (target?.kind === "geometryValue" && isInlineGeometryOperand(analysis.geometryValuesByStatementId.get(target.statementId))) return;
     if (target?.kind === "recordCollectionIndex") {
       addSourceTarget(statementIndex, target.collectionTarget, target.nameSpan);
       return;
@@ -627,7 +666,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     // the same reference traversal used for root geometry values; publish
     // only the original real source targets, never the synthetic node ID.
     for(const value of definition.localGeometryValues){
-      if(!value.inlinePointOffset||!value.construction)continue;
+      if(!isInlineGeometryOperand(value)||!value.construction)continue;
       const index=value.statementIndex;
       addModuleGeometryValueExpressionOccurrences(
         {kind:"construction",span:value.construction.span,construction:value.construction},
@@ -662,7 +701,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     if (
       declaration.kind !== "typedDeclaration" ||
       statement?.kind !== "typedDeclaration" ||
-      !isDslGeometryValueType(statement.valueType) ||
+      !isDslGeometryValueType(dslRequiredValueTypeOf(statement.valueType)) ||
       isModuleBodyStatementId(analysis, declaration.statementId)
     ) continue;
     addPhysical(nameSpanFor(compiled, declaration.statementIndex), {
@@ -702,7 +741,29 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
         addGeometryReference(compiled, statementIndex, binding.value.reference, add, addSourceTarget);
       } else if (binding.argumentIndex !== null && binding.value?.kind === "record") {
         addRecordReference(compiled, statementIndex, binding.value.reference, add, addSourceTarget);
+      } else if (binding.argumentIndex !== null && binding.value?.kind === "collection") {
+        const value=binding.value;
+        const target=moduleCollectionSourceTarget(compiled,value.targetValueId);
+        const parsed=parseDslSourceReference(value.source);
+        if(target && parsed.kind==="valid") {
+          const path=parsed.reference.pathRange;
+          add(statementIndex,{start:value.span.start+path.start,end:value.span.start+path.end},target);
+        }
       }
+      const literal=binding.value?.kind==="collectionLiteral"?binding.value.value:undefined;
+      if (binding.argumentIndex !== null && literal) {
+        for(const member of literal.members) {
+          if(member.expression){addScalarExpression(statementIndex,member.expression);continue;}
+          const target=moduleCollectionMemberSourceTarget(compiled,member.target,statementIndex);
+          const parsed=parseDslSourceReference(member.sourceText);
+          if(target&&parsed.kind==="valid"){
+            const path=parsed.reference.pathRange;
+            add(statementIndex,{start:member.sourceSpan.start+path.start,end:member.sourceSpan.start+path.end},target);
+          }
+        }
+      }
+      for(const reference of binding.sourceGeometryCollectionReferences ?? [])
+        addGeometryReference(compiled,statementIndex,reference,add,addSourceTarget);
     }
   }
   for (const [statementId, references] of analysis.rootGeometryReferencesByStatementId) {
@@ -745,7 +806,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     const statementIndex = indexById.get(statementId);
     if (statementIndex === undefined) continue;
     const statement = compiled.statements[statementIndex];
-    const isRootGeometryValue = statement?.kind === "typedDeclaration" && isDslGeometryValueType(statement.valueType);
+    const isRootGeometryValue = statement?.kind === "typedDeclaration" && isDslGeometryValueType(dslRequiredValueTypeOf(statement.valueType));
     for (const reference of site.expression.references) {
       if (reference.target?.kind === "recordField") continue;
       if (reference.target?.kind === "deferredModuleScalarExport") {

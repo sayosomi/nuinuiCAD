@@ -1,5 +1,5 @@
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
-import { geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { isInlineGeometryOperand, geometryValueOccurrenceKey, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import type { DslDiagnostic } from "@nuinuicad/nui-language";
 import type { TransformationRecipe } from "@nuinuicad/nui-language";
 import type {
@@ -111,7 +111,7 @@ const isLocalExampleIntersection = (document: CompiledDslDocument, statementId: 
     semantics.instances.some(instance => !!instance.callee && instance.calleeResolution === "resolved" &&
       isDirectExampleInstance(document, instance.statementIndex) &&
       semantics.definitionsByStatementId.get(instance.callee.definitionStatementId)?.localGeometryValues.some(
-        value => value.statementId === statementId && !value.inlinePointOffset
+        value => value.statementId === statementId && !isInlineGeometryOperand(value)
       ));
 };
 
@@ -167,7 +167,7 @@ const localModuleIntersectionOwner = (
 
   const definition = runtime ? runtime.definitionFor(callee.definitionIdentity) :
     semantics?.definitionsByStatementId.get(callee.definitionStatementId);
-  if (!definition?.localGeometryValues.some(value => !value.inlinePointOffset &&
+  if (!definition?.localGeometryValues.some(value => !isInlineGeometryOperand(value) &&
       value.identity?.documentId === rootDocumentId && value.statementId === statementId &&
       value.statementIndex === index)) return null;
 
