@@ -42,12 +42,14 @@ export const VSCodeCanvasReferenceCopyPopup = ({
   const [state, setState] = useState<{ activeId?: string; expanded: ReadonlySet<string> }>(() => ({ expanded: new Set() }));
   const ja = document.documentElement.lang.startsWith("ja");
   const bodyLabel = ja ? "本体" : "Body";
-  const moduleScope = leaves.length === 1 ? leaves[0]?.moduleDefinitionScope : undefined;
-  const scopeDetail = moduleScope
-    ? ja ? `${moduleScope} の定義内で使う参照（Module直下基準）` : `Use inside the definition of ${moduleScope} (Module body scope)`
-    : leaves.length > 0 && leaves.every(leaf => leaf.exampleTailScope)
-      ? ja ? "この Example 本体の末尾で使う参照" : "Use inside this Example (at the end of the Example body)"
-      : "";
+  const detailForLeaf = (leaf: CanvasReferenceCopyLeaf | undefined) => {
+    const moduleScope = leaf?.moduleDefinitionScope;
+    return moduleScope
+      ? ja ? `${moduleScope} の定義内で使う参照（Module直下基準）` : `Use inside the definition of ${moduleScope} (Module body scope)`
+      : leaf?.exampleTailScope
+        ? ja ? "この Example 本体の末尾で使う参照" : "Use inside this Example (at the end of the Example body)"
+        : "";
+  };
   const standaloneCopy = useMemo(() => batchPreview && ({
     id: CANVAS_REFERENCE_COPY_ARRAY_KEY, text: batchPreview.text,
     heading: ja ? `${batchPreview.count}件の参照` : `${batchPreview.count} references`
@@ -183,7 +185,8 @@ export const VSCodeCanvasReferenceCopyPopup = ({
         activeId={activeId}
         standaloneCopy={standaloneCopy}
         ariaLabel={label}
-        detailFor={node => node.kind === "branch" ? "" : scopeDetail}
+        detailFor={node => node.kind === "branch" ? "" : detailForLeaf(leaves.find(leaf =>
+          leaf.key === JSON.stringify([referencePickReferenceKey(node.hit.option.reference), node.property ?? null])))}
         onActivate={id => navigate("click", id)}
         onRestoreFocus={restoreFocus}
       />
