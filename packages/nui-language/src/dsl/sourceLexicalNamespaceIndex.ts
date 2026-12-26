@@ -67,6 +67,13 @@ export const sourceCarryClauseForDeclaration = (declaration: SourceLexicalDeclar
     carry.nameSpan.start === declaration.nameSpan!.start && carry.nameSpan.end === declaration.nameSpan!.end) ?? null;
 };
 
+/** Declared value type for the exact authored lexical declaration. Carry
+ * clauses are identified by the stable physical owner and ordinal, not by
+ * a coincidentally matching spelling. Shared by scope and iteration lowering. */
+export const sourceDeclaredValueTypeForDeclaration = (declaration:SourceLexicalDeclaration,ownerStatementId:string|undefined) =>
+  declaration.statement.kind==="typedDeclaration"?declaration.statement.valueType:
+    sourceCarryClauseForDeclaration(declaration,ownerStatementId)?.valueType??null;
+
 export const sourceDeclarationMatchesPhysicalOwner = (declaration: SourceLexicalDeclaration, ownerStatementId: string | undefined): boolean =>
   !!ownerStatementId && (declaration.kind === "carry"
     ? !!sourceCarryClauseForDeclaration(declaration, ownerStatementId)
@@ -976,8 +983,8 @@ export const buildSourceLexicalNamespaceIndex = (
       ? moduleParameterByName(statements, stableStatementIdByIndex, slot.statementIndex, sourcePath.segments[0]!)
       : null;
     if (lookup.kind !== "resolved" && !moduleParameter) continue;
-    const declaredValueType = lookup.kind === "resolved" && lookup.declaration.statement.kind === "typedDeclaration"
-      ? lookup.declaration.statement.valueType
+    const declaredValueType = lookup.kind === "resolved"
+      ? sourceDeclaredValueTypeForDeclaration(lookup.declaration,stableStatementIdByIndex.get(lookup.declaration.statementIndex))
       : null;
     const collectionSemantic = lookup.kind === "resolved"
       ? namespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) ??

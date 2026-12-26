@@ -82,6 +82,7 @@ import {
   buildSourceLexicalNamespaceIndex,
   isSourceStyleSelectorDiagnostic,
   sourceStyleIdentity,
+  sourceDeclaredValueTypeForDeclaration,
   resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
@@ -7283,11 +7284,7 @@ const compileDslDocumentCore = (
       const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, sourcePath);
       if (lookup.kind !== "resolved") return element;
       const declaration = lookup.declaration;
-      const valueType = declaration.statement.kind === "typedDeclaration"
-        ? declaration.statement.valueType
-        : declaration.kind === "carry" && declaration.statement.kind === "element"
-          ? declaration.statement.forCarries?.find((carry) => carry.name === declaration.name)?.valueType ?? null
-          : null;
+      const valueType = sourceDeclaredValueTypeForDeclaration(declaration,stableStatementIdByIndex.get(declaration.statementIndex));
       if (!valueType || valueType.kind !== "array") return element;
       const valueId = declaration.kind === "carry"
         ? immutableCarryCollectionValueId(`binding:${declaration.statementId}`)

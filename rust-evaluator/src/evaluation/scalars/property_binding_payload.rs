@@ -261,10 +261,12 @@ fn collection_proof(
 
 /// Prove types from decoded producers, not raw loop metadata. Unresolved
 /// sources, cycles, and incompatible dependencies cannot seed proofs.
-fn string_collection_value_ids<'a>(
+fn collection_proofs<'a>(
     collections: &'a [ValidatedScalarProgramCollection],
     declared_types: &HashMap<&str, &ScalarType>,
-) -> HashSet<&'a str> {
+    initial_aliases: &HashMap<&'a str, &'a str>,
+    mut proofs: HashMap<&'a str, CollectionProof>,
+) -> HashMap<&'a str, CollectionProof> {
     let values: HashMap<_, _> = collections
         .iter()
         .map(|collection| (collection.value_id.as_str(), &collection.value))
@@ -294,9 +296,24 @@ fn string_collection_value_ids<'a>(
             }
         }
     }
-    let mut proofs = HashMap::new();
+    for (&id, &source) in initial_aliases {
+        if !values.contains_key(id) && !proofs.contains_key(id) {
+            remaining.insert(id, 1);
+            dependents.entry(source).or_default().push(id);
+        }
+    }
+    ready.extend(proofs.keys().copied());
     while let Some(id) = ready.pop_front() {
-        let Some(proof) = collection_proof(values[id], &proofs, declared_types) else {
+        let proven = if let Some(proof) = proofs.get(id) {
+            Some(proof.clone())
+        } else if let Some(&source) = initial_aliases.get(id) {
+            proofs.get(source).cloned()
+        } else {
+            values
+                .get(id)
+                .and_then(|value| collection_proof(value, &proofs, declared_types))
+        };
+        let Some(proof) = proven else {
             continue;
         };
         proofs.insert(id, proof);
@@ -308,6 +325,10 @@ fn string_collection_value_ids<'a>(
             }
         }
     }
+    proofs
+}
+
+fn string_ids(proofs: HashMap<&str, CollectionProof>) -> HashSet<&str> {
     proofs
         .into_iter()
         .filter_map(|(id, proof)| proof.scalar_matches(&ScalarType::String).then_some(id))
@@ -321,7 +342,12 @@ impl ValidatedScalarProgram {
             .iter()
             .map(|statement| (statement.binding_id.as_str(), &statement.declared_type))
             .collect();
-        string_collection_value_ids(&self.collection_values, &declared_types)
+        string_ids(collection_proofs(
+            &self.collection_values,
+            &declared_types,
+            &HashMap::new(),
+            HashMap::new(),
+        ))
     }
 }
 
@@ -332,7 +358,82 @@ impl ValidatedBindingVersions {
             .iter()
             .map(|(binding_id, declared_type)| (binding_id.as_str(), declared_type))
             .collect();
-        string_collection_value_ids(&self.collection_values, &declared_types)
+        // A carry's first value must have a grounded initializer. Only then
+        // can its previous value participate in a simultaneous next expression.
+        // Remove any assumption whose next branch cannot prove the same type;
+        // repeat because one invalid carry may invalidate another.
+        let mut carries = HashMap::new();
+        let mut collisions = HashSet::new();
+        for carry in self
+            .immutable_for_groups
+            .values()
+            .flat_map(|plan| &plan.collection_carries)
+        {
+            let id = carry.collection_value_id.as_str();
+            if carries.insert(id, carry).is_some() {
+                collisions.insert(id);
+            }
+        }
+        carries.retain(|id, carry| {
+            carry.string_element_type
+                && !collisions.contains(id)
+                && *id == format!("carry-collection:{}", carry.binding_id)
+                && !self
+                    .collection_values
+                    .iter()
+                    .any(|value| value.value_id == *id)
+        });
+        if carries.is_empty() {
+            return string_ids(collection_proofs(
+                &self.collection_values,
+                &declared_types,
+                &HashMap::new(),
+                HashMap::new(),
+            ));
+        }
+        let initial_aliases = carries
+            .iter()
+            .map(|(&id, carry)| (id, carry.initializer_value_id.as_str()))
+            .collect();
+        let initial = collection_proofs(
+            &self.collection_values,
+            &declared_types,
+            &initial_aliases,
+            HashMap::new(),
+        );
+        carries.retain(|id, _| {
+            initial
+                .get(id)
+                .is_some_and(|proof| proof.scalar_matches(&ScalarType::String))
+        });
+        loop {
+            let seeds = carries
+                .keys()
+                .map(|&id| (id, CollectionProof::Scalar(ScalarType::String, None)))
+                .collect();
+            let proofs = collection_proofs(
+                &self.collection_values,
+                &declared_types,
+                &HashMap::new(),
+                seeds,
+            );
+            let before = carries.len();
+            carries.retain(|_, carry| {
+                [
+                    carry.initializer_value_id.as_str(),
+                    carry.next_value_id.as_str(),
+                ]
+                .iter()
+                .all(|id| {
+                    proofs
+                        .get(id)
+                        .is_some_and(|proof| proof.scalar_matches(&ScalarType::String))
+                })
+            });
+            if carries.len() == before {
+                return string_ids(proofs);
+            }
+        }
     }
 }
 

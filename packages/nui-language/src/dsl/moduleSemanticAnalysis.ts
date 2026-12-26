@@ -69,7 +69,7 @@ import {
   scalarTypeForParameterDefinition
 } from "../parameters/parameterDefinitions";
 import { bindingIdForStableStatementId, type BindingId } from "../scalars/bindingCatalog";
-import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdentity";
+import { immutableCarryCollectionValueId, sourceCarryStatementIdFor } from "../scalars/immutableCarryIdentity";
 import {
   numericGeometryPropertySupportedByStaticTarget,
   numericGeometryStaticTargetForConstruction,
@@ -113,7 +113,7 @@ import {
   geometryArrayDeferredModuleExportId,
   moduleParameterByName
 } from "./geometryArraySemanticAnalysis";
-import type { GenericArraySourceTarget, GeometryArraySourceTarget } from "./geometryArraySemanticAnalysis";
+import type { GenericArraySourceTarget, GenericArrayValueSemantic, GeometryArraySourceTarget } from "./geometryArraySemanticAnalysis";
 import { resolveDslArrayExpression } from "./geometryArraySemantics";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type {
@@ -2066,7 +2066,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const collectionControlFlowBindingFor = (
     statementIndex: number,
     localBindings: readonly CollectionControlFlowBinding[],
-    reference: { name: string; span: DslSpan }
+    reference: { name: string; span: DslSpan },
+    expressionOwnerStatementId?: StatementIdentity
   ): ReferenceResolution | null => {
     const binding = [...localBindings].reverse().find((candidate) => candidate.name === reference.name);
     if (!binding) return null;
@@ -2080,7 +2081,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       target: {
         kind: "valueForBinder",
         binderId: binding.bindingId,
-        statementId: statementIdAt(stableStatementIdByIndex, statementIndex),
+        statementId: expressionOwnerStatementId??statementIdAt(stableStatementIdByIndex, statementIndex),
         statementIndex,
         name: binding.name,
         sourceElementType: binding.type
@@ -10143,6 +10144,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const mappedGeometryCollectionBodiesByDefinition = new Map<number, ModuleDefinitionSemantic["mappedGeometryCollectionBodies"]>();
   const localGeometryValuesByDefinition = new Map<number, ModuleGeometryValueSemantic[]>();
   const immutableCarriesByDefinition = new Map<number, ModuleDefinitionSemantic["immutableCarries"]>();
+  const scalarCollectionCarriesByDefinition = new Map<number,NonNullable<ModuleDefinitionSemantic["scalarCollectionCarries"]>>();
   const bodyStatementsByDefinition = new Map<number, ModuleDefinitionSemantic["bodyStatements"]>();
   const recordValuesByDefinition = new Map<number, ModuleDefinitionSemantic["recordValues"]>();
   const exportsByDefinition = new Map<number, ResolvedModuleExport[]>();
@@ -10179,7 +10181,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const analyzeModuleCollectionControlFlow = (
       statementIndex: number,
       source: string,
-      value: DslArraySemanticValue<GenericArraySourceTarget> | GeometryArraySemanticValue<GeometryArraySourceTarget>
+      value: DslArraySemanticValue<GenericArraySourceTarget> | GeometryArraySemanticValue<GeometryArraySourceTarget>,
+      expressionOwnerStatementId?:StatementIdentity
     ) => analyzeCollectionControlFlow(
       statementIndex,
       definition.statementIndex,
@@ -10191,7 +10194,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         raw,
         span,
         expectedType,
-        (reference) => collectionControlFlowBindingFor(statementIndex, localBindings, reference) ??
+        (reference) => collectionControlFlowBindingFor(statementIndex, localBindings, reference,expressionOwnerStatementId) ??
           resolveBodyScalar(statementIndex, definition.statementIndex, reference),
         undefined,
         (reference) => resolveGeometryProperty(statementIndex, definition.statementIndex, reference),
@@ -10203,6 +10206,51 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ),
       (diagnostic) => addLocal(statementIndex, diagnostic)
     );
+    // Resolve scalar collection carry operands in the defining document,
+    // including saved Modules. The Module body scalar analyzer is the sole
+    // type authority for literal members (including iteration bindings).
+    const collectionCarries:NonNullable<ModuleDefinitionSemantic["scalarCollectionCarries"]>[number][]=[];
+    const carryCollectionAnalysis=sourceNamespace.geometryArraySemanticAnalysis;
+    const analyzedCarryValues=new Set<DslArraySemanticValue<GenericArraySourceTarget>>();
+    for(const statementIndex of definition.bodyStatementIndexes){
+      const owner=statements[statementIndex],ownerStatementId=stableStatementIdByIndex.get(statementIndex);
+      if(!ownerStatementId||owner?.kind!=="element"||owner.type!=="forGroup")continue;
+      for(const [ordinal,clause] of (owner.forCarries??[]).entries()){
+        const declaredType=clause.valueType;
+        if(!isDslArrayValueType(declaredType)||!scalarTypeOfDslValueType(declaredType.elementType))continue;
+        const nextIndexes=definition.bodyStatementIndexes.filter(index=>{
+          const next=statements[index];
+          return next?.kind==="next"&&next.enclosing?.statementIndex===statementIndex&&next.name===clause.name;
+        });
+        if(nextIndexes.length!==1)continue;
+        const nextIndex=nextIndexes[0]!;
+        const next=statements[nextIndex];
+        if(nextIndex===undefined||next?.kind!=="next")continue;
+        const bindingId=bindingIdForStableStatementId(sourceCarryStatementIdFor(ownerStatementId,ordinal));
+        const collectionValueId=immutableCarryCollectionValueId(bindingId),initializerValueId=collectionValueId+":initializer",nextValueId=collectionValueId+":next";
+        const resolve=(index:number,valueId:string,raw:string,span:DslSpan):GenericArrayValueSemantic|null=>{
+          const source=" ".repeat(span.start)+raw;
+          // Local compilation may already own this exact operand for source
+          // navigation. Share that semantic value instead of reanalyzing it.
+          const existing=input.additionalCollectionControlFlowValues?.find(item=>item.statementIndex===index&&item.ownerModuleDefinitionStatementIndex===definition.statementIndex&&item.source===source)?.value;
+          let value=existing;
+          if(!value){
+            const parsed=parseGeometryArrayExpression(raw,undefined,input.stagedRootScalarReferenceRoles);
+            if(!parsed.expression||parsed.diagnostics.length)return null;
+            const result=carryCollectionAnalysis?.resolveGenericArrayExpressionAt({statementIndex:index,statementId:valueId,expectedValueType:declaredType,expression:parsed.expression,expressionOffset:span.start,deferScalarMemberTypes:true});
+            if(!result?.value||result.diagnostics.length)return null;
+            value=result.value;
+          }
+          analyzeModuleCollectionControlFlow(index,source,value,valueId);
+          analyzedCarryValues.add(value);
+          return {statementId:valueId,statementIndex:index,name:clause.name,valueType:value.valueType,declaredValueType:declaredType,ownerModuleDefinitionStatementIndex:definition.statementIndex,exported:false,value};
+        };
+        const initializer=resolve(statementIndex,initializerValueId,clause.initializer,clause.initializerSpan);
+        const following=resolve(nextIndex,nextValueId,next.expression,next.expressionSpan);
+        if(initializer&&following)collectionCarries.push({bindingId,ownerStatementId,ownerStatementIndex:statementIndex,carryName:clause.name,declaredType,nextSourceOrder:nextIndex,collectionValueId,initializerValueId,nextValueId,initializer,next:following});
+      }
+    }
+    scalarCollectionCarriesByDefinition.set(definition.statementIndex,collectionCarries);
     const moduleCollectionAnalysisForControlFlow = sourceNamespace.geometryArraySemanticAnalysis;
     for (const collectionValue of [
       ...(moduleCollectionAnalysisForControlFlow?.genericValues ?? []),
@@ -10217,7 +10265,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       analyzeModuleCollectionControlFlow(collectionValue.statementIndex, source, collectionValue.value);
     }
     for (const value of input.additionalCollectionControlFlowValues ?? []) {
-      if (value.ownerModuleDefinitionStatementIndex !== definition.statementIndex) continue;
+      if (value.ownerModuleDefinitionStatementIndex !== definition.statementIndex || analyzedCarryValues.has(value.value)) continue;
       analyzeModuleCollectionControlFlow(value.statementIndex, value.source, value.value);
     }
     const genericMappedValuesOf = (value: DslArraySemanticValue<GenericArraySourceTarget> | null): DslArrayMappedValue[] => {
@@ -10686,6 +10734,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ...[...inlineGeometryOperandValues.values()].filter(value => value.ownerModuleDefinitionStatementIndex === definition.statementIndex)
     ],
     immutableCarries: immutableCarriesByDefinition.get(definition.statementIndex) ?? [],
+    scalarCollectionCarries: scalarCollectionCarriesByDefinition.get(definition.statementIndex) ?? [],
     recordValues: recordValuesByDefinition.get(definition.statementIndex) ?? [],
     bodyStatements: bodyStatementsByDefinition.get(definition.statementIndex) ?? [],
     exports: exportsByDefinition.get(definition.statementIndex) ?? [],

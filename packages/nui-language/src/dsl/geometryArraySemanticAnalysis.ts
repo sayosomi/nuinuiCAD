@@ -124,6 +124,8 @@ export type GeometryArraySemanticAnalysis = {
     expectedArrayType?: DslArrayValueType;
     expression: GeometryArrayExpression;
     expressionOffset?: number;
+    /** A compiler scalar owner will typecheck every authored member. */
+    deferScalarMemberTypes?: true;
   }) => ResolveDslArrayExpressionResult<GenericArraySourceTarget>;
   resolveTypedArrayLiteralAt: (input: {
     statementIndex: number;
@@ -1404,7 +1406,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     expectedValueType,
     expectedArrayType,
     expression: sourceExpression,
-    expressionOffset = 0
+    expressionOffset = 0,
+    deferScalarMemberTypes
   }) => {
     const expectedType = expectedArrayType ?? dslRequiredValueTypeOf(expectedValueType);
     const expression = expressionOffset === 0 ? sourceExpression : offsetExpression(sourceExpression, expressionOffset);
@@ -1560,9 +1563,15 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       expectedValueType: isDslOptionalValueType(expectedValueType)
         ? { kind: "optional", valueType: enrichedExpectedType } : enrichedExpectedType,
       expression,
-      resolveMember: (member, localBindings) => resolveGenericArrayMember(
-        statementIndex, statementId, enrichedExpectedType.elementType, member, localBindings
-      ),
+      resolveMember: (member, localBindings) => {
+        const ordinary=resolveGenericArrayMember(statementIndex, statementId, enrichedExpectedType.elementType, member, localBindings);
+        if(ordinary.kind==="resolved")return ordinary;
+        if(deferScalarMemberTypes&&scalarTypeOfDslValueType(enrichedExpectedType.elementType)){
+          const parsed=parseScalarExpression(member.text,{start:0,end:member.text.length},{rolePostfix:input.stagedAuthoredEndpoint});
+          if(parsed.ast&&!parsed.diagnostics.length)return {kind:"resolved",value:{elementType:enrichedExpectedType.elementType,target:{kind:"scalarExpression",statementId,statementIndex}}};
+        }
+        return ordinary;
+      },
       resolveOptionalCollectionMatchScrutinee: (sourceText, _sourceSpan, localBindings) => {
         const path = referencePath(sourceText);
         if (!path || path.segments.length === 0) return null;
