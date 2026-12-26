@@ -2323,6 +2323,16 @@ const compileDslDocumentCore = (
       const path = parsedReference.reference.path;
       const propertyPath = parsedReference.reference.property?.split(".").filter(Boolean) ?? [];
       const lookup = resolveSourceLexicalPath(namespace, statementIndex, path);
+      if (lookup.kind === "undefined" && !path.absolute && path.segments.length === 1 && propertyPath.length === 0) {
+        const statementIds = document?.statementIdByStatementIndex ?? stableStatementIdByIndex;
+        const parameter = statementIds ? moduleParameterByName(
+          document?.statements ?? parsed.statements, statementIds, statementIndex, path.segments[0]!
+        ) : null;
+        const parameterType = dslRequiredValueTypeOf(parameter?.parameter.valueType);
+        if (parameter && isDslArrayValueType(parameterType) && isDslGeometryValueType(parameterType.elementType)) {
+          return { source: { kind: "value", valueId: `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}` }, valueType: parameterType };
+        }
+      }
       if (lookup.kind === "resolved" && lookup.declaration.kind === "carry") {
         const carry = lookup.declaration.statement.kind === "element"
           ? lookup.declaration.statement.forCarries?.find((candidate) => candidate.name === lookup.declaration.name)
