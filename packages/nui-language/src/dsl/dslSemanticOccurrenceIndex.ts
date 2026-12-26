@@ -472,6 +472,7 @@ const addTypedOccurrences = (
       } else if (binding && isDslArrayValueType(binding.declaredType)) {
         addPhysicalOccurrence(add, compiled, statementIndex, expression.nameSpan, { kind: "typed", bindingId: binding.id }, "reference");
       }
+      if (expression.collectionSelection) addCollectionReferences(statementIndex, expression.collectionSelection.index);
       addCollectionReferences(statementIndex, expression.index);
     } else if (expression.kind === "unary") addCollectionReferences(statementIndex, expression.operand);
     else if (expression.kind === "binary") {

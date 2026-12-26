@@ -329,6 +329,33 @@ describe("evaluateTypedExpression / collection index", () => {
     type
   });
 
+  it.each([1, -1, 2, 0.5])("selects the collection once before reading its member (%s)", ordinal => {
+    const accesses: string[] = [];
+    const reference = (name: string): TypedScalarExpression => ({
+      kind: "reference", span: { start: 0, end: 0 }, nameSpan: { start: 0, end: 0 },
+      name, bindingId: name, type: { kind: "number" }
+    });
+    const expression: TypedScalarExpression = {
+      ...collectionIndex(reference("inner")) as Extract<TypedScalarExpression, { kind: "collectionIndex" }>,
+      collectionValueId: null,
+      collectionSelection: { index: reference("outer"), candidateValueIds: ["first", "second"] }
+    };
+    const result = evaluateTypedExpression(expression, {
+      lookupBinding: binding => {
+        accesses.push(binding);
+        return { status: "ok", type: { kind: "number" }, value: { kind: "number", value: binding === "outer" ? ordinal : 1 } };
+      },
+      lookupCollectionIndex: (valueId, index, type) => {
+        accesses.push(valueId);
+        expect(index).toBe(1);
+        return { status: "ok", type, value: { kind: "number", value: 20 } };
+      }
+    });
+    expect(accesses).toEqual(ordinal === 1 ? ["outer","inner","second"] : ["outer"]);
+    expect(result).toMatchObject(ordinal === 1
+      ? { status: "ok", value: { kind: "number", value: 20 } }
+      : { status: "error", issueCode: "evaluation-collection-index-invalid" });
+  });
   it("returns the typed member supplied by the runtime lookup", () => {
     expect(evaluateTypedExpression(collectionIndex(numberLiteral(1)), {
       lookupBinding: () => ({ status: "error", type: { kind: "number" }, issueCode: "unused" }),

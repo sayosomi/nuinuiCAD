@@ -1,3 +1,4 @@
+import { mapCollectionSelection } from "./typedExpressionAst";
 // Task 19 lowering only. Parsing, name resolution, graph analysis, &&
 // typechecking happen once in typedDeclarationAnalysis before this boundary.
 import type { GeometryInputTarget } from "../types/geometry";
@@ -206,7 +207,10 @@ export const remapTypedExpressionSourceOrders = (
         targetSourceOrder: !options?.generatedOccurrencePropertiesOnly && expression.targetSourceOrder !== null && expression.targetSourceOrder >= 0
           ? sourceOrderFor(expression.targetSourceOrder)
           : expression.targetSourceOrder,
-        index: remapTypedExpressionSourceOrders(expression.index, sourceOrderFor, options)
+        index: remapTypedExpressionSourceOrders(expression.index, sourceOrderFor, options),
+        ...(expression.collectionSelection ? {
+          collectionSelection: mapCollectionSelection(expression.collectionSelection, index => remapTypedExpressionSourceOrders(index, sourceOrderFor, options))
+        } : {})
       };
     case "geometryProperty":
       return {

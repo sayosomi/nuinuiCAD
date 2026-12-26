@@ -346,7 +346,19 @@ function* evaluateCollectionIndex(
   node: Extract<TypedScalarExpression, { kind: "collectionIndex" }>,
   environment: ScalarEvaluationEnvironment
 ): ScalarEvaluationSteps {
-  if (node.type === null || node.collectionValueId === null || node.targetSourceOrder === null) return staticTypeNullError();
+  if (node.type === null || node.targetSourceOrder === null ||
+      (node.collectionSelection ? node.collectionValueId !== null : node.collectionValueId === null)) return staticTypeNullError();
+  let collectionValueId = node.collectionValueId;
+  if (node.collectionSelection) {
+    const selected = yield* evaluateTypedExpressionSteps(node.collectionSelection.index, environment);
+    if (selected.status === "error") return propagateError(node.type, selected);
+    if (selected.value.kind !== "number" || !Number.isSafeInteger(selected.value.value) || selected.value.value < 0 ||
+        selected.value.value >= node.collectionSelection.candidateValueIds.length) {
+      return { status: "error", type: node.type, issueCode: "evaluation-collection-index-invalid" };
+    }
+    collectionValueId = node.collectionSelection.candidateValueIds[selected.value.value] ?? null;
+  }
+  if (collectionValueId === null) return staticTypeNullError();
   const index = yield* evaluateTypedExpressionSteps(node.index, environment);
   if (index.status === "error") return propagateError(node.type, index);
   if (
@@ -359,11 +371,11 @@ function* evaluateCollectionIndex(
     return { status: "error", type: node.type, issueCode: "evaluation-collection-index-invalid" };
   }
   if (!environment.lookupCollectionIndex) return { status: "error", type: node.type, issueCode: "evaluation-collection-index-unavailable" };
-  const collectionValueId = node.collectionValueId;
+  const selectedCollectionValueId = collectionValueId;
   const indexValue = index.value.value;
   const elementType = node.type;
   const result = yield* readBindingDependency(() => environment.lookupCollectionIndex!(
-    collectionValueId,
+    selectedCollectionValueId,
     indexValue,
     elementType,
     node.collectionLength,

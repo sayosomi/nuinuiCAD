@@ -97,7 +97,16 @@ fn requires_scalar_runtime(expression: &TypedScalarExpression) -> bool {
                 r#type: Some(_),
                 ..
             } => return true,
-            TypedScalarExpression::CollectionIndex { index, .. } => work.push(index),
+            TypedScalarExpression::CollectionIndex {
+                index,
+                collection_selection,
+                ..
+            } => {
+                work.push(index);
+                if let Some((selector, _)) = collection_selection {
+                    work.push(selector);
+                }
+            }
             TypedScalarExpression::Unary { operand, .. } => work.push(operand),
             TypedScalarExpression::Binary { left, right, .. } => {
                 work.push(left);

@@ -701,3 +701,18 @@ it.each(["root","module","example"] as const)("#3145 registered F2/F12/Shift+F12
   const alt=[occurrence("root.nui",root,"point Alt","Alt","Other"),occurrence("root.nui",root,"Alt[N]","Alt","Other")];
   await rename(texts,alt,alt,undefined,{requestedName:"Other",selected:alt,undoRedo:true});
 }, 20000);
+
+it.each(["root","module","example"] as const)("#3120 registered F2/F12/Shift+F12 preserves both record array selectors (%s)",async scope=>{
+  const lib="nui 1\nexport module Producer() {\nconst Seed:number=1\nexport {Seed}\n}";
+  const body=["const Index:number=1","const FieldIndex:number=0","const Optional:number?=1",
+    "const Items:Pack[]=[Pack(xs:[2,3]),Pack(xs:[7,8])]",
+    "point Result=coordinate(x:Items[match Optional {none=>0 some Bound=>Index+Bound-1}].xs[FieldIndex+1],y:100)"];
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Producer()","record Pack(xs:number[])",...(scope==="root"?body:[scope==="module"?"module M() {":"example {",...body,"}",...(scope==="module"?["instance One=M()"]:[])])].join("\n");
+  const texts={"root.nui":root,"lib.nui":lib};
+  const outer=[occurrence("root.nui",root,"const Index:number","Index","OuterIndex"),occurrence("root.nui",root,"=>Index+Bound","Index","OuterIndex")];
+  await rename(texts,outer,outer,undefined,{requestedName:"OuterIndex",selected:outer,undoRedo:true});
+  const inner=[occurrence("root.nui",root,"const FieldIndex:number","FieldIndex","InnerIndex"),occurrence("root.nui",root,"xs[FieldIndex+1]","FieldIndex","InnerIndex")];
+  await rename(texts,inner,inner,undefined,{requestedName:"InnerIndex",selected:inner,undoRedo:true});
+  const binder=[occurrence("root.nui",root,"some Bound","Bound","Selected"),occurrence("root.nui",root,"Index+Bound-1","Bound","Selected")];
+  await rename(texts,binder,binder,undefined,{requestedName:"Selected",selected:binder,undoRedo:true});
+},20000);

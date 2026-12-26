@@ -4535,7 +4535,9 @@ const compileDslDocumentCore = (
   const hasInlineGeometryOperands = Boolean(sourceSemanticCompilation?.geometryValues.some(isInlineGeometryOperand));
   const usesAuthoredRecordOrCollection = (site: import("./moduleSemanticTypes").ModuleScalarExpressionSite) =>
     site.expression.geometryProperties.some(property => property.authoredOrdinaryMember) ||
-    site.expression.references.some(reference => reference.collectionValueId != null);
+    site.expression.references.some(reference => reference.collectionValueId != null ||
+      (reference.recordFieldCollectionIndexSpan && reference.resolution === "resolved" &&
+        reference.target?.kind === "recordField" && reference.collectionElementType));
   const hasAuthoredOrdinaryMembers = options.stagedRootScalarReferenceRoles && sourceSemanticCompilation && (
     [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(usesAuthoredRecordOrCollection) ||
     [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>

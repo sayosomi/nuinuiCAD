@@ -554,6 +554,13 @@ pub(super) enum EvalWork<'a> {
         operator: ScalarUnaryOperator,
         r#type: ScalarType,
     },
+    FinishCollectionSelection {
+        candidate_ids: &'a [String],
+        index: &'a TypedScalarExpression,
+        collection_length: Option<f64>,
+        target_source_order: f64,
+        r#type: ScalarType,
+    },
     FinishCollectionIndex {
         collection_value_id: String,
         collection_length: Option<f64>,
@@ -884,6 +891,52 @@ impl<'a> ExpressionEvaluation<'a> {
                 }
                 EvalWork::SetCollectionIndexLookupContext(context) => {
                     collection_index_lookup_context = context;
+                }
+                EvalWork::FinishCollectionSelection {
+                    candidate_ids,
+                    index,
+                    collection_length,
+                    target_source_order,
+                    r#type,
+                } => {
+                    let selector = output
+                        .pop()
+                        .expect("collection selector result must be present");
+                    match selector {
+                        ScalarEvaluation::Error {
+                            issue_code,
+                            binding_id,
+                            context,
+                            ..
+                        } => output.push(ScalarEvaluation::Error {
+                            r#type,
+                            issue_code,
+                            binding_id,
+                            context,
+                        }),
+                        ScalarEvaluation::Ok {
+                            value: ScalarValue::Number(value),
+                            ..
+                        } if value.is_finite()
+                            && value.fract() == 0.0
+                            && value >= 0.0
+                            && value < candidate_ids.len() as f64 =>
+                        {
+                            work.push(EvalWork::FinishCollectionIndex {
+                                collection_value_id: candidate_ids[value as usize].clone(),
+                                collection_length,
+                                target_source_order,
+                                r#type,
+                            });
+                            work.push(EvalWork::Eval(index));
+                        }
+                        _ => output.push(ScalarEvaluation::Error {
+                            r#type,
+                            issue_code: "evaluation-collection-index-invalid".to_owned(),
+                            binding_id: None,
+                            context: None,
+                        }),
+                    }
                 }
                 EvalWork::FinishCollectionIndex {
                     collection_value_id,
@@ -1257,10 +1310,25 @@ fn eval_node<'a>(
             collection_value_id,
             collection_length,
             target_source_order,
+            collection_selection,
             index,
             r#type,
             ..
         } => match (collection_value_id, target_source_order, r#type) {
+            (None, Some(target_source_order), Some(concrete_type))
+                if collection_selection.is_some() =>
+            {
+                let (selector, candidates) =
+                    collection_selection.as_ref().expect("checked selection");
+                work.push(EvalWork::FinishCollectionSelection {
+                    candidate_ids: candidates,
+                    index,
+                    collection_length: *collection_length,
+                    target_source_order: *target_source_order,
+                    r#type: concrete_type.clone(),
+                });
+                work.push(EvalWork::Eval(selector));
+            }
             (Some(collection_value_id), Some(target_source_order), Some(concrete_type)) => {
                 work.push(EvalWork::FinishCollectionIndex {
                     collection_value_id: collection_value_id.clone(),

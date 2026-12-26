@@ -70,6 +70,13 @@ export const numericSourceForModuleValue = (
   const compiledReferences: CompiledNumericBindingReference[] = [];
   const usedMatchIndexes = new Set<number>();
   for (const reference of references) {
+    if (reference.recordFieldCollectionIndexSpan && reference.resolution === "resolved" &&
+        reference.target?.kind === "recordField" && reference.collectionElementType) {
+      // The canonical typed expression owns both selectors and the field.
+      // Its normalized receiver/field name is not an authored scalar token.
+      if (loweredExpression?.type?.kind !== "number") return undefined;
+      continue;
+    }
     if (reference.authoredCollectionIndexSpan && reference.target?.kind === "deferredModuleCollectionExport") {
       // The collection operand is a typed dependency, not a scalar binding
       // or a legacy token to splice; the index's own bindings are still visited.

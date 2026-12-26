@@ -1,3 +1,4 @@
+import { mapCollectionSelection } from "./typedExpressionAst";
 import { collectionCardinalityUpperBound } from "./collectionCardinality";
 import { isSingletonScalarExpressionMember } from "./scalarExpressionCollection";
 // Static typed dependency projection for Task 36. This consumes compiler
@@ -372,7 +373,7 @@ const replaceScalarBindingReference=(expression:TypedScalarExpression,bindingId:
           case "group": return { ...node, expression: replace(node.expression) };
           case "valueIf": return { ...node, condition: replace(node.condition), thenBranch: replace(node.thenBranch), elseBranch: replace(node.elseBranch) };
           case "valueMatch": return { ...node, scrutinee: replace(node.scrutinee), arms: node.arms.map(arm => ({ ...arm, expression: replace(arm.expression) })) };
-          case "collectionIndex": return { ...node, index: replace(node.index) };
+          case "collectionIndex": return { ...node, index: replace(node.index), ...(node.collectionSelection ? { collectionSelection: mapCollectionSelection(node.collectionSelection, replace) } : {}) };
           case "call": return { ...node, args: node.args.map(arg => arg.kind === "scalar" ? { ...arg, expression: replace(arg.expression) } : arg) };
           default: return node;
         }
@@ -444,6 +445,19 @@ const referencesInSelectedCollections = (
       });
     }
     else if (node.kind === "collectionIndex") {
+      if (node.collectionSelection) {
+        const selector = node.collectionSelection.index;
+        visit(selector, lazy, activation, localBindingIds);
+        for (const [ordinal, valueId] of node.collectionSelection.candidateValueIds.entries()) {
+          if (selector.kind === "numberLiteral" && selector.value !== ordinal) continue;
+          const selectionActivation = selector.kind === "numberLiteral" ? activation : appendActivationGuard(activation, {
+            controllerId: `collection-selection:${node.span.start}:${node.span.end}:${ordinal}`, branch: "then",
+            controllerExpression: { kind: "binary", span: selector.span, operator: "==", type: { kind: "boolean" },
+              left: selector, right: { kind: "numberLiteral", span: selector.span, value: ordinal, type: { kind: "number" } } }
+          });
+          visitCollection(valueId, node.index, true, selectionActivation, localBindingIds, new Set());
+        }
+      }
       visit(node.index, lazy, activation, localBindingIds);
       if (node.collectionValueId) visitCollection(node.collectionValueId, node.index, lazy, activation, localBindingIds, new Set());
     } else if (node.kind === "optionalMember" && node.target?.kind === "collectionLength") {
@@ -654,7 +668,10 @@ export const geometryPropertiesIn = (
       visit(node.scrutinee, lazy, activation);
       node.arms.forEach((arm) => visit(arm.expression, true, appendActivationGuard(activation, scalarMatchArmGuard(node, arm))));
     }
-    else if (node.kind === "collectionIndex") visit(node.index, lazy, activation);
+    else if (node.kind === "collectionIndex") {
+      if (node.collectionSelection) visit(node.collectionSelection.index, lazy, activation);
+      visit(node.index, lazy, activation);
+    }
     else if (node.kind === "call") node.args.forEach((argument) => {
       if (argument.kind === "scalar") visit(argument.expression, lazy, activation);
     });
@@ -1141,7 +1158,10 @@ const geometryMeasurementArgumentsIn = (expression: TypedScalarExpression): Geom
         }]);
       } else visit(node.right, guards);
     } else if (node.kind === "group") visit(node.expression, guards);
-    else if (node.kind === "collectionIndex") visit(node.index, guards);
+    else if (node.kind === "collectionIndex") {
+      if (node.collectionSelection) visit(node.collectionSelection.index, guards);
+      visit(node.index, guards);
+    }
     else if (node.kind === "geometryProperty") {
       const argument = node.geometryCollectionPropertyArgument;
       if (argument?.target?.kind === "geometryCollectionIndex") {

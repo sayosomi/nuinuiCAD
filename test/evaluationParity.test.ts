@@ -11249,13 +11249,21 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const collectionValues = fixture.compiled!.doc.scalarProgram?.collectionValues ?? [];
     const fieldIndexes = fixture.compiled!.doc.scalarProgram?.statements.flatMap((statement) => {
       const initializer = statement.declaration.initializer;
-      return initializer.kind === "collectionIndex" && initializer.collectionValueId?.startsWith("record-field-contents:")
+      return initializer.kind === "collectionIndex" &&
+        (initializer.collectionValueId?.startsWith("record-field-contents:") || initializer.collectionSelection)
         ? [initializer]
         : [];
     }) ?? [];
     expect(fieldIndexes).toHaveLength(7);
-    expect(fieldIndexes.every((initializer) => collectionValues.some((value) => value.valueId === initializer.collectionValueId))).toBe(true);
-    expect(fieldIndexes.map((initializer) => initializer.collectionValueId?.startsWith("record-field-contents:"))).toEqual(Array(7).fill(true));
+    const direct = fieldIndexes.filter(initializer => !initializer.collectionSelection);
+    const selected = fieldIndexes.filter(initializer => initializer.collectionSelection);
+    expect(direct).toHaveLength(6);
+    expect(selected).toHaveLength(1);
+    const ids = fieldIndexes.flatMap(initializer => initializer.collectionSelection?.candidateValueIds ??
+      (initializer.collectionValueId ? [initializer.collectionValueId] : []));
+    expect(ids.length).toBe(7);
+    expect(ids.every(id => id.startsWith("record-field-contents:") && collectionValues.some(value => value.valueId === id))).toBe(true);
+    expect(selected[0]?.collectionValueId).toBeNull();
 
     const rustInput = buildRustEvaluationInput(fixture.elements, options);
     const rustCollectionValues = rustInput.scalarProgram?.collectionValues ?? rustInput.bindingVersions?.collectionValues ?? [];

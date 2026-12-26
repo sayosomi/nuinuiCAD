@@ -683,12 +683,13 @@ it("keeps the two independent indexes of a nominal record-field collection in a 
   if (hole?.kind !== "hole" || hole.holeKind !== "number" || hole.expression.kind !== "collectionIndex")
     throw new Error("missing field collection index");
   expect(hole.canonicalRootValue).toBe(true);
-  const fieldProjection = hole.expression.collectionValueId;
+  const fieldProjection = hole.expression.collectionSelection;
   const ids = doc.statementMap.statementIdByStatementIndex;
   expect(hole.expression.index).toMatchObject({ kind: "reference", bindingId: "binding:" + ids?.get(4) });
-  expect(doc.scalarProgram?.collectionValues?.find(value => value.valueId === fieldProjection)).toMatchObject({
-    kind: "if", condition: { kind: "binary", left: { kind: "reference", bindingId: "binding:" + ids?.get(3) } }
-  });
+  expect(hole.expression.collectionValueId).toBeNull();
+  expect(fieldProjection?.index).toMatchObject({kind:"reference",bindingId:"binding:"+ids?.get(3)});
+  expect(fieldProjection?.candidateValueIds).toHaveLength(2);
+  expect(fieldProjection?.candidateValueIds.every(id=>doc.scalarProgram?.collectionValues?.some(value=>value.valueId===id))).toBe(true);
   const elements = doc.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
   const elementId = elements.find(element => element.name === "T")!.id;

@@ -2358,3 +2358,70 @@ fn generated_builtin_commits_only_the_original_borrow_after_deferral() {
     assert_eq!(reaches, [(true, true)]);
     assert_eq!(environment.attempts.get(), 2);
 }
+
+#[test]
+fn scoped_collection_selection_reads_outer_once_before_selected_member() {
+    struct Env {
+        ordinal: f64,
+        accesses: RefCell<Vec<String>>,
+    }
+    impl ScalarEvaluationEnvironment for Env {
+        fn lookup_binding(&self, id: &str) -> ScalarEvaluation {
+            self.accesses.borrow_mut().push(id.to_owned());
+            ScalarEvaluation::Ok {
+                r#type: ScalarType::Number,
+                value: ScalarValue::Number(if id == "outer" { self.ordinal } else { 1.0 }),
+            }
+        }
+        fn lookup_collection_index(
+            &self,
+            id: &str,
+            index: f64,
+            ty: &ScalarType,
+            _len: Option<f64>,
+            _order: f64,
+        ) -> ScalarEvaluation {
+            self.accesses.borrow_mut().push(id.to_owned());
+            assert_eq!(index, 1.0);
+            ScalarEvaluation::Ok {
+                r#type: ty.clone(),
+                value: ScalarValue::Number(20.0),
+            }
+        }
+    }
+    let reference = |name: &str| json!({"kind":"reference","span":{"start":0,"end":0},"nameSpan":{"start":0,"end":0},"name":name,"bindingId":name,"type":{"kind":"number"}});
+    let payload = json!({"kind":"collectionIndex","span":{"start":0,"end":0},"nameSpan":{"start":0,"end":0},
+        "name":"items.xs","collectionValueId":null,"collectionLength":null,"targetSourceOrder":1,
+        "collectionSelection":{"index":reference("outer"),"candidateValueIds":["first","second"]},
+        "index":reference("inner"),"type":{"kind":"number"}});
+    let expression = validate_typed_expression_payload(&payload).unwrap();
+    for ordinal in [1.0, -1.0, 2.0, 0.5] {
+        let env = Env {
+            ordinal,
+            accesses: RefCell::new(Vec::new()),
+        };
+        let result = evaluate_typed_expression(&expression, &env);
+        if ordinal == 1.0 {
+            assert!(matches!(
+                result,
+                ScalarEvaluation::Ok {
+                    value: ScalarValue::Number(20.0),
+                    ..
+                }
+            ));
+            assert_eq!(*env.accesses.borrow(), vec!["outer", "inner", "second"]);
+        } else {
+            assert!(
+                matches!(result, ScalarEvaluation::Error { issue_code, .. } if issue_code == "evaluation-collection-index-invalid")
+            );
+            assert_eq!(*env.accesses.borrow(), vec!["outer"]);
+        }
+    }
+    let mut ambiguous = payload.clone();
+    ambiguous["collectionValueId"] = json!("direct");
+    assert!(validate_typed_expression_payload(&ambiguous).is_err());
+    let mut over_budget = payload;
+    over_budget["collectionSelection"]["candidateValueIds"] =
+        json!(vec!["member"; MAX_TYPED_EXPRESSION_NODE_COUNT]);
+    assert!(validate_typed_expression_payload(&over_budget).is_err());
+}

@@ -104,9 +104,27 @@ export interface TypedScalarCollectionIndexNode {
   readonly collectionValueId: string | null;
   readonly collectionLength: number | null;
   readonly targetSourceOrder: number | null;
+  /** Select one proven collection in the current scalar evaluation frame. */
+  readonly collectionSelection?: {
+    readonly index: TypedScalarExpression;
+    readonly candidateValueIds: readonly string[];
+  };
   readonly index: TypedScalarExpression;
   readonly type: ScalarExpressionType | null;
 }
+
+/** The candidate table uses the same bound as the native typed-expression payload. */
+export const MAX_COLLECTION_SELECTION_CANDIDATES = 20_000;
+
+/** A selected collection owns its selector as an ordinary scalar child. */
+export const mapCollectionSelection = (
+  selection: TypedScalarCollectionIndexNode["collectionSelection"],
+  mapIndex: (index: TypedScalarExpression) => TypedScalarExpression,
+  mapValueId: (id: string) => string = id => id
+): TypedScalarCollectionIndexNode["collectionSelection"] => selection && ({
+  index: mapIndex(selection.index),
+  candidateValueIds: selection.candidateValueIds.map(mapValueId)
+});
 
 /**
  * A resolved type supplied by a closed frontend such as Module semantics.

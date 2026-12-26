@@ -384,6 +384,7 @@ fn array_inspection_index_is_closed_and_restricted_to_ordered_declarations() {
         collection_value_id: Some(collection_id.to_owned()),
         collection_length: Some(2.0),
         target_source_order: Some(source_order),
+        collection_selection: None,
         index: Box::new(TypedScalarExpression::NumberLiteral {
             span: ScalarSpan { start: 6, end: 7 },
             value: 1.0,
