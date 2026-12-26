@@ -3878,6 +3878,8 @@ describe("#2159 real registered generated and escaped-carry Source commands", ()
     ["property index", generated, "H[0 * mapped[1]#x + 1]#length", "+ 1", "0 * mapped[1]#x + 1", "1", "1"],
     ["builtin", generated, "distance(G[0 + 1], Anchor) + mapped[1]#x", "distance", "distance(G[0 + 1], Anchor)", "20", "20"],
     ["builtin index", generated, "distance(G[0 + 1], Anchor) + mapped[1]#x", "+ 1", "0 + 1", "1", "1"],
+    ["nested builtin index", generated, "distance(G[0 * distance(Anchor, Anchor) + 1], Anchor)", "distance", "distance(G[0 * distance(Anchor, Anchor) + 1], Anchor)", "20", "20"],
+    ["nested mapped index", generated, "distance(G[0 * mapped[1]#x + 1], Anchor)", "distance", "distance(G[0 * mapped[1]#x + 1], Anchor)", "20", "20"],
     ["carry", carry, "lineAngle(Edge#start, Axis#start)", "lineAngle", "lineAngle(Edge#start, Axis#start)", "40", "40"],
     ["carry property", carry, "Edge#startAngleDeg", "startAngleDeg", "Edge#startAngleDeg", "40", "40"],
   ] as const)("keeps exact value, explanation and copy on the native %s route", async (_lane, lines, expression, token, shown, label, value) => {
@@ -3904,8 +3906,8 @@ describe("#2159 real registered generated and escaped-carry Source commands", ()
     } finally { await rust.dispose(); }
   });
 
-  it("does not evaluate or copy an untyped nested builtin", async () => {
-    const declaration = "const invalid: number = distance(G[0 * distance(Anchor, Anchor) + 1], Anchor)";
+  it("does not evaluate or copy a genuinely nonnumeric ordinal", async () => {
+    const declaration = "const invalid: number = distance(G[false], Anchor)";
     const { fixture, run, request, pickers } = setup([...generated, declaration].join("\n"), "en", true);
     fixture.editor.selection.active = { line: generated.length, character: declaration.indexOf("distance") };
     await run();

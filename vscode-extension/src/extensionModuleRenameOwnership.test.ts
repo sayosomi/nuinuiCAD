@@ -673,3 +673,16 @@ export module Producer() {
   await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
   await evaluate(texts,[{name:"Marker",x:3,y:0}],edits);
 },20000);
+
+it.each(["root","module","example"] as const)("#3126 registered F2/F12/Shift+F12 for match binder in generated measurement (%s)",async scope=>{
+ const lib="nui 1\nexport module Producer() {\nconst Seed:number=2\nexport {Seed}\n}";
+ const body=["const B:number?=2","point Base=coordinate(x:0,y:0)","for i in range(min:0,max:4,step:1) {"," point Mark=coordinate(x:i,y:0)","}","point Result=coordinate(x:distance(Base,Mark[match B {none=>0 some Inner=>Inner}]),y:20)"];
+ const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Producer()",...(scope==="root"?body:[scope==="module"?"module M() {":"example {",...body,"}",...(scope==="module"?["instance One=M()","instance Two=M()"]:[])])].join("\n");
+ const edits=[occurrence("root.nui",root,"some Inner","Inner","Selected"),occurrence("root.nui",root,"=>Inner}","Inner","Selected")];
+ const texts={"root.nui":root,"lib.nui":lib};
+ await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
+ const mark=[occurrence("root.nui",root,"point Mark","Mark","Sample"),occurrence("root.nui",root,"Mark[match","Mark","Sample")];
+ await rename(texts,mark,mark,undefined,{requestedName:"Sample",selected:mark,undoRedo:true});
+ const binding=[occurrence("root.nui",root,"const B:number?","B","Maybe"),occurrence("root.nui",root,"match B","B","Maybe")];
+ await rename(texts,binding,binding,undefined,{requestedName:"Maybe",selected:binding,undoRedo:true});
+},20000);

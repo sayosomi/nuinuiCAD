@@ -15,7 +15,7 @@ import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImpor
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
-import { isInlineGeometryOperand } from "./moduleSemanticTypes";
+import { geometryBuiltinArgumentSiteKey, isInlineGeometryOperand } from "./moduleSemanticTypes";
 import type { ModuleDefinitionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
@@ -357,13 +357,13 @@ const sourceCollectionInspectionProof = (
   };
   if (semantic.references.length + semantic.geometryProperties.length + semantic.geometryBuiltinArguments.length > maxInspectionNodes) return undefined;
   for (const argument of semantic.geometryBuiltinArguments) {
-    const slot = argument.builtinName + ":" + argument.argumentIndex;
+    const slot = geometryBuiltinArgumentSiteKey(argument.builtinName, argument.callSpan, argument.argumentIndex);
     const entries = builtinSlots.get(slot) ?? [];
     entries.push(argument);
     builtinSlots.set(slot, entries);
     const target = argument.reference.target;
     if (target?.kind !== "collectionIndex") continue;
-    const key = `${argument.builtinName}:${argument.argumentIndex}:${target.index.ast.span.start}`;
+    const key = JSON.stringify([slot, target.index.ast.span.start]);
     builtinIndices.set(key, builtinIndices.has(key) ? null : argument);
   }
   for (const ref of semantic.references) {
@@ -452,7 +452,7 @@ const sourceCollectionInspectionProof = (
       const target = argument.target;
       if (!target) return false;
       if (target.kind !== "geometryCollectionIndex") {
-        const sites = builtinSlots.get(node.name + ":" + slot) ?? [];
+        const sites = builtinSlots.get(geometryBuiltinArgumentSiteKey(node.name, node.span, slot)) ?? [];
         const i = lowerBound(sites.length, n => sites[n]!.span.start < node.nameSpan.end);
         const site = sites[i];
         if (!site || site.span.end > node.span.end || (sites[i + 1]?.span.start ?? Infinity) < node.span.end ||
@@ -494,7 +494,7 @@ const sourceCollectionInspectionProof = (
       }
       if (!target.index) return false;
       retained = true;
-      const captured = builtinIndices.get(`${node.name}:${slot}:${target.index.span.start}`);
+      const captured = builtinIndices.get(JSON.stringify([geometryBuiltinArgumentSiteKey(node.name, node.span, slot), target.index.span.start]));
       const reference = captured?.reference;
       const authored = reference?.target;
       if (!captured || !reference || authored?.kind !== "collectionIndex" ||
@@ -633,7 +633,7 @@ const sourceCollectionInspectionProof = (
         : [authored.args[slot]];
       const authoredArgument = matching.length === 1 ? matching[0]?.expression : undefined;
       if (!authoredArgument) return false;
-      const sites = builtinSlots.get(node.name + ":" + slot) ?? [];
+      const sites = builtinSlots.get(geometryBuiltinArgumentSiteKey(node.name, node.span, slot)) ?? [];
       const i = lowerBound(sites.length, n => sites[n]!.span.start < authoredArgument.span.start);
       const site = sites[i];
       const source = site?.reference.target;
@@ -752,7 +752,7 @@ const sourceCollectionInspectionProof = (
     for (const [slot, argument] of node.args.entries()) {
       if (argument.kind === "scalar" || argument.target?.kind !== "geometryCarry") continue;
       const target = argument.target;
-      const sites = builtinSlots.get(node.name + ":" + slot) ?? [];
+      const sites = builtinSlots.get(geometryBuiltinArgumentSiteKey(node.name, node.span, slot)) ?? [];
       const i = lowerBound(sites.length, index => sites[index]!.span.start < node.nameSpan.end);
       const site = sites[i];
       const source = site?.reference.target;

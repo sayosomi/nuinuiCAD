@@ -30,7 +30,7 @@ import type {
   ModuleGeometrySourceTarget,
   ModuleSemanticAnalysis
 } from "../dsl/moduleSemanticTypes";
-import { isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
+import { geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
 import { captureGeometryCarryProgram, isLoopLocalGeometryValue } from "../dsl/geometryCarryProgramCapture";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -1997,13 +1997,13 @@ export const lowerExpression = (
       type: property.type
     });
   }
+  const geometryBuiltinByCallSlot = new Map<string, ModuleGeometryBuiltinArgumentSemantic | null>();
+  for (const occurrence of semantic.geometryBuiltinArguments) {
+    const key = geometryBuiltinArgumentSiteKey(occurrence.builtinName, occurrence.callSpan, occurrence.argumentIndex);
+    geometryBuiltinByCallSlot.set(key, geometryBuiltinByCallSlot.has(key) ? null : occurrence);
+  }
   const geometryBuiltinForCallArgument = (call: Extract<TypedScalarExpression, { kind: "call" }>, argumentIndex: number) =>
-    semantic.geometryBuiltinArguments.find((occurrence) =>
-      occurrence.builtinName === call.name &&
-      occurrence.argumentIndex === argumentIndex &&
-      occurrence.span.start >= call.span.start &&
-      occurrence.span.end <= call.span.end
-    );
+    geometryBuiltinByCallSlot.get(geometryBuiltinArgumentSiteKey(call.name, call.span, argumentIndex)) ?? undefined;
   const enclosingMatchBinderIds = new Map(capturedMatchBinderIds);
   const enclosingMatchBindersAtLocalUse = new Map<number, ReadonlyMap<BindingId, BindingId>>();
   const capturedMatchBinder = (reference: ModuleScalarReference | undefined) => {
@@ -10105,6 +10105,7 @@ export const compileModuleScalarRuntime = ({
     if (!reference.target || !moduleGeometryRuntime) return undefined;
     return resolvedGeometryBuiltinForContext({
       builtinName: "immutable-carry",
+      callSpan: reference.span,
       argumentIndex: 0,
       span: reference.span,
       expectedGeometryType: reference.expectedGeometryKind,

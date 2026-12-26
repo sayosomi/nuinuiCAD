@@ -820,6 +820,7 @@ const resolveAndTypecheck = ({
               });
               geometryBuiltinArguments.push({
                 builtinName: definition.name,
+                callSpan: node.span,
                 argumentIndex: canonicalArgumentIndex,
                 span: sourceArgument.span,
                 ...(signature.callingStyle === "named" && canonicalArgumentIndex >= 0 && argument.kind === "named" &&
@@ -829,14 +830,22 @@ const resolveAndTypecheck = ({
                 ...(hasEndpointKey ? { endpointKey: endpointKey as "start" | "end" } : {}),
                 reference
               });
-              if (sourceArgument.kind === "collectionIndex") resolve(sourceArgument.index, boundNames, collectionMatchBinders);
-              if (sourceArgument.kind === "geometryProperty" && sourceArgument.occurrenceIndex) resolve(sourceArgument.occurrenceIndex, boundNames, collectionMatchBinders);
+              // Collection and generated geometry operands consume the
+              // receiver's resolution before the scalar index in the common
+              // typechecker. Preserve the rewritten typed index AST as well
+              // (including local match binders) instead of discarding it.
               if (sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex") {
                 resolvedTypes.push({
                   kind: "resolvedGeometry",
                   target: typecheckGeometryTarget(reference, expectedGeometryType)
                 });
               }
+              if(sourceArgument.kind==="collectionIndex")return {...argument,expression:{
+                ...sourceArgument,index:resolve(sourceArgument.index,boundNames,collectionMatchBinders)
+              }};
+              if(sourceArgument.kind==="geometryProperty"&&sourceArgument.occurrenceIndex)return {...argument,expression:{
+                ...sourceArgument,occurrenceIndex:resolve(sourceArgument.occurrenceIndex,boundNames,collectionMatchBinders)
+              }};
               return argument;
             }
             return { ...argument, expression: resolve(sourceArgument, boundNames, collectionMatchBinders) };
