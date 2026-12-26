@@ -1,3 +1,4 @@
+import { seedReferencePickOccurrenceDraft } from "../model/referencePickOrderedOccurrences";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { createElement } from "react";
 import { readFileSync } from "node:fs";
@@ -85,6 +86,7 @@ const sessionFor = ({
     multiplicity,
     hover,
     draftReferences,
+    occurrenceDraft:seedReferencePickOccurrenceDraft(draftReferences,true),
     numericProperty: numericProperty ?? (role === "numericPropertyBase" ? {
       target: { kind: "propertySelectionRequired" },
       stage: "geometrySelection",
@@ -1534,7 +1536,8 @@ namespace Far {
       fireEvent.keyDown(window, { key: "Enter" });
       expect(callbacks.onSelect).toHaveBeenLastCalledWith(selectionFor(matches[1]!));
       expect(callbacks.onConfirm).not.toHaveBeenCalled();
-      rerender({ ...session, draft: { ...session.draft, draftReferences: [selectionFor(matches[1]!).reference] } }, surface);
+      rerender({ ...session, draft: { ...session.draft, draftReferences: [selectionFor(matches[1]!).reference],
+        occurrenceDraft:seedReferencePickOccurrenceDraft([selectionFor(matches[1]!).reference],true) } }, surface);
       fireEvent.keyDown(window, { key: "Enter" });
       expect(callbacks.onConfirm).toHaveBeenCalledTimes(1);
       rerender(session, surface);

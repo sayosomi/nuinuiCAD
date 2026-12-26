@@ -31,7 +31,7 @@ const start=(requestId=1,mode:Start["mode"]="target-bound"):Start=>{
     graphSnapshot:{
       documentUri:uri,documentVersion,rootDocumentId:uri,graphRevision:7,source:{...source},
       session:{mode:sessionMode,target:browse?null:structuredClone(target),candidates,
-        draft:startReferencePickSession(browse?{expectedGeometryInterface:"path",role:"geometry",multiplicity:"single"}:target),
+        draft:structuredClone(startReferencePickSession(browse?{expectedGeometryInterface:"path",role:"geometry",multiplicity:"single"}:target)),
         snapshot},
       result:{type:"referencePickResult",status:"started",requestId,documentUri:uri,documentVersion,
         targetProof:browse?null:structuredClone(proof),sessionMode,snapshot,
@@ -212,6 +212,8 @@ describe("#3087 registered Pick publication observer",()=>{
     ["wrong draft role",(packet:Start)=>{packet.graphSnapshot!.session.draft.role="numericPropertyBase";}],
     ["wrong draft multiplicity",(packet:Start)=>{packet.graphSnapshot!.session.draft.multiplicity="multiple";}],
     ["malformed draft reference",(packet:Start)=>{Object.assign(packet.graphSnapshot!.session.draft,{draftReferences:[null]});}],
+    ["missing occurrence owner",(packet:Start)=>{Reflect.deleteProperty(packet.graphSnapshot!.session.draft,"occurrenceDraft");}],
+    ["mismatched occurrence projection",(packet:Start)=>{Object.assign(packet.graphSnapshot!.session.draft,{draftReferences:[{base:"A"}]});}],
     ["missing session snapshot",(packet:Start)=>{delete packet.graphSnapshot!.session.snapshot;}],
     ["divergent session snapshot",(packet:Start)=>{packet.graphSnapshot!.session.snapshot={...packet.graphSnapshot!.session.snapshot!,graphRevision:99};}],
     ["null candidate",(packet:Start)=>{Object.assign(packet.graphSnapshot!.session,{candidates:[null]});}],
