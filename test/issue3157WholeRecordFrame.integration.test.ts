@@ -270,4 +270,16 @@ describe("#3157 canonical whole-record iteration frames",()=>{
     expect(invalid.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
   });
 
+  it("missing both canonical proofs cannot publish an optional root carry result",async()=>{
+    const f=fixtureFromSource(["nui 1","record Pair(x:number)","const A:Pair=Pair(x:2)","const B:Pair=Pair(x:8)","const Inputs:Pair?[]=[A,none,B]","const fallback:Pair=Pair(x:99)","for item in Inputs carry total:number=0 {","const typed:Pair?=item","const chosen:Pair=typed ?? fallback","point Mark=coordinate(x:chosen.x,y:0)","next total=total+1","}","point TotalMarker=coordinate(x:total,y:0)"].join("\n"),true,true);
+    const opts=optionsFor(f),loop=f.elements.find(e=>e.type==="forGroup");
+    if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing canonical source proof");
+    const missing=f.elements.map(e=>{if(e.id!==loop.id)return e;const copy={...loop};delete copy.recordIterationFrame;return copy;});
+    const changed={...opts,bindingVersions:{...opts.bindingVersions!,recordIterationSourceAuthority:[]}};
+    await expect(rust.evaluate(missing,changed)).rejects.toThrow(/Record iteration frame/);
+    const ts=evaluateElementsReferencePayload(missing,changed);
+    expect(ts.errors.length).toBeGreaterThan(0);
+    expect(ts.computedGeometry.filter(g=>g.kind==="point"&&(g.name?.includes("Mark")||g.name==="TotalMarker"))).toEqual([]);
+  });
+
 });
