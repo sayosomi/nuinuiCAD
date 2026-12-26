@@ -770,7 +770,7 @@ it.each(["", "10 +"].flatMap(value => ["boolean","string","number[]","number?"].
 },60000);
 
 it.each([
- ["Missing","numeric-binding-unresolved"],["Missing#x","numeric-binding-unresolved"],
+ ["Missing","numeric-binding-unresolved"],["Missing#x","module-geometry-property-reference"],
  ["Flag","numeric-binding-type-mismatch"],["Flag+1","numeric-binding-type-mismatch"],["Txt","numeric-binding-type-mismatch"],
  ["A#x+true","scalar-type-mismatch"],["distance(A,3)","builtin-geometry-argument-invalid"],
  ["distance(A,A,A)","function-arity-mismatch"],["Flag#x","numeric-binding-unresolved"]
