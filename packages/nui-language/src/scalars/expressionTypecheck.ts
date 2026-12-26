@@ -650,6 +650,14 @@ const checkNode = (
     }
 
     case "collectionIndex": {
+      const local=state.localBindings.get(node.name);
+      if(local&&!("collectionValueType" in local)){
+        // An authored local shadows every outer value, even when it has
+        // the wrong type. No ordinary binding receipt belongs to this base.
+        checkNode(node.index,NUMBER_TYPE,state);
+        addDiagnostic(state,{code:"scalar-type-mismatch",span:node.nameSpan,message:"配列ではない局所束縛に添字を指定できません。"});
+        return {kind:"noneLiteral",span:node.span,type:null};
+      }
       const resolution = nextReferenceResolution(state, node.name, node.span.start);
       const index = checkNode(node.index, NUMBER_TYPE, state);
       const indexOk = checkOperandType(state, index, NUMBER_TYPE);
@@ -702,6 +710,11 @@ const checkNode = (
         ? checkNode(node.occurrenceIndex, NUMBER_TYPE, state)
         : null;
       const occurrenceIndexOk = occurrenceIndex === null || checkOperandType(state, occurrenceIndex, NUMBER_TYPE);
+      const local=state.localBindings.get(node.elementName);
+      if(local&&"type" in local){
+        addDiagnostic(state,{code:"scalar-type-mismatch",span:node.elementNameSpan,message:"数値・文字列・真偽値の局所束縛には図形属性を指定できません。"});
+        return {kind:"noneLiteral",span:node.span,type:null};
+      }
       return {
         kind: "geometryProperty",
         span: node.span,

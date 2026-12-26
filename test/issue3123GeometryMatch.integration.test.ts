@@ -355,4 +355,15 @@ describe("#3123 geometry-value match lexical bindings",()=>{
   }
  },60000);
 
+
+ for(const scope of ["Root","Example","Module"])for(const [label,geometry,receiver,expression] of [
+ ["bare",["point Item=coordinate(x:5,y:99)"],"Item","Item"],
+ ["endpoint",["line L=segment(start:(0,0),end:(5,99))"],"L","L#end"],
+ ["array",["point Start=coordinate(x:0,y:99)","point End=coordinate(x:5,y:99)","const Points:point[]=[Start,End]"],"Points","Points[1]"],
+ ["generated",["for i in range(min:0,max:1,step:1){","point G=coordinate(x:i+4,y:99)","}"],"G","G[1]"],
+ ] as const)it(scope+" rejects wrong local receiver "+label,()=>{
+    const source=wrap(scope,[...geometry,"const Input:number?=2","const X:number=match Input {none=>0 some "+receiver+"=>match (if(true){"+expression+"}) {none=>2 some Result=>Result#x}}","point Final=coordinate(x:X,y:100)"]);
+    expect(()=>fixtureFromSource(source,true,true)).toThrow(/parity source failed to compile/);
+ });
+
 });

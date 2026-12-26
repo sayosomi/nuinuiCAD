@@ -3370,7 +3370,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const parsedLocalOperand = parseDslSourceReference(trimmed);
     const localOperandPath = localOperand?.pathText ?? (parsedLocalOperand.kind === "valid" ? parsedLocalOperand.reference.pathText : undefined);
     const localHead=localOperandPath?parseDslReferenceToken(localOperandPath):null;
-    const innerScalar=localHead&&!localHead.absolute&&options.scalarMatchBinders?.some(binding=>binding.name===localHead.segments[0]&&binding.type);
+    const innerScalar=localHead&&!localHead.absolute&&[...(options.scalarMatchBinders??[])].reverse().find(binding=>binding.name===localHead.segments[0])?.type;
     if (localOperandPath && (innerScalar || geometryMatchScalarBindingForPath(statementIndex, localOperandPath))) {
       addLocal(statementIndex, issue("module-geometry-type-mismatch", semanticSpan,
         "match の数値・文字列・真偽値の局所束縛を図形として参照できません。"));
@@ -5546,9 +5546,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   ): DslValueType | null | undefined {
     if (node.kind === "group") return geometryMatchOperandType(statementIndex, ownerIndex, source, node.expression,localTypes,lexicalBindings);
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
+    const scalarBindingFor=(name:string)=>{
+      const path=parseDslReferenceToken(name);
+      if(path.absolute||path.segments.length!==1)return null;
+      const nearest=[...lexicalBindings].reverse().find(binding=>binding.name===name);
+      return nearest?.type??null;
+    };
     let declared: DslValueType | null | undefined;
     if (node.kind === "reference") {
       if(localTypes.has(node.name))return localTypes.get(node.name);
+      const scalar=scalarBindingFor(node.name);if(scalar)return scalar;
       const local=geometryMatchBindingForPath(statementIndex,node.name);
       if(local?.geometry)return {kind:local.geometry.sourceElementType};
       if(local)return null;
@@ -5561,6 +5568,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         if(type)declared={kind:type};
       }
     } else if (node.kind === "referenceAccess" && node.receiver.kind === "reference") {
+      if(scalarBindingFor(node.receiver.name))return null;
       const operand=parseDslAuthoredGeometryOperandReference(source.slice(node.span.start,node.span.end));
       if(operand?.property==="start"||operand?.property==="end"){
         const endpoint=node.postfix.at(-1);
@@ -5592,6 +5600,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // type probe is not an authored diagnostic; the eventual typed expression
     // owner reports its actual error once.
     if(!declared&&(node.kind==="referenceAccess"||node.kind==="collectionIndex"||node.kind==="geometryProperty")){
+      if((node.kind==="collectionIndex"&&scalarBindingFor(node.name))||(node.kind==="geometryProperty"&&scalarBindingFor(node.elementName)))return null;
       const previous=sourceCollectionProofDiagnostics;
       try{
         for(const kind of ["point","path"] as const){

@@ -398,9 +398,9 @@ export const collectionIndexResolutionsFor = (
             targetSourceOrder: local.targetSourceOrder,
             type: scalarExpressionTypeOfDslValueType(local.valueType.elementType)
           }
-        : resolver?.({ statementIndex, node, collectionMatchBinders: localCollectionBinders });
+        : boundNames.has(node.name)?undefined:resolver?.({ statementIndex, node, collectionMatchBinders: localCollectionBinders });
       if (resolution) resolutions.set(node.span.start, resolution);
-      visit(node.index);
+      visit(node.index,boundNames);
       return;
     }
     if (node.kind === "recordFieldCollectionIndex") {
@@ -491,7 +491,7 @@ export const referenceResolutionsForAst = (
     if (node.kind === "collectionIndex") {
       const resolved = collectionResolutions.get(node.span.start);
       if (resolved) output.push(resolved);
-      else output.push(ordinary[cursor++]!);
+      else if(!boundNames.has(node.name))output.push(ordinary[cursor++]!);
       visit(node.index, boundNames);
       return;
     }
