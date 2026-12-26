@@ -1,4 +1,4 @@
-import { allConstructionSpecs, queryDslCompletion, queryDslSignatureHelp, dslCompletionInsertionTextFor } from "@nuinuicad/nui-language";
+import { allConstructionSpecs, queryDslCompletion, queryDslSignatureHelp, dslCompletionInsertionTextFor, createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { expect,it } from "vitest";
 
 type Row={registry:readonly string[];signature:readonly string[];source?:string;reason?:string};
@@ -171,4 +171,44 @@ it("#2989 signature metadata preserves required references, default values, choi
   expect(query("transformCopy T(parts: ").signature?.activeParameter).toBe(5);
   expect(query("transformCopy T(parts:[Part: A], angleDeg: ").signature?.activeParameter).toBe(3);
   expect(query("transformCopy T(unknown: ").signature?.activeParameter).toBeUndefined();
+});
+
+it("#2989 local argument completion, definition, signature and hover share the authored call",()=>{
+  const raw=["nui 1","// 🧵", "namespace Outer {","namespace Inner {",
+    "curve First=bezier(start:(0,0),end:(9,0),startLength:99,endLength:.startLength)",
+    "curve Second=bezier(start:(0,0),end:(9,0),",
+    "startLength: 6, endAngle: 45, endLength: .startLength)",
+    "}", "}"].join("\n");
+  const session=createNuiLanguageSession(raw),from=raw.lastIndexOf(".startLength")+1,to=from+11;
+  const label=raw.lastIndexOf("startLength:");
+  expect(session.completion(from+4)?.candidates.map(item=>item.label)).toEqual(["startLength"]);
+  expect(session.definition(from+4)).toEqual({referenceRange:{from,to},declarationRange:{from:label,to:label+11}});
+  expect(session.signatureHelp(from+4)?.activeParameter).toBe(5);
+  expect(session.localArgumentHover(from+4)).toMatchObject({range:{from,to},markdown:expect.stringContaining("`.startLength` · `number`")});
+  expect(session.localArgumentHover(from-1)).toBeNull();
+  const changed=raw.replace("startLength: 6, endAngle: 45, endLength: .startLength","endLength: .startLength, startLength: 6, endAngle: 45");
+  session.replaceSource(changed);
+  const next=changed.lastIndexOf(".startLength")+1;
+  expect(session.localArgumentHover(next+4)).toBeNull();
+  expect(session.definition(next+4)).toBeNull();
+  expect(session.completion(next+4)?.candidates.map(item=>item.label)??[]).not.toContain("startLength");
+});
+
+it("#2989 numeric input Hover describes the exact construction and authored expression, not another name or computed value",()=>{
+  const raw=["nui 1","point Base=coordinate(x:0,y:0)","namespace Outer {",
+    "namespace One {","point Shift=offset(from:::Base,dx:2+3,dy:0)","}",
+    "namespace Two {","point Shift=offset(from:::Base,dx:7+8,dy:0)","}",
+    "const X:number=One::Shift#input#dx","const Y:number=Two::Shift#input#dx","}"].join("\n").replaceAll("from:::Base","from: ::Base");
+  const session=createNuiLanguageSession(raw,{stagedRootScalarReferenceRoles:true});
+  const first=raw.indexOf("#input#dx")+7,second=raw.lastIndexOf("#input#dx")+7;
+  for(const [from,expected] of [[first,"2+3"],[second,"7+8"]] as const){
+    expect(session.numericConstructionInputHover(from+1)).toMatchObject({
+      range:{from,to:from+2},markdown:expect.stringContaining("dx: "+expected)
+    });
+  }
+  const updated=raw.replace("dx:7+8","dx:11");
+  session.replaceSource(updated);
+  const at=updated.lastIndexOf("#input#dx")+7;
+  expect(session.numericConstructionInputHover(at+1)?.markdown).toContain("dx: 11");
+  expect(session.numericConstructionInputHover(at+1)?.markdown).not.toContain("7+8");
 });
