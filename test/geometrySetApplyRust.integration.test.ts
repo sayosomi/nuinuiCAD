@@ -10,6 +10,7 @@ import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/drawingModifierInspectionRuntime";
 import { projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import { evaluateOutputPlan } from "../src/output/outputCore";
+import { parsePdf } from "./pdfArtifactInspector";
 import { mkdtempSync,readFileSync,rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -30,7 +31,22 @@ const pattern=(applies:boolean)=>[
   "svg DraftSvg(layout:L,layers:[Draft],margin:1)","svg DefaultSvg(layout:L,layers:[default],margin:1)"
 ].join("\n");
 
-it("applies ordered layer/style contributions to Rust/TS, generated rows, Canvas membership and formal SVG",async()=>{
+const compileStyleDocument=async(source:string, mode:"standalone"|"graph"|"saved")=>{
+  if(mode==="standalone")return compileDslDocument(source,{namespaceTransition:true});
+  const rootId=documentIdFromHost("file:///tmp/style-identity/root.nui"),libId=documentIdFromHost("file:///tmp/style-identity/lib.nui");
+  const text=mode==="saved"?source.replace("nui 1", 'nui 1\nimport "./lib.nui" as lib'):source;
+  const graph=await buildMultiDocumentImportGraph({namespaceTransition:true,declarationContributors:[moduleDeclarationContributor],
+    root:{kind:"root-current",documentId:rootId,normalizedSource:text,sourceRevision:1},
+    loader:{async loadSavedDependency(){return{status:"loaded",snapshot:{kind:"dependency-saved",documentId:libId,normalizedSource:"nui 1\nexport record P(v:number)",savedSourceFingerprint:savedSourceFingerprintFromHost("1")}}}}});
+  expect(graph.valid).toBe(true);
+  const runtime=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+  expect(runtime.valid).toBe(true);
+  const artifact=graph.nodes.get(rootId)!.artifact;
+  return compileDslDocument(text,{namespaceTransition:true,sourceRevision:1,preparsed:artifact.parsed,
+    assignedStatementIds:artifact.statementIdByStatementIndex,moduleRuntimeContext:runtime});
+};
+
+it.each(["standalone","graph","saved"] as const)("applies ordered layer/style contributions to Rust/TS, generated rows, Canvas membership and formal SVG (%s)",async mode=>{
   const binary=inject("rustStdioParityBinaryPath");
   if(typeof binary!=="string")throw Error("missing Rust stdio path");
   const rust=new RustEvaluationProcess(binary);
@@ -39,7 +55,7 @@ it("applies ordered layer/style contributions to Rust/TS, generated rows, Canvas
   const summary=[];
   try{
     for(const applied of [true,false]){
-      const compiled=compileDslDocument(pattern(applied),{namespaceTransition:true});
+      const compiled=await compileStyleDocument(pattern(applied),mode);
       expect(compiled.diagnostics).toEqual([]);
       if(!isLastGoodDslDocument(compiled))throw Error("invalid attribute fixture");
       const {elements,evaluationLimitIndex}=compiled.document;
@@ -363,5 +379,66 @@ it("keeps layer captions distinct for same-named Module receivers under arbitrar
     const overrides=new Map([[rows[0]!.id,{rowId:rows[0]!.id,sourceVisible:true,visible:false}]]);
     const updated=projectCanvasLayerPresentation({compiledDocument:compiled,moduleMaterialization:compiled.moduleMaterialization,elements,evaluation,sourceVisibility:true,viewOverrides:overrides});
     expect(updated.hiddenLayerIds).toEqual(new Set([rows[0]!.id]));
+  }finally{rust.dispose();}
+});
+
+it.each(["graph","saved"] as const)("uses exact root and same-named namespace styles without a Module instance (%s)",async mode=>{
+  const prefix=["N","D1","D2","D3","D4"];
+  const source=["nui 1","style Ink {","width: 2px,","}","line Root=segment(start:(0,0),end:(10,0))","group RootSet=[Root]","apply RootSet(style: Ink)",
+    ...prefix.map(n=>"namespace "+n+" {"),"style Ink {","width: 7px,","}","line Nested=segment(start:(0,4),end:(10,4))",
+    "group NestedSet=[Nested]","apply NestedSet(style: Ink)",...prefix.map(()=>"}"),
+    "group All=[RootSet,N::D1::D2::D3::D4::NestedSet]","layout L {","place All(at:(0,0))","}",
+    "svg Preview(layout:L,layers:[default],margin:1)","print Paper(layout:L,layers:[default],paper:a4,overlap:0)"].join("\n");
+  const compiled=await compileStyleDocument(source,mode);
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("missing style document");
+  const binary=inject("rustStdioParityBinaryPath");
+  if(typeof binary!=="string")throw Error("missing native binary");
+  const rust=new RustEvaluationProcess(binary);
+  const dir=mkdtempSync(join(tmpdir(),"style3182-"));
+  try{
+    const elements=compiled.document.elements;
+    const options=buildEvaluationOptions({compiledDocument:compiled});
+    const native=async()=>evaluatePreparedRust(prepareRustEvaluation(elements,options),input=>rust.request(input) as Promise<EvaluationPayload>);
+    for(const result of [evaluateElements(elements,options),await native()]){
+      expect(result.errors).toEqual([]);
+      const strokes=[...result.computedGeometry.values()].filter(g=>g.kind==="line").map(g=>[g.name,result.effectiveDrawingModifierStrokes?.get(g.elementId)?.widthPx]);
+      expect(strokes).toEqual([["Root",2],["Nested",7]]);
+    }
+    for(const output of [...compiled.document.svgOutputs,...compiled.document.printOutputs]){
+      const plan=await evaluateOutputPlan({compiledDocument:compiled,output,evaluate:async(elems,opts)=>
+        evaluatePreparedRust(prepareRustEvaluation(elems,opts),input=>rust.request(input) as Promise<EvaluationPayload>)});
+      const file=join(dir,plan.kind==="svg"?"style.svg":"style.pdf");
+      expect(await rust.exportOutput({path:file,payload:plan.rustPayload})).toEqual({exported:true});
+      if(plan.kind==="svg"){
+        const xml=new DOMParser().parseFromString(readFileSync(file,"utf8"),"image/svg+xml");
+        const widths=[...xml.querySelectorAll("path[stroke]")].map(p=>Number(p.getAttribute("stroke-width")));
+        expect(widths).toHaveLength(2);
+        expect(widths[0]).toBeCloseTo(2*25.4/96,3);
+        expect(widths[1]).toBeCloseTo(7*25.4/96,3);
+      }else{
+        const pdf=parsePdf(readFileSync(file));
+        const widths=pdf.pages.flatMap(p=>p.ops.filter(op=>op.op==="w").map(op=>op.args[0]));
+        for(const px of [2,7])expect(widths.some(width=>typeof width==="number"&&Math.abs(width-px*72/96)<0.001)).toBe(true);
+      }
+    }
+  }finally{rust.dispose();rmSync(dir,{recursive:true,force:true});}
+});
+
+it.each(["graph","saved"] as const)("Example apply uses the root's Style declaration (%s)",async mode=>{
+  const source=["nui 1","style Guide {","width: 2px,","}","example {","line A=segment(start:(0,0),end:(2,0))","group Set=[A]","apply Set(style: Guide)","}"].join("\n");
+  const compiled=await compileStyleDocument(source,mode);
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("missing Example");
+  const binary=inject("rustStdioParityBinaryPath");if(typeof binary!=="string")throw Error("missing native");
+  const rust=new RustEvaluationProcess(binary);
+  try{
+    const elements=compiled.document.elements;
+    const options=buildEvaluationOptions({compiledDocument:compiled});
+    for(const result of [evaluateElements(elements,options),await evaluatePreparedRust(prepareRustEvaluation(elements,options),input=>rust.request(input) as Promise<EvaluationPayload>)]){
+      expect(result.errors).toEqual([]);
+      const a=[...result.computedGeometry.values()].find(g=>g.kind==="line"&&g.name==="A");
+      expect(a).toBeDefined();expect(result.effectiveDrawingModifierStrokes?.get(a!.elementId)?.widthPx).toBe(2);
+    }
   }finally{rust.dispose();}
 });
