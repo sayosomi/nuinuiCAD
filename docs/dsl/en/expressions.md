@@ -312,8 +312,25 @@ templates. Each direct quoted fragment may have its own interpolation holes.
 Ordinary expression precedence and short-circuiting still apply: a present
 optional value in `value ?? "A" + "B"` skips the whole fallback. A source break
 between fragments inserts nothing into the label; use `\n` for a displayed
-new line. Quoted strings cannot contain literal source line breaks, and
-concatenation does not add interpolation to ordinary `const` strings.
+new line. Within a label's interpolation hole, the expression may span
+multiple source lines, for example:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+const length: number = 100
+const twice: number = length * 2
+point A = coordinate(x: 0, y: 0)
+text note = label(text: "length=${
+  length
+  + twice
+}", anchor: A, size: 3)
+```
+
+Those line breaks only separate expression tokens; they add no displayed
+characters. Literal text outside a hole, including ordinary quoted strings,
+cannot contain physical source line breaks. Concatenation does not add
+interpolation to ordinary `const` strings.
 
 <!-- dsl-example: compile-success -->
 ```nui

@@ -385,3 +385,25 @@ it.each(["number","boolean","string"])("#2910 primitive shorthand independent re
     expect(result.plan.edits).toEqual(expected.map(([from,newText])=>({...span(from),expectedText:"input",newText})));
   }
 });
+
+it.each(["Pair","number[]","point[]"].flatMap(type=>[false,true].map(shorthand=>({type,shorthand}))))(
+  "#2910 aggregate local independent rename $type $shorthand",({type,shorthand})=>{
+    const value=type==="Pair"?"Pair(value:3)":type==="number[]"?"[3]":"[P]";
+    const publicName=shorthand?"input":"out";
+    const suffix=type==="Pair"?".value":type==="number[]"?"[0]":"[0]#x";
+    const text=["nui 1",...(type==="Pair"?["record Pair(value:number)"]:[]),
+      "module M(input:"+type+") {","export {"+(shorthand?"input":"out:input")+"}","}",
+      "point P=coordinate(x:3,y:4)","instance A=M(input:"+value+")",
+      "point Read=coordinate(x:A."+publicName+suffix+",y:0)"].join("\n");
+    const parameter=text.indexOf("input:"+type),exportStart=text.indexOf("export {")+"export {".length,
+      backing=shorthand?exportStart:exportStart+"out:".length,argument=text.indexOf("input:"+value),read=text.indexOf("A."+publicName)+2;
+    const ctx=contextFor(text);
+    expect(queryDslDefinition({...ctx,position:read+1})?.declarationRange).toEqual({from:exportStart,to:exportStart+publicName.length});
+    expect(queryDslDefinition({...ctx,position:backing+1})?.declarationRange).toEqual({from:parameter,to:parameter+5});
+    for(const item of [{position:parameter+1,expected:[[parameter,5,"renamed"],[backing,5,shorthand?"input: renamed":"renamed"],[argument,5,"renamed"]]},
+      {position:read+1,expected:[[exportStart,publicName.length,shorthand?"renamed: input":"renamed"],[read,publicName.length,"renamed"]]}] as const){
+      const result=planDslRenameEditsResult(ctx,item.position,"renamed");
+      if(result.status!=="ok")throw Error(JSON.stringify(result));
+      expect(result.plan.edits).toEqual(item.expected.map(([from,length,newText])=>({from,to:from+length,expectedText:text.slice(from,from+length),newText})));
+    }
+  });

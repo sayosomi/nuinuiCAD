@@ -54,7 +54,7 @@ export type NativeReleaseCanvasPointerObservation = {
   eventType?: "pointerdown" | "pointermove" | "pointerup";
   condition?: string;
   dragKind?: "point" | "bezier-handle" | "canvas-pan" | "coordinate-point-creation" |
-    "rectangle-selection" | "generated-selection";
+    "rectangle-selection" | "generated-selection" | "ordinary-overlap-selection";
   targetElementId?: string;
   clientX?: number;
   clientY?: number;

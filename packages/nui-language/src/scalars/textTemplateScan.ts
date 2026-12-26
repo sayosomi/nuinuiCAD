@@ -20,6 +20,7 @@
 // two raw characters but one cooked character), so downstream tasks
 // (27, 43) can map between the two without re-scanning.
 
+import { quotedTemplateTokenAt, type QuotedTemplateState } from "./quotedTemplateLexical";
 import { scanDslNesting } from "../dsl/dslArgScanner";
 import { parseScalarExpression } from "./expressionParser";
 import { STRING_ESCAPES, type ScalarSpan, type ScalarStringEscape } from "./literalScanner";
@@ -115,7 +116,7 @@ export const scanTextTemplateLiteral = (source: string, span: ScalarSpan): TextT
   let runStart = contentStart; // raw start of the pending plain sub-run awaiting flush
   let holeSpanStart = -1;
   let holeContentStart = -1;
-  let inHole = false;
+  const lexicalState:QuotedTemplateState={quote,inHole:false};
 
   const flushPlainRun = (rawEnd: number) => {
     if (rawEnd > runStart) cookedParts.push(source.slice(runStart, rawEnd));
@@ -138,24 +139,25 @@ export const scanTextTemplateLiteral = (source: string, span: ScalarSpan): TextT
 
   let index = contentStart;
   while (index < boundEnd) {
-    const char = source[index];
+    const token = quotedTemplateTokenAt(source,index,lexicalState,boundEnd);
 
-    if (char === "\\") {
+    if (token === "escape") {
       if (index + 1 >= boundEnd) break; // dangling backslash at the boundary: unterminated below
       const escapedChar = source[index + 1];
       const replacement = STRING_ESCAPES[escapedChar];
       if (replacement === undefined) {
         return scanError("invalid-string-escape", { start: index, end: index + 2 }, `unknown string escape \\${escapedChar}`);
       }
-      if (!inHole) flushPlainRun(index);
+      if (!lexicalState.inHole) flushPlainRun(index);
       escapes.push({ span: { start: index, end: index + 2 }, raw: source.slice(index, index + 2), cooked: replacement });
-      if (!inHole) cookedParts.push(replacement);
+      if (!lexicalState.inHole) cookedParts.push(replacement);
       index += 2;
-      if (!inHole) runStart = index;
+      if (!lexicalState.inHole) runStart = index;
       continue;
     }
 
-    if (char === "\n" || char === "\r") {
+    if (token === "newline") {
+      if(lexicalState.inHole&&!lexicalState.innerQuote){index+=1;continue;}
       return scanError(
         "physical-newline-in-string",
         { start: index, end: index + 1 },
@@ -163,31 +165,29 @@ export const scanTextTemplateLiteral = (source: string, span: ScalarSpan): TextT
       );
     }
 
-    if (char === quote) {
-      if (inHole) {
+    if (token === "innerQuote") { lexicalState.innerQuote=!lexicalState.innerQuote; index+=1; continue; }
+
+    if (token === "quote") {
+      if (lexicalState.inHole) {
         return scanError("unterminated-interpolation", { start: holeSpanStart, end: index }, "text template hole is missing its closing '}'");
       }
       commitLiteralSegment(index);
       return { kind: "string", span: { start, end: index + 1 }, quote, raw: source.slice(contentStart, index), escapes, segments };
     }
 
-    if (char === "$" && source[index + 1] === "{") {
-      if (inHole) {
+    if (token === "openHole" || token === "nestedHole") {
+      if (token === "nestedHole") {
         return scanError("interpolation-nested-not-supported", { start: index, end: index + 1 }, "nested interpolation is not supported inside a text template hole");
       }
       commitLiteralSegment(index);
-      inHole = true;
+      lexicalState.inHole = true;
       holeSpanStart = index;
       holeContentStart = index + 2;
       index += 2;
       continue;
     }
 
-    if (char === "}") {
-      if (!inHole) {
-        index += 1;
-        continue;
-      }
+    if (token === "closeHole") {
       if (index === holeContentStart) {
         return scanError("interpolation-empty", { start: holeSpanStart, end: index + 1 }, "text template hole cannot be empty");
       }
@@ -197,7 +197,8 @@ export const scanTextTemplateLiteral = (source: string, span: ScalarSpan): TextT
         contentSpan: { start: holeContentStart, end: index },
         cookedInsertOffset: cookedCursor
       });
-      inHole = false;
+      lexicalState.inHole = false;
+      lexicalState.innerQuote = false;
       segStart = index + 1;
       runStart = index + 1;
       index += 1;
@@ -207,7 +208,7 @@ export const scanTextTemplateLiteral = (source: string, span: ScalarSpan): TextT
     index += 1;
   }
 
-  if (inHole) {
+  if (lexicalState.inHole) {
     return scanError("unterminated-interpolation", { start: holeSpanStart, end: boundEnd }, "text template hole is missing its closing '}'");
   }
   return scanError("unterminated-string", { start, end: boundEnd }, "string literal is missing its closing quote");
@@ -344,4 +345,13 @@ export const scanLabelTextTemplate = (
     kind: "string", span, quote, concatenated: true,
     raw: source.slice(span.start, span.end), segments
   };
+};
+
+
+/** Lexing may carry a quote over a candidate hole newline. Only a parsed
+ * label text template with a corresponding hole authorizes those breaks. */
+export const templateLineBreaksWithinHoles=(scanned:ReturnType<typeof scanLabelTextTemplate>,offsets:readonly number[]):boolean=>{
+  if(!offsets.length)return true;
+  return !!scanned&&scanned.kind==="string"&&offsets.every(offset=>scanned.segments.some(segment=>
+    segment.kind==="hole"&&!segment.stringOperand&&offset>=segment.contentSpan.start&&offset<segment.contentSpan.end));
 };
