@@ -985,7 +985,7 @@ describe("VS Code production document lifecycle", () => {
     }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
   });
 
-  it("#2994 keeps identical saved diagnostics in their own URIs and UTF-16 positions",async()=>{
+  it("#2994 keeps identical saved diagnostics in their own URIs through save and reopen",async()=>{
     const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2994-two-saved-"));
     const root=join(folder,"root.nui"),one=join(folder,"one.nui"),two=join(folder,"two.nui");
     const source=["nui 1","export module Pattern() {","  point 日本=coordinate(x:1,y:2)",
@@ -1017,8 +1017,43 @@ describe("VS Code production document lifecycle", () => {
           expect(shown?.relatedInformation?.[0]?.location.range).toMatchObject({start:{line:2,character:8},end:{line:2,character:10}});
         }
       });
+      const before=host.diagnosticsStateFor(rootDoc as unknown as vscode.TextDocument);
+      if(before.status!=="current"||before.owner!=="multi-document")throw Error("Missing initial diagnostic snapshot");
+      const oneDoc=documentFor(one,`file://${one}`,source.replace(/\n/g,"\r\n"));oneDoc.languageId="nui";
+      mocks.textDocuments=[rootDoc,oneDoc];emitDocumentOpen(oneDoc);
+      const repaired=source.replace("日本#x","2").replace(/\n/g,"\r\n");
+      oneDoc.setSourceText(repaired);oneDoc.version++;oneDoc.isDirty=true;emitDocumentChange(oneDoc);
+      await writeFile(one,repaired);
+      oneDoc.isDirty=false;for(const listener of mocks.documentSaveListeners)listener(oneDoc);
+      const remaining=()=> (collection.entries.get(`file://${two}`) as readonly vscode.Diagnostic[]|undefined)
+        ?.find(row=>row.code==="module-semantic-invalid");
+      const checkOnlyTwo=(document:typeof rootDoc)=>{
+        const state=host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+        if(state.status!=="current"||state.owner!=="multi-document")throw Error("Waiting for saved repair");
+        expect(state.snapshot.graph).not.toBe(before.snapshot.graph);
+        const current=state.snapshot.diagnostics.filter(row=>row.presentation?.key===diagnosticKey);
+        expect(current).toHaveLength(1);
+        expect(current[0]?.location).toMatchObject({source:{documentId:`file://${two}`},range:{from:at,to:at+4}});
+        expect((collection.entries.get(`file://${one}`) as readonly vscode.Diagnostic[]|undefined)?.some(row=>row.severity===0)??false).toBe(false);
+        expect(remaining()?.relatedInformation?.[0]?.location.uri.toString()).toBe(`file://${two}`);
+        expect(document.getText()).toBe(rootText);
+      };
+      await vi.waitFor(()=>checkOnlyTwo(rootDoc));
+      mocks.textDocuments=[rootDoc];emitDocumentClose(oneDoc);
+      await vi.waitFor(()=>checkOnlyTwo(rootDoc));
+      mocks.textDocuments=[];emitDocumentClose(rootDoc);
+      mocks.activeTextEditor=null;mocks.visibleTextEditors=[];mocks.activeTabInput=null;
+      const reopened=documentFor(root,`file://${root}`,rootText);reopened.languageId="nui";
+      mocks.textDocuments=[reopened];mocks.activeTextEditor=editorFor(reopened);
+      emitDocumentOpen(reopened);
+      await vi.waitFor(()=>checkOnlyTwo(reopened));
+      // A notification from the previous lifecycle may arrive after reopen.
+      // The registered consumer must re-read current graph ownership rather
+      // than resurrect the retained invalid dependency's diagnostic.
+      for(const listener of mocks.multiDocumentDiagnosticsListeners)listener(rootDoc.uri.toString());
+      await vi.waitFor(()=>checkOnlyTwo(reopened));
     }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
-  });
+  },15000);
 
   it("publishes Module diagnostic related information through the current document URI", () => {
     const source = [
