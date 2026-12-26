@@ -1,4 +1,4 @@
-import { dslValueTypeName } from "./dslValueTypes";
+import { dslValueTypeName, dslRequiredValueTypeOf, isDslScalarValueType } from "./dslValueTypes";
 import {
   dslCallAuthoringContextAt,
   type DslCallAuthoringContext
@@ -8,14 +8,8 @@ import { userFacingConstructionArgumentSpecs, userFacingTransformCopyArguments }
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslModuleParameterType } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import {
-  buildModuleDocumentationIndex,
-  documentationForModuleDefinition,
-  documentationForModuleDefinitionMetadata,
-  documentationForModuleParameter,
-  documentationForModuleParameterMetadata,
-  type ModuleDocumentation
-} from "./moduleDocumentation";
+import type { ModuleDocumentation } from "./moduleDocumentation";
+import { languageModuleDefinitionForInstance,moduleLanguageDocumentationAuthority,moduleLanguageParameterTypeName } from "./moduleLanguageAuthority";
 import { createCadElement } from "../model/elementFactory";
 import {
   builtinParameterTypeDisplayName,
@@ -82,13 +76,6 @@ export type DslSignatureHelpQueryInput = {
 const scalarTypeName = (type: ScalarType): string =>
   type.kind === "choice" ? `choice(${type.options.join(", ")})` : type.kind;
 
-
-const moduleTypeName = (type: DslModuleParameterType | null): string | undefined => {
-  if (!type) return undefined;
-  return typeof type === "object" && "options" in type
-    ? scalarTypeName(type)
-    : type.kind;
-};
 
 const scalarModuleType = (type: DslModuleParameterType | null): ScalarType | null =>
   type && typeof type !== "string" && ["number", "string", "boolean", "choice"].includes(type.kind)
@@ -338,37 +325,13 @@ const moduleSignatureFor = (
     instance.calleeResolution !== "resolved" ||
     !instance.callee
   ) return null;
-  const definition = instance.callee.definition ??
-    (instance.callee.definitionIdentity
-      ? compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
-      : undefined) ??
-    analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
+  const definition = languageModuleDefinitionForInstance(compiled,instance);
   if (!definition) return null;
-  const imported = Boolean(
-    definition.identity &&
-    compiled.moduleRuntimeContext &&
-    definition.identity.documentId !== compiled.moduleRuntimeContext.rootDocumentId
-  );
-  const moduleIdentity = imported && definition.identity
-    ? moduleSemanticIdentityKey(definition.identity)
-    : definition.statementId;
-  const documentationIndex = imported
-    ? null
-    : buildModuleDocumentationIndex({
-        statements: compiled.statements,
-        spans: compiled.spans,
-        semanticAnalysis: analysis
-      });
-  const importedDocumentation = imported && compiled.moduleRuntimeContext?.valid
-    ? instance.callee.documentation ?? (
-        definition.identity && compiled.moduleRuntimeContext
-          ? compiled.moduleRuntimeContext.moduleDocumentationFor(definition.identity)
-          : undefined
-      )
-    : undefined;
-  const authoredDocumentation = documentationIndex
-    ? documentationForModuleDefinition(documentationIndex, definition)
-    : documentationForModuleDefinitionMetadata(importedDocumentation);
+  const imported = Boolean(definition.identity && compiled.moduleRuntimeContext &&
+    definition.identity.documentId !== compiled.moduleRuntimeContext.rootDocumentId);
+  const moduleIdentity = imported && definition.identity ? moduleSemanticIdentityKey(definition.identity) : definition.statementId;
+  const documentation=moduleLanguageDocumentationAuthority(compiled);
+  const authoredDocumentation=documentation.definition(definition);
 
   return {
     identity: `module:${moduleIdentity}`,
@@ -377,18 +340,16 @@ const moduleSignatureFor = (
     documentation: { key: "signatureHelp.module" },
     ...(authoredDocumentation ? { authoredDocumentation } : {}),
     parameters: definition.parameters.map((parameter) => {
-      const parameterDocumentation = documentationIndex
-        ? documentationForModuleParameter(documentationIndex, parameter)
-        : documentationForModuleParameterMetadata(importedDocumentation, parameter);
+      const parameterDocumentation = documentation.parameter(definition,parameter);
+      const canonicalType=dslRequiredValueTypeOf(parameter.valueType);
+      const allowed=allowedValuesFor(isDslScalarValueType(canonicalType)?canonicalType:scalarModuleType(parameter.type));
       return {
         identity: `module:${moduleIdentity}:${parameter.parameterIndex}`,
         name: parameter.name,
-        type: moduleTypeName(parameter.type),
+        type: moduleLanguageParameterTypeName(compiled,definition,parameter),
         optional: parameter.optional,
         ...(parameter.defaultValue !== null ? { defaultValue: parameter.defaultValue } : {}),
-        ...(allowedValuesFor(scalarModuleType(parameter.type))
-          ? { allowedValues: allowedValuesFor(scalarModuleType(parameter.type)) }
-          : {}),
+        ...(allowed?{allowedValues:allowed}:{}),
         documentation: { key: "signatureHelp.module.parameter" },
         ...(parameterDocumentation ? { authoredDocumentation: parameterDocumentation } : {})
       };

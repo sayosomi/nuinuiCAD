@@ -114,7 +114,7 @@ describe("geometry array expected-type completion", () => {
     expect(labels(queryAt(paths, "["))).toEqual(expect.arrayContaining(["L", "Curve"]));
 
     const points = [...geometryBase, "const points: point[] = []"].join("\n");
-    expect(labels(queryAt(points, "["))).toEqual(expect.arrayContaining(["A", "B", "L.start", "L.end"]));
+    expect(labels(queryAt(points, "["))).toEqual(expect.arrayContaining(["A", "B", "L#start", "L#end"]));
   });
 
   it("reuses broad-path completion for Join's paths parameter", () => {

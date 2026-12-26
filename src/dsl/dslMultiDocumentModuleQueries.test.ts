@@ -19,7 +19,7 @@ import {
   type DependencySavedSourceSnapshot,
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
-import { moduleSemanticIdentityKey } from "@nuinuicad/nui-language";
+import { moduleSemanticIdentityKey, type ResolvedModuleExport, type ModuleDocumentationMetadata } from "@nuinuicad/nui-language";
 
 const rootSource = (source: string): RootCurrentSourceSnapshot => ({
   kind: "root-current",
@@ -1037,4 +1037,114 @@ describe("imported exported line edge owner identity", () => {
       return bottomIndex === null ? null : result.rootStatementIdsByIndex[String(bottomIndex)];
     }));
   });
+});
+
+it("#3054 same-spelled local and saved Modules retain exact definition, parameter, and public documentation identities",async()=>{
+ const moduleText=(tag:string,count:number,exported:boolean)=>[
+   "/// @ja","/// "+tag+" 定義","/// @en","/// "+tag+" definition",
+   (exported?"export ":"")+"module Panel(",
+   " /// @en"," /// "+tag+" value"," value:number,",
+   " /// @en"," /// "+tag+" side"," side:choice(left, right)?,",
+   " /// @en"," /// "+tag+" count"," count:number="+count,") {",
+   " point Point=coordinate(x:value,y:count)"," const N:number=count",
+   " const Rec:Data=Data(n:count)"," const List:number[]=[count,value]"," const Spare:number=0",
+   " export {"," /// @en"," /// "+tag+" geometry"," Mark:Point,",
+   " /// @en"," /// "+tag+" scalar"," Amount:N,",
+   " /// @en"," /// "+tag+" record"," RecordValue:Rec,",
+   " /// @en"," /// "+tag+" collection"," Values:List,",
+   " // ordinary comment (not docs)"," Quiet:Spare"," }","}"
+ ].join("\n");
+ const libs=new Map([
+   ["query-root|./a.nui",savedSource("a","a-v1","nui 1\nexport record Data(n:number)\n"+moduleText("A",2,true))],
+   ["query-root|./b.nui",savedSource("b","b-v1","nui 1\nexport record Data(n:number)\n"+moduleText("B",3,true))]
+ ]);
+ const source=["nui 1",'import "./a.nui" as a','import "./b.nui" as b',"record Data(n:number)","namespace LocalSpace {",
+   moduleText("Local",4,false),"}",
+   "instance ia=a::Panel(value:1, count:7, )","instance ib=b::Panel(value:2, count:8, )","instance il=LocalSpace::Panel(value:3, count:9, )",
+   ...[["ia","a::Data"],["ib","b::Data"],["il","Data"]].flatMap(([instance,type])=>[
+    "point G"+instance+"=offset(from: "+instance+".Mark,dx:1,dy:0)",
+    "const N"+instance+": number = "+instance+".Amount",
+    "const R"+instance+": "+type+" = "+instance+".RecordValue",
+    "const V"+instance+": number[] = "+instance+".Values",
+    "const Q"+instance+": number = "+instance+".Quiet"
+   ])
+ ].join("\n");
+ const {compiled,context}=await compileImported(source,libs);
+ expect(context.valid,JSON.stringify(compiled.diagnostics)).toBe(true);
+ const exportApplicability={
+  geometry:"existing typed geometry completion and public Hover",
+  scalar:"existing typed binding completion and public Hover",
+  record:"whole-record completion checked in separate applicable fixture; graph eligibility separate #3056; public Hover",
+  collection:"geometry collection completion checked in separate applicable fixture; scalar collection eligibility separate #3058; public Hover"
+ } as const satisfies Record<ResolvedModuleExport["kind"],string>;
+ const documentationTargets={
+  definition:"callee completion/Signature Help; no new callee Hover",
+  parameters:"argument label completion/Signature Help; no new parameter-label Hover",
+  exports:"legacy declaration-backed public member docs only; ordinary private declaration docs do not leak",
+  sourceSlots:"authored public-slot completion where eligible and existing public member Hover"
+ } as const satisfies Record<keyof ModuleDocumentationMetadata,string>;
+ for(const id of ["a","b"]){
+  const definition=context.analysisFor(documentIdFromHost(id))!.definitions[0]!;
+  expect([...new Set(definition.exports.map(row=>row.kind))].sort()).toEqual(Object.keys(exportApplicability).sort());
+  const metadata=context.moduleDocumentationFor(definition.identity)!;
+  expect(Object.keys(metadata).sort()).toEqual(Object.keys(documentationTargets).sort());
+  expect(metadata.sourceSlots?.map(row=>row.entryIndex)).toEqual([0,1,2,3]);
+  expect(metadata.exports).toEqual([]); // no legacy declaration-backed public docs are authored
+ }
+ const semantic={compiled,sourceRevision:1,sourceText:source},snapshot={normalizedSource:source,sourceRevision:1};
+ const doc=(text:string)=>({variants:[{locale:"en",markdown:text}]});
+ const signatureIds=new Set<string>();
+ for(const [instance,callee,tag,count] of [["ia","a::Panel","A",2],["ib","b::Panel","B",3],["il","LocalSpace::Panel","Local",4]] as const){
+  const position=source.indexOf("instance "+instance+"=")+("instance "+instance+"="+callee+"(").length;
+  const call=source.slice(position,source.indexOf(")",position)),active=position+call.indexOf("count:")+7;
+  const signature=queryDslSignatureHelp({source:snapshot,position:active,semantic});
+  expect(signature?.activeParameter,instance).toBe(2);
+  const variant=signature?.signatures[0];
+  if(!variant)throw new Error("Expected module signature variant");
+  expect(variant.authoredDocumentation).toEqual({variants:[{locale:"ja",markdown:tag+" 定義"},{locale:"en",markdown:tag+" definition"}]});
+  expect(variant.parameters.map(p=>p.name)).toEqual(["value","side","count"]);
+  expect(variant.parameters[2]).toMatchObject({type:"number",defaultValue:String(count),authoredDocumentation:doc(tag+" count")});
+  expect(variant.parameters[1]).toMatchObject({type:"choice(left, right)",optional:true,allowedValues:["left","right"],authoredDocumentation:doc(tag+" side")});
+  signatureIds.add(variant.identity);
+  const completion=queryDslCompletion({stagedAuthoredReferenceRoles:true,source:snapshot,position:position+call.length,semantic});
+  const args=completion?.candidates.filter(c=>c.kind==="argumentName")??[];
+  expect(args.map(c=>c.label),instance).toEqual(["side"]);
+  expect(args[0]?.documentation).toEqual(doc(tag+" side"));
+  const calleeCompletion=queryDslCompletion({stagedAuthoredReferenceRoles:true,source:snapshot,position:position-3,semantic});
+  const calleeCandidate=calleeCompletion?.candidates.find(c=>c.label==="Panel"||c.label===callee);
+  if(tag!=="Local")expect(calleeCandidate?.documentation,instance+" callee").toEqual(variant.authoredDocumentation);
+  else expect(calleeCandidate).toBeUndefined(); // qualified local callee completion is not offered by the existing graph lane
+  for(const [member,role] of [["Mark","geometry"],["Amount","scalar"],["RecordValue","record"],["Values","collection"],["Quiet",""]] as const){
+   const from=source.indexOf(instance+"."+member)+instance.length+1;
+   const result=queryDslCompletion({stagedAuthoredReferenceRoles:true,source:snapshot,position:role==="record"||role==="collection"?from:from+2,semantic});
+   const candidate=result?.candidates.find(c=>c.label===member);
+   const hover=queryDslModuleExportDocumentationHoverTarget({source:snapshot,position:from+1,semantic});
+   if(role){
+    // This exact-current graph lane has no whole-record or scalar-array
+    // completion; #3056/#3058 cover their eligibility. It does have precise
+    // authored Hover for both, and may not borrow another slot's docs.
+    if(role==="record"||role==="collection")expect(candidate,instance+"."+member).toBeUndefined();
+    else expect(candidate?.documentation,instance+"."+member).toEqual(doc(tag+" "+role));
+    expect(hover,instance+"."+member).toEqual({range:{from,to:from+member.length},documentation:doc(tag+" "+role)});
+   }else{
+    expect(candidate,instance+"."+member).toBeDefined();
+    expect(candidate?.documentation).toBeUndefined();expect(hover).toBeNull();
+   }
+  }
+ }
+ expect(signatureIds.size).toBe(3);
+ // A context bearing the same local declaration ID is not evidence for
+ // another saved document. Withhold the defining graph and insert a
+ // misleading local pointer to prove that no description can leak.
+ const analysis=compiled.moduleSemanticAnalysis!;
+ const local=analysis.definitions.find(row=>row.name==="Panel")!;
+ const foreign=analysis.instances.find(row=>row.name==="ia")!;
+ const forged={...foreign,callee:{...foreign.callee!,definition:local,definitionStatementId:local.statementId,
+   definitionIdentity:{documentId:foreign.callee!.definitionIdentity!.documentId,localIdentity:local.statementId}}};
+ const mismatched={...compiled,moduleRuntimeContext:undefined,moduleSemanticAnalysis:{...analysis,
+   instancesByStatementId:new Map([...analysis.instancesByStatementId,[foreign.statementId,forged]])}};
+ const at=source.indexOf("instance ia=a::Panel(value:1, count:7, )")+"instance ia=a::Panel(value:1, ".length;
+ expect(queryDslSignatureHelp({source:snapshot,position:at,semantic:{...semantic,compiled:mismatched}})).toBeNull();
+ const stale={...snapshot,sourceRevision:2};
+ expect(queryDslSignatureHelp({source:stale,position:at,semantic})).toBeNull();
 });

@@ -167,7 +167,7 @@ export const createNuiCompletionProvider = (
       return projectResult(source, result);
     }
     return multiDocument.completionSemanticSnapshotFor(document).then(async (snapshot) => {
-      if (!authority.isCurrent()) return [];
+      if (!authority.isCurrent()||!authority.graphIsCurrent(snapshot)) return [];
       if (!snapshot || !authority.matches(snapshot)) {
         return projectResult(source, session.completion(normalizedOffsetAt(normalizedSource, position)));
       }
@@ -178,7 +178,7 @@ export const createNuiCompletionProvider = (
         semantic: snapshot
       });
       if (result?.requireCurrentSavedGraph && !(await snapshot.verifyCurrentGraph())) return [];
-      return authority.isCurrent() ? projectResult(querySource, result) : [];
+      return authority.isCurrent()&&authority.graphIsCurrent(snapshot) ? projectResult(querySource, result) : [];
     });
   }
 });

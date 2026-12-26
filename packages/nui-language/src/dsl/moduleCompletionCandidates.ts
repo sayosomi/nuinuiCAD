@@ -1,3 +1,4 @@
+import { languageModuleDefinitionForInstance,exportSlotCompletionKey,exportIdentityForCandidate } from "./moduleLanguageAuthority";
 import { authoredConstructionInputInterface } from "./dslConstructionInputMetadata";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
@@ -20,8 +21,7 @@ import {
   type ModuleGeometrySourceTarget,
   type ModuleInstanceSemantic,
   type ModuleScalarSourceTarget,
-  type ResolvedModuleParameter,
-  type ResolvedModuleExport
+  type ResolvedModuleParameter
 } from "./moduleSemanticTypes";
 import { scopeChain, type ScopeId } from "../scalars/lexicalScopeIndex";
 import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
@@ -627,12 +627,7 @@ const definitionForInstance = (
   compiled: CompiledDslDocument,
   instance: ModuleInstanceSemantic | null
 ): ModuleDefinitionSemantic | null => {
-  const callee = instance?.callee;
-  if (!callee) return null;
-  return callee.definition ??
-    (callee.definitionIdentity ? compiled.moduleRuntimeContext?.definitionFor(callee.definitionIdentity) : undefined) ??
-    compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(callee.definitionStatementId) ??
-    null;
+  return languageModuleDefinitionForInstance(compiled,instance);
 };
 
 const definitionDocumentStatements = (
@@ -652,30 +647,6 @@ const definitionDocumentGeometryArrayAnalysis = (
   }
   return compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis ?? null;
 };
-
-const isImportedDefinition = (
-  compiled: CompiledDslDocument,
-  definition: ModuleDefinitionSemantic
-) => Boolean(
-  definition.identity &&
-  compiled.moduleRuntimeContext &&
-  definition.identity.documentId !== compiled.moduleRuntimeContext.rootDocumentId
-);
-
-// A Module has at most one authored table. Completion also works on an
-// incomplete caller, whose document may not yet have allocated the table ID.
-const exportSlotCompletionKey = (definitionId: string, entryIndex: number,
-  documentId?: ModuleDefinitionSemantic["documentId"]) =>
-  `module-export-slot:${JSON.stringify([documentId ?? null, definitionId, entryIndex])}`;
-
-const exportIdentityForCandidate = (
-  compiled: CompiledDslDocument,
-  definition: ModuleDefinitionSemantic,
-  entry: ResolvedModuleExport
-) => entry.sourceSlot ? exportSlotCompletionKey(definition.statementId, entry.sourceSlot.entryIndex, definition.documentId)
-  : isImportedDefinition(compiled, definition) && entry.exportedIdentity
-    ? moduleSemanticIdentityKey(entry.exportedIdentity)
-    : entry.exportedStatementId;
 
 const lexicalInput = (compiled: CompiledDslDocument, owner: ModuleDefinitionSemantic | null) => {
   const namespace = compiled.sourceLexicalNamespace;
@@ -1417,7 +1388,7 @@ const moduleArgumentParameterType = (
 ): DslModuleParameterType | null =>
   moduleArgumentParameterSlot(compiled, statementIndex, argumentIndex, request)?.type ?? null;
 
-const moduleArgumentGeometryArrayContext = (
+export const moduleArgumentGeometryArrayContext = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   argumentIndex: number,

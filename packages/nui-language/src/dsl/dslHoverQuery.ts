@@ -1,10 +1,11 @@
 import { dslCallAuthoringContextAt } from "./dslCallAuthoringContext";
 import { formatBuiltinFunctionSignatures, getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
-import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
+import type { ModuleDocumentation } from "./moduleDocumentation";
+import { languageModuleDefinitionForIdentity,moduleLanguageDocumentationAuthority } from "./moduleLanguageAuthority";
 import { qualifySemanticIdentity } from "../document/multiDocumentPrimitives";
 import { queryDslLocalArgumentUse } from "./dslLocalArgumentQueries";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
-import { elementTypeCategories, type CadElement, type ElementId } from "../types/geometry";
+import type { CadElement, ElementId } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslStatement } from "./dslTypes";
 import { numericConstructionInputReferenceAt } from "./dslConstructionInputMetadata";
@@ -16,7 +17,8 @@ import {
   type DslSemanticOccurrenceIndex
 } from "./dslSemanticOccurrenceIndex";
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
-import { sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
+import { createGeometryHoverOwnership } from "./dslGeometryHoverOwnership";
+export { isSupportedNamedGeometry,isInsideGeneratedForGroup } from "./dslGeometryHoverOwnership";
 import {
   logicalOffsetForPhysicalPosition,
   physicalSpanForStatementRange,
@@ -180,7 +182,8 @@ export const queryDslModuleExportDocumentationHoverTarget = ({
 };
 
 export const moduleDocumentationForHoverOccurrence = (
-  source: SourceSnapshot, compiled: CompiledDslDocument, occurrence: DslSemanticOccurrence
+  source: SourceSnapshot, compiled: CompiledDslDocument, occurrence: DslSemanticOccurrence,
+  documentation=moduleLanguageDocumentationAuthority(compiled)
 ): ModuleDocumentation | null => {
   const analysis = compiled.moduleSemanticAnalysis;
   if (!analysis || occurrence.identity.kind !== "module" || occurrence.identity.target.kind !== "moduleExportSlot") return null;
@@ -189,21 +192,13 @@ export const moduleDocumentationForHoverOccurrence = (
   if (target.documentId !== undefined && (!context?.valid || !context.graph.valid ||
       context.graph.rootSource.normalizedSource !== source.normalizedSource ||
       (context.graph.rootSource.kind !== "root-current" || context.graph.rootSource.sourceRevision !== source.sourceRevision))) return null;
-  const definition = target.documentId !== undefined
-    ? context?.definitionFor(qualifySemanticIdentity(target.documentId, target.moduleStatementId))
-    : analysis.definitionsByStatementId.get(target.moduleStatementId);
+  const definition=languageModuleDefinitionForIdentity(compiled,target.moduleStatementId,
+    target.documentId!==undefined?qualifySemanticIdentity(target.documentId,target.moduleStatementId):undefined);
   if (!definition) return null;
   const exported = definition.exports.find(entry => entry.sourceSlot?.blockStatementId === target.statementId &&
     entry.sourceSlot.entryIndex === target.entryIndex);
   if (!exported?.sourceSlot) return null;
-  const metadata = target.documentId !== undefined
-    ? context?.moduleDocumentationFor(definition.identity)
-    : buildModuleDocumentationMetadata({
-        statements: compiled.statements, spans: compiled.spans,
-        definitionStatementIndex: definition.statementIndex, parameterIndexes: [], exports: [],
-        statementIdByStatementIndex: new Map([[exported.sourceSlot.blockStatementIndex, target.statementId]])
-      });
-  return documentationForModuleExportMetadata(metadata, exported);
+  return documentation.exported(definition,exported);
 };
 
 /** Computed record fields have static source hover, without materializing evaluation. */
@@ -239,13 +234,6 @@ export const queryDslNumericConstructionInputHoverTarget = ({
     markdown: `${fence}nui\n${input.argument}: ${input.authoredSource}\n${fence}\n\nAuthored construction input (number), not evaluated geometry.`
   };
 };
-
-export const isSupportedNamedGeometry = (element: CadElement | undefined): element is CadElement =>
-  Boolean(
-    element &&
-    element.name.trim().length > 0 &&
-    (elementTypeCategories[element.type] === "point" || elementTypeCategories[element.type] === "line")
-  );
 
 const transformationOccurrenceStatement = (
   compiled: CompiledDslDocument,
@@ -293,42 +281,6 @@ export const queryDslTransformationHoverTarget = ({
   };
 };
 
-export const isInsideGeneratedForGroup = (
-  compiled: CompiledDslDocument,
-  owner: SourceOwner
-): boolean => {
-  let enclosing = compiled.statements[owner.sourceStatementIndex]?.enclosing ?? null;
-  while (enclosing) {
-    const statement = compiled.statements[enclosing.statementIndex];
-    if (!statement) return true;
-    if (statement.kind === "element" && statement.type === "forGroup") return true;
-    enclosing = statement.enclosing;
-  }
-  return false;
-};
-
-const uniqueRuntimeElement = (
-  compiled: CompiledDslDocument,
-  semanticElementId: ElementId
-): CadElement | null => {
-  if (!compiled.document || !compiled.statementMap) return null;
-  const owners = sourceOwnerByRuntimeElementId({
-    statementMap: compiled.statementMap,
-    moduleMaterialization: compiled.moduleMaterialization
-  });
-  const semanticOwner = owners.get(semanticElementId);
-  if (!semanticOwner || isInsideGeneratedForGroup(compiled, semanticOwner)) return null;
-
-  const runtimeIds = [...owners.values()]
-    .filter((owner) => owner.sourceStatementId === semanticOwner.sourceStatementId)
-    .map((owner) => owner.runtimeElementId);
-  const uniqueIds = [...new Set(runtimeIds)];
-  if (uniqueIds.length !== 1) return null;
-
-  const element = compiled.document.elements.find((candidate) => candidate.id === uniqueIds[0]);
-  return isSupportedNamedGeometry(element) ? element : null;
-};
-
 /**
  * Resolve a source identifier to the one exact current runtime geometry that a
  * native Hover consumer may inspect. This query is host-neutral and performs no
@@ -359,7 +311,7 @@ export const queryDslGeometryHoverTarget = ({
   ) return null;
 
   const element = prepared ? prepared.uniqueGeometryFor(occurrence.identity.elementId)
-    : uniqueRuntimeElement(compiled, occurrence.identity.elementId);
+    : createGeometryHoverOwnership(compiled).uniqueGeometryFor(occurrence.identity.elementId);
   if (!element) return null;
   return {
     range: { from: occurrence.from, to: occurrence.to },
@@ -383,43 +335,8 @@ export const queryDslGeometryHoverDeclarationRange = ({
   if (!semanticIsExact(source, semantic)) return null;
 
   const compiled = semantic.compiled;
-  if (!compiled.document || !compiled.statementMap) return null;
-  const owners = sourceOwnerByRuntimeElementId({
-    statementMap: compiled.statementMap,
-    moduleMaterialization: compiled.moduleMaterialization
-  });
-  const owner = owners.get(elementId);
-  if (!owner || isInsideGeneratedForGroup(compiled, owner)) return null;
-
-  const runtimeIds = [...owners.values()]
-    .filter((candidate) => candidate.sourceStatementId === owner.sourceStatementId)
-    .map((candidate) => candidate.runtimeElementId);
-  const uniqueIds = [...new Set(runtimeIds)];
-  if (uniqueIds.length !== 1 || uniqueIds[0] !== elementId) return null;
-  if (!isSupportedNamedGeometry(compiled.document.elements.find((candidate) => candidate.id === elementId))) {
-    return null;
-  }
-
-  const occurrenceIndex = createDslSemanticOccurrenceIndex(
-    compiled,
-    semantic.bindingAnalysis ?? compiled.bindingAnalysis
-  );
-  const ranges = occurrenceIndex.occurrences
-    .filter((occurrence) => occurrence.kind === "declaration")
-    .filter((occurrence) => {
-      const identity = occurrence.identity;
-      if (identity.kind === "module" && identity.target.kind === "moduleSource") {
-        return identity.target.statementId === owner.sourceStatementId;
-      }
-      if (identity.kind !== "element") return false;
-      return owners.get(identity.elementId)?.sourceStatementId === owner.sourceStatementId;
-    })
-    .map((occurrence) => ({ from: occurrence.from, to: occurrence.to }));
-  const uniqueRanges = ranges.filter((range, index) =>
-    ranges.findIndex((candidate) => candidate.from === range.from && candidate.to === range.to) === index
-  );
-
-  return uniqueRanges.length === 1 ? uniqueRanges[0]! : null;
+  const occurrences=createDslSemanticOccurrenceIndex(compiled,semantic.bindingAnalysis??compiled.bindingAnalysis);
+  return createGeometryHoverOwnership(compiled,occurrences.occurrences).declarationRange(elementId);
 };
 
 export type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
