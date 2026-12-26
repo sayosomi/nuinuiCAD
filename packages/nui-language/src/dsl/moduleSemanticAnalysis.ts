@@ -1922,6 +1922,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
   };
 
+  const forbiddenDefaultGeometry = (
+    reference: { name: string; span: DslSpan },
+    target: ModuleSourceTarget | null,
+    relatedSources: readonly DiagnosticRelatedSource[]
+  ): ReferenceResolution => ({
+    target, type: null, resolution: "invalid",
+    diagnostic: issue("module-geometry-reference-in-default", reference.span, `default ではgeometry「${reference.name}」を参照できません。`, {
+      relatedSources, presentation: { key: "diagnostic.module-geometry-reference-in-default", parameters: { name: reference.name } }
+    })
+  });
+
   const resolveDefaultScalar = (definition: DefinitionState, parameterIndex: number, reference: { name: string; span: DslSpan }): ReferenceResolution => {
     const ownParameter = definition.parameterByName.get(reference.name);
     if (ownParameter) {
@@ -1929,6 +1940,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (ownParameter.index >= parameterIndex) {
         return { target: null, type: null, resolution: "forward", diagnostic: issue("module-default-parameter-order", reference.span, `default は earlier parameter のみ参照できます:「${reference.name}」。`, { relatedSources, presentation: { key: "diagnostic.module-default-parameter-order", parameters: { name: reference.name } } }) };
       }
+      const geometry = geometryParameterTarget(definition, ownParameter);
+      if (geometry) return forbiddenDefaultGeometry(reference, geometry, relatedSources);
       const type = scalarTypeOf(ownParameter.parameter.type);
       return type
         ? { target: scalarParameterTarget(definition, ownParameter), type: scalarExpressionTypeOfDslValueType(ownParameter.parameter.valueType), resolution: "resolved" }
@@ -1948,6 +1961,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       : resolveModuleLexicalDeclaration(definition.statementIndex, null, reference.name, enclosingDefinitions);
     const relatedSources = relatedForLookup(lookup);
     if (lookup.kind === "parameter") {
+      const geometry = geometryParameterTarget(lookup.definition, lookup.parameter);
+      if (geometry) return forbiddenDefaultGeometry(reference, geometry, relatedSources);
       const type = scalarExpressionTypeOfDslValueType(lookup.parameter.parameter.valueType);
       return type
         ? { target: scalarParameterTarget(lookup.definition, lookup.parameter), type, resolution: "resolved" }
@@ -1966,6 +1981,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (lookup.kind === "invalidTraversal") return { target: null, type: null, resolution: "invalid", diagnostic: issue("module-invalid-reference", reference.span, `「${lookup.declaration.name}」はnamespace/containerではありません。`, { relatedSources, presentation: { key: "diagnostic.module-invalid-reference", parameters: { name: lookup.declaration.name } } }) };
     const declaration = lookup.declaration;
     if (declaration.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration") {
+      if (isDslGeometryValueType(dslRequiredValueTypeOf(declaration.statement.valueType))) {
+        return forbiddenDefaultGeometry(reference, null, relatedSources);
+      }
       const declarationOwner = moduleOwnerIndexOf(statements, declaration.statementIndex);
       const type = scalarExpressionTypeOfDslValueType(declaration.statement.valueType);
       const statementId = statementIdAt(stableStatementIdByIndex, declaration.statementIndex);
@@ -1978,8 +1996,22 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     const geometryTarget = declarationGeometryTarget(lookup.declaration, stableStatementIdByIndex);
     return geometryTarget
-      ? { target: geometryTarget, type: null, resolution: "invalid", diagnostic: issue("module-geometry-reference-in-default", reference.span, `default ではgeometry「${reference.name}」を参照できません。`, { relatedSources, presentation: { key: "diagnostic.module-geometry-reference-in-default", parameters: { name: reference.name } } }) }
+      ? forbiddenDefaultGeometry(reference, geometryTarget, relatedSources)
       : { target: null, type: null, resolution: "invalid", diagnostic: issue("module-default-invalid-reference", reference.span, `default の参照先「${reference.name}」はscalar bindingではありません。`, { relatedSources, presentation: { key: "diagnostic.module-default-invalid-reference", parameters: { name: reference.name } } }) };
+  };
+
+  // Both the legacy parsed geometry property and the authored access route
+  // enforce the same declaration-site default policy.
+  const resolveDefaultGeometryProperty = (
+    definition: DefinitionState, parameterIndex: number, reference: ModuleGeometryPropertyReferenceInput
+  ): ModuleGeometryPropertyReferenceResolution => {
+    const result = resolveDefaultScalar(definition, parameterIndex, { name: reference.elementName, span: reference.span });
+    return {
+      target: null, type: null, resolution: "invalid",
+      diagnostic: result.diagnostic
+        ? { ...result.diagnostic, span: reference.span }
+        : issue("module-geometry-property-reference", reference.span, "図形属性と受け手が一致しません。")
+    };
   };
 
   const resolveBodyScalar = (statementIndex: number, ownerIndex: number, reference: { name: string; span: DslSpan }): ReferenceResolution => {
@@ -2048,7 +2080,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     geometryBuiltinResolver?: ModuleGeometryBuiltinReferenceResolver,
     expectedTypeRelatedSources: readonly DiagnosticRelatedSource[] = [],
     earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>,
-    authoredValueForBinder?: { name: string; onRejectedMember: (span: DslSpan) => void }
+    authoredValueForBinder?: { name: string; onRejectedMember: (span: DslSpan) => void },
+    referenceContext: "ordinary" | "moduleDefault" = "ordinary"
   ) => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const local: LocalDiagnostic[] = [];
@@ -2149,6 +2182,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? access => {
             const receiver = access.receiver;
             if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
+            // Defaults resolve names in their declaration context, never as
+            // a body geometry read. Preserve the default resolver's actual
+            // failure (including later/unknown bindings) over the full
+            // authored access, rather than admitting a numerical geometry
+            // property merely because the ordinary expression can read it.
+            const geometrySelector = access.postfix.find(part => part.kind === "geometry");
+            if (referenceContext === "moduleDefault" && geometrySelector?.kind === "geometry") {
+              const node = { kind: "geometryProperty" as const, span: access.span,
+                elementName: receiver.name, elementNameSpan: receiver.nameSpan,
+                property: geometrySelector.name, propertySpan: { start: geometrySelector.nameRange.start, end: access.span.end } };
+              const resolution=geometryPropertyResolver?.(node);
+              return resolution ? {node,resolution} : null;
+            }
             const indexedField = projectAuthoredPublicRecordCollectionField(access);
             if (indexedField && !isMappedBinder(receiver.name, receiver.nameSpan)) {
               const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, indexedField.member);
@@ -2486,7 +2532,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               ? { node, resolution } : null;
           }
         : undefined,
-      resolveOptionalMember: optionalMemberResolver.current
+      // Default declarations previously admitted scalar references, not the
+      // body-only optional geometry/member projection. Moving initialization
+      // must not accidentally enable that later resolver for defaults.
+      resolveOptionalMember: referenceContext === "ordinary" && optionalMemberResolver.current
         ? (reference) => optionalMemberResolver.current!(statementIndex, ownerIndex, reference)
         : undefined,
       resolveGeometryBuiltin: geometryBuiltinResolver,
@@ -2510,40 +2559,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     return semantic;
   };
-
-  for (const definition of definitionStates) {
-    for (const [parameterIndex, parameter] of definition.parameters.entries()) {
-      if (parameter.defaultValue === null || parameter.type === null) continue;
-      const parameterRelated = relatedForParameter(definition, parameterIndex, true);
-      const scalarType = scalarTypeOf(parameter.type);
-      if (!scalarType) {
-        addLocal(definition.statementIndex, issue("module-geometry-default", parameter.defaultSpan ?? definition.statement.keywordSpan, `geometry parameter「${parameter.name}」には default を指定できません。`, { relatedSources: relatedForParameter(definition, parameterIndex), presentation: { key: "diagnostic.module-geometry-default", parameters: { name: parameter.name } } }));
-        continue;
-      }
-      const defaultSpan = parameter.defaultSpan;
-      if (!defaultSpan) continue;
-      const semantic = analyzeExpression(
-        definition.statementIndex,
-        definition.statementIndex,
-        parameter.defaultValue,
-        defaultSpan,
-        scalarExpressionTypeOfDslValueType(parameter.valueType),
-        (reference) => resolveDefaultScalar(definition, parameterIndex, reference),
-        undefined,
-        undefined,
-        undefined,
-        parameterRelated
-      );
-      parameter.defaultExpression = semantic;
-    }
-    const directDeclarations = sourceDeclarationsInNamespace(sourceNamespace.declarationsByScope.get(definition.bodyScopeId) ?? []);
-    for (const declaration of directDeclarations) {
-      const parameter = definition.parameterByName.get(declaration.name);
-      if (parameter && declaration.statementIndex !== definition.statementIndex) {
-        addLocal(declaration.statementIndex, issue("module-parameter-collision", declaration.nameSpan ?? declaration.statement.keywordSpan, `parameter「${declaration.name}」と同じmodule scopeで名前が衝突しています。`, { relatedSources: relatedForParameter(definition, parameter.index), presentation: { key: "diagnostic.module-parameter-collision", parameters: { name: declaration.name } } }));
-      }
-    }
-  }
 
   const geometryReference = (
     source: string,
@@ -8355,6 +8370,45 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const targetKey = moduleExportOperandKey(backingTarget, backingId);
     return { kind: "operand", value, targetKey };
   };
+
+  // Default expressions use the same initialized lexical/property helpers as
+  // ordinary expressions. Evaluate them before any instance binding.
+  for (const definition of definitionStates) {
+    for (const [parameterIndex, parameter] of definition.parameters.entries()) {
+      if (parameter.defaultValue === null || parameter.type === null) continue;
+      const parameterRelated = relatedForParameter(definition, parameterIndex, true);
+      const scalarType = scalarTypeOf(parameter.type);
+      if (!scalarType) {
+        addLocal(definition.statementIndex, issue("module-geometry-default", parameter.defaultSpan ?? definition.statement.keywordSpan, `geometry parameter「${parameter.name}」には default を指定できません。`, { relatedSources: relatedForParameter(definition, parameterIndex), presentation: { key: "diagnostic.module-geometry-default", parameters: { name: parameter.name } } }));
+        continue;
+      }
+      const defaultSpan = parameter.defaultSpan;
+      if (!defaultSpan) continue;
+      const semantic = analyzeExpression(
+        definition.statementIndex,
+        definition.statementIndex,
+        parameter.defaultValue,
+        defaultSpan,
+        scalarExpressionTypeOfDslValueType(parameter.valueType),
+        (reference) => resolveDefaultScalar(definition, parameterIndex, reference),
+        undefined,
+        (reference) => resolveDefaultGeometryProperty(definition, parameterIndex, reference),
+        undefined,
+        parameterRelated,
+        undefined,
+        undefined,
+        "moduleDefault"
+      );
+      parameter.defaultExpression = semantic;
+    }
+    const directDeclarations = sourceDeclarationsInNamespace(sourceNamespace.declarationsByScope.get(definition.bodyScopeId) ?? []);
+    for (const declaration of directDeclarations) {
+      const parameter = definition.parameterByName.get(declaration.name);
+      if (parameter && declaration.statementIndex !== definition.statementIndex) {
+        addLocal(declaration.statementIndex, issue("module-parameter-collision", declaration.nameSpan ?? declaration.statement.keywordSpan, `parameter「${declaration.name}」と同じmodule scopeで名前が衝突しています。`, { relatedSources: relatedForParameter(definition, parameter.index), presentation: { key: "diagnostic.module-parameter-collision", parameters: { name: declaration.name } } }));
+      }
+    }
+  }
 
   for (const [statementIndex, statement] of statements.entries()) {
     if (statement.kind === "element" && statement.extractPart && moduleOwnerIndexOf(statements, statementIndex) === null) {

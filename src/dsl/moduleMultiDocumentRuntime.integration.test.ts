@@ -5681,3 +5681,41 @@ it("#3105 preserves typed coordinate array members across saved Module and neste
     }
   }finally{await rust.dispose();}
 },60000);
+
+it.each([false,true])("#3034 nested earlier scalar defaults and ordinary geometry reads retain real evaluation (saved=%s)",async saved=>{
+  const moduleText=[
+    "nui 1", (saved?"export ":"")+"module Pattern() {",
+    "  point P=coordinate(x:1,y:2)",
+    "  module Read(A:number=2,X:number=A+1) {",
+    "    point Out=coordinate(x:X,y:0)",
+    "  }",
+    "  instance Default=Read()",
+    "  instance Explicit=Read(X:5)",
+    "  point Normal=coordinate(x:P#x,y:0)",
+    "}",
+    ...(!saved?["instance One=Pattern()"]:[])
+  ].join("\n");
+  const library=savedSource("file:///3034/lib.nui","3034-saved",moduleText);
+  const caller=rootSource("file:///3034/root.nui",saved?[
+    "nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:99,y:99)","instance One=lib::Pattern()"
+  ].join("\n"):moduleText);
+  const {compiled,graph}=await compileImported(caller,saved?new Map([[caller.documentId+"|./lib.nui",library]]):new Map(),undefined,undefined,true);
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Expected valid default graph");
+  const rust=exactRustProcessFor2392();
+  try{
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    const native=await evaluatePreparedRust(prepared,async wire=>await rust.request(wire) as EvaluationPayload);
+    const reference=evaluateCompiled(compiled);
+    const read=(result:typeof reference)=>{
+      expect(result.errors).toEqual([]);
+      const byName=(name:string)=>[...result.computedGeometry.values()].filter(row=>row.kind==="point"&&row.name===name)
+        .map(row=>row.kind==="point"?[row.elementId,row.x,row.y]:null);
+      expect(byName("Out").map(row=>row?.slice(1)).sort()).toEqual([[3,0],[5,0]]);
+      expect(byName("Normal").map(row=>row?.slice(1))).toEqual([[1,0]]);
+      return [...byName("Out"),...byName("Normal")];
+    };
+    expect(read(native)).toEqual(read(reference));
+  }finally{rust.dispose();}
+});
