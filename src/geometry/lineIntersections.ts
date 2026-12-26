@@ -3,7 +3,7 @@ import type { LineLikeGeometryInput } from "./linePaths";
 import { cubicDerivativeAt, cubicPointAt, type BezierLikeSegment } from "./bezierMath";
 
 type Point = { x: number; y: number };
-type TangentDirection = { unit: Point; angularUncertainty: number };
+type TangentDirection = { unit: Point; angularUncertainty: number; inputAngularUncertainty:number; straightSupport: boolean };
 type OffsetLine = { segments: readonly (ComputedOffsetLineSegment | ComputedGeometryValueOffsetLine["segments"][number])[] };
 type OffsetLineSegment = ComputedOffsetLineSegment | ComputedGeometryValueOffsetLine["segments"][number];
 
@@ -258,7 +258,13 @@ const tangentFromPoints = (start: Point, end: Point): TangentDirection | null =>
   const unit=normalizeVector(vector);
   if(!unit)return null;
   const scale=Math.max(Math.abs(start.x),Math.abs(start.y),Math.abs(end.x),Math.abs(end.y),length,1);
-  return {unit,angularUncertainty:8*Number.EPSILON*scale/length};
+  return {unit,angularUncertainty:8*Number.EPSILON*scale/length,inputAngularUncertainty:8*Number.EPSILON*scale/length,straightSupport:false};
+};
+// Straight segments have represented endpoints, not an inferred curve
+// tangent. Their normalized direction has only local arithmetic uncertainty.
+const straightDirection=(start:Point,end:Point):TangentDirection|null=>{
+  const direction=tangentFromPoints(start,end);
+  return direction?{...direction,angularUncertainty:8*Number.EPSILON*Math.abs(direction.unit.x*direction.unit.y),straightSupport:true}:null;
 };
 const bezierStartForward = (segment: { start: Point; control1: Point; control2: Point; end: Point }) =>
   tangentFromPoints(segment.start, segment.control1) ??
@@ -274,24 +280,24 @@ const arcForwardTangent = (angleDeg: number, sweepAngleDeg: number):TangentDirec
   const angleRad = degreesToRadians(angleDeg);
   const direction = sweepAngleDeg >= 0 ? 1 : -1;
   return {unit:{x:-Math.sin(angleRad)*direction,y:Math.cos(angleRad)*direction},
-    angularUncertainty:8*Number.EPSILON*Math.max(1,Math.abs(angleRad))};
+    angularUncertainty:8*Number.EPSILON*Math.max(1,Math.abs(angleRad)),inputAngularUncertainty:8*Number.EPSILON*Math.max(1,Math.abs(angleRad)),straightSupport:false};
 };
 
 const offsetSegmentStartForward = (segment: OffsetLineSegment) => {
-  if (segment.kind === "line") return tangentFromPoints(segment.start, segment.end);
+  if (segment.kind === "line") return straightDirection(segment.start, segment.end);
   if (segment.kind === "bezier") return bezierStartForward(segment);
   return arcForwardTangent(segment.startAngleDeg, segment.sweepAngleDeg);
 };
 
 const offsetSegmentEndForward = (segment: OffsetLineSegment) => {
-  if (segment.kind === "line") return tangentFromPoints(segment.start, segment.end);
+  if (segment.kind === "line") return straightDirection(segment.start, segment.end);
   if (segment.kind === "bezier") return bezierEndForward(segment);
   return arcForwardTangent(segment.startAngleDeg + segment.sweepAngleDeg, segment.sweepAngleDeg);
 };
 
 const endpointTangents = (geometry: LineLikeGeometryInput) => {
   if (geometry.kind === "line") {
-    const forward = tangentFromPoints(geometry.start, geometry.end);
+    const forward = straightDirection(geometry.start, geometry.end);
     return forward ? { start: geometry.start, end: geometry.end, startForward: forward, endForward: forward } : null;
   }
   if (geometry.kind === "arcLine") {
@@ -317,8 +323,8 @@ const endpointTangents = (geometry: LineLikeGeometryInput) => {
     const first = geometry.segments.find((segment) => distance(segment.start, segment.end) > EPSILON);
     const last = [...geometry.segments].reverse().find((segment) => distance(segment.start, segment.end) > EPSILON);
     if (!first || !last) return null;
-    const startForward = tangentFromPoints(first.start, first.end);
-    const endForward = tangentFromPoints(last.start, last.end);
+    const startForward = straightDirection(first.start, first.end);
+    const endForward = straightDirection(last.start, last.end);
     return startForward && endForward
       ? { start: geometry.start, end: geometry.end, startForward, endForward }
       : null;
@@ -955,7 +961,8 @@ const refineIntersection = (
   return intersection;
 };
 
-type EdgeOverlap = { start: Point; end: Point; first: IntersectionSegment; second: IntersectionSegment };
+type EdgeAxisInterval={axis:"x"|"y";low:number;high:number};
+type EdgeOverlap = { start: Point; end: Point; origin: Point; direction: TangentDirection; lo: number; hi: number; measuredInterval?:EdgeAxisInterval; first: IntersectionSegment; second: IntersectionSegment };
 type EdgeStraightRelation = { kind: "point"; intersection: LineIntersection } | { kind: "overlap"; interval: EdgeOverlap } | null;
 
 const dot = (a: Point, b: Point) => a.x*b.x+a.y*b.y;
@@ -964,12 +971,28 @@ const along = (origin: Point, unit: Point, amount: number): Point =>
 const extensionAnchor = (segment: IntersectionSegment): Point =>
   segment.extension && segment.startDistance < 0 ? segment.end : segment.start;
 
+// Numerical evidence for topology uses the local arithmetic magnitude,
+// never the (larger) root de-duplication or fixed geometric tolerance.
+const localStationRoundoff=(left:number,right:number)=>8*Number.EPSILON*Math.max(1,Math.abs(left),Math.abs(right));
+const stationRoundoff=(left:number,right:number,origin:Point)=>8*Number.EPSILON*Math.max(1,Math.abs(left),Math.abs(right),Math.abs(origin.x),Math.abs(origin.y));
+const onPhysicalSupport=(point:Point,origin:Point,direction:TangentDirection,allowInputRoundoff:boolean):boolean=>{
+  const unit=direction.unit,offset=vectorBetween(origin,point);
+  const perpendicular=Math.abs(cross(offset,unit));
+  // Subtraction, the normalized direction and the projection contribute
+  // independent roundoff; artificial ray endpoints do not enter this bound.
+  const coordinateError=8*Number.EPSILON*(
+    (Math.abs(offset.x)+(allowInputRoundoff?Math.abs(point.x)+Math.abs(origin.x):0))*Math.abs(unit.y)+
+    (Math.abs(offset.y)+(allowInputRoundoff?Math.abs(point.y)+Math.abs(origin.y):0))*Math.abs(unit.x));
+  return perpendicular<=coordinateError+Math.abs(dot(offset,unit))*direction.angularUncertainty;
+};
+const samePhysicalPoint=(a:Point,b:Point)=>distance(a,b)<=8*Number.EPSILON*Math.max(1,Math.abs(a.x),Math.abs(a.y),Math.abs(b.x),Math.abs(b.y));
+
 /** Edge's straight portions use local length-unit coordinates, not the
  * raw cross product of the million-unit artificial extension and a segment.
  * Preserve interval provenance so a true overlap cannot become a root. */
-const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment): EdgeStraightRelation => {
-  const ad=a.tangentDirection??tangentFromPoints(a.start,a.end);
-  const bd=b.tangentDirection??tangentFromPoints(b.start,b.end);
+const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment,finiteContact?:Point): EdgeStraightRelation => {
+  let ad=a.tangentDirection??straightDirection(a.start,a.end);
+  const bd=b.tangentDirection??straightDirection(b.start,b.end);
   const al=a.extension?EXTENSION_LENGTH:distance(a.start,a.end),bl=b.extension?EXTENSION_LENGTH:distance(b.start,b.end);
   if(!ad||!bd||al<=EPSILON||bl<=EPSILON)return null;
   const au=ad.unit,bu=bd.unit;
@@ -984,42 +1007,83 @@ const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment): Ed
       line1Distance:a.startDistance+(a.endDistance-a.startDistance)*(ta-amin)/al,
       line2Distance:b.startDistance+(b.endDistance-b.startDistance)*(tb-bmin)/bl}};
   };
-  const onSupport=(point:Point,origin:Point,unit:Point)=>Math.abs(cross(vectorBetween(origin,point),unit))<=EPSILON;
   // The far endpoint of an artificial ray is not a geometric observation:
   // multiplying an angular rounding error by EXTENSION_LENGTH must not
   // turn tangency at the authored finite interval into an isolated root.
   const physicalSupport=(segment:IntersectionSegment)=>segment.extension?[extensionAnchor(segment)]:[segment.start,segment.end];
-  if(Math.abs(denominator)<=ad.angularUncertainty+bd.angularUncertainty&&physicalSupport(b).every(point=>onSupport(point,ao,au))&&
-      physicalSupport(a).every(point=>onSupport(point,bo,bu))){
-    const b0=dot(vectorBetween(ao,b.start),au),b1=dot(vectorBetween(ao,b.end),au);
+  const measured=ad.straightSupport&&bd.straightSupport;
+  const coincident=(first:TangentDirection,second:TangentDirection,allowRoundoff:boolean)=>
+    Math.abs(denominator)<=first.angularUncertainty+second.angularUncertainty&&
+    physicalSupport(b).every(point=>onPhysicalSupport(point,ao,first,allowRoundoff))&&
+    physicalSupport(a).every(point=>onPhysicalSupport(point,bo,second,allowRoundoff));
+  let collinear=coincident(ad,bd,!measured);
+  // An already proven finite contact permits the additional input-roundoff
+  // bound for tangent extensions from that anchor. Never use it to invent a
+  // finite contact or classify unrelated parallel straight paths as overlap.
+  if(!collinear&&measured&&finiteContact&&
+      ((a.extension&&samePhysicalPoint(finiteContact,ao))||(b.extension&&samePhysicalPoint(finiteContact,bo)))){
+    const relaxedA={...ad,angularUncertainty:ad.inputAngularUncertainty};
+    const relaxedB={...bd,angularUncertainty:bd.inputAngularUncertainty};
+    if(coincident(relaxedA,relaxedB,true)){ad=relaxedA;collinear=true;}
+  }
+  if(collinear){
+    if(measured){
+      // Comparing the represented endpoints on their dominant coordinate
+      // preserves the sign of even a very small real overlap or gap.
+      const axis=Math.abs(au.x)>=Math.abs(au.y)?"x":"y";
+      const low=Math.max(Math.min(a.start[axis],a.end[axis]),Math.min(b.start[axis],b.end[axis]));
+      const high=Math.min(Math.max(a.start[axis],a.end[axis]),Math.max(b.start[axis],b.end[axis]));
+      if(high<low)return null;
+      const s0=(low-ao[axis])/au[axis],s1=(high-ao[axis])/au[axis];
+      const lo=Math.min(s0,s1),hi=Math.max(s0,s1);
+      if(high===low)return item(lo,dot(vectorBetween(bo,along(ao,au,lo)),bu));
+      const start=along(ao,au,lo),end=along(ao,au,hi);
+      start[axis]=au[axis]>0?low:high;end[axis]=au[axis]>0?high:low;
+      return {kind:"overlap",interval:{start,end,origin:ao,direction:ad,lo,hi,measuredInterval:{axis,low,high},first:a,second:b}};
+    }
+    const bAnchor=dot(delta,au),directionDot=dot(bu,au);
+    // Use the authored anchor and ray length, not a synthetic endpoint
+    // re-subtracted from the origin.
+    const b0=b.extension?bAnchor+bmin*directionDot:dot(vectorBetween(ao,b.start),au);
+    const b1=b.extension?bAnchor+bmax*directionDot:dot(vectorBetween(ao,b.end),au);
     const lo=Math.max(amin,Math.min(b0,b1)),hi=Math.min(amax,Math.max(b0,b1));
-    if(hi<lo-EPSILON)return null;
-    if(hi<=lo+EPSILON){
+    const equality=stationRoundoff(lo,hi,ao);
+    if(hi<lo-equality)return null;
+    if(hi<=lo+equality){
       const at=(lo+hi)/2;
       return item(at,dot(vectorBetween(bo,along(ao,au,at)),bu));
     }
-    return {kind:"overlap",interval:{start:along(ao,au,lo),end:along(ao,au,hi),first:a,second:b}};
+    return {kind:"overlap",interval:{start:along(ao,au,lo),end:along(ao,au,hi),origin:ao,direction:ad,lo,hi,first:a,second:b}};
   }
   if(denominator===0)return null;
   const at=cross(delta,bu)/denominator,bt=cross(delta,au)/denominator;
-  if(at<amin-EPSILON||at>amax+EPSILON||bt<bmin-EPSILON||bt>bmax+EPSILON)return null;
+  // Finite measured segments cannot acquire a contact from the old
+  // length epsilon just because the true crossing lies slightly outside.
+  const outside=(station:number,min:number,max:number)=>station<min-(measured?localStationRoundoff(station,min):EPSILON)||
+    station>max+(measured?localStationRoundoff(station,max):EPSILON);
+  if(outside(at,amin,amax)||outside(bt,bmin,bmax))return null;
   return item(at,bt);
 };
 
-const onEdgeOverlap = (point: Point,interval: EdgeOverlap):boolean=>{
-  const v=vectorBetween(interval.start,interval.end),length=Math.hypot(v.x,v.y);
-  if(length<=EPSILON)return distance(point,interval.start)<=EPSILON;
-  const unit={x:v.x/length,y:v.y/length},offset=vectorBetween(interval.start,point);
-  const station=dot(offset,unit);
-  return Math.abs(cross(offset,unit))<=DEDUPE_EPSILON&&station>=-DEDUPE_EPSILON&&station<=length+DEDUPE_EPSILON;
+const onEdgeOverlap = (point:Point,interval:EdgeOverlap,computedRoot=false):boolean=>{
+  const {origin,direction,lo,hi,measuredInterval}=interval;
+  // An intersection root is calculated, so allow projection/coordinate
+  // roundoff when matching its provenance. Interval connectivity itself
+  // uses the represented boundaries, not that calculated-point allowance.
+  if(!onPhysicalSupport(point,origin,direction,!measuredInterval||computedRoot))return false;
+  if(measuredInterval){
+    const value=point[measuredInterval.axis],{low,high}=measuredInterval;
+    const lower=computedRoot?stationRoundoff(value,low,origin):0;
+    const upper=computedRoot?stationRoundoff(value,high,origin):0;
+    return value>=low-lower&&value<=high+upper;
+  }
+  const station=dot(vectorBetween(origin,point),direction.unit);
+  return station>=lo-stationRoundoff(station,lo,origin)&&station<=hi+stationRoundoff(station,hi,origin);
 };
 
-const connectedEdgeOverlaps=(a:EdgeOverlap,b:EdgeOverlap):boolean=>{
-  const au=a.first.tangentDirection??tangentFromPoints(a.first.start,a.first.end);
-  const bu=b.first.tangentDirection??tangentFromPoints(b.first.start,b.first.end);
-  return !!au&&!!bu&&Math.abs(cross(au.unit,bu.unit))<=au.angularUncertainty+bu.angularUncertainty&&
+const connectedEdgeOverlaps=(a:EdgeOverlap,b:EdgeOverlap):boolean=>
+  Math.abs(cross(a.direction.unit,b.direction.unit))<=a.direction.angularUncertainty+b.direction.angularUncertainty&&
     (onEdgeOverlap(a.start,b)||onEdgeOverlap(a.end,b)||onEdgeOverlap(b.start,a)||onEdgeOverlap(b.end,a));
-};
 
 /** Suppression requires a uniquely proven finite contact and precisely the
  * tangent-overlap component seeded at that contact. Unrelated overlaps,
@@ -1032,7 +1096,7 @@ const admittedEdgeOverlaps=(finite:readonly LineIntersection[],overlaps:readonly
     const {first,second}=interval;
     if(first.extension===second.extension)return false;
     const anchor=extensionAnchor(first.extension?first:second);
-    return onEdgeOverlap(contact,interval)&&distance(contact,anchor)<=DEDUPE_EPSILON;
+    return onEdgeOverlap(contact,interval,true)&&samePhysicalPoint(contact,anchor);
   }));
   let changed=true;
   while(changed){
@@ -1130,15 +1194,20 @@ const findIntersections = (
   const overlaps:EdgeOverlap[]=[];
   const overlapError=():LineIntersectionResult=>({intersections,error:"参照線同士が重なっているため、交点を一意に決められません。重ならない線を指定してください。"});
   const add=(list:LineIntersection[],item:LineIntersection)=>{
-    if(!list.some(existing=>samePoint(existing,item)))list.push(item);
+    // Suppress overlap-derived extension hits before the existing point
+    // deduplication; otherwise a nearby isolated root may be discarded.
+    if(list===extended||!list.some(existing=>samePoint(existing,item)))list.push(item);
   };
 
-  for (const segment1 of segments1) {
-    for (const segment2 of segments2) {
+  const batches=options.edgeEndpointContact
+    ?[[baseSegments1,baseSegments2],[baseSegments1,segments2.slice(baseSegments2.length)],[segments1.slice(baseSegments1.length),segments2]]
+    :[[segments1,segments2]];
+  for(const [first,second] of batches)for (const segment1 of first!) {
+    for (const segment2 of second!) {
       const extension=segment1.extension||segment2.extension;
       const target=options.edgeEndpointContact?(extension?extended:finite):intersections;
       if(options.edgeEndpointContact&&segment1.primitive.kind==="line"&&segment2.primitive.kind==="line"){
-        const relation=edgeStraightRelation(segment1,segment2);
+        const relation=edgeStraightRelation(segment1,segment2,extension&&finite.length===1?finite[0]:undefined);
         if(relation?.kind==="overlap"){
           if(!extension)return overlapError();
           overlaps.push(relation.interval);
@@ -1168,7 +1237,7 @@ const findIntersections = (
   if(options.edgeEndpointContact){
     if(!admittedEdgeOverlaps(finite,overlaps))return overlapError();
     for(const item of finite)add(intersections,item);
-    for(const item of extended)if(!overlaps.some(interval=>onEdgeOverlap(item,interval)))add(intersections,item);
+    for(const item of extended)if(!overlaps.some(interval=>onEdgeOverlap(item,interval,true)))add(intersections,item);
   }
   intersections.sort(
     (a, b) =>

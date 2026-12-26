@@ -20,6 +20,8 @@ struct Point {
 struct TangentDirection {
     unit: Point,
     angular_uncertainty: f64,
+    input_angular_uncertainty: f64,
+    straight_support: bool,
 }
 
 #[derive(Clone)]
@@ -381,7 +383,18 @@ fn tangent_from_points(start: Point, end: Point) -> Option<TangentDirection> {
     Some(TangentDirection {
         unit,
         angular_uncertainty: 8.0 * f64::EPSILON * scale / length,
+        input_angular_uncertainty: 8.0 * f64::EPSILON * scale / length,
+        straight_support: false,
     })
+}
+
+// Straight segments have represented endpoints, not an inferred curve tangent.
+fn straight_direction(start: Point, end: Point) -> Option<TangentDirection> {
+    let mut direction = tangent_from_points(start, end)?;
+    direction.angular_uncertainty =
+        8.0 * f64::EPSILON * (direction.unit.x * direction.unit.y).abs();
+    direction.straight_support = true;
+    Some(direction)
 }
 
 fn bezier_start_forward(segment: &Value) -> Option<TangentDirection> {
@@ -415,6 +428,8 @@ fn arc_forward_tangent(angle_deg: f64, sweep_angle_deg: f64) -> TangentDirection
             y: angle_rad.cos() * direction,
         },
         angular_uncertainty: 8.0 * f64::EPSILON * angle_rad.abs().max(1.0),
+        input_angular_uncertainty: 8.0 * f64::EPSILON * angle_rad.abs().max(1.0),
+        straight_support: false,
     }
 }
 
@@ -423,7 +438,7 @@ fn offset_segment_start_forward(segment: &Value) -> Option<TangentDirection> {
         "line" => {
             let start = segment.get("start").and_then(value_point)?;
             let end = segment.get("end").and_then(value_point)?;
-            tangent_from_points(start, end)
+            straight_direction(start, end)
         }
         "bezier" => bezier_start_forward(segment),
         "arc" => Some(arc_forward_tangent(
@@ -439,7 +454,7 @@ fn offset_segment_end_forward(segment: &Value) -> Option<TangentDirection> {
         "line" => {
             let start = segment.get("start").and_then(value_point)?;
             let end = segment.get("end").and_then(value_point)?;
-            tangent_from_points(start, end)
+            straight_direction(start, end)
         }
         "bezier" => bezier_end_forward(segment),
         "arc" => {
@@ -466,7 +481,7 @@ fn endpoint_tangents(geometry: &Value) -> Option<EndpointTangents> {
         "line" => {
             let start = geometry.get("start").and_then(value_point)?;
             let end = geometry.get("end").and_then(value_point)?;
-            let forward = tangent_from_points(start, end)?;
+            let forward = straight_direction(start, end)?;
             Some(EndpointTangents {
                 start,
                 end,
@@ -540,8 +555,8 @@ fn endpoint_tangents(geometry: &Value) -> Option<EndpointTangents> {
             Some(EndpointTangents {
                 start: geometry.get("start").and_then(value_point)?,
                 end: geometry.get("end").and_then(value_point)?,
-                start_forward: tangent_from_points(first_start, first_end)?,
-                end_forward: tangent_from_points(last_start, last_end)?,
+                start_forward: straight_direction(first_start, first_end)?,
+                end_forward: straight_direction(last_start, last_end)?,
             })
         }
         _ => None,
@@ -1408,9 +1423,36 @@ fn refine_intersection(
     Some(intersection)
 }
 
+#[derive(Clone, Copy)]
+struct EdgeAxisInterval {
+    x_axis: bool,
+    low: f64,
+    high: f64,
+}
+impl EdgeAxisInterval {
+    fn coordinate(self, point: Point) -> f64 {
+        if self.x_axis {
+            point.x
+        } else {
+            point.y
+        }
+    }
+    fn set_coordinate(self, point: &mut Point, value: f64) {
+        if self.x_axis {
+            point.x = value;
+        } else {
+            point.y = value;
+        }
+    }
+}
 struct EdgeOverlap<'a> {
     start: Point,
     end: Point,
+    origin: Point,
+    direction: TangentDirection,
+    lo: f64,
+    hi: f64,
+    measured_interval: Option<EdgeAxisInterval>,
     first: &'a IntersectionSegment,
     second: &'a IntersectionSegment,
 }
@@ -1437,18 +1479,69 @@ fn extension_anchor(segment: &IntersectionSegment) -> Point {
     }
 }
 
+// Topology uses arithmetic roundoff, not the root de-duplication tolerance or
+// a fixed geometric length epsilon.
+fn local_station_roundoff(left: f64, right: f64) -> f64 {
+    8.0 * f64::EPSILON * left.abs().max(right.abs()).max(1.0)
+}
+fn station_roundoff(left: f64, right: f64, origin: Point) -> f64 {
+    8.0 * f64::EPSILON
+        * left
+            .abs()
+            .max(right.abs())
+            .max(origin.x.abs())
+            .max(origin.y.abs())
+            .max(1.0)
+}
+fn on_physical_support(
+    point: Point,
+    origin: Point,
+    direction: TangentDirection,
+    allow_input_roundoff: bool,
+) -> bool {
+    let unit = direction.unit;
+    let offset = vector_between(origin, point);
+    let perpendicular = cross(offset, unit).abs();
+    let input_x = if allow_input_roundoff {
+        point.x.abs() + origin.x.abs()
+    } else {
+        0.0
+    };
+    let input_y = if allow_input_roundoff {
+        point.y.abs() + origin.y.abs()
+    } else {
+        0.0
+    };
+    let coordinate_error = 8.0
+        * f64::EPSILON
+        * ((offset.x.abs() + input_x) * unit.y.abs() + (offset.y.abs() + input_y) * unit.x.abs());
+    perpendicular <= coordinate_error + dot(offset, unit).abs() * direction.angular_uncertainty
+}
+fn same_physical_point(a: Point, b: Point) -> bool {
+    distance(a, b)
+        <= 8.0
+            * f64::EPSILON
+            * a.x
+                .abs()
+                .max(a.y.abs())
+                .max(b.x.abs())
+                .max(b.y.abs())
+                .max(1.0)
+}
+
 /// Classify edge straight portions in local length-unit coordinates instead
 /// of a raw cross product magnified by the artificial million-unit extension.
 fn edge_straight_relation<'a>(
     a: &'a IntersectionSegment,
     b: &'a IntersectionSegment,
+    finite_contact: Option<Point>,
 ) -> Option<EdgeStraightRelation<'a>> {
-    let ad = a
+    let mut ad = a
         .tangent_direction
-        .or_else(|| tangent_from_points(a.start, a.end))?;
+        .or_else(|| straight_direction(a.start, a.end))?;
     let bd = b
         .tangent_direction
-        .or_else(|| tangent_from_points(b.start, b.end))?;
+        .or_else(|| straight_direction(b.start, b.end))?;
     let al = if a.extension {
         EXTENSION_LENGTH
     } else {
@@ -1493,37 +1586,118 @@ fn edge_straight_relation<'a>(
                 + (b.end_distance - b.start_distance) * (tb - bmin) / bl,
         })
     };
-    let on_support = |point: Point, origin: Point, unit: Point| {
-        cross(vector_between(origin, point), unit).abs() <= EPSILON
-    };
-    // Only physical endpoints/anchors are evidence of support. The artificial
-    // million-unit endpoint amplifies angular rounding error and is not a
-    // real observation of a tangent overlap.
-    let physical_on_support = |segment: &IntersectionSegment, origin: Point, unit: Point| {
+    // Physical anchors and endpoints, never synthetic ray endpoints.
+    let measured = ad.straight_support && bd.straight_support;
+    let physical_on_support = |segment: &IntersectionSegment,
+                               origin: Point,
+                               direction: TangentDirection,
+                               allow_roundoff: bool| {
         if segment.extension {
-            on_support(extension_anchor(segment), origin, unit)
+            on_physical_support(extension_anchor(segment), origin, direction, allow_roundoff)
         } else {
-            on_support(segment.start, origin, unit) && on_support(segment.end, origin, unit)
+            on_physical_support(segment.start, origin, direction, allow_roundoff)
+                && on_physical_support(segment.end, origin, direction, allow_roundoff)
         }
     };
-    if denominator.abs() <= ad.angular_uncertainty + bd.angular_uncertainty
-        && physical_on_support(b, ao, au)
-        && physical_on_support(a, bo, bu)
+    let coincident = |first: TangentDirection, second: TangentDirection, allow_roundoff: bool| {
+        denominator.abs() <= first.angular_uncertainty + second.angular_uncertainty
+            && physical_on_support(b, ao, first, allow_roundoff)
+            && physical_on_support(a, bo, second, allow_roundoff)
+    };
+    let mut collinear = coincident(ad, bd, !measured);
+    // Only an independently computed finite contact at an extension anchor
+    // licenses input roundoff for related tangent overlap. The finite pass
+    // never uses this relaxation.
+    if !collinear
+        && measured
+        && finite_contact.is_some_and(|contact| {
+            (a.extension && same_physical_point(contact, ao))
+                || (b.extension && same_physical_point(contact, bo))
+        })
     {
-        let b0 = dot(vector_between(ao, b.start), au);
-        let b1 = dot(vector_between(ao, b.end), au);
+        let relaxed_a = TangentDirection {
+            angular_uncertainty: ad.input_angular_uncertainty,
+            ..ad
+        };
+        let relaxed_b = TangentDirection {
+            angular_uncertainty: bd.input_angular_uncertainty,
+            ..bd
+        };
+        if coincident(relaxed_a, relaxed_b, true) {
+            ad = relaxed_a;
+            collinear = true;
+        }
+    }
+    if collinear {
+        if measured {
+            // Compare represented endpoints on the dominant coordinate. This
+            // preserves the sign of every representable straight overlap/gap.
+            let x_axis = au.x.abs() >= au.y.abs();
+            let coordinate = |point: Point| if x_axis { point.x } else { point.y };
+            let a0 = coordinate(a.start);
+            let a1 = coordinate(a.end);
+            let b0 = coordinate(b.start);
+            let b1 = coordinate(b.end);
+            let low = a0.min(a1).max(b0.min(b1));
+            let high = a0.max(a1).min(b0.max(b1));
+            if high < low {
+                return None;
+            }
+            let axis = EdgeAxisInterval { x_axis, low, high };
+            let direction = coordinate(au);
+            let s0 = (low - coordinate(ao)) / direction;
+            let s1 = (high - coordinate(ao)) / direction;
+            let lo = s0.min(s1);
+            let hi = s0.max(s1);
+            if high == low {
+                return Some(item(lo, dot(vector_between(bo, along(ao, au, lo)), bu)));
+            }
+            let mut start = along(ao, au, lo);
+            let mut end = along(ao, au, hi);
+            axis.set_coordinate(&mut start, if direction > 0.0 { low } else { high });
+            axis.set_coordinate(&mut end, if direction > 0.0 { high } else { low });
+            return Some(EdgeStraightRelation::Overlap(EdgeOverlap {
+                start,
+                end,
+                origin: ao,
+                direction: ad,
+                lo,
+                hi,
+                measured_interval: Some(axis),
+                first: a,
+                second: b,
+            }));
+        }
+        let b_anchor = dot(delta, au);
+        let direction_dot = dot(bu, au);
+        let b0 = if b.extension {
+            b_anchor + bmin * direction_dot
+        } else {
+            dot(vector_between(ao, b.start), au)
+        };
+        let b1 = if b.extension {
+            b_anchor + bmax * direction_dot
+        } else {
+            dot(vector_between(ao, b.end), au)
+        };
         let lo = amin.max(b0.min(b1));
         let hi = amax.min(b0.max(b1));
-        if hi < lo - EPSILON {
+        let equality = station_roundoff(lo, hi, ao);
+        if hi < lo - equality {
             return None;
         }
-        if hi <= lo + EPSILON {
+        if hi <= lo + equality {
             let at = (lo + hi) / 2.0;
             return Some(item(at, dot(vector_between(bo, along(ao, au, at)), bu)));
         }
         return Some(EdgeStraightRelation::Overlap(EdgeOverlap {
             start: along(ao, au, lo),
             end: along(ao, au, hi),
+            origin: ao,
+            direction: ad,
+            lo,
+            hi,
+            measured_interval: None,
             first: a,
             second: b,
         }));
@@ -1533,49 +1707,63 @@ fn edge_straight_relation<'a>(
     }
     let at = cross(delta, bu) / denominator;
     let bt = cross(delta, au) / denominator;
-    if at < amin - EPSILON || at > amax + EPSILON || bt < bmin - EPSILON || bt > bmax + EPSILON {
+    let outside = |station: f64, min: f64, max: f64| {
+        let lower = if measured {
+            local_station_roundoff(station, min)
+        } else {
+            EPSILON
+        };
+        let upper = if measured {
+            local_station_roundoff(station, max)
+        } else {
+            EPSILON
+        };
+        station < min - lower || station > max + upper
+    };
+    if outside(at, amin, amax) || outside(bt, bmin, bmax) {
         return None;
     }
     Some(item(at, bt))
 }
 
-fn on_edge_overlap(point: Point, interval: &EdgeOverlap) -> bool {
-    let v = vector_between(interval.start, interval.end);
-    let length = v.x.hypot(v.y);
-    if length <= EPSILON {
-        return distance(point, interval.start) <= EPSILON;
+fn on_edge_overlap(point: Point, interval: &EdgeOverlap, computed_root: bool) -> bool {
+    if !on_physical_support(
+        point,
+        interval.origin,
+        interval.direction,
+        interval.measured_interval.is_none() || computed_root,
+    ) {
+        return false;
     }
-    let unit = Point {
-        x: v.x / length,
-        y: v.y / length,
-    };
-    let offset = vector_between(interval.start, point);
-    let station = dot(offset, unit);
-    cross(offset, unit).abs() <= DEDUPE_EPSILON
-        && station >= -DEDUPE_EPSILON
-        && station <= length + DEDUPE_EPSILON
+    if let Some(measured) = interval.measured_interval {
+        let coordinate = measured.coordinate(point);
+        let lower = if computed_root {
+            station_roundoff(coordinate, measured.low, interval.origin)
+        } else {
+            0.0
+        };
+        let upper = if computed_root {
+            station_roundoff(coordinate, measured.high, interval.origin)
+        } else {
+            0.0
+        };
+        return coordinate >= measured.low - lower && coordinate <= measured.high + upper;
+    }
+    let station = dot(
+        vector_between(interval.origin, point),
+        interval.direction.unit,
+    );
+    station >= interval.lo - station_roundoff(station, interval.lo, interval.origin)
+        && station <= interval.hi + station_roundoff(station, interval.hi, interval.origin)
 }
 
 fn connected_edge_overlaps(a: &EdgeOverlap, b: &EdgeOverlap) -> bool {
-    let Some(au) = a
-        .first
-        .tangent_direction
-        .or_else(|| tangent_from_points(a.first.start, a.first.end))
-    else {
-        return false;
-    };
-    let Some(bu) = b
-        .first
-        .tangent_direction
-        .or_else(|| tangent_from_points(b.first.start, b.first.end))
-    else {
-        return false;
-    };
-    cross(au.unit, bu.unit).abs() <= au.angular_uncertainty + bu.angular_uncertainty
-        && (on_edge_overlap(a.start, b)
-            || on_edge_overlap(a.end, b)
-            || on_edge_overlap(b.start, a)
-            || on_edge_overlap(b.end, a))
+    cross(a.direction.unit, b.direction.unit).abs()
+        <= a.direction.angular_uncertainty + b.direction.angular_uncertainty
+        && (on_edge_overlap(a.start, b, false)
+            || on_edge_overlap(a.end, b, false)
+            || on_edge_overlap(b.start, a, false)
+            || on_edge_overlap(b.end, a, false))
 }
 
 /// Suppress only a connected tangent-overlap component seeded by a unique
@@ -1597,9 +1785,8 @@ fn admitted_edge_overlaps(finite: &[LineIntersection], overlaps: &[EdgeOverlap])
             let a = interval.first;
             let b = interval.second;
             a.extension != b.extension
-                && on_edge_overlap(contact, interval)
-                && distance(contact, extension_anchor(if a.extension { a } else { b }))
-                    <= DEDUPE_EPSILON
+                && on_edge_overlap(contact, interval, true)
+                && same_physical_point(contact, extension_anchor(if a.extension { a } else { b }))
         })
         .collect();
     let mut changed = true;
@@ -1771,57 +1958,88 @@ fn find_intersections(
             target.push(item);
         }
     };
-    for segment1 in &segments1 {
-        for segment2 in &segments2 {
-            let extension = segment1.extension || segment2.extension;
-            let target = if edge_endpoint_contact {
-                if extension {
-                    &mut extended
+    // Edge proves finite roots before any extension-only classification.
+    // Ordinary intersection retains its original traversal.
+    let batches: Vec<(&[IntersectionSegment], &[IntersectionSegment])> = if edge_endpoint_contact {
+        vec![
+            (&base_segments1, &base_segments2),
+            (&base_segments1, &segments2[base_segments2.len()..]),
+            (&segments1[base_segments1.len()..], &segments2),
+        ]
+    } else {
+        vec![(&segments1, &segments2)]
+    };
+    for (first, second) in batches {
+        for segment1 in first {
+            for segment2 in second {
+                let extension = segment1.extension || segment2.extension;
+                let finite_contact = if extension && finite.len() == 1 {
+                    Some(Point {
+                        x: finite[0].x,
+                        y: finite[0].y,
+                    })
                 } else {
-                    &mut finite
-                }
-            } else {
-                &mut intersections
-            };
-            if edge_endpoint_contact
-                && matches!(segment1.primitive, SegmentPrimitive::Line)
-                && matches!(segment2.primitive, SegmentPrimitive::Line)
-            {
-                match edge_straight_relation(segment1, segment2) {
-                    Some(EdgeStraightRelation::Overlap(interval)) => {
-                        if !extension {
-                            return overlap_error(intersections);
-                        }
-                        overlaps.push(interval);
+                    None
+                };
+                let target = if edge_endpoint_contact {
+                    if extension {
+                        &mut extended
+                    } else {
+                        &mut finite
                     }
-                    Some(EdgeStraightRelation::Point(item)) => add(target, item),
-                    None => {}
+                } else {
+                    &mut intersections
+                };
+                // Delay root de-duplication on extension candidates until
+                // overlap-derived hits have been suppressed.
+                let mut add_candidate = |item: LineIntersection| {
+                    if edge_endpoint_contact && extension {
+                        target.push(item);
+                    } else {
+                        add(target, item);
+                    }
+                };
+                if edge_endpoint_contact
+                    && matches!(segment1.primitive, SegmentPrimitive::Line)
+                    && matches!(segment2.primitive, SegmentPrimitive::Line)
+                {
+                    match edge_straight_relation(segment1, segment2, finite_contact) {
+                        Some(EdgeStraightRelation::Overlap(interval)) => {
+                            if !extension {
+                                return overlap_error(intersections);
+                            }
+                            overlaps.push(interval);
+                        }
+                        Some(EdgeStraightRelation::Point(item)) => add_candidate(item),
+                        None => {}
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let Some(intersection) = segment_intersection(segment1, segment2) else {
-                continue;
-            };
-            let Some(intersection) = refine_intersection(segment1, segment2, intersection) else {
-                continue;
-            };
-            if intersection.overlap {
-                return Some(LineIntersectionResult {
+                let Some(intersection) = segment_intersection(segment1, segment2) else {
+                    continue;
+                };
+                let Some(intersection) = refine_intersection(segment1, segment2, intersection)
+                else {
+                    continue;
+                };
+                if intersection.overlap {
+                    return Some(LineIntersectionResult {
                     intersections,
                     error: Some(
                         "参照線同士が重なっているため、交点を一意に決められません。重ならない線を指定してください。"
                             .to_owned(),
                     ),
                 });
-            }
+                }
 
-            let item = LineIntersection {
-                x: intersection.point.x,
-                y: intersection.point.y,
-                line1_distance: intersection.line1_distance,
-                line2_distance: intersection.line2_distance,
-            };
-            add(target, item);
+                let item = LineIntersection {
+                    x: intersection.point.x,
+                    y: intersection.point.y,
+                    line1_distance: intersection.line1_distance,
+                    line2_distance: intersection.line2_distance,
+                };
+                add_candidate(item);
+            }
         }
     }
 
@@ -1840,6 +2058,7 @@ fn find_intersections(
                         y: item.y,
                     },
                     interval,
+                    true,
                 )
             }) {
                 add(&mut intersections, item);

@@ -2496,8 +2496,12 @@ not produce extra roots. Isolated extension intersections remain eligible
 and are ordered by distance along the first path, then the second path, then
 the intersection coordinates. The index is zero-based. Positive-length
 finite overlap, an unrelated extension overlap, or extension overlap without
-a finite contact is ambiguous and remains an error. The result is invariant
-under translating both paths without changing their shape. Both selected
+a finite contact is ambiguous and remains an error. Straight portions with
+a representable positive separation remain separate, including small gaps
+between overlap intervals; a root-deduplication tolerance is not a topology
+tolerance. A connected overlap is classified before deduplicating the
+remaining isolated extension roots. The result is invariant under translating
+both paths without changing their shape. Both selected
 endpoints are changed together; an invalid index or ambiguous intersection
 does not change either endpoint. This is the endpoint-mutating edge contract,
 not a change to the intersection point or cornerRadius constructions.

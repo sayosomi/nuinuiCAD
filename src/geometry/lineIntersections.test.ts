@@ -776,6 +776,70 @@ describe("#2923 edge endpoint-contact and tangent extension classification",()=>
       expect(result.intersections[0]!.y).toBeCloseTo(y!,8);
     }
   });
+  it.each([2e-10,5e-10,1e-9])("does not change parallel separation, finite overlap or finite gap into contact (%s)",delta=>{
+    for(const [x,y] of [[0,0],[116.25155969772146,-20],[-1000,1000],[1e6,-1e6]]){
+      const first=offset([[0,0],[10,0]],x!,y!);
+      const parallel=offset([[0,delta],[10,delta]],x!,y!);
+      // Inputs must still be distinct in the represented coordinates.
+      expect(parallel.start.y).not.toBe(first.start.y);
+      for(const swapped of [false,true]){
+        const run=(b:ComputedOffsetLine,extensions:boolean)=>findEdgeIntersections(swapped?b:first,swapped?first:b,extensions);
+        for(const extensions of [false,true]){
+          expect(run(parallel,extensions)).toEqual({intersections:[]});
+          expect(run(offset([[10-delta,0],[20,0]],x!,y!),extensions).error).toContain("重なって");
+        }
+        const gap=offset([[10+delta,0],[20,0]],x!,y!);
+        expect(run(gap,false)).toEqual({intersections:[]});
+        expect(run(gap,true).error).toContain("重なって");
+        const contact=run(offset([[10,0],[20,0]],x!,y!),true);
+        expect(contact.error).toBeUndefined();expect(contact.intersections).toHaveLength(1);
+        expect(contact.intersections[0]).toMatchObject({x:x!+10,y});
+      }
+    }
+  });
+  it.each([2e-10,5e-10,1e-9])("does not fabricate a finite contact outside a straight segment (%s)",delta=>{
+    const a=offset([[0,0],[10,0]],0,0),b=offset([[10+delta,-1],[10+delta,1]],0,0);
+    expect(findEdgeIntersections(a,b,false)).toEqual({intersections:[]});
+    const extended=findEdgeIntersections(a,b,true);
+    expect(extended.error).toBeUndefined();expect(extended.intersections).toHaveLength(1);
+    expect(extended.intersections[0]!.x).toBe(10+delta);
+  });
+  it.each([2e-10,5e-10,1e-9])("preserves real tiny straight separation off the axes (%s)",delta=>{
+    for(const origin of [0,1000,1e6]){
+      const a=offset([[0,0],[10,10]],origin,origin);
+      const parallel=offset([[0,delta],[10,10+delta]],origin,origin);
+      const gap=offset([[10+delta,10+delta],[20,20]],origin,origin);
+      const overlap=offset([[10-delta,10-delta],[20,20]],origin,origin);
+      // x=y for these collinear controls, so the represented endpoints
+      // retain the actual signed interval difference even far from zero.
+      for(const swapped of [false,true]){
+        const run=(b:ComputedOffsetLine,extensions:boolean)=>findEdgeIntersections(swapped?b:a,swapped?a:b,extensions);
+        expect(run(parallel,true)).toEqual({intersections:[]});
+        expect(run(overlap,false).error).toContain("重なって");
+        expect(run(gap,false)).toEqual({intersections:[]});
+        expect(run(gap,true).error).toContain("重なって");
+        const touch=run(offset([[10,10],[20,20]],origin,origin),true);
+        expect(touch.error).toBeUndefined();expect(touch.intersections).toHaveLength(1);
+      }
+    }
+  });
+  it.each([5e-8,5e-6,2e-5])("does not connect distinct overlap intervals across a geometric gap (%s)",gap=>{
+    const a=offset([[0,0],[10,0]],0,0);
+    const b=offset([[0,0],[-5,0],[-5,1],[-5-gap,1],[-5-gap,0],[-10,0],[-10,-1]],0,0);
+    expect(findEdgeIntersections(a,b,false).intersections).toHaveLength(1);
+    expect(findEdgeIntersections(a,b).error).toContain("重なって");
+    expect(findEdgeIntersections(b,a).error).toContain("重なって");
+  });
+  it.each([5e-6,2e-5])("retains isolated extension roots near suppressed overlap boundaries (%s)",gap=>{
+    const a=offset([[0,0],[2,0],[2,1],[-2,1],[-2,gap],[-3,gap]],0,0);
+    const b=offset([[0,0],[-10,0],[-10,1],[-5,1],[-5,gap],[-4,1]],0,0);
+    const result=findEdgeIntersections(a,b,true);
+    expect(result.error).toBeUndefined();
+    expect(result.intersections).toHaveLength(3);
+    expect(result.intersections.some(p=>Math.abs(p.x+10)<1e-9&&Math.abs(p.y-gap)<1e-9)).toBe(true);
+    expect(result.intersections.some(p=>Math.abs(p.x+5)<1e-9&&Math.abs(p.y-gap)<1e-9)).toBe(true);
+    expect(result.intersections.some(p=>Math.abs(p.x)<1e-9&&Math.abs(p.y)<1e-9)).toBe(true);
+  });
   it("does not cure true finite overlap or extension-only collinear overlap",()=>{
     const a=offset([[0,0],[3,4]],0,0);
     for(const coordinates of [[[1.5,2],[4.5,6]],[[6,8],[9,12]]] as Array<Array<[number,number]>>){
