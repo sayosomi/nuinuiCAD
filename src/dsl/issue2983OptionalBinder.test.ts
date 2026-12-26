@@ -345,3 +345,16 @@ it.each([false,true] as const)("#3155 collection binder declaration, whole alias
  }
  expect(planDslRenameEditsResult(query,all[2]!,"Selected")).toMatchObject({status:"ok",plan:{edits:[declarationRange,...referenceRanges].map(range=>({...range,newText:"Selected",expectedText:"N"}))}});
 });
+
+it.each(["root","example","module"] as const)("#3162 map source binds to the optional collection arm (%s)",async scope=>{
+  const body=["const Item:P[]=[P(v:90)]","const A:P[]=[P(v:3)]","const B:P[]=[P(v:11)]","const K:P[]?=if(true){B}",
+    "const C:P[]=match K {none=>A some Item=>for p in Item {P(v:p.v)}}","point Result=coordinate(x:C[0].v,y:0)"];
+  const raw=["nui 1","record P(v:number)",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+  const query=await fixture(raw);
+  expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const all=[...raw.matchAll(/\bItem\b/g)].map(row=>row.index!);
+  const declarationRange={from:all[1]!,to:all[1]!+4},referenceRanges=[{from:all[2]!,to:all[2]!+4}];
+  expect(queryDslDefinition({...query,position:all[2]!+1})?.declarationRange).toEqual(declarationRange);
+  expect(queryDslReferences({...query,position:all[2]!+1})).toMatchObject({declarationRange,referenceRanges});
+  expect(planDslRenameEditsResult(query,all[2]!+1,"Selected")).toMatchObject({status:"ok",plan:{edits:[declarationRange,...referenceRanges].map(range=>({...range,newText:"Selected",expectedText:"Item"}))}});
+});
