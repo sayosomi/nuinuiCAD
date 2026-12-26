@@ -347,7 +347,14 @@ function* evaluateOptionalMember(
   if (node.type === null || !node.target) return staticTypeNullError();
   const target = node.target;
   if (target.kind === "geometryPresence" && environment.lookupGeometryTarget) {
-    const resolved = yield* readBindingDependency(() => environment.lookupGeometryTarget!(target.target));
+    const resolved = yield* readBindingDependency(() => {
+      try{return environment.lookupGeometryTarget!(target.target);}
+      catch(error){
+        if(error instanceof GeometryMaterializationDemand)
+          throw new GeometryMaterializationDemand(error.target,error.sourceOrder,environment.lookupBinding);
+        throw error;
+      }
+    });
     return geometryPresenceEvaluation(resolved, node.type);
   }
   if (!environment.lookupOptionalMember) return staticTypeNullError();

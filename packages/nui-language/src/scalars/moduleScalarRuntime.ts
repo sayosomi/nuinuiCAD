@@ -1135,6 +1135,8 @@ const lowerScalarPropertyAst = (
       (property.target?.kind === "recordField" && !property.target.property))
   );
   const visit = (node: ModuleScalarExpressionSemantic["ast"]): ModuleScalarExpressionSemantic["ast"] => {
+    const match=semantic.references.find(ref=>ref.optionalGeometryMatch&&ref.span.start===node.span.start&&ref.span.end===node.span.end);
+    if(match)return {kind:"reference",name:match.name,nameSpan:match.nameSpan,span:match.span};
     switch (node.kind) {
       case "referenceAccess": {
         const collectionIndex = projectAuthoredCollectionIndex(node);
@@ -1505,7 +1507,8 @@ export const lowerExpression = (
   optionalRecordIteration?: {
     ownerId: ElementId;
     resolveAliasField: (target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget) => Binding | undefined;
-  }
+  },
+  capturedScalarGeometryAliases: ReadonlyMap<BindingId,ScalarExpressionResolvedGeometryTarget> = new Map()
 ): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true;
   unavailableAuthoredGuards?: readonly { start: number; end: number }[];
   unavailableAuthoredProperties?: readonly { start: number; end: number }[];
@@ -2337,7 +2340,7 @@ export const lowerExpression = (
   // receiver proven present by the selected discriminator. Preserve the
   // source binder identity in semantic metadata; use its canonical runtime
   // occurrence for reads, never resolve the authored name again.
-  const scalarGeometryMatchTargets = new Map<BindingId, ScalarExpressionResolvedGeometryTarget>();
+  const scalarGeometryMatchTargets = new Map(capturedScalarGeometryAliases);
   const matchPropertyForTarget = (
     node: Extract<TypedScalarExpression,{kind:"geometryProperty"}>,
     target: ScalarExpressionResolvedGeometryTarget
@@ -8343,7 +8346,8 @@ export const compileModuleScalarRuntime = ({
 
   const lowerGeometryInputTarget = (
     source: RuntimeGeometryInputTarget,
-    consumedByModule = false
+    consumedByModule = false,
+    captures:ReadonlyMap<BindingId,BindingId> = new Map()
   ): GeometryInputTarget | null => {
     if (source.kind === "geometryValueMapPending") {
       const loweredSource = geometryInputTargetForAlias(source.source);
@@ -8396,7 +8400,7 @@ export const compileModuleScalarRuntime = ({
               (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
               (valueId) => collectionValueIdFor(valueId, context),
               (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-              (target) => recordParameterCollectionForTargetContext(target, context)
+              (target) => recordParameterCollectionForTargetContext(target, context),undefined,captures
             ).expression
           : lowerExpression(
               source.index,
@@ -8406,7 +8410,7 @@ export const compileModuleScalarRuntime = ({
               rootCollectionLengthFor,
               resolvedGeometryBuiltinForRoot,
               (valueId) => collectionValueIdFor(valueId, null),
-              (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder
+              (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,undefined,undefined,captures
             ).expression
         : null;
       return {
@@ -8434,7 +8438,7 @@ export const compileModuleScalarRuntime = ({
           (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
           (valueId) => collectionValueIdFor(valueId, context),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, context)
+          (target) => recordParameterCollectionForTargetContext(target, context),undefined,captures
         )
       : lowerExpression(
           source.target.index,
@@ -8445,7 +8449,7 @@ export const compileModuleScalarRuntime = ({
           resolvedGeometryBuiltinForRoot,
           (valueId) => collectionValueIdFor(valueId, null),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, null)
+          (target) => recordParameterCollectionForTargetContext(target, null),undefined,captures
         );
     const members = source.members.flatMap((member) => {
       const lowered = geometryInputTargetForAlias(member);
@@ -8471,7 +8475,8 @@ export const compileModuleScalarRuntime = ({
     source: RuntimeGeometryInputTarget,
     context: InstanceContext | undefined,
     executionPosition: number,
-    geometryType: ModuleGeometryInterfaceType
+    geometryType: ModuleGeometryInterfaceType,
+    captures:ReadonlyMap<BindingId,BindingId> = new Map()
   ): GeometryValueProgramTarget | undefined => {
     if (source.kind === "geometryValueMapPending") {
       if (!isModuleGeometryInterfaceAssignable(source.geometryType, geometryType)) return undefined;
@@ -8485,7 +8490,7 @@ export const compileModuleScalarRuntime = ({
         ...(source.stagePath ? { stagePath: source.stagePath } : {})
       };
     }
-    const lowered = lowerGeometryInputTarget(source, context !== undefined);
+    const lowered = lowerGeometryInputTarget(source, context !== undefined,captures);
     if (!lowered) return undefined;
     if (lowered.kind === "collectionIndex") {
       return { kind: "geometryInputTarget", target: lowered, geometryType };
@@ -8646,7 +8651,24 @@ export const compileModuleScalarRuntime = ({
   const geometryValueProgramEntries: GeometryValueProgramEntry[] = [];
   const geometryCarryNextPrograms = new Map<string, GeometryValueProgramNode>();
 
+  const scalarMatchAliasReference = (reference:import("../dsl/moduleSemanticTypes").ModuleGeometryReferenceSemantic,captures:ReadonlyMap<BindingId,BindingId>,seen=new Set<string>()):typeof reference => {
+    const target=reference.target;
+    if(target?.kind!=="geometryValueForBinder"||captures.has(target.binderId)||!target.matchSource||seen.has(target.binderId))return reference;
+    seen.add(target.binderId);
+    const source=scalarMatchAliasReference(target.matchSource,captures,seen);
+    if(!source.target)return reference;
+    return {...source,target:{...source.target,...(target.pointKey?{pointKey:target.pointKey}:{}),...(target.stagePath?{stagePath:target.stagePath}:{})}};
+  };
   const lowerGeometryValueScalar = (semantic: ModuleScalarExpressionSemantic, context?: InstanceContext, captures: ReadonlyMap<BindingId, BindingId> = new Map()) => {
+    const scalarGeometryAliases = new Map<BindingId,ScalarExpressionResolvedGeometryTarget>();
+    for(const occurrence of [...semantic.geometryProperties,...semantic.geometryBuiltinArguments.map(arg=>arg.reference)]){
+      const target=occurrence.target;
+      if(target?.kind!=="geometryValueForBinder"||captures.has(target.binderId)||!target.matchSource)continue;
+      const source=scalarMatchAliasReference(target.matchSource,captures);
+      const request:ResolvedGeometryOperandRequest={kind:"geometryMatch",reference:source,expectedGeometryType:target.sourceElementType,span:source.span};
+      const lowered=context?resolvedGeometryBuiltinForContext(request,context):resolvedGeometryBuiltinForRoot(request);
+      if(lowered)scalarGeometryAliases.set(target.binderId,lowered);
+    }
     appendGeometryRecordFieldProjection?.(semantic, context ?? null);
     // The immutable constructor already owns the exact semantic input
     // reference. Join that receipt to the same private document slot used
@@ -8674,7 +8696,7 @@ export const compileModuleScalarRuntime = ({
           (valueId) => collectionValueIdFor(valueId, context),
           (sourceOrder) => sourceOrder >= 0 ? runtimeEventPositionForValue(context.path, sourceOrder) : sourceOrder,
           (target) => recordParameterCollectionForTargetContext(target, context), undefined, captures,
-          target=>contextOptionalGeometryParameterAbsent(context,target)
+          target=>contextOptionalGeometryParameterAbsent(context,target),undefined,undefined,scalarGeometryAliases
         )
       : lowerExpression(
           semantic,
@@ -8685,7 +8707,7 @@ export const compileModuleScalarRuntime = ({
           resolvedGeometryBuiltinForRoot,
           (valueId) => collectionValueIdFor(valueId, null),
           (sourceOrder) => sourceOrder >= 0 ? runtimeEventPositionForValue([], sourceOrder) : sourceOrder,
-          undefined,rootInputs,captures
+          undefined,rootInputs,captures,undefined,undefined,undefined,scalarGeometryAliases
         );
     return lowered.expression;
   };
@@ -8704,6 +8726,8 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (reference.target?.kind === "geometryValueForBinder") {
+      const alias=scalarMatchAliasReference(reference,captures);
+      if(alias!==reference)return lowerGeometryValuePoint(alias,context,executionPosition,captures);
       const binderId = captures.get(reference.target.binderId) ?? geometryBinderIdForContext(reference.target, context);
       if (!binderId) return undefined;
       return {
@@ -8728,13 +8752,13 @@ export const compileModuleScalarRuntime = ({
           : null);
       if (!indexed) return undefined;
       if ("mode" in indexed) return lowerGeometryValueAnchor(indexed, executionPosition);
-      const target = geometryValueProgramTargetForInput(indexed, context, executionPosition, "point");
+      const target = geometryValueProgramTargetForInput(indexed, context, executionPosition, "point",captures);
       return target ? { kind: "target", target } : undefined;
     }
     const stagePath = "stagePath" in reference.target ? reference.target.stagePath : undefined;
     if (reference.target.kind === "recordFieldValue") {
       const input = moduleGeometryRuntime.resolveInputTarget?.(reference.target, path);
-      const selected = input ? geometryValueProgramTargetForInput(input, context, executionPosition, "point") : null;
+      const selected = input ? geometryValueProgramTargetForInput(input, context, executionPosition, "point",captures) : null;
       if (selected) return { kind: "target", target: selected };
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(reference.target, path, "point");
@@ -8827,6 +8851,8 @@ export const compileModuleScalarRuntime = ({
     const target = reference.target;
     const declaredInterfaceType = geometryInterfaceTypeForReference(reference, context) ?? reference.expectedGeometryKind;
     if (reference.target?.kind === "geometryValueForBinder") {
+      const alias=scalarMatchAliasReference(reference,captures);
+      if(alias!==reference)return lowerGeometryValuePath(alias,context,executionPosition,captures);
       const binderId = captures.get(reference.target.binderId) ?? geometryBinderIdForContext(reference.target, context);
       if (!binderId) return undefined;
       return {
@@ -8850,13 +8876,13 @@ export const compileModuleScalarRuntime = ({
           ? { kind: "collectionIndex" as const, target, members: [], currentPath: path }
           : null);
       if (!indexed) return undefined;
-      const indexedProgramTarget = geometryValueProgramTargetForInput(indexed, context, executionPosition, declaredInterfaceType);
+      const indexedProgramTarget = geometryValueProgramTargetForInput(indexed, context, executionPosition, declaredInterfaceType,captures);
       return indexedProgramTarget ? { kind: "target", target: indexedProgramTarget } : undefined;
     }
     const stagePath = "stagePath" in target ? target.stagePath : undefined;
     if (target.kind === "recordFieldValue") {
       const input = moduleGeometryRuntime.resolveInputTarget?.(target, path);
-      const selected = input ? geometryValueProgramTargetForInput(input, context, executionPosition, declaredInterfaceType) : null;
+      const selected = input ? geometryValueProgramTargetForInput(input, context, executionPosition, declaredInterfaceType,captures) : null;
       if (selected) return { kind: "target", target: selected };
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(target, path, declaredInterfaceType);
@@ -9173,7 +9199,9 @@ export const compileModuleScalarRuntime = ({
     const path = context?.path ?? [];
     const executionPosition = runtimeEventPositionForValue(path, value.statementIndex);
     if (value.valueExpression) {
-      const expression = lowerGeometryValueExpression(value, value.valueExpression, context, executionPosition, captures);
+      const inlineCaptures=value.inlineMatchCapturedBindings?.map(id=>[id,value.inlineMatchCaptureGeometryOwner
+        ?moduleCollectionBinderIdFor([...path,value.inlineMatchCaptureGeometryOwner],id):id] as const)??[];
+      const expression = lowerGeometryValueExpression(value, value.valueExpression, context, executionPosition, inlineCaptures.length?new Map([...captures,...inlineCaptures]):captures);
       if (!expression) return undefined;
       if (emit) {
         geometryValueProgramEntries.push({
@@ -9183,7 +9211,8 @@ export const compileModuleScalarRuntime = ({
           occurrence: { sourceStatementId: value.statementId, instancePath: [...path] },
           sourceExecutionPosition: executionPosition,
           executionPosition,
-          construction: expression
+          construction: expression,
+          ...(value.inlineMatchScrutinee ? {lazy:true as const, inlineCaptureBindingIds: inlineCaptures.map(([,id])=>id)}: {})
         });
       }
       return expression;

@@ -2824,7 +2824,7 @@ fn execute_transformation_invocation_observed(
                 && entries
                     .iter()
                     .all(ValidatedNumericBinding::is_binding_free_direct_path_distance);
-            let empty_resolver = geometry_value_runtime::EmptyBindingResolver;
+            let empty_resolver = geometry_value_runtime::EmptyBindingResolver::default();
             // This binding-free expression needs geometry stages, not a
             // canonical scalar-program resolver.
             let resolver = scalar_binding_resolver.or_else(|| {
@@ -4625,6 +4625,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             })
     });
     let mut conditional_branch_selections = HashMap::<String, String>::new();
+    let mut controller_evaluations = HashMap::<String, ScalarEvaluation>::new();
     let mut module_demand_execution = conditional_dependency_graph
         .as_ref()
         .and_then(|graph| graph.module_demand())
@@ -4828,7 +4829,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         effective_drawing_modifier_resolution_by_runtime(&state.effective_style);
 
     let mut evaluated_geometry_value_entries = vec![false; geometry_value_program.len()];
-    let empty_geometry_value_resolver = geometry_value_runtime::EmptyBindingResolver;
+    let empty_geometry_value_resolver = geometry_value_runtime::EmptyBindingResolver::default();
     let geometry_value_index_by_endpoint_id = geometry_value_program
         .iter()
         .enumerate()
@@ -5798,6 +5799,15 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     {
                         continue;
                     }
+                    let Some(lexical_bindings) = graph.controller_lexical_bindings(
+                        &candidate,
+                        &conditional_branch_selections,
+                        &controller_evaluations,
+                        controller_entry
+                            .and_then(|(_, entry)| entry.inline_capture_binding_ids.as_deref()),
+                    ) else {
+                        continue;
+                    };
                     let branch = if candidate.controller_kind.as_deref()
                         == Some("geometry-value-coalesce")
                     {
@@ -5813,8 +5823,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             continue;
                         };
                         let Some(left_selected) =
-                            geometry_value_runtime::evaluate_geometry_value_coalesce_left_at_path(
-                                entry, &path, resolver, &mut state,
+                            scalar_expression_runtime::with_lexical_geometry_bindings(
+                                &mut state,
+                                lexical_bindings,
+                                |state| {
+                                    geometry_value_runtime::evaluate_geometry_value_coalesce_left_at_path(entry,&path,resolver,state)
+                                },
                             )
                         else {
                             continue;
@@ -5838,24 +5852,41 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             ) else {
                                 continue;
                             };
-                            let Some(value)=geometry_value_runtime::evaluate_geometry_value_scalar_controller_at_path(entry,&path,resolver,&mut state) else {continue;};
+                            let Some(value) =
+                                scalar_expression_runtime::with_lexical_geometry_bindings(
+                                    &mut state,
+                                    lexical_bindings,
+                                    |state| {
+                                        geometry_value_runtime::evaluate_geometry_value_scalar_controller_at_path(entry,&path,resolver,state)
+                                    },
+                                )
+                            else {
+                                continue;
+                            };
                             value
                         } else {
                             let Some(expression) = candidate.expression else {
                                 continue;
                             };
-                            evaluate_scalar_expression_with_document_resolver(
-                                expression, resolver, &state,
+                            scalar_expression_runtime::with_lexical_geometry_bindings(
+                                &mut state,
+                                lexical_bindings,
+                                |state| {
+                                    scalar_expression_runtime::evaluate_document_typed_expression_with_geometry_demands(
+                                    expression, resolver, state, Some(f64::INFINITY), None,
+                                )
+                                },
                             )
                         };
-                        let ScalarEvaluation::Ok { value, r#type } = evaluation else {
+                        let ScalarEvaluation::Ok { value, r#type } = &evaluation else {
                             continue;
                         };
                         let branches = candidate.branches.iter().cloned().collect::<HashSet<_>>();
-                        let Some(branch) = branch_for_controller_value(&value, &r#type, &branches)
+                        let Some(branch) = branch_for_controller_value(value, r#type, &branches)
                         else {
                             continue;
                         };
+                        controller_evaluations.insert(candidate.controller_id.clone(), evaluation);
                         branch
                     };
                     conditional_branch_selections.insert(candidate.controller_id, branch);

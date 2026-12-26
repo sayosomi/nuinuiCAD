@@ -35,9 +35,29 @@ use super::types::{
     GeometryValueEvaluationError, GeometryValueOccurrence,
 };
 
-pub(crate) struct EmptyBindingResolver;
+#[derive(Default)]
+pub(crate) struct EmptyBindingResolver {
+    geometry_requests: super::scalars::geometry_builtin_runtime::GeometryMaterializationRequests,
+}
 
 impl ScalarDocumentBindingResolver for EmptyBindingResolver {
+    fn defer_geometry_materialization(
+        &self,
+        demand: super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand,
+    ) {
+        self.geometry_requests.request(demand);
+    }
+    fn has_geometry_materialization_demand(&self) -> bool {
+        self.geometry_requests.is_pending()
+    }
+    fn take_geometry_materialization_demand(
+        &self,
+    ) -> Option<super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand> {
+        self.geometry_requests.take()
+    }
+    fn refresh_geometry_materialization_occurrence(&self, occurrence: &GeometryValueOccurrence) {
+        self.geometry_requests.refresh_frame_occurrence(occurrence);
+    }
     fn resolve_binding(&self, binding_id: &str, _state: &EvaluationState) -> ScalarEvaluation {
         ScalarEvaluation::Error {
             r#type: ScalarType::Number,
@@ -261,6 +281,7 @@ pub(crate) struct GeometryValueProgramEntry {
     pub(crate) source_execution_position: f64,
     pub(crate) execution_position: f64,
     pub(crate) lazy: bool,
+    pub(crate) inline_capture_binding_ids: Option<Vec<String>>,
     pub(crate) frame_owner_ids: Vec<String>,
     pub(crate) construction: GeometryValueConstruction,
 }
@@ -594,6 +615,24 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
         .get("lazy")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let inline_capture_binding_ids = entry_object
+        .get("inlineCaptureBindingIds")
+        .map(|ids| {
+            if !lazy {
+                return Err("inline geometry operand must be lazy");
+            }
+            ids.as_array()
+                .ok_or("inlineCaptureBindingIds must be an array")?
+                .iter()
+                .map(|id| {
+                    id.as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                        .ok_or("inline capture id must be nonempty")
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
     let frame_owner_ids = entry_object
         .get("frameOwnerIds")
         .map(|owners| {
@@ -1319,6 +1358,7 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
         source_execution_position,
         execution_position,
         lazy,
+        inline_capture_binding_ids,
         frame_owner_ids,
         construction,
     })
@@ -2680,7 +2720,7 @@ fn with_geometry_value_match_arm<T>(
     run: impl FnOnce(&GeometryValueMatchArm, &mut EvaluationState) -> Option<T>,
 ) -> Option<T> {
     let selected =
-        match evaluate_document_typed_expression(scrutinee, resolver, state, Some(source_order)) {
+        match super::scalar_expression_runtime::evaluate_document_typed_expression_with_geometry_demands(scrutinee,resolver,state,Some(source_order),None) {
             ScalarEvaluation::Ok { r#type, value } => match (r#type, value) {
                 (ScalarType::Choice { .. }, ScalarValue::Choice { value, .. }) => {
                     Some((value, None))
@@ -2861,11 +2901,12 @@ pub(crate) fn evaluate_geometry_value_scalar_controller_at_path(
                 GeometryValueConstruction::Match { scrutinee, .. } => scrutinee,
                 _ => return None,
             };
-            Some(evaluate_document_typed_expression(
+            Some(evaluate_document_typed_expression_with_geometry_demands(
                 expression,
                 resolver,
                 state,
                 Some(entry.source_execution_position),
+                None,
             ))
         },
     )

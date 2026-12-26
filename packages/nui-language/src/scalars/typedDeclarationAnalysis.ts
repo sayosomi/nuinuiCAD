@@ -173,7 +173,7 @@ type StaticNameReference = NonNullable<Extract<ScalarExpressionAst, { kind: "str
 // it the source reference only after Module semantics proved this exact slot.
 export const projectAuthoredInitializerAccesses = (
   ast: ScalarExpressionAst,
-  members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined,
+  members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan; optionalGeometryMatch?:unknown }> | undefined,
   ordinaryMembers: ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined,
   publicCollections: ReadonlyMap<number, number> | undefined,
   resolvesLocalOrdinaryMember?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => boolean,
@@ -182,6 +182,9 @@ export const projectAuthoredInitializerAccesses = (
 ): ScalarExpressionAst => {
   const localBinders = new Set<string>();
   const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
+    const match=members?.get(node.span.start);
+    if(match?.optionalGeometryMatch&&match.span.end===node.span.end)
+      return {kind:"reference",name:match.name,nameSpan:match.nameSpan,span:match.span};
     switch (node.kind) {
       case "referenceAccess": {
         const collectionIndex = projectAuthoredCollectionIndex(node) ??
@@ -395,9 +398,9 @@ export const collectionIndexResolutionsFor = (
             targetSourceOrder: local.targetSourceOrder,
             type: scalarExpressionTypeOfDslValueType(local.valueType.elementType)
           }
-        : resolver?.({ statementIndex, node, collectionMatchBinders: localCollectionBinders });
+        : boundNames.has(node.name)?undefined:resolver?.({ statementIndex, node, collectionMatchBinders: localCollectionBinders });
       if (resolution) resolutions.set(node.span.start, resolution);
-      visit(node.index);
+      visit(node.index,boundNames);
       return;
     }
     if (node.kind === "recordFieldCollectionIndex") {
@@ -488,7 +491,7 @@ export const referenceResolutionsForAst = (
     if (node.kind === "collectionIndex") {
       const resolved = collectionResolutions.get(node.span.start);
       if (resolved) output.push(resolved);
-      else output.push(ordinary[cursor++]!);
+      else if(!boundNames.has(node.name))output.push(ordinary[cursor++]!);
       visit(node.index, boundNames);
       return;
     }
@@ -845,7 +848,7 @@ export const analyzeTypedDeclarations = ({
   additionalRecordFieldCollectionIndexResolver?: RecordFieldCollectionIndexResolver;
   additionalOptionalCollectionMatchResolver?: OptionalCollectionMatchResolver;
   guardedInitializerMembers?: (statementIndex: number) => ReadonlyMap<number, ScalarExpressionResolvedOptionalMember> | undefined;
-  authoredScalarMembers?: (statementIndex: number) => ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined;
+  authoredScalarMembers?: (statementIndex: number) => ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan; optionalGeometryMatch?:unknown }> | undefined;
   authoredOrdinaryMembers?: (statementIndex: number) => ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined;
   authoredPublicCollections?: (statementIndex: number) => ReadonlyMap<number, number> | undefined;
   authoredStaticNames?: (statementIndex: number) => readonly import("../dsl/moduleSemanticTypes").ModuleStaticNameReference[] | undefined;

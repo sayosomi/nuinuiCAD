@@ -222,6 +222,8 @@ pub(crate) struct SelectedGeneratedOccurrence {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawConditionalDependencyEdge {
+    #[serde(default)]
+    kind: String,
     from: RawConditionalDependencyEndpoint,
     to: RawConditionalDependencyEndpoint,
     #[serde(default)]
@@ -283,6 +285,7 @@ struct RawConditionalDependencyGuard {
 
 #[derive(Debug)]
 struct ConditionalDependencyEdge {
+    kind: String,
     from: ConditionalDependencyEndpoint,
     to: ConditionalDependencyEndpoint,
     span: Option<(usize, usize)>,
@@ -376,6 +379,7 @@ pub(crate) struct ConditionalDependencyControllerCandidate<'a> {
     pub(crate) expression: Option<&'a TypedScalarExpression>,
     pub(crate) branches: Vec<String>,
     pub(crate) prerequisite_endpoint_ids: Vec<String>,
+    lexical_guards: &'a [ConditionalDependencyGuard],
 }
 
 struct DependencyReadinessContext<'a> {
@@ -563,6 +567,7 @@ pub(crate) fn decode_conditional_dependency_graph(
                 requirements:decode_module_demand_requirements(request.requirements,&source,&mut demand_indices)?})
         }).collect::<Result<Vec<_>,String>>()?;
         edges.push(ConditionalDependencyEdge {
+            kind: raw_edge.kind,
             from: ConditionalDependencyEndpoint {
                 kind: raw_edge.from.kind,
                 id: raw_edge.from.id,
@@ -2026,6 +2031,7 @@ impl ConditionalDependencyGraph {
                         expression,
                         branches: Vec::new(),
                         prerequisite_endpoint_ids: Vec::new(),
+                        lexical_guards: prefix,
                     });
                 // Module atomicity forwards this activation to consumers.
                 // Their prerequisites must not become the producer's own
@@ -2063,6 +2069,80 @@ impl ConditionalDependencyGraph {
             CONTROLLER_CANDIDATE_NONEMPTY_RESULTS.with(|count| count.set(count.get() + 1));
         }
         candidates.into_values().collect()
+    }
+
+    fn bindings_for_lexical_guards(
+        guards: &[ConditionalDependencyGuard],
+        selections: &HashMap<String, String>,
+        evaluations: &HashMap<String, ScalarEvaluation>,
+    ) -> Option<HashMap<String, ScalarEvaluation>> {
+        let mut locals = HashMap::new();
+        for guard in guards {
+            if !activation_path_is_active(std::slice::from_ref(guard), selections) {
+                return None;
+            }
+            let Some(id) = guard.controller_binder_id.as_ref() else {
+                continue;
+            };
+            let Some(ScalarEvaluation::Ok {
+                r#type: ScalarType::Optional { value_type },
+                value,
+            }) = evaluations.get(&guard.controller_id)
+            else {
+                return None;
+            };
+            if matches!(value, ScalarValue::None) {
+                return None;
+            }
+            locals.insert(
+                id.clone(),
+                ScalarEvaluation::Ok {
+                    r#type: value_type.as_ref().clone(),
+                    value: value.clone(),
+                },
+            );
+        }
+        Some(locals)
+    }
+
+    pub(crate) fn controller_lexical_bindings(
+        &self,
+        candidate: &ConditionalDependencyControllerCandidate<'_>,
+        selections: &HashMap<String, String>,
+        evaluations: &HashMap<String, ScalarEvaluation>,
+        inline_captures: Option<&[String]>,
+    ) -> Option<HashMap<String, ScalarEvaluation>> {
+        let mut locals =
+            Self::bindings_for_lexical_guards(candidate.lexical_guards, selections, evaluations)?;
+        if let Some(captures) = inline_captures {
+            let mut active = self
+                .edges
+                .iter()
+                .filter(|edge| {
+                    endpoint_key(&edge.to) == candidate.source_endpoint_id
+                        && edge.from.kind != "module-occurrence"
+                        && edge.kind == "geometry"
+                })
+                .filter_map(|edge| {
+                    let guards = edge
+                        .activation
+                        .as_ref()
+                        .map(|a| a.guards.as_slice())
+                        .unwrap_or_default();
+                    let locals =
+                        Self::bindings_for_lexical_guards(guards, selections, evaluations)?;
+                    captures
+                        .iter()
+                        .all(|id| locals.contains_key(id))
+                        .then_some(locals)
+                });
+            let captured = active.next()?;
+            if active.next().is_some() {
+                return None;
+            }
+            locals.extend(captured);
+        }
+        Some(locals)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3428,6 +3508,7 @@ mod tests {
         let graph = ConditionalDependencyGraph::from_edges(vec![
             required_edge(endpoint("element", "a", "A"), endpoint("element", "b", "B")),
             ConditionalDependencyEdge {
+                kind: "geometry".to_owned(),
                 module_completion: None,
                 demand_index_alternatives: None,
                 generated_occurrence_demands: Vec::new(),
@@ -3762,6 +3843,7 @@ mod tests {
         to: ConditionalDependencyEndpoint,
     ) -> ConditionalDependencyEdge {
         ConditionalDependencyEdge {
+            kind: "geometry".to_owned(),
             module_completion: None,
             demand_index_alternatives: None,
             generated_occurrence_demands: Vec::new(),
@@ -3786,6 +3868,7 @@ mod tests {
         span: (usize, usize),
     ) -> ConditionalDependencyEdge {
         ConditionalDependencyEdge {
+            kind: "geometry".to_owned(),
             module_completion: None,
             demand_index_alternatives: None,
             generated_occurrence_demands: Vec::new(),
@@ -3966,6 +4049,7 @@ mod tests {
         let make_conditional_edge =
             |from_id: &str, to_id: &str, guards: Vec<ConditionalDependencyGuard>| {
                 ConditionalDependencyEdge {
+                    kind: "geometry".to_owned(),
                     module_completion: None,
                     demand_index_alternatives: None,
                     generated_occurrence_demands: Vec::new(),
@@ -4357,6 +4441,7 @@ mod tests {
     #[test]
     fn forwarded_activation_keeps_controller_prerequisites_at_its_producer() {
         let conditional = |from| ConditionalDependencyEdge {
+            kind: "geometry".to_owned(),
             module_completion: None,
             demand_index_alternatives: None,
             generated_occurrence_demands: Vec::new(),
@@ -4423,6 +4508,7 @@ mod tests {
                 (30, 37),
             ),
             ConditionalDependencyEdge {
+                kind: "geometry".to_owned(),
                 module_completion: None,
                 demand_index_alternatives: None,
                 generated_occurrence_demands: Vec::new(),
@@ -4641,6 +4727,7 @@ mod tests {
 
         let conditional_graph =
             ConditionalDependencyGraph::from_edges(vec![ConditionalDependencyEdge {
+                kind: "geometry".to_owned(),
                 module_completion: None,
                 demand_index_alternatives: None,
                 generated_occurrence_demands: Vec::new(),

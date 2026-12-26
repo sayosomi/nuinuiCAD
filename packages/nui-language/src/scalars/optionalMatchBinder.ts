@@ -13,6 +13,8 @@ import { inheritedCallLocalArgument,type TypedScalarExpression,type ScalarExpres
  * the authored identity or parsed to recover source coordinates. */
 export type AuthoredOptionalMatchBinding = {
   name:string;
+  /** Authored lexical join key; never used as the persisted Source identity. */
+  binderId?:string;
   declarationSpan:DslSpan;
   bodySpan:DslSpan;
   referenceSpans:readonly DslSpan[];
@@ -61,7 +63,7 @@ export const authoredOptionalMatchBindings = (
         visit(node.scrutinee);
         for(const arm of node.arms){
           if(!arm.binder||!arm.binderId||!arm.binderSpan){visit(arm.expression);continue;}
-          const owner={name:arm.binder,declarationSpan:arm.binderSpan,bodySpan:arm.expression.span,referenceSpans:[] as DslSpan[]};
+          const owner={name:arm.binder,binderId:arm.binderId,declarationSpan:arm.binderSpan,bodySpan:arm.expression.span,referenceSpans:[] as DslSpan[]};
           sites.push(owner);
           const previous=active.get(arm.binderId);
           active.set(arm.binderId,owner);

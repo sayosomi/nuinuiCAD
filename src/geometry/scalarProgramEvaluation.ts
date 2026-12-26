@@ -836,6 +836,10 @@ export const resolveDocumentGeometryTarget = (
     geometry.actualReads?.read(`geometry-value:${key}`);
     const entry = geometry.computedGeometryValues?.get(key);
     if (!entry) {
+      if(geometry.lazyGeometryValueOccurrences?.has(key)&&!geometry.explicitNoneGeometryValues?.has(key)&&
+        !geometry.attemptedGeometryValueOccurrences?.has(key)&&!geometry.geometryValueErrors?.some(error=>geometryValueOccurrenceKey(error.occurrence)===key))
+        throw new GeometryMaterializationDemand({kind:"geometryValue",occurrence:target.occurrence,geometryType:target.geometryType,
+          ...(target.pointKey?{pointKey:target.pointKey}:{}),...(target.stagePath?{stagePath:target.stagePath}:{})},sourceOrder);
       // Only explicit absence is a successful optional read. Ordinary builtin
       // lookup retains its unavailable diagnostic for not-yet-evaluated values.
       return geometry.explicitNoneGeometryValues && !geometry.explicitNoneGeometryValues.has(key)

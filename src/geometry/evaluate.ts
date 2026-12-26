@@ -600,6 +600,22 @@ export const evaluateElements = (
   ): number | undefined => currentPosition;
   let endpointIsReady: (endpointId: string, visiting?: Set<string>) => boolean = () => false;
   const conditionalBranchSelections = new Map<string, string>();
+  // Values of selected scalar controllers are scoped by the compiler's
+  // complete controller identity, not by a binder name or source offset.
+  const controllerEvaluations = new Map<string, ScalarEvaluation>();
+  const lexicalControllerBindings = (guards:readonly import("@nuinuicad/nui-language").TypedDependencyActivationGuard[]) => {
+    const locals = new Map<BindingId,ScalarEvaluation>();
+    for(const guard of guards){
+      if(guard.staticSelection==="unselected" || (guard.staticSelection!=="selected"&&conditionalBranchSelections.get(guard.controllerId)!==guard.branch))return undefined;
+      if(!guard.controllerBinderId)continue;
+      const selected=controllerEvaluations.get(guard.controllerId);
+      if(selected?.status!=="ok"||selected.type.kind!=="optional"||selected.value.kind==="none")return undefined;
+      const type=scalarTypeOfDslValueType(selected.type.valueType);
+      if(!type)return undefined;
+      locals.set(guard.controllerBinderId,{status:"ok",type,value:selected.value});
+    }
+    return locals;
+  };
   const graphEdgeIsActive = (edge: NonNullable<TypedDependencyGraph>["edges"][number]): boolean => {
     if(moduleDemand&&!moduleDemand.allowsEdge(edge))return false;
     if (edge.requiredness !== "conditional" || !edge.activation) return true;
@@ -5515,7 +5531,23 @@ export const evaluateElements = (
           }, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId);
         }
         if (candidate.prerequisiteEndpointIds.some(id=>!endpointIsReady(id))) continue;
+        const ownLocals=lexicalControllerBindings(candidate.lexicalGuards??[]);
+        if(!ownLocals)continue;
+        let inlineLocals: ReadonlyMap<BindingId,ScalarEvaluation>|undefined;
+        if(entry?.inlineCaptureBindingIds!==undefined){
+          // Presence is the unique authored consumer edge for an inline
+          // operand; the derived property uses a later arm guard.
+          const ownerEdges=options.typedDependencyGraph.edges.filter(edge=>edge.kind==="geometry"&&
+            typedDependencyEndpointId(edge.to)===candidate.sourceEndpointId&&edge.from.kind!=="module-occurrence");
+          const active=ownerEdges.flatMap(edge=>{
+            const locals=lexicalControllerBindings(edge.activation?.guards??[]);
+            return locals&&entry.inlineCaptureBindingIds!.every(id=>locals.has(id))?[locals]:[];
+          });
+          if(active.length!==1)continue;
+          inlineLocals=active[0];
+        }
         let branch:string|undefined;
+        let controllerEvaluation:ScalarEvaluation|undefined;
         if(entry){
           const key=geometryValueOccurrenceKey(entry.occurrence);
           const prefix=`${candidate.sourceEndpointId}\u0000${key}\u0000geometry-value:${key}:controller:`;
@@ -5527,7 +5559,9 @@ export const evaluateElements = (
               path=parsed;
             }catch{continue;}
             const sourceOrder=entry.sourceExecutionPosition??entry.executionPosition;
-            branch=withGeometryValueControllerNode(entry.construction,path,sourceOrder,node=>{
+            const previousLookup=activeGeometryValueBindingLookup;
+            if(inlineLocals){const fallback=geometryValueBindingLookup();activeGeometryValueBindingLookup=id=>inlineLocals.get(id)??fallback(id);}
+            try{branch=withGeometryValueControllerNode(entry.construction,path,sourceOrder,node=>{
               if(node.kind==="coalesce"){
                 if(node.left.kind==="reference"&&node.left.target.kind==="geometryValueForBinder"&&!activeGeometryMembersByBinderId.has(node.left.target.binderId))return undefined;
                 evaluateGeometryValueEntry({...entry,construction:node.left});
@@ -5537,22 +5571,26 @@ export const evaluateElements = (
               }
               if(node.kind!=="if"&&node.kind!=="match")return undefined;
               const evaluation=evaluateOccurrenceIndexForEvaluation(node.kind==="if"?node.condition:node.scrutinee,sourceOrder,geometryValueBindingLookup());
+              controllerEvaluation=evaluation;
               return evaluation.status==="ok"?typedDependencyScalarControllerBranch(evaluation,candidate.branches):undefined;
-            });
+            });}finally{activeGeometryValueBindingLookup=previousLookup;}
           }
         }
         if(!branch&&candidate.kind!=="geometry-value-coalesce"&&candidate.expression&&
           !candidate.controllerId.includes(":controller:")){
+          const lookupBinding=(id:BindingId)=>ownLocals.get(id)??controllerBindingLookup(id);
           const evaluation=evaluateTypedExpression(candidate.expression,{
-            lookupBinding:controllerBindingLookup,
+            lookupBinding,
             lookupGeometryProperty:reference=>resolveGeometryPropertyForEvaluation(reference,Number.POSITIVE_INFINITY),
-            lookupGeometryTarget:target=>resolveGeometryTargetForEvaluation(target,Number.POSITIVE_INFINITY,controllerBindingLookup),
+            lookupGeometryTarget:target=>resolveGeometryTargetForEvaluation(target,Number.POSITIVE_INFINITY,lookupBinding),
             ...collectionLookupsForEvaluation(Number.POSITIVE_INFINITY)
           });
+          controllerEvaluation=evaluation;
           if(evaluation.status==="ok")branch=typedDependencyScalarControllerBranch(evaluation,candidate.branches);
         }
         if (!branch) continue;
         conditionalBranchSelections.set(candidate.controllerId, branch);
+        if(controllerEvaluation)controllerEvaluations.set(candidate.controllerId,controllerEvaluation);
         refreshModuleDemand();
         changed = true;
         nonStyleActivated ||= !candidate.sourceEndpointId.startsWith("style-property:");
