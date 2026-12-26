@@ -573,3 +573,30 @@ point Marker=coordinate(x:A.out[0]#x,y:value)`;
   await rename(texts,edits,[...edits],undefined,{requestedName:"published",selected:edits});
   await evaluate(texts,[{name:"Marker",x:13,y:99}],edits);
 },20000);
+
+it.each(["point","line","path"].flatMap(type=>["none","geometry"].map(value=>({type,value}))))(
+  "#3103 registered optional geometry literal member ($type, $value)",async({type,value})=>{
+    const lib=`nui 1
+export module Relay(input:${type}?[]) {
+  const Alias:${type}?[]=input
+  export {out:Alias}
+}`;
+    const primitive=type==="point"?"point Shape=coordinate(x:13,y:0)":"line Shape=segment(start:(0,0),end:(13,0))";
+    const root=`nui 1
+import "./lib.nui" as lib
+${primitive}
+namespace N {
+  const maybe:${type}?=${value==="none"?"none":"Shape"}
+}
+instance A=lib::Relay(input:[::N::maybe])
+instance B=lib::Relay(input:[::N::maybe])
+point Marker=coordinate(x:A.out.length,y:B.out.length)`;
+    const edits=[
+      occurrence("root.nui",root,"const maybe:","maybe","renamed"),
+      occurrence("root.nui",root,"A=lib::Relay(input:[::N::maybe])","maybe","renamed"),
+      occurrence("root.nui",root,"B=lib::Relay(input:[::N::maybe])","maybe","renamed")
+    ];
+    const texts={"root.nui":root,"lib.nui":lib};
+    await rename(texts,edits,edits,undefined,{requestedName:"renamed",selected:edits,undoRedo:true});
+    await evaluate(texts,[{name:"Marker",x:1,y:1}],edits);
+  },20000);
