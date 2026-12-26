@@ -235,6 +235,33 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
     expect(compileCurrent(transformed,"3103-two-args",authored?true:undefined).diagnostics).toEqual([]);
   });
 
+  it.each([false,true].flatMap(authored=>["root","two","forward"].map(kind=>({authored,kind}))))(
+    "#3103 captures both shorthand caller values and distinct callee labels ($kind, authored=$authored)",({authored,kind})=>{
+      const source=kind==="forward"?[
+        "nui 1","module M(lines:line[]) {","}","module Outer(lines:line[]) {","  instance Source=M(lines)","}",
+        "line L=segment(start:(0,0),end:(10,0))","const lines:line[]=[L]","instance Owner=Outer(lines: lines)"
+      ].join("\n"):kind==="two"?[
+        "nui 1","module M(first:line[],second:line[]) {","}",
+        "line L=segment(start:(0,0),end:(10,0))","const first:line[]=[L]","const second:line[]=[L,L]",
+        "instance Source=M(first,second)"
+      ].join("\n"):[
+        "nui 1","module M(lines:line[]) {","}","line L=segment(start:(0,0),end:(10,0))",
+        "const lines:line[]=[L]","instance Source=M(lines)"
+      ].join("\n");
+      const mode=authored?true:undefined;
+      const compiled=compileCurrent(source,undefined,mode);
+      const at=compiled.statements.findIndex(statement=>statement.kind==="moduleInstance"&&statement.name==="Source");
+      const {result}=planAt(source,at,{authored:mode});
+      expect(result.status,JSON.stringify(result)).toBe("planned");
+      if(result.status!=="planned")return;
+      const expected=kind==="two"?[["first","line[]","first"],["second","line[]","second"]]:[["lines","line[]","lines"]];
+      expect(result.dependencies.map(dependency=>[dependency.name,dependency.typeText,dependency.argumentSource])).toEqual(expected);
+      const transformed=applyLineSplices(source,result.splices);
+      expect(transformed).toContain(kind==="two"?"instance Part = Extracted(first: first, second: second)":"instance Part = Extracted(lines: lines)");
+      expect(transformed).toContain(kind==="two"?"instance Source=M(first,second)":"instance Source=M(lines)");
+      expect(compileCurrent(transformed,"3103-shorthand",mode).diagnostics).toEqual([]);
+    });
+
   it("preserves nested Module definitions, instances, and loop iteration identities inside a moved Module", () => {
     const source = [
       "nui 1",

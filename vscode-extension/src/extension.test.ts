@@ -12628,17 +12628,18 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.applyEdit).not.toHaveBeenCalled();
   });
 
-  it("#3103 registered Extract Module captures one geometry collection for two argument uses", async () => {
+  it.each(["explicit","shorthand"] as const)("#3103 registered Extract Module captures one geometry collection (%s)", async form => {
+    const instance=form==="explicit"?"instance Source=M(first: lines,second: lines)":"instance Source=M(lines)";
     const source=[
-      "nui 1","module M(first:line[],second:line[]) {","}",
+      "nui 1",form==="explicit"?"module M(first:line[],second:line[]) {":"module M(lines:line[]) {","}",
       "line Base=segment(start:(0,0),end:(10,0))",
       "const lines:line[]=[Base]",
-      "instance Source=M(first: lines,second: lines)"
+      instance
     ].join("\n");
     const expected=[
       source.slice(0,source.indexOf("instance Source")).trimEnd(),
       "module PartModule(lines: line[]) {",
-      "  instance Source=M(first: lines,second: lines)",
+      "  "+instance,
       "}","instance Part = PartModule(lines: lines)"
     ].join("\n");
     const document=documentFor("/tmp/3103-extract-collection.nui","file:///tmp/3103-extract-collection.nui",source);
