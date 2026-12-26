@@ -90,4 +90,21 @@ describe("#3126 measurement geometry argument uses typed optional match index",(
  for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===20?[row.x]:[])).toEqual([expected]);}
  },60000);
 
+ for(const scope of ["Root","Example","Module"])for(const [expression,expected] of [
+  ["distance(G[distance(Anchor,G[1])/20],Anchor)",20],
+  ["distance(G[distance(Anchor,H[1])/10],Anchor)",40],
+  ["distance(Anchor,G[distance(Anchor,G[1])/20])",20],
+  ["distance(G[match B {none=>0 some N=>distance(Anchor,G[N])/20}],Anchor)",20],
+  ["distance(Anchor,G[match B {none=>0 some N=>distance(Anchor,G[N])/20}])",20],
+  ["distance(G[if (true) {distance(Anchor,G[1])/20} else {0}],Anchor)",20],
+  ["distance(G[1],Anchor)",20]
+ ] as const)it(`${scope}: exact outer and inner builtin argument ownership ${expression}`,async()=>{
+  const body=["point Anchor=coordinate(x:0,y:0)","const B:number?=1","for i in range(min:0,max:2,step:1){"," point G=coordinate(x:i*20,y:0)"," point H=coordinate(x:i*20,y:0)","}",`point Result=coordinate(x:${expression},y:20)`];
+  const fixture=fixtureFromSource(["nui 1",...(scope==="Root"?body:[scope==="Example"?"example {":"module M(){",...body,"}",...(scope==="Module"?["instance One=M()"]:[])])].join("\n"),true,true),options=optionsFor(fixture);
+  expect(fixture.compiled!.doc.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  for(const payload of [evaluateElementsReferencePayload(fixture.elements,options),await rust.evaluate(fixture.elements,options)]){
+   expect(payload.errors).toEqual([]);
+   expect(payload.computedGeometry.flatMap(row=>row.kind==="point"?[[row.x,row.y]]:[]).at(-1)).toEqual([expected,20]);
+  }
+ },60000);
 });
