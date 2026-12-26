@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bindingIssuesToDiagnostics } from "@nuinuicad/nui-language";
+import { analyzeBindings, bindingIssuesToDiagnostics, ISSUE_PRIORITY, type BindingIssueCode } from "@nuinuicad/nui-language";
 import { typedDeclarationAnalysisFor } from "./testSupport/typedDeclarationAnalysisFixture";
 
 // typedDeclarationAnalysisFor asserts analyzeTypedDeclarations itself produced
@@ -108,4 +108,43 @@ describe("bindingIssuesToDiagnostics", () => {
     const fixture = typedDeclarationAnalysisFor(["nui 1", "const x: number = 1", "const y: number = x + 1"].join("\n"));
     expect(bindingIssuesToDiagnostics(fixture.bindingAnalysis, fixture.statements, fixture.spans)).toEqual([]);
   });
+});
+
+it("#3063 exhaustively connects the analyzer's closed issue codes to diagnostic receipts",()=>{
+  const cases={
+    "duplicate-binding": ["const x:number=1","const x:number=2","const y:number=x"],
+    "binding-cycle": ["const x:number=y","const y:number=x"],
+    "self-initialization": ["const x:number=x"],
+    "undefined-binding": ["const x:number=Missing+Missing"],
+    "forward-binding-reference": ["const x:number=y","const y:number=1"]
+  } satisfies Record<BindingIssueCode,readonly string[]>;
+  const covered=new Set<BindingIssueCode>();
+  for(const code of ISSUE_PRIORITY){
+    const source=["nui 1",...cases[code]].join("\n");
+    const fixture=typedDeclarationAnalysisFor(source);
+    let analysis=fixture.bindingAnalysis;
+    if(code==="forward-binding-reference"){
+      // Today's immutable scalar forward declarations are legal. Exercise the
+      // diagnostic adapter using a deliberate analyzer-level forward receipt,
+      // not a fabricated claim that the authored Source is invalid.
+      expect(analysis.issues).toEqual([]);
+      const x=analysis.catalog.bindings.find(binding=>binding.name==="x")!;
+      const y=analysis.catalog.bindings.find(binding=>binding.name==="y")!;
+      const statement=fixture.statements[x.statementIndex]!;
+      if(statement.kind!=="typedDeclaration")throw Error("missing source declaration");
+      analysis=analyzeBindings({catalog:analysis.catalog,initializerReferences:[{
+        fromBindingId:x.id,occurrenceIndex:0,name:"y",span:statement.payloadSpans.initializer!,
+        resolution:{kind:"forward",name:"y",scopeId:x.effectiveScopeId,statementIndex:x.statementIndex,bindingIds:[y.id]}
+      }]});
+    }
+    const receipts=bindingIssuesToDiagnostics(analysis,fixture.statements,fixture.spans).filter(row=>row.code===code);
+    expect(receipts.length,code).toBeGreaterThan(0);
+    for(const receipt of receipts){
+      expect(receipt).toMatchObject({severity:"error",exactSpanOnly:true,presentation:{key:`diagnostic.${code}`}});
+      expect(receipt.physicalSpan?.segments.length).toBeGreaterThan(0);
+      expect(receipt.navigationTarget).toBeDefined();
+    }
+    covered.add(code);
+  }
+  expect([...covered].sort()).toEqual([...Object.keys(cases)].sort());
 });
