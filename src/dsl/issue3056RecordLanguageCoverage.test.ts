@@ -166,3 +166,12 @@ it.each([false,true])("#3056 typed Record initializers share exact slot and nomi
   const wrong=raw.replace(marker+"wide:1,extra:2)",`const ${name}:Seam=Other(different:1)`),invalid=await compile(wrong,graph);const candidate=query(invalid,`const ${name}:Seam=Other(`);expect(candidate?.candidates.filter(c=>c.kind==="argumentName")??[]).toEqual([]);
  }
 });
+
+it.each([false,true])("#3056 constructor field label insertion preserves value, punctuation and owner (graph=%s)",async graph=>{
+ const raw=["nui 1","record Seam(wide:number,extra:number)","module Read(s:Seam) {","const V:Seam=Seam(wide:1,extra:2)","export {V}","}","const B:Seam=Seam(wide:1,extra:2)","instance I=Read(s:Seam(wide:1,extra:2))"].join("\n");const current=await compile(raw,graph);
+ for(const marker of ["const B:Seam=Seam(wi","const V:Seam=Seam(wi","instance I=Read(s:Seam(wi"]){
+  const result=query(current,marker);const candidate=result?.candidates.find(c=>c.label==="wide");expect(candidate,JSON.stringify(result)).toBeDefined();const range=result!.replacementRange;expect(raw.slice(range.from,range.to)).toBe("wide");
+  const edited=raw.slice(0,range.from)+dslCompletionInsertionTextFor(candidate!,result!.category,range,raw)+raw.slice(range.to);expect(edited).toBe(raw);
+ }
+ const own=query(current,"const V:Seam=");expect(own?.candidates.filter(c=>c.kind==="record").map(c=>c.label)??[]).not.toContain("V");
+});

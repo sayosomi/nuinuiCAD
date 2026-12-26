@@ -31,6 +31,7 @@ export type RecordDeclarationInitializerCompletionContext = {
   recordTypeName: string;
   slot: "whole" | "label" | "fieldValue";
   constructorSpelling?: string;
+  existingColon?: boolean;
   fieldLabel: boolean;
   providedFieldNames: readonly string[];
 };
@@ -183,7 +184,8 @@ export const recordConstructorLabelContextAt = (source:string,open:number,end:nu
   const currentColon=topLevelColon(source,current.start,current.end);
   let from=current.start;
   while(from<pos&&/\s/.test(source[from]??""))from+=1;
-  return {fieldLabel:currentColon<0||pos<=currentColon,from,providedFieldNames};
+  const to=from+(source.slice(from,currentColon<0?current.end:currentColon).match(/^[\p{L}\p{N}_]+/u)?.[0].length??0);
+  return {fieldLabel:currentColon<0||pos<=currentColon,from,to:Math.max(pos,to),existingColon:currentColon>=0,providedFieldNames};
 };
 
 /** Record constructor field-label completion is deliberately syntax-only
@@ -220,6 +222,6 @@ export const recordDeclarationInitializerCompletionContextAt = (
 
   const label=recordConstructorLabelContextAt(logicalText,span.start+open,span.end,pos);
   if(!label)return null;
-  return {kind:"recordInitializer",from:label.fieldLabel?label.from:pos,to:pos,
+  return {kind:"recordInitializer",from:label.fieldLabel?label.from:pos,to:label.fieldLabel?label.to:pos,existingColon:label.existingColon,
     initializerFrom:span.start,initializerEnd:span.end,recordTypeName,slot:label.fieldLabel?"label":"fieldValue",constructorSpelling:prefix.slice(0,open).trim(),fieldLabel:label.fieldLabel,providedFieldNames:label.providedFieldNames};
 };

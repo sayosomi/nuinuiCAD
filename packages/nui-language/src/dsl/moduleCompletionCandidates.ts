@@ -161,7 +161,7 @@ const recordValueCandidates = (
       }
       continue;
     }
-    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "recordValue") continue;
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "recordValue" || lookup.declaration.statementIndex === statementIndex) continue;
     const value = records.valuesByStatementId.get(lookup.declaration.statementId);
     if (value?.typeIdentity === expectedTypeIdentity) {
       result.push({ kind: "record", label: name, identity: value.statementId });
@@ -185,10 +185,10 @@ const recordConstructorFieldCandidates = (
   const first=(name:string)=>{const lookup=lookupFor(compiled,statementIndex,name,request.scopeId,request.sourceOrderIndex)?.lookup;return lookup?.kind==="resolved"?lookup.declaration:null;};
   const definition=recordLanguageDefinitionForSpelling(compiled,prefix.slice(0,open).trim(),first);
   if(!definition||definition.statementId!==expectedTypeIdentity)return [];
-  const field=recordConstructorLabelContextAt(request.liveStatementText,valueSpan.start+open,valueSpan.end,request.logicalCursorPosition);
-  if(!field?.fieldLabel)return [];
-  return recordLanguageFields(definition,"constructor",new Set(field.providedFieldNames))
-    .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}` }));
+  const fieldContext=recordConstructorLabelContextAt(request.liveStatementText,valueSpan.start+open,valueSpan.end,request.logicalCursorPosition);
+  if(!fieldContext?.fieldLabel)return [];
+  return recordLanguageFields(definition,"constructor",new Set(fieldContext.providedFieldNames))
+    .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}`, ...(fieldContext.existingColon?{sourceText:field.name}:{}) }));
 };
 
 const recordCompletions = (

@@ -1,3 +1,4 @@
+import { recordConstructorLabelContextAt } from "./dslTypedDeclarationCompletionContext";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { isScalarExpressionTypeAssignable } from "../scalars/scalarAssignability";
@@ -1282,7 +1283,7 @@ const sourceRecordInitializerCandidates = (
     const first=(name:string)=>{const lookup=resolveSourceLexicalDeclaration(namespace,statementIndex,name);return lookup.kind==="resolved"?lookup.declaration:null;};
     if(!context.constructorSpelling||recordLanguageDefinitionForSpelling(compiled,context.constructorSpelling,first)?.statementId!==definition.statementId)return [];
     return recordLanguageFields(definition,"constructor",new Set(context.providedFieldNames))
-      .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}` }));
+      .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}`, ...(context.existingColon?{sourceText:field.name}:{}) }));
   }
   const values = sourceRecordValueCandidates(compiled, statementIndex, definition.statementId);
   const prefix = input.lineText.slice(context.from, input.localPosition);
@@ -2447,6 +2448,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     : statementIndexForAuthoring(compiled, authoring ?? undefined, exact);
   let moduleArgumentGeometryInterface: "point"|"line"|"path"|null = null;
   let moduleArgumentRecordTypeIdentity:string|null=null;
+  let moduleRecordLabelRange:DslCompletionRange|null=null;
   if (compiled && exact && (context.kind === "moduleArgumentValue" || context.kind === "moduleQualifiedMember") &&
       context.argumentIndex !== undefined) {
     const { lineText, localPosition } = input;
@@ -2461,6 +2463,13 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         const parameter=parameters?.find(parameter => parameter.name === argument.key);
         const parameterKind=parameter?.type?.kind;
         if(context.kind==="moduleArgumentValue"&&argument.valueSpan.start===context.from)moduleArgumentRecordTypeIdentity=parameter?.recordTypeIdentity??null;
+        if(context.kind==="moduleArgumentValue"&&parameter?.recordTypeIdentity){
+          const opener=lineText.indexOf("(",argument.valueSpan.start);
+          if(opener>=argument.valueSpan.start&&opener<localPosition){
+            const field=recordConstructorLabelContextAt(lineText,opener,argument.valueSpan.end,localPosition);
+            if(field?.fieldLabel)moduleRecordLabelRange={from:field.from,to:field.to};
+          }
+        }
         if(parameterKind==="point"||parameterKind==="line"||parameterKind==="path")moduleArgumentGeometryInterface=parameterKind;
         if (parameterKind === "point") {
           context = pointOffsetNumericCompletionAt(lineText, localPosition, argument.valueSpan) ?? context;
@@ -2543,7 +2552,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     attachModuleDocumentation(context, input, compiled, exact, statementIndex, candidates)
   );
 
-  const logicalRange = replacementRangeInLogicalText(input.lineText, context);
+  const logicalRange = moduleRecordLabelRange&&candidates.length>0&&candidates.every(c=>c.kind==="argumentName")?moduleRecordLabelRange:replacementRangeInLogicalText(input.lineText, context);
   // A leading definition-root token is a real part of the reference, not a
   // disposable prefix. Project existing typed candidates through the same
   // exact lexical declaration/root lookup used by compilation.
