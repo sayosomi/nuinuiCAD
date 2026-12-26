@@ -3809,10 +3809,10 @@ describe("Canvas drag frame continuity", () => {
     expect(patch).toHaveBeenCalledTimes(1);
   });
 
-  it.each([false,true].flatMap(markers=>["short","long","cancel","blur","viewport","viewport-return","stale-return","selection-return","escape","lost","readonly"].map(action=>({markers,action}))))(
+  it.each([false,true].flatMap(markers=>["short","long","pending-long","pending-short","pending-viewport-return","pending-binding-return","cancel","blur","viewport","viewport-return","stale-return","selection-return","binding","binding-return","escape","lost","readonly"].map(action=>({markers,action}))))(
     "#2912 real saved Module coincident point click $markers $action",async({markers,action})=>{
       useRealCanvas();
-      const source=["nui 1",'import "./module_test_lib.nui" as lib',"point Base = coordinate(x: 10, y: 20)",
+      const source=["nui 1",'import "./module_test_lib.nui" as lib',"point Base = coordinate(x: 10, y: 20)","const Flag:number=7",
         "instance S = lib::Sample(base: Base)"].join("\n");
       const librarySource=["nui 1","export module Sample(base:point) {","point PrintOrigin = from(source:base)",
         "export {origin:PrintOrigin}","}"].join("\n");
@@ -3834,7 +3834,7 @@ describe("Canvas drag frame continuity", () => {
         const props={evaluation,evaluationState:makeEvaluationState(evaluation,graph.graphRevision,{status:"ready"}),
           canvasFocusRef,postCanonicalSourceText:post,currentReferencePickAuthorityFor:()=>null,
           hostRootDocumentId:graph.rootDocumentId,multiDocumentRuntimePresentation:graph};
-        const view=render(<VSCodeDrawingCanvas {...props}/>);
+        const view=render(<VSCodeDrawingCanvas {...props} evaluationState={action.startsWith("pending-")?{...props.evaluationState,isStale:true}:props.evaluationState}/>);
         const viewport=preparePointerCapture(canvasFocusRef.current!);
         const rows=()=>[...viewport.querySelectorAll<HTMLButtonElement>('.canvas-overlap-candidate-menu [role="option"]')];
         const down=(id:number)=>fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:260,clientY:180,pointerId:id});
@@ -3844,15 +3844,17 @@ describe("Canvas drag frame continuity", () => {
         expect(rows()).toHaveLength(0);
         expect(useCadUiStore.getState().selectedElementId).toBeNull();
         expect(post).not.toHaveBeenCalled();
-        if(action==="long"){
+        if(action==="long"||action==="pending-long"){
           fireEvent.pointerMove(viewport,{buttons:1,clientX:280,clientY:180,pointerId:1});
           fireEvent.pointerMove(viewport,{buttons:1,clientX:260,clientY:180,pointerId:1});
+          if(action==="pending-long")view.rerender(<VSCodeDrawingCanvas {...props}/>);
           up(1);
         }else if(action==="cancel"){fireEvent.pointerCancel(viewport,{pointerId:1});up(1);}
         else if(action==="blur"){fireEvent.blur(window);up(1);}
-        else if(action==="viewport"||action==="viewport-return"){
+        else if(action==="viewport"||action==="viewport-return"||action==="pending-viewport-return"){
           act(()=>useCadUiStore.setState({canvasViewport:{...DEFAULT_CANVAS_VIEWPORT,panX:5}}));
-          if(action==="viewport-return")act(()=>useCadUiStore.setState({canvasViewport:DEFAULT_CANVAS_VIEWPORT}));
+          if(action.endsWith("viewport-return"))act(()=>useCadUiStore.setState({canvasViewport:DEFAULT_CANVAS_VIEWPORT}));
+          if(action==="pending-viewport-return")view.rerender(<VSCodeDrawingCanvas {...props}/>);
           up(1);
         }else if(action==="stale-return"){
           view.rerender(<VSCodeDrawingCanvas {...props} evaluationState={{...props.evaluationState,isStale:true}}/>);
@@ -3862,15 +3864,22 @@ describe("Canvas drag frame continuity", () => {
           act(()=>{expect(selectCanvasElement(root.id,"replace",false,graph.elements)).toBe(true);});
           expect(useCadUiStore.getState().selectedElementId).toBe(root.id);
           act(()=>clearCanvasSelection(false));up(1);
+        }else if(action==="binding"||action==="binding-return"||action==="pending-binding-return"){
+          act(()=>useCadUiStore.getState().setSelectedBindingId("binding:Flag"));
+          expect(useCadUiStore.getState().selectionSubject).toEqual({kind:"binding",bindingId:"binding:Flag"});
+          if(action.endsWith("binding-return"))act(()=>useCadUiStore.getState().setSelectedElementId(null));
+          if(action==="pending-binding-return")view.rerender(<VSCodeDrawingCanvas {...props}/>);
+          up(1);
         }else if(action==="escape"){fireEvent.keyDown(viewport,{key:"Escape"});up(1);}
         else if(action==="lost"){fireEvent.lostPointerCapture(viewport,{pointerId:1});up(1);}
         else{
+          if(action==="pending-short")view.rerender(<VSCodeDrawingCanvas {...props}/>);
           up(1);
           expect(rows().map(row=>row.id)).toEqual(["canvas-overlap-candidate-"+imported.id,"canvas-overlap-candidate-"+root.id]);
           fireEvent.click(rows()[action==="readonly"?0:1]!);
           expect(rows()).toHaveLength(0);
           expect(post).not.toHaveBeenCalled();
-          if(action==="short"){
+          if(action==="short"||action==="pending-short"){
             down(2);
             fireEvent.pointerMove(viewport,{buttons:1,clientX:270,clientY:184,pointerId:2});up(2,270,184);
             const changed=source.replace("x: 10, y: 20","x: 20, y: 16");
