@@ -1465,6 +1465,26 @@ describe("#2982 diagnostic graph identity independent of runtime validity",()=>{
   });
 });
 
+it.each([false,true])("#2982 private structured vacancy binding retains its dependency proof (saved=%s)",async saved=>{
+  const source=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)",
+    "point Mid=coordinate(x:10,y:10)","point High=coordinate(x:30,y:8)",
+    "curve Work=bezier(start:A,end:B,startAngle:0,endAngle:0,startLength:4,endLength:4,intermediates:[knot(point:<?>,angle:0,incoming:3,outgoing:3),knot(point:<?>,angle:15,incoming:4,outgoing:5)])"].join("\n");
+  const root=rootSource("2982-root",source,43);
+  const lib=savedSource("2982-lib","v1","nui 1\nexport record Options(value: number = 7)\n");
+  const dependencies=new Map([["2982-root|./lib.nui",lib]]);
+  const {graph,context,compiled}=await buildRoot(root,dependencies,undefined,undefined,true);
+  expect(graph.valid).toBe(true);
+  expect(context.valid).toBe(false);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.filter(row=>row.severity==="error").map(row=>row.code)).toEqual(["unassigned-geometry-reference","unassigned-geometry-reference"]);
+  expect(compiled.unassignedReferenceDraft?.compiled.document).toBeTruthy();
+  expect(compiled.unassignedReferenceDraft?.compiled.typedDependencyGraph).toBeTruthy();
+  const invalid=await buildRoot(rootSource("2982-root",source.replace("point:<?>","point:Missing"),44),dependencies,undefined,undefined,true);
+  expect(invalid.compiled.document).toBeNull();
+  expect(invalid.compiled.unassignedReferenceDraft).toBeUndefined();
+});
+
 it("#2982 retains the exact saved public API while the local Module has a semantic error",async()=>{
   const source=diagnosticGraph2982("Guide::P","Top").replace("  instance I = M()","  instance I = M()\n  instance Extra = settings::Other()");
   const root=rootSource("2982-root",source,42);
