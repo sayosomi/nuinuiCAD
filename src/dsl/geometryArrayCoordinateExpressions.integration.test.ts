@@ -294,3 +294,23 @@ it.each([
     }
   }
 });
+
+it.each(["10 + 10*inner", "if(outer==1){10}else{10+10*inner}"])(
+  "retains completed ordinary frame diagnostics without carrying a failed lazy value into the next frame: %s",async height=>{
+  const source=["nui 1","for outer in range(min:0,max:2,step:1) {",
+    " line Base=segment(start:(10,10),end:(110,10))"," point Cut=coordinate(x:50,y:10)",
+    " for inner in range(min:0,max:1,step:1) {",`  point Bound=coordinate(x:70,y:${height})`,
+    "  extract E(source:Base,parts:[lower:start..Cut,upper:Bound..end])"," }","}"].join("\n");
+  const c=compileFreshCanonicalText(source,true).currentCompiled;
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("Missing canonical document");
+  const options=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined});
+  const expected=Array.from({length:3},(_,outer)=>[0,1].map(inner=>({path:[outer,inner],failed:inner===1&&(height.startsWith("10")||outer!==1)}))).flat();
+  for(const [engine,result] of [["TS",evaluateElementsReference(c.document.elements,options)],
+    ["Rust",evaluationPayloadToResult(await rust.evaluate(c.document.elements,options))]] as const){
+    const rows=(result.forGroupGeneratedRows??[]).filter(row=>row.elementName.endsWith(" upper"));
+    expect(rows.map(row=>({path:row.occurrencePath.map(step=>step.iterationIndex),failed:!result.computedGeometry.has(row.generatedElementId)})),engine).toEqual(expected);
+    expect(result.errors.length,engine).toBe(expected.filter(row=>row.failed).length);
+    expect(result.geometryValueErrors?.map(error=>error.extract),engine).toEqual(expected.filter(row=>row.failed).map(()=>({code:"off-source",boundary:"left"})));
+  }
+});

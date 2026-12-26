@@ -338,6 +338,7 @@ export const evaluateElements = (
     .map(entry => [geometryValueOccurrenceKey(entry.occurrence), entry]));
   const geometryCarryValues = new Map<BindingId, GeometryBuiltinTargetLookupResult>();
   const geometryValueErrors: GeometryValueEvaluationError[] = [];
+  const retiredGeometryValueErrors: GeometryValueEvaluationError[] = [];
   const preMutationGeometry = new Map<ElementId, ComputedGeometry>();
   const baseTransformationGeometry = new Map<ElementId, ComputedGeometry>();
   const transformationStageGeometry = new Map<string, ComputedGeometry>();
@@ -468,16 +469,18 @@ export const evaluateElements = (
     ids.add(version.bindingId);
     frameInputIdsByOwner.set(owner.ownerStatementId, ids);
   }
-  const resetLazyGeometryFrame = (ownerStatementId: string) => {
+  const resetLazyGeometryFrame = (ownerStatementId: string, publishCompletedFrameErrors: boolean) => {
     for (const entry of geometryValueProgram) {
       if (!entry.frameOwnerIds?.includes(ownerStatementId)) continue;
       const key = geometryValueOccurrenceKey(entry.occurrence);
       computedGeometryValues.delete(key);
       attemptedGeometryValueOccurrences.delete(key);
       explicitNoneGeometryValues.delete(key);
+      const retired: GeometryValueEvaluationError[] = [];
       for (let index = geometryValueErrors.length - 1; index >= 0; index -= 1) {
-        if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === key) geometryValueErrors.splice(index, 1);
+        if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === key) retired.push(...geometryValueErrors.splice(index, 1));
       }
+      if(publishCompletedFrameErrors)retiredGeometryValueErrors.push(...retired.reverse());
     }
   };
   const activeIterationRecordValues = new Map<string, string>();
@@ -2817,8 +2820,9 @@ export const evaluateElements = (
           inactiveGeometryValueInstancePaths.push(path);
           for(const [key,row] of computedGeometryValues)if(inactiveGeometryValueOccurrence(row.occurrence))computedGeometryValues.delete(key);
           for(const [key,occurrence] of explicitNoneGeometryValues)if(inactiveGeometryValueOccurrence(occurrence))explicitNoneGeometryValues.delete(key);
-          for(let i=geometryValueErrors.length-1;i>=0;i--)
-            if(inactiveGeometryValueOccurrence(geometryValueErrors[i]!.occurrence))geometryValueErrors.splice(i,1);
+          for(const failures of [geometryValueErrors,retiredGeometryValueErrors])
+            for(let i=failures.length-1;i>=0;i--)
+              if(inactiveGeometryValueOccurrence(failures[i]!.occurrence))failures.splice(i,1);
         }
       }
       return;
@@ -4053,7 +4057,7 @@ export const evaluateElements = (
             if (hasGeometryMembers()) {
               installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
             }
-            resetLazyGeometryFrame(mutationOwner.ownerStatementId);
+            resetLazyGeometryFrame(mutationOwner.ownerStatementId, false);
         };
         const startGeneratedIteration = collectOrderedGenerated ? (iterationIndex: number) => {
           generatedErrorsBeforeIteration = errors.length;
@@ -4368,7 +4372,7 @@ export const evaluateElements = (
         return result;
       } : withGeometryBinder;
       for (const [iterationIndex, variableValue] of iterationValues.entries()) {
-        resetLazyGeometryFrame(mutationOwner?.ownerStatementId ?? sourceForGroup.id);
+        resetLazyGeometryFrame(mutationOwner?.ownerStatementId ?? sourceForGroup.id, true);
         const { generatedElements, rows, templateElementIdByGeneratedId, iterationVariable, occurrencePath } = expandForGroupIteration({
           elements,
           forGroup: element,
@@ -5547,7 +5551,7 @@ export const evaluateElements = (
   const descendantIds = new Set([...snapshot.descendantIds, ...runtimeDescendantIds]);
   const isolation = options.extractFailureIsolation;
   const failures = errors.filter(error => descendantIds.has(error.elementId));
-  const valueFailures = geometryValueErrors.filter(error => instancePath.length > 0 && instancePath.every((part, i) => error.occurrence.instancePath[i] === part));
+  const valueFailures = [...retiredGeometryValueErrors,...geometryValueErrors].filter(error => instancePath.length > 0 && instancePath.every((part, i) => error.occurrence.instancePath[i] === part));
   if (isolation && failedModuleInstanceIds.has(snapshot.instanceId) && moduleInstanceIdsWithinEvaluationLimit.has(snapshot.instanceId) &&
       failures.length + valueFailures.length > 0 &&
       failures.every(error => isolation.elementIds.includes(forGroupGeneratedRows.find(row => row.generatedElementId === error.elementId)?.templateElementId ?? error.elementId)) &&
@@ -5625,7 +5629,7 @@ export const evaluateElements = (
         instancePath.every((part, pathIndex) => entry.occurrence.instancePath[pathIndex] === part) &&
         !evaluatedGeometryValueEntries.has(index)&&(!moduleDemand||moduleDemand.allowsGeometryValue(entry))
       );
-      const hasGeometryValueFailure = instancePath.length > 0 && geometryValueErrors.some((error) =>
+      const hasGeometryValueFailure = instancePath.length > 0 && [...retiredGeometryValueErrors,...geometryValueErrors].some((error) =>
         error.occurrence.instancePath.length >= instancePath.length &&
         instancePath.every((part, index) => error.occurrence.instancePath[index] === part)
       );
@@ -6254,7 +6258,8 @@ export const evaluateElements = (
     geometryValueOccurrenceKey(entry.occurrence),
     index
   ] as const));
-  geometryValueErrors.sort((left, right) =>
+  const publishedGeometryValueErrors = [...retiredGeometryValueErrors, ...geometryValueErrors];
+  publishedGeometryValueErrors.sort((left, right) =>
     (geometryValueProgramOrder.get(geometryValueOccurrenceKey(left.occurrence)) ?? Number.MAX_SAFE_INTEGER) -
     (geometryValueProgramOrder.get(geometryValueOccurrenceKey(right.occurrence)) ?? Number.MAX_SAFE_INTEGER)
   );
@@ -6308,7 +6313,7 @@ export const evaluateElements = (
     mirrorCopyPreviews: resolvedMirrorCopyPreviews,
     computedGeometryValues,
     transformationStageGeometry,
-    geometryValueErrors,
+    geometryValueErrors: publishedGeometryValueErrors,
     preMutationGeometry,
     geometryMutationExecutions,
     instanceBaseGeometry: instanceBaseGeometryInSnapshotOrder,
