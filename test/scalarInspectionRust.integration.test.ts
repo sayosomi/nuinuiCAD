@@ -7908,15 +7908,33 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
     } finally { await rust.dispose(); }
   });
 
-  it("#2159 S1 keeps actually untyped nested builtin and mapped-index forms closed", () => {
-    for (const expression of [
-      "distance(G[0 * distance(Anchor, Anchor) + 1], Anchor)",
-      "distance(G[0 * mapped[1]#x + 1], Anchor)",
-    ]) {
-      expect(compileFreshCanonicalText([...demandSource, `const invalid: number = ${expression}`].join("\n")))
-        .toMatchObject({ status: "fatal", diagnostics: expect.arrayContaining([
-          expect.objectContaining({ code: "module-collection-index-type" }),
-        ]) });
+  it.each([
+    "distance(G[0 * distance(Anchor, Anchor) + 1], Anchor)",
+    "distance(G[0 * mapped[1]#x + 1], Anchor)",
+  ])("#2159 S1 evaluates the newly typed nested ordinal %s", async expression => {
+    const declaration = `const selected: number = ${expression}`;
+    const f=fixtureFromSource([...demandSource,declaration].join("\n"),true);
+    const doc=f.compiled!.doc, options=optionsFor(f);
+    expect(f.compiled?.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    const target=queryDslEvaluationResult(doc,{line:demandSource.length,character:declaration.indexOf("distance")+1});
+    if(!target?.selector)throw new Error("missing typed nested builtin Source target");
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!isAbsolute(binary))throw new Error("missing immutable Rust stdio");
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+    try{
+      const request={...options,inspectionSelector:target.selector};
+      for(const payload of [evaluateElementsReferencePayload(f.elements,request),await rust.evaluateInput(buildRustEvaluationInput(f.elements,request))]){
+        expect(payload.errors).toEqual([]);
+        const result=evaluationPayloadToResult(payload);
+        expect(readDslEvaluationResult(target,result)).toEqual({kind:"number",value:20});
+        expect(payload.inspectionResult).toMatchObject({status:"ok",ownerRoot:{kind:"number",value:20}});
+      }
+    }finally{await rust.dispose();}
+  });
+  it("#2159 S1 keeps genuinely nonnumeric ordinals closed",()=>{
+    for(const expression of ["distance(G[true], Anchor)",'distance(G["one"], Anchor)']){
+      expect(compileFreshCanonicalText([...demandSource,`const invalid: number = ${expression}`].join("\n")))
+        .toMatchObject({status:"fatal",diagnostics:expect.arrayContaining([expect.objectContaining({code:"module-collection-index-type"})])});
     }
   });
 
@@ -7943,8 +7961,8 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
       const changed = { ...analysis, rootScalarExpressionsByStatementId: map };
       return doc.moduleSemanticAnalysis ? { ...doc, moduleSemanticAnalysis: changed } : { ...doc, sourceSemanticAnalysis: changed };
     };
-    // Query-level control only: this mimics a semantic site inside the child,
-    // not an assertion that the currently rejected nested syntax compiles.
+    // Query-level control only: inject a synthetic site inside the child.
+    // It must not replace the actual authored outer argument.
     const childStart = declaration.indexOf("0 + 1");
     const nested = { ...original, span: { start: childStart, end: childStart + 1 } };
     expect(queryDslEvaluationResult(cloneWith(nested), left)?.selector).toEqual(control?.selector);
