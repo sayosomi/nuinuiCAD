@@ -195,13 +195,19 @@ export const projectAuthoredRecordFieldCollectionIndex = (
   node: ScalarReferenceAccessNode
 ): ScalarRecordFieldCollectionIndexNode | null => {
   if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  // A public collection receiver has a member followed by an outer
+  // index and another nominal field/index pair. Ordinary singleton-record
+  // member paths retain the receiver rather than consuming their first field.
   const leading = node.postfix[0];
-  const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+  const member = leading?.kind === "member" && !leading.optional &&
+    node.postfix[1]?.kind === "index" && node.postfix.length >= 4 ? leading : undefined;
   const selectors = member ? node.postfix.slice(1) : node.postfix;
-  const outer = selectors[0];
+  const outer = selectors[0]?.kind === "index" ? selectors[0] : undefined;
   const inner = selectors.at(-1);
-  const fields = selectors.slice(1, -1);
-  if (outer?.kind !== "index" || inner?.kind !== "index" || fields.length === 0 ||
+  const fields = selectors.slice(outer ? 1 : 0, -1);
+  // Constant single-field ordinals have a canonical nominal-field route.
+  if (inner?.kind !== "index" || fields.length === 0 ||
+      (!outer && inner.index.kind === "numberLiteral") ||
       !fields.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
         part.kind === "member" && !part.optional)) return null;
   const start = fields[0]!.nameRange.start;
@@ -211,8 +217,8 @@ export const projectAuthoredRecordFieldCollectionIndex = (
       elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,
       elementNameSpan: member ? { start: node.receiver.nameSpan.start, end: member.nameRange.end } : node.receiver.nameSpan,
       ...(member ? { authoredCollectionMember: { receiver: { name: node.receiver.name, nameSpan: node.receiver.nameSpan }, member: { name: member.name, nameRange: member.nameRange } } } : {}),
-      property: fields.map(field => field.name).join("."), propertySpan: { start, end }, occurrenceIndex: outer.index,
-      occurrenceIndexSpan: outer.index.span, occurrenceRange: outer.range } };
+      property: fields.map(field => field.name).join("."), propertySpan: { start, end },
+      ...(outer ? { occurrenceIndex: outer.index, occurrenceIndexSpan: outer.index.span, occurrenceRange: outer.range } : {}) } };
 };
 
 /** Syntactic projection only; callers must prove the indexed geometry receiver. */
