@@ -194,6 +194,7 @@ const extraRows={
     selection:verify(3,"A proved point can start the existing explicit drag even with normal point display off.","hiddenPointGesture"),
     modifierSelection:pending(3,"Preserve ordinary and explicit draggable selection distinctions under modifiers."),
     overlap:pending(4,"Keep proved draggable point and ordinary hit candidates distinct if they overlap."),
+    hover:pending(5,"A named temporary draggable point can enter the common Hover candidates; retain its presentation lifetime."),
     pick:verify(6,"Permitted temporary Pick point uses explicit candidate eligibility.","pointPick"),
     reveal:verify(7,"Keep the existing point visibility and temporary Reveal policy.","reveal")
   },
