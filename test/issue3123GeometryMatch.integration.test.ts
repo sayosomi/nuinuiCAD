@@ -349,4 +349,28 @@ describe("#3123 geometry-value match lexical bindings",()=>{
     }
  });
 
+ for(const scope of ["Root","Example","Module"])for(const [label,extra,expr,expected] of [
+ ["conditional explicit none",[],"match (if(true){End}else{none}) {none=>2 some Item=>Item#x}",5],
+ ["conditional false bad constructor",[],"match (if(false){coordinate(x:1/Zero,y:99)}) {none=>2 some Item=>Item#x}",2],
+ ["named condition builtin control",["const P:point?=if(distance(Start,End)>1){End}"],"match P {none=>2 some Item=>Item#x}",5],
+ ["named endpoint control",["const P:point?=if(true){Axis#end}"],"match P {none=>2 some Item=>Item#x}",5],
+ ["condition builtin",[],"match (if(distance(Start,End)>1){End}) {none=>2 some Item=>Item#x}",5],
+ ["endpoint branch",[],"match (if(true){Axis#end}) {none=>2 some Item=>Item#x}",5],
+ ["nested geometry binder endpoint",["const L:line?=Axis"],"match L {none=>0 some Outer=>match (if(true){Outer#end}) {none=>2 some Item=>Item#x}}",5],
+ ["nested geometry binder conditional builtin",["const Input:point?=End"],"match Input {none=>0 some Outer=>match (if(distance(Start,Outer)>1){Outer}) {none=>2 some Item=>Item#x}}",5],
+ ["nested geometry binder constructed offset",["const Input:point?=End"],"match Input {none=>0 some Outer=>match (if(Outer#x>1){offset(from:Outer,dx:2,dy:0)}) {none=>2 some Item=>Item#x}}",7],
+ ["two inline same spelling",[],"(match (if(true){End}) {none=>2 some Item=>Item#x})+(match (if(true){Start}) {none=>2 some Item=>Item#x})",5],
+ ["nested inline geometry with distinct locals",["const Input:number?=2","const Other:number?=3"],"match Input {none=>1 some N=>match Other {none=>1 some M=>match (if(N>0){coordinate(x:N+M,y:99)}) {none=>2 some N=>N#x+M}}}",8],
+ ["condition optional if nested branch",[],"match (if(true){if(true){End}}) {none=>2 some Item=>Item#x}",5],
+ ["geometry branch nested condition builtin",[],"match (if(distance(Start,End)>0){coordinate(x:7,y:99)}) {none=>2 some Item=>Item#x}",7]
+ ] as const)it("inline match regression "+scope+" "+label,async()=>{
+  const body=["point Start=coordinate(x:0,y:99)","point End=coordinate(x:5,y:99)","line Axis=segment(start:Start,end:End)","const Zero:number=0",...extra,"const X:number="+expr,"point Result=coordinate(x:X,y:100)"];
+  const f=fixtureFromSource(wrap(scope,body),true,true),opts=optionsFor(f);
+  expect(f.compiled!.doc.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const ts=evaluateElementsReferencePayload(f.elements,opts),rs=await rust.evaluate(f.elements,opts);
+  for(const p of [ts,rs]){
+   expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+  }
+ },60000);
+
 });

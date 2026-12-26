@@ -766,3 +766,12 @@ it.each(["root","module","example"] as const)("#3123 registered inline scrutinee
   await rename(texts,binder,binder,undefined,{requestedName:"Selected",selected:binder,undoRedo:true});
   await rename(texts,point,point,undefined,{requestedName:"Tip",selected:point,undoRedo:true});
 },30000);
+it.each(["root","module","example"] as const)("independent #3123 stage2 lexical capture (%s)",async scope=>{
+ const body=["const Input:number?=2","const Other:number=3","const X:number=match Input {none=>1 some Count=>match (if(Count>0){coordinate(x:Count+Other,y:99)}) {none=>2 some Item=>Item#x+Count}}","point Result=coordinate(x:X,y:100)"];
+ const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern() {":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()","instance Two=Pattern()"]:[])])].join("\n");
+ const outer=[occurrence("root.nui",root,"some Count","Count","OuterBinder"),occurrence("root.nui",root,"Count>0","Count","OuterBinder"),occurrence("root.nui",root,"Count+Other","Count","OuterBinder"),occurrence("root.nui",root,"Item#x+Count","Count","OuterBinder")];
+ const inner=[occurrence("root.nui",root,"some Item","Item","InnerBinder"),occurrence("root.nui",root,"Item#x","Item","InnerBinder")];
+ const texts={"root.nui":root,"lib.nui":library};
+ await rename(texts,outer,outer,"Other",{requestedName:"OuterBinder",selected:outer,undoRedo:true});
+ await rename(texts,inner,inner,"Count",{requestedName:"InnerBinder",selected:inner,undoRedo:true});
+},30000);

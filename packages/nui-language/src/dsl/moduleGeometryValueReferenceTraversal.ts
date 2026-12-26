@@ -87,7 +87,7 @@ export const authoredGeometryValueMatchBindings = (expression:ModuleGeometryValu
   };
   addModuleGeometryValueExpressionOccurrences(expression,ref=>read(ref.target,ref.nameSpan??ref.elementNameSpan),
     scalar=>scalar.references.forEach(ref=>read(ref.target,ref.nameSpan)),undefined,(id,name,declarationSpan,bodySpan,visit)=>{
-      const prior=active.get(id),site={name,declarationSpan,bodySpan,referenceSpans:[] as {start:number;end:number}[]};
+      const prior=active.get(id),site={name,binderId:id,declarationSpan,bodySpan,referenceSpans:[] as {start:number;end:number}[]};
       sites.push(site);active.set(id,site);
       try{visit();}finally{if(prior)active.set(id,prior);else active.delete(id);}
     });

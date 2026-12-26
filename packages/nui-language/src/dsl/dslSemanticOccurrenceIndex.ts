@@ -1610,7 +1610,7 @@ const addGeometryArrayConsumerOccurrences = (compiled: CompiledDslDocument, add:
   }
 };
 
-const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence,collectMatch:(index:number,site:AuthoredOptionalMatchBinding)=>void) => {
+const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence,collectMatch:(index:number,site:AuthoredOptionalMatchBinding)=>void,collectCapturedMatchReference:(index:number,binderId:string,name:string,span:DslSpan)=>void) => {
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (!analysis) return;
   const addProvenFinalPathToken = (statementIndex: number, span: { start: number; end: number }, target: ModuleSemanticTarget) => {
@@ -1847,7 +1847,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   ) => {
     if (!binderId || !name || !declarationSpan || !bodySpan) { visit(); return; }
     const previous = activeValueMatchSites.get(binderId);
-    const site = { name, declarationSpan, bodySpan, referenceSpans: [] as DslSpan[] };
+    const site = { name, binderId, declarationSpan, bodySpan, referenceSpans: [] as DslSpan[] };
     activeValueMatchSites.set(binderId, site);
     try { visit(); }
     finally {
@@ -2329,10 +2329,15 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       ? { kind: "construction" as const, span: value.construction.span, construction: value.construction }
       : undefined);
     if (!expression) continue;
+    const captureReference=(target:unknown,span:DslSpan|undefined)=>{
+      if(!value.inlineMatchScrutinee||!span||!target||typeof target!=="object"||
+        !("binderId" in target)||typeof target.binderId!=="string"||!("name" in target)||typeof target.name!=="string")return;
+      collectCapturedMatchReference(value.statementIndex,target.binderId,target.name,span);
+    };
     addModuleGeometryValueExpressionOccurrences(
       expression,
-      reference => addGeometry(value.statementIndex, reference),
-      scalar => addRecordMapScalarExpression(value.statementIndex, scalar),
+      reference => {addGeometry(value.statementIndex, reference);captureReference(reference.target,reference.nameSpan??reference.elementNameSpan);},
+      scalar => {addRecordMapScalarExpression(value.statementIndex, scalar);for(const reference of scalar.references)if(reference.resolution==="resolved")captureReference(reference.target,reference.nameSpan);},
       undefined,(id,name,span,body,visit)=>withValueMatchSite(value.statementIndex,id,name,span,body,visit)
     );
   }
@@ -2505,7 +2510,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   }
 };
 
-const addModuleOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence,collectMatch:(index:number,site:AuthoredOptionalMatchBinding)=>void) => {
+const addModuleOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence,collectMatch:(index:number,site:AuthoredOptionalMatchBinding)=>void,collectCapturedMatchReference:(index:number,binderId:string,name:string,span:DslSpan)=>void) => {
   const semanticCompiled = compiled.moduleSemanticAnalysis || !compiled.sourceSemanticAnalysis
     ? compiled
     : { ...compiled, moduleSemanticAnalysis: compiled.sourceSemanticAnalysis };
@@ -2572,7 +2577,7 @@ const addModuleOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence,
     }
     add(isDeclaration ? "declaration" : "reference", token.from, token.to, identity);
   }
-  addModuleSemanticPathOccurrences(compiled, add, collectMatch);
+  addModuleSemanticPathOccurrences(compiled, add, collectMatch,collectCapturedMatchReference);
 };
 
 const addRootDeclarations = (compiled: CompiledDslDocument, add: AddOccurrence) => {
@@ -3027,18 +3032,24 @@ export const createDslSemanticOccurrenceIndex = (
 
   const matchSitesByStatement=new Map<number,Map<number,AuthoredOptionalMatchBinding>>();
   const conflictingMatchOwners=new Set<number>();
+  const matchBinderAliasesByStatement=new Map<number,Map<number,Set<string>>>();
   const collectMatch=(index:number,site:AuthoredOptionalMatchBinding)=>{
     const declaration=physicalRange(compiled,index,site.declarationSpan);
     const refs=site.referenceSpans.map(span=>physicalRange(compiled,index,span));
     const text=compiled.spans.sourceMap.source;
     if(!declaration||text.slice(declaration.from,declaration.to)!==site.name||refs.some(r=>!r||text.slice(r.from,r.to)!==site.name))return;
     const rows=matchSitesByStatement.get(index)??new Map<number,AuthoredOptionalMatchBinding>();
+    if(site.binderId){
+      const aliases=matchBinderAliasesByStatement.get(index)??new Map<number,Set<string>>();
+      const ids=aliases.get(site.declarationSpan.start)??new Set<string>();
+      ids.add(site.binderId);aliases.set(site.declarationSpan.start,ids);matchBinderAliasesByStatement.set(index,aliases);
+    }
     const prior=rows.get(site.declarationSpan.start);
     if(!prior)rows.set(site.declarationSpan.start,site);
     else if(prior.name===site.name&&prior.declarationSpan.end===site.declarationSpan.end&&
       prior.bodySpan.start===site.bodySpan.start&&prior.bodySpan.end===site.bodySpan.end){
       const uses=new Map([...prior.referenceSpans,...site.referenceSpans].map(span=>[span.start+":"+span.end,span]));
-      rows.set(site.declarationSpan.start,{...prior,referenceSpans:[...uses.values()]});
+      rows.set(site.declarationSpan.start,{...prior,...(site.binderId?{binderId:site.binderId}:{}),referenceSpans:[...uses.values()]});
     }else conflictingMatchOwners.add(index);
     matchSitesByStatement.set(index,rows);
   };
@@ -3079,7 +3090,19 @@ export const createDslSemanticOccurrenceIndex = (
   addSyntheticRecordFieldOccurrences(compiled, add);
   addRootDeclarations(compiled, add);
   addGeometrySetOccurrences(compiled, add);
-  addModuleOccurrences(compiled, add,collectMatch);
+  const capturedMatchUses = new Map<number,Array<{binderId:string;name:string;span:DslSpan}>>();
+  addModuleOccurrences(compiled, add,collectMatch,(index,binderId,name,span)=>{
+    const uses=capturedMatchUses.get(index)??[];uses.push({binderId,name,span});capturedMatchUses.set(index,uses);
+  });
+  for(const [index,uses] of capturedMatchUses){
+    const sites=matchSitesByStatement.get(index);
+    if(!sites)continue;
+    for(const use of uses){
+      const owner=[...sites.values()].filter(site=>matchBinderAliasesByStatement.get(index)?.get(site.declarationSpan.start)?.has(use.binderId)&&site.name===use.name&&
+        site.bodySpan.start<=use.span.start&&use.span.end<=site.bodySpan.end);
+      if(owner.length===1)collectMatch(index,{...owner[0]!,referenceSpans:[use.span]});
+    }
+  }
   const authoredStatementOwner=(index:number):string|undefined=>{
     const direct=compiled.statementMap?.statementIdByStatementIndex?.get(index);
     if(direct)return direct;
@@ -3123,7 +3146,17 @@ export const createDslSemanticOccurrenceIndex = (
       const identity={kind:"typed" as const,bindingId};
       localMatchBindersById.set(bindingId,{statementId,ordinal,name:site.name,declaration});
       add("declaration",declaration.from,declaration.to,identity);
-      for(const range of refs)if(range)add("reference",range.from,range.to,identity);
+      // A detached but compiler-owned inline expression may also publish
+      // its transient runtime binder slot. Once the exact authored arm
+      // proves this token, canonicalize that same span to the Source binder
+      // rather than presenting two competing definitions.
+      const aliases=matchBinderAliasesByStatement.get(statementIndex)?.get(site.declarationSpan.start);
+      for(const range of refs)if(range){
+        for(const alias of aliases??[]){
+          if(alias!==bindingId)byKey.delete(`${dslSemanticIdentityKey({kind:"typed",bindingId:alias})}:${range.from}:${range.to}`);
+        }
+        add("reference",range.from,range.to,identity);
+      }
     }
   }
   addGeometryArrayOccurrences(compiled, add);

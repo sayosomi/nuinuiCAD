@@ -2617,7 +2617,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       resolveOptionalMember: referenceContext === "ordinary" && optionalMemberResolver.current
         ? (reference) => optionalMemberResolver.current!(statementIndex, ownerIndex, reference)
         : undefined,
-      resolveGeometryBuiltin: geometryBuiltinResolver,
+      resolveGeometryBuiltin: geometryBuiltinResolver ?? (referenceContext==="ordinary" ? reference=>resolveGeometry(
+        statementIndex,ownerIndex,reference.name,reference.span,reference.expectedGeometryType,{
+          expectedInterfaceType:reference.expectedGeometryType,scalarMatchBinders:reference.scalarMatchBinders,
+          role:reference.expectedGeometryType==="point"?"pointReference":"lineReference"
+        }) : undefined),
       earlierCallArguments,
       diagnostics: local
     });
@@ -5554,6 +5558,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         if(type)declared={kind:type};
       }
     } else if (node.kind === "referenceAccess" && node.receiver.kind === "reference") {
+      const operand=parseDslAuthoredGeometryOperandReference(source.slice(node.span.start,node.span.end));
+      if(operand?.property==="start"||operand?.property==="end"){
+        const endpoint=node.postfix.at(-1);
+        if(endpoint?.kind==="geometry"){
+          const prefix=node.postfix.slice(0,-1);
+          const receiver:ScalarExpressionAst=prefix.length?{...node,postfix:prefix,span:{start:node.span.start,end:endpoint.markerRange.start}}:node.receiver;
+          const owner=dslRequiredValueTypeOf(geometryMatchOperandType(statementIndex,ownerIndex,source,receiver,localTypes));
+          if(isDslGeometryValueType(owner)&&(owner.kind==="line"||owner.kind==="path"))return {kind:"point"};
+        }
+      }
       const [member] = node.postfix;
       if (geometryMatchBindingForPath(statementIndex, node.receiver.name)) return null;
       if (node.postfix.length === 1 && member?.kind === "member" && !member.optional) {
