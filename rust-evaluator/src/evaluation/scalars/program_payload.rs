@@ -143,6 +143,7 @@ pub(crate) enum ValidatedScalarProgramCollectionMember {
     RecordReference {
         type_identity: String,
         target_value_id: String,
+        origin: Option<String>,
     },
 }
 
@@ -325,6 +326,7 @@ pub(crate) fn decode_collection_values(
                             "typeIdentity",
                             "fields",
                             "targetValueId",
+                            "origin",
                         ],
                         "scalar program collection member",
                     )?;
@@ -410,7 +412,7 @@ pub(crate) fn decode_collection_values(
                             let label = "scalar program record reference member";
                             reject_unexpected_fields(
                                 member,
-                                &["kind", "typeIdentity", "targetValueId"],
+                                &["kind", "typeIdentity", "targetValueId", "origin"],
                                 label,
                             )?;
                             decoded_members.push(
@@ -425,6 +427,23 @@ pub(crate) fn decode_collection_values(
                                         label,
                                     )?
                                     .to_owned(),
+                                    origin: member
+                                        .get("origin")
+                                        .map(|origin| {
+                                            origin
+                                                .as_str()
+                                                .filter(|origin| {
+                                                    matches!(*origin, "named" | "inline" | "none")
+                                                })
+                                                .map(ToOwned::to_owned)
+                                                .ok_or_else(|| {
+                                                    issue(
+                                                        Code::InvalidFieldType,
+                                                        "invalid Record member origin",
+                                                    )
+                                                })
+                                        })
+                                        .transpose()?,
                                 },
                             );
                         }
@@ -787,6 +806,7 @@ pub(crate) fn decode_collection_values(
                     [ValidatedScalarProgramCollectionMember::RecordReference {
                         type_identity,
                         target_value_id,
+                        ..
                     }] => {
                         type_identity == nominal
                             && proves_singleton(
@@ -855,6 +875,7 @@ pub(crate) fn decode_collection_values(
                 if let ValidatedScalarProgramCollectionMember::RecordReference {
                     type_identity,
                     target_value_id,
+                    ..
                 } = member
                 {
                     if !proves_singleton(

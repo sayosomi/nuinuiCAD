@@ -1606,6 +1606,7 @@ impl<'a> ScalarMutationResolver<'a> {
                 if let Some(ValidatedScalarProgramCollectionMember::RecordReference {
                     type_identity,
                     target_value_id,
+                    ..
                 }) = members.get(index as usize)
                 {
                     if !record_type_identity_matches(type_identity, field) {

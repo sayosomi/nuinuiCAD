@@ -28,7 +28,7 @@ export type ScalarProgramCollectionMember =
   | { kind: "binding"; type: ScalarExpressionType; bindingId: BindingId }
   | { kind: "record"; typeIdentity: string; fields: readonly ScalarProgramRecordField[] }
   /** One nominal Record member, including a canonical explicit-none target. */
-  | { kind: "recordReference"; typeIdentity: string; targetValueId: string };
+  | { kind: "recordReference"; typeIdentity: string; targetValueId: string; origin?: "named"|"inline"|"none" };
 
 export type ScalarProgramCollection =
   | { valueId: string; kind: "none" }

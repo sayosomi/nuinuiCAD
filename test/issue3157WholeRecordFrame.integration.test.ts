@@ -100,4 +100,31 @@ describe("#3157 canonical whole-record iteration frames",()=>{
       ...(from==="caller"?["}","instance One=Scan(items:Inputs)"]:from==="local"?["}","instance One=Scan()"]:[])
     ],[2,99,8]);
   });
+  it("rejects a forged nominal frame, reordered source, false absence, and foreign consumer",async()=>{
+    const fixture=fixtureFromSource(["nui 1","record Pair(x:number)","const A:Pair=Pair(x:2)","const B:Pair=Pair(x:8)","const Inputs:Pair?[]=[A,none,B]","module Scan(items:Pair?[]){","const fallback:Pair=Pair(x:99)","for item in items {","const typed:Pair?=item","const resolved:Pair=typed ?? fallback","point Mark=coordinate(x:resolved.x,y:100)","}","}","instance One=Scan(items:Inputs)"].join("\n"),true,true);
+    const opts=optionsFor(fixture),graph=opts.scalarProgram!;
+    const loop=fixture.elements.find(element=>element.type==="forGroup");
+    if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing canonical receipt");
+    const proof=loop.recordIterationFrame,sourceId=proof.literalValueId;
+    expect(proof.explicitNoneOrdinals).toEqual([1]);
+    const present=proof.memberValueIds[0]!,sourceNode=graph.collectionValues!.find(node=>node.valueId===sourceId);
+    if(sourceNode?.kind!=="literal")throw Error("missing actual source");
+    const variants=[
+      graph.collectionValues!.map(node=>node.valueId===sourceId?{...sourceNode,members:[...sourceNode.members].reverse()}:node),
+      graph.collectionValues!.map(node=>node.valueId===present?{kind:"none" as const,valueId:present}:node),
+      [...graph.collectionValues!,{kind:"alias" as const,valueId:"forged-alias",targetValueId:proof.binderValueId}]
+    ];
+    for(const collectionValues of variants){
+      const altered={...opts,scalarProgram:{...graph,collectionValues}};
+      await expect(rust.evaluate(fixture.elements,altered)).rejects.toThrow(/Record iteration frame.*compiled owner or members/);
+      const ts=evaluateElementsReferencePayload(fixture.elements,altered);
+      expect(ts.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
+      expect(ts.errors.length).toBeGreaterThan(0);
+    }
+    for(const recordIterationFrame of [{...proof,sourceOrder:proof.sourceOrder+0.25},{...proof,binderValueId:"foreign-owner"},{...proof,memberValueIds:[...proof.memberValueIds].reverse()}]){
+      const elements=fixture.elements.map(element=>element.id===loop.id?{...loop,recordIterationFrame}:element);
+      await expect(rust.evaluate(elements,opts)).rejects.toThrow(/Record iteration frame.*compiled owner or members/);
+    }
+  });
+
 });

@@ -61,6 +61,7 @@ import {
   type ImmutableGeometryCarryTargetPlan,
   type BindingVersionGraph
 } from "../scalars/bindingVersions";
+import { recordIterationFrameReceiptFor } from "../scalars/recordIterationFrame";
 import { compileTextTemplates, type TextTemplateAst } from "../scalars/textTemplate";
 import { projectLocalNameOfCall } from "./dslReferenceNameSemantics";
 import { buildTypedDependencyGraph, typedDependencyEndpointId, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
@@ -7454,7 +7455,7 @@ const compileDslDocumentCore = (
       const semanticSource=sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(valueId);
       const frameNominal=dslRequiredValueTypeOf(semanticSource?.valueType.elementType);
       let canonicalFrame=false;
-      if(bindingVersions&&!iterationRecordProjection&&!rootOptionalRecordCandidates.has(element.id)&&scalarProgram&&frameNominal?.kind==="record"&&frameNominal.identity&&semanticSource?.value?.kind==="literal"){
+      if(bindingVersions&&!iterationRecordProjection&&scalarProgram&&frameNominal?.kind==="record"&&frameNominal.identity&&semanticSource?.value?.kind==="literal"){
         const binderId=recordIterationBinderValueIdFor(`binding:iteration:${element.id}`);
         const aliases=[...(sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.values()??[])].filter(alias=>
           alias.reference?.iterationStatementId===element.id&&alias.typeIdentity===frameNominal.identity&&
@@ -7466,11 +7467,12 @@ const compileDslDocumentCore = (
             isDslOptionalValueType(semanticSource.valueType.elementType));
           const refs=members?.map(member=>({kind:"recordReference" as const,typeIdentity:frameNominal.identity!,
             targetValueId:recordValueCollectionIdFor([],member.kind==="none"?member.statementId:member.value.statementId),
+            origin:member.kind==="none"?"none" as const:member.inline?"inline" as const:"named" as const,
             explicitNone:member.kind==="none"}));
           const nodes=new Map(graph.map(node=>[node.valueId,node]));
           if(refs?.every(member=>member.explicitNone||nodes.has(member.targetValueId))&&nodes.has(valueId)){
             for(const member of refs)if(member.explicitNone&&!nodes.has(member.targetValueId))nodes.set(member.targetValueId,{kind:"none",valueId:member.targetValueId});
-            nodes.set(valueId,{valueId,kind:"literal",members:refs.map(({kind,typeIdentity,targetValueId})=>({kind,typeIdentity,targetValueId}))});
+            nodes.set(valueId,{valueId,kind:"literal",members:refs.map(({kind,typeIdentity,targetValueId,origin})=>({kind,typeIdentity,targetValueId,origin}))});
             for(const valueId of aliasIds)nodes.set(valueId,{valueId,kind:"alias",targetValueId:binderId});
             scalarProgram={...scalarProgram,collectionValues:[...nodes.values()]};
             canonicalFrame=true;
@@ -7571,6 +7573,17 @@ const compileDslDocumentCore = (
       schemas: [...optionalRecordSchemaIds].map(id => optionalRootNominalSchemas.get(id)!)
     };
   }
+  // Publish the same receipt for root and generated Module loop owners,
+  // after all source descriptors have been finalized.
+  if(scalarProgram?.collectionValues)compiled.elements=compiled.elements.map(element=>{
+    if(element.type!=="forGroup"||!element.iterationSourceValueId||element.iterationSourceOrder===undefined)return element;
+    const nominal=dslRequiredValueTypeOf(element.iterationElementValueType);
+    if(nominal?.kind!=="record"||!nominal.identity)return element;
+    const owner=moduleScalarCompilation?.forGroupMutationOwnerByElementId.get(element.id);
+    const iterationId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
+    const receipt=recordIterationFrameReceiptFor(scalarProgram!.collectionValues!,element.iterationSourceValueId,element.iterationSourceOrder,iterationId,nominal.identity);
+    return receipt?{...element,recordIterationFrame:receipt}:element;
+  });
   projectGeometryCollectionAliases(geometryCollectionNodesByValueId, scalarProgram?.collectionValues ?? []);
   if (geometryCollectionNodesByValueId.size > 0 || optionalGeometryIterationSources.size > 0) {
     compiled = {

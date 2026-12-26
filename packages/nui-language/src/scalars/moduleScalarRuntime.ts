@@ -4359,15 +4359,6 @@ export const compileModuleScalarRuntime = ({
       const elementType = receipt?.valueType?.kind === "array" ? receipt.valueType.elementType : null;
       const nominal = dslRequiredValueTypeOf(elementType);
       if (nominal?.kind === "record" && nominal.identity === target.typeIdentity) {
-        // Preserve the independently validated original inline-optional
-        // contract until its wire authority is migrated to the common frame.
-        if(owner&&receipt?.kind==="declaration"&&isDslOptionalValueType(elementType)&&!owner.parentKey&&owner.definitionDocumentId===owner.instanceDocumentId){
-          const namespace=sourceNamespaceForContext(owner),source=namespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(receipt.sourceValueId);
-          if(source?.value?.kind==="literal"){
-            const members=recordIterationLiteralMembers(receipt.sourceValueId,source.value,namespace?.recordSemanticAnalysis,nominal.identity!,true);
-            if(members&&members.every(member=>member.kind==="none"||member.inline&&member.value.constructor))return null;
-          }
-        }
         const iteration = owner?.iterations.get(target.statementId);
         if (iteration) return recordIterationBinderValueIdFor(iteration.id);
       }
@@ -10540,6 +10531,7 @@ export const compileModuleScalarRuntime = ({
           const refs=members?.map(member=>({
             kind:"recordReference" as const,typeIdentity:nominalId,
             targetValueId:recordValueCollectionIdFor(selectedSource.context?.path??[],member.kind==="none"?member.statementId:member.value.statementId),
+            origin:member.kind==="none"?"none" as const:member.inline?"inline" as const:"named" as const,
             explicitNone:member.kind==="none"
           }));
           const actualSource=collectionValueIdFor(selectedSource.sourceValueId,selectedSource.context);
@@ -10551,7 +10543,7 @@ export const compileModuleScalarRuntime = ({
               }
             }
             scalarProgram.collectionValues=graph.map(value=>value.valueId===actualSource?{
-              valueId:actualSource,kind:"literal",members:refs.map(({kind,typeIdentity,targetValueId})=>({kind,typeIdentity,targetValueId}))
+              valueId:actualSource,kind:"literal",members:refs.map(({kind,typeIdentity,targetValueId,origin})=>({kind,typeIdentity,targetValueId,origin}))
             }:value);
             canonicalFrameInstalled=true;
           }
