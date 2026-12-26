@@ -4562,14 +4562,15 @@ const compileDslDocumentCore = (
     };
     return { kind: "coordinate", anchor, sourceText };
   };
-  const loweredOccurrenceIndexFor = (index: ModuleScalarExpressionSemantic | null): TypedScalarExpression | null => {
+  const loweredOccurrenceIndexFor = (index: ModuleScalarExpressionSemantic | null, statementIndex: number): TypedScalarExpression | null => {
     if (!index) return null;
     try {
       const bindings = documentScalarAnalysis?.bindingAnalysis.catalog.bindingsById ?? new Map<BindingId, Binding>();
       return lowerExpression(index, target => target.kind === "documentBinding"
         ? bindings.get(target.bindingId)
         : target.kind === "iteration" ? bindings.get(`binding:iteration:${target.statementId}`) : undefined,
-      bindings).expression;
+      bindings,undefined,undefined,undefined,undefined,undefined,undefined,
+      numericConstructionInputs?.occurrenceTargetsForStatement(statementIndex)).expression;
     } catch {
       return null;
     }
@@ -4686,7 +4687,7 @@ const compileDslDocumentCore = (
             ...(target.pointKey ? { pointKey: target.pointKey } : {}),
             ...(target.stagePath ? { stagePath: target.stagePath } : {}),
             targetSourceOrder: target.statementIndex,
-            index: loweredOccurrenceIndexFor(target.index),
+            index: loweredOccurrenceIndexFor(target.index, statementIndex),
             sourceText
           }
         : undefined;
@@ -5232,7 +5233,7 @@ const compileDslDocumentCore = (
             templateElementId,
             property: target.property,
             targetSourceOrder: target.statementIndex,
-            index: loweredOccurrenceIndexFor(target.index),
+            index: loweredOccurrenceIndexFor(target.index, statementIndex),
             ...(target.pointKey ? { pointKey: target.pointKey } : {}),
             ...(target.stagePath ? { stagePath: target.stagePath } : {}),
             type: property.type
@@ -5694,7 +5695,7 @@ const compileDslDocumentCore = (
               statementId: templateElementId,
               statementIndex: unwrapped.target.statementIndex,
               targetSourceOrder: unwrapped.target.statementIndex,
-              index: loweredOccurrenceIndexFor(unwrapped.target.index),
+              index: loweredOccurrenceIndexFor(unwrapped.target.index, statementIndex),
               geometryType: expectedGeometryType,
               ...(pointKey ? { pointKey } : {}),
               ...(unwrapped.target.stagePath ? { stagePath: unwrapped.target.stagePath } : {})

@@ -2588,7 +2588,7 @@ export const compileModuleScalarRuntime = ({
   documentScalarProgram?: ScalarProgram;
   documentScalarSourceName?: (bindingId: BindingId) => string | null | undefined;
   documentRecordDefaultAnalysis?: import("./typedDeclarationAnalysis").TypedDeclarationAnalysis;
-  numericConstructionInputs?: Pick<ReturnType<typeof import("../dsl/rootNumericConstructionInputs").rootNumericConstructionInputs>, "resolveUnindexedSlot" | "occurrenceProperty">;
+  numericConstructionInputs?: Pick<ReturnType<typeof import("../dsl/rootNumericConstructionInputs").rootNumericConstructionInputs>, "resolveUnindexedSlot" | "occurrenceProperty" | "occurrenceTargetsForStatement">;
   geometryCarryNextValues?: readonly import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic[];
   collectionCarryInputs?: readonly (ImmutableCollectionCarry & {
     ownerStatementId: string;
@@ -7946,21 +7946,7 @@ export const compileModuleScalarRuntime = ({
     return child&&sourceId?collectionLengthForValueIdAt(sourceId,child,new Set()):undefined;
   };
   const rootInputForStatement = (statementIndex: number): RootNumericInputSlotTargets | undefined =>
-    numericConstructionInputs ? {
-      unindexed(elementName, property) {
-        const slot = numericConstructionInputs.resolveUnindexedSlot(elementName, property, statementIndex);
-        return slot ? {
-          kind: "documentBinding", bindingId: slot.documentBindingId,
-          statementId: slot.statementId, statementIndex: slot.statementIndex
-        } : null;
-      },
-      indexed(node) {
-        const proof = numericConstructionInputs.occurrenceProperty({ statementIndex, node });
-        return proof?.kind === "forGroupOccurrence"
-          ? { ...proof, targetSourceOrder: executionPositionForValue([], proof.targetSourceOrder) }
-          : proof;
-      }
-    } : undefined;
+    numericConstructionInputs?.occurrenceTargetsForStatement(statementIndex, order=>executionPositionForValue([],order));
 
   const rootBindingForTarget = (target: ModuleScalarSourceTarget, statementIndex: number): Binding | undefined => {
     if (target.kind === "valueForBinder") {

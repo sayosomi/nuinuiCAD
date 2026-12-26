@@ -9,7 +9,7 @@ import type { AdditionalScalarInitializer } from "../scalars/typedDeclarationAna
 import { dslValueTypeForParameterDefinition,getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { parameterKeyForArg, type DslConstructionSpec } from "./dslConstructions";
 import type { CadElement } from "../types/geometry";
-import { geometryConstInitializerType, authoredConstructionInputInterface, ordinaryConstructionInputScopeResolver, constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
+import { geometryConstInitializerType, authoredConstructionInputInterface, ordinaryConstructionInputScopeResolver, ordinaryConstructionInputScopesCompatible, constructionInputMetadata, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
 import { indexedForGroupTemplateDeclarationsAt } from "./moduleSemanticAnalysis";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -40,7 +40,7 @@ export const createOrdinaryConstructionInputOwnerResolver = (
     if (!declaration || !(declaration.kind==="geometry"||
       !indexed&&declaration.kind==="typedDeclaration"&&authoredConstructionInputInterface(declaration.statement))) return null;
     const owner = inputScopeFor(declaration.statementIndex);
-    if (!owner || (indexed ? owner.frameId === null : owner.frameId !== use.frameId)) return null;
+    if (!owner || !ordinaryConstructionInputScopesCompatible(use, owner, indexed)) return null;
     return { declaration, ownerScopeId: owner.scopeId, frameId: owner.frameId, conditional: owner.conditional };
   };
 };
@@ -300,5 +300,14 @@ export const rootNumericConstructionInputs = ({
       nextOrder.set(seed.statementIndex, sourceOrder + 1);
       return { ...seed, sourceOrder };
     });
-  return { bindings, resolveUnindexedSlot, initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresControlExecution, sourceSites };
+  return { bindings, resolveUnindexedSlot, occurrenceTargetsForStatement: (statementIndex: number, sourceOrderFor: (order:number)=>number = order=>order) => ({
+    unindexed(elementName: string, property: string) {
+      const slot=resolveUnindexedSlot(elementName,property,statementIndex);
+      return slot ? {kind:"documentBinding" as const,bindingId:slot.documentBindingId,statementId:slot.statementId,statementIndex:slot.statementIndex}:null;
+    },
+    indexed(node: PropertySite["node"]) {
+      const proof=occurrenceProperty({statementIndex,node});
+      return proof?.kind==="forGroupOccurrence"?{...proof,targetSourceOrder:sourceOrderFor(proof.targetSourceOrder)}:proof;
+    }
+  }), initializers: [...initializers.values()], resolver, initializerPropertyResolver, occurrenceProperty, propertyIssue, requiresControlExecution, sourceSites };
 };

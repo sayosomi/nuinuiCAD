@@ -9,7 +9,7 @@ import { legacyMirrorCopyGroupSelector } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotScalarArguments, parseBezierKnots, knotSpans, knotField } from "./dslBezierKnots";
-import { constructionGeometryInputMetadata, geometryConstInitializerType, authoredConstructionInputInterface, ordinaryConstructionInputScopeResolver, constructionInputMetadata, moduleNumericConstructionInputSlotIdFor, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
+import { constructionGeometryInputMetadata, geometryConstInitializerType, authoredConstructionInputInterface, ordinaryConstructionInputScopeResolver, ordinaryConstructionInputScopesCompatible, constructionInputMetadata, moduleNumericConstructionInputSlotIdFor, type NumericConstructionInputSourceSite } from "./dslConstructionInputMetadata";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import { commonArgSpecs, constructionFor, constructionSpecsFor, isGeometryDeclarationCategory, type DslGeometryDeclarationCategory } from "./dslConstructions";
 import {
@@ -6511,11 +6511,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // authored semantic slot receipt and lower into the document catalog.
     // Ordinary root scalar initializers already have their own exact
     // document-catalog analysis; do not create a second semantic slot.
-    const rootInputScope=ownerIndex===null&&!reference.occurrenceIndex&&
-      (authoredConstructionInputInterface(statements[statementIndex])||geometryConstInitializerType(statements[statementIndex]))
+    const rootInputScope=ownerIndex===null&&
+      (reference.occurrenceIndex||authoredConstructionInputInterface(statements[statementIndex])||geometryConstInitializerType(statements[statementIndex]))
       ?ordinaryInputScopeFor(statementIndex):null;
     const rootInputOwner=rootInputScope&&lookup.kind==="resolved"?ordinaryInputScopeFor(lookup.declaration.statementIndex):null;
-    const rootInputEligible=!!rootInputScope&&!!rootInputOwner&&rootInputScope.frameId===rootInputOwner.frameId;
+    const rootInputEligible=ordinaryConstructionInputScopesCompatible(rootInputScope,rootInputOwner,!!reference.occurrenceIndex);
     if (inputMember && (ownerIndex!==null||rootInputEligible) && !reference.allowOptionalTraversal &&
         lookup.kind === "resolved" && (lookup.declaration.kind === "geometry"||
           !reference.occurrenceIndex&&lookup.declaration.kind==="typedDeclaration"&&

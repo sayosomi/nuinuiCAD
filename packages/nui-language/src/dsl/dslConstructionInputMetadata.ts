@@ -240,3 +240,14 @@ export const ordinaryConstructionInputScopeResolver=(namespace:import("./sourceL
   };
   return inputScopeFor;
 };
+
+/** A completed ordinal may be read outside its author frame; an unindexed
+ * input must use the same frame as its author. The lexical owner resolver
+ * separately proves the exact declaration and definition boundary. */
+export const ordinaryConstructionInputScopesCompatible = (
+  reader: { frameId: ScopeId | null } | null,
+  author: { frameId: ScopeId | null } | null,
+  indexed: boolean
+): boolean => !!reader && !!author && (indexed
+  ? reader.frameId === null && author.frameId !== null
+  : reader.frameId === author.frameId);
