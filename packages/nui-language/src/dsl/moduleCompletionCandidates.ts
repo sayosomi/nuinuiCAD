@@ -1,10 +1,11 @@
+import { recordConstructorLabelContextAt } from "./dslTypedDeclarationCompletionContext";
 import { languageModuleDefinitionForInstance,exportSlotCompletionKey,exportIdentityForCandidate } from "./moduleLanguageAuthority";
 import { authoredConstructionInputInterface } from "./dslConstructionInputMetadata";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInputSite, isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
-import { readableRecordFields } from "./recordSemanticAnalysis";
+import { recordLanguageDefinitionByIdentity,recordLanguageFields,recordLanguageDefinitionForSpelling,recordLanguageConstructorSpellings } from "./recordLanguageAuthority";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets, isModuleLookupVisibleWithinBody, type ModuleLexicalLookup } from "./moduleLexicalResolution";
@@ -132,8 +133,7 @@ const parameterGeometryKind = moduleRuntimeGeometryKindOf;
 const scalarTypeOf = (type: DslModuleParameterType | null | undefined): ScalarType | null =>
   type && ["number", "string", "boolean", "choice"].includes(type.kind) ? type as ScalarType : null;
 
-const recordTypeDefinition = (compiled: CompiledDslDocument, identity: string | null | undefined) =>
-  identity ? compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(identity) ?? null : null;
+const recordTypeDefinition = recordLanguageDefinitionByIdentity;
 
 const recordValueCandidates = (
   compiled: CompiledDslDocument,
@@ -160,7 +160,7 @@ const recordValueCandidates = (
       }
       continue;
     }
-    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "recordValue") continue;
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "recordValue" || lookup.declaration.statementIndex === statementIndex) continue;
     const value = records.valuesByStatementId.get(lookup.declaration.statementId);
     if (value?.typeIdentity === expectedTypeIdentity) {
       result.push({ kind: "record", label: name, identity: value.statementId });
@@ -169,48 +169,25 @@ const recordValueCandidates = (
   return result;
 };
 
-const constructorFieldNames = (source: string, from: number, to: number) => {
-  const names: string[] = [];
-  let start = from;
-  let depth = 0;
-  let quote: string | null = null;
-  for (let index = from; index <= to; index += 1) {
-    const character = source[index] ?? ",";
-    if (quote) {
-      if (character === quote && source[index - 1] !== "\\") quote = null;
-      continue;
-    }
-    if (character === '"' || character === "'") quote = character;
-    else if (character === "(" || character === "[") depth += 1;
-    else if (character === ")" || character === "]") depth = Math.max(0, depth - 1);
-    else if (character === "," && depth === 0) {
-      const segment = source.slice(start, index);
-      const label = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(segment)?.[1];
-      if (label) names.push(label);
-      start = index + 1;
-    }
-  }
-  return names;
-};
-
 const recordConstructorFieldCandidates = (
   compiled: CompiledDslDocument,
+  statementIndex:number,
   expectedTypeIdentity: string,
   request: ModuleCompletionRequest
 ): ModuleCompletionCandidate[] | null => {
   if (!request.liveStatementText || request.logicalCursorPosition === undefined) return null;
-  const valueSpan = request.argumentValueSpan ?? { start: 0, end: request.logicalCursorPosition };
+  const live=request.argumentIndex!==undefined?liveArguments(request)?.[request.argumentIndex]:undefined;
+  const valueSpan = live?.valueSpan??request.argumentValueSpan ?? { start: 0, end: request.logicalCursorPosition };
   const prefix = request.liveStatementText.slice(valueSpan.start, request.logicalCursorPosition);
   const open = prefix.indexOf("(");
   if (open < 0) return null;
-  const definition = recordTypeDefinition(compiled, expectedTypeIdentity);
-  if (!definition || prefix.slice(0, open).trim() !== definition.name) return null;
-  const provided = new Set(constructorFieldNames(prefix, open + 1, prefix.length));
-  const current = prefix.slice(prefix.lastIndexOf(",") + 1);
-  if (current.includes(":")) return [];
-  return definition.fields
-    .filter((field) => !provided.has(field.name))
-    .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}` }));
+  const first=(name:string)=>{const lookup=lookupFor(compiled,statementIndex,name,request.scopeId,request.sourceOrderIndex)?.lookup;return lookup?.kind==="resolved"?lookup.declaration:null;};
+  const definition=recordLanguageDefinitionForSpelling(compiled,prefix.slice(0,open).trim(),first);
+  if(!definition||definition.statementId!==expectedTypeIdentity)return [];
+  const fieldContext=recordConstructorLabelContextAt(request.liveStatementText,valueSpan.start+open,valueSpan.end,request.logicalCursorPosition);
+  if(!fieldContext?.fieldLabel)return [];
+  return recordLanguageFields(definition,"constructor",new Set(fieldContext.providedFieldNames))
+    .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}`, sourceText:fieldContext.leading+field.name+fieldContext.trailing+(fieldContext.existingColon?"":": ") }));
 };
 
 const recordCompletions = (
@@ -221,14 +198,15 @@ const recordCompletions = (
 ): ModuleCompletionCandidate[] => {
   if (!expectedTypeIdentity) return [];
   if (request) {
-    const fields = recordConstructorFieldCandidates(compiled, expectedTypeIdentity, request);
+    const fields = recordConstructorFieldCandidates(compiled, statementIndex, expectedTypeIdentity, request);
     if (fields) return fields;
   }
   const definition = recordTypeDefinition(compiled, expectedTypeIdentity);
   if (!definition) return [];
+  const first=(name:string)=>{const lookup=lookupFor(compiled,statementIndex,name,request?.scopeId,request?.sourceOrderIndex)?.lookup;return lookup?.kind==="resolved"?lookup.declaration:null;};
   return [
     ...recordValueCandidates(compiled, statementIndex, expectedTypeIdentity, request),
-    { kind: "recordConstructor", label: definition.name, detail: "record constructor", identity: definition.statementId }
+    ...recordLanguageConstructorSpellings(compiled,definition,first).map(spelling=>({kind:"recordConstructor" as const,label:spelling,sourceText:spelling,detail:"record constructor",identity:definition.statementId}))
   ];
 };
 
@@ -258,7 +236,7 @@ export const moduleRecordFieldCompletions = (
       ? compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(resolved.lookup.declaration.statementId)?.typeIdentity ?? null
       : null;
   const definition = recordTypeDefinition(compiled, typeIdentity);
-  return (definition ? readableRecordFields(definition) : []).map((field) => ({
+  return (definition ? recordLanguageFields(definition,"read") : []).map((field) => ({
     kind: "property" as const,
     label: field.name,
     identity: `${field.identity.recordStatementId}:${field.fieldIndex}`
@@ -336,7 +314,7 @@ export const moduleAuthoredOrdinaryExportMemberCandidates = (
   const exported = definition?.exports.find(entry => entry.name === member);
   if (!definition || !exported) return [];
   if (exported.kind === "record" && isDslOptionalValueType(exported.valueType) === optional) {
-    return readableRecordFields(exported.definition).map(field => ({
+    return recordLanguageFields(exported.definition,"read").map(field => ({
       kind: "property", label: field.name,
       identity: `${exportIdentityForCandidate(compiled, definition, exported)}:${field.fieldIndex}`
     }));
@@ -571,7 +549,7 @@ export const moduleQualifiedRecordFieldCompletions = (
   if (!definition) return [];
   const exported = definition.exports.find((entry) => entry.kind === "record" && entry.name === exportName);
   return exported?.kind === "record"
-    ? readableRecordFields(exported.definition).map((field) => ({
+    ? recordLanguageFields(exported.definition,"read").map((field) => ({
         kind: "property" as const,
         label: field.name,
         identity: `${exportIdentityForCandidate(compiled, definition, exported)}:${field.fieldIndex}`

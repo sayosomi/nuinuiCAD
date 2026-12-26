@@ -17,6 +17,7 @@ import {
   type DslSemanticOccurrenceIndex
 } from "./dslSemanticOccurrenceIndex";
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
+import { recordLanguageFieldByIdentity } from "./recordLanguageAuthority";
 import { createGeometryHoverOwnership } from "./dslGeometryHoverOwnership";
 export { isSupportedNamedGeometry,isInsideGeneratedForGroup } from "./dslGeometryHoverOwnership";
 import {
@@ -210,12 +211,13 @@ export const queryDslComputedRecordHoverTarget = ({
   const occurrence = dslSemanticOccurrenceAt(prepared?.occurrenceIndexAt(position) ?? createDslSemanticOccurrenceIndex(typed), position);
   if (occurrence?.identity.kind !== "recordField") return null;
   const identity = occurrence.identity.field;
-  const definition = typed.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(identity.recordStatementId);
-  const field = definition?.computedFields?.find(candidate => candidate.fieldIndex === identity.fieldIndex);
-  return field && definition ? {
+  const resolved=recordLanguageFieldByIdentity(typed,identity);
+  if(!resolved?.computed)return null;
+  const {definition,field}=resolved;
+  return {
     range: { from: occurrence.from, to: occurrence.to },
     markdown: `\`\`\`nui\n${definition.name}.${field.name}: number\n\`\`\`\n\nRead-only computed field.`
-  } : null;
+  };
 };
 
 /** Show the authored argument, without requesting runtime geometry. */

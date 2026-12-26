@@ -31,6 +31,7 @@ import {
 import {
   geometryValueInitializerCompletionContextAt,
   recordDeclarationInitializerCompletionContextAt,
+  type RecordDeclarationInitializerCompletionContext,
   typedDeclarationInitializerCompletionContext
 } from "./dslTypedDeclarationCompletionContext";
 import {
@@ -90,7 +91,7 @@ export type DslCompletionContext =
   | { kind: "declaredType"; from: number; to: number; bindingKind: "const" }
   | { kind: "typedInitializer"; from: number; to: number; declaredType: ScalarType; positionContext: ScalarExpressionCompletionContext; optionalInitializerStart?: true }
   | { kind: "geometryValueInitializer"; from: number; to: number; declaredType: "point" | "line" | "path" }
-  | { kind: "recordInitializer"; from: number; to: number; initializerFrom: number; recordTypeName: string; fieldLabel: boolean; providedFieldNames: readonly string[] }
+  | RecordDeclarationInitializerCompletionContext
   | ({ kind: "geometryArrayValue" } & GeometryArrayCompletionContext)
   | { kind: "conditionExpression"; from: number; to: number; positionContext: ScalarExpressionCompletionContext }
   | { kind: "numericLiteralOption"; from: number; to: number; options: readonly ("step" | "min" | "max")[] }
@@ -955,7 +956,7 @@ export const dslCompletionContextAt = (
       to: pos,
       qualifiedInstanceName: qualified.qualifier,
       ...(typedDeclarationContext ? { expectedScalarType: typedDeclarationContext.declaredType } : {}),
-      ...(recordDeclarationContext ? { expectedRecordTypeName: recordDeclarationContext.recordTypeName } : {}),
+      ...(recordDeclarationContext?.slot==="whole" ? { expectedRecordTypeName: recordDeclarationContext.recordTypeName } : {}),
       ...(expectedGeometryKind ? { expectedGeometryKind } : {}),
       ...(geometryArrayContext ? { geometryArrayContext } : {}),
       ...(targetHeader ? { targetSyntax: true } : {})
@@ -964,7 +965,7 @@ export const dslCompletionContextAt = (
 
   const recordInitializerContext = recordDeclarationInitializerCompletionContextAt(code, pos);
   if (recordInitializerContext) {
-    const member = authoredGeometry ? authoredModuleMemberCompletionContextAt(code, recordInitializerContext.initializerFrom, pos) : null;
+    const member = authoredGeometry && recordInitializerContext.slot==="whole" ? authoredModuleMemberCompletionContextAt(code, recordInitializerContext.initializerFrom, pos) : null;
     if (member) return { ...member, expectedRecordTypeName: recordInitializerContext.recordTypeName };
     return recordInitializerContext;
   }
