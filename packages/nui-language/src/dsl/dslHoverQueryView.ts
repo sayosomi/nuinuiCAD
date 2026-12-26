@@ -1,9 +1,6 @@
 import { moduleLanguageDocumentationAuthority } from "./moduleLanguageAuthority";
-import type { CadElement, ElementId } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import {
-  isInsideGeneratedForGroup,
-  isSupportedNamedGeometry,
   moduleDocumentationForHoverOccurrence,
   queryDslComputedRecordHoverTarget,
   queryDslGeometryHoverTarget,
@@ -18,7 +15,7 @@ import {
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, dslSemanticReferenceOccurrenceAt, type DslSemanticOccurrenceIndex } from "./dslSemanticOccurrenceIndex";
 import { queryDslThemeRoleColors } from "./dslThemeRoleColorQuery";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
-import { sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
+import { createGeometryHoverOwnership } from "./dslGeometryHoverOwnership";
 import type { StatementProjectionAt } from "./dslStatementProjection";
 
 type Range = { from: number; to: number };
@@ -114,41 +111,7 @@ export const createDslHoverQueryView = (
   const transformationAt = rangeLookup(transformations, item => item.span);
   const recipes = new Map((compiled?.transformationRecipes ?? compiled?.document?.transformationRecipes ?? [])
     .map(recipe => [recipe.id, recipe]));
-  const owners = compiled?.statementMap ? sourceOwnerByRuntimeElementId({
-    ...compiled, statementMap: compiled.statementMap
-  }) : new Map<ElementId, SourceOwner>();
-  const ownerKey = (owner: SourceOwner) => JSON.stringify([owner.sourceDocumentId ?? null, owner.sourceStatementId]);
-  const uniqueByStatementId = new Map<string, ElementId | null>();
-  for (const owner of owners.values()) {
-    const key = ownerKey(owner);
-    const prior = uniqueByStatementId.get(key);
-    uniqueByStatementId.set(key, prior === undefined || prior === owner.runtimeElementId
-      ? owner.runtimeElementId : null);
-  }
-  const elements = new Map(compiled?.document?.elements.filter(isSupportedNamedGeometry).map(element => [element.id, element]));
-  const uniqueGeometry = new Map<ElementId, CadElement>();
-  if (compiled) for (const [id, owner] of owners) {
-    const unique = uniqueByStatementId.get(ownerKey(owner));
-    if (unique && !isInsideGeneratedForGroup(compiled, owner)) {
-      const element = elements.get(unique);
-      if (element) uniqueGeometry.set(id, element);
-    }
-  }
-
-  const declarationCandidates = new Map<string, Range | null>();
-  for (const occurrence of index?.occurrences ?? []) {
-    if (occurrence.kind !== "declaration") continue;
-    const identity = occurrence.identity;
-    const owner = identity.kind === "element" ? owners.get(identity.elementId) : undefined;
-    const rootId = compiled?.moduleRuntimeContext?.rootDocumentId;
-    const key = identity.kind === "module" && identity.target.kind === "moduleSource"
-      ? JSON.stringify([identity.target.documentId ?? null, identity.target.statementId])
-      : owner && (!owner.sourceDocumentId || owner.sourceDocumentId === rootId) ? ownerKey(owner) : undefined;
-    if (!key) continue;
-    const prior = declarationCandidates.get(key);
-    declarationCandidates.set(key, prior === undefined || (prior?.from === occurrence.from && prior.to === occurrence.to)
-      ? { from: occurrence.from, to: occurrence.to } : null);
-  }
+  const geometryOwnership=createGeometryHoverOwnership(compiled,index?.occurrences);
   const documentation = new Map<string, ReturnType<typeof moduleDocumentationForHoverOccurrence>>();
   const documentationAuthority=compiled?moduleLanguageDocumentationAuthority(compiled):undefined;
   if (compiled) for (const occurrence of index?.occurrences ?? []) {
@@ -163,7 +126,7 @@ export const createDslHoverQueryView = (
         ? documentation.get(dslSemanticIdentityKey(occurrence.identity)) ?? null : null,
     occurrenceIndexAt,
     geometryOccurrenceAt: (position: number) => pointerGeometries(position)[0]?.occurrence ?? null,
-    uniqueGeometryFor: (id: ElementId) => uniqueGeometry.get(id),
+    uniqueGeometryFor: geometryOwnership.uniqueGeometryFor,
     transformationStatementFor: (range: Range) => transformationAt(range.from)
       .find(({ span }) => contains(span, range))?.statement,
     transformationRecipeFor: (id: string) => recipes.get(id)
@@ -187,12 +150,8 @@ export const createDslHoverQueryView = (
     source, artifact,
     hasImports: artifact.statements.some(statement => statement.kind === "import"),
     geometry: (position: number) => queryDslGeometryHoverTarget({ source, position, semantic, prepared }),
-    geometryElement: (id: ElementId) => elements.get(id),
-    declarationRange: (id: ElementId) => {
-      const owner = owners.get(id);
-      return owner && (!owner.sourceDocumentId || owner.sourceDocumentId === compiled?.moduleRuntimeContext?.rootDocumentId) &&
-        uniqueGeometry.get(id)?.id === id ? declarationCandidates.get(ownerKey(owner)) ?? null : null;
-    },
+    geometryElement: geometryOwnership.geometryElement,
+    declarationRange: geometryOwnership.declarationRange,
     transformation: (position: number) => queryDslTransformationHoverTarget({ source, position, semantic, prepared }),
     computedRecord: (position: number) => queryDslComputedRecordHoverTarget({ source, position, semantic, prepared }),
     numericInput: (position: number) => queryDslNumericConstructionInputHoverTarget({ source, position, semantic, prepared }),

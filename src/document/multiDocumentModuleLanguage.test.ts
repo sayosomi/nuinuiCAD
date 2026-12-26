@@ -3,10 +3,10 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { evaluateElements } from "../geometry/evaluate";
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, planDslRenameEditsResult, queryDslCompletion } from "@nuinuicad/nui-language";
-import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { createModuleRuntimeContext, queryDslGeometryHoverTarget,queryDslGeometryHoverDeclarationRange,sourceOwnerByRuntimeElementId,isInsideGeneratedForGroup } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
-  moduleDeclarationContributor
+  moduleDeclarationContributor,createDslHoverQueryView
 } from "@nuinuicad/nui-language/workspace";
 import {
   analyzeMultiDocumentSource,
@@ -1687,3 +1687,45 @@ it.each([false,true].flatMap(saved=>[false,true].flatMap(parameter=>[false,true]
       expect([...evaluation.computedGeometry.values()].find(row=>row.name==="Result")).toMatchObject({kind:"point",x:empty?7:14,y:0});
     }
   });
+
+it("#3055 direct and prepared Hover keep defining documents distinct even when local statement IDs collide",async()=>{
+ const saved=savedSource("3055-lib","v1",["nui 1","export module Maker() {",
+   "point Public=coordinate(x:99,y:0)",
+   "for i in range(min:0,max:1,step:1) {","point Generated=coordinate(x:i,y:1)","}",
+   "export { Public }","}"].join("\n"));
+ const raw=["nui 1",'import "./lib.nui" as lib',"point Local=coordinate(x:2,y:0)",
+   "point Use=offset(from:Local,dx:1,dy:0)","instance Saved=lib::Maker()",""].join("\n");
+ const root=rootSource("3055-root",raw,51),dependencies=new Map([["3055-root|./lib.nui",saved]]),cache=new SavedDocumentArtifactCache();
+ const first=await buildRoot(root,dependencies,undefined,cache,true);
+ const node=first.graph.nodes.get(saved.documentId)!;
+ const savedIndex=node.artifact.parsed.statements.findIndex(row=>row.name==="Public");
+ const localIndex=first.compiled.statements.findIndex(row=>row.name==="Local");
+ const ids=new Map(first.graph.nodes.get(root.documentId)!.artifact.statementIdByStatementIndex);
+ const colliding=node.artifact.statementIdByStatementIndex.get(savedIndex)!;
+ ids.set(localIndex,colliding);
+ const {compiled,context}=await buildRoot(root,dependencies,ids,cache,true);
+ expect(context.valid,JSON.stringify(compiled.diagnostics)).toBe(true);
+ expect(context.qualifiesRuntimePaths).toBe(true);
+ const owners=sourceOwnerByRuntimeElementId({...compiled,statementMap:compiled.statementMap!});
+ const local=[...owners.values()].find(row=>row.sourceStatementIndex===localIndex&&!row.sourceDocumentId)!;
+ const remote=[...owners.values()].find(row=>row.sourceDocumentId===saved.documentId&&row.sourceStatementIndex===savedIndex)!;
+ expect(local.sourceStatementId).toBe(remote.sourceStatementId);
+ expect(local.runtimeElementId).not.toBe(remote.runtimeElementId);
+ const source={normalizedSource:raw,sourceRevision:51},semantic={sourceRevision:51,compiled};
+ const view=createDslHoverQueryView(source,compiled,semantic);
+ const at=raw.indexOf("from:Local")+5,decl=raw.indexOf("point Local")+6;
+ expect(queryDslGeometryHoverTarget({source,semantic,position:at+1})).toEqual({range:{from:at,to:at+5},elementId:local.runtimeElementId});
+ expect(view?.geometry(at+1)).toEqual({range:{from:at,to:at+5},elementId:local.runtimeElementId});
+ expect(queryDslGeometryHoverDeclarationRange({source,semantic,elementId:local.runtimeElementId})).toEqual({from:decl,to:decl+5});
+ expect(view?.declarationRange(local.runtimeElementId)).toEqual({from:decl,to:decl+5});
+ expect(queryDslGeometryHoverDeclarationRange({source,semantic,elementId:remote.runtimeElementId})).toBeNull();
+ expect(view?.declarationRange(remote.runtimeElementId)).toBeNull();
+ const generatedIndex=node.artifact.parsed.statements.findIndex(row=>row.name==="Generated");
+ const generated=[...owners.values()].filter(row=>row.sourceDocumentId===saved.documentId&&row.sourceStatementIndex===generatedIndex);
+ expect(generated.length).toBeGreaterThan(0);
+ for(const owner of generated){
+   expect(isInsideGeneratedForGroup(compiled,owner)).toBe(true);
+   expect(queryDslGeometryHoverDeclarationRange({source,semantic,elementId:owner.runtimeElementId})).toBeNull();
+   expect(view?.declarationRange(owner.runtimeElementId)).toBeNull();
+ }
+});

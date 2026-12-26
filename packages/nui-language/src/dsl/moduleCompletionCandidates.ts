@@ -1388,7 +1388,7 @@ const moduleArgumentParameterType = (
 ): DslModuleParameterType | null =>
   moduleArgumentParameterSlot(compiled, statementIndex, argumentIndex, request)?.type ?? null;
 
-const moduleArgumentGeometryArrayContext = (
+export const moduleArgumentGeometryArrayContext = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   argumentIndex: number,
