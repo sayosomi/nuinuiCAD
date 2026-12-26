@@ -212,4 +212,25 @@ describe("#3160 geometry collection lexical match frame",()=>{
   await expect(rust.evaluate(f.elements,replace({kind:"value",valueId:control.elseBranch.matchValueId}))).rejects.toThrow(/geometry collection.*owner/i);
  });
 
+ for(const scope of ["Root","Module"] as const)for(const phase of ["initializer","next"] as const)it(`Rust preserves the required map owner in ${scope} carry ${phase}`,async()=>{
+  const lines=["const K:number?=12","const R:point[]=match K {none=>[(1,2)] some V=>[(V+9,5)]}","const M:point[]=for p in R {coordinate(x:p#x+40,y:p#y)}",
+    `for i in range(min:0,max:0,step:1) carry a:point[]=${phase==="initializer"?"M":"R"} {`,
+    `next a=${phase==="initializer"?"a":"M"}`,"}","line Final=segment(start:a[0],end:(99,0))"];
+  const f=fixtureFromSource(source(scope,lines),true,true),opts=optionsFor(f),versions=opts.bindingVersions!,plans=versions.immutableForGroups!;
+  const [owner,plan]=[...plans].find(([,plan])=>plan.geometryCollectionCarries?.length)!;
+  const carry=plan.geometryCollectionCarries![0]!,original=carry[phase];
+  if(original.kind!=="value")throw Error("expected carry value");
+  const nodes=opts.geometryCollectionNodesByValueId!,map=nodes.get(original.valueId);
+  if(map?.kind!=="geometryValueMap"||map.source.kind!=="value")throw Error("expected dynamic map");
+  const input=nodes.get(map.source.valueId);
+  if(input?.kind!=="match")throw Error("expected match source");
+  const replace=(node:typeof map|typeof input)=>{
+    const changed=new Map(plans);changed.set(owner,{...plan,geometryCollectionCarries:[{...carry,[phase]:{kind:"node",node}}]});
+    return {...opts,bindingVersions:{...versions,immutableForGroups:changed}};
+  };
+  const valid=await rust.evaluate(f.elements,replace(map));expect(valid.errors).toEqual([]);
+  expect(valid.computedGeometry.find(g=>g.kind==="line"&&g.name?.includes("Final"))).toMatchObject({start:{x:61,y:5}});
+  await expect(rust.evaluate(f.elements,replace(input))).rejects.toThrow(/geometry collection.*owner/i);
+ });
+
 });

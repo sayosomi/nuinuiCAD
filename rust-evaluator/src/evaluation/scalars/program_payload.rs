@@ -32,6 +32,7 @@ pub(crate) enum ValidatedScalarProgramCollectionValue {
     None,
     Literal(Vec<ValidatedScalarProgramCollectionMember>),
     Alias(String),
+    GeometryMapCardinality(String),
     Range {
         bounds: [Box<TypedScalarExpression>; 3],
         source_order: f64,
@@ -177,6 +178,7 @@ pub(crate) fn decode_collection_values(
                 "step",
                 "members",
                 "targetValueId",
+                "geometryMapCardinality",
                 "sourceValueId",
                 "sourceElementType",
                 "resultElementType",
@@ -225,16 +227,26 @@ pub(crate) fn decode_collection_values(
             "alias" => {
                 reject_unexpected_fields(
                     entry,
-                    &["valueId", "kind", "targetValueId"],
+                    &["valueId", "kind", "targetValueId", "geometryMapCardinality"],
                     "scalar program collection alias",
                 )?;
-                ValidatedScalarProgramCollectionValue::Alias(
-                    non_empty_string(
-                        require_field(entry, "targetValueId", "scalar program collection alias")?,
-                        "scalar program collection alias targetValueId",
-                    )?
-                    .to_owned(),
-                )
+                let target = non_empty_string(
+                    require_field(entry, "targetValueId", "scalar program collection alias")?,
+                    "scalar program collection alias targetValueId",
+                )?
+                .to_owned();
+                match entry.get("geometryMapCardinality") {
+                    None => ValidatedScalarProgramCollectionValue::Alias(target),
+                    Some(Value::Bool(true)) => {
+                        ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target)
+                    }
+                    _ => {
+                        return Err(issue(
+                            Code::InvalidFieldType,
+                            "geometryMapCardinality must be true when present",
+                        ))
+                    }
+                }
             }
             "coalesce" => {
                 reject_unexpected_fields(

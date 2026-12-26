@@ -1847,7 +1847,7 @@ pub(super) fn resolve_collection_carry_snapshot_with_context(
             break;
         };
         match &value.value {
-            super::super::program_payload::ValidatedScalarProgramCollectionValue::Alias(target) => {
+            super::super::program_payload::ValidatedScalarProgramCollectionValue::Alias(target) | super::super::program_payload::ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
                 current = target.clone();
             }
             super::super::program_payload::ValidatedScalarProgramCollectionValue::If {

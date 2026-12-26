@@ -163,7 +163,10 @@ fn collection_subgraph(
             continue;
         };
         match &value.value {
-            ValidatedScalarProgramCollectionValue::Alias(target) => pending.push(target.clone()),
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
+                pending.push(target.clone())
+            }
             ValidatedScalarProgramCollectionValue::Coalesce {
                 left_value_id,
                 right_value_id,

@@ -8287,6 +8287,7 @@ export const compileModuleScalarRuntime = ({
 
   const lazyGeometryValuePrograms = new Map<string, GeometryValueProgramNode>();
   const authoredMapSourceIds=new Map<string,string>();
+  const geometryMapProjectionIds=new Set<string>();
   function lowerCollectionScalar(
     expression: ModuleScalarExpressionSemantic,
     context: InstanceContext | undefined,
@@ -8343,6 +8344,9 @@ export const compileModuleScalarRuntime = ({
       const context = node.instancePath.length > 0
         ? contextsByKey.get(pathKey(node.instancePath))
         : undefined;
+      const authoredId = node.authoredSourceStatementId ?? node.sourceStatementId;
+      const branchPath = node.authoredSourceStatementId ? node.sourceStatementId.slice(authoredId.length + ":map".length) : "";
+      geometryMapProjectionIds.add(collectionValueIdFor(authoredId,context??null)+branchPath);
       const programValue: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic = {
         statementId: node.sourceStatementId,
         statementIndex: node.executionPosition,
@@ -9823,6 +9827,9 @@ export const compileModuleScalarRuntime = ({
       }
     }
   }
+  for(const [index,value] of moduleCollectionValues.entries()){
+    if(value.kind==="alias"&&geometryMapProjectionIds.has(value.valueId))moduleCollectionValues[index]={...value,geometryMapCardinality:true};
+  }
   projectGeometryCollectionAliases(geometryCollectionNodesByValueId, moduleCollectionValues);
   for (const context of contextsByKey.values()) {
     if (context.path.length !== 1 || contextIsDisabled(context) || !contextIsReachable(context)) continue;
@@ -9970,7 +9977,7 @@ export const compileModuleScalarRuntime = ({
         !documentCollectionValues.some((documentValue) => documentValue.valueId === value.valueId)
       ),
       ...foreignCollectionValues
-    ]
+    ].map(value=>value.kind==="alias"&&geometryMapProjectionIds.has(value.valueId)?{...value,geometryMapCardinality:true as const}:value)
   });
   const sourceOrderByStatementIndex = new Map(eventOrderByStatementIndex);
   let nextSourceOrder = events.length;

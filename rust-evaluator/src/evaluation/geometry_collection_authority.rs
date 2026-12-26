@@ -246,7 +246,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
         projection: &Projection<'_>,
     ) -> Result<(), EvaluationCommandError> {
         use super::types::GeometryInputCollectionSource as Source;
-        let Some(ValidatedScalarProgramCollectionValue::Alias(expected_source)) =
+        let Some(ValidatedScalarProgramCollectionValue::GeometryMapCardinality(expected_source)) =
             projection.get(map_id).copied()
         else {
             return Err(invalid(format!(
@@ -374,7 +374,8 @@ pub(crate) fn validate_geometry_collection_match_authority(
                 Some(
                     ValidatedScalarProgramCollectionValue::Match { .. }
                     | ValidatedScalarProgramCollectionValue::If { .. }
-                    | ValidatedScalarProgramCollectionValue::Coalesce { .. },
+                    | ValidatedScalarProgramCollectionValue::Coalesce { .. }
+                    | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(_),
                 ),
             ) => {
                 return Err(invalid(

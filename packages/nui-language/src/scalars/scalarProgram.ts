@@ -39,7 +39,7 @@ export type ScalarProgramCollection =
       step: TypedScalarExpression;
       sourceOrder: number;
     }
-  | { valueId: string; kind: "alias"; targetValueId: string }
+  | { valueId: string; kind: "alias"; targetValueId: string; geometryMapCardinality?: true }
   | {
       valueId: string;
       kind: "map";

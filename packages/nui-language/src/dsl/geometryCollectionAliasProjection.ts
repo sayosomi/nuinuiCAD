@@ -10,7 +10,7 @@ export const projectGeometryCollectionAliases = (
 ): void => {
   const targets = new Map<string, string | null>();
   for (const value of values) {
-    const target = value.kind === "alias" ? value.targetValueId : null;
+    const target = value.kind === "alias" && !value.geometryMapCardinality ? value.targetValueId : null;
     if (targets.has(value.valueId) && targets.get(value.valueId) !== target) targets.set(value.valueId, null);
     else targets.set(value.valueId, target);
   }

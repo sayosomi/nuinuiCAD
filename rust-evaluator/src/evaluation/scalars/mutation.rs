@@ -949,7 +949,10 @@ impl<'a> ScalarMutationResolver<'a> {
                 return false;
             };
             match &value.value {
-                ValidatedScalarProgramCollectionValue::Alias(target) => current = target.clone(),
+                ValidatedScalarProgramCollectionValue::Alias(target)
+                | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
+                    current = target.clone()
+                }
                 ValidatedScalarProgramCollectionValue::RecordField {
                     source_value_id, ..
                 } => current = source_value_id.clone(),
@@ -1409,7 +1412,8 @@ impl<'a> ScalarMutationResolver<'a> {
             };
         };
         match &value.value {
-            ValidatedScalarProgramCollectionValue::Alias(target) => self
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => self
                 .resolve_record_field_with_bindings(
                     target,
                     index,
@@ -1716,7 +1720,8 @@ impl<'a> ScalarMutationResolver<'a> {
                 },
             )
             .map(|_| Some(true)),
-            ValidatedScalarProgramCollectionValue::Alias(target) => self
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => self
                 .resolve_collection_presence_with_bindings(
                     target,
                     state,
@@ -1958,7 +1963,10 @@ impl<'a> ScalarMutationResolver<'a> {
                         context: None,
                     };
                 }
-                ValidatedScalarProgramCollectionValue::Alias(target) => current = target.clone(),
+                ValidatedScalarProgramCollectionValue::Alias(target)
+                | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
+                    current = target.clone()
+                }
                 ValidatedScalarProgramCollectionValue::Literal(members) => {
                     break members.get(index as usize)
                 }
@@ -2317,7 +2325,8 @@ impl<'a> ScalarMutationResolver<'a> {
         }
         let result = match &value.value {
             ValidatedScalarProgramCollectionValue::None => Ok(None),
-            ValidatedScalarProgramCollectionValue::Alias(target) => self
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => self
                 .resolve_collection_length_with_bindings(
                     target,
                     state,
