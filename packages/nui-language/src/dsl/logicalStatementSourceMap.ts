@@ -482,7 +482,9 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
 
       const lineEnd = starts[cursor]! + line.text.length;
       if(line.unterminatedTemplateHole){const {line:holeLine,column}=line.unterminatedTemplateHole;
-        unterminatedTemplateHole={line:holeLine,offset:starts[holeLine-1]!+column-1};}
+        unterminatedTemplateHole={line:holeLine,offset:starts[holeLine-1]!+column-1};
+        break;
+      }
       if(line.templateHoleContinues){
         templateHoleLineBreaks.push({line:cursor+1,offset:lineEnd,logicalOffset:logicalLength});
         continuationLines.push(cursor+1);

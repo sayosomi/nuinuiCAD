@@ -114,7 +114,7 @@ export const scanDslNesting = (
         const end=source.indexOf("\n",index+1);
         const after=end<0?-1:source.indexOf("\n",end+1);
         if(!isTemplateHoleRecoveryBoundary(source.slice(index+1,end<0?source.length:end),
-          end<0?undefined:source.slice(end+1,after<0?source.length:after)))continue;
+          end<0?undefined:source.slice(end+1,after<0?source.length:after),quoted.quote))continue;
       }
       quoted=null;
       if (stack.length === 0) topLevelPositions.add(index);

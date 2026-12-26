@@ -1305,6 +1305,8 @@ it("#2310 keeps lexical Layer membership after formatting without source visibil
 it.each([
   'text T=label(text:"outer\nbody",anchor:(0,0),size:3)',
   'text T=label(text:"${\n 3\n}\nbody",anchor:(0,0),size:3)',
+  'text T=label(text:"${\n 3\n}\npoint literally printed!",anchor:(0,0),size:3)',
+  'text T=label(text:"${\n 3\n}\ntext literally printed!",anchor:(0,0),size:3)',
   'text T=label(text:"escaped $\\{\nbody",anchor:(0,0),size:3)',
   'const Literal:string="ordinary ${\n 3\n}"',
   "text T=label(text:\"${\n  'A\nB'}\",anchor:(0,0),size:3)"
@@ -1336,4 +1338,13 @@ it("#2924 closed but ill-typed multiline hole is still diagnosed by the typed te
   expect(compiled.diagnostics.some(row=>row.code==="physical-newline-in-string")).toBe(false);
   expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
   expect(compiled.statements.some(row=>row.name==="Later")).toBe(true);
+});
+
+it("#2924 preserves a following compact conditional block after an open hole",()=>{
+  const source=["nui 1",'text Bad=label(text:"${'," 1 +","if(true) {","point Inside=coordinate(x:1,y:2)","}","point Outside=coordinate(x:0,y:0)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="unterminated-interpolation")).toBe(true);
+  expect(compiled.statements.some(row=>row.type==="conditionalGroup")).toBe(true);
+  expect(compiled.statements.find(row=>row.name==="Inside")?.enclosing).not.toBeNull();
+  expect(compiled.statements.find(row=>row.name==="Outside")?.enclosing).toBeNull();
 });

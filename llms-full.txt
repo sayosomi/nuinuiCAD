@@ -975,7 +975,12 @@ between fragments inserts nothing into the label; use `\n` for a displayed
 new line. Within a label's interpolation hole, the expression may span
 multiple source lines, for example:
 
+<!-- dsl-example: compile-success -->
 ```nui
+nui 1
+const length: number = 100
+const twice: number = length * 2
+point A = coordinate(x: 0, y: 0)
 text note = label(text: "length=${
   length
   + twice

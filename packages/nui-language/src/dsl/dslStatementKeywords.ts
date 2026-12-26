@@ -114,17 +114,34 @@ export const instanceCompletionLine = (code: string): string => {
 /** A still-open interpolation cannot capture the next independent named
  * statement. Scalar operands and the hole's own closing brace are not such
  * a boundary. */
-export const isTemplateHoleRecoveryBoundary=(line:string,followingLine?:string):boolean=>{
+export const isTemplateHoleRecoveryBoundary=(line:string,followingLine?:string,outerQuote?: string):boolean=>{
   const trimmed=line.trim();
   // A bare closing brace before a new statement can be the containing
   // block's close. If instead followed by literal text, it closes the hole
   // and exposes the forbidden physical newline in the literal body.
   const named=(value:string):boolean=>{
-    const match=/^([A-Za-z_][A-Za-z0-9_]*)[ \t]+([^\s])/.exec(value.trim());
-    return !!match&&!/[+*/%<>=!&|?.#:-]/.test(match[2]!)&&
+    const candidate=value.trim();
+    if (/^(?:if|for)\s*\(.*\)\s*\{$/.test(candidate)) return true;
+    const match=/^([A-Za-z_][A-Za-z0-9_]*)[ \t]+([^\s])/.exec(candidate);
+    return !!match&&!/[+*/%<>=!&|?.#:[\]()-]/.test(match[2]!)&&
       dslStatementKeywordSpellings.some(candidate=>candidate===match[1]);
   };
-  if(trimmed==="}")return followingLine===undefined||!followingLine.trim()||named(followingLine)||/^[{}]$/.test(followingLine.trim());
+  if(trimmed==="}"){
+    if (followingLine && outerQuote) {
+      // Literal text after the hole closes may start with a keyword. An
+      // unmatched outer closing quote followed by call syntax belongs to the
+      // original label and exposes the physical-newline diagnostic.
+      let quotes=0;
+      let firstQuote=-1;
+      for(let index=0;index<followingLine.length;index+=1){
+        if(followingLine[index]==="\\"){index+=1;continue;}
+        if(followingLine[index]===outerQuote){if(firstQuote<0)firstQuote=index;quotes+=1;}
+      }
+      if(quotes%2===1&&firstQuote>=0&&
+        /^\s*[,)]/.test(followingLine.slice(firstQuote+1)))return false;
+    }
+    return followingLine===undefined||!followingLine.trim()||named(followingLine)||/^[{}]$/.test(followingLine.trim());
+  }
   if(trimmed==="{"||trimmed==="} else {")return true;
   return named(trimmed);
 };

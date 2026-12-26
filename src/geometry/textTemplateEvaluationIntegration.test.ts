@@ -769,8 +769,8 @@ it.each([false,true].flatMap(module=>[
 });
 
 it("#2924 multiple quoted fragments, empty continuation lines and keyword-like scalar name",()=>{
-  const source=["nui 1","const line:number=7","const Width:number=6",
-    'text T=label(text:"first ${',"line +","","Width",'} " +',
+  const source=["nui 1","const line:number[]= [7]","const Width:number=6",
+    'text T=label(text:"first ${',"line [0] +","","Width",'} " +',
     '"second ${Width +',"  1",'}\\n",anchor:(0,0),size:3)'].join("\n");
   const parsed=parseDslSnapshot({normalizedSource:source,sourceRevision:0},true);
   const compiled=compileDslDocument(source,{preparsed:parsed,stagedRootScalarReferenceRoles:true,
