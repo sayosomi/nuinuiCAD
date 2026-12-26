@@ -1424,3 +1424,80 @@ point Marker=coordinate(x: A.out.length,y:B.out.length)`;
     expect([...evaluated.computedGeometry.values()].find(value=>value.name==="Marker")).toMatchObject({kind:"point",x:2,y:2});
   }
 });
+
+const diagnosticGraph2982 = (reference:string,start:string,innerName="Guide",recordType="settings::Options") => [
+  "nui 1","module M() {","  point Top = coordinate(x:0,y:0)","  point Bottom = coordinate(x:0,y:10)",
+  "  namespace Guide {","    point P = between(start:Top,end:Bottom,ratio:0.7)","  }",
+  "  namespace Colored {",`    line ${innerName} = polar(start: ${start},angle:0,length:10)`,
+  `    point Mark = between(start: Top,end: ${reference},ratio:1)`,"  }","}",
+  "example {",'  import "./lib.nui" as settings',`  const Opt: ${recordType} = ${recordType}()`,"  instance I = M()","}",""
+].join("\n");
+
+describe("#2982 diagnostic graph identity independent of runtime validity",()=>{
+  it.each([
+    ["Guide::P","<?>","Guide",true,true],
+    ["Guide::P","Top","Guide",true,false],
+    ["::Guide::P","<?>","Guide",false,true],
+    ["Guide::P","<?>","Different",false,true],
+    ["::Guide::P","Top","Guide",false,false]
+  ] as const)("saved Record stays resolved (%s/%s/%s)",async(reference,start,innerName,invalid,unfinished)=>{
+    const source=diagnosticGraph2982(reference,start,innerName);
+    const root=rootSource("2982-root",source,41);
+    const lib=savedSource("2982-lib","v1","nui 1\nexport record Options(value: number = 7)\n");
+    const {graph,analysis,context,compiled}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+    expect(graph.valid,JSON.stringify(graph.diagnostics)).toBe(true);
+    const codes=compiled.diagnostics.map(row=>row.code);
+    expect.soft(codes).not.toContain("record-type-undefined");
+    expect.soft(codes).not.toContain("record-constructor-undefined");
+    if(invalid){
+      expect(context.valid).toBe(false);
+      const diagnostic=analysis.analysesByDocument.get(root.documentId)?.diagnostics.find(row=>row.message.includes("namespace/container"));
+      expect(diagnostic).toBeDefined();
+      expect.soft(compiled.diagnostics.some(row=>row.message.includes("namespace/container"))).toBe(true);
+      expect(compiled.document).toBeNull();
+    }else if(unfinished){
+      expect(compiled.unassignedReferenceDraft).toBeDefined();
+    }else{
+      expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+      expect(isLastGoodDslDocument(compiled)).toBe(true);
+      if(isLastGoodDslDocument(compiled))expect(evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})).errors).toEqual([]);
+    }
+  });
+});
+
+it("#2982 retains the exact saved public API while the local Module has a semantic error",async()=>{
+  const source=diagnosticGraph2982("Guide::P","Top").replace("  instance I = M()","  instance I = M()\n  instance Extra = settings::Other()");
+  const root=rootSource("2982-root",source,42);
+  const lib=savedSource("2982-lib","v1","nui 1\nexport record Options(value: number = 7)\nexport module Other() {\n  point P=coordinate(x:1,y:2)\n}\n");
+  const {graph,analysis,compiled}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+  expect(graph.valid).toBe(true);
+  const expected=analysis.analysesByDocument.get(root.documentId)!.diagnostics.filter(row=>row.severity==="error");
+  expect(compiled.diagnostics.filter(row=>row.severity==="error").map(row=>row.code)).toEqual(expected.map(row=>row.code));
+  expect(compiled.document).toBeNull();
+});
+
+it.each(["missing-name","private","renamed-saved"] as const)("#2982 real saved Record failure is not suppressed: %s",async mode=>{
+  const source=diagnosticGraph2982("Guide::P","Top","Guide",mode==="missing-name"?"settings::Missing":"settings::Options");
+  const root=rootSource("2982-root",source,43);
+  const lib=savedSource("2982-lib","v2",mode==="private"?"nui 1\nrecord Options(value: number = 7)\n":
+    mode==="renamed-saved"?"nui 1\nexport record Different(value: number = 7)\n":"nui 1\nexport record Options(value: number = 7)\n");
+  const {compiled}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(row=>row.severity==="error"&&row.code?.includes("record"))).toBe(true);
+});
+
+it("#2982 refuses to borrow old root bytes, revision, or statement identities",async()=>{
+  const source=diagnosticGraph2982("Guide::P","Top");
+  const root=rootSource("2982-root",source,44);
+  const lib=savedSource("2982-lib","v1","nui 1\nexport record Options(value:number=7)\n");
+  const {context,graph}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+  const ids=graph.nodes.get(root.documentId)!.artifact.statementIdByStatementIndex;
+  for(const [text,revision,assigned] of [
+    [source+"// different bytes\n",44,ids],[source,45,ids],[source,44,new Map([...ids].map(([index,id])=>[index,id+"-stale"]))]
+  ] as const){
+    const result=compileDslDocument(text,{sourceRevision:revision,assignedStatementIds:assigned,moduleRuntimeContext:context,stagedRootScalarReferenceRoles:true});
+    expect(result.document).toBeNull();
+    expect(result.moduleRuntimeContext).not.toBe(context);
+    expect(result.diagnostics.some(row=>row.code==="record-type-undefined"||row.code==="record-constructor-undefined")).toBe(true);
+  }
+});

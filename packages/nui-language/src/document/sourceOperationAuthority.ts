@@ -1,5 +1,5 @@
 import type { CompiledDslDocument } from "../dsl/dslDocument";
-import type { DslStatement } from "../dsl/dslTypes";
+import type { DslDiagnostic, DslStatement } from "../dsl/dslTypes";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
 import { authoredStatementIdentityAt, authoredPhysicalOwnerForRange, createAuthoredPhysicalOwnerLookup, createAuthoredStatementIdentityLookup, authoredReadOnlyRangeMatches, safePhysicalSegments, sourceAndCompiledMatch } from "../dsl/sourceOwnership";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "../dsl/moduleRuntimeContext";
@@ -59,6 +59,30 @@ const exactGraphDocument = (context: ModuleRuntimeContext, documentId: DocumentI
 export const sourceOperationGraphDocument = (context: ModuleRuntimeContext, documentId: DocumentId) => {
   const exact = exactGraphDocument(context, documentId);
   return exact.status === "ready" && !exact.node.valid ? failure("stale", "document") : exact;
+};
+
+/** Preserve authored root diagnostics and document-qualified dependency
+ * diagnostics from the same verified graph. A dependency range must never be
+ * presented as a physical range in the current root editor. */
+export const sourceDiagnosticGraphRootDiagnostics = (context:ModuleRuntimeContext,root:ModuleRuntimeDocument):readonly DslDiagnostic[] => {
+  const rootProof=sourceOperationGraphDocument(context,context.rootDocumentId);
+  if(!context.graph.valid||context.analysis.graph!==context.graph||context.rootDocumentId!==context.graph.rootDocumentId||
+    rootProof.status!=="ready"||rootProof.document!==root)return [];
+  const diagnostics=[...root.moduleSemanticAnalysis.diagnostics];
+  for(const item of context.analysis.diagnostics){
+    const exact=sourceOperationGraphDocument(context,item.location.source.documentId);
+    if(exact.status!=="ready"||!sameDocumentSourceIdentity(exact.document.sourceIdentity,item.location.source))continue;
+    const {range}=item.location,source=exact.document.source.normalizedSource;
+    if(range.from<0||range.to<=range.from||range.to>source.length)continue;
+    const current=exact.document===root;
+    if(current&&(item.authoredDiagnostic&&diagnostics.includes(item.authoredDiagnostic)||
+       diagnostics.some(diagnostic=>diagnostic.code===item.code&&diagnostic.message===item.message)))continue;
+    const prefix=source.slice(0,range.from),line=prefix.split("\n").length,column=range.from-prefix.lastIndexOf("\n");
+    diagnostics.push({severity:"error",code:item.code,message:item.message,line,column,location:item.location,
+      exactSpanOnly:true,...(current&&root.source.kind==="root-current"?{physicalSpan:{sourceRevision:root.source.sourceRevision,segments:[range]}}:{}),
+      ...(item.presentation?{presentation:item.presentation}:{})});
+  }
+  return diagnostics;
 };
 
 /** Establish the exact root's authored identity, not graph executability.
