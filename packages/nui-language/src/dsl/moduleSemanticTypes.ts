@@ -1164,6 +1164,22 @@ export type ModuleImmutableCarrySemantic = {
   nextStatementIndex: number;
 };
 
+/** Exact authored scalar-collection carry operands, resolved in their own
+ * defining document before any Module instance is materialized. */
+export type ModuleScalarCollectionCarrySemantic = {
+  bindingId: BindingId;
+  ownerStatementId: StatementIdentity;
+  ownerStatementIndex: number;
+  carryName: string;
+  declaredType: DslArrayValueType;
+  nextSourceOrder: number;
+  collectionValueId: string;
+  initializerValueId: string;
+  nextValueId: string;
+  initializer: import("./geometryArraySemanticAnalysis").GenericArrayValueSemantic;
+  next: import("./geometryArraySemanticAnalysis").GenericArrayValueSemantic;
+};
+
 export type ResolvedModuleCallee = {
   definitionStatementId: StatementIdentity;
   definitionStatementIndex: number;
@@ -1306,6 +1322,7 @@ export type ModuleDefinitionSemantic = {
   localGeometryValues: readonly ModuleGeometryValueSemantic[];
   recordValues: readonly ModuleRecordValueSemantic[];
   immutableCarries?: readonly ModuleImmutableCarrySemantic[];
+  scalarCollectionCarries?: readonly ModuleScalarCollectionCarrySemantic[];
   bodyStatements: readonly ModuleBodyStatementSemantic[];
   exports: readonly ResolvedModuleExport[];
   sourceExportEntries?: readonly ModuleSourceExportEntry[];
