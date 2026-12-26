@@ -1,4 +1,4 @@
-import { scalarPublicSlotBackingMatches } from "../dsl/moduleDirectParameterExport";
+import { directValueParameterForExport } from "../dsl/moduleDirectParameterExport";
 import { issueQualifiedRenameReceipt } from "./qualifiedRenameReceipt";
 import { compiledSourceIsExact, createRenameSemanticOccurrenceIndex, moduleCallImportAliasReferences, qualifiedRecordImportReferences } from "./graphAliasOccurrences";
 import { planLexicalCaptureRename, planLexicalCaptureRenameWithWitnesses } from "./lexicalCaptureRename";
@@ -323,8 +323,8 @@ const publicModuleMemberDeclarations = (
         if (!entry.exportedIdentity || entry.exportedIdentity.documentId !== documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
             entry.ownerModuleDefinitionStatementId !== definition.statementId) continue;
-        const direct=entry.sourceSlot?.directParameter&&entry.kind==="scalar"&&
-          scalarPublicSlotBackingMatches(definition,entry,entry.sourceSlot)&&
+        const direct=entry.sourceSlot?.directParameter&&
+          directValueParameterForExport(definition,entry,entry.sourceSlot)&&
           node.artifact.statementIdByStatementIndex.get(entry.sourceSlot.targetStatementIndex)===entry.sourceSlot.targetStatementId
           ?entry.sourceSlot:undefined;
         const operandSlot = direct??(entry.kind === "geometry" && entry.backingTarget && entry.sourceSlot &&

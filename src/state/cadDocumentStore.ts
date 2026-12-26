@@ -39,7 +39,7 @@ import type {
   PrintOutput,
   SvgOutput,
 } from "../types/geometry";
-import { canvasSelectionMemberId, orderedCanvasSelection, useCadUiStore, type CadElementSelection, type CadSelectionSubject } from "./cadUiStore";
+import { canvasSelectionSnapshotEqual, orderedCanvasSelection, useCadUiStore, type CadElementSelection, type CadSelectionSubject } from "./cadUiStore";
 
 export type SelectionSnapshot = CadElementSelection;
 
@@ -249,20 +249,6 @@ const cloneSelection = (selection: SelectionSnapshot): SelectionSnapshot => ({
 const selectionSnapshot = (selection: CadElementSelection & { selectionSubject?: CadSelectionSubject }): SelectionSnapshot =>
   cloneSelection({ ...selection, ...orderedCanvasSelection(selection) });
 
-const selectionEqual = (left: SelectionSnapshot, right: SelectionSnapshot) =>
-  left.canvasPrimaryId === right.canvasPrimaryId &&
-  left.canvasAnchorId === right.canvasAnchorId &&
-  (left.canvasMembers?.length ?? 0) === (right.canvasMembers?.length ?? 0) &&
-  (left.canvasMembers?.every((member, index) => {
-    const other = right.canvasMembers?.[index];
-    return other?.kind === member.kind && canvasSelectionMemberId(other) === canvasSelectionMemberId(member) &&
-      (member.kind !== "generated" || (other.kind === "generated" &&
-        member.frame === other.frame && member.visibilityToken === other.visibilityToken));
-  }) ?? true) &&
-  left.selectedElementId === right.selectedElementId &&
-  left.selectionAnchorElementId === right.selectionAnchorElementId &&
-  left.selectedElementIds.length === right.selectedElementIds.length &&
-  left.selectedElementIds.every((id, index) => id === right.selectedElementIds[index]);
 
 const cloneSelectionHistory = (history: readonly SelectionSnapshot[]) => history.map(cloneSelection);
 
@@ -890,7 +876,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
     })),
   recordCanvasSelection: (previousSelection) => {
     const nextSelection = selectionSnapshot(useCadUiStore.getState());
-    if (selectionEqual(previousSelection, nextSelection)) return;
+    if (canvasSelectionSnapshotEqual(previousSelection, nextSelection)) return;
     set((state) => ({
       selectionPast: appendSelectionPast(state.selectionPast, previousSelection),
       selectionFuture: []

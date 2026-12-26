@@ -1,3 +1,5 @@
+import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
+
 /**
  * Statement-leading spellings accepted by the nui parser.
  *
@@ -108,4 +110,82 @@ export const instanceCompletionLine = (code: string): string => {
   if (!calculationOnlyInstanceHead.test(trimmed)) return code;
   const end = code.length - trimmed.length + "const".length;
   return " ".repeat(end) + code.slice(end);
+};
+
+
+/** Use the canonical typed-expression lexer to distinguish a keyword
+ * used as an operand from an adjacent independent statement header. An
+ * adjacent value/name token cannot continue an ordinary scalar expression.
+ * The few bare block/call shapes have their own established delimiters. */
+const independentTemplateRecoveryHeader = (line: string, opensOnNextLine: () => boolean): boolean => {
+  const candidate = line.trim();
+  const match = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(candidate);
+  if (!match || !dslStatementKeywordSpellings.some(value => value === match[1])) return false;
+  const keyword = match[1]!;
+  const rest = candidate.slice(keyword.length).trimStart();
+  const k = dslStatementKeywords;
+  if (keyword === k.conditional && rest.startsWith("(")) return true;
+  if (keyword === k.example && (rest.startsWith("{") ||
+      rest.startsWith("[") && (/\]\s*\{/.test(rest) || opensOnNextLine()) ||
+      !rest && opensOnNextLine())) return true;
+  if (keyword === k.export && rest.startsWith("{")) return true;
+  if (/^\[.*\]\s*\(/.test(rest)) return true;
+  const scan = tokenizeScalarExpression(candidate, {start:0,end:candidate.length}, {rolePostfix:true});
+  const second = scan.tokens[1];
+  return second?.kind === "reference" || second?.kind === "literal" || second?.kind === "geometryProperty";
+};
+
+const firstOuterQuoteOnLine = (fragment: string, outerQuote: string): number => {
+  for (let index = 0; index < fragment.length; index += 1) {
+    if (fragment[index] === "\\") { index += 1; continue; }
+    if (fragment[index] === outerQuote) return index;
+  }
+  return -1;
+};
+const outerLiteralClosesOnLine = (fragment: string, outerQuote: string): boolean => {
+  const first = firstOuterQuoteOnLine(fragment, outerQuote);
+  if (first < 0) return false;
+  const tail=fragment.slice(first + 1).trimStart();
+  if (/^[,+)]/.test(tail)) return true;
+  // An opening quote at the end of a recognizable declaration line is
+  // not proof that a preceding malformed template owns that declaration.
+  return !tail && !independentTemplateRecoveryHeader(fragment.slice(0,first),()=>false);
+};
+/** Once a possible hole close is reached, only a provable first outer quote
+ * determines whether following physical lines belong to the malformed string.
+ * A declaration-shaped line without quotes could itself be literal text. */
+export const templateLiteralClosureAfterBreak = (lines: Iterable<string>, outerQuote: string): boolean => {
+  for (const fragment of lines) {
+    if (firstOuterQuoteOnLine(fragment, outerQuote) >= 0) return outerLiteralClosesOnLine(fragment, outerQuote);
+  }
+  return false;
+};
+const structureWithoutTrailingComment = (line: string) =>
+  line.trim().replace(/\s*(?:\/\/.*|\/\*.*?\*\/\s*)$/, "").trim();
+const followingOpensBlock = (lines: Iterable<string>): boolean => {
+  for (const fragment of lines) {
+    const code = structureWithoutTrailingComment(fragment);
+    if (code) return code === "{";
+  }
+  return false;
+};
+
+/** A still-open interpolation may not capture an independent statement.
+ * A bare close can close the template or its containing DSL block. Look ahead
+ * through literal/blank lines only until an independently recognizable header
+ * or the outer literal's closing delimiter establishes ownership. */
+export const isTemplateHoleRecoveryBoundary = (
+  line: string, followingLines: () => Iterable<string>, outerQuote: string
+): boolean => {
+  const trimmed = line.trim();
+  const structural = structureWithoutTrailingComment(trimmed);
+  if (structural === "}" && !outerLiteralClosesOnLine(trimmed, outerQuote)) {
+    // A quote on the remainder of a comment-shaped line is part of that
+    // possible literal; otherwise search subsequent physical lines for the
+    // first closing quote, without consuming real independently quoted code.
+    if (firstOuterQuoteOnLine(trimmed,outerQuote)>=0) return true;
+    return !templateLiteralClosureAfterBreak(followingLines(), outerQuote);
+  }
+  if (structural === "{" || /^}\s*else\b/.test(structural)) return true;
+  return independentTemplateRecoveryHeader(trimmed, () => followingOpensBlock(followingLines()));
 };
