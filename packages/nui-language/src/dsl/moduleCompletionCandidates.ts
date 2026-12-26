@@ -188,7 +188,7 @@ const recordConstructorFieldCandidates = (
   const fieldContext=recordConstructorLabelContextAt(request.liveStatementText,valueSpan.start+open,valueSpan.end,request.logicalCursorPosition);
   if(!fieldContext?.fieldLabel)return [];
   return recordLanguageFields(definition,"constructor",new Set(fieldContext.providedFieldNames))
-    .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}`, ...(fieldContext.existingColon?{sourceText:field.name}:{}) }));
+    .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}`, sourceText:fieldContext.leading+field.name+fieldContext.trailing+(fieldContext.existingColon?"":": ") }));
 };
 
 const recordCompletions = (

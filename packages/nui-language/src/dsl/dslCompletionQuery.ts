@@ -1,4 +1,4 @@
-import { recordConstructorLabelContextAt } from "./dslTypedDeclarationCompletionContext";
+import { recordConstructorLabelContextAt,recordIdentifierEditAt } from "./dslTypedDeclarationCompletionContext";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { isScalarExpressionTypeAssignable } from "../scalars/scalarAssignability";
@@ -1283,12 +1283,12 @@ const sourceRecordInitializerCandidates = (
     const first=(name:string)=>{const lookup=resolveSourceLexicalDeclaration(namespace,statementIndex,name);return lookup.kind==="resolved"?lookup.declaration:null;};
     if(!context.constructorSpelling||recordLanguageDefinitionForSpelling(compiled,context.constructorSpelling,first)?.statementId!==definition.statementId)return [];
     return recordLanguageFields(definition,"constructor",new Set(context.providedFieldNames))
-      .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}`, ...(context.existingColon?{sourceText:field.name}:{}) }));
+      .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}`, sourceText:(context.editWhitespace?.leading??"")+field.name+(context.editWhitespace?.trailing??"")+(context.existingColon?"":": ") }));
   }
   const values = sourceRecordValueCandidates(compiled, statementIndex, definition.statementId);
   const prefix = input.lineText.slice(context.from, input.localPosition);
   const constructorName = prefix.trim();
-  const constructor = constructorName.length === 0 || constructorName === definition.name
+  const constructor = constructorName.length === 0 || definition.name.startsWith(constructorName)
     ? [{ kind: "recordConstructor" as const, label: definition.name, detail: "record constructor", identity: definition.statementId }]
     : [];
   return [...values, ...constructor];
@@ -2449,6 +2449,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   let moduleArgumentGeometryInterface: "point"|"line"|"path"|null = null;
   let moduleArgumentRecordTypeIdentity:string|null=null;
   let moduleRecordLabelRange:DslCompletionRange|null=null;
+  let moduleRecordOperandEdit:ReturnType<typeof recordIdentifierEditAt>=null;
   if (compiled && exact && (context.kind === "moduleArgumentValue" || context.kind === "moduleQualifiedMember") &&
       context.argumentIndex !== undefined) {
     const { lineText, localPosition } = input;
@@ -2468,6 +2469,9 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
           if(opener>=argument.valueSpan.start&&opener<localPosition){
             const field=recordConstructorLabelContextAt(lineText,opener,argument.valueSpan.end,localPosition);
             if(field?.fieldLabel)moduleRecordLabelRange={from:field.from,to:field.to};
+          }else {
+            let operandStart=argument.valueSpan.start;while(operandStart>0&&/\s/.test(lineText[operandStart-1]??""))operandStart--;
+            moduleRecordOperandEdit=recordIdentifierEditAt(lineText,operandStart,argument.valueSpan.end,localPosition,true);
           }
         }
         if(parameterKind==="point"||parameterKind==="line"||parameterKind==="path")moduleArgumentGeometryInterface=parameterKind;
@@ -2552,7 +2556,9 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     attachModuleDocumentation(context, input, compiled, exact, statementIndex, candidates)
   );
 
-  const logicalRange = moduleRecordLabelRange&&candidates.length>0&&candidates.every(c=>c.kind==="argumentName")?moduleRecordLabelRange:replacementRangeInLogicalText(input.lineText, context);
+  const recordWholeWhitespace=context.kind==="recordInitializer"&&context.slot==="whole"?context.editWhitespace:moduleRecordOperandEdit;
+  if(recordWholeWhitespace&&(recordWholeWhitespace.leading||recordWholeWhitespace.trailing))candidates=candidates.map(candidate=>candidate.kind==="record"||candidate.kind==="recordConstructor"?{...candidate,sourceText:recordWholeWhitespace.leading+(candidate.sourceText??candidate.label)+recordWholeWhitespace.trailing}:candidate);
+  const logicalRange = moduleRecordLabelRange&&candidates.length>0&&candidates.every(c=>c.kind==="argumentName")?moduleRecordLabelRange:moduleRecordOperandEdit&&candidates.some(c=>c.kind==="record"||c.kind==="recordConstructor")?{from:moduleRecordOperandEdit.from,to:moduleRecordOperandEdit.to}:replacementRangeInLogicalText(input.lineText, context);
   // A leading definition-root token is a real part of the reference, not a
   // disposable prefix. Project existing typed candidates through the same
   // exact lexical declaration/root lookup used by compilation.

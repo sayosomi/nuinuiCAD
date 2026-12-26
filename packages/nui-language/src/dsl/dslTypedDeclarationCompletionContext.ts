@@ -32,6 +32,7 @@ export type RecordDeclarationInitializerCompletionContext = {
   slot: "whole" | "label" | "fieldValue";
   constructorSpelling?: string;
   existingColon?: boolean;
+  editWhitespace?: {leading:string;trailing:string};
   fieldLabel: boolean;
   providedFieldNames: readonly string[];
 };
@@ -169,6 +170,19 @@ const constructorArgumentSegments = (source: string, open: number, end: number) 
   return segments;
 };
 
+/** Complete one owned identifier token, including any suffix beyond the
+ * caret. If VS Code requires a range spanning whitespace before or after
+ * that token, carry those exact bytes into the inserted text. */
+export const recordIdentifierEditAt=(source:string,start:number,end:number,pos:number,qualified=false)=>{
+  let tokenStart=start;
+  while(tokenStart<end&&/\s/.test(source[tokenStart]??""))tokenStart++;
+  const token=source.slice(tokenStart,end).match(qualified?/^(?:::)?[\p{L}\p{N}_]+(?:(?:::|\.)[\p{L}\p{N}_]+)*/u:/^[\p{L}\p{N}_]+/u)?.[0]??"";
+  if(!token)return {from:pos,to:pos,leading:"",trailing:""};
+  const tokenEnd=tokenStart+token.length,from=Math.min(pos,tokenStart),to=Math.max(pos,tokenEnd);
+  if(pos<start||pos>end||source.slice(tokenEnd,to).trim())return null;
+  return {from,to,leading:source.slice(from,tokenStart),trailing:source.slice(tokenEnd,to)};
+};
+
 /** Locate the actively edited field, and exclude all other supplied labels,
  * including labels after the caret. Root and Module arguments use this same
  * syntax-only projection. */
@@ -182,10 +196,9 @@ export const recordConstructorLabelContextAt = (source:string,open:number,end:nu
     return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)?[name]:[];
   });
   const currentColon=topLevelColon(source,current.start,current.end);
-  let from=current.start;
-  while(from<pos&&/\s/.test(source[from]??""))from+=1;
-  const to=from+(source.slice(from,currentColon<0?current.end:currentColon).match(/^[\p{L}\p{N}_]+/u)?.[0].length??0);
-  return {fieldLabel:currentColon<0||pos<=currentColon,from,to:Math.max(pos,to),existingColon:currentColon>=0,providedFieldNames};
+  const edit=recordIdentifierEditAt(source,current.start,currentColon<0?current.end:currentColon,Math.min(pos,currentColon<0?current.end:currentColon));
+  if(!edit)return null;
+  return {fieldLabel:currentColon<0||pos<=currentColon,...edit,existingColon:currentColon>=0,providedFieldNames};
 };
 
 /** Record constructor field-label completion is deliberately syntax-only
@@ -203,15 +216,19 @@ export const recordDeclarationInitializerCompletionContextAt = (
       : undefined);
   if (!statement || !recordTypeName) return null;
   const span = initializerSpanIncludingEmpty(logicalText, statement.payloadSpans.initializer);
-  if (!span || pos < span.start || pos > span.end) return null;
+  if(!span)return null;
+  while(span.start>0&&/\s/.test(logicalText[span.start-1]??""))span.start--;
+  if(pos<span.start||pos>span.end)return null;
 
   const prefix = logicalText.slice(span.start, pos);
   const open = prefix.indexOf("(");
   if (open < 0) {
+    const edit=recordIdentifierEditAt(logicalText,span.start,span.end,pos,true);
     return {
       kind: "recordInitializer",
-      from: span.start,
-      to: pos,
+      from: edit?.from??span.start,
+      to: edit?.to??pos,
+      ...(edit?{editWhitespace:{leading:edit.leading,trailing:edit.trailing}}:{}),
       initializerFrom: span.start,
       initializerEnd:span.end,slot:"whole",
       recordTypeName,
@@ -222,6 +239,6 @@ export const recordDeclarationInitializerCompletionContextAt = (
 
   const label=recordConstructorLabelContextAt(logicalText,span.start+open,span.end,pos);
   if(!label)return null;
-  return {kind:"recordInitializer",from:label.fieldLabel?label.from:pos,to:label.fieldLabel?label.to:pos,existingColon:label.existingColon,
+  return {kind:"recordInitializer",from:label.fieldLabel?label.from:pos,to:label.fieldLabel?label.to:pos,existingColon:label.existingColon,editWhitespace:{leading:label.leading,trailing:label.trailing},
     initializerFrom:span.start,initializerEnd:span.end,recordTypeName,slot:label.fieldLabel?"label":"fieldValue",constructorSpelling:prefix.slice(0,open).trim(),fieldLabel:label.fieldLabel,providedFieldNames:label.providedFieldNames};
 };

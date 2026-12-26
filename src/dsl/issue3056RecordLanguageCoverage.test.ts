@@ -175,3 +175,15 @@ it.each([false,true])("#3056 constructor field label insertion preserves value, 
  }
  const own=query(current,"const V:Seam=");expect(own?.candidates.filter(c=>c.kind==="record").map(c=>c.label)??[]).not.toContain("V");
 });
+it.each([false,true])("#3056 whole and whitespace-adjacent label replacement never duplicates source (graph=%s)",async graph=>{
+ const raw=["nui 1","record Seam(wide:number,extra:number)","const Seed:Seam=Seam(wide:1, extra:2)","module Read(s:Seam) {","const V:Seam=Seam(wide:1, extra:2)","const Copy:Seam=s","export {V}","}","const B:Seam=Seam(wide:1, extra:2)","const X:Seam=Seed","instance I=Read(s:Seam(wide:1, extra:2))","instance J=Read(s:Seed)"].join("\n");const current=await compile(raw,graph);
+ const insert=(marker:string,choice:string)=>{const result=query(current,marker);const candidate=result?.candidates.find(c=>c.label===choice);expect(candidate,marker+JSON.stringify(result)).toBeDefined();const range=result!.replacementRange;const edited=raw.slice(0,range.from)+dslCompletionInsertionTextFor(candidate!,result!.category,range,raw)+raw.slice(range.to);expect(edited,marker).toBe(raw);};
+ for(const marker of ["const B:Seam=Seam(wide:1,","const V:Seam=Seam(wide:1,","instance I=Read(s:Seam(wide:1,"])insert(marker,"extra");
+ for(const marker of ["const B:Seam=","const V:Seam=","instance I=Read(s:"])insert(marker,"Seam");
+ for(const marker of ["const X:Seam=Se","instance J=Read(s:Se"])insert(marker,"Seed");
+});
+
+it.each([false,true])("#3056 Record whole refactor preserves leading whitespace before an existing operand (graph=%s)",async graph=>{
+ const raw=["nui 1","record Seam(wide:number)","const Seed:Seam=Seam(wide:1)","module Read(s:Seam) {","const Seed:Seam=s","const V:Seam= Seed","export {V}","}","const B:Seam= Seed","instance I=Read(s: Seed)"].join("\n"),state=await compile(raw,graph);
+ for(const marker of ["const B:Seam=","const V:Seam=","instance I=Read(s:"]){const result=query(state,marker),candidate=result?.candidates.find(row=>row.label==="Seed");expect(candidate,JSON.stringify(result)).toBeDefined();const range=result!.replacementRange;const edited=raw.slice(0,range.from)+dslCompletionInsertionTextFor(candidate!,result!.category,range,raw)+raw.slice(range.to);expect(edited).toBe(raw);}
+});
