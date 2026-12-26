@@ -1,3 +1,4 @@
+import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
 import { ActualReads } from "../scalars/actualReads";
 import { createModuleDemandExecution } from "./moduleDemandExecution";
 import { isNumericArithmeticOperator, legacyBezierCoordinate } from "@nuinuicad/nui-language";
@@ -237,25 +238,6 @@ export type EvaluateElementsOptions = {
 
 type GeometryValueProgramNode = import("@nuinuicad/nui-language").GeometryValueProgramNode;
 
-const geometryValueCoalesceNodeAtPath = (
-  node: GeometryValueProgramNode,
-  path: readonly string[]
-): Extract<GeometryValueProgramNode, { kind: "coalesce" }> | undefined => {
-  if (path.length === 0) return node.kind === "coalesce" ? node : undefined;
-  const [head, ...tail] = path;
-  if (node.kind === "coalesce" && (head === "left" || head === "right")) {
-    return geometryValueCoalesceNodeAtPath(head === "left" ? node.left : node.right, tail);
-  }
-  if (node.kind === "if" && (head === "then" || head === "else")) {
-    return geometryValueCoalesceNodeAtPath(head === "then" ? node.thenBranch : node.elseBranch, tail);
-  }
-  if (node.kind === "match" && head?.startsWith("match:")) {
-    const label = head.slice("match:".length);
-    const arm = node.arms.find((candidate) => candidate.label === label);
-    return arm ? geometryValueCoalesceNodeAtPath(arm.expression, tail) : undefined;
-  }
-  return undefined;
-};
 
 const geometryMutationTargetIds = (element: CadElement): ElementId[] => {
   const targetIds = (() => {
@@ -618,6 +600,22 @@ export const evaluateElements = (
   ): number | undefined => currentPosition;
   let endpointIsReady: (endpointId: string, visiting?: Set<string>) => boolean = () => false;
   const conditionalBranchSelections = new Map<string, string>();
+  // Values of selected scalar controllers are scoped by the compiler's
+  // complete controller identity, not by a binder name or source offset.
+  const controllerEvaluations = new Map<string, ScalarEvaluation>();
+  const lexicalControllerBindings = (guards:readonly import("@nuinuicad/nui-language").TypedDependencyActivationGuard[]) => {
+    const locals = new Map<BindingId,ScalarEvaluation>();
+    for(const guard of guards){
+      if(guard.staticSelection==="unselected" || (guard.staticSelection!=="selected"&&conditionalBranchSelections.get(guard.controllerId)!==guard.branch))return undefined;
+      if(!guard.controllerBinderId)continue;
+      const selected=controllerEvaluations.get(guard.controllerId);
+      if(selected?.status!=="ok"||selected.type.kind!=="optional"||selected.value.kind==="none")return undefined;
+      const type=scalarTypeOfDslValueType(selected.type.valueType);
+      if(!type)return undefined;
+      locals.set(guard.controllerBinderId,{status:"ok",type,value:selected.value});
+    }
+    return locals;
+  };
   const graphEdgeIsActive = (edge: NonNullable<TypedDependencyGraph>["edges"][number]): boolean => {
     if(moduleDemand&&!moduleDemand.allowsEdge(edge))return false;
     if (edge.requiredness !== "conditional" || !edge.activation) return true;
@@ -1200,7 +1198,8 @@ export const evaluateElements = (
           statementId: source.elementId,
           statementIndex: -1,
           geometryType: source.geometryType,
-          ...(source.pointKey ? { pointKey: source.pointKey } : {})
+          ...((target.pointKey ?? source.pointKey) ? { pointKey:target.pointKey ?? source.pointKey } : {}),
+          ...((target.stagePath ?? source.stagePath)?{stagePath:target.stagePath ?? source.stagePath}:{})
         }, sourceOrder);
       }
       if (source.kind === "geometryValue") {
@@ -1210,7 +1209,8 @@ export const evaluateElements = (
           statementId: source.occurrence.sourceStatementId,
           statementIndex: -1,
           geometryType: source.geometryType,
-          ...(source.pointKey ? { pointKey: source.pointKey } : {})
+          ...((target.pointKey ?? source.pointKey) ? { pointKey:target.pointKey ?? source.pointKey } : {}),
+          ...((target.stagePath ?? source.stagePath)?{stagePath:target.stagePath ?? source.stagePath}:{})
         }, sourceOrder);
       }
       if (source.kind === "coordinate" && typeof source.anchor.x === "number" && typeof source.anchor.y === "number") {
@@ -1978,6 +1978,69 @@ export const evaluateElements = (
   const inactiveGeometryValueInstancePaths:(readonly string[])[]=[];
   const inactiveGeometryValueOccurrence=(occurrence:import("@nuinuicad/nui-language").GeometryValueOccurrence)=>inactiveGeometryValueInstancePaths.some(path=>
     path.length>0&&occurrence.instancePath.length>=path.length&&path.every((part,index)=>occurrence.instancePath[index]===part));
+  const withGeometryValueMatchArm = <T>(
+    node: Extract<GeometryValueProgramNode,{kind:"match"}>, sourceOrder:number,
+    run:(arm:typeof node.arms[number])=>T
+  ):T|undefined => {
+      const evaluation = evaluateOccurrenceIndexForEvaluation(node.scrutinee, sourceOrder, geometryValueBindingLookup());
+      const label = evaluation.status === "ok"
+        ? evaluation.type.kind === "optional"
+          ? evaluation.value.kind === "none" ? "none" : "some"
+          : evaluation.value.kind === "choice" ? evaluation.value.value : undefined
+        : undefined;
+      const arm = label === undefined ? undefined : node.arms.find((candidate) => candidate.label === label);
+      if (!arm) {
+        return undefined;
+      }
+      if (arm.geometryBinderId) {
+        const target = node.scrutinee.kind === "optionalMember" &&
+          node.scrutinee.target?.kind === "geometryPresence" ? node.scrutinee.target.target : null;
+        const member: BoundGeometryMember | undefined = target?.kind === "geometryValue"
+          ? { kind: "geometryValue", occurrence: target.occurrence, geometryType: target.geometryType,
+              ...(target.pointKey ? { pointKey: target.pointKey } : {}), ...(target.stagePath ? { stagePath: target.stagePath } : {}) }
+          : target?.kind === "geometryValueForBinder" ? activeGeometryMembersByBinderId.get(target.binderId)
+          : target && (target.kind === undefined || target.kind === "drawable") ? {kind:"drawable",elementId:target.statementId,
+              geometryType:target.geometryType,...(target.pointKey?{pointKey:target.pointKey}:{}),...(target.stagePath?{stagePath:target.stagePath}:{})}
+          : undefined;
+        if (!member || evaluation.status !== "ok" || evaluation.value.kind === "none") {
+          return undefined;
+        }
+        return withGeometryBinder(arm.geometryBinderId, member, () => run(arm));
+      }
+      const previous = activeGeometryValueBindingLookup;
+      if (arm.binderId && evaluation.status === "ok" && evaluation.type.kind === "optional" && evaluation.value.kind !== "none") {
+        const requiredType = scalarTypeOfDslValueType(evaluation.type.valueType);
+        if (!requiredType) {
+          return undefined;
+        }
+        const fallback = geometryValueBindingLookup();
+        const value = evaluation.value;
+        activeGeometryValueBindingLookup = id => id === arm.binderId
+          ? { status: "ok", type: requiredType, value }
+          : fallback(id);
+      }
+      try {
+        return run(arm);
+      } finally { activeGeometryValueBindingLookup = previous; }
+  };
+
+  // The controller scheduler uses the same lexical match frame as the
+  // complete value evaluation, including nested selections.
+  const withGeometryValueControllerNode = <T>(
+    node:GeometryValueProgramNode,path:readonly string[],sourceOrder:number,
+    run:(node:GeometryValueProgramNode)=>T
+  ):T|undefined => {
+    if(!path.length)return run(node);
+    const [head,...tail]=path;
+    if(node.kind==="coalesce"&&(head==="left"||head==="right"))
+      return withGeometryValueControllerNode(head==="left"?node.left:node.right,tail,sourceOrder,run);
+    if(node.kind==="if"&&(head==="then"||head==="else"))
+      return withGeometryValueControllerNode(head==="then"?node.thenBranch:node.elseBranch,tail,sourceOrder,run);
+    if(node.kind==="match"&&head?.startsWith("match:"))
+      return withGeometryValueMatchArm(node,sourceOrder,arm=>
+        head===`match:${arm.label}`?withGeometryValueControllerNode(arm.expression,tail,sourceOrder,run):undefined);
+    return undefined;
+  };
   const evaluateGeometryValueEntry = (...args: Parameters<typeof evaluateValue>): void => {
     const key = geometryValueOccurrenceKey(args[0].occurrence);
     // Lazy loop templates are materialized under the concrete consumer.
@@ -2054,18 +2117,11 @@ export const evaluateElements = (
       return;
     }
     if (entry.construction.kind === "match") {
-      const evaluation = evaluateOccurrenceIndexForEvaluation(entry.construction.scrutinee, sourceOrder, geometryValueBindingLookup());
-      const label = evaluation.status === "ok"
-        ? evaluation.type.kind === "optional"
-          ? evaluation.value.kind === "none" ? "none" : "some"
-          : evaluation.value.kind === "choice" ? evaluation.value.value : undefined
-        : undefined;
-      const arm = label === undefined ? undefined : entry.construction.arms.find((candidate) => candidate.label === label);
-      if (!arm) {
-        appendGeometryValueError(entry, "Geometry value match scrutinee is unavailable or has no matching case.");
-        return;
-      }
-      evaluateGeometryValueEntry({ ...entry, construction: arm.expression }, schedulerSourceOrder, skipLinearAdvance);
+      const result=withGeometryValueMatchArm(entry.construction,sourceOrder,arm=>{
+        evaluateGeometryValueEntry({...entry,construction:arm.expression},schedulerSourceOrder,skipLinearAdvance);
+        return true;
+      });
+      if (!result) appendGeometryValueError(entry, "Geometry value match scrutinee or selected binder is unavailable.");
       return;
     }
     let value: ComputedGeometryValue | undefined;
@@ -5404,8 +5460,20 @@ export const evaluateElements = (
       typedDependencyEndpointId(edge.from) === endpointId && graphEdgeIsActive(edge)
     ).every((edge) => visitGeometryPrerequisites(typedDependencyEndpointId(edge.to), new Set([endpointId])));
   };
+  // Guard edges are immutable for this evaluation. Ordinary drawings without
+  // conditional controllers must not rescan the entire dependency graph for
+  // every drawable just because geometry-only controllers are supported.
+  const hasConditionalControllers = options.typedDependencyGraph?.edges.some(edge =>
+    edge.activation?.guards.some(guard => guard.controllerExpression || guard.controllerKind === "geometry-value-coalesce")
+  ) ?? false;
   const activateReadyConditionalControllers = (sourceExecutionPositionLimit: number) => {
-    if (!options.typedDependencyGraph || !scalarBindingResolver) return { changed: false, nonStyleActivated: false };
+    if (!options.typedDependencyGraph ||
+        (!hasConditionalControllers && !(moduleDemand?.pendingIndices().length))) {
+      return { changed: false, nonStyleActivated: false };
+    }
+    // A geometry-only document still owns typed conditional selectors.
+    // Do not require an unrelated scalar declaration to release a branch.
+    const controllerBindingLookup = scalarBindingResolver?.resolveBinding ?? unavailableScalarBinding;
     let changed = false;
     let nonStyleActivated = false;
     let progressed = true;
@@ -5427,15 +5495,15 @@ export const evaluateElements = (
             dependencyExecutionPosition:dependencyExecutionPositionForSourceOrder(position,typedDependencyEndpointRankById.get(selector.sourceEndpointId))},
             dependencyReadyVersionIdsForSourceOrder(position),dependencyScheduledPrerequisiteVersionIdsByVersionId);
         }
-        const evaluation=evaluateOccurrenceIndexForEvaluation(selector.expression,position??sourceExecutionPositionLimit,scalarBindingResolver.resolveBinding);
+        const evaluation=evaluateOccurrenceIndexForEvaluation(selector.expression,position??sourceExecutionPositionLimit,controllerBindingLookup);
         if(evaluation.status!=="ok"||evaluation.value.kind!=="number"||!moduleDemand?.recordIndex(selector,evaluation.value.value))continue;
         refreshModuleDemand();changed=true;nonStyleActivated=true;progressed=true;
       }
-      for (const candidate of typedDependencyControllerCandidates(
+      for (const candidate of hasConditionalControllers ? typedDependencyControllerCandidates(
         options.typedDependencyGraph,
         conditionalBranchSelections,
         edge=>!moduleDemand||moduleDemand.allowsEdge(edge)
-      )) {
+      ) : []) {
         if (conditionalBranchSelections.has(candidate.controllerId)||
           (moduleDemand&&!moduleDemand.allowsController(candidate.controllerId,candidate.sourceEndpointId))) continue;
         const entryIndex = geometryValueIndexByEndpointId.get(candidate.sourceEndpointId);
@@ -5462,46 +5530,67 @@ export const evaluateElements = (
             )
           }, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId);
         }
-        if (candidate.kind === "geometry-value-coalesce") {
-          if (!entry) continue;
-          if (candidate.prerequisiteEndpointIds.some((id) => !endpointIsReady(id))) continue;
-          const occurrenceKey = geometryValueOccurrenceKey(entry.occurrence);
-          const prefix = `${candidate.sourceEndpointId}\u0000${occurrenceKey}\u0000geometry-value:${occurrenceKey}:coalesce:`;
-          if (!candidate.controllerId.startsWith(prefix)) continue;
-          let path: readonly string[];
-          try {
-            const parsed: unknown = JSON.parse(candidate.controllerId.slice(prefix.length));
-            if (!Array.isArray(parsed) || !parsed.every((part) => typeof part === "string")) continue;
-            path = parsed;
-          } catch {
-            continue;
-          }
-          const coalesce = geometryValueCoalesceNodeAtPath(entry.construction, path);
-          if (!coalesce) continue;
-          // An iteration-dependent presence is resolved by the frame, not a
-          // once-per-document controller before the binder is live.
-          if (coalesce.left.kind === "reference" && coalesce.left.target.kind === "geometryValueForBinder") continue;
-          evaluateGeometryValueEntry({ ...entry, construction: coalesce.left });
-          const selected = !explicitNoneGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence));
-          conditionalBranchSelections.set(candidate.controllerId, selected ? "left" : "right");
-          refreshModuleDemand();
-          if (selected && entryIndex !== undefined) evaluatedGeometryValueEntries.add(entryIndex);
-          changed = true;
-          nonStyleActivated = true;
-          progressed = true;
-          continue;
+        if (candidate.prerequisiteEndpointIds.some(id=>!endpointIsReady(id))) continue;
+        const ownLocals=lexicalControllerBindings(candidate.lexicalGuards??[]);
+        if(!ownLocals)continue;
+        let inlineLocals: ReadonlyMap<BindingId,ScalarEvaluation>|undefined;
+        if(entry?.inlineCaptureBindingIds!==undefined){
+          // Presence is the unique authored consumer edge for an inline
+          // operand; the derived property uses a later arm guard.
+          const ownerEdges=options.typedDependencyGraph.edges.filter(edge=>edge.kind==="geometry"&&
+            typedDependencyEndpointId(edge.to)===candidate.sourceEndpointId&&edge.from.kind!=="module-occurrence");
+          const active=ownerEdges.flatMap(edge=>{
+            const locals=lexicalControllerBindings(edge.activation?.guards??[]);
+            return locals&&entry.inlineCaptureBindingIds!.every(id=>locals.has(id))?[locals]:[];
+          });
+          if(active.length!==1)continue;
+          inlineLocals=active[0];
         }
-        if (candidate.prerequisiteEndpointIds.some((id) => !endpointIsReady(id)) || !candidate.expression) continue;
-        const evaluation = evaluateTypedExpression(candidate.expression, {
-          lookupBinding: scalarBindingResolver.resolveBinding,
-          lookupGeometryProperty: (reference) => resolveGeometryPropertyForEvaluation(reference, Number.POSITIVE_INFINITY),
-          lookupGeometryTarget: (target) => resolveGeometryTargetForEvaluation(target, Number.POSITIVE_INFINITY, scalarBindingResolver.resolveBinding),
-          ...collectionLookupsForEvaluation(Number.POSITIVE_INFINITY)
-        });
-        if (evaluation.status !== "ok") continue;
-        const branch = typedDependencyScalarControllerBranch(evaluation, candidate.branches);
+        let branch:string|undefined;
+        let controllerEvaluation:ScalarEvaluation|undefined;
+        if(entry){
+          const key=geometryValueOccurrenceKey(entry.occurrence);
+          const prefix=`${candidate.sourceEndpointId}\u0000${key}\u0000geometry-value:${key}:controller:`;
+          if(candidate.controllerId.startsWith(prefix)){
+            let path:readonly string[];
+            try {
+              const parsed:unknown=JSON.parse(candidate.controllerId.slice(prefix.length));
+              if(!Array.isArray(parsed)||!parsed.every(part=>typeof part==="string"))continue;
+              path=parsed;
+            }catch{continue;}
+            const sourceOrder=entry.sourceExecutionPosition??entry.executionPosition;
+            const previousLookup=activeGeometryValueBindingLookup;
+            if(inlineLocals){const fallback=geometryValueBindingLookup();activeGeometryValueBindingLookup=id=>inlineLocals.get(id)??fallback(id);}
+            try{branch=withGeometryValueControllerNode(entry.construction,path,sourceOrder,node=>{
+              if(node.kind==="coalesce"){
+                if(node.left.kind==="reference"&&node.left.target.kind==="geometryValueForBinder"&&!activeGeometryMembersByBinderId.has(node.left.target.binderId))return undefined;
+                evaluateGeometryValueEntry({...entry,construction:node.left});
+                const selected=!explicitNoneGeometryValues.has(key);
+                if(selected&&entryIndex!==undefined)evaluatedGeometryValueEntries.add(entryIndex);
+                return selected?"left":"right";
+              }
+              if(node.kind!=="if"&&node.kind!=="match")return undefined;
+              const evaluation=evaluateOccurrenceIndexForEvaluation(node.kind==="if"?node.condition:node.scrutinee,sourceOrder,geometryValueBindingLookup());
+              controllerEvaluation=evaluation;
+              return evaluation.status==="ok"?typedDependencyScalarControllerBranch(evaluation,candidate.branches):undefined;
+            });}finally{activeGeometryValueBindingLookup=previousLookup;}
+          }
+        }
+        if(!branch&&candidate.kind!=="geometry-value-coalesce"&&candidate.expression&&
+          !candidate.controllerId.includes(":controller:")){
+          const lookupBinding=(id:BindingId)=>ownLocals.get(id)??controllerBindingLookup(id);
+          const evaluation=evaluateTypedExpression(candidate.expression,{
+            lookupBinding,
+            lookupGeometryProperty:reference=>resolveGeometryPropertyForEvaluation(reference,Number.POSITIVE_INFINITY),
+            lookupGeometryTarget:target=>resolveGeometryTargetForEvaluation(target,Number.POSITIVE_INFINITY,lookupBinding),
+            ...collectionLookupsForEvaluation(Number.POSITIVE_INFINITY)
+          });
+          controllerEvaluation=evaluation;
+          if(evaluation.status==="ok")branch=typedDependencyScalarControllerBranch(evaluation,candidate.branches);
+        }
         if (!branch) continue;
         conditionalBranchSelections.set(candidate.controllerId, branch);
+        if(controllerEvaluation)controllerEvaluations.set(candidate.controllerId,controllerEvaluation);
         refreshModuleDemand();
         changed = true;
         nonStyleActivated ||= !candidate.sourceEndpointId.startsWith("style-property:");

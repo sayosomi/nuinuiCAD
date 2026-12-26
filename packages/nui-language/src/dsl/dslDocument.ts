@@ -4696,6 +4696,56 @@ const compileDslDocumentCore = (
     }
     return undefined;
   };
+  const rootGeometryMatchTarget = (
+    reference: import("./moduleSemanticTypes").ModuleGeometryReferenceSemantic,
+    statementIndex: number
+  ): import("../scalars/typedExpressionAst").ScalarExpressionResolvedGeometryTarget | null => {
+    if (!reference.target || (reference.resolution !== "resolved" && reference.resolution !== "deferred")) return null;
+    const target = geometryInputTargetForSemantic(reference.target,statementIndex,reference.source);
+    if (target?.kind === "geometryValue") return { kind:"geometryValue",occurrence:target.occurrence,
+      statementId:target.occurrence.sourceStatementId,statementIndex:-1,geometryType:target.geometryType,
+      ...(target.pointKey?{pointKey:target.pointKey}:{}),...(target.stagePath?{stagePath:target.stagePath}:{}) };
+    if (target?.kind === "drawable") return {kind:"drawable",statementId:target.elementId,statementIndex:-1,geometryType:target.geometryType,
+      ...(target.pointKey?{pointKey:target.pointKey}:{}),...(target.stagePath?{stagePath:target.stagePath}:{})};
+    if (target?.kind === "forGroupOccurrence") return {kind:"forGroupOccurrence",templateElementId:target.templateElementId,
+      statementId:target.templateElementId,statementIndex:target.targetSourceOrder,targetSourceOrder:target.targetSourceOrder,
+      index:target.index??null,geometryType:target.geometryType,...(target.pointKey?{pointKey:target.pointKey}:{}),
+      ...(target.stagePath?{stagePath:target.stagePath}:{})};
+    const required = dslRequiredValueTypeOf(reference.valueType);
+    if(reference.target.kind==="recordFieldValue"&&reference.target.record.kind==="recordValue"&&
+        isDslOptionalValueType(reference.target.valueType)&&isDslGeometryValueType(required)){
+      const occurrence=geometryValueOccurrenceForRecordField(reference.target.record,reference.target.fieldPath??[reference.target.field],[]);
+      return {kind:"geometryValue",occurrence,statementId:occurrence.sourceStatementId,statementIndex:reference.target.record.statementIndex,geometryType:required.kind};
+    }
+    if (reference.target.kind === "deferredModuleExport" && isDslGeometryValueType(required)) {
+      const source = reference.target;
+      const instance = moduleSemanticCompilation?.instancesByStatementId.get(source.instanceStatementId);
+      const definition = instance?.callee ? moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
+        ?? moduleSemanticCompilation?.definitionsByStatementId.get(instance.callee.definitionStatementId) : undefined;
+      const exported = definition?.exports.find(entry=>entry.name===source.exportName);
+      if (instance && exported?.kind==="geometry" && isDslOptionalValueType(exported.declaredValueType) &&
+          exported.interfaceType===required.kind) {
+        const path = moduleRuntimeContext?.runtimePathForInstance([],instance) ?? [instance.statementId];
+        return {kind:"geometryValue",occurrence:{sourceStatementId:exported.exportedStatementId,instancePath:path},
+          statementId:exported.exportedStatementId,statementIndex:-1,geometryType:required.kind};
+      }
+    }
+    const lowered = isDslGeometryValueType(required)
+      ? compiled.moduleGeometryRuntime?.resolveBuiltinTarget(reference.target,[],required.kind) : undefined;
+    if (lowered?.kind === "geometryValue") return {kind:"geometryValue",occurrence:lowered.occurrence,
+      statementId:lowered.occurrence.sourceStatementId,statementIndex:-1,geometryType:lowered.geometryType,
+      ...(lowered.pointKey?{pointKey:lowered.pointKey}:{}),...(lowered.stagePath?{stagePath:lowered.stagePath}:{})};
+    if (lowered?.kind === "geometryCarry") return {kind:"geometryCarry",bindingId:lowered.bindingId,statementId:lowered.bindingId,
+      statementIndex:-1,geometryType:lowered.geometryType,...(lowered.pointKey?{pointKey:lowered.pointKey}:{})};
+    if (lowered && "elementId" in lowered) return {kind:"drawable",statementId:lowered.elementId,statementIndex:-1,geometryType:lowered.geometryType,
+      ...(lowered.pointKey?{pointKey:lowered.pointKey}:{}),...(lowered.stagePath?{stagePath:lowered.stagePath}:{})};
+    return null;
+  };
+  const rootGeometryMatchReferenceFor = (statementIndex: number, span: {start:number;end:number}) => {
+    const id = stableStatementIdByIndex?.get(statementIndex);
+    const site = id ? moduleSemanticCompilation?.rootScalarExpressionsByStatementId.get(id) : undefined;
+    return site?.expression.references.find(ref => ref.span.start===span.start&&ref.span.end===span.end)?.optionalGeometryMatch;
+  };
   if (moduleSemanticCompilation && stableStatementIdByIndex) {
     for (const [statementId, sites] of moduleSemanticCompilation.rootGeometryReferencesByStatementId) {
       const statementIndex = [...stableStatementIdByIndex.entries()].find(([, candidateId]) => candidateId === statementId)?.[0];
@@ -4742,7 +4792,8 @@ const compileDslDocumentCore = (
       ? []
       : exportBindingSeeds;
     const hasRootGeometryRuntimeOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
-      .some((site) => site.expression.geometryBuiltinArguments.length > 0 || site.expression.geometryProperties.some((property) =>
+      .some((site) => site.expression.references.some(reference => Boolean(reference.optionalGeometryMatch)) ||
+        site.expression.geometryBuiltinArguments.length > 0 || site.expression.geometryProperties.some((property) =>
         property.target?.kind === "sourceGeometryProperty" ||
         property.target?.kind === "geometryValueProperty" ||
         property.target?.kind === "recordField" ||
@@ -4901,7 +4952,7 @@ const compileDslDocumentCore = (
           ?.flatMap(entry => entry.expression.references) : undefined;
         return [...site?.expression.references ?? [], ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? [],
           ...(id ? [...authoredRecordArgumentReferences(statementIndex, id), ...authoredRecordDefaultReferences(statementIndex)] : [])]
-          .filter(ref => ref.authoredMember && (ref.resolution === "resolved" || ref.blockedAuthoredMember));
+          .filter(ref => (ref.authoredMember || ref.optionalGeometryMatch) && (ref.resolution === "resolved" || ref.blockedAuthoredMember));
       };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex, scopeId) => {
         const alias = iterationRecordAliasBindingResolver(name, statementIndex, scopeId);
@@ -5286,7 +5337,13 @@ const compileDslDocumentCore = (
         includeStatement,
         sourceNamespace: sourceLexicalNamespace,
         stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
-        additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
+        additionalOptionalCollectionMatchResolver: input => {
+          const reference = rootGeometryMatchReferenceFor(input.statementIndex, input.node.span);
+          if (reference && isDslOptionalValueType(reference.valueType)) return {
+            kind:"resolvedOptionalGeometryMatch" as const,type:reference.valueType,target:rootGeometryMatchTarget(reference,input.statementIndex)
+          };
+          return rootOptionalCollectionMatchResolver?.(input) ?? null;
+        },
         authoredScalarMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) =>
           new Map(authoredScalarReferences(statementIndex).map(ref => [ref.span.start, ref])) : undefined,
         authoredPublicScalarSourceName: options.stagedRootScalarReferenceRoles ? (statementIndex, span) => {
@@ -5313,8 +5370,10 @@ const compileDslDocumentCore = (
             ...site?.expression.geometryProperties ?? [],
             ...value?.fieldExpressions.flatMap(field => field.expression?.geometryProperties ?? []) ?? []
           ];
-          return new Map(reads.filter(read => read.authoredOrdinaryMember || read.authoredRecordGeometry)
-            .map(read => [read.span.start, { authoredRecordGeometry: read.authoredRecordGeometry, span: read.span, elementName: read.geometryName, elementNameSpan: read.elementNameSpan,
+          return new Map(reads.filter(read => read.authoredOrdinaryMember || read.authoredRecordGeometry ||
+              (read.target?.kind === "geometryValueForBinder" && read.target.matchSource))
+            .map(read => [read.span.start, { authoredRecordGeometry: read.authoredRecordGeometry,
+              ...(read.target?.kind === "geometryValueForBinder" && read.target.matchSource ? {authoredGeometryBinder:true as const} : {}), span: read.span, elementName: read.geometryName, elementNameSpan: read.elementNameSpan,
               property: read.property, propertySpan: read.propertySpan }]));
         } : undefined,
         pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
@@ -5625,6 +5684,19 @@ const compileDslDocumentCore = (
           };
         },
         additionalGeometryPropertyResolver: (input) => {
+          const id = stableStatementIdByIndex.get(input.statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const row = site?.expression.geometryProperties.find(property => property.span.start===input.node.span.start&&property.span.end===input.node.span.end);
+          const bound = row?.target?.kind === "geometryValueForBinder" ? row.target : undefined;
+          if (bound?.matchSource && row?.type) {
+            const target = rootGeometryMatchTarget(bound.matchSource,input.statementIndex);
+            if (target?.kind === "geometryValue") return {kind:"geometryValue",occurrence:target.occurrence,
+              property:bound.property,type:row.type,targetSourceOrder:-1,...(bound.pointKey?{pointKey:bound.pointKey}:{})};
+            if (target && (target.kind === undefined || target.kind === "drawable")) return {kind:"drawable",elementId:target.statementId,
+              property:bound.property,type:row.type,targetSourceOrder:target.statementIndex};
+            // A lexical match binding must not fall back to a same-name root declaration.
+            return null;
+          }
           const constructionInput = numericConstructionInputs?.occurrenceProperty(input);
           if (constructionInput) return constructionInput;
           if (!options.stagedRootScalarReferenceRoles) return moduleGeometryPropertyResolver?.(input) ??
@@ -5652,6 +5724,10 @@ const compileDslDocumentCore = (
           }
           const unwrapped = unwrapModuleGeometrySourceTarget(target);
           const pointKey = unwrapped.pointKey;
+          if (unwrapped.target.kind === "geometryValueForBinder" && unwrapped.target.matchSource) {
+            const source = rootGeometryMatchTarget(unwrapped.target.matchSource,statementIndex);
+            return source ? {...source,geometryType:expectedGeometryType,...(pointKey?{pointKey}:{})} : undefined;
+          }
           if (unwrapped.target.kind === "geometryCarry") {
             return {
               kind: "geometryCarry" as const,

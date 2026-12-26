@@ -108,6 +108,9 @@ pub(crate) enum ScalarExpressionOptionalMemberReceiver {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ScalarExpressionResolvedOptionalMemberTarget {
+    GeometryPresence {
+        target: Box<ScalarExpressionResolvedGeometryTarget>,
+    },
     CollectionLength {
         collection_value_id: String,
         collection_length: Option<f64>,

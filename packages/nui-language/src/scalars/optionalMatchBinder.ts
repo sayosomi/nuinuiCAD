@@ -13,6 +13,8 @@ import { inheritedCallLocalArgument,type TypedScalarExpression,type ScalarExpres
  * the authored identity or parsed to recover source coordinates. */
 export type AuthoredOptionalMatchBinding = {
   name:string;
+  /** Authored lexical join key; never used as the persisted Source identity. */
+  binderId?:string;
   declarationSpan:DslSpan;
   bodySpan:DslSpan;
   referenceSpans:readonly DslSpan[];
@@ -20,7 +22,8 @@ export type AuthoredOptionalMatchBinding = {
 
 export const authoredOptionalMatchBindings = (
   expression:TypedScalarExpression,
-  projectedOperands:ReadonlyMap<string,readonly TypedScalarExpression[]> = new Map()
+  projectedOperands:ReadonlyMap<string,readonly TypedScalarExpression[]> = new Map(),
+  geometryReferenceUses: readonly {binderId:string;name:string;span:DslSpan}[] = []
 ):readonly AuthoredOptionalMatchBinding[] => {
   const sites:Array<AuthoredOptionalMatchBinding&{referenceSpans:DslSpan[]}>=[],active=new Map<string,typeof sites[number]>();
   const read=(id:string|null|undefined,name:string,span:DslSpan)=>{
@@ -43,6 +46,7 @@ export const authoredOptionalMatchBindings = (
       case "collectionIndex":read(node.collectionValueId,node.name,node.nameSpan);if(node.collectionSelection)visit(node.collectionSelection.index);visit(node.index);break;
       case "geometryProperty":
         read(node.collectionValueId,node.elementName,node.elementNameSpan);
+        read(node.geometryValueBinderId,node.elementName,node.elementNameSpan);
         if(node.forGroupOccurrenceIndex)visit(node.forGroupOccurrenceIndex);
         if(node.geometryCollectionPropertyArgument){
           const receiver=node.geometryCollectionPropertyArgument.target;
@@ -59,11 +63,11 @@ export const authoredOptionalMatchBindings = (
         visit(node.scrutinee);
         for(const arm of node.arms){
           if(!arm.binder||!arm.binderId||!arm.binderSpan){visit(arm.expression);continue;}
-          const owner={name:arm.binder,declarationSpan:arm.binderSpan,bodySpan:arm.expression.span,referenceSpans:[] as DslSpan[]};
+          const owner={name:arm.binder,binderId:arm.binderId,declarationSpan:arm.binderSpan,bodySpan:arm.expression.span,referenceSpans:[] as DslSpan[]};
           sites.push(owner);
           const previous=active.get(arm.binderId);
           active.set(arm.binderId,owner);
-          try{visit(arm.expression);}finally{if(previous)active.set(arm.binderId,previous);else active.delete(arm.binderId);}
+          try{visit(arm.expression); for(const use of geometryReferenceUses)if(use.binderId===arm.binderId)read(use.binderId,use.name,use.span);}finally{if(previous)active.set(arm.binderId,previous);else active.delete(arm.binderId);}
         }
         break;
     }
