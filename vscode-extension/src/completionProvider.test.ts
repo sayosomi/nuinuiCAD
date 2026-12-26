@@ -283,7 +283,7 @@ const importedModuleSnapshotFor = async (source: string, librarySource: string, 
     moduleRuntimeContext: context,
     stagedRootScalarReferenceRoles
   });
-  return { sourceRevision: 1, sourceText: source, compiled };
+  return { sourceDocumentUri:"file:///tmp/pattern.nui",sourceRevision: 1, sourceText: source, compiled };
 };
 
 const incompleteImportedModuleSnapshotFor = async (source: string, librarySource: string) => {
@@ -332,6 +332,7 @@ const incompleteImportedModuleSnapshotFor = async (source: string, librarySource
   });
 
   return {
+    sourceDocumentUri:"file:///tmp/pattern.nui",
     sourceRevision: root.sourceRevision,
     sourceText: source,
     compiled: {
@@ -1475,7 +1476,7 @@ it("#2320 projects authored # completion from the native provider without touchi
   const compiled = compileDslDocument(normalized, { sourceRevision, stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(normalized.split("\n").map((_, index) => [index, `native-authored-${index}`])) });
   expect(compiled.diagnostics).toEqual([]);
-  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceText: normalized, sourceRevision, compiled })) };
+  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceDocumentUri:"file:///tmp/pattern.nui",sourceText: normalized, sourceRevision, compiled })) };
   const provider = createNuiCompletionProvider(() => session);
   const start = raw.split("\r\n")[2]!.lastIndexOf("#") + 1;
   const position = new vscode.Position(2, start);
@@ -1512,7 +1513,7 @@ it.each([
   const compiled = compileDslDocument(normalized, { sourceRevision,
     assignedStatementIds: new Map(normalized.split("\n").map((_, index) => [index, `native-guarded-${index}`])) });
   expect(compiled.diagnostics).toEqual([]);
-  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceText: normalized, sourceRevision, compiled })) };
+  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceDocumentUri:"file:///tmp/pattern.nui",sourceText: normalized, sourceRevision, compiled })) };
   const provider = createNuiCompletionProvider(() => session);
   const row = 2 + declarations.length;
   const start = raw.split("\r\n")[row]!.indexOf("?#") + 2;
@@ -1532,7 +1533,7 @@ it.each(["", "end"] as const)("#2320 automatically completes # on a mutation hea
   const session = createLanguageAnalysisSession(raw);
   const sourceRevision = session.getSourceRevision();
   const compiled = compileDslDocument(normalized, { sourceRevision });
-  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceText: normalized, sourceRevision, compiled })) };
+  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceDocumentUri:"file:///tmp/pattern.nui",sourceText: normalized, sourceRevision, compiled })) };
   const pos = "extend A#".length;
   const result = await createNuiCompletionProvider(() => session).provideCompletionItems(
     document as vscode.TextDocument, new vscode.Position(2, pos), undefined as never, { triggerCharacter: "#" } as vscode.CompletionContext);

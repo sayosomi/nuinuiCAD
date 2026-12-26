@@ -687,3 +687,68 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
   });
 
 });
+
+it.each([[false,false],[true,false],[false,true],[true,true]] as const)(
+  "#3063 retains independent root and saved diagnostic causes (root=%s dependency=%s)",async(rootBad,dependencyBad)=>{
+    const dependencySource=["nui 1","// 日本語😀","export module Sample() {",
+      "  const Amount:number = " + (dependencyBad ? "true" : "5"),
+      "  export {Amount:Amount}","}"].join("\n");
+    const source=["nui 1",'import "./mini_lib.nui" as lib',"// 日本語😀",
+      "instance M=lib::Sample()","point Q=coordinate(x:0,y:0)",
+      "namespace Part {"," point P=coordinate(x:1,y:0)","}","group PartSet=Part::*","layout Layout {",
+      " place PartSet(origin: "+(rootBad?"MissingOrigin":"Part::P")+", at:(0,0))","}"].join("\n");
+    const {compiled,analysis,library}=await compileGraphRoot(source,91,{dependencySource,expectValidGraph:!dependencyBad});
+    const rootErrors=compiled.diagnostics.filter(row=>row.code==="place-origin-unresolved");
+    expect(rootErrors).toHaveLength(rootBad?1:0);
+    if(rootBad){
+      const pos=source.indexOf("MissingOrigin");
+      expect(rootErrors[0]?.physicalSpan).toMatchObject({sourceRevision:91,segments:[{from:pos,to:pos+13}]});
+    }
+    const saved=analysis.diagnostics.filter(row=>row.location.source.documentId===library.documentId);
+    expect(saved).toHaveLength(dependencyBad?1:0);
+    const savedCompiled=compiled.diagnostics.filter(row=>row.location?.source.documentId===library.documentId);
+    expect(savedCompiled).toHaveLength(dependencyBad?1:0);
+    if(dependencyBad){
+      const pos=dependencySource.indexOf("true");
+      expect(saved[0]?.location.range).toEqual({from:pos,to:pos+4});
+      expect(saved[0]?.authoredDiagnostic).toMatchObject({severity:"error", expectedType:{kind:"number"},actualType:{kind:"boolean"}});
+      expect(savedCompiled[0]?.location).toEqual(saved[0]?.location);
+      expect(savedCompiled[0]).toMatchObject({severity:"error", expectedType:{kind:"number"},actualType:{kind:"boolean"}});
+      expect(savedCompiled[0]?.physicalSpan).toBeUndefined();
+    }
+    expect(compiled.document===null).toBe(rootBad||dependencyBad);
+  });
+
+it("#3063 retains same-message independent origins and fully qualifies each saved receipt",async()=>{
+  const dependencySource=["nui 1","// 日本語😀","export module Sample() {",
+    " const One:number=true"," const Two:number=true"," export {One:One}","}"].join("\n");
+  const source=["nui 1",'import "./mini_lib.nui" as lib',"instance M=lib::Sample()","namespace A {",
+    " point P=coordinate(x:1,y:0)","}","group Piece=A::*","layout Layout {",
+    " place Piece(origin: MissingOrigin, at:(0,0))"," place Piece(origin: MissingOrigin, at:(1,0))","}"].join("\n");
+  const {compiled,analysis,library}=await compileGraphRoot(source,93,{dependencySource,expectValidGraph:false});
+  const expected=[...source.matchAll(/MissingOrigin/g)].map(match=>({from:match.index!,to:match.index!+13}));
+  expect(compiled.diagnostics.filter(row=>row.code==="place-origin-unresolved").map(row=>row.physicalSpan?.segments[0])).toEqual(expected);
+  const related=[...dependencySource.matchAll(/true/g)].map(match=>({from:match.index!,to:match.index!+4}));
+  const saved=analysis.diagnostics.filter(row=>row.location.source.documentId===library.documentId);
+  expect(saved.map(row=>row.location.range)).toEqual(related);
+  expect(compiled.diagnostics.filter(row=>row.location?.source.documentId===library.documentId).map(row=>row.location?.range)).toEqual(related);
+});
+
+it("#3063 retains the saved diagnostic and its related declaration in the final compiler graph receipt",async()=>{
+  const dependencySource=["nui 1","module Helper(required:number) {","}","export module Sample() {","  instance Use=Helper()","}"].join("\n");
+  const root=["nui 1",'import "./mini_lib.nui" as lib',"instance M=lib::Sample()"].join("\n");
+  const {compiled,library}=await compileGraphRoot(root,95,{dependencySource,expectValidGraph:false});
+  expect(compiled.document).toBeNull();
+  const primary=dependencySource.lastIndexOf("Helper"),related=dependencySource.indexOf("required");
+  const qualified=compiled.diagnostics.filter(row=>row.location?.source.documentId===library.documentId);
+  expect(qualified).toHaveLength(1);
+  expect(qualified[0]?.location?.range).toEqual({from:primary,to:primary+6});
+  expect(qualified[0]?.physicalSpan).toBeUndefined();
+  const graph=compiled.moduleRuntimeContext?.analysis;
+  const receipts=graph?.diagnostics.filter(row=>row.location.source.documentId===library.documentId)??[];
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]?.location).toEqual(qualified[0]?.location);
+  expect(receipts[0]?.authoredDiagnostic).toMatchObject({code:"module-missing-argument",severity:"error",
+    relatedInformation:[{physicalSpan:{segments:[{from:related,to:related+8}]}}]});
+  expect(receipts[0]?.authoredDiagnostic?.relatedInformation?.[0]?.presentation?.key).toMatch(/^diagnostic\.related\./);
+});

@@ -54,18 +54,21 @@ export type BuiltinFunctionDefinition = {
   readonly signatures: readonly BuiltinFunctionSignature[];
 };
 
-const builtinParameterTypeDisplayName = (type: BuiltinParameterType): string =>
-  typeof type === "string"
-    ? type
-    : type.kind === "anyChoice"
-      ? "choice(...)"
-      : type.kind === "namedReference"
-        ? "ref"
-        : type.kind === "geometryEndpoint"
-          ? "endpoint"
-      : type.kind === "choice"
-        ? `choice(${type.options.join(", ")})`
-        : type.kind;
+/** One editor-facing type spelling for completion detail, Signature Help
+ * and function-name Hover. A new semantic parameter kind needs an explicit
+ * decision here (the exhaustive switch has no fallback). */
+export const builtinParameterTypeDisplayName = (type: BuiltinParameterType): string => {
+  if (typeof type === "string") return type;
+  switch (type.kind) {
+    case "anyChoice": return "choice(...)";
+    case "namedReference": return "ref";
+    case "geometryEndpoint": return "endpoint";
+    case "choice": return `choice(${type.options.join(", ")})`;
+    case "number":
+    case "string":
+    case "boolean": return type.kind;
+  }
+};
 
 const NUMBER_TYPE: Extract<ScalarType, { kind: "number" }> = { kind: "number" };
 const STRING_TYPE: Extract<ScalarType, { kind: "string" }> = { kind: "string" };

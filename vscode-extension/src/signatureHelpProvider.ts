@@ -1,3 +1,4 @@
+import { sourceLanguageQueryAuthority } from "./sourceLanguageQueryAuthority";
 import * as vscode from "vscode";
 import {
   queryDslSignatureHelp,
@@ -122,8 +123,8 @@ export const createNuiSignatureHelpProvider = (
   sessionFor: NuiSignatureHelpSessionFor,
   displayLanguageFor: () => string = () => vscode.env?.language ?? "en"
 ): vscode.SignatureHelpProvider => ({
-  provideSignatureHelp: (document, position) => {
-    if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return undefined;
+  provideSignatureHelp: (document, position, token) => {
+    if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui") || token?.isCancellationRequested) return undefined;
 
     const rawSource = document.getText();
     const normalizedSource = normalizedSourceFor(rawSource);
@@ -133,7 +134,9 @@ export const createNuiSignatureHelpProvider = (
       normalizedSource,
       sourceRevision: session.getSourceRevision()
     };
+    const authority=sourceLanguageQueryAuthority(document,session,rawSource,source,token);
     const provideFor = (querySource: SourceSnapshot, semanticSource?: DslSignatureHelpSemanticSnapshot) => {
+      if (!authority.isCurrent()) return undefined;
       if (!semanticSource) {
         const result = session.signatureHelp(normalizedOffsetAt(normalizedSource, position));
         return result ? projectDslSignatureHelp(result, displayLanguageFor()) : undefined;
@@ -143,16 +146,13 @@ export const createNuiSignatureHelpProvider = (
         position: normalizedOffsetAt(querySource.normalizedSource, position),
         semantic: semanticSource
       });
-      return result ? projectDslSignatureHelp(result, displayLanguageFor()) : undefined;
+      return result && authority.isCurrent() ? projectDslSignatureHelp(result, displayLanguageFor()) : undefined;
     };
 
     const multiDocument = activeVscodeMultiDocumentHost();
-    if (!multiDocument) {
-      const result = session.signatureHelp(normalizedOffsetAt(normalizedSource, position));
-      return result ? projectDslSignatureHelp(result, displayLanguageFor()) : undefined;
-    }
+    if (!multiDocument) return provideFor(source);
     return multiDocument.languageSemanticSnapshotFor(document).then((snapshot) =>
-      snapshot
+      snapshot && authority.matches(snapshot)
         ? provideFor({ normalizedSource: snapshot.sourceText, sourceRevision: snapshot.sourceRevision }, snapshot)
         : provideFor(source)
     );

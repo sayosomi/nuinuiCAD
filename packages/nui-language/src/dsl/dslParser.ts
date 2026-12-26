@@ -2,6 +2,7 @@ import type { DslDiagnostic, DslSpan, DslStatement, ParseDslResult } from "./dsl
 import { physicalSpanForLogicalRange, type SourceSnapshot } from "./logicalStatementSourceMap";
 import { annotateGeometryArraySourceTypes } from "./geometryArraySourceAnnotations";
 import { dslRequiredValueTypeOf, nominalRecordTypeOfDslValueType } from "./dslValueTypes";
+import { unknownTypeDiagnostic } from "./dslUnknownNameDiagnostic";
 import * as core from "./dslParserCore";
 
 export {
@@ -37,16 +38,25 @@ const unknownRecordTypeDiagnostics = (
   const add = (statement: DslStatement, span: DslSpan, name: string, moduleParameter: boolean) => {
     if (declarationNames.has(name) || name.includes("::")) return;
     const logical = base.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    // A nominal reference owns the type identifier, not its optional/type
+    // wrapper or surrounding trivia. The parsed name and declaration span
+    // are the authority; never recover it by searching a diagnostic string.
+    if(logical){
+      const annotation=logical.logicalText.slice(span.start,span.end);
+      const leading=annotation.length-annotation.trimStart().length;
+      if(annotation.slice(leading).startsWith(name))span={start:span.start+leading,end:span.start+leading+name.length};
+    }
     const physicalSpan = logical ? physicalSpanForLogicalRange(base.sourceMap, logical, span) : null;
+    const issue = unknownTypeDiagnostic(name, span, moduleParameter
+        ? `不明な型注釈です: ${name}。module parameter の型は number/string/boolean/choice(...)/point/line/path/point[]/line[]/path[] または record 型を指定してください。`
+        : `不明な型注釈です: ${name}`);
     diagnostics.push({
       severity: "error",
       line: statement.line,
       column: span.start + 1,
-      code: "unknown-type",
-      presentation: { key: "diagnostic.unknown-type", parameters: { type: name } },
-      message: moduleParameter
-        ? `不明な型注釈です: ${name}。module parameter の型は number/string/boolean/choice(...)/point/line/path/point[]/line[]/path[] または record 型を指定してください。`
-        : `不明な型注釈です: ${name}`,
+      code: issue.code,
+      presentation: issue.presentation,
+      message: issue.message,
       sourceRevision: base.sourceRevision,
       exactSpanOnly: true,
       ...(physicalSpan ? { physicalSpan } : {})

@@ -833,7 +833,8 @@ export const compileNumericBindings = ({
           diagnostics.push(...geometryPropertyResolution.issues.map(issue => diagnosticAt(
             spans, candidate.statement,
             { start: candidate.valueSpan.start + issue.span.start, end: candidate.valueSpan.start + issue.span.end },
-            NUMERIC_BINDING_UNRESOLVED_CODE, issue.message, issue.presentation
+            NUMERIC_BINDING_UNRESOLVED_CODE, issue.message, issue.presentation ??
+              (issue.cause ? { key: `diagnostic.${NUMERIC_BINDING_UNRESOLVED_CODE}`, parameters: { referenceKind: issue.cause } } : undefined)
           )));
           continue;
         }

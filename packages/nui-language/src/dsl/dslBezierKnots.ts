@@ -1,3 +1,4 @@
+import { unknownConstructionArgumentDiagnostic } from "./dslUnknownNameDiagnostic";
 import { matchingDslDelimiter, scanCallArgs, scanDslNesting, type ScannedArg } from "./dslArgScanner";
 import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import type { DslDiagnosticPresentation, DslSpan } from "./dslTypes";
@@ -39,7 +40,8 @@ export const parseBezierKnots = (source: string, span: DslSpan) => {
     const seen = new Set<string>();
     for (const arg of scanned.args) {
       if (!arg.key || !bezierKnotFields.includes(arg.key as typeof bezierKnotFields[number])) {
-        diagnostics.push({ span: arg.keySpan ?? arg.valueSpan, code: "unknown-construction-argument", message: "knot accepts only point, angle, incoming, outgoing named arguments.", presentation: { key: "diagnostic.unknown-construction-argument", parameters: { construction: "knot", argument: arg.key ?? "", candidates: bezierKnotFields.join(", ") } } });
+        diagnostics.push(unknownConstructionArgumentDiagnostic("knot", arg.key ?? "", bezierKnotFields, arg.keySpan ?? arg.valueSpan,
+          "knot accepts only point, angle, incoming, outgoing named arguments."));
       } else if (seen.has(arg.key)) {
         diagnostics.push({ span: arg.keySpan!, code: "construction-argument-duplicate", message: `knot argument ${arg.key} is duplicated.`, presentation: { key: "diagnostic.construction-argument-duplicate", parameters: { argument: arg.key } } });
       } else seen.add(arg.key);
