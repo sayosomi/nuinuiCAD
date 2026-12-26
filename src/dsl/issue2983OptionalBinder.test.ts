@@ -249,3 +249,31 @@ it.each([false,true])("#2983 self construction input alongside local binder (Mod
  // unchanged main; Module is the valid runtime control here.
  if(module)expect(await evaluated(query.semantic.compiled)).toEqual([[[0,11]],[[0,11]]]);
 });
+
+
+it.each(["supplied","defaulted","required"] as const)("#2983 authored local match slots in two Module parameter initializers (%s)",async mode=>{
+  const defaulted=mode!=="supplied";
+  const expr="match Input {none=>0 some Item=>Item+1}";
+  const raw=defaulted
+    ? ["nui 1",`module Pattern(Input:number?${mode==="required"?"":"=2"},x:number=${expr},y:number=${expr}) {`,"point Result=coordinate(x:x,y:y)","}",mode==="required"?"instance One=Pattern(Input:2)":"instance One=Pattern()"].join("\n")
+    : ["nui 1","const Input:number?=2","module Pattern(x:number,y:number) {","point Result=coordinate(x:x,y:y)","}",`instance One=Pattern(x:${expr},y:${expr})`].join("\n");
+  const query=await fixture(raw); expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const positions=[...raw.matchAll(/\bItem\b/g)].map(row=>row.index!);
+  expect(positions).toHaveLength(4);
+  for(const [declaration,use] of [[positions[0]!,positions[1]!],[positions[2]!,positions[3]!]]){
+    const range={from:declaration,to:declaration+4},reference={from:use,to:use+4};
+    expect(queryDslDefinition({...query,position:use+1})?.declarationRange).toEqual(range);
+    expect(queryDslReferences({...query,position:use+1})).toMatchObject({declarationRange:range,referenceRanges:[reference]});
+    expect(planDslRenameEditsResult(query,use+1,"Renamed")).toMatchObject({status:"ok",plan:{edits:[{...range,expectedText:"Item",newText:"Renamed"},{...reference,expectedText:"Item",newText:"Renamed"}]}});
+  }
+  expect(await evaluated(query.semantic.compiled)).toEqual([[[3,3]],[[3,3]]]);
+});
+
+it("#2983 saved dependency and default argument match identity",async()=>{
+  const raw=["nui 1",'import "./lib.nui" as lib',"instance Seed=lib::Producer()","module Pattern(Input:number?,x:number=match Input {none=>0 some Item=>Item+1}) {","const Out:number=x","export {Out}","}","instance One=Pattern(Input:Seed.Seed)","point Marker=coordinate(x:One.Out,y:0)"].join("\n");
+  const library=["nui 1","export module Producer() {","const Seed:number=2","export {Seed}","}"].join("\n");
+  const query=await fixture(raw,library);expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const declaration=raw.indexOf("some Item")+5,use=raw.indexOf("Item+1");
+  expect(queryDslDefinition({...query,position:use+1})?.declarationRange).toEqual({from:declaration,to:declaration+4});
+  expect(planDslRenameEditsResult(query,use+1,"Selected").status).toBe("ok");
+});
