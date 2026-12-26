@@ -1425,60 +1425,6 @@ point Marker=coordinate(x: A.out.length,y:B.out.length)`;
   }
 });
 
-it.each([false,true].flatMap(saved=>[false,true].map(explicit=>({saved,explicit}))))("#3034 nested geometry default is diagnosed at the author instead of throwing (saved=$saved, explicit=$explicit)",async({saved,explicit})=>{
-  const moduleText=[
-    "nui 1",
-    (saved?"export ":"")+"module Pattern() {",
-    "  point P=coordinate(x:1,y:2)",
-    "  module Read(X:number=P#x) {",
-    "    point Out=coordinate(x:X,y:0)",
-    "  }",
-    explicit?"  instance Child=Read(X:5)":"  instance Child=Read()",
-    "}",
-    ...(!saved?["instance One=Pattern()"]:[])
-  ].join("\n");
-  const library=savedSource("3034-library","3034-saved",moduleText);
-  const rootText=saved?["nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:99,y:99)","instance One=lib::Pattern()"].join("\n"):moduleText;
-  const root=rootSource("3034-root",rootText);
-  const loaded=await buildRoot(root,saved?new Map([[root.documentId+"|./lib.nui",library]]):new Map(),undefined,undefined,true);
-  const ownerId=saved?library.documentId:root.documentId;
-  const owner=loaded.analysis.analysesByDocument.get(ownerId);
-  expect(owner).toBeDefined();
-  const diagnostic=owner!.diagnostics.find(item=>item.code==="module-geometry-reference-in-default");
-  expect(diagnostic,JSON.stringify(owner!.diagnostics)).toBeDefined();
-  const at=moduleText.indexOf("P#x");
-  expect(diagnostic).toMatchObject({physicalSpan:{segments:[{from:at,to:at+3}]}});
-  expect(diagnostic!.relatedInformation?.[0]?.physicalSpan?.segments).toEqual([
-    {from:moduleText.indexOf("point P")+6,to:moduleText.indexOf("point P")+7}
-  ]);
-  expect(owner!.definitions.find(definition=>definition.name==="Read")?.parameters[0]?.defaultExpression?.type).toBeNull();
-});
-
-
-it.each([
-  ["point P=coordinate(x:1,y:2)","P#x","module-geometry-reference-in-default",""],
-  ["const P:point=coordinate(x:1,y:2)","P#x","module-geometry-reference-in-default",""],
-  ["const P:point?=none","P?#x","module-geometry-reference-in-default",""],
-  ["line P=segment(start:(1,2),end:(3,4))","P#start#x","module-geometry-reference-in-default",""],
-  ["const P:number=2","P#x","module-geometry-property-reference",""],
-  ["point P=coordinate(x:1,y:2)","Missing#x","module-undefined-reference",""],
-  [`namespace Other {
-point P=coordinate(x:1,y:2)
-}`,"P#x","module-undefined-reference",""],
-  ["","Later#x","module-default-parameter-order",",Later:number=2"]
-])("#3034 keeps author-side failure classification for %s / %s",async(declaration,expression,code,following)=>{
-  const source=["nui 1","module Pattern() {",declaration,
-    "module Read(X:number="+expression+following+") {","point Out=coordinate(x:X,y:0)","}",
-    "instance Child=Read()","}","instance One=Pattern()"].join("\n");
-  const root=rootSource("3034-default-diagnostic",source);
-  const loaded=await buildRoot(root,new Map(),undefined,undefined,true);
-  const diagnostic=loaded.analysis.root!.diagnostics.find(item=>item.code===code);
-  expect(diagnostic,JSON.stringify(loaded.analysis.root!.diagnostics)).toBeDefined();
-  const at=source.indexOf(expression);
-  expect(diagnostic?.physicalSpan?.segments).toEqual([{from:at,to:at+expression.length}]);
-  expect(loaded.analysis.root!.definitions.find(definition=>definition.name==="Read")?.parameters[0]?.defaultExpression?.type).toBeNull();
-});
-
 const diagnosticGraph2982 = (reference:string,start:string,innerName="Guide",recordType="settings::Options") => [
   "nui 1","module M() {","  point Top = coordinate(x:0,y:0)","  point Bottom = coordinate(x:0,y:10)",
   "  namespace Guide {","    point P = between(start:Top,end:Bottom,ratio:0.7)","  }",
@@ -1619,3 +1565,86 @@ it.each([
   expect(compiled.diagnostics.some(row=>row.message.includes("namespace/container"))).toBe(true);
   expect(compiled.diagnostics.some(row=>row.code===(declaration.includes("wrong")?"module-scalar-type-mismatch":"module-record-field-unknown"))).toBe(true);
 });
+
+it.each([false,true].flatMap(saved=>[false,true].map(explicit=>({saved,explicit}))))("#3034 nested geometry default is diagnosed at the author instead of throwing (saved=$saved, explicit=$explicit)",async({saved,explicit})=>{
+  const moduleText=[
+    "nui 1",
+    (saved?"export ":"")+"module Pattern() {",
+    "  point P=coordinate(x:1,y:2)",
+    "  module Read(X:number=P#x) {",
+    "    point Out=coordinate(x:X,y:0)",
+    "  }",
+    explicit?"  instance Child=Read(X:5)":"  instance Child=Read()",
+    "}",
+    ...(!saved?["instance One=Pattern()"]:[])
+  ].join("\n");
+  const library=savedSource("3034-library","3034-saved",moduleText);
+  const rootText=saved?["nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:99,y:99)","instance One=lib::Pattern()"].join("\n"):moduleText;
+  const root=rootSource("3034-root",rootText);
+  const loaded=await buildRoot(root,saved?new Map([[root.documentId+"|./lib.nui",library]]):new Map(),undefined,undefined,true);
+  const ownerId=saved?library.documentId:root.documentId;
+  const owner=loaded.analysis.analysesByDocument.get(ownerId);
+  expect(owner).toBeDefined();
+  const diagnostic=owner!.diagnostics.find(item=>item.code==="module-geometry-reference-in-default");
+  expect(diagnostic,JSON.stringify(owner!.diagnostics)).toBeDefined();
+  const at=moduleText.indexOf("P#x");
+  expect(diagnostic).toMatchObject({physicalSpan:{segments:[{from:at,to:at+3}]}});
+  expect(diagnostic!.relatedInformation?.[0]?.physicalSpan?.segments).toEqual([
+    {from:moduleText.indexOf("point P")+6,to:moduleText.indexOf("point P")+7}
+  ]);
+  expect(owner!.definitions.find(definition=>definition.name==="Read")?.parameters[0]?.defaultExpression?.type).toBeNull();
+});
+
+
+it.each([
+  ["point P=coordinate(x:1,y:2)","P#x","module-geometry-reference-in-default",""],
+  ["const P:point=coordinate(x:1,y:2)","P#x","module-geometry-reference-in-default",""],
+  ["const P:point?=none","P?#x","module-geometry-reference-in-default",""],
+  ["line P=segment(start:(1,2),end:(3,4))","P#start#x","module-geometry-reference-in-default",""],
+  ["const P:number=2","P#x","module-geometry-property-reference",""],
+  ["point P=coordinate(x:1,y:2)","Missing#x","module-undefined-reference",""],
+  [`namespace Other {
+point P=coordinate(x:1,y:2)
+}`,"P#x","module-undefined-reference",""],
+  ["","Later#x","module-default-parameter-order",",Later:number=2"]
+])("#3034 keeps author-side failure classification for %s / %s",async(declaration,expression,code,following)=>{
+  const source=["nui 1","module Pattern() {",declaration,
+    "module Read(X:number="+expression+following+") {","point Out=coordinate(x:X,y:0)","}",
+    "instance Child=Read()","}","instance One=Pattern()"].join("\n");
+  const root=rootSource("3034-default-diagnostic",source);
+  const loaded=await buildRoot(root,new Map(),undefined,undefined,true);
+  const diagnostic=loaded.analysis.root!.diagnostics.find(item=>item.code===code);
+  expect(diagnostic,JSON.stringify(loaded.analysis.root!.diagnostics)).toBeDefined();
+  const at=source.indexOf(expression);
+  expect(diagnostic?.physicalSpan?.segments).toEqual([{from:at,to:at+expression.length}]);
+  expect(loaded.analysis.root!.definitions.find(definition=>definition.name==="Read")?.parameters[0]?.defaultExpression?.type).toBeNull();
+});
+
+it.each([false,true].flatMap(saved=>[false,true].flatMap(parameter=>[false,true].map(empty=>({saved,parameter,empty})))))(
+  "#2982 typed iteration slots are identical in the exact graph and compiler (saved=$saved, parameter=$parameter, empty=$empty)",
+  async({saved,parameter,empty})=>{
+    const values=empty?"[]":"[3,4]";
+    const definition=["nui 1", (saved?"export ":"")+(parameter?"module Pattern(Items:number[]) {":"module Pattern() {"),
+      ...(!parameter?["  const Items:number[]="+values]:[]),
+      "  namespace Origin {","    for i in Items carry Total:number=7 {","      next Total=Total+i","    }",
+      "    point Result=coordinate(x:Total,y:0)","  }","}"].join("\n");
+    const args=parameter?"Items:"+values:"";
+    const source=saved?["nui 1",'import "./lib.nui" as lib',`instance One=lib::Pattern(${args})`].join("\n"):
+      definition+"\n"+`instance One=Pattern(${args})`;
+    const root=rootSource("2982-iteration-root",source);
+    const lib=savedSource("2982-iteration-library","v1",definition);
+    const {graph,analysis,context,compiled}=await buildRoot(root,saved?new Map([[root.documentId+"|./lib.nui",lib]]):new Map(),undefined,undefined,true);
+    const declaringDocument=saved?lib.documentId:root.documentId;
+    const owner=graph.nodes.get(declaringDocument)!;
+    const slot=[...owner.artifact.sourceLexicalNamespace.scopeIndex.forGroupIterationSlots.values()].find(row=>row.name==="i");
+    expect(slot?.valueType).toEqual({kind:"number"});
+    expect(analysis.analysesByDocument.get(declaringDocument)?.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+    expect(context.valid).toBe(true);
+    expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+    expect(isLastGoodDslDocument(compiled)).toBe(true);
+    if(isLastGoodDslDocument(compiled)){
+      const evaluation=evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+      expect(evaluation.errors).toEqual([]);
+      expect([...evaluation.computedGeometry.values()].find(row=>row.name==="Result")).toMatchObject({kind:"point",x:empty?7:14,y:0});
+    }
+  });

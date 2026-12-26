@@ -14,7 +14,7 @@ import { buildLexicalScopeIndexFromStatements } from "./lexicalScopeIndexAdapter
 import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { analyzeRecordSemantics, type RecordSemanticAnalysis, type RecordSemanticAnalysisInput } from "./recordSemanticAnalysis";
-import { analyzeGeometryArraySemantics, type GeometryArraySemanticAnalysis, type GeometryArraySemanticAnalysisInput } from "./geometryArraySemanticAnalysis";
+import { analyzeGeometryArraySemantics, moduleParameterByName, type GeometryArraySemanticAnalysis, type GeometryArraySemanticAnalysisInput } from "./geometryArraySemanticAnalysis";
 import { scopeChain, type IncludeStatement, type LexicalScope, type LexicalScopeIndex, type ScopeId } from "../scalars/lexicalScopeIndex";
 import { getBuiltinConstantDefinition } from "../scalars/builtinConstants";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, nominalRecordTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
@@ -932,13 +932,67 @@ export const buildSourceLexicalNamespaceIndex = (
   }
   const applyAnalysis=options.namespaceTransition&&statements.some(statement=>statement.kind==="geometrySetApply")
     ? buildGeometrySetApplyPlans(statements,stableStatementIdByIndex,{...baseIndex,geometrySetPlans}) : undefined;
-  return {
+  const namespace: SourceLexicalNamespaceIndex = {
     ...baseIndex,
     diagnostics: [...diagnostics, ...layerDiagnostics, ...recordSemanticAnalysis.diagnostics, ...geometryArraySemanticAnalysis.diagnostics, ...selectionDiagnostics,...applyAnalysis?.diagnostics??[]],
     ...(applyAnalysis?{geometrySetApplyPlans:applyAnalysis.plans}:{}),
     ...(geometrySetPlans ? { geometrySetPlans } : {}),
     recordSemanticAnalysis,
     geometryArraySemanticAnalysis
+  };
+  // A collection iteration's declared element type belongs to the authored
+  // lexical slot, even when it has no executed members. The saved graph and
+  // the document compiler must consume the same typed scope.
+  const collectionSourceDiagnostics: DslDiagnostic[] = [];
+  const iterationSlots = new Map(namespace.scopeIndex.forGroupIterationSlots);
+  for (const [scopeId, slot] of iterationSlots) {
+    const statement = statements[slot.statementIndex];
+    if (statement?.kind !== "element" || statement.type !== "forGroup") continue;
+    if (statement.forSource === undefined) continue;
+    const parsedSource = parseDslSourceReference(statement.forSource);
+    if (parsedSource.kind !== "valid") {
+      if (!/^range\s*\(/.test(statement.forSource.trim())) {
+        collectionSourceDiagnostics.push({
+          severity: "error",
+          line: statement.line,
+          column: (statement.forSourceSpan ?? statement.keywordSpan).start + 1,
+          code: "invalid-for-source-reference",
+          message: "statement-for の collection source は通常の参照で指定してください。",
+          logicalSpan: statement.forSourceSpan ?? statement.keywordSpan,
+          statementIndex: slot.statementIndex
+        });
+      }
+      continue;
+    }
+    const sourcePath = parsedSource.reference.path;
+    const lookup = resolveSourceLexicalPath(namespace, slot.statementIndex, sourcePath);
+    const moduleParameter = lookup.kind === "undefined" && !sourcePath.absolute && sourcePath.segments.length === 1
+      ? moduleParameterByName(statements, stableStatementIdByIndex, slot.statementIndex, sourcePath.segments[0]!)
+      : null;
+    if (lookup.kind !== "resolved" && !moduleParameter) continue;
+    const declaredValueType = lookup.kind === "resolved" && lookup.declaration.statement.kind === "typedDeclaration"
+      ? lookup.declaration.statement.valueType
+      : null;
+    const collectionSemantic = lookup.kind === "resolved"
+      ? namespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) ??
+        namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId)
+      : undefined;
+    const parameterValueType = moduleParameter
+      ? namespace.geometryArraySemanticAnalysis?.genericModuleParametersBySlot.get(
+          `${moduleParameter.definitionStatementId}:${moduleParameter.parameterIndex}`
+        )?.valueType ?? moduleParameter.parameter.valueType
+      : null;
+    const valueType = declaredValueType ?? collectionSemantic?.declaredValueType ?? parameterValueType;
+    if (valueType && isDslArrayValueType(valueType)) {
+      iterationSlots.set(scopeId, { ...slot, valueType: valueType.elementType });
+    } else if (/^range\s*\(/.test(statement.forSource.trim())) {
+      iterationSlots.set(scopeId, { ...slot, valueType: { kind: "number" } });
+    }
+  }
+  return {
+    ...namespace,
+    diagnostics: [...namespace.diagnostics, ...collectionSourceDiagnostics],
+    scopeIndex: { ...namespace.scopeIndex, forGroupIterationSlots: iterationSlots }
   };
 };
 

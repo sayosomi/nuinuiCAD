@@ -1905,60 +1905,7 @@ const compileDslDocumentCore = (
         } : {})
       })
     : initialBaseSourceLexicalNamespace;
-  const collectionSourceDiagnostics: DslDiagnostic[] = [];
-  const sourceLexicalNamespace = baseSourceLexicalNamespace
-    ? (() => {
-        const iterationSlots = new Map(baseSourceLexicalNamespace.scopeIndex.forGroupIterationSlots);
-        for (const [scopeId, slot] of iterationSlots) {
-          const statement = parsed.statements[slot.statementIndex];
-          if (statement?.kind !== "element" || statement.type !== "forGroup") continue;
-          if (statement.forSource === undefined) continue;
-          const parsedSource = parseDslSourceReference(statement.forSource);
-          if (parsedSource.kind !== "valid") {
-            if (!/^range\s*\(/.test(statement.forSource.trim())) {
-              collectionSourceDiagnostics.push({
-                severity: "error",
-                line: statement.line,
-                column: (statement.forSourceSpan ?? statement.keywordSpan).start + 1,
-                code: "invalid-for-source-reference",
-                message: "statement-for の collection source は通常の参照で指定してください。",
-                logicalSpan: statement.forSourceSpan ?? statement.keywordSpan,
-                statementIndex: slot.statementIndex
-              });
-            }
-            continue;
-          }
-          const sourcePath = parsedSource.reference.path;
-          const lookup = resolveSourceLexicalPath(baseSourceLexicalNamespace, slot.statementIndex, sourcePath);
-          const moduleParameter = lookup.kind === "undefined" && !sourcePath.absolute && sourcePath.segments.length === 1
-            ? moduleParameterByName(parsed.statements, stableStatementIdByIndex!, slot.statementIndex, sourcePath.segments[0]!)
-            : null;
-          if (lookup.kind !== "resolved" && !moduleParameter) continue;
-          const declaredValueType = lookup.kind === "resolved" && lookup.declaration.statement.kind === "typedDeclaration"
-            ? lookup.declaration.statement.valueType
-            : null;
-          const collectionSemantic = lookup.kind === "resolved"
-            ? baseSourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) ??
-              baseSourceLexicalNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId)
-            : undefined;
-          const parameterValueType = moduleParameter
-            ? baseSourceLexicalNamespace.geometryArraySemanticAnalysis?.genericModuleParametersBySlot.get(
-                `${moduleParameter.definitionStatementId}:${moduleParameter.parameterIndex}`
-              )?.valueType ?? moduleParameter.parameter.valueType
-            : null;
-          const valueType = declaredValueType ?? collectionSemantic?.declaredValueType ?? parameterValueType;
-          if (valueType && isDslArrayValueType(valueType)) {
-            iterationSlots.set(scopeId, { ...slot, valueType: valueType.elementType });
-          } else if (/^range\s*\(/.test(statement.forSource.trim())) {
-            iterationSlots.set(scopeId, { ...slot, valueType: { kind: "number" } });
-          }
-        }
-        return {
-          ...baseSourceLexicalNamespace,
-          scopeIndex: { ...baseSourceLexicalNamespace.scopeIndex, forGroupIterationSlots: iterationSlots }
-        };
-      })()
-    : undefined;
+  const sourceLexicalNamespace = baseSourceLexicalNamespace;
   const hasOptionalRecordCollectionMembers = sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValues.some(value =>
     isDslOptionalValueType(value.valueType.elementType) && dslRequiredValueTypeOf(value.valueType.elementType)?.kind === "record"
   ) ?? false;
@@ -2123,8 +2070,7 @@ const compileDslDocumentCore = (
     ...sourceOutputPlacementDiagnostics.map(withDiagnosticPresentation),
     ...projectedNamespaceDiagnostics.filter(isSourceStyleSelectorDiagnostic),
     ...projectedCompilerDiagnostics,
-    ...projectedNamespaceDiagnostics.filter(item => !isSourceStyleSelectorDiagnostic(item)),
-    ...collectionSourceDiagnostics.map(withDiagnosticPresentation)
+    ...projectedNamespaceDiagnostics.filter(item => !isSourceStyleSelectorDiagnostic(item))
   ];
 
   const carryCollectionIdForDeclaration = (declaration: ImmutableCarryCompilation["declarations"][number]) =>
