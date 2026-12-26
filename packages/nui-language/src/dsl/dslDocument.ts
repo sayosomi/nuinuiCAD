@@ -1658,7 +1658,11 @@ const compileDslDocumentCore = (
   );
   const hasGeometryCarryStatements = parsed.statements.some(
     (statement) => statement.kind === "element" && statement.type === "forGroup" &&
-      statement.forCarries?.some((carry) => isDslGeometryValueType(dslRequiredValueTypeOf(carry.valueType)))
+      statement.forCarries?.some((carry) => {
+        const valueType = dslRequiredValueTypeOf(carry.valueType);
+        return isDslGeometryValueType(valueType) ||
+          (isDslArrayValueType(valueType) && isDslGeometryValueType(valueType.elementType));
+      })
   );
   const hasRecordValueControlFlowStatements = parsed.statements.some(
     (statement) => statement.kind === "typedDeclaration" && nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(statement.valueType)) !== null &&
