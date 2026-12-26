@@ -159,6 +159,30 @@ const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument
   ));
 };
 
+it("#3033 shares authored input provenance across a saved Module and distinct lexical owners", async () => {
+  const root = rootSource("file:///input-provenance/root.nui", [
+    "nui 1", 'import "./lib.nui" as lib',
+    "const Size:number=9", "const Supplied:number=5", "instance A=lib::Pattern()", "instance B=lib::Pattern(Width:Supplied)",
+    "namespace Origin {", " const Size:number=3",
+    ' text Result=label(text:sourceName(Result#input#size) ?? "none",anchor:(0,0),size:Size)',
+    "}", "namespace Other {", " const Different:number=4",
+    ' text Result=label(text:sourceName(Result#input#size) ?? "none",anchor:(0,0),size:Different)', "}",
+    'text Public=label(text:sourceName(Public#input#size) ?? "none",anchor:(0,0),size:A.Visible)'
+  ].join("\n"));
+  const library = savedSource("file:///input-provenance/lib.nui", "input-provenance", [
+    "nui 1", "const Default:number=2", "export module Pattern(Width:number=Default) {",
+    ' text Note=label(text:sourceName(Note#input#size) ?? "none",anchor:(0,0),size:Width)',
+    " const Private:number=Width", " export { Visible:Private }", "}"
+  ].join("\n"));
+  const {compiled} = await compileImported(root, new Map([[root.documentId+"|./lib.nui",library]]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(result.errors).toEqual([]);
+    expect([...result.computedGeometry.values()].flatMap(row=>row.kind==="text"?[`${row.text}:${row.fontSize}`]:[]).sort())
+      .toEqual(["Default:2","Different:4","Size:3","Supplied:5","Visible:2"]);
+  }
+});
+
 it.each([false,true])("does not evaluate geometry-value intervals of an inactive saved Module (active=%s)",async active=>{
   const libraryText=["nui 1","export module Piece(guide: path) {","namespace Five {","namespace Deep {",
     "line L=segment(start:(0,0),end:(100,0))",
@@ -5681,4 +5705,90 @@ it.each([
     expect(names).toContain("Bottom");
     expect(names.includes(name)).toBe(start!=="<?>");
   }
+});
+
+it("#3105 preserves typed coordinate array members across saved Module and nested caller occurrences",async()=>{
+  const relay=savedSource("3105-relay","rev-a",[
+    "nui 1",
+    "export module Relay(input:point[]) {",
+    "const local:point[]=input",
+    "export {out:local}",
+    "}"
+  ].join("\n"));
+  const caller=savedSource("3105-caller","rev-b",[
+    "nui 1",'import "./relay.nui" as relay',
+    "export module Host(n:number) {",
+    "instance A=relay::Relay(input:[(n,n*2),(n+4,n*3)])",
+    "point Sample=coordinate(x:A.out[1]#x,y:A.out[0]#y)",
+    "export {Sample}",
+    "}"
+  ].join("\n"));
+  const source=[
+    "nui 1",'import "./host.nui" as host','import "./relay.nui" as relay',
+    "const n:number=97",
+    "instance One=host::Host(n:13)",
+    "instance Two=host::Host(n:7)",
+    "const instance Direct=relay::Relay(input:[(n,n+2)])",
+    "point Marker=coordinate(x:One.Sample#x,y:Two.Sample#y)",
+    "point DirectMarker=coordinate(x:Direct.out[0]#x,y:Direct.out[0]#y)"
+  ].join("\n");
+  const root=rootSource("3105-root",source);
+  const {compiled}=await compileImported(root,new Map([
+    [root.documentId+"|./host.nui",caller],
+    [root.documentId+"|./relay.nui",relay],
+    [caller.documentId+"|./relay.nui",relay]
+  ]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical saved Module graph");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+    const ts=evaluateElements(compiled.document.elements,options);
+    const native=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,options));
+    for(const result of [ts,native]){
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors??[]).toEqual([]);
+      expect([...result.computedGeometry.values()].find(g=>g.name==="Marker")).toMatchObject({kind:"point",x:17,y:14});
+      expect([...result.computedGeometry.values()].find(g=>g.name==="DirectMarker")).toMatchObject({kind:"point",x:97,y:99});
+      expect([...result.computedGeometry.values()].filter(g=>g.name==="Sample")).toHaveLength(2);
+    }
+  }finally{await rust.dispose();}
+},60000);
+
+it.each([false,true])("#3034 nested earlier scalar defaults and ordinary geometry reads retain real evaluation (saved=%s)",async saved=>{
+  const moduleText=[
+    "nui 1", (saved?"export ":"")+"module Pattern() {",
+    "  point P=coordinate(x:1,y:2)",
+    "  module Read(A:number=2,X:number=A+1) {",
+    "    point Out=coordinate(x:X,y:0)",
+    "  }",
+    "  instance Default=Read()",
+    "  instance Explicit=Read(X:5)",
+    "  point Normal=coordinate(x:P#x,y:0)",
+    "}",
+    ...(!saved?["instance One=Pattern()"]:[])
+  ].join("\n");
+  const library=savedSource("file:///3034/lib.nui","3034-saved",moduleText);
+  const caller=rootSource("file:///3034/root.nui",saved?[
+    "nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:99,y:99)","instance One=lib::Pattern()"
+  ].join("\n"):moduleText);
+  const {compiled,graph}=await compileImported(caller,saved?new Map([[caller.documentId+"|./lib.nui",library]]):new Map(),undefined,undefined,true);
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Expected valid default graph");
+  const rust=exactRustProcessFor2392();
+  try{
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    const native=await evaluatePreparedRust(prepared,async wire=>await rust.request(wire) as EvaluationPayload);
+    const reference=evaluateCompiled(compiled);
+    const read=(result:typeof reference)=>{
+      expect(result.errors).toEqual([]);
+      const byName=(name:string)=>[...result.computedGeometry.values()].filter(row=>row.kind==="point"&&row.name===name)
+        .map(row=>row.kind==="point"?[row.elementId,row.x,row.y]:null);
+      expect(byName("Out").map(row=>row?.slice(1)).sort()).toEqual([[3,0],[5,0]]);
+      expect(byName("Normal").map(row=>row?.slice(1))).toEqual([[1,0]]);
+      return [...byName("Out"),...byName("Normal")];
+    };
+    expect(read(native)).toEqual(read(reference));
+  }finally{rust.dispose();}
 });

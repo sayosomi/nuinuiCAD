@@ -1,3 +1,4 @@
+import { squaredScreenDistance } from "./canvasInteractionHitTest";
 import type { SourceSegment } from "../geometry/offsetPathTypes";
 import type { LabelTextReceipt } from "../geometry/labelFontPresentation";
 import type {
@@ -39,11 +40,7 @@ type BezierLikeSegment = {
   end: ScreenPoint;
 };
 
-const squaredDistance = (a: ScreenPoint, b: ScreenPoint) => {
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  return dx * dx + dy * dy;
-};
+const squaredDistance = squaredScreenDistance;
 
 const distanceToLineSegment = (point: ScreenPoint, start: ScreenPoint, end: ScreenPoint) => {
   const dx = end.x - start.x;
@@ -247,6 +244,26 @@ export type CanvasGeometryHitCandidate = {
   name: string;
 };
 
+/** A factual hit in the supplied presentation, not permission to select,
+ * drag, Pick or edit. Containment has no invented stroke-distance value. */
+export type CanvasGeometryHitPart =
+  | { kind: "pointMarker" | "stroke"; distancePx: number }
+  | { kind: "mirrorPreview"; distancePx: number; pathIndex: number }
+  | { kind: "fillInterior" | "textBounds" | "imageBounds" };
+
+/** Evidence for a genuinely painted interior, not a stroke or an inferred fill. */
+export type CanvasPaintedFillHitReceipt = { rank:number; isCurrent:()=>boolean };
+
+export type CanvasGeometryHitReceipt = CanvasGeometryHitCandidate & {
+  part: CanvasGeometryHitPart;
+  /** Zero is the leading hit after applying existing order and ID deduplication. */
+  order: number;
+  /** Actual authored/painted rank when supplied; auxiliary hits need not have one. */
+  paintRank?: number;
+  /** Only when the winning hit came from the current painted interior. */
+  paintedFillReceipt?: CanvasPaintedFillHitReceipt;
+};
+
 type CanvasGeometryHitTestInput = {
   screen: ScreenPoint;
   lines: Array<{ line: ComputedLine; start: ScreenPoint; end: ScreenPoint }>;
@@ -260,12 +277,14 @@ type CanvasGeometryHitTestInput = {
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
   isFilledInterior?: (elementId: ElementId, screen: ScreenPoint) => boolean;
   /** Optional fill-only hits appended after existing hit kinds, ordered by actual paint. */
-  paintedFillHitRank?: (elementId: ElementId, screen: ScreenPoint) => number | undefined;
+  paintedFillHit?: (elementId: ElementId, screen: ScreenPoint) => CanvasPaintedFillHitReceipt | undefined;
   paintRank?: ReadonlyMap<ElementId, number>;
   mirrorPreviewLines?: readonly { elementId: ElementId; name: string; paths: ScreenPoint[][] }[];
 };
 
-export const hitTestCanvasGeometryAll = ({
+type CanvasGeometryHitFact = CanvasGeometryHitCandidate & { part: CanvasGeometryHitPart; paintedFillReceipt?: CanvasPaintedFillHitReceipt };
+
+const collectCanvasGeometryHits = <T>({
   screen,
   lines,
   arcs = [],
@@ -277,36 +296,43 @@ export const hitTestCanvasGeometryAll = ({
   texts = [],
   points,
   isFilledInterior,
-  paintedFillHitRank,
+  paintedFillHit,
   paintRank,
   mirrorPreviewLines = []
-}: CanvasGeometryHitTestInput): CanvasGeometryHitCandidate[] => {
-  const candidates: Array<CanvasGeometryHitCandidate & { arrayIndex: number }> = [];
-  const fillOnly: Array<CanvasGeometryHitCandidate & { rank: number }> = [];
+}: CanvasGeometryHitTestInput, project: (fact: CanvasGeometryHitFact, order: number, rank: number | undefined) => T): { hits: T[]; hasNonFillHit: boolean } => {
+  let hasNonFillHit = false;
+  const candidates: Array<CanvasGeometryHitFact & { arrayIndex: number }> = [];
+  const fillOnly: Array<CanvasGeometryHitFact & { rank: number }> = [];
   const ordinary = (kind: CanvasIdentityKind) => kind !== "point" && kind !== "image";
-  const add = (candidate: CanvasGeometryHitCandidate, arrayIndex: number) => {
+  const add = (candidate: CanvasGeometryHitCandidate, part: CanvasGeometryHitPart, arrayIndex: number) => {
     if (paintRank && ordinary(candidate.kind) && !paintRank.has(candidate.elementId)) return;
-    candidates.push({ ...candidate, arrayIndex });
+    if (part.kind !== "fillInterior") hasNonFillHit = true;
+    candidates.push({ ...candidate, part, arrayIndex });
   };
   const addSegmented = (candidate: CanvasGeometryHitCandidate, index: number, path: readonly ScreenPoint[]) => {
-    if (distanceToPolyline(screen, path) <= LINE_HIT_DISTANCE_PX || isFilledInterior?.(candidate.elementId, screen)) {
-      add(candidate, index);
+    const distancePx = distanceToPolyline(screen, path);
+    if (distancePx <= LINE_HIT_DISTANCE_PX) {
+      add(candidate, { kind: "stroke", distancePx }, index);
+    } else if (isFilledInterior?.(candidate.elementId, screen)) {
+      add(candidate, { kind: "fillInterior" }, index);
     } else {
-      const rank = paintedFillHitRank?.(candidate.elementId, screen);
-      if (rank !== undefined) fillOnly.push({ ...candidate, rank });
+      const receipt = paintedFillHit?.(candidate.elementId, screen);
+      if (receipt) fillOnly.push({ ...candidate, part: { kind: "fillInterior" }, rank: receipt.rank, paintedFillReceipt: receipt });
     }
   };
 
   for (let index = 0; index < points.length; index += 1) {
     const item = points[index]!;
-    if (squaredDistance(screen, item.screen) <= POINT_HIT_RADIUS_PX * POINT_HIT_RADIUS_PX) {
-      add({ elementId: item.point.elementId, kind: "point", name: item.point.name }, index);
+    const distanceSquared = squaredDistance(screen, item.screen);
+    if (distanceSquared <= POINT_HIT_RADIUS_PX * POINT_HIT_RADIUS_PX) {
+      add({ elementId: item.point.elementId, kind: "point", name: item.point.name },
+        { kind: "pointMarker", distancePx: Math.sqrt(distanceSquared) }, index);
     }
   }
   for (let index = 0; index < texts.length; index += 1) {
     const item = texts[index]!;
     if (pointInTextBounds(screen, item)) {
-      add({ elementId: item.text.elementId, kind: "text", name: item.text.name ?? "" }, index);
+      add({ elementId: item.text.elementId, kind: "text", name: item.text.name ?? "" }, { kind: "textBounds" }, index);
     }
   }
   for (let index = 0; index < offsetLines.length; index += 1) {
@@ -323,45 +349,69 @@ export const hitTestCanvasGeometryAll = ({
   }
   for (let index = 0; index < curves.length; index += 1) {
     const item = curves[index]!;
-    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX) {
-      add({ elementId: item.curve.elementId, kind: "bezierCurve", name: item.curve.name }, index);
+    const distancePx = distanceToPolyline(screen, item.points);
+    if (distancePx <= LINE_HIT_DISTANCE_PX) {
+      add({ elementId: item.curve.elementId, kind: "bezierCurve", name: item.curve.name }, { kind: "stroke", distancePx }, index);
     }
   }
   for (let index = 0; index < arcs.length; index += 1) {
     const item = arcs[index]!;
-    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX) {
-      add({ elementId: item.arc.elementId, kind: "arcLine", name: item.arc.name }, index);
+    const distancePx = distanceToPolyline(screen, item.points);
+    if (distancePx <= LINE_HIT_DISTANCE_PX) {
+      add({ elementId: item.arc.elementId, kind: "arcLine", name: item.arc.name }, { kind: "stroke", distancePx }, index);
     }
   }
   for (let index = 0; index < lines.length; index += 1) {
     const item = lines[index]!;
-    if (distanceToLineSegment(screen, item.start, item.end) <= LINE_HIT_DISTANCE_PX) {
-      add({ elementId: item.line.elementId, kind: "line", name: item.line.name }, index);
+    const distancePx = distanceToLineSegment(screen, item.start, item.end);
+    if (distancePx <= LINE_HIT_DISTANCE_PX) {
+      add({ elementId: item.line.elementId, kind: "line", name: item.line.name }, { kind: "stroke", distancePx }, index);
     }
   }
   for (let index = 0; index < images.length; index += 1) {
     const item = images[index]!;
     if (pointInPolygon(screen, item.corners)) {
-      add({ elementId: item.image.elementId, kind: "image", name: item.image.name ?? "" }, index);
+      add({ elementId: item.image.elementId, kind: "image", name: item.image.name ?? "" }, { kind: "imageBounds" }, index);
     }
   }
   for (const [index, preview] of mirrorPreviewLines.entries()) {
-    if (preview.paths.some(path => distanceToPolyline(screen, path) <= LINE_HIT_DISTANCE_PX)) {
-      add({ elementId: preview.elementId, kind: "line", name: preview.name }, index);
+    for (const [pathIndex, path] of preview.paths.entries()) {
+      const distancePx = distanceToPolyline(screen, path);
+      if (distancePx <= LINE_HIT_DISTANCE_PX) {
+        add({ elementId: preview.elementId, kind: "line", name: preview.name }, { kind: "mirrorPreview", distancePx, pathIndex }, index);
+        break;
+      }
     }
   }
   candidates.sort((a, b) => paintRank && ordinary(a.kind) && ordinary(b.kind)
     ? paintRank.get(b.elementId)! - paintRank.get(a.elementId)!
     : compareCanvasAuxiliaryHitOrder(a, b));
   const seen = new Set<ElementId>();
-  return [...candidates, ...fillOnly.sort((a, b) => b.rank - a.rank)].filter((candidate) => {
-    if (seen.has(candidate.elementId)) return false;
+  const results: T[] = [];
+  for (const candidate of [...candidates, ...fillOnly.sort((a, b) => b.rank - a.rank)]) {
+    if (seen.has(candidate.elementId)) continue;
     seen.add(candidate.elementId);
-    return true;
-  }).map((candidate) => {
-    return { elementId: candidate.elementId, name: candidate.name, kind: candidate.kind };
-  });
+    const rank = "rank" in candidate ? candidate.rank : ordinary(candidate.kind) ? paintRank?.get(candidate.elementId) : undefined;
+    results.push(project(candidate, results.length, rank));
+  }
+  return { hits: results, hasNonFillHit };
 };
+
+export const hitTestCanvasGeometryReceipts = (input: CanvasGeometryHitTestInput): CanvasGeometryHitReceipt[] =>
+  collectCanvasGeometryHits(input, ({ elementId, name, kind, part, paintedFillReceipt }, order, rank) => ({
+    elementId, name, kind, part, order, ...(rank === undefined ? {} : { paintRank: rank }),
+    ...(paintedFillReceipt ? { paintedFillReceipt } : {})
+  })).hits;
+
+/** The presence of a non-fill hit is derived before ID de-duplication, for
+ * the same presentation. It is the answer to the old fill-disabled query
+ * without walking the geometry a second time. */
+export const hitTestCanvasGeometryFrame = (input: CanvasGeometryHitTestInput) =>
+  collectCanvasGeometryHits(input, ({ elementId, name, kind }) => ({ elementId, name, kind }));
+
+/** The existing identity-only API is a projection of the same factual hits. */
+export const hitTestCanvasGeometryAll = (input: CanvasGeometryHitTestInput): CanvasGeometryHitCandidate[] =>
+  hitTestCanvasGeometryFrame(input).hits;
 
 export const hitTestCanvasGeometry = ({
   screen,
@@ -430,85 +480,72 @@ export type LineMeasurementCandidate = {
   property: NumericMeasurementKey;
 };
 
+type LineHitInput = {
+  line: LineMeasurementCandidate["line"];
+  start?: ScreenPoint;
+  end?: ScreenPoint;
+  points?: ScreenPoint[];
+};
+
+const lineStrokeDistance = (screen: ScreenPoint, item: LineHitInput): number =>
+  item.line.kind === "line"
+    ? item.start && item.end ? distanceToLineSegment(screen, item.start, item.end) : Number.POSITIVE_INFINITY
+    : item.points ? distanceToPolyline(screen, item.points) : Number.POSITIVE_INFINITY;
+
 export const hitTestLineCandidates = ({
   screen,
   lines
-}: {
-  screen: ScreenPoint;
-  lines: Array<{ line: ComputedLine | ComputedArcLine | ComputedBezierCurve | ComputedOffsetLine | ComputedJoinedPath | ComputedPolyline; start?: ScreenPoint; end?: ScreenPoint; points?: ScreenPoint[] }>;
-}) => {
-  const candidates: Array<ComputedLine | ComputedArcLine | ComputedBezierCurve | ComputedOffsetLine | ComputedJoinedPath | ComputedPolyline> = [];
-
+}: { screen: ScreenPoint; lines: LineHitInput[] }) => {
+  const candidates: LineMeasurementCandidate["line"][] = [];
   for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const item = lines[index];
-    if (item.line.kind === "line") {
-      if (item.start && item.end && distanceToLineSegment(screen, item.start, item.end) <= LINE_HIT_DISTANCE_PX) {
-        candidates.push(item.line);
-      }
-      continue;
-    }
-    if (item.points && distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX) {
-      candidates.push(item.line);
-    }
+    const item = lines[index]!;
+    if (lineStrokeDistance(screen, item) <= LINE_HIT_DISTANCE_PX) candidates.push(item.line);
   }
-
   return candidates;
 };
 
-export const hitTestLineMeasurementCandidates = ({
+/** Measurement uses distinct endpoint/length eligibility and its existing
+ * order. It consumes the same geometric stroke and point distance facts. */
+export type LineMeasurementHitReceipt = LineMeasurementCandidate & {
+  part: "stroke" | "start" | "end";
+  distancePx: number;
+  order: number;
+};
+
+export const hitTestLineMeasurementReceipts = ({
   screen,
   lines
-}: {
-  screen: ScreenPoint;
-  lines: Array<{ line: ComputedLine | ComputedArcLine | ComputedBezierCurve | ComputedOffsetLine | ComputedJoinedPath | ComputedPolyline; start?: ScreenPoint; end?: ScreenPoint; points?: ScreenPoint[] }>;
-}): LineMeasurementCandidate[] => {
-  const candidates: LineMeasurementCandidate[] = [];
+}: { screen: ScreenPoint; lines: LineHitInput[] }): LineMeasurementHitReceipt[] => {
+  const receipts: LineMeasurementHitReceipt[] = [];
+  const add = (line: LineHitInput["line"], property: NumericMeasurementKey,
+    part: LineMeasurementHitReceipt["part"], distancePx: number) => {
+    receipts.push({ line, property, part, distancePx, order: receipts.length });
+  };
+  const addStroke = (item: LineHitInput) => {
+    const distance = lineStrokeDistance(screen, item);
+    if (distance <= LINE_HIT_DISTANCE_PX) add(item.line, "length", "stroke", distance);
+  };
+  const addEndpoint = (item: LineHitInput, part: "start" | "end") => {
+    const endpoint = item[part];
+    if (!endpoint) return false;
+    const distance = Math.sqrt(squaredDistance(screen, endpoint));
+    if (distance > LINE_ENDPOINT_MEASUREMENT_RADIUS_PX || !Number.isFinite(distance)) return false;
+    add(item.line, part === "start" ? "startAngleDeg" : "endAngleDeg", part, distance);
+    return true;
+  };
 
   for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const item = lines[index];
-    if (item.line.kind === "bezierCurve" || item.line.kind === "offsetLine" || item.line.kind === "joinedPath" || item.line.kind === "polyline") {
-      if (item.points && distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX) {
-        candidates.push({ line: item.line, property: "length" });
-      }
+    const item = lines[index]!;
+    if (item.line.kind === "line") {
+      if (!item.start || !item.end) continue;
+      if (!addEndpoint(item, "start") && !addEndpoint(item, "end")) addStroke(item);
       continue;
     }
-    if (item.line.kind === "arcLine") {
-      if (item.points && distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX) {
-        candidates.push({ line: item.line, property: "length" });
-      }
-      if (item.start) {
-        const startDistance = Math.sqrt(squaredDistance(screen, item.start));
-        if (startDistance <= LINE_ENDPOINT_MEASUREMENT_RADIUS_PX) {
-          candidates.push({ line: item.line, property: "startAngleDeg" });
-          continue;
-        }
-      }
-      if (item.end) {
-        const endDistance = Math.sqrt(squaredDistance(screen, item.end));
-        if (endDistance <= LINE_ENDPOINT_MEASUREMENT_RADIUS_PX) {
-          candidates.push({ line: item.line, property: "endAngleDeg" });
-        }
-      }
-      continue;
-    }
-    if (!item.start || !item.end) continue;
-    const startDistance = Math.sqrt(squaredDistance(screen, item.start));
-    const endDistance = Math.sqrt(squaredDistance(screen, item.end));
-
-    if (startDistance <= LINE_ENDPOINT_MEASUREMENT_RADIUS_PX) {
-      candidates.push({ line: item.line, property: "startAngleDeg" });
-      continue;
-    }
-
-    if (endDistance <= LINE_ENDPOINT_MEASUREMENT_RADIUS_PX) {
-      candidates.push({ line: item.line, property: "endAngleDeg" });
-      continue;
-    }
-
-    if (distanceToLineSegment(screen, item.start, item.end) <= LINE_HIT_DISTANCE_PX) {
-      candidates.push({ line: item.line, property: "length" });
-    }
+    addStroke(item);
+    if (item.line.kind === "arcLine" && !addEndpoint(item, "start")) addEndpoint(item, "end");
   }
-
-  return candidates;
+  return receipts;
 };
+
+export const hitTestLineMeasurementCandidates = (input: { screen: ScreenPoint; lines: LineHitInput[] }): LineMeasurementCandidate[] =>
+  hitTestLineMeasurementReceipts(input).map(({ line, property }) => ({ line, property }));

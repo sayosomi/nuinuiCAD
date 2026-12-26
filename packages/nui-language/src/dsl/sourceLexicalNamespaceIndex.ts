@@ -1,3 +1,4 @@
+import { sourceCarryStatementIdFor } from "../scalars/immutableCarryIdentity";
 import { buildGeometrySetApplyPlans, type GeometrySetApplySourcePlan } from "./geometrySetApplyPlan";
 import { buildGeometrySetSourcePlans, type GeometrySetSourcePlan } from "./geometrySetSelection";
 import { encodeIdentityTuple } from "../document/identityTuple";
@@ -55,6 +56,16 @@ export type SourceLexicalDeclaration = {
   statement: DslStatement;
 };
 
+export const sourceDeclarationMatchesPhysicalOwner = (declaration: SourceLexicalDeclaration, ownerStatementId: string | undefined): boolean => {
+  if (!ownerStatementId) return false;
+  if (declaration.kind !== "carry") return declaration.statementId === ownerStatementId;
+  const statement = declaration.statement;
+  return statement.kind === "element" && statement.type === "forGroup" && !!declaration.nameSpan &&
+    !!statement.forCarries?.some((carry, index) =>
+      sourceCarryStatementIdFor(ownerStatementId, index) === declaration.statementId &&
+      carry.nameSpan.start === declaration.nameSpan!.start && carry.nameSpan.end === declaration.nameSpan!.end);
+};
+
 /** Same authored declaration within one current lexical index. Callers
  * crossing document boundaries must also prove qualified document identity. */
 export const sameSourceLexicalDeclaration = (left:SourceLexicalDeclaration|null|undefined,right:SourceLexicalDeclaration|null|undefined):boolean =>
@@ -78,6 +89,8 @@ export type SourceLexicalNamespaceIndex = {
   declarationsByScope: ReadonlyMap<ScopeId, readonly SourceLexicalDeclaration[]>;
   declarationsByScopeAndName: ReadonlyMap<ScopeId, ReadonlyMap<string, readonly SourceLexicalDeclaration[]>>;
   allDeclarations: readonly SourceLexicalDeclaration[];
+  /** Authored carry slots, distinct from the physical for statement. */
+  carryDeclarations: readonly SourceLexicalDeclaration[];
   /** Layer declarations retain the reconciler-owned source identity, including inert Module bodies. */
   layerDeclarations: readonly SourceLexicalDeclaration[];
   /** One source-owned layer identity for every drawable declaration. */
@@ -469,7 +482,7 @@ export const buildSourceLexicalNamespaceIndex = (
     if (kind && statement.name) addDeclaration(kind, statement.name, statement.nameSpan);
     if (statement.kind === "element" && statement.type === "forGroup" && statement.forCarries?.length) {
       statement.forCarries.forEach((carry, carryIndex) => {
-        addDeclaration("carry", carry.name, carry.nameSpan, scopeId, `${statementId}:carry:${carryIndex}`);
+        addDeclaration("carry", carry.name, carry.nameSpan, scopeId, sourceCarryStatementIdFor(statementId!, carryIndex));
       });
     }
   });
@@ -814,6 +827,7 @@ export const buildSourceLexicalNamespaceIndex = (
     declarationsByScope,
     declarationsByScopeAndName,
     allDeclarations,
+    carryDeclarations: allDeclarations.filter(declaration=>declaration.kind==="carry"),
     layerDeclarations,
     layerMembershipsByStatementIndex,
     styleDeclarations,

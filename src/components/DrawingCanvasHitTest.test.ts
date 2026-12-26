@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   hitTestCanvasGeometry,
   hitTestCanvasGeometryAll,
+  hitTestCanvasGeometryFrame,
+  hitTestCanvasGeometryReceipts,
+  hitTestLineMeasurementReceipts,
+  hitTestLineMeasurementCandidates,
+  hitTestLineCandidates,
   screenSpaceCumulativeLengthMidpoint,
   textHitBounds
 } from "./DrawingCanvasHitTest";
 import { proveStaticSegmentMoveSelectionAtPoint } from "./staticSegmentMoveCanvasOrderProof";
-import type { ComputedLine, ComputedPoint, ComputedPolyline } from "../types/geometry";
+import type { ComputedLine, ComputedPoint, ComputedPolyline, ComputedArcLine, ComputedBezierCurve, ComputedOffsetLine, ComputedJoinedPath } from "../types/geometry";
 
 const point = (elementId: string, name: string): ComputedPoint => ({
   kind: "point",
@@ -214,5 +219,146 @@ describe("#2761 normal selection uses authored order only for eligible co-hits",
       .toEqual(reverses ? ["outline", "moved"] : ["moved"]);
     expect(proveStaticSegmentMoveSelectionAtPoint(order, moved, before, after))
       .toEqual(reverses ? [reversal] : []);
+  });
+});
+
+describe("#2951 factual Canvas hit receipts", () => {
+  it("keeps the winning identity, part, measured distance and rank independently of screen distance", () => {
+    const args = {
+      screen: { x: 20, y: 20 },
+      lines: [
+        { line: line("front", "same"), start: { x: 0, y: 24 }, end: { x: 40, y: 24 } },
+        { line: line("rear", "same"), start: { x: 0, y: 20 }, end: { x: 40, y: 20 } },
+        { line: line("excluded", "same"), start: { x: 0, y: 20 }, end: { x: 40, y: 20 } },
+        { line: line("duplicate", "same"), start: { x: 0, y: 20 }, end: { x: 40, y: 20 } }
+      ],
+      points: [
+        { point: point("duplicate", "same"), screen: { x: 23, y: 24 } },
+        { point: point("point", "same"), screen: { x: 20, y: 28 } },
+        { point: point("outside", "same"), screen: { x: 20, y: 28.01 } }
+      ],
+      paintRank: new Map([["front", 2], ["rear", 1], ["duplicate", 3]])
+    };
+    const result = hitTestCanvasGeometryReceipts(args);
+    expect(result).toEqual([
+      { elementId: "point", name: "same", kind: "point", part: { kind: "pointMarker", distancePx: 8 }, order: 0 },
+      { elementId: "duplicate", name: "same", kind: "point", part: { kind: "pointMarker", distancePx: 5 }, order: 1 },
+      { elementId: "front", name: "same", kind: "line", part: { kind: "stroke", distancePx: 4 }, order: 2, paintRank: 2 },
+      { elementId: "rear", name: "same", kind: "line", part: { kind: "stroke", distancePx: 0 }, order: 3, paintRank: 1 }
+    ]);
+    expect(hitTestCanvasGeometryAll(args)).toEqual(result.map(({elementId, name, kind}) => ({elementId, name, kind})));
+  });
+
+  it("derives the non-fill hit fact from the same frame before identity deduplication", () => {
+    const common={
+      screen:{x:20,y:20},points:[],
+      polylines:[{polyline:polyline(),points:[{x:0,y:0},{x:50,y:0},{x:50,y:50}]}],
+      isFilledInterior:(id:string)=>id==="polyline",
+      paintRank:new Map([["polyline",1]])
+    };
+    const onlyFill=hitTestCanvasGeometryFrame({...common,lines:[]});
+    expect(onlyFill).toEqual({hits:[{elementId:"polyline",kind:"polyline",name:"Outline"}],hasNonFillHit:false});
+    const overlapping={...common,lines:[{line:line("polyline","same owner"),start:{x:0,y:20},end:{x:40,y:20}}]};
+    const frame=hitTestCanvasGeometryFrame(overlapping);
+    expect(frame.hits).toEqual(onlyFill.hits); // fill wins same-ID ordering, but stroke fact still exists
+    expect(frame.hasNonFillHit).toBe(true);
+    expect(frame.hasNonFillHit).toBe(hitTestCanvasGeometryAll({...overlapping,isFilledInterior:undefined}).length>0);
+    expect(hitTestCanvasGeometryReceipts(overlapping)[0]?.part.kind).toBe("fillInterior");
+    const hidden={...overlapping,paintRank:new Map<string,number>()};
+    expect(hitTestCanvasGeometryFrame(hidden)).toEqual({hits:[],hasNonFillHit:false});
+  });
+
+  it("does not walk a thousand stroke candidates twice just to distinguish fill-only selection",()=>{
+    let reads=0;
+    const lines=Array.from({length:1000},(_,i)=>({
+      line:line("candidate-"+i,"same"),start:{get x(){reads++;return 0;},y:100+i*10},end:{x:50,y:100+i*10}
+    }));
+    const args={screen:{x:20,y:20},lines,points:[],
+      polylines:[{polyline:polyline(),points:[{x:0,y:0},{x:50,y:0},{x:50,y:50}]}],
+      isFilledInterior:(id:string)=>id==="polyline"};
+    const before=hitTestCanvasGeometryAll(args);
+    const ordinary=hitTestCanvasGeometryAll({...args,isFilledInterior:undefined});
+    const twoQueryReads=reads;
+    reads=0;
+    const frame=hitTestCanvasGeometryFrame(args);
+    expect(frame.hits).toEqual(before);expect(frame.hasNonFillHit).toBe(ordinary.length>0);
+    expect(frame.hits).toHaveLength(1);expect(frame.hasNonFillHit).toBe(false);
+    expect(reads).toBeGreaterThan(0);expect(reads*2).toBe(twoQueryReads);
+  });
+
+  it("retains painted evidence only for the winning fill hit, never a same-ID stroke",()=>{
+    const fillProof={rank:2,isCurrent:()=>true};
+    const args={
+      screen:{x:20,y:20},points:[],
+      polylines:[{polyline:polyline(),points:[{x:0,y:0},{x:50,y:0},{x:50,y:50}]}],
+      paintedFillHit:(id:string)=>id==="polyline"?fillProof:undefined
+    };
+    const fill=hitTestCanvasGeometryReceipts({...args,lines:[]});
+    expect(fill).toHaveLength(1);expect(fill[0]?.part.kind).toBe("fillInterior");
+    expect(fill[0]?.paintedFillReceipt).toBe(fillProof);
+    const stroke=hitTestCanvasGeometryReceipts({...args,
+      lines:[{line:line("polyline","same owner"),start:{x:0,y:20},end:{x:40,y:20}}]});
+    expect(stroke).toHaveLength(1);expect(stroke[0]?.part.kind).toBe("stroke");
+    expect(stroke[0]?.paintedFillReceipt).toBeUndefined();
+  });
+
+  it("distinguishes actual text/image containment and the particular mirror path hit", () => {
+    const args = {
+      screen: { x: 20, y: 20 }, lines: [], points: [],
+      texts: [{text: {elementId: "text", text: "Text", name: "text"}, screen: {x:0,y:0}, fontSizePx: 30}],
+      images: [{image: {elementId: "image"}, corners: [{x:0,y:0},{x:40,y:0},{x:40,y:40},{x:0,y:40}]}],
+      mirrorPreviewLines: [{elementId: "mirror", name: "mirror", paths: [
+        [{x:0,y:40},{x:40,y:40}], [{x:0,y:23},{x:40,y:23}]
+      ]}],
+      paintRank:new Map([["text",2],["mirror",1]])
+    };
+    expect(hitTestCanvasGeometryReceipts(args)).toEqual([
+      {elementId:"text",name:"text",kind:"text",part:{kind:"textBounds"},order:0,paintRank:2},
+      {elementId:"mirror",name:"mirror",kind:"line",part:{kind:"mirrorPreview",distancePx:3,pathIndex:1},order:1,paintRank:1},
+      {elementId:"image",name:"",kind:"image",part:{kind:"imageBounds"},order:2}
+    ]);
+  });
+
+  it("preserves real projected stroke identities for arc, Bezier, offset, join and polyline", () => {
+    const start = {...point("s","s"),x:0,y:0}, end = {...point("e","e"),x:100,y:0};
+    const arc: ComputedArcLine = {
+      kind:"arcLine",elementId:"arc",name:"arc",centerPointId:null,center:{...point("c","c"),x:50,y:0},
+      start,end,radius:50,startAngleDeg:180,endAngleDeg:360,startTangentAngleDeg:270,endTangentAngleDeg:450,sweepAngleDeg:180,length:50*Math.PI
+    };
+    const curve: ComputedBezierCurve = {
+      kind:"bezierCurve",elementId:"curve",name:"curve",startPointId:null,endPointId:null,intermediatePointIds:[],intermediateSlotIds:[],
+      segments:[{startPointId:null,endPointId:null,start,end,control1:{x:30,y:0},control2:{x:70,y:0}}],
+      length:100,startTangentAngleDeg:0,endTangentAngleDeg:0,startHandleAngleDeg:0,startHandleLength:30,endHandleAngleDeg:180,endHandleLength:30
+    };
+    const segment = {kind:"line" as const,start,end,length:100};
+    const offset:ComputedOffsetLine = {kind:"offsetLine",elementId:"offset",name:"offset",baseLineIds:["line"],start,end,segments:[segment],closed:false,length:100,startTangentAngleDeg:0,endTangentAngleDeg:0};
+    const join:ComputedJoinedPath = {kind:"joinedPath",elementId:"join",name:"join",pathIds:["line"],start,end,segments:[segment],closed:false,length:100,startTangentAngleDeg:0,endTangentAngleDeg:0};
+    const points = [{x:0,y:0},{x:100,y:0}];
+    const args = {
+      screen:{x:0,y:0}, lines:[], points:[],
+      arcs:[{arc,points:[{x:0,y:0},{x:50,y:-50},{x:100,y:0}]}], curves:[{curve,points}],
+      offsetLines:[{line:offset,points}],joinedPaths:[{line:join,points}],
+      polylines:[{polyline:polyline(),points:[{x:0,y:0},{x:50,y:0},{x:50,y:50}]}],
+      paintRank:new Map([["arc",4],["curve",1],["offset",0],["join",2],["polyline",3]])
+    };
+    expect(hitTestCanvasGeometryReceipts(args)).toEqual([
+      {elementId:"arc",kind:"arcLine",name:"arc",part:{kind:"stroke",distancePx:0},order:0,paintRank:4},
+      {elementId:"polyline",kind:"polyline",name:"Outline",part:{kind:"stroke",distancePx:0},order:1,paintRank:3},
+      {elementId:"join",kind:"joinedPath",name:"join",part:{kind:"stroke",distancePx:0},order:2,paintRank:2},
+      {elementId:"curve",kind:"bezierCurve",name:"curve",part:{kind:"stroke",distancePx:0},order:3,paintRank:1},
+      {elementId:"offset",kind:"offsetLine",name:"offset",part:{kind:"stroke",distancePx:0},order:4,paintRank:0}
+    ]);
+    const screen={x:0,y:0};
+    const lines=[{line:line("line","line"),start,end},{line:arc,start,end,points:args.arcs[0]!.points},{line:curve,start,end,points}];
+    expect(hitTestLineMeasurementReceipts({screen,lines}).map(r=>[r.line.elementId,r.property,r.part,r.distancePx,r.order])).toEqual([
+      ["curve","length","stroke",0,0],["arc","length","stroke",0,1],["arc","startAngleDeg","start",0,2],["line","startAngleDeg","start",0,3]
+    ]);
+    expect(hitTestLineMeasurementCandidates({screen,lines}).map(r=>[r.line.elementId,r.property])).toEqual([
+      ["curve","length"],["arc","length"],["arc","startAngleDeg"],["line","startAngleDeg"]
+    ]);
+    expect(hitTestLineCandidates({screen,lines}).map(r=>r.elementId)).toEqual(["curve","arc","line"]);
+    expect(hitTestLineMeasurementReceipts({screen:{x:100,y:0},lines}).map(r=>[r.line.elementId,r.part])).toEqual([
+      ["curve","stroke"],["arc","stroke"],["arc","end"],["line","end"]
+    ]);
   });
 });

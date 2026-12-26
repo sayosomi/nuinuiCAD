@@ -127,7 +127,7 @@ const pointCandidate = ({
 type OverlayCallbacks = {
   onCandidatePreview?: (preview: ReferencePickCandidatePreview | null) => void;
   onHover: (hover: ReferencePickHover | null) => void;
-  onSelect: (selection: ReferencePickHover | null) => void;
+  onSelect: (selection: ReferencePickHover | null, paintedFillIsCurrent?:()=>boolean) => void;
   onSelectNumericProperty: (property: NumericComputedGeometryProperty) => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -145,6 +145,7 @@ const renderOverlay = (
     viewportSize?: { width: number; height: number };
     visibleTopInset?: number;
     rankPointHits?: Parameters<typeof VSCodeReferencePickOverlay>[0]["rankPointHits"];
+    paintedFillHit?: Parameters<typeof VSCodeReferencePickOverlay>[0]["paintedFillHit"];
   } = {},
   presentation?: ReturnType<typeof webviewCanvasPresentationFor>
 ) => {
@@ -154,7 +155,7 @@ const renderOverlay = (
   const callbacks: OverlayCallbacks = {
     onCandidatePreview: overrides.onCandidatePreview,
     onHover: overrides.onHover ?? vi.fn<(hover: ReferencePickHover | null) => void>(),
-    onSelect: overrides.onSelect ?? vi.fn<(selection: ReferencePickHover | null) => void>(),
+    onSelect: overrides.onSelect ?? vi.fn<(selection: ReferencePickHover | null, paintedFillIsCurrent?:()=>boolean) => void>(),
     onSelectNumericProperty: overrides.onSelectNumericProperty ?? vi.fn<(property: NumericComputedGeometryProperty) => void>(),
     onConfirm: overrides.onConfirm ?? vi.fn<() => void>(),
     onCancel: overrides.onCancel ?? vi.fn<() => void>()
@@ -165,6 +166,7 @@ const renderOverlay = (
       viewportSize: nextSurface.viewportSize ?? { width: 640, height: 480 },
       visibleTopInset: nextSurface.visibleTopInset,
       rankPointHits: nextSurface.rankPointHits,
+      paintedFillHit: nextSurface.paintedFillHit,
       canvasViewport: { panX: 0, panY: 0, zoom: 1 },
       canvasTheme: nextSurface.canvasTheme ?? LEGACY_CANVAS_THEME,
       elements: nextSurface.elements ?? [],
@@ -367,6 +369,36 @@ const joinedPathGeometry: ComputedJoinedPath = {
 };
 
 describe("VSCodeReferencePickOverlay", () => {
+  it("#2951 does not revive a painted fill proof under a replacement Pick request",()=>{
+    const compiled=compileFreshCanonicalText(["nui 1","line Box=polyline(points:[(-20,-20),(20,-20),(20,20),(-20,20)],closed:true)"].join("\n"));
+    if(!compiled.doc.document)throw Error("expected closed path");
+    const elements=compiled.doc.document.elements;
+    const evaluation=evaluateElements(elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+    const box=elements.find(element=>element.name==="Box")!;
+    const candidate:ReferencePickCandidate={elementId:box.id,actualGeometryInterface:"path",options:[
+      {kind:"geometry",label:"Box",reference:{base:"Box"}}
+    ]};
+    const paintedFillHit=()=>({rank:1,isCurrent:()=>true});
+    const onSelect=vi.fn<(selection:ReferencePickHover|null,current?:()=>boolean)=>void>();
+    const session=(requestId:number,status:"active"|"canceled"="active")=>sessionFor({
+      expectedGeometryInterface:"path",requestId,status,candidates:[candidate]
+    });
+    const surface={elements,evaluation,paintedFillHit};
+    const {viewport,rerender,view}=renderOverlay(session(71),{onSelect},surface);
+    const click=()=>fireEvent.pointerDown(viewport,{button:0,clientX:320,clientY:240});
+    try{
+      click();
+      const old=onSelect.mock.calls.at(-1)?.[1];expect(old?.()).toBe(true);
+      rerender(session(72));expect(old?.()).toBe(false);
+      click();
+      const fresh=onSelect.mock.calls.at(-1)?.[1];
+      expect(fresh?.()).toBe(true);expect(fresh).not.toBe(old);
+      rerender(session(72,"canceled"));expect(fresh?.()).toBe(false);
+      rerender(session(72));expect(fresh?.()).toBe(false);
+      click();expect(onSelect.mock.calls.at(-1)?.[1]?.()).toBe(true);
+    }finally{view.unmount();viewport.remove();}
+  });
+
   it("applies the visible top inset to Browse, target-bound and numeric candidate popups", () => {
     const surface = {
       viewportSize: { width: 640, height: 480 },

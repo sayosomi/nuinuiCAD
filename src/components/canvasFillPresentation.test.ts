@@ -5,7 +5,7 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import type { ComputedPolyline } from "../types/geometry";
 import { canvasFillInteriorHitTest, projectCanvasFills, sameCanvasFillPath, traceCanvasSegments } from "./canvasFillPresentation";
 import { renderCanvasGeometryFixture as renderCanvasGeometry } from "../../test/canvasRendererFixture";
-import { hitTestCanvasGeometryAll } from "./DrawingCanvasHitTest";
+import { hitTestCanvasGeometryAll, hitTestCanvasGeometryReceipts } from "./DrawingCanvasHitTest";
 
 const canvasFixture = () => {
   const compiled = compileFreshCanonicalText([
@@ -144,14 +144,30 @@ describe("#2404 evaluated Canvas fill projection", () => {
         .toEqual([open.elementId, foremost.elementId, painted.elementId]);
       expect(hitTestCanvasGeometryAll({ ...args, isFilledInterior: inside, screen: {x:145, y:36} })).toEqual([]);
       const paintedRanks = new Map([[foremost.elementId, 0], [painted.elementId, 1]]);
+      const paintedHit=(id:string,screen:{x:number;y:number})=>{
+        const rank=inside(id,screen)?paintedRanks.get(id):undefined;
+        return rank===undefined?undefined:{rank,isCurrent:()=>true};
+      };
       const pick = hitTestCanvasGeometryAll({
         ...args,
         polylines: [...args.polylines.slice(0, 2), {
           polyline: open, points: [{ x:104, y:36 }, { x:124, y:36 }]
         }],
-        paintedFillHitRank: (id, screen) => inside(id, screen) ? paintedRanks.get(id) : undefined
+        paintedFillHit: paintedHit
       });
       expect(pick.map(x => x.elementId)).toEqual([open.elementId, painted.elementId, foremost.elementId]);
+      const facts = hitTestCanvasGeometryReceipts({
+        ...args,
+        polylines: [...args.polylines.slice(0, 2), {polyline:open,points:[{x:104,y:36},{x:124,y:36}]}],
+        paintedFillHit:paintedHit
+      });
+      expect(facts.map(row=>[row.elementId,row.part,row.order,row.paintRank])).toEqual([
+        [open.elementId,{kind:"stroke",distancePx:0},0,undefined],
+        [painted.elementId,{kind:"fillInterior"},1,1],
+        [foremost.elementId,{kind:"fillInterior"},2,0]
+      ]);
+      expect(facts[0]?.paintedFillReceipt).toBeUndefined();
+      expect(facts.slice(1).map(row=>row.paintedFillReceipt?.isCurrent())).toEqual([true,true]);
       expect(context.setTransform).toHaveBeenCalledWith(1, 0, 0, 1, 0, 0);
       expect(context.save).toHaveBeenCalledTimes(context.restore.mock.calls.length);
       expect(canvasPath.size).toBe(2);

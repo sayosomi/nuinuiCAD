@@ -69,6 +69,10 @@ pub(crate) struct GeometryValueOccurrence {
 
 #[derive(Debug)]
 pub(crate) enum GeometryInputTarget {
+    CapturedUnavailable {
+        geometry_type: String,
+        issue_code: String,
+    },
     RangeNumber(f64),
     Drawable {
         element_id: ElementId,

@@ -498,6 +498,32 @@ it("#2991 ordinary lexical rename captures an unchanged graph import alias reade
   await evaluate(texts,[{name:"Tip",x:2,y:0},{name:"Read",x:6,y:2}],edits);
 },20000);
 
+it("#3105 registered F2 and F12 keep caller scalar identity in collection coordinates",async()=>{
+  const root=[
+    "nui 1",'import "./lib.nui" as lib',
+    "const val:number=13",
+    "const own:point[]=[(val*2,val+1)]",
+    "instance A=lib::Relay(input:[(val,0)])",
+    "point Marker=coordinate(x:own[0]#x,y:A.out[0]#x)"
+  ].join("\n");
+  const lib=[
+    "nui 1","export module Relay(input:point[]) {",
+    "const val:number=99",
+    "const alias:point[]=input",
+    "export {out:alias}",
+    "}"
+  ].join("\n");
+  const edits=[
+    occurrence("root.nui",root,"const val","val","width"),
+    occurrence("root.nui",root,"val*2","val","width"),
+    occurrence("root.nui",root,"val+1","val","width"),
+    occurrence("root.nui",root,"val,0","val","width")
+  ];
+  const texts={"root.nui":root,"lib.nui":lib};
+  await rename(texts,edits,edits);
+  await evaluate(texts,[{name:"Marker",x:26,y:13}],edits);
+},25000);
+
 it.each(["number","point","path"] as const)("#3103 registered saved Module collection argument references and rename (%s[])",async type=>{
   const lib=`nui 1
 export module Relay(input:${type}[]) {
@@ -574,3 +600,19 @@ point Marker=coordinate(x:A.out.length,y:B.out.length)`;
     await rename(texts,edits,edits,undefined,{requestedName:"renamed",selected:edits,undoRedo:true});
     await evaluate(texts,[{name:"Marker",x:1,y:1}],edits);
   },20000);
+
+it("#3035 registered F2/F12/Shift+F12 distinguish two carries and keep a saved dependency and Undo/Redo intact",async()=>{
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()","module Piece() {","namespace Origin {",
+    "for i in range(min:0,max:1,step:1) carry Sum:number=0 carry Other:number=10 {",
+    " next Sum=Sum+1"," next Other=Other+2","}","point Result=coordinate(x:Sum,y:Other)","}",
+    "namespace Elsewhere {","for j in range(min:0,max:0,step:1) carry Sum:number=99 {"," next Sum=Sum-2","}","}",
+    "export { Result:Origin::Result }","}","instance One=Piece()","instance Two=Piece()",
+    "point Tip=from(source:One.Result)","point TipTwo=from(source:Two.Result)"].join("\n");
+  const edits=[occurrence("root.nui",root,"carry Sum:number=0","Sum","Total"),
+    occurrence("root.nui",root,"next Sum=Sum+1","Sum","Total"),
+    occurrence("root.nui",root,"=Sum+1","Sum","Total"),
+    occurrence("root.nui",root,"x:Sum,y:Other","Sum","Total")];
+  const texts={"root.nui":root,"lib.nui":library};
+  await rename(texts,edits,edits,"Other",{requestedName:"Total",selected:edits,undoRedo:true});
+  await evaluate(texts,[{name:"Tip",x:2,y:14},{name:"TipTwo",x:2,y:14}],edits);
+},20000);

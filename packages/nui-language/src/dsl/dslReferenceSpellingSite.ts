@@ -20,7 +20,7 @@ import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { GeometryValueProgramNode, GeometryValueProgramTarget } from "./moduleGeometryValueProgram";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
-import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
+import { isInlineGeometryOperand, unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, sourceNamedScopePath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -279,7 +279,7 @@ export const authoredGeometryConstructionAt = (
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const value = semantic?.geometryValuesByStatementIndex.get(useIndex);
   if (!semantic?.stagedRootScalarReferenceRoles || !value || value.statementId !== statementId ||
-      value.statementIndex !== useIndex || value.inlinePointOffset ||
+      value.statementIndex !== useIndex || isInlineGeometryOperand(value) ||
       semantic.geometryValuesByStatementId.get(statementId) !== value ||
       value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null ||
       (value.identity && (value.identity.localIdentity !== statementId || value.identity.documentId !== documentId))) return null;
@@ -327,7 +327,7 @@ export const authoredGeometryValueReferenceAt = (
   const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const owner = semantic?.geometryValuesByStatementIndex.get(useIndex);
   if (!semantic?.stagedRootScalarReferenceRoles || !owner || owner.statementId !== statementId ||
-      owner.statementIndex !== useIndex || owner.inlinePointOffset ||
+      owner.statementIndex !== useIndex || isInlineGeometryOperand(owner) ||
       semantic.geometryValuesByStatementId.get(statementId) !== owner ||
       owner.ownerModuleDefinitionStatementId !== null || owner.ownerModuleDefinitionStatementIndex !== null ||
       (owner.identity && (owner.identity.localIdentity !== statementId || owner.identity.documentId !== documentId))) return null;
@@ -1016,7 +1016,7 @@ export const immutableGeometryOperandSpellingSiteAt = (
   }
   if (site.reference.role !== "pointReference" && site.reference.role !== "lineReference") return null;
   const value = semantic.geometryValuesByStatementIndex.get(target.statementIndex);
-  if (target.kind === "geometryValue" && (!value || value.inlinePointOffset || value.statementId !== target.statementId ||
+  if (target.kind === "geometryValue" && (!value || isInlineGeometryOperand(value) || value.statementId !== target.statementId ||
       semantic.geometryValuesByStatementId.get(target.statementId) !== value ||
       value.declaredInterfaceType !== target.declaredInterfaceType ||
       (value.identity && (value.identity.documentId !== documentId || value.identity.localIdentity !== value.statementId)) ||

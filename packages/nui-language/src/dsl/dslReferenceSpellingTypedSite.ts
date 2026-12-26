@@ -3,7 +3,7 @@ import { sourceOperationGraphRootForSnapshot,sourceOperationGraphDocument } from
 import { proveGraphArgumentCallee, proveModuleInstance, proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
 import type { GeometryInputTarget } from "../types/geometry";
 import type { ScalarProgramCollection } from "../scalars/scalarProgram";
-import type { DslArraySemanticValue } from "./geometryArraySemantics";
+import type { DslArraySemanticValue, GeometryArraySemanticValue } from "./geometryArraySemantics";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordFieldContentsCollectionIdentityFor, recordFieldContentsCollectionValueIdFor, recordScalarBindingIdForPath, recordValueCollectionIdentityFor, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
@@ -12,6 +12,7 @@ import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ScalarExpressionAst, ScalarReferenceNode } from "../scalars/expressionAst";
 import { moduleCollectionValueIdFor, moduleRecordScalarBindingIdForPath } from "../scalars/moduleScalarRuntime";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
+import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdentity";
 import { getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { resolveCurrentBindingReference, type BindingReferenceSite } from "../scalars/bindingResolution";
 import { afterStatement, beforeStatement, readBindingVersionAtPosition } from "../scalars/bindingVersions";
@@ -40,8 +41,9 @@ import { resolveParameterTargetAt } from "./dslParameterSpans";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
+import { isInlineGeometryOperand } from "./moduleSemanticTypes";
 import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, staticSourceOwnerForStatement, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, sourceDeclarationMatchesPhysicalOwner, staticSourceOwnerForStatement, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
@@ -324,7 +326,7 @@ type AuthoredRead = {
 
 const authoredScalarReadAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement,
-  caret: number, expression: ModuleScalarExpressionSemantic, boundedNumericOperand = false
+  caret: number, expression: ModuleScalarExpressionSemantic, boundedNumericOperand = false, includeReceivers = false
 ): AuthoredRead | undefined => {
   const hits: AuthoredRead[] = [];
   const project = (span: DslSpan) => exactPhysicalSpan(compiled.spans, use, span);
@@ -367,9 +369,17 @@ const authoredScalarReadAt = (
         for (const arm of node.arms) visit(arm.expression, arm.binder ? { name: arm.binder, parent: binder } : binder);
         break;
       case "referenceAccess":
+        if(includeReceivers)visit(node.receiver,binder);
         for (const postfix of node.postfix) if (postfix.kind === "index") visit(postfix.index, binder);
         break;
-      case "collectionIndex": visit(node.index, binder); break;
+      case "collectionIndex":
+        if(includeReceivers&&!node.authoredMember)visit({kind:"reference",span:node.nameSpan,nameSpan:node.nameSpan,name:node.name},binder);
+        visit(node.index,binder);
+        break;
+      case "geometryProperty":
+        if(includeReceivers&&!node.authoredCollectionMember)visit({kind:"reference",span:node.elementNameSpan,nameSpan:node.elementNameSpan,name:node.elementName},binder);
+        if(includeReceivers&&node.occurrenceIndex)visit(node.occurrenceIndex,binder);
+        break;
     }
   };
   visit(expression.ast, null);
@@ -764,7 +774,7 @@ const geometryBuiltinSpellingAt = (
         arg.target.occurrence.instancePath.length || arg.target.occurrence.mappedMemberIndex !== undefined ||
         arg.target.occurrence.runtimeGeneration !== undefined) return null;
     const value = semantic?.geometryValuesByStatementIndex.get(declaration.statementIndex);
-    if (!value || value.statementId !== declaration.statementId || value.inlinePointOffset ||
+    if (!value || value.statementId !== declaration.statementId || isInlineGeometryOperand(value) ||
         value.declaredInterfaceType !== target.declaredInterfaceType ||
         semantic?.geometryValuesByStatementId.get(declaration.statementId) !== value) return null;
   } else {
@@ -1646,7 +1656,7 @@ const resolvedScalarOccurrenceSpellingAt = (
       statementId: declaration.statementId, statementIndex: targetIndex };
     if (declaration.kind === "typedDeclaration") {
       const value = semantic.geometryValuesByStatementIndex.get(targetIndex);
-      if (!value || value.inlinePointOffset || value.statementId !== declaration.statementId ||
+      if (!value || isInlineGeometryOperand(value) || value.statementId !== declaration.statementId ||
           value.statementIndex !== targetIndex || semantic.geometryValuesByStatementId.get(declaration.statementId) !== value ||
           value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null ||
           (value.identity && (value.identity.documentId !== documentId || value.identity.localIdentity !== declaration.statementId))) return null;
@@ -2861,7 +2871,7 @@ const directModuleGeometryAliasOperandAt = (
         analysis.geometryValuesByStatementId.get(target.statementId) !== value ||
         value.ownerModuleDefinitionStatementId !== ownerId || value.ownerModuleDefinitionStatementIndex !== ownerIndex ||
         value.declaredValueType?.kind !== kind || value.construction?.kind !== (kind === "point" ? "coordinate" : "segment") ||
-        value.backingTarget !== null || value.inlinePointOffset) return null;
+        value.backingTarget !== null || isInlineGeometryOperand(value)) return null;
   } else {
     const owner = analysis.definitionsByStatementId.get(ownerId);
     const drawable = compiled.statements[target.statementIndex];
@@ -4343,6 +4353,103 @@ const rootFoldedNameOfSpellingSiteAt = (
     return sameSourceLexicalDeclaration(candidate,declaration);
   };
   return { reference: parsed.reference, range, declaration, bindingProof };
+};
+
+/** A source-owned carry is one immutable declaration even though each loop
+ * frame has a different runtime value. Consume its resolved authored value
+ * read, then ask the ordinary lexical resolver to prove alternate paths. */
+export const sourceCarryReferenceSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  if(!namespace?.carryDeclarations.length)return null;
+  const use = compiled.statements[useIndex];
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  const statementId = ids?.get(useIndex);
+  if (!use || !analysis || !statementId || use.sourceRevision !== source.sourceRevision ||
+      compiled.statementMap?.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements,useIndex);
+  const ownerId = ownerIndex === null ? undefined : ids?.get(ownerIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  if (ownerIndex !== null && (!owner || owner.statementIndex !== ownerIndex)) return null;
+  const body = owner && moduleBodyEntryAt(owner.bodyStatements,useIndex,statementId,use.kind,analysis.documentId);
+  const expressions: ModuleScalarExpressionSemantic[] = [];
+  if (body) expressions.push(...body.scalarExpressions.map(site=>site.expression),...body.textTemplateHoles.map(site=>site.expression));
+  if (owner) for (const carry of owner.immutableCarries ?? []) {
+    if (carry.statementIndex === useIndex && carry.initializer) expressions.push(carry.initializer);
+    if (carry.nextStatementIndex === useIndex && carry.next) expressions.push(carry.next);
+  }
+  if (!owner) {
+    const scalar = analysis.rootScalarExpressionsByStatementId.get(statementId)?.expression;
+    if (scalar) expressions.push(scalar);
+    const elementId=compiled.statementMap?.elementIdByStatementIndex.get(useIndex);
+    const elementSites=analysis.rootElementScalarExpressionsByStatementId.get(statementId) ?? (elementId
+      ? analysis.rootElementScalarExpressionsByStatementId.get(elementId) : undefined);
+    expressions.push(...(elementSites ?? []).map(site=>site.expression),
+      ...(analysis.rootOptionalTextHolesByStatementId?.get(statementId) ?? []).map(site=>site.expression));
+  }
+  const siteFor = (name:string,range:{from:number;to:number},binder:LocalBinder|null,
+    prove:(declaration:SourceLexicalDeclaration,bindingId:string)=>boolean) => {
+    const parsed=parseDslSourceReference(name);
+    if(parsed.kind!=="valid"||parsed.reference.pathText!==name||parsed.reference.property!==null||parsed.reference.occurrenceIndex!==null)return null;
+    const lookup=resolveSourceLexicalPath(namespace,useIndex,parsed.reference.path);
+    if(lookup.kind!=="resolved"||lookup.declaration.kind!=="carry")return null;
+    const declaration=lookup.declaration;
+    const bindingId=bindingIdForStableStatementId(declaration.statementId);
+    if(!prove(declaration,bindingId)||
+      moduleOwnerIndexOf(compiled.statements,declaration.statementIndex)!==ownerIndex||
+      !sourceDeclarationMatchesPhysicalOwner(declaration,ids?.get(declaration.statementIndex)))return null;
+    return {reference:parsed.reference,range,declaration,closedScopeId:owner?.bodyScopeId,terminalNamespace:undefined,
+      candidateProof:(path:DslReferencePath)=>{
+        if(shadows(binder,formatDslReferencePath(path)))return false;
+        const next=resolveSourceLexicalPath(namespace,useIndex,path);
+        return next.kind==="resolved"&&sameSourceLexicalDeclaration(next.declaration,declaration);
+      }};
+  };
+  const matches = expressions.flatMap(expression=>{
+    if(!expression.type)return [];
+    const read=authoredScalarReadAt(source,compiled,use,caret,expression,false,true);
+    if(!read)return [];
+    const ref=expression.references.filter(site=>site.resolution==="resolved"&&sameSpan(site.nameSpan,read.node.nameSpan));
+    const props=expression.geometryProperties.filter(site=>site.resolution==="resolved"&&sameSpan(site.elementNameSpan,read.node.nameSpan));
+    const target=ref.length===1&&props.length===0?ref[0]!.target:props.length===1&&ref.length===0?props[0]!.target:null;
+    if(!target||!("statementIndex" in target))return [];
+    const site=siteFor(read.node.name,read.span,read.binder,(declaration,bindingId)=>{
+      if(target.statementIndex!==declaration.statementIndex)return false;
+      return target.kind==="moduleLocal"?target.carryBindingId===bindingId:
+        target.kind==="documentBinding"||target.kind==="geometryCarry"?target.bindingId===bindingId:
+        target.kind==="collectionValue"?ref[0]?.collectionValueId===immutableCarryCollectionValueId(bindingId)&&target.statementId===declaration.statementId:false;
+    });
+    return site?[site]:[];
+  });
+  // Alias, conditional and coalesced collection operands already carry the
+  // same resolved collection identity. Use that receipt, never an inferred
+  // runtime collection ID or a guessed same-spelled declaration.
+  const addCollection=(value:DslArraySemanticValue<unknown>|GeometryArraySemanticValue<unknown>,binder:LocalBinder|null)=>{
+    if(value.kind==="alias"){
+      const physical=exactPhysicalSpan(compiled.spans,use,value.sourceSpan);
+      const range=physical?.segments.length===1?physical.segments[0]:undefined;
+      if(!range||physical?.sourceRevision!==source.sourceRevision||classifyDslCaretHit(range,caret,source.normalizedSource.length)==="none")return;
+      const name=source.normalizedSource.slice(range.from,range.to);
+      const site=siteFor(name,range,binder,(_declaration,bindingId)=>value.targetValueId===immutableCarryCollectionValueId(bindingId));
+      if(site)matches.push(site);
+    }else if(value.kind==="if"){
+      addCollection(value.thenValue,binder);addCollection(value.elseValue,binder);
+    }else if(value.kind==="match"){
+      for(const arm of value.arms)addCollection(arm.value,arm.binder?{name:arm.binder,parent:binder}:binder);
+    }else if(value.kind==="coalesce"){
+      addCollection(value.left,binder);addCollection(value.right,binder);
+    }
+  };
+  const collectionAnalysis=namespace.geometryArraySemanticAnalysis;
+  const authoredCollection=collectionAnalysis&&collectionValueSemanticForStatement(collectionAnalysis,useIndex);
+  if(authoredCollection?.value)addCollection(authoredCollection.value,null);
+  if(use.kind==="next"||use.kind==="element"&&use.type==="forGroup")for(const value of compiled.sourceCarryCollectionValues??[]){
+    if(value.statementIndex===useIndex&&value.value)addCollection(value.value,null);
+  }
+
+  return matches.length===1?matches[0]:null;
 };
 
 export const typedReferenceSpellingSiteAt = (

@@ -19,6 +19,7 @@ import { numericReferenceLabel, numericReferenceValue } from "./geometryDisplay"
 import { CanvasMeasuredPopup } from "./CanvasMeasuredPopup";
 import { CanvasOverlapCandidateMenu } from "./CanvasOverlapCandidateMenu";
 import type { CanvasPresentation } from "./canvasPresentation";
+import { CANVAS_ORDINARY_OVERLAP_ROW_PREFIX, canvasOverlapRowIdentity, canvasOverlapRowId, type CanvasOverlapRowIdentity } from "./canvasOverlapIdentity";
 
 type CanvasCandidateMenusProps = {
   measurementCandidateMenu: MeasurementCandidateMenu | null;
@@ -41,7 +42,7 @@ type CanvasCandidateMenusProps = {
   onApplyMeasurementCandidate: (candidate: LineMeasurementCandidate) => void;
   onApplyPointPickCandidate: (candidate: PointPickCandidate) => void;
   onApplyLinePickCandidate: (candidate: LinePickCandidate) => void;
-  onActivateOverlapCandidate: (index: number) => void;
+  onActivateOverlapCandidate: (index: number, identity: CanvasOverlapRowIdentity) => void;
   onFocusCanvas: () => void;
   presentation?: CanvasPresentation;
 };
@@ -97,7 +98,8 @@ export const CanvasCandidateMenus = ({
   const ordinaryOverlapMenu = overlapCandidateSession ? (
     <CanvasOverlapCandidateMenu
       anchor={overlapCandidateSession.anchor}
-      candidates={overlapCandidateSession.candidates.map(({ elementId, name, kind, bezierHandle, ownerPath,ownerCaptions }) => {
+      candidates={overlapCandidateSession.candidates.map((candidate) => {
+        const { elementId, name, kind, bezierHandle, ownerPath, ownerCaptions } = candidate;
         const element = overlapNameContext?.elementsById.get(elementId);
         const knot = bezierHandle?.intermediatePointId && element?.type === "bezierCurve"
           ? element.intermediatePoints.findIndex(point => point.id === bezierHandle.intermediatePointId) + 1
@@ -109,17 +111,20 @@ export const CanvasCandidateMenus = ({
               ? presentation?.text("canvas.draggablePoint.available", "ドラッグ可") ?? "ドラッグ可"
               : presentation?.text("canvas.draggablePoint.unavailable", "ドラッグ不可") ?? "ドラッグ不可"
             : kind;
-        return { id: bezierHandle?.id ?? elementId, name, detail: knot > 0 ? `${detail} ${knot}` : detail,
+        return { id: canvasOverlapRowId(canvasOverlapRowIdentity(candidate)), name, detail: knot > 0 ? `${detail} ${knot}` : detail,
           groupPath: ownerPath ?? overlapGroupPathFor(elementId, overlapNameContext),groupCaptions:ownerCaptions };
       })}
       className="canvas-overlap-candidate-menu--ordinary"
       activeIndex={overlapCandidateSession.activeIndex}
       viewportSize={viewportSize}
-      idPrefix="canvas-overlap-candidate"
+      idPrefix={CANVAS_ORDINARY_OVERLAP_ROW_PREFIX}
       ariaLabel={presentation?.text("canvas.candidate.overlapSelection", "重なった要素の選択候補") ?? "重なった要素の選択候補"}
       unnamedLabel={presentation?.text("canvas.candidate.unnamed", "(unnamed)") ?? "(unnamed)"}
       onFocusViewport={onFocusCanvas}
-      onActivate={onActivateOverlapCandidate}
+      onActivate={(index) => {
+        const candidate = overlapCandidateSession.candidates[index];
+        if (candidate) onActivateOverlapCandidate(index, canvasOverlapRowIdentity(candidate));
+      }}
     />
   ) : null;
 

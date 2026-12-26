@@ -41,6 +41,35 @@ export const selectionRangeIds = (
   return elements.slice(start, end + 1).map((element) => element.id);
 };
 
+export type OrderedSelectionUpdateMode = "replace" | "add" | "toggle";
+
+/** Identity-only membership operation, independent of action-specific
+ * eligibility, primary member, keyboard anchor and history policy. Prior
+ * order is retained; new members follow the caller's requested order. */
+export const updateOrderedSelectionMembers = <Member>(
+  previous: readonly Member[],
+  requested: readonly Member[],
+  mode: OrderedSelectionUpdateMode,
+  identityOf: (member: Member) => ElementId
+): Member[] => {
+  const unique = (members: readonly Member[]) => {
+    const seen = new Set<ElementId>();
+    return members.filter(member => {
+      const id = identityOf(member);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  };
+  const additions = unique(requested);
+  if (mode === "replace") return additions;
+  const prior = unique(previous);
+  const priorIds = new Set(prior.map(identityOf));
+  const requestedIds = new Set(additions.map(identityOf));
+  const retained = mode === "toggle" ? prior.filter(member => !requestedIds.has(identityOf(member))) : prior;
+  return [...retained, ...additions.filter(member => !priorIds.has(identityOf(member)))];
+};
+
 export const toggleSelectionIds = (
   elements: CadElement[],
   selectedElementIds: ElementId[],
@@ -48,17 +77,13 @@ export const toggleSelectionIds = (
 ) => {
   if (!elements.some((element) => element.id === elementId)) return null;
 
-  const selectedIds = new Set(selectedElementIds);
-  let primaryId = elementId;
-  if (selectedIds.has(elementId) && selectedIds.size > 1) {
-    selectedIds.delete(elementId);
-    primaryId = [...selectedIds][0];
-  } else {
-    selectedIds.add(elementId);
-  }
-
+  const previous = [...new Set(selectedElementIds)];
+  const removing = previous.includes(elementId) && previous.length > 1;
+  // A direct authored click keeps its last member selected. Bulk toggles
+  // and generated selections have separate, existing empty-set policies.
+  const next = updateOrderedSelectionMembers(previous, [elementId], removing ? "toggle" : "add", id => id);
   return {
-    selectedElementIds: [...selectedIds],
-    selectedElementId: primaryId
+    selectedElementIds: next,
+    selectedElementId: removing ? next[0]! : elementId
   };
 };

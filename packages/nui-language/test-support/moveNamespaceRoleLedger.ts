@@ -478,13 +478,13 @@ export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderL
   if(row.id==="lexical.import")for(const kind of moveKinds)
     dispositions[kind]["inside-to-outside"]=provedConstruction("direct-saved-scalar-no-admission","Direct saved exported scalar is not currently a legal numeric drawing operand (root and Module compiler no-admission); imported Module public value through local instance is separately proved.");
   if(row.id==="lexical.carry"){
-    dispositions.single["inside-to-outside"]=knownGap(3035,"carry-provider-single","Unqualified scalar carry from the same old namespace requires a distinct carry-slot identity; current operation refuses without edit.");
-    dispositions.namespace["inside-to-outside"]=provedConstruction("carry-provider-namespace","Already qualified external carry provider remains identical when its reader namespace moves. Required requalification through shadowed carry still refuses without edit (#3035).");
+    dispositions.single["inside-to-outside"]=provedConstruction("carry-provider-single","Distinct carry-slot identity requalifies the unqualified scalar carry to its original namespace.");
+    dispositions.namespace["inside-to-outside"]=provedConstruction("carry-provider-namespace","Already qualified external carry provider remains identical when its reader namespace moves. Required requalification through shadowed carry preserves the original slot (#3035).");
   }
   if(declarativeRoleSet.has(row.id))for(const kind of moveKinds)
     dispositions[kind]["outside-to-inside"]=provedConstruction("declarative-in-"+kind,"Actual root or Module-private Style paint reader and Record declaration default/computed forms: preserve existing refusal for unadmitted rewrite or compiler admission failure.");
   if(row.id==="moduleParameterField.defaultValue")for(const kind of moveKinds)
-    dispositions[kind]["outside-to-inside"]=knownGap(3034,"nested-module-default-no-admission","Existing compiler initialization exception occurs before Source admission for nested Module default reading outer geometry; separate compiler contract.");
+    dispositions[kind]["outside-to-inside"]=provedConstruction("nested-module-default-no-admission","Nested Module default reading outer geometry is precisely diagnosed without a compiler exception. Source move remains unadmitted.");
   if(internalIndexesRoles.some(role=>row.id===role))for(const kind of moveKinds)
     dispositions[kind]["inside-to-inside"]=provedConstruction("internal-indexes-"+kind,"Local numeric match binder or carried point property appears as the actual collection index and remains bound.");
   if(namespaceIndexRoles.some(role=>row.id===role))

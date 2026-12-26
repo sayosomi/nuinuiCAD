@@ -327,7 +327,7 @@ afterAll(()=>{
   for(const move of ["single","namespace"] as const){
     add("direct-saved-scalar-no-admission","lexical.import",move,"inside-to-outside");
     expect(executed.has(["mixed-out-"+move,"carry-provider",""].join("/"))).toBe(true);
-    if(move==="namespace")expect(executed.has(["namespace-carry-shadow","refusal",""].join("/"))).toBe(true);
+    if(move==="namespace")expect(executed.has(["namespace-carry-shadow","preserved",""].join("/"))).toBe(true);
     add("carry-provider-"+move,"lexical.carry",move,"inside-to-outside");
     for(const [fixture,roles] of declarativeInboundRoles){
       expect(executed.has([move==="single"?"root-declarative":"namespace-declarative",fixture,""].join("/"))).toBe(true);
@@ -649,9 +649,6 @@ it.each(scalarOutgoingFixtures.flatMap(fixture=>["single","namespace"].map(move=
   const authored=fixture.drawing.replace(fixture.tokens,label=>"Origin::"+label);
   const expected=move==="single"?[...head,"  }","  namespace Dest {","    "+authored,...end].join("\n"):
     [...head,"  }","  namespace Dest {","    namespace Moved {","      "+authored,"    }","  }",...end.slice(1)].join("\n");
-  if(fixture.id==="carry-provider"&&move==="single"){
-    expect(refusal).toEqual(["reference"]);expect(plan).toBeNull();receipt("mixed-out-"+move,fixture.id);return;
-  }
   expect(refusal,fixture.id).toEqual([]);expect(plan?.candidateSource.normalizedSource,fixture.id).toBe(expected);
   if(fixture.id==="point-offset"){
     for(const [text,document] of [[raw,compiled],[expected,plan!.candidate]] as const){
@@ -792,14 +789,6 @@ it.each([false,true])("#2946 self input provenance reader (Module=%s)",async mod
   const source={normalizedSource:raw,sourceRevision:31},preparsed=parseDslSnapshot(source,true);
   const compiled=module?(await compileModule(raw)).compiled:compileDslDocument(raw,{preparsed,sourceRevision:31,stagedRootScalarReferenceRoles:true,
     assignedStatementIds:new Map(preparsed.statements.map((_,i)=>[i,"move-provenance:"+i]))});
-  if(!module){
-    // Existing root text-template compiler rejects this self provenance
-    // access before move admission. Do not invent a passing move or change
-    // the DSL evaluator as a side effect of its namespace proof.
-    expect(compiled.diagnostics.some(row=>row.code==="text-template-hole-invalid"&&row.severity==="error")).toBe(true);
-    expect(queryMoveElementSource(source,compiled,raw.indexOf("Result"))).toBeNull();
-    receipt("self-provenance","root");return;
-  }
   expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   const target=queryMoveElementSource(source,compiled,raw.indexOf("Result"))!;expect(target).not.toBeNull();
   const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
@@ -1055,12 +1044,12 @@ it.each(["record","generated"] as const)("#2946 independently refuses unresolved
   receipt("single-index-no-admission",mode);
 });
 
-it("#2946 nested Module geometry default is an independently tracked compiler blocker",async()=>{
+it("#3034 nested Module geometry default produces a precise diagnostic without move admission",async()=>{
   const raw=["nui 1","module Pattern(){"," namespace Dest {"," }"," point P=coordinate(x:1,y:2)"," module Read(X:number=P#x){",
     "  point Out=coordinate(x:X,y:0)"," }"," instance Child=Read()","}","instance One=Pattern()",""].join("\n");
-  // #3034 currently fails before a compiled snapshot can be admitted. The
-  // move command does not attempt a source edit based on an absent snapshot.
-  await expect(compileModule(raw,undefined,true)).rejects.toThrow(/isRangeGeometryBinderPath/);
+  const {source,compiled}=await compileModule(raw,undefined,true);
+  expect(compiled.diagnostics.some(row=>row.code==="module-geometry-reference-in-default")).toBe(true);
+  expect(queryMoveElementSource(source,compiled,raw.indexOf("point P")+6)).toBeNull();
   receipt("nested-module-default-no-admission","current");
 });
 
@@ -1079,15 +1068,16 @@ it.each(["record","generated"] as const)("#2946 single drawing self-input in ind
   receipt("single-self-input-index",mode);
 });
 
-it("#2946 refuses unproved namespace carry-slot requalification on shadowing",async()=>{
+it("#3035 proves namespace carry-slot requalification on shadowing",async()=>{
   const raw=["nui 1","module Pattern(){","  for i in range(min:0,max:1,step:1) carry Sum:number=0 {","    next Sum=Sum+1","  }",
     "  namespace Dest {","    for i in range(min:0,max:1,step:1) carry Sum:number=50 {","      next Sum=Sum+1","    }","  }",
-    "  namespace Moved {","    point Result=coordinate(x:Sum,y:0)","  }","}","instance One=Pattern()","instance Two=Pattern()",""].join("\n");
+    "  namespace Moved {","    point Result=coordinate(x: Sum,y:0)","  }","}","instance One=Pattern()","instance Two=Pattern()",""].join("\n");
   const {source,compiled}=await compileModule(raw);
   const target=queryMoveElementSource(source,compiled,raw.indexOf("namespace Moved")+10)!;expect(target).not.toBeNull();
   const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
   expect(dest).toBeDefined();
   const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
-  expect(plan).toBeNull();expect(refusal).toEqual(["dependent-operation"]);
-  receipt("namespace-carry-shadow","refusal");
+  expect(refusal).toEqual([]);
+  expect(plan?.candidateSource.normalizedSource).toContain("point Result=coordinate(x: ::Sum,y:0)");
+  receipt("namespace-carry-shadow","preserved");
 });

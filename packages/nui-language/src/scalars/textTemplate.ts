@@ -43,7 +43,7 @@ import {
   unresolvedReferenceMessage
 } from "./typedDeclarationAnalysis";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
-import { projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarGeometryPropertyReferenceNode, type ScalarStringLiteralNode } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarGeometryPropertyReferenceNode, type ScalarStringLiteralNode } from "./expressionAst";
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { IDENTIFIER_PATTERN, scanScalarLiteral, type ScalarSpan } from "./literalScanner";
@@ -163,22 +163,27 @@ const optionLikeListSpans = (expression: string): Array<ScalarSpan & { afterNumb
 const recordPropertiesFor = (
   ast: ScalarExpressionAst,
   bindingAnalysis: BindingAnalysis | undefined,
-  statementIndex: number
+  statementIndex: number,
+  additionalPropertyIssue?: AuthoredTextTemplateGeometry["scalarPropertyIssue"]
 ) => {
   const catalog = bindingAnalysis?.catalog;
   const scopeId = catalog?.scopeIndex.scopeOfStatement.get(statementIndex) ?? catalog?.scopeIndex.rootScopeId;
   const recordPropertySpanStarts = new Set<number>();
   const authoredRecordMembers = new Map<number, ScalarGeometryPropertyReferenceNode>();
   const recordProperty = (node: ScalarGeometryPropertyReferenceNode): boolean => {
+    if (node.occurrenceIndex && node.property.startsWith("input.")) return false;
+    if (additionalPropertyIssue?.(node)) return true;
     const lookup = catalog?.sourceNamespaceBindingResolver?.(`${node.elementName}.${node.property}`, statementIndex, scopeId!);
     return lookup?.kind === "resolved" || (lookup?.kind === "blocked" && lookup.declarationKind === "recordValue");
   };
   const visit = (node: ScalarExpressionAst): void => {
     switch (node.kind) {
       case "referenceAccess": {
-        // The catalog, not the dot spelling, decides whether a field is
-        // owned by a Record. Do not project geometry selectors or indexes.
-        const member = node.postfix.every(part => part.kind === "member")
+        // Only a scalar slot proven by the catalog (or its diagnostic)
+        // bypasses drawable receiver resolution. Indexed reads keep their
+        // own occurrence identity.
+        const input = projectAuthoredConstructionInput(node);
+        const member = input && !input.occurrenceIndex ? input : node.postfix.every(part => part.kind === "member")
           ? projectAuthoredOrdinaryMember(node) : null;
         if (member && recordProperty(member)) {
           recordPropertySpanStarts.add(node.span.start);
@@ -230,6 +235,7 @@ type AuthoredTextTemplateGeometry = {
   isRuntimeDrawableId?: (id: ElementId) => boolean;
   projectStaticName?: Parameters<typeof projectAuthoredInitializerAccesses>[6];
   scalarSourceName?: (bindingId: BindingId) => string | null | undefined;
+  scalarPropertyIssue?: Parameters<typeof prepareRecordScalarExpressionFromCatalog>[0]["additionalPropertyIssue"];
 };
 
 export const analyzeTextTemplate = (
@@ -405,7 +411,7 @@ export const analyzeTextTemplate = (
       continue;
     }
     const ast = hole.ast;
-    const { recordPropertySpanStarts, authoredRecordMembers } = recordPropertiesFor(ast, bindingAnalysis, statementIndex);
+    const { recordPropertySpanStarts, authoredRecordMembers } = recordPropertiesFor(ast, bindingAnalysis, statementIndex, authoredGeometry?.scalarPropertyIssue);
     const builtinResolution = hole.authoredGeometryBuiltin && authoredGeometry?.builtinContext
       ? resolveBuiltinGeometryArguments({
         ...authoredGeometry.builtinContext,
@@ -551,7 +557,8 @@ export const analyzeTextTemplate = (
           catalog: bindingAnalysis.catalog,
           authoredRecordMembers,
           skipPropertySpanStarts: builtinOperandStarts,
-          referenceResolutions: resolvedReferences
+          referenceResolutions: resolvedReferences,
+          additionalPropertyIssue: authoredGeometry?.scalarPropertyIssue
         })
       : null;
     if (prepared?.issues.length) {

@@ -92,7 +92,7 @@ import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
-import { unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+import { isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { sourceDiagnosticGraphRootDiagnostics, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { sameDocumentSourceSnapshot } from "../document/multiDocumentPrimitives";
@@ -156,10 +156,10 @@ import {
   type DslSerializerRefs
 } from "./dslSerializer";
 import { serializeElementStatementBlock, type SerializedStatement } from "./dslSerializeElement";
-import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "./dslTypes";
+import type { DslDiagnostic, DslEnclosing, DslSpan, DslStatement, ParseDslResult } from "./dslTypes";
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
-import { coordinateComponent } from "./dslParameterSpanScanner";
+import { geometryArrayCoordinateAnchor } from "./geometryArrayCoordinate";
 import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredEndpointReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
@@ -379,6 +379,10 @@ export type CompiledDslDocument = {
   sourceLexicalNamespace?: SourceLexicalNamespaceIndex;
   /** Exact authored numeric input member sites for Hover and Definition. */
   numericConstructionInputReferences?: ReadonlyMap<number, NumericConstructionInputSourceReference>;
+  /** Exact source receipts for immutable geometry carry reads. */
+  sourceCarryReferenceSites?: readonly {statementIndex:number;span:DslSpan;bindingId:BindingId}[];
+  /** Compiler-owned authored collection carry expressions, not runtime values. */
+  sourceCarryCollectionValues?: readonly GenericArrayValueSemantic[];
   /** Source-only semantic projection used by host-neutral Definition Query. */
   sourceSemanticAnalysis?: ModuleSemanticAnalysis;
   /** Task 3 source-only module semantic result; never contains runtime geometry || instance IDs. */
@@ -2039,6 +2043,7 @@ const compileDslDocumentCore = (
         sourceNamespace: sourceLexicalNamespace
       })
     : undefined;
+  const sourceCarryReferenceSites: NonNullable<CompiledDslDocument["sourceCarryReferenceSites"]>[number][] = [];
   const geometryCarryNextConstructionId = (bindingId: string, branchPath: readonly string[]) =>
     `geometry-carry-next:${encodeURIComponent(bindingId)}:${branchPath.length ? branchPath.map(encodeURIComponent).join("/") : "root"}`;
   const geometryCarryNextConstructionRequests: NonNullable<Parameters<typeof analyzeModuleSemantics>[0]["geometryCarryNextConstructions"]>[number][] = [];
@@ -2131,6 +2136,7 @@ const compileDslDocumentCore = (
     ) ?? null;
   const carryCollectionDiagnostics: DslDiagnostic[] = [];
   const immutableCarryCollectionValues: GenericArrayValueSemantic[] = [];
+  const sourceCarryCollectionValues: GenericArrayValueSemantic[] = [];
   const immutableCarryCollectionControlFlowValues: {
     statementIndex: number;
     ownerModuleDefinitionStatementIndex: number | null;
@@ -2174,9 +2180,10 @@ const compileDslDocumentCore = (
       const isCollectionControlFlow = expressionKind === "if" || expressionKind === "match" || expressionKind === "coalesce" || expressionKind === "none";
       if (
         !parsedExpression.expression ||
-        parsedExpression.diagnostics.length > 0 ||
-        (!isCollectionControlFlow && !(ownerModuleDefinitionStatementIndex !== null && (expressionKind === "literal" || expressionKind === "reference")))
+        parsedExpression.diagnostics.length > 0
       ) continue;
+      const runtimeSemantic = isCollectionControlFlow || (ownerModuleDefinitionStatementIndex !== null && (expressionKind === "literal" || expressionKind === "reference"));
+      if (!runtimeSemantic && expressionKind !== "reference") continue;
       const resolved = collectionSemanticAnalysis?.resolveGenericArrayExpressionAt({
         statementIndex: expressionSource.statementIndex,
         statementId: expressionSource.valueId,
@@ -2195,6 +2202,8 @@ const compileDslDocumentCore = (
         exported: false,
         value: resolved.value
       };
+      sourceCarryCollectionValues.push(semantic);
+      if (!runtimeSemantic) continue;
       immutableCarryCollectionValues.push(semantic);
       if (resolved.value.kind === "if" || resolved.value.kind === "match" || resolved.value.kind === "coalesce" ||
           (ownerModuleDefinitionStatementIndex !== null && resolved.value.kind === "literal")) {
@@ -2221,19 +2230,10 @@ const compileDslDocumentCore = (
     sourceLexicalNamespace?.geometryArraySemanticAnalysis?.valuesByStatementId.get(valueId);
   const geometryTargetForArrayMember = (target: GenericArraySourceTarget): Exclude<GeometryInputTarget, { kind: "collectionIndex" } | { kind: "collectionValue" }> | null => {
     if (target.kind === "coordinate") {
-      const span = { start: 0, end: target.source.length };
-      const x = coordinateComponent(target.source, span, "x");
-      const y = coordinateComponent(target.source, span, "y");
-      return x && y
-        ? {
-            kind: "coordinate",
-            anchor: {
-              mode: "coordinate",
-              x: makeAuthoredNumericExpression(target.source.slice(x.start, x.end)),
-              y: makeAuthoredNumericExpression(target.source.slice(y.start, y.end))
-            }
-          }
-        : null;
+      const anchor = geometryArrayCoordinateAnchor(target);
+      return anchor?.mode === "geometryValue"
+        ? { kind: "geometryValue", occurrence: anchor.occurrence, geometryType: "point" }
+        : anchor?.mode === "coordinate" ? { kind: "coordinate", anchor } : null;
     }
     if (target.kind === "geometryCarry") return {
       kind: "geometryCarry", bindingId: target.bindingId, geometryType: target.interfaceType,
@@ -2266,6 +2266,10 @@ const compileDslDocumentCore = (
     const existing = geometryCollectionNodesByValueId.get(valueId);
     const compiledRuntimeNode = moduleScalarCompilation?.geometryCollectionNodesByValueId.get(valueId);
     if (seen.has(valueId)) return existing ?? compiledRuntimeNode ?? null;
+    if (compiledRuntimeNode) {
+      geometryCollectionNodesByValueId.set(valueId, compiledRuntimeNode);
+      return compiledRuntimeNode;
+    }
     const semantic = geometryArraySemanticForValueId(valueId);
     const value = semantic?.value;
     const nextSeen = new Set([...seen, valueId]);
@@ -2299,10 +2303,6 @@ const compileDslDocumentCore = (
       return node;
     }
     if (existing) return existing;
-    if (compiledRuntimeNode) {
-      geometryCollectionNodesByValueId.set(valueId, compiledRuntimeNode);
-      return compiledRuntimeNode;
-    }
     return null;
   };
   const optionalGeometryIterationSources = new Map<string, import("./moduleGeometryRuntime").OptionalGeometryIterationSource>();
@@ -4575,7 +4575,7 @@ const compileDslDocumentCore = (
   const hasDeferredRecordDefaults = Boolean(documentScalarAnalysis?.foreignRecordDefaultSlots?.length || documentScalarAnalysis?.deferredRecordDefaultProjections?.length);
   const hasComputedRecordMembers = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
     .some(definition => definition.computedFields?.length);
-  const hasInlinePointOffsets = Boolean(sourceSemanticCompilation?.geometryValues.some(value => value.inlinePointOffset));
+  const hasInlineGeometryOperands = Boolean(sourceSemanticCompilation?.geometryValues.some(isInlineGeometryOperand));
   const usesAuthoredRecordOrCollection = (site: import("./moduleSemanticTypes").ModuleScalarExpressionSite) =>
     site.expression.geometryProperties.some(property => property.authoredOrdinaryMember) ||
     site.expression.references.some(reference => reference.collectionValueId != null);
@@ -4593,7 +4593,7 @@ const compileDslDocumentCore = (
   const hasGeometryRangeMap = sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.some(
     entry => entry.value?.kind === "map" && entry.value.rangeSource !== undefined
   );
-  const moduleSemanticCompilation = hasGeometryRangeMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  const moduleSemanticCompilation = hasGeometryRangeMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -5330,11 +5330,7 @@ const compileDslDocumentCore = (
         authoredScalarMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) =>
           new Map(authoredScalarReferences(statementIndex).map(ref => [ref.span.start, ref])) : undefined,
         authoredPublicScalarSourceName: options.stagedRootScalarReferenceRoles ? (statementIndex, span) => {
-          const id = stableStatementIdByIndex.get(statementIndex);
-          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
-          const references = site?.expression.references ?? (id
-            ? [...authoredRecordArgumentReferences(statementIndex, id), ...authoredRecordDefaultReferences(statementIndex)] : []);
-          const reference = references.find(row => row.span.start === span.start && row.span.end === span.end &&
+          const reference = authoredScalarReferences(statementIndex).find(row => row.span.start === span.start && row.span.end === span.end &&
             row.authoredMember && row.resolution === "resolved" && row.target?.kind === "deferredModuleScalarExport");
           return reference?.target?.kind === "deferredModuleScalarExport" ? reference.target.exportName : undefined;
         } : undefined,
@@ -6329,6 +6325,7 @@ const compileDslDocumentCore = (
                 }
               } : {}),
               scalarSourceName: documentScalarAnalysis?.scalarSourceName,
+              scalarPropertyIssue: node => numericConstructionInputs?.propertyIssue({ statementIndex, node }) ?? null,
               loweredHoles: moduleScalarCompilation?.rootOptionalTextHolesByStatementIndex.get(statementIndex),
               projectStaticName: sourceLexicalNamespace ? (call, localBinders) => {
                 const id = stableStatementIdByIndex?.get(statementIndex);
@@ -6680,6 +6677,19 @@ const compileDslDocumentCore = (
         : {})
     });
   }
+  // Keep the source path receipt separate from live/captured geometry values.
+  // A precompiled construction and the compatibility resolver can both prove
+  // the same source binding without using a generated occurrence ID.
+  const recordCarryGeometrySourceRead=(statementIndex:number,raw:string,sourceSpan:DslSpan|undefined,bindingId:BindingId)=>{
+    if(!sourceSpan||sourceSpan.end-sourceSpan.start!==raw.length||!sourceLexicalNamespace)return;
+    const reference=parseDslSourceReference(raw.trim());
+    if(reference.kind!=="valid"||reference.reference.occurrenceIndex!==null)return;
+    const lookup=resolveSourceLexicalPath(sourceLexicalNamespace,statementIndex,reference.reference.path);
+    if(lookup.kind!=="resolved"||lookup.declaration.kind!=="carry"||bindingIdForStableStatementId(lookup.declaration.statementId)!==bindingId)return;
+    const path=reference.reference.pathRange;
+    const start=sourceSpan.start+raw.length-raw.trimStart().length;
+    sourceCarryReferenceSites.push({statementIndex,span:{start:start+path.start,end:start+path.end},bindingId});
+  };
   const geometryTargetForCarryExpression = (
     raw: string,
     statementIndex: number,
@@ -6831,9 +6841,11 @@ const compileDslDocumentCore = (
         }
       }
       if (!valueType || !isDslGeometryValueType(valueType)) return null;
+      const bindingId=bindingIdForStableStatementId(lookup.declaration.statementId);
+      recordCarryGeometrySourceRead(statementIndex,raw,sourceSpan,bindingId);
       return {
         kind: "geometryCarry",
-        bindingId: `binding:${lookup.declaration.statementId}`,
+        bindingId,
         statementId: lookup.declaration.statementId,
         statementIndex: lookup.declaration.statementIndex,
         geometryType: valueType.kind,
@@ -6999,6 +7011,8 @@ const compileDslDocumentCore = (
       // Module/occurrence lowering. Keep it rather than re-resolving its name
       // through the non-indexed carry compatibility projection below.
       if (construction.kind === "reference" && construction.target.kind !== "geometryInputTarget") {
+        if(construction.target.kind==="geometryCarry")recordCarryGeometrySourceRead(next.statementIndex,
+          controllerRawFor(next.expression,next.expressionSpan,node.span),node.span,construction.target.bindingId);
         if (construction.target.kind === "forGroupOccurrence" && construction.target.index === null) {
           const target = construction.target;
           const local = geometryTargetForCarryExpression(
@@ -7896,6 +7910,8 @@ const compileDslDocumentCore = (
 
   return {
     ...(numericConstructionInputReferences.size ? { numericConstructionInputReferences } : {}),
+    ...(sourceCarryReferenceSites.length ? {sourceCarryReferenceSites} : {}),
+    ...(sourceCarryCollectionValues.length ? {sourceCarryCollectionValues} : {}),
     document,
     ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
     majorVersion: versionValidation.majorVersion,

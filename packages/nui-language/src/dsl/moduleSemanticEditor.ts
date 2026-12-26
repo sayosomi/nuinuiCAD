@@ -1,3 +1,4 @@
+import { isInlineGeometryOperand } from "./moduleSemanticTypes";
 import { directParameterForExport } from "./moduleDirectParameterExport";
 import { isModuleNumericConstructionInputSlotId } from "./dslConstructionInputMetadata";
 import { addModuleGeometryValueExpressionOccurrences } from "./moduleGeometryValueReferenceTraversal";
@@ -328,6 +329,10 @@ const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | nu
   // Numeric construction-input references have a separate verified authored
   // receiver projection; their lowering slot is not a source declaration.
   if (target.kind === "moduleLocal" && isModuleNumericConstructionInputSlotId(target.statementId)) return null;
+  if (target.kind === "moduleLocal" && target.carryBindingId) {
+    return { kind: "documentBinding", bindingId: target.carryBindingId };
+  }
+  if (target.kind === "geometryCarry") return { kind: "documentBinding", bindingId: target.bindingId };
   if (target.kind === "parameter" || target.kind === "parameterProperty") {
     return { kind: "moduleParameter", slot: {
       definitionStatementId: target.definitionStatementId,
@@ -549,7 +554,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     // An inline point expression can materialize a private geometry value,
     // which does not introduce an authored declaration. Its operand sites
     // are indexed separately by the canonical geometry-value traversal.
-    if (target?.kind === "geometryValue" && analysis.geometryValuesByStatementId.get(target.statementId)?.inlinePointOffset) return;
+    if (target?.kind === "geometryValue" && isInlineGeometryOperand(analysis.geometryValuesByStatementId.get(target.statementId))) return;
     if (target?.kind === "recordCollectionIndex") {
       addSourceTarget(statementIndex, target.collectionTarget, target.nameSpan);
       return;
@@ -665,7 +670,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     // the same reference traversal used for root geometry values; publish
     // only the original real source targets, never the synthetic node ID.
     for(const value of definition.localGeometryValues){
-      if(!value.inlinePointOffset||!value.construction)continue;
+      if(!isInlineGeometryOperand(value)||!value.construction)continue;
       const index=value.statementIndex;
       addModuleGeometryValueExpressionOccurrences(
         {kind:"construction",span:value.construction.span,construction:value.construction},
@@ -678,6 +683,21 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
             if(reference.target?.kind!=="recordField")addScalarReference(compiled,index,reference,add,addSourceTarget);
         }
       );
+    }
+    for (const carry of definition.immutableCarries ?? []) {
+      addScalarExpression(carry.statementIndex, carry.initializer ?? null);
+      addScalarExpression(carry.nextStatementIndex, carry.next ?? null);
+      if(carry.geometryInitializer) addGeometryReference(compiled,carry.statementIndex,carry.geometryInitializer,add,addSourceTarget);
+      if(carry.geometryNext) addGeometryReference(compiled,carry.nextStatementIndex,carry.geometryNext,add,addSourceTarget);
+      if(carry.geometryNextExpression) {
+        const index=carry.nextStatementIndex;
+        addModuleGeometryValueExpressionOccurrences(carry.geometryNextExpression,
+          reference=>{
+            if(reference.elementNameSpan) addGeometryPropertyReference(compiled,index,reference as ModuleScalarExpressionSemantic["geometryProperties"][number],add,addSourceTarget);
+            else if(reference.span) addGeometryReference(compiled,index,{span:reference.span,nameSpan:reference.nameSpan,target:reference.target as ModuleGeometrySourceTarget|null},add,addSourceTarget);
+          },
+          scalar=>addScalarExpression(index,scalar));
+      }
     }
     for (const body of definition.bodyStatements) {
       const bodyStatement = compiled.statements[body.statementIndex];
