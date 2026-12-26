@@ -2419,10 +2419,13 @@ export const lowerExpression = (
         if (argument.kind === "geometryReference" || argument.kind === "geometryEndpoint") {
           const occurrence = geometryBuiltinForCallArgument(node, argumentIndex);
           const loweredTarget = occurrence ? geometryBuiltinForTarget?.(occurrence) : undefined;
-          // The checked argument owns the index in its lexical match arm.
-          // Keep that operand when resolving the independent geometry owner.
-          const authoredIndex = enclosingMatchBinderIds.size && argument.target &&
-            (argument.target.kind === "forGroupOccurrence" || argument.target.kind === "geometryCollectionIndex")
+          // The checked argument owns its typed index in the actual consumer
+          // scope. Geometry-owner resolution may have separately lowered the
+          // same index in the producer scope (without root input bindings).
+          // Preserve the checked operand for every matching indexed target.
+          const authoredIndex = argument.target &&
+            (argument.target.kind === "forGroupOccurrence" || argument.target.kind === "geometryCollectionIndex") &&
+            loweredTarget?.kind === argument.target.kind
             ? argument.target.index : undefined;
           const loweredIndex = authoredIndex ? lowerGeometryProperties(authoredIndex) : undefined;
           const target = loweredTarget && loweredIndex &&
