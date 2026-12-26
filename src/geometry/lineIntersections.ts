@@ -1007,6 +1007,21 @@ const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment,fini
       line1Distance:a.startDistance+(a.endDistance-a.startDistance)*(ta-amin)/al,
       line2Distance:b.startDistance+(b.endDistance-b.startDistance)*(tb-bmin)/bl}};
   };
+  // A shared represented physical endpoint has exact point and stations.
+  // The overlap branch keeps precedence; a zero-length contact (collinear
+  // or not) should never be reconstructed from a nearly vanishing ratio.
+  const exactSharedEndpoint=():EdgeStraightRelation=>{
+    const endpoints=(segment:IntersectionSegment)=>segment.extension
+      ?[{point:extensionAnchor(segment),station:segment.startDistance<0?segment.endDistance:segment.startDistance}]
+      :[{point:segment.start,station:segment.startDistance},{point:segment.end,station:segment.endDistance}];
+    const secondEndpoints=endpoints(b);
+    for(const first of endpoints(a))for(const second of secondEndpoints){
+      if(first.point.x===second.point.x&&first.point.y===second.point.y){
+        return {kind:"point",intersection:{x:first.point.x,y:first.point.y,line1Distance:first.station,line2Distance:second.station}};
+      }
+    }
+    return null;
+  };
   // The far endpoint of an artificial ray is not a geometric observation:
   // multiplying an angular rounding error by EXTENSION_LENGTH must not
   // turn tangency at the authored finite interval into an isolated root.
@@ -1036,7 +1051,7 @@ const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment,fini
       if(high<low)return null;
       const s0=(low-ao[axis])/au[axis],s1=(high-ao[axis])/au[axis];
       const lo=Math.min(s0,s1),hi=Math.max(s0,s1);
-      if(high===low)return item(lo,dot(vectorBetween(bo,along(ao,au,lo)),bu));
+      if(high===low)return exactSharedEndpoint()??item(lo,dot(vectorBetween(bo,along(ao,au,lo)),bu));
       const start=along(ao,au,lo),end=along(ao,au,hi);
       start[axis]=au[axis]>0?low:high;end[axis]=au[axis]>0?high:low;
       return {kind:"overlap",interval:{start,end,origin:ao,direction:ad,lo,hi,measuredInterval:{axis,low,high},first:a,second:b}};
@@ -1051,10 +1066,12 @@ const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment,fini
     if(hi<lo-equality)return null;
     if(hi<=lo+equality){
       const at=(lo+hi)/2;
-      return item(at,dot(vectorBetween(bo,along(ao,au,at)),bu));
+      return exactSharedEndpoint()??item(at,dot(vectorBetween(bo,along(ao,au,at)),bu));
     }
     return {kind:"overlap",interval:{start:along(ao,au,lo),end:along(ao,au,hi),origin:ao,direction:ad,lo,hi,first:a,second:b}};
   }
+  const shared=exactSharedEndpoint();
+  if(shared)return shared;
   if(denominator===0)return null;
   const at=cross(delta,bu)/denominator,bt=cross(delta,au)/denominator;
   // Finite measured segments cannot acquire a contact from the old

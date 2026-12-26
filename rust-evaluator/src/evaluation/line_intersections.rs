@@ -1586,6 +1586,45 @@ fn edge_straight_relation<'a>(
                 + (b.end_distance - b.start_distance) * (tb - bmin) / bl,
         })
     };
+    // A shared represented endpoint provides exact point and stations;
+    // do not calculate it via a near-zero determinant. The positive-overlap
+    // branch still takes precedence over this zero-length contact.
+    let exact_shared_endpoint = || {
+        let endpoints = |segment: &IntersectionSegment| {
+            if segment.extension {
+                [
+                    Some((
+                        extension_anchor(segment),
+                        if segment.start_distance < 0.0 {
+                            segment.end_distance
+                        } else {
+                            segment.start_distance
+                        },
+                    )),
+                    None,
+                ]
+            } else {
+                [
+                    Some((segment.start, segment.start_distance)),
+                    Some((segment.end, segment.end_distance)),
+                ]
+            }
+        };
+        let second_endpoints = endpoints(b);
+        for (first, first_station) in endpoints(a).into_iter().flatten() {
+            for (second, second_station) in second_endpoints.into_iter().flatten() {
+                if first.x == second.x && first.y == second.y {
+                    return Some(EdgeStraightRelation::Point(LineIntersection {
+                        x: first.x,
+                        y: first.y,
+                        line1_distance: first_station,
+                        line2_distance: second_station,
+                    }));
+                }
+            }
+        }
+        None
+    };
     // Physical anchors and endpoints, never synthetic ray endpoints.
     let measured = ad.straight_support && bd.straight_support;
     let physical_on_support = |segment: &IntersectionSegment,
@@ -1650,7 +1689,8 @@ fn edge_straight_relation<'a>(
             let lo = s0.min(s1);
             let hi = s0.max(s1);
             if high == low {
-                return Some(item(lo, dot(vector_between(bo, along(ao, au, lo)), bu)));
+                return exact_shared_endpoint()
+                    .or_else(|| Some(item(lo, dot(vector_between(bo, along(ao, au, lo)), bu))));
             }
             let mut start = along(ao, au, lo);
             let mut end = along(ao, au, hi);
@@ -1688,7 +1728,8 @@ fn edge_straight_relation<'a>(
         }
         if hi <= lo + equality {
             let at = (lo + hi) / 2.0;
-            return Some(item(at, dot(vector_between(bo, along(ao, au, at)), bu)));
+            return exact_shared_endpoint()
+                .or_else(|| Some(item(at, dot(vector_between(bo, along(ao, au, at)), bu))));
         }
         return Some(EdgeStraightRelation::Overlap(EdgeOverlap {
             start: along(ao, au, lo),
@@ -1701,6 +1742,9 @@ fn edge_straight_relation<'a>(
             first: a,
             second: b,
         }));
+    }
+    if let Some(shared) = exact_shared_endpoint() {
+        return Some(shared);
     }
     if denominator == 0.0 {
         return None;

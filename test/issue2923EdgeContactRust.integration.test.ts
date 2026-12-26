@@ -135,3 +135,29 @@ it("#2923 native edge uses distance order, not finite-contact priority",async()=
     }
   }finally{await rust.dispose();}
 },60000);
+
+
+it("#2923 an exactly shared represented endpoint survives near-parallel cancellation in both engines",async()=>{
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    for(const y of [0,-20,20,1000])for(const index of [0,1]){
+      const source=["nui 1",
+        "line A=segment(start:(-0.1,"+(y-0.3)+"),end:(0,"+y+"))",
+        "line B=segment(start:(0,"+y+"),end:(0.020000000000000004,"+(y+0.06)+"))",
+        "edge [A#end,B#start](index:"+index+")"
+      ].join("\n");
+      const fixture=fixtureFromSource(source,true);
+      expect(fixture.compiled?.diagnostics.filter(d=>d.severity==="error"),source).toEqual([]);
+      for(const payload of [evaluateElementsReferencePayload(fixture.elements,optionsFor(fixture)),await rust.evaluate(fixture.elements,optionsFor(fixture))]){
+        const r=evaluationPayloadToResult(payload);
+        if(index===0)expect(r.errors,source).toEqual([]);
+        else expect(r.errors[0]?.message,source).toContain("交点数は 1 個");
+        const a=[...r.computedGeometry.values()].find(g=>g.name==="A");
+        const b=[...r.computedGeometry.values()].find(g=>g.name==="B");
+        expect(a,source).toMatchObject({kind:"line",end:{x:0,y}});
+        expect(b,source).toMatchObject({kind:"line",start:{x:0,y}});
+      }
+    }
+  }finally{await rust.dispose();}
+},60000);

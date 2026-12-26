@@ -841,6 +841,14 @@ describe("#2923 edge endpoint-contact and tangent extension classification",()=>
     expect(result.intersections.some(p=>Math.abs(p.x+5)<1e-9&&Math.abs(p.y-gap)<1e-9)).toBe(true);
     expect(result.intersections.some(p=>Math.abs(p.x)<1e-9&&Math.abs(p.y)<1e-9)).toBe(true);
   });
+  it.each([0,-20,20,1000])("uses the exact shared endpoint of nearly collinear straight segments at y=%s",y=>{
+    const a=offset([[-0.1,-0.3],[0,0]],0,y),b=offset([[0,0],[0.020000000000000004,0.06]],0,y);
+    for(const swapped of [false,true])for(const extensions of [false,true]){
+      const result=findEdgeIntersections(swapped?b:a,swapped?a:b,extensions);
+      expect(result.error).toBeUndefined();expect(result.intersections).toHaveLength(1);
+      expect(result.intersections[0]).toMatchObject({x:0,y});
+    }
+  });
   it("does not cure true finite overlap or extension-only collinear overlap",()=>{
     const a=offset([[0,0],[3,4]],0,0);
     for(const coordinates of [[[1.5,2],[4.5,6]],[[6,8],[9,12]]] as Array<Array<[number,number]>>){
