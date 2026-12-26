@@ -1577,7 +1577,12 @@ const compileDslDocumentCore = (
   }
   const incomplete = unassignedReferenceBindingInput(authored);
   if (incomplete) {
-    const analysis = compileDslDocument(normalized, { ...options, preparsed: incomplete.parsed });
+    // A structured vacancy may require a second private binding projection.
+    // Do not promote that projection to the public diagnostic-only graph
+    // gate: its typed dependency evidence is needed to prove the draft.
+    const analysis = unassignedGraphBindingOnly
+      ? compileDslDocumentInternal(normalized, { ...options, preparsed: incomplete.parsed }, true, preferLegacyDocumentMeasurement)
+      : compileDslDocument(normalized, { ...options, preparsed: incomplete.parsed });
     const draft = projectUnassignedReferenceDraft(authored, analysis, incomplete.seeds, options,
       (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
     return {
@@ -1856,7 +1861,7 @@ const compileDslDocumentCore = (
   // Keep exact authored diagnostics separate from the materialization
   // context. The graph may still prove a saved Module, Record, or namespace
   // while a different expression in this root fails typechecking.
-  const diagnosticGraphRoot = graphNamespace && bindingGraphContext && !bindingGraphContext.valid &&
+  const diagnosticGraphRoot = !unassignedGraphBindingOnly && graphNamespace && bindingGraphContext && !bindingGraphContext.valid &&
     !bindingGraphContext.isolatedRootTransformCopyDiagnostic ? graphRoot : undefined;
   const diagnosticGraphRootDiagnostics = diagnosticGraphRoot&&bindingGraphContext ? sourceDiagnosticGraphRootDiagnostics(bindingGraphContext,diagnosticGraphRoot) : undefined;
   const initialBaseSourceLexicalNamespace = sourceNamespaceHasCompleteIdentity
@@ -7582,7 +7587,7 @@ const compileDslDocumentCore = (
         presentation: { key: "diagnostic.dependency-cycle", parameters: { names: cycle.names.join(" -> ") } }
       });
     });
-  if(diagnosticGraphRoot&&!unassignedGraphBindingOnly){
+  if(diagnosticGraphRoot){
     // Lowering cannot publish unresolved runtime-input errors when no exact
     // Module execution is admitted. The existing typed dependency graph
     // nevertheless proves independent cycles among current authored root
