@@ -1,3 +1,4 @@
+import { moduleLanguageDocumentationAuthority } from "./moduleLanguageAuthority";
 import type { CadElement, ElementId } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import {
@@ -149,10 +150,11 @@ export const createDslHoverQueryView = (
       ? { from: occurrence.from, to: occurrence.to } : null);
   }
   const documentation = new Map<string, ReturnType<typeof moduleDocumentationForHoverOccurrence>>();
+  const documentationAuthority=compiled?moduleLanguageDocumentationAuthority(compiled):undefined;
   if (compiled) for (const occurrence of index?.occurrences ?? []) {
     if (occurrence.identity.kind !== "module" || occurrence.identity.target.kind !== "moduleExportSlot") continue;
     const key = dslSemanticIdentityKey(occurrence.identity);
-    if (!documentation.has(key)) documentation.set(key, moduleDocumentationForHoverOccurrence(source, compiled, occurrence));
+    if (!documentation.has(key)) documentation.set(key, moduleDocumentationForHoverOccurrence(source, compiled, occurrence,documentationAuthority));
   }
   const prepared = {
     normalizedSource: source,

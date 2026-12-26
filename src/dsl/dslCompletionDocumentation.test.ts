@@ -109,3 +109,25 @@ describe("DSL completion Module documentation metadata", () => {
     expect(result?.candidates.some((entry) => entry.documentation) ?? false).toBe(false);
   });
 });
+
+it("#3054 documents compatible whole-record and geometry-collection candidates by exact public slot",()=>{
+ const source=[
+  "nui 1","record Pair(x:number)","record Other(x:number)",
+  "module Make() {"," const R:Pair=Pair(x:1)"," const Wrong:Other=Other(x:2)",
+  " point A=coordinate(x:0,y:0)"," const Points:point[]=[A]",
+  " export {"," /// @en"," /// Pair value"," RecordValue:R,"," /// @en"," /// Array value"," Pins:Points,",
+  " Wrong:Wrong"," }","}","instance I=Make()",
+  "const copy: Pair = I.RecordValue","const points: point[] = I.Pins"
+ ].join("\n");
+ const {compiled,snapshot}=semanticFor(source);
+ expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ for(const [marker,member,kind,doc] of [
+  ["const copy: Pair = I.","RecordValue","record","Pair value"],
+  ["const points: point[] = I.","Pins","binding","Array value"]
+ ] as const){
+  const start=source.indexOf(marker)+marker.length;
+  const result=queryDslCompletion({source:{normalizedSource:source,sourceRevision:snapshot.sourceRevision},position:start,semantic:snapshot});
+  expect(result?.candidates.map(c=>c.label),member).toEqual([member]);
+  expect(result?.candidates[0]).toMatchObject({kind,documentation:{variants:[{locale:"en",markdown:doc}]}});
+ }
+});

@@ -12,9 +12,12 @@ export const sourceLanguageQueryAuthority = (
   const isCurrent=()=>!token?.isCancellationRequested&&!document.isClosed&&
     document.version===version&&document.uri.toString()===uri&&document.getText()===rawSource&&
     session.getSourceRevision()===source.sourceRevision&&session.getSource()===rawSource;
-  const matches=(snapshot:{sourceDocumentUri:string;documentVersion?:number;sourceText:string;sourceRevision:SourceSnapshot["sourceRevision"]}|null|undefined)=>
+  // Publication follows the captured current graph lifecycle, without
+  // rereading saved dependency bytes for ordinary language help.
+  const graphIsCurrent=(snapshot:{isCurrentGraph?:()=>boolean}|null|undefined)=>snapshot?.isCurrentGraph?.()!==false;
+  const matches=(snapshot:{sourceDocumentUri:string;documentVersion?:number;sourceText:string;sourceRevision:SourceSnapshot["sourceRevision"];isCurrentGraph?:()=>boolean}|null|undefined)=>
     !!snapshot&&snapshot.sourceDocumentUri===uri&&
     (snapshot.documentVersion===undefined||snapshot.documentVersion===version)&&
-    snapshot.sourceText===source.normalizedSource&&snapshot.sourceRevision===source.sourceRevision;
-  return {isCurrent,matches};
+    snapshot.sourceText===source.normalizedSource&&snapshot.sourceRevision===source.sourceRevision&&graphIsCurrent(snapshot);
+  return {isCurrent,matches,graphIsCurrent};
 };

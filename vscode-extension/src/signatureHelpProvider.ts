@@ -151,10 +151,11 @@ export const createNuiSignatureHelpProvider = (
 
     const multiDocument = activeVscodeMultiDocumentHost();
     if (!multiDocument) return provideFor(source);
-    return multiDocument.languageSemanticSnapshotFor(document).then((snapshot) =>
-      snapshot && authority.matches(snapshot)
-        ? provideFor({ normalizedSource: snapshot.sourceText, sourceRevision: snapshot.sourceRevision }, snapshot)
-        : provideFor(source)
-    );
+    return multiDocument.languageSemanticSnapshotFor(document).then(snapshot=>{
+      if(!authority.isCurrent()||!authority.graphIsCurrent(snapshot))return undefined;
+      return snapshot&&authority.matches(snapshot)
+        ? provideFor({normalizedSource:snapshot.sourceText,sourceRevision:snapshot.sourceRevision},snapshot)
+        : provideFor(source);
+    });
   }
 });
