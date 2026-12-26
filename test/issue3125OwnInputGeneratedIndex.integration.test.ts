@@ -1,6 +1,6 @@
 import {dirname,join} from "node:path";
 import {fileURLToPath} from "node:url";
-import {afterAll,beforeAll,describe,expect,it} from "vitest";
+import {afterAll,beforeAll,describe,expect,inject,it} from "vitest";
 import {compileDslDocument,createModuleRuntimeContext} from "@nuinuicad/nui-language";
 import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost} from "@nuinuicad/nui-language/workspace";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
@@ -9,7 +9,11 @@ import { createRustStdioParityClient,fixtureFromSource,optionsFor } from "./eval
 const repoRoot=join(dirname(fileURLToPath(import.meta.url)),"..");
 describe("#3125 typed own/other construction input used in generated geometry index",()=>{
  let rust:ReturnType<typeof createRustStdioParityClient>;
- beforeAll(()=>{rust=createRustStdioParityClient(repoRoot)},120000);afterAll(()=>rust?.dispose());
+ beforeAll(()=>{
+  const prebuiltBinaryPath=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof prebuiltBinaryPath!=="string"||!prebuiltBinaryPath)throw new Error("missing immutable Rust stdio");
+  rust=createRustStdioParityClient(repoRoot,{prebuiltBinaryPath});
+ },120000);afterAll(()=>rust?.dispose());
  for(const scope of ["root","module","example"] as const)for(const [x,index,y] of [
   ["0","Result#input#x+1",11],
   ["1","Result#input#x",11],
