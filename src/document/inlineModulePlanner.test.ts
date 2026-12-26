@@ -550,6 +550,26 @@ describe("planInlineModule Checkpoint 1", () => {
     }
   });
 
+  it.each([[false,undefined],[true,undefined],[false,true],[true,true]] as const)("#2983 preserves two separately owned match initializer slots through Inline (default=%s,authored=%s)", (defaulted, authored) => {
+    const expr = "match Input {none=>0 some Item=>Item+1}";
+    const source = defaulted
+      ? ["nui 1", `module Match(Input:number?=2,x:number=${expr},y:number=${expr}) {`, "point P=coordinate(x:x,y:y)", "}", "instance One=Match()"].join("\n")
+      : ["nui 1", "const Input:number?=2", "module Match(x:number,y:number) {", "point P=coordinate(x:x,y:y)", "}", `instance One=Match(x:${expr},y:${expr})`].join("\n");
+    const { compiled, result } = plan(source,["One"],{},authored);
+    expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
+    if (result.status !== "planned") return;
+    const edited=compileCurrent(applyLineSplices(source,result.splices),"inline-match-initializer",authored);
+    for(const current of [compiled,edited]){
+      if(!isLastGoodDslDocument(current))throw new Error("expected valid initializer");
+      const {elements,evaluationLimitIndex}=current.document;
+      const options=buildEvaluationOptions({compiledDocument:current,evaluationLimitIndex});
+      for(const value of [evaluateElements(elements,options),evaluationPayloadToResult(evaluateWithProvidedRust(elements,options))]){
+        expect(value.errors).toEqual([]);
+        expect(value.computedGeometry.get(elements.find(row=>row.name==="P")!.id)).toMatchObject({kind:"point",x:3,y:3});
+      }
+    }
+  });
+
   it("preserves optional geometry member access through inline expansion", () => {
     const source = [
       "nui 1",

@@ -1847,11 +1847,14 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (!site.referenceSpans.some(row => row.start === span.start && row.end === span.end)) site.referenceSpans.push(span);
     return true;
   };
+  const collectScalarMatchBindings = (statementIndex:number, expression:Pick<ModuleScalarExpressionSemantic,"sourceOptionalMatchBindings">|null|undefined) => {
+    for(const site of expression?.sourceOptionalMatchBindings??[])collectMatch(statementIndex,site);
+  };
   const addSpecialScalarOccurrences = (
     statementIndex: number,
     expression: Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames" | "references" | "sourceOptionalMatchBindings"> | null | undefined
   ) => {
-    for(const site of expression?.sourceOptionalMatchBindings??[])collectMatch(statementIndex,site);
+    collectScalarMatchBindings(statementIndex,expression);
     for (const reference of expression?.references ?? []) {
       if (reference.target?.kind === "valueForBinder" && reference.resolution === "resolved") {
         readValueMatchSite(reference.target.binderId, reference.nameSpan);
@@ -2339,6 +2342,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     addQualifiedPathOccurrences(compiled, add, statementIndex, site.reference.nameSpan, finalTarget);
   }
   for (const definition of analysis.definitions) {
+    for (const parameter of definition.parameters) collectScalarMatchBindings(definition.statementIndex, parameter.defaultExpression);
     for (const carry of definition.immutableCarries ?? []) {
       for (const [statementIndex, expression] of [[carry.statementIndex,carry.initializer],[carry.nextStatementIndex,carry.next]] as const) {
         if(!expression)continue;
@@ -2417,6 +2421,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
     for (const binding of instance.parameterBindings) {
       const value = binding.value;
+      if (binding.argumentIndex !== null && value?.kind === "scalar") collectScalarMatchBindings(instance.statementIndex, value.expression);
       if (value?.kind === "instanceView" && binding.argumentSpan) {
         addProvenFinalPathToken(instance.statementIndex, binding.argumentSpan,
           { kind: "moduleInstance", statementId: value.instanceStatementId });
