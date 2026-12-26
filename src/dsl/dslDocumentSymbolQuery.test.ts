@@ -58,9 +58,9 @@ describe("DSL document symbol query", () => {
 
     const symbols = symbolsFor(source);
 
-    expect(symbolNamed(symbols, "fixed")).toMatchObject({ kind: "constant", detail: "" });
-    expect(symbolNamed(symbols, "changing")).toMatchObject({ kind: "constant", detail: "" });
-    expect(symbolNamed(symbols, "Seam")).toMatchObject({ kind: "struct", detail: "" });
+    expect(symbolNamed(symbols, "fixed")).toMatchObject({ kind: "constant", detail: "const" });
+    expect(symbolNamed(symbols, "changing")).toMatchObject({ kind: "constant", detail: "const" });
+    expect(symbolNamed(symbols, "Seam")).toMatchObject({ kind: "struct", detail: "style" });
     expect(symbolNamed(symbols, "A")).toMatchObject({ kind: "property", detail: "point [Seam, Cutting]" });
     expect(symbolNamed(symbols, "AB")).toMatchObject({ kind: "field", detail: "line [Seam]" });
     expect(symbolNamed(symbols, "Curve")).toMatchObject({ kind: "field", detail: "curve" });
@@ -146,7 +146,7 @@ describe("DSL document symbol query", () => {
 
     const symbols = symbolsFor(source);
     expect(symbols.some((symbol) => symbol.name === "for Print")).toBe(false);
-    expect(symbolNamed(symbols, "for i")).toMatchObject({ kind: "namespace", detail: "" });
+    expect(symbolNamed(symbols, "for i")).toMatchObject({ kind: "namespace", detail: "for" });
   });
 
   it("builds module, group, for, and conditional branch hierarchy from enclosing metadata", () => {
