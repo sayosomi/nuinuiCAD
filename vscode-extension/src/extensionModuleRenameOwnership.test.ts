@@ -840,3 +840,43 @@ it.each(["root","example"] as const)("#3174 next Record field retains definition
  const edits=[occurrence("root.nui",root,"const chosen","chosen","Selected"),occurrence("root.nui",root,"x:chosen.x","chosen","Selected"),occurrence("root.nui",root,"total+chosen.x","chosen","Selected")];
  await rename({"root.nui":root,"lib.nui":library},edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
 },30000);
+
+it.each(["root","module","example","saved-inner","saved-outer"] as const)("#3155 registered Record collection constructor lexical binder (%s)",async scope=>{
+  const saved=scope.startsWith("saved-");
+  const record="record Pack(xs:number[],value:number)";
+  const body=["const N:number=90","const K:number?=7",
+    "const A:Pack[]=[Pack(xs:[N+3,1],value:2)]",
+    "const B:Pack[]=match K {none=>A some N=>[Pack(xs:[N,N+1],value:N)]}",
+    "point Marker=coordinate(x:B[0].value,y:B[0].xs[1])"];
+  const lib=saved?["nui 1",record,"export module Pattern(){",...body,"export {Marker}","}"].join("\n"):library;
+  const root=saved?["nui 1",'import "./lib.nui" as lib',"instance One=lib::Pattern()","instance Two=lib::Pattern()"].join("\n"):
+    ["nui 1",record,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()","instance Two=Pattern()"]:[])])].join("\n");
+  const owner=saved?"lib.nui":"root.nui",text=saved?lib:root,texts={"root.nui":root,"lib.nui":lib};
+  const inner=[occurrence(owner,text,"some N","N","Selected"),occurrence(owner,text,"xs:[N,N+1]","N","Selected"),occurrence(owner,text,"N+1","N","Selected"),occurrence(owner,text,"value:N","N","Selected")];
+  const outer=[occurrence(owner,text,"const N:number","N","Outside"),occurrence(owner,text,"N+3","N","Outside")];
+  if(scope!=="saved-outer")await rename(texts,inner,inner,undefined,{requestedName:"Selected",selected:inner,undoRedo:!saved});
+  if(scope!=="saved-inner")await rename(texts,outer,outer,undefined,{requestedName:"Outside",selected:outer,undoRedo:!saved});
+},30000);
+
+it.each(["root","module","example","saved"] as const)("#3155 registered array-valued match binder constructor ownership (%s)",async scope=>{
+  const record="record Pack(xs:number[],value:number)";
+  const body=["const N:number[]=[90,91]","const K:number[]?=[7,8]","const A:Pack[]=[Pack(xs:[2,3],value:3)]",
+    "const B:Pack[]=match K {none=>A some N=>[Pack(xs:N,value:N[0]+N.length)]}",
+    "point Marker=coordinate(x:B[0].value,y:B[0].xs[1])"];
+  const lib=scope==="saved"?["nui 1",record,"export module Pattern(){",...body,"export {Marker}","}"].join("\n"):library;
+  const root=scope==="saved"?["nui 1",'import "./lib.nui" as lib',"instance One=lib::Pattern()","instance Two=lib::Pattern()"].join("\n"):
+    ["nui 1",record,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+  const owner=scope==="saved"?"lib.nui":"root.nui",text=scope==="saved"?lib:root,texts={"root.nui":root,"lib.nui":lib};
+  const edits=[occurrence(owner,text,"some N","N","Selected"),occurrence(owner,text,"xs:N","N","Selected"),occurrence(owner,text,"N[0]","N","Selected"),occurrence(owner,text,"N.length","N","Selected")];
+  await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:scope!=="saved"});
+},30000);
+
+it.each(["root","module","example"] as const)("#3163 registered saved external optional Record alias binder (%s)",async scope=>{
+ const lib="nui 1\nexport record P(v:number)\nexport module Anchor(){\npoint A=coordinate(x:0,y:0)\nexport {A}\n}";
+ const body=["const Item:l::P[]=[l::P(v:90)]","const A:l::P[]=[l::P(v:3)]","const B:l::P[]=[l::P(v:11)]","const K:l::P[]?=if(true){B}",
+  "const C:l::P[]=match K {none=>A some Item=>Item}","point Marker=coordinate(x:C[0].v,y:0)"];
+ const root=["nui 1",'import "./lib.nui" as l',"instance Dep=l::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()","instance Two=Pattern()"]:[])])].join("\n");
+ const text=root,texts={"root.nui":root,"lib.nui":lib};
+ const edits=[occurrence("root.nui",text,"some Item","Item","Selected"),occurrence("root.nui",text,"=>Item","Item","Selected")];
+ await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);
