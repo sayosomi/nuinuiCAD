@@ -6,7 +6,7 @@
 
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
 import type { DslSpan } from "./dslTypes";
-import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
+import { isWholeScalarReferenceOperand, scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
 import type { ScalarType } from "../scalars/types";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, nominalRecordTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
@@ -111,8 +111,8 @@ export const typedDeclarationInitializerCompletionContext = (
   const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, span, declaredType, authoredGeometry);
   if (!positionContext) return null;
   return { declaredType, positionContext,
-    ...(isDslOptionalValueType(statement.valueType) && declaredType.kind === "string" && positionContext.kind === "operand" &&
-      logicalText.slice(span.start, positionContext.from).trim() === "" ? { optionalInitializerStart: true as const } : {})
+    ...(isDslOptionalValueType(statement.valueType) && positionContext.kind === "operand" &&
+      isWholeScalarReferenceOperand(logicalText,span,pos) ? { optionalInitializerStart: true as const } : {})
   };
 };
 

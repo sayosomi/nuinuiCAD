@@ -19,13 +19,13 @@ import { BUILTIN_CONSTANT_DEFINITIONS } from "./builtinConstants";
 import { BUILTIN_FUNCTION_DEFINITIONS, type BuiltinFunctionName } from "./builtinFunctions";
 import type { ScalarExpressionToken } from "./expressionTokenizer";
 import type { ScalarSpan } from "./literalScanner";
-import { isScalarExpressionTypeAssignable, isScalarTypeAssignable } from "./scalarAssignability";
-import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
+import { isScalarCompletionBindingAssignable, isScalarExpressionTypeAssignable, isScalarTypeAssignable } from "./scalarAssignability";
+import { scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "./scalarExpressionPositionClassifier";
 import { isChoiceScalarType, type ScalarExpressionType, type ScalarType } from "./types";
 
 export type ScalarValueCandidate = { readonly label: string };
-export type ScalarBindingCandidate = { readonly name: string; readonly bindingId: BindingId; readonly type: ScalarType | null };
+export type ScalarBindingCandidate = { readonly name: string; readonly bindingId: BindingId; readonly type: ScalarExpressionType | null };
 
 /** boolean literal candidates first (declared value order matches source authoring convention elsewhere: true before false). */
 export const scalarLiteralCandidates = (type: ScalarType): readonly ScalarValueCandidate[] => {
@@ -135,6 +135,7 @@ export type TypedBindingReferenceCandidatesInput = {
   liveVisibleBindings?: readonly Binding[];
   /** Caller decides exact-match vs. property-capability subset assignability. */
   accepts: (type: ScalarType | null) => boolean;
+  acceptsExpressionType?: (type: ScalarExpressionType | null) => boolean;
 };
 
 /**
@@ -148,8 +149,8 @@ export const typedBindingReferenceCandidates = (input: TypedBindingReferenceCand
   for (const binding of visible) {
     if (input.site && binding.statementIndex === input.site.statementIndex && binding.effectiveScopeId === input.site.scopeId) continue;
     if (input.entriesById.get(binding.id)?.status.kind === "invalid") continue;
-    const type = declaredOrImplicitType(binding);
-    if (!input.accepts(type)) continue;
+    const type = scalarExpressionTypeOfDslValueType(binding.declaredType) ?? declaredOrImplicitType(binding);
+    if (input.acceptsExpressionType ? !input.acceptsExpressionType(type) : !input.accepts(scalarTypeOfDslValueType(type))) continue;
     candidates.push({ name: binding.name, bindingId: binding.id, type });
   }
   return candidates;
@@ -187,6 +188,7 @@ export type ScalarExpressionCandidatesDeps = {
    * and template holes.
    */
   includeOperators: boolean;
+  expectedBindingType?: ScalarExpressionType;
 };
 
 /**
@@ -233,12 +235,14 @@ export const scalarExpressionCandidates = (
 
   {
     const accepts = (type: ScalarType | null): boolean => type !== null && isScalarTypeAssignable(type, expectedType);
+    const expressionExpectedType = context.requiresOptionalBinding ? {kind:"optional" as const,valueType:expectedType} : deps.expectedBindingType ?? expectedType;
     for (const reference of typedBindingReferenceCandidates({
       catalog: deps.catalog,
       entriesById: deps.entriesById,
       site: deps.site,
       liveVisibleBindings: deps.liveVisibleBindings,
-      accepts
+      accepts,
+      acceptsExpressionType: type => isScalarCompletionBindingAssignable(type, expressionExpectedType, context.requiresOptionalBinding)
     })) {
       candidates.push({ kind: "reference", name: reference.name, bindingId: reference.bindingId });
     }

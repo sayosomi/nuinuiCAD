@@ -266,6 +266,26 @@ export const scalarOperandWordEndingAt = (text: string, pos: number, boundarySta
   return null;
 };
 
+/** Optional assignment applies to a whole reference operand, not a bare
+ * name that is only the first operand of a larger expression. The same word
+ * scanner proves the suffix as well as the prefix. */
+export const isWholeScalarReferenceOperand = (text: string, span: ScalarSpan, position: number): boolean => {
+  const trimmedEnd = span.start + text.slice(span.start, span.end).trimEnd().length;
+  if (!text.slice(span.start, trimmedEnd).trim()) return true;
+  const word = scalarOperandWordEndingAt(text, trimmedEnd, span.start);
+  return word?.kind === "reference" && word.from <= position && position <= word.to &&
+    text.slice(span.start, word.from).trim() === "";
+};
+
+/** The existing coalesce operator requires an optional left operand. */
+export const isScalarReferenceCoalesceLeft = (text: string, span: ScalarSpan, position: number): boolean => {
+  const {tokens,error}=tokenizeScalarExpression(text,span);
+  if(error||tokens.length<2)return false;
+  const [head,next]=tokens;
+  return head.kind==="reference" && head.span.start<=position && position<=head.span.end &&
+    next.kind==="operator" && next.value==="??";
+};
+
 /**
  * Shared operand/operator completion position, produced by each context
  * detector (declaration initializer / template hole / scalar property) && consumed
@@ -281,6 +301,7 @@ export type ScalarExpressionCompletionContext =
       /** An `@choice` token is already in progress: only typed choice literals apply. */
       literalOnly: boolean;
       expectedType: ScalarType | null;
+      requiresOptionalBinding?: true;
       /** The builtin signature expects a geometry endpoint reference at this positional argument. */
       expectedGeometryEndpoint?: true;
       expectedGeometryType?: "point" | "line" | "path";
@@ -339,6 +360,7 @@ export const scalarExpressionCompletionContextAt = (
     from: wordMatch ? wordMatch.from : pos,
     to: pos,
     literalOnly: wordMatch?.kind === "choiceLiteral",
+    ...(rootType && isScalarReferenceCoalesceLeft(text,span,pos) ? {requiresOptionalBinding:true as const} : {}),
     ...(classification.precedingToken
       ? builtinArgumentCompletionExpectationAt(tokens, classification.precedingToken, rootType)
       : { expectedType: rootType })

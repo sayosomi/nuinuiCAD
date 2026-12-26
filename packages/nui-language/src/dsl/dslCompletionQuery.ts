@@ -96,7 +96,7 @@ import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
 import {
   type ScalarExpressionCompletionContext
 } from "../scalars/scalarExpressionPositionClassifier";
-import type { ScalarType } from "../scalars/types";
+import type { ScalarExpressionType, ScalarType } from "../scalars/types";
 import {
   numericGeometryPropertiesForStaticTarget,
   sourceNumericGeometryPropertySelectors,
@@ -1377,7 +1377,7 @@ const scalarCandidatesAt = (
       return uniqueCandidates([...scalars, ...geometry, ...moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, null)]);
     }
     const candidates = bindingDeps
-      ? scalarExpressionCandidates(positionContext, bindingDeps).map(scalarCandidate)
+      ? scalarExpressionCandidates(positionContext, {...bindingDeps, ...(context.kind === "typedInitializer" && context.optionalInitializerStart ? {expectedBindingType:{kind:"optional" as const,valueType:context.declaredType}} : {})}).map(scalarCandidate)
       : scalarFallbackCandidates(positionContext);
     const binderCandidate = geometryValueForBinderCandidate(compiled, position, statementIndex);
     const withBinder = binderCandidate && !candidates.some((candidate) => candidate.kind === "binding" && candidate.label === binderCandidate.label)
@@ -1405,13 +1405,14 @@ const scalarCandidatesAt = (
   if (context.kind === "typedInitializer" || context.kind === "conditionExpression") {
     const candidates = candidatesForPosition(context.positionContext);
     return context.kind === "typedInitializer" && context.optionalInitializerStart
-      ? uniqueCandidates([...candidates, ...scalarFunctionCandidates({ kind: "optional", valueType: { kind: "string" } }).map(scalarCandidate)])
+      ? uniqueCandidates([...candidates, ...scalarFunctionCandidates({ kind: "optional", valueType: context.declaredType }).map(scalarCandidate)])
       : candidates;
   }
   if (context.kind === "propertyScalarValue") {
     if (context.propertyContext.kind === "expression") return candidatesForPosition(context.propertyContext.positionContext);
     if (context.propertyContext.kind === "booleanLiteral") {
       return [
+        ...(bindingDeps ? typedBindingReferenceCandidates({...bindingDeps,accepts:type=>type?.kind==="boolean"}).map(candidate=>({kind:"binding" as const,label:candidate.name,identity:candidate.bindingId})) : []),
         ...scalarFunctionCandidates({ kind: "boolean" }).map(scalarCandidate),
         ...scalarLiteralCandidates({ kind: "boolean" }).map((candidate) => ({ kind: "literal" as const, label: candidate.label }))
       ];
@@ -1572,7 +1573,9 @@ const moduleBodyReferenceCandidates = (
   exact: boolean,
   statementIndex: number,
   expectedType: ScalarType | null,
-  expectedGeometryInterfaceType?: "point" | "line" | "path"
+  expectedGeometryInterfaceType?: "point" | "line" | "path",
+  expectedScalarExpressionType?: ScalarExpressionType,
+  requiresOptionalBinding?: true
 ) => {
   if (!compiled || !semantic || !exact || !compiled.moduleSemanticAnalysis) return [];
   return moduleCompletionCandidates({
@@ -1583,6 +1586,8 @@ const moduleBodyReferenceCandidates = (
     logicalCursorPosition: input.localPosition,
     liveStatementText: input.lineText,
     expectedScalarType: expectedType,
+    ...(expectedScalarExpressionType ? {expectedScalarExpressionType} : {}),
+    ...(requiresOptionalBinding ? {requiresOptionalBinding} : {}),
     ...(expectedGeometryInterfaceType ? { expectedGeometryInterfaceType } : {}),
     ...(statementIndex >= 0 ? { statementIndex } : {}),
   }).map(moduleCandidate);
@@ -2509,12 +2514,12 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       : positionContext?[positionContext]:[];
     const moduleOperandRequests=moduleOperandContexts.length||context.kind==="templateHole"
       ? moduleOperandContexts.flatMap(site=>site.kind==="operand"&&!site.expectedGeometryType&&!site.expectedGeometryEndpoint
-        ?[{expectedType:site.expectedType,literalOnly:site.literalOnly}]:[])
-      :[{expectedType:expected,literalOnly:false}];
+        ?[{expectedType:site.expectedType,literalOnly:site.literalOnly,requiresOptionalBinding:site.requiresOptionalBinding}]:[])
+      :[{expectedType:expected,literalOnly:false,requiresOptionalBinding:undefined}];
     candidates=uniqueCandidates([
       ...candidates,
-      ...moduleOperandRequests.flatMap(({expectedType,literalOnly})=>
-        moduleBodyReferenceCandidates(input,position,semantic,compiled,exact,statementIndex,expectedType)
+      ...moduleOperandRequests.flatMap(({expectedType,literalOnly,requiresOptionalBinding})=>
+        moduleBodyReferenceCandidates(input,position,semantic,compiled,exact,statementIndex,expectedType,undefined,requiresOptionalBinding&&expectedType ? {kind:"optional",valueType:expectedType} : context.kind === "typedInitializer" && context.optionalInitializerStart ? {kind:"optional",valueType:context.declaredType} : undefined,requiresOptionalBinding)
           .filter(candidate=>!literalOnly||candidate.kind==="literal")
       )
     ]);

@@ -61,3 +61,23 @@ it("#3058 registered scalar completion rejects held stale graph, edit and docume
   releaseClose();expect(await pendingClosed).toEqual([]);oldClose.mockRestore();expect(next.getText()).toBe(nextText);
  }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
 },30000);
+
+it("#3058 registered optional scalar insertion preserves exact token and nested required argument compatibility",async()=>{
+ const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3058-optional-")),path=join(folder,"root.nui");
+ const raw=["nui 1","const Maybe:number?=none","const Other:number=2","const Target:number?=Other","module M(width:number?) {","const Local:number=2",'text T=label(text:"${round(Local)}",anchor:none,size:1)',"}","instance I=M()"].join("\r\n");
+ await writeFile(path,raw);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
+ try{
+  const native=doc as unknown as vscode.TextDocument,provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
+  const definitions=mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider,token={isCancellationRequested:false} as vscode.CancellationToken;
+  const complete=async(pos:number)=>{const result=await provider.provideCompletionItems(native,doc.positionAt(pos) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);return Array.isArray(result)?result:result?.items??[];};
+  const pos=raw.indexOf("Other",raw.indexOf("const Target"));
+  const rows=await complete(pos+2),item=rows.find(row=>row.label==="Maybe")!;
+  expect(item).toBeDefined();const range=item.range as vscode.Range;
+  expect(doc.offsetAt(range.start)).toBe(pos);expect(doc.offsetAt(range.end)).toBe(pos+5);
+  const nested=await complete(raw.indexOf("round(Local)")+8);
+  expect(nested.map(row=>row.label)).toContain("Local");expect(nested.map(row=>row.label)).not.toContain("width");
+  const edited=raw.slice(0,pos)+String(item.insertText)+raw.slice(pos+5);
+  expect(edited).toBe(raw.slice(0,pos)+"Maybe"+raw.slice(pos+5));doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
+  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(pos+2) as vscode.Position,token) as vscode.DefinitionLink[];const decl=edited.indexOf("Maybe");expect(links?.[0]?.targetSelectionRange).toMatchObject({start:doc.positionAt(decl),end:doc.positionAt(decl+5)});},{timeout:10000});
+ }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
+},20000);
