@@ -3245,6 +3245,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         })
       };
     }
+    // Every geometry occurrence uses the ordinary typed numeric-expression
+    // authority, regardless of which grammar projected the receiver/index.
+    const analyzeGeometryIndex=(raw:string,indexSpan:DslSpan)=>analyzeExpression(
+      statementIndex,ownerIndex,raw,indexSpan,{kind:"number"},
+      options.scalarResolver??(reference=>resolveIndexedScalar(statementIndex,ownerIndex,[],reference)),
+      options.bareScalarResolver,
+      options.geometryPropertyResolver??(reference=>resolveGeometryProperty(statementIndex,ownerIndex,reference)),
+      reference=>resolveGeometry(statementIndex,ownerIndex,reference.name,reference.span,reference.expectedGeometryType,{
+        expectedInterfaceType:reference.expectedGeometryType,scalarMatchBinders:reference.scalarMatchBinders,
+        scalarResolver:options.scalarResolver,bareScalarResolver:options.bareScalarResolver,
+        geometryPropertyResolver:options.geometryPropertyResolver,
+        role:reference.expectedGeometryType==="point"?"pointReference":"lineReference"
+      })
+    );
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const statement = statements[statementIndex];
     const requiresTypedPresentEndpoint = options.requirePresentTypedSource === true ||
@@ -3462,17 +3476,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : expected === "point" ? elementType === "point" : isModuleGeometryInterfaceAssignable(elementType, expectedInterfaceType));
       const indexSource = logicalSource ?? trimmed;
       const indexSpan = node.index.span;
-      const indexSemantic = analyzeExpression(
-        statementIndex,
-        ownerIndex,
-        indexSource.slice(indexSpan.start, indexSpan.end),
-        indexSpan,
-        { kind: "number" },
-      options.scalarResolver ?? ((reference) => resolveSourceScalar(statementIndex, ownerIndex, reference.name, ownerIndex, reference.span)),
-        options.bareScalarResolver,
-        options.geometryPropertyResolver,
-        undefined
-      );
+      const indexSemantic=analyzeGeometryIndex(indexSource.slice(indexSpan.start,indexSpan.end),indexSpan);
       if (!indexSemantic || indexSemantic.type?.kind !== "number") {
         const diagnosticSpan = logicalSource
           ? indexSpan
@@ -4500,19 +4504,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const indexSpan = reference.occurrenceIndexRange
         ? { start: semanticSpan.start + reference.occurrenceIndexRange.start, end: semanticSpan.start + reference.occurrenceIndexRange.end }
         : null;
-      const indexSemantic = reference.occurrenceIndex && indexSpan
-        ? analyzeExpression(
-            statementIndex,
-            ownerIndex,
-            reference.occurrenceIndex,
-            indexSpan,
-            { kind: "number" },
-            options.scalarResolver ?? ((candidate) => resolveSourceScalar(statementIndex, ownerIndex, candidate.name, ownerIndex, candidate.span)),
-            options.bareScalarResolver,
-            options.geometryPropertyResolver,
-            undefined
-          )
-        : null;
+      const indexSemantic=reference.occurrenceIndex&&indexSpan?analyzeGeometryIndex(reference.occurrenceIndex,indexSpan):null;
       if (reference.occurrenceIndex && (!indexSemantic || indexSemantic.type?.kind !== "number")) {
         addLocal(statementIndex, issue(
           "module-collection-index-type",

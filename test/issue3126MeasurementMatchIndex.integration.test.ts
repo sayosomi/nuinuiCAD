@@ -67,5 +67,23 @@ describe("#3126 measurement geometry argument uses typed optional match index",(
    expect(payload.errors.length).toBeGreaterThan(0);expect(payload.computedGeometry.filter(row=>row.kind==="point"&&row.y===20)).toEqual([]);
   }
  },60000);
+ for(const scope of ["root","module","example"] as const)for(const [expr,expected] of [
+ ["lineAngle(Lines[match B {none=>0 some N=>N}]#start,Axis#start)",45],
+ ["pathDistance(point2:Marks[match B {none=>0 some N=>N}],path:Axis,point1:Start)",2],
+ ["lineDistance(Above,Horizontal[match B {none=>0 some N=>N}])",2],
+ ["match B {none=>0 some Outer=>distance(Start,Marks[Outer])}",2],
+ ["distance(Start,Marks[match B {none=>0 some Outer=>distance(Start,Marks[Outer])}])",2],
+ ["distance(Start,Marks[match B {none=>0 some Outer=>Marks[Outer]#x}])",2],
+ ["distance(Start,Marks[match B {none=>0 some Outer=>Above#x+1}])",2],
+ ["distance(Start,Marks[if (true) { Above#x+1 } else { 0 }])",2],
+ ["Marks[match B {none=>0 some Outer=>Above#x+1}]#x",2],
+ ["Marks[match B {none=>0 some Outer=>Marks[Outer]#x}]#x",2],
+ ] as const)it(scope+" "+expr,async()=>{
+ const body=["const B:number?=2","point Start=coordinate(x:0,y:0)","point End=coordinate(x:3,y:0)","point Above=coordinate(x:1,y:4)","line Axis=segment(start:(0,0),end:(4,0))","for i in range(min:0,max:4,step:1){","point Marks=coordinate(x:i,y:0)","line Lines=segment(start:(0,0),end:(2,i))","line Horizontal=segment(start:(0,i),end:(4,i))","}", "point Result=coordinate(x:"+expr+",y:20)"];
+ const source=["nui 1",...(scope==="root"?body:scope==="module"?["module M(){",...body,"}","instance I=M()"]:["example {",...body,"}"])].join("\n");
+ const f=fixtureFromSource(source,true,true),opts=optionsFor(f);
+ expect(f.compiled!.doc.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===20?[row.x]:[])).toEqual([expected]);}
+ },60000);
 
 });
