@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDslSnapshot } from "../index";
+import { allConstructionSpecs, parseDslSnapshot } from "../index";
 import { queryDslDocumentSymbols } from "./dslDocumentSymbolQuery";
 
 const snapshotFor = (normalizedSource: string, sourceRevision = 7) => ({
@@ -248,4 +248,28 @@ it("#2990 parsed statement-kind census and every displayed detail cover modern a
     "E — extract","E/Part — path","T — transformCopy","T/Part — path"
   ]);
   expect(flatten(legacy.symbols)).toEqual(["G — group","G/P — point","Ink — style"]);
+});
+
+it("#2990 canonical construction categories each have an independent visibility/identity classification",()=>{
+  const examples:Record<import("./dslConstructions").DslConstructionCategory,{source:string;details:string[];reason?:string}>={
+    point:{source:"point P=coordinate(x:0,y:0)",details:["point"]},
+    line:{source:"line L=segment(start:(0,0),end:(1,1))",details:["line"]},
+    curve:{source:"curve C=bezier(start:(0,0),end:(1,1))",details:["curve"]},
+    arc:{source:"arc A=arc(center:(0,0),radius:1,start:0,end:90)",details:["arc"]},
+    text:{source:'text T=label(text:"X",anchor:(0,0))',details:["text"]},
+    image:{source:'image I=image(source:"x.png",origin:(0,0))',details:["image"]},
+    path:{source:"path P=from(source:Rail)",details:[],reason:"maintain current path-category declaration visibility; generated path members have authored heads"},
+    group:{source:"group G=[Rail]",details:["group (geometry set)"]},
+    if:{source:"if (true) {\n} else {\n}",details:["if"]},
+    for:{source:"for i in range(min:0,max:1,step:1) {\n}",details:["for"]},
+    transformation:{source:"move Rail(from:(0,0),to:(1,1))",details:[],reason:"no independent declaration"},
+    mutation:{source:"edge(end1:Rail#end,end2:Rail#start)",details:[],reason:"retired bare mutation schema, not independent declaration"}
+  };
+  expect([...new Set(allConstructionSpecs().map(spec=>spec.category))].sort()).toEqual(Object.keys(examples).sort());
+  for(const [key,row] of Object.entries(examples)){
+    const source=snapshotFor("nui 1\n"+row.source),parsed=parseDslSnapshot(source,true,true);
+    const actual=queryDslDocumentSymbols({source,statements:parsed.statements,sourceMap:parsed.sourceMap});
+    expect(actual.map(symbol=>symbol.detail),key).toEqual(row.details);
+    if(!row.details.length)expect(row.reason,key).toBeTruthy();
+  }
 });

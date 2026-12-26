@@ -69,14 +69,12 @@ const drawableSymbolKindOf = (statement: Extract<DslStatement,{kind:"element"}>)
 };
 
 const statementSymbolRoleOf = (statement: DslStatement): Exclude<StatementSymbolRole,"element"|"generatedHead"> => {
-  const role=statementSymbolRoles[statement.kind];
   if(statement.kind==="extract")return statement.declaration;
   if(statement.kind==="element"){
     if(statement.type==="conditionalGroup"||statement.type==="forGroup")return statement.type;
     return statement.name&&drawableSymbolKindOf(statement) ? "leaf" : "hidden";
   }
-  // The two dynamic roles above are narrowed by the discriminated union.
-  return role as Exclude<StatementSymbolRole,"element"|"generatedHead">;
+  return statementSymbolRoles[statement.kind];
 };
 
 const isExactCurrentRange = (
