@@ -1305,3 +1305,36 @@ it.each(["const","text","drawable"] as const)("#3120 refuses every spelling edit
     }
   }
 });
+
+it.each([[true,true],[true,false],[false,true],[false,false]] as const)("#3149 condition-selected Record field contents spelling (absolute=%s, dynamic=%s)",(absolute,dynamic)=>{
+  const prefix=absolute?"::":"";
+  const {source,compiled}=fixture(["record Row(xs:number[])","const first:Row[]=[Row(xs:[7,8]),Row(xs:[9,10])]","const second:Row[]=[Row(xs:[11,12])]",
+    "const rows:Row[]=if(true){first}else{second}","const outer:number=1","const inner:number=0",
+    `point Result=coordinate(x: ${prefix}rows[${dynamic?prefix+"outer":"1"}].xs[${prefix}inner],y:100)`].join("\n"));
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  for(const name of dynamic?["rows","outer","inner"]:["rows","inner"]){
+    const token=prefix+name,from=source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source,compiled,from+1)[absolute?"shorten":"expand"]).toEqual({
+      from,to:from+token.length,expectedText:token,newText:absolute?name:"::"+name
+    });
+  }
+});
+
+
+it("#3149 conditional roster must be complete and ordered for every spelling operation",()=>{
+  const {source,compiled}=fixture(["record Row(xs:number[])","const first:Row[]=[Row(xs:[7,8]),Row(xs:[9,10])]","const second:Row[]=[Row(xs:[11,12])]",
+    "const rows:Row[]=if(true){first}else{second}","const outer:number=1","const inner:number=0",
+    "point Result=coordinate(x: ::rows[::outer].xs[::inner],y:100)"].join("\n"));
+  for(const mode of ["reverse","duplicate","truncate"] as const){
+    const bad={...compiled,materializedNumericBindings:compiled.materializedNumericBindings!.map(entry=>{
+      const expression=entry.binding.typedExpression;
+      if(entry.binding.parameterKey!=="x"||expression?.kind!=="collectionIndex"||!expression.collectionSelection)return entry;
+      const ids=expression.collectionSelection.candidateValueIds;
+      return {...entry,binding:{...entry.binding,typedExpression:{...expression,collectionSelection:{...expression.collectionSelection,
+        candidateValueIds:mode==="reverse"?[...ids].reverse():mode==="duplicate"?[ids[0]!,ids[0]!]:ids.slice(0,1)}}}};
+    })};
+    for(const token of ["::rows","::outer","::inner"]){
+      expect(queryDslReferenceSpellingEdits(source,bad,source.normalizedSource.lastIndexOf(token)+1)).toEqual({});
+    }
+  }
+});
