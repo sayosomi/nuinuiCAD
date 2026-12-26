@@ -229,3 +229,18 @@ it("#3055 property name, namespace name, generated body, nongeometry and stale r
  expect(queryDslGeometryHoverTarget({...state,source:{...state.source,sourceRevision:8},position:at+1})).toBeNull();
  expect(queryDslGeometryHoverTarget({...state,source:{...state.source,normalizedSource:raw.replace("Rail","Other")},position:at+1})).toBeNull();
 });
+
+it("#3055 rooted array candidates preserve member type and whole-array mode",()=>{
+ const prefix=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:3,y:0)","line Rail=segment(start:A,end:B)","curve Curve=bezier(start:A,end:B,startLength:2,endLength:2)","const LineSet:line[]=[Rail]","namespace Inner {","line Rail=segment(start:(20,0),end:(23,0))"].join("\n");
+ for(const [statement,token,expected,rejected] of [
+  ["const Result:line[]=[::]","::","::Rail","::Curve"],
+  ["const Result:path[]=[::]","::","::Curve","::A"],
+  ["const Result:line[]=::","::","::LineSet","::Rail"]
+ ] as const){
+  const raw=prefix+"\n"+statement+"\n}",state=compile(raw);
+  const result=queryDslCompletion({...state,position:raw.lastIndexOf(token)+token.length,stagedAuthoredReferenceRoles:true});
+  const labels=result?.candidates.map(row=>row.sourceText??row.label)??[];
+  expect(labels,JSON.stringify(result)).toContain(expected);
+  expect(labels).not.toContain(rejected);
+ }
+});
