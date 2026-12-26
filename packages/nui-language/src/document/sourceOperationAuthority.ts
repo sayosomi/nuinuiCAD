@@ -1,3 +1,4 @@
+import { sameAuthoredDiagnosticFact } from "../dsl/dslDiagnosticFactIdentity";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import type { DslDiagnostic, DslStatement } from "../dsl/dslTypes";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
@@ -75,12 +76,12 @@ export const sourceDiagnosticGraphRootDiagnostics = (context:ModuleRuntimeContex
     const {range}=item.location,source=exact.document.source.normalizedSource;
     if(range.from<0||range.to<=range.from||range.to>source.length)continue;
     const current=exact.document===root;
-    if(current&&(item.authoredDiagnostic&&diagnostics.includes(item.authoredDiagnostic)||
-       diagnostics.some(diagnostic=>diagnostic.code===item.code&&diagnostic.message===item.message)))continue;
+    if(current&&item.authoredDiagnostic&&diagnostics.includes(item.authoredDiagnostic))continue;
     const prefix=source.slice(0,range.from),line=prefix.split("\n").length,column=range.from-prefix.lastIndexOf("\n");
-    diagnostics.push({severity:"error",code:item.code,message:item.message,line,column,location:item.location,
+    const projected:DslDiagnostic={severity:"error",code:item.code,message:item.message,line,column,location:item.location,
       exactSpanOnly:true,...(current&&root.source.kind==="root-current"?{physicalSpan:{sourceRevision:root.source.sourceRevision,segments:[range]}}:{}),
-      ...(item.presentation?{presentation:item.presentation}:{})});
+      ...(item.presentation?{presentation:item.presentation}:{})};
+    if(!diagnostics.some(existing=>sameAuthoredDiagnosticFact(existing,projected)))diagnostics.push(projected);
   }
   // The binding and numeric compiler ordinarily publishes these exact
   // source diagnostics. That path cannot be admitted for this invalid
@@ -90,9 +91,6 @@ export const sourceDiagnosticGraphRootDiagnostics = (context:ModuleRuntimeContex
     if(exact.status!=="ready")continue;
     const doc=exact.document,source=doc.source;
     const sourceRevision=source.kind==="root-current"?source.sourceRevision:0;
-    const matches=(a:DslDiagnostic,b:DslDiagnostic)=>a.code===b.code&&a.message===b.message&&
-      JSON.stringify(a.physicalSpan?.segments)===JSON.stringify(b.physicalSpan?.segments)&&
-      (a.location&&b.location?sameDocumentSourceIdentity(a.location.source,b.location.source)&&equalRange(a.location.range,b.location.range):!a.location&&!b.location);
     for(const receipts of [doc.moduleSemanticAnalysis.rootScalarSourceReferenceDiagnostics,doc.moduleSemanticAnalysis.rootScalarSourceCheckedDiagnostics]){
       for(const [id,rows] of receipts??[]){
         for(const row of rows){
@@ -104,7 +102,7 @@ export const sourceDiagnosticGraphRootDiagnostics = (context:ModuleRuntimeContex
             !doc.statements[index]||!ownsRange({normalizedSource:source.normalizedSource,sourceRevision},doc.statements[index]!,range))continue;
           const projected=doc===root?row:{...row,physicalSpan:undefined,relatedInformation:undefined,exactSpanOnly:true as const,
             location:{source:doc.sourceIdentity,range}};
-          if(!diagnostics.some(existing=>matches(existing,projected)))diagnostics.push(projected);
+          if(!diagnostics.some(existing=>sameAuthoredDiagnosticFact(existing,projected)))diagnostics.push(projected);
         }
       }
     }

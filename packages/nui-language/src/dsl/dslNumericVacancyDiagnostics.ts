@@ -1,3 +1,4 @@
+import { sameAuthoredDiagnosticFact } from "./dslDiagnosticFactIdentity";
 import { compileSourceSemanticDiagnosticWitness } from "../document/sourceSemanticRenameCandidate";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslDiagnostic, ParseDslResult } from "./dslTypes";
@@ -105,8 +106,7 @@ export const numericVacancySourceDiagnostics=(
       statementIndex:owner.index,code:issue.code,message:issue.message,presentation:issue.presentation,
       expectedType:issue.expectedType,actualType:issue.actualType,exactSpanOnly:true,
       physicalSpan,sourceRevision:authored.sourceRevision,...(relatedInformation?.length?{relatedInformation}:{})};
-    const same=diagnostics.some(previous=>previous.code===diagnostic.code&&
-      JSON.stringify(previous.physicalSpan)===JSON.stringify(diagnostic.physicalSpan));
+    const same=diagnostics.some(previous=>sameAuthoredDiagnosticFact(previous,diagnostic));
     if(!same)diagnostics.push(diagnostic);
   }
   return diagnostics;
