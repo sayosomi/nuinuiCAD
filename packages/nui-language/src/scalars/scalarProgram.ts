@@ -254,6 +254,8 @@ export const remapTypedExpressionSourceOrders = (
           ? { ...target, targetSourceOrder: target.targetSourceOrder >= 0 ? sourceOrderFor(target.targetSourceOrder) : target.targetSourceOrder }
           : target?.kind === "recordField"
             ? { ...target, targetSourceOrder: target.targetSourceOrder >= 0 ? sourceOrderFor(target.targetSourceOrder) : target.targetSourceOrder }
+            : target?.kind === "geometryPresence"
+              ? { ...target, target: remapGeometryTarget(target.target)! }
             : target?.kind === "geometryProperty"
               ? {
                   ...target,

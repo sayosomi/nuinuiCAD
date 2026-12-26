@@ -71,6 +71,8 @@ export interface TypedScalarReferenceNode {
   /** Present only for a whole optional collection used as a match scrutinee.
    * The evaluator consumes the collection's optional length as the match
    * presence signal; the collection itself remains in the collection path. */
+  readonly optionalGeometryMatch?: ScalarExpressionResolvedGeometryTarget | null;
+  readonly optionalGeometryMatchExplicitNone?: true;
   readonly optionalCollectionMatch?: {
     readonly collectionValueId: string;
     readonly collectionLength: number | null;
@@ -190,6 +192,14 @@ export type ScalarExpressionResolvedGeometryTarget = {
   readonly stagePath?: readonly string[];
 };
 
+export type ScalarExpressionResolvedOptionalGeometryMatch = {
+  readonly kind: "resolvedOptionalGeometryMatch";
+  readonly type: DslOptionalValueType;
+  readonly target: ScalarExpressionResolvedGeometryTarget | null;
+  readonly explicitNone?: true;
+};
+export type ScalarExpressionResolvedOptionalMatch = ScalarExpressionResolvedOptionalCollectionMatch | ScalarExpressionResolvedOptionalGeometryMatch;
+
 export type ScalarExpressionResolvedReference =
   | {
       readonly kind: "resolvedType";
@@ -200,7 +210,7 @@ export type ScalarExpressionResolvedReference =
       readonly kind: "resolvedGeometry";
       readonly target: ScalarExpressionResolvedGeometryTarget | null;
     }
-  | ScalarExpressionResolvedOptionalCollectionMatch
+  | ScalarExpressionResolvedOptionalMatch
   | ScalarExpressionResolvedCollectionIndex;
 
 /** Compiler/frontend-resolved metadata for a scalar geometry-property read.
@@ -274,6 +284,11 @@ export type ScalarExpressionResolvedGeometryProperty = {
 /** Compiler-resolved target for a general optional member read. Runtime code
  * consumes only these stable identities; it never re-resolves source names. */
 export type ScalarExpressionResolvedOptionalMemberTarget =
+  | {
+      /** Compiler-owned optional match discriminator, not an authored property. */
+      readonly kind: "geometryPresence";
+      readonly target: ScalarExpressionResolvedGeometryTarget;
+    }
   | {
       readonly kind: "collectionLength";
       readonly collectionValueId: string;

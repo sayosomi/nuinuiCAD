@@ -351,6 +351,7 @@ export const analyzeModuleBody = ({
         if (expression.elseBranch) addGeometryValueExpressionSites(bodySemantic, expression.elseBranch, `${prefix}:else`);
         return;
       case "match":
+        if (expression.geometryScrutinee) addGeometry(bodySemantic, `${prefix}:scrutinee`, expression.geometryScrutinee.span, expression.geometryScrutinee);
         if (expression.scrutinee) addScalar(bodySemantic, `${prefix}:scrutinee`, expression.scrutinee.ast.span, expression.scrutinee);
         expression.arms.forEach((arm) => {
           if (arm.expression) addGeometryValueExpressionSites(bodySemantic, arm.expression, `${prefix}:case:${arm.label}`);

@@ -27,7 +27,6 @@ import type { TextTemplateAst } from "./textTemplate";
 import { inheritedCallLocalArgument } from "./typedExpressionAst";
 import type {
   ScalarExpressionResolvedGeometryTarget,
-  TypedBuiltinArgument,
   TypedScalarExpression
 } from "./typedExpressionAst";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramRecordField } from "./scalarProgram";
@@ -705,8 +704,7 @@ const geometryScalarDependencyKind=(dependency:Extract<GeometryValueProgramDepen
  * schedule evidence. A coalesce site is structural, not a text/name lookup. */
 export const geometryValueControllerId=(occurrence:GeometryValueOccurrence,node:GeometryValueProgramNode,path:readonly string[]):string|undefined=>{
   const root=`geometry-value:${geometryValueOccurrenceKey(occurrence)}`;
-  return node.kind==="if"?`${root}:if:${node.condition.span.start}`:node.kind==="match"?`${root}:match:${node.scrutinee.span.start}`:
-    node.kind==="coalesce"?`${root}:coalesce:${JSON.stringify(path)}`:undefined;
+  return node.kind==="if"||node.kind==="match"||node.kind==="coalesce" ? `${root}:controller:${JSON.stringify(path)}` : undefined;
 };
 
 export const geometryValueProgramDependencies = (
@@ -776,6 +774,7 @@ export const geometryValueProgramDependencies = (
       for (const arm of node.arms) construction(arm.expression, [...guards, {
         controllerId,
         branch: `match:${arm.label}`,
+        ...(arm.label==="some"&&arm.binderId?{controllerBinderId:arm.binderId}:{}),
         ...(selected === undefined
           ? { controllerExpression: node.scrutinee }
           : { staticSelection: arm.label === selected ? "selected" as const : "unselected" as const })
@@ -1135,15 +1134,16 @@ const geometryInputTargetsInCollectionNode = (
   return dependencies;
 };
 
-type GeometryMeasurementArgument = {
-  argument: Exclude<TypedBuiltinArgument, { kind: "scalar" }>;
+type GeometryReferenceRead = {
+  target: ScalarExpressionResolvedGeometryTarget | null;
+  kind: "measurement" | "presence";
   guards: readonly TypedDependencyActivationGuard[];
 };
 
 // Keep the resolved operand identity and the selected scalar-expression path
 // together. Geometry prerequisites obey the same lazy activation as scalar reads.
-const geometryMeasurementArgumentsIn = (expression: TypedScalarExpression): GeometryMeasurementArgument[] => {
-  const result: GeometryMeasurementArgument[] = [];
+const geometryReferenceReadsIn = (expression: TypedScalarExpression): GeometryReferenceRead[] => {
+  const result: GeometryReferenceRead[] = [];
   const visit = (node: TypedScalarExpression, guards: readonly TypedDependencyActivationGuard[] = []): void => {
     if (node.kind === "unary") visit(node.operand, guards);
     else if (node.kind === "binary") {
@@ -1165,15 +1165,20 @@ const geometryMeasurementArgumentsIn = (expression: TypedScalarExpression): Geom
     else if (node.kind === "geometryProperty") {
       const argument = node.geometryCollectionPropertyArgument;
       if (argument?.target?.kind === "geometryCollectionIndex") {
-        result.push({ argument, guards });
+        result.push({ target: argument.target, kind: "measurement", guards });
         if (argument.target.index) visit(argument.target.index, guards);
       }
+    }
+    else if (node.kind === "optionalMember" && node.target?.kind === "geometryPresence") {
+      const target = node.target.target;
+      result.push({ target, kind: "presence", guards });
+      if ((target.kind === "geometryCollectionIndex" || target.kind === "forGroupOccurrence") && target.index) visit(target.index, guards);
     }
     else if (node.kind === "call") {
       node.args.forEach((argument) => {
         if (argument.kind === "scalar") visit(argument.expression, guards);
         else {
-          result.push({ argument, guards });
+          result.push({ target: argument.target, kind: "measurement", guards });
           const target = argument.target;
           if ((target?.kind === "geometryCollectionIndex" || target?.kind === "forGroupOccurrence") && target.index) visit(target.index, guards);
         }
@@ -1205,8 +1210,8 @@ const geometryMeasurementArgumentsIn = (expression: TypedScalarExpression): Geom
  * guarded or non-drawable measurement cannot use that binding path. */
 export const eagerRecipeMeasurementDependencies = (expression: TypedScalarExpression) => {
   const dependencies: { ownerId: ElementId; stagePath: readonly string[] }[] = [];
-  for (const { argument, guards } of geometryMeasurementArgumentsIn(expression)) {
-    const target = argument.target;
+  for (const { target, guards, kind } of geometryReferenceReadsIn(expression)) {
+    if (kind !== "measurement") return undefined;
     if (guards.length || !target || (target.kind && target.kind !== "drawable") || !target.stagePath?.length) return undefined;
     dependencies.push({ ownerId: target.statementId, stagePath: target.stagePath });
   }
@@ -1368,6 +1373,7 @@ export type TypedDependencyControllerCandidate = {
   expression?: TypedScalarExpression;
   branches: readonly string[];
   prerequisiteEndpointIds: readonly string[];
+  lexicalGuards?: readonly TypedDependencyActivationGuard[];
 };
 
 /**
@@ -1387,6 +1393,7 @@ export const typedDependencyControllerCandidates = (
     expression?: TypedScalarExpression;
     branches: Set<string>;
     prerequisites: Set<string>;
+    lexicalGuards?: readonly TypedDependencyActivationGuard[];
   }>();
   const controllerPrerequisites = new Map<string, TypedDependencyEdge[]>();
   for (const edge of graph.edges) {
@@ -1407,7 +1414,8 @@ export const typedDependencyControllerCandidates = (
         kind,
         ...(guard.controllerExpression ? { expression: guard.controllerExpression } : {}),
         branches: new Set<string>(),
-        prerequisites: new Set<string>()
+        prerequisites: new Set<string>(),
+        ...(prefix.some(item=>item.controllerBinderId) ? {lexicalGuards:prefix} : {})
       };
       // Module atomicity forwards the producer's activation onto downstream
       // consumers. Those consumers do not own the controller: adding their
@@ -1430,7 +1438,8 @@ export const typedDependencyControllerCandidates = (
     kind: candidate.kind,
     ...(candidate.expression ? { expression: candidate.expression } : {}),
     branches: [...candidate.branches],
-    prerequisiteEndpointIds: [...candidate.prerequisites]
+    prerequisiteEndpointIds: [...candidate.prerequisites],
+    ...(candidate.lexicalGuards ? {lexicalGuards:candidate.lexicalGuards} : {})
   }));
 };
 
@@ -1818,8 +1827,7 @@ export const buildTypedDependencyGraph = ({
     for (const reference of geometryPropertiesIn(expression)) {
       if (reference.elementId) dependencyIds.add(reference.elementId);
     }
-    for (const { argument } of geometryMeasurementArgumentsIn(expression)) {
-      const target = argument.target;
+    for (const { target } of geometryReferenceReadsIn(expression)) {
       if (target?.kind === undefined || target?.kind === "drawable") {
         if (target) dependencyIds.add(target.statementId);
       } else if (target.kind === "forGroupOccurrence") dependencyIds.add(target.templateElementId);
@@ -1994,6 +2002,9 @@ export const buildTypedDependencyGraph = ({
       entry.runtimeElementId === snapshot.instanceId
     )?.runtimeIdentity?.path ?? [];
     for (const entry of geometryValueProgram ?? []) {
+      // Inline operands belong to the selected consumer, not to the Module's
+      // eagerly completed snapshot (there may be no reached lexical frame).
+      if (entry.inlineCaptureBindingIds !== undefined) continue;
       if (entry.occurrence.instancePath.length < instancePath.length ||
         !instancePath.every((part, index) => entry.occurrence.instancePath[index] === part)) continue;
       const geometryValue: TypedDependencyEndpoint = {
@@ -2551,9 +2562,9 @@ export const buildTypedDependencyGraph = ({
       }
       if (reference.forGroupOccurrenceIndex) addScalarProgramDependencies(from, reference.forGroupOccurrenceIndex, mergedGuards, occurrenceNamespace, ignoredBindingIds);
     }
-    for (const { argument, guards: argumentGuards } of geometryMeasurementArgumentsIn(expression)) {
-      if (argument.target) {
-        addResolvedGeometryTargetDependency(from, argument.target, [...guards, ...argumentGuards], occurrenceNamespace, ignoredBindingIds);
+    for (const { target, guards: argumentGuards } of geometryReferenceReadsIn(expression)) {
+      if (target) {
+        addResolvedGeometryTargetDependency(from, target, [...guards, ...argumentGuards], occurrenceNamespace, ignoredBindingIds);
       }
     }
   };
@@ -2886,8 +2897,8 @@ export const buildTypedDependencyGraph = ({
   }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
-    for (const { argument, guards } of geometryMeasurementArgumentsIn(statement.declaration.initializer)) {
-      if (argument.target) addResolvedGeometryTargetDependency(from, argument.target, guards);
+    for (const { target, guards } of geometryReferenceReadsIn(statement.declaration.initializer)) {
+      if (target) addResolvedGeometryTargetDependency(from, target, guards);
     }
   }
   const materializedModuleElementIds = new Set(moduleMaterialization?.executionStatements.flatMap(entry =>
@@ -2895,8 +2906,8 @@ export const buildTypedDependencyGraph = ({
   for (const { elementId, source, namespace } of numericOccurrences.values()) {
     if (!source.typedExpression) continue;
     const from = elementEndpoint(elementsById, elementId, elementStatementIndex.get(elementId) ?? 0);
-    for (const { argument, guards } of geometryMeasurementArgumentsIn(source.typedExpression)) {
-      if (argument.target) addResolvedGeometryTargetDependency(from, argument.target, guards, namespace);
+    for (const { target, guards } of geometryReferenceReadsIn(source.typedExpression)) {
+      if (target) addResolvedGeometryTargetDependency(from, target, guards, namespace);
     }
     const owner = elementsById.get(elementId);
     const parent = owner?.parentGroupId && elementsById.get(owner.parentGroupId);
@@ -2911,11 +2922,10 @@ export const buildTypedDependencyGraph = ({
         const guards = [...(activation?.guards ?? []), ...(property.activation?.guards ?? [])];
         addGeometryValueDependency(from, property.geometryValueOccurrence, property.span, guards, namespace, "geometry-property");
       }
-      const operands = geometryMeasurementArgumentsIn(member);
-      if (operands.some(({ argument }) =>
-        argument.target?.kind === "geometryValue" && argument.target.occurrence.instancePath.length === 0)) {
-        for (const { argument, guards } of operands) {
-          const target = argument.target;
+      const operands = geometryReferenceReadsIn(member);
+      if (operands.some(({ target }) =>
+        target?.kind === "geometryValue" && target.occurrence.instancePath.length === 0)) {
+        for (const { target, guards } of operands) {
           if (!target || !(target.kind === undefined || target.kind === "drawable" ||
               target.kind === "geometryValue" && target.occurrence.instancePath.length === 0)) continue;
           addResolvedGeometryTargetDependency(from, target, [...(activation?.guards ?? []), ...guards], namespace);
@@ -2931,8 +2941,8 @@ export const buildTypedDependencyGraph = ({
     const from = elementEndpoint(elementsById, elementId, statementIndex);
     for (const segment of template.segments) {
       if (segment.kind !== "hole" || segment.holeKind === "numeric") continue;
-      for (const { argument, guards } of geometryMeasurementArgumentsIn(segment.expression)) {
-        if (argument.target) addResolvedGeometryTargetDependency(from, argument.target, guards, key);
+      for (const { target, guards } of geometryReferenceReadsIn(segment.expression)) {
+        if (target) addResolvedGeometryTargetDependency(from, target, guards, key);
       }
     }
   }
