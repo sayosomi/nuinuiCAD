@@ -49,7 +49,8 @@ import {
   resolveSourcePublicStyleColorConst,
   resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
-  sourceNamespaceScopeIdForDeclaration, lexicalReferencePathToDeclaration, sourceNamedScopePath, sourceAbsoluteRootScope
+  sourceNamespaceScopeIdForDeclaration, lexicalReferencePathToDeclaration, sourceNamedScopePath, sourceAbsoluteRootScope,
+  type SourceLexicalDeclaration, type SourceLexicalNamespaceIndex, type ResolveSourceLexicalPathOptions
 } from "./sourceLexicalNamespaceIndex";
 import {
   moduleCompletionCandidates,
@@ -479,16 +480,37 @@ const scalarFallbackCandidates = (context: ScalarExpressionCompletionContext): D
   ];
 };
 
+const exactDefinitionRootPath = (
+  compiled: CompiledDslDocument, namespace: SourceLexicalNamespaceIndex,
+  statementIndex: number, declaration: SourceLexicalDeclaration,
+  root: string, options: ResolveSourceLexicalPathOptions = {}
+): DslReferencePath | null => {
+  const suffix = sourceNamedScopePath(compiled.statements, namespace, declaration.scopeId, root, false);
+  if (!suffix) return null;
+  const path = { absolute: true, segments: [...suffix, declaration.name] };
+  const lookup = resolveSourceLexicalPath(namespace, statementIndex, path, options);
+  return lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId ? path : null;
+};
+
 const sourceGeometryDeclarations = (
   compiled: CompiledDslDocument,
   statementIndex: number,
-  kind: DslGeometryReferenceKind
+  kind: DslGeometryReferenceKind,
+  definitionRoot=false
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || statementIndex < 0) return [];
+  const root=definitionRoot?sourceAbsoluteRootScope(namespace,statementIndex):null;
+  if(definitionRoot&&!root)return [];
   const candidates: DslCompletionCandidate[] = [];
   for (const declaration of namespace.allDeclarations) {
     if (declaration.kind !== "geometry" || declaration.statementIndex===statementIndex) continue;
+    if(root){
+      const path=exactDefinitionRootPath(compiled,namespace,statementIndex,declaration,root);
+      if(!path)continue;
+      candidates.push(...sourceGeometryCandidatesForDeclaration(formatDslReferencePath(path),declaration.statementId,declaration.statement,kind));
+      continue;
+    }
     if (namespace.namespaceTransition) {
       const proof = lexicalReferencePathToDeclaration(namespace, statementIndex, declaration.statementId);
       if (!proof) continue;
@@ -2510,7 +2532,16 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     const root=sourceAbsoluteRootScope(namespace,statementIndex);
     const owner=root?namespace.scopeIndex.scopes.get(root):undefined;
     const ownerStatement=owner?.openingStatementIndex===null||owner?.openingStatementIndex===undefined?undefined:compiled.statements[owner.openingStatementIndex];
-    const rooted:DslCompletionCandidate[]=[];
+    // Explicit :: is not the same visibility operation as a bare name:
+    // the shadowed definition-root declaration may be missing from the
+    // existing relative candidates. Enumerate the same typed owners with
+    // the exact absolute lexical proof, rather than re-labeling bare results.
+    const geometryKind=context.kind==="parameter"?dslGeometryReferenceKindForParameter(context.parameter)
+      :context.kind==="geometryValueInitializer"?context.declaredType:null;
+    const rooted:DslCompletionCandidate[]=geometryKind?sourceGeometryDeclarations(compiled,statementIndex,geometryKind,true).map(candidate=>{
+      const text=stagedAuthoredReferenceRoles&&geometryKind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
+      return {...candidate,label:text,sourceText:text};
+    }):[];
     for(const candidate of candidates){
       if(!root||!candidate.identity)continue;
       const sourceText=candidate.sourceText??candidate.label;
@@ -2520,12 +2551,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const suffix=sourceText.slice(ref.pathRange.end);
       const declaration=namespace.allDeclarations.find(row=>[row.statementId,`statement:${row.statementId}`,`binding:${row.statementId}`].includes(candidate.identity!));
       if(declaration){
-        const path=sourceNamedScopePath(compiled.statements,namespace,declaration.scopeId,root,false);
-        if(!path)continue;
-        const absolute={absolute:true,segments:[...path,declaration.name]};
-        const lookup=resolveSourceLexicalPath(namespace,statementIndex,absolute,
+        if(candidate.kind==="geometry"&&declaration.statementIndex===statementIndex)continue;
+        const absolute=exactDefinitionRootPath(compiled,namespace,statementIndex,declaration,root,
           candidate.kind==="layer"?{terminalNamespace:"layer"}:candidate.kind==="style"?{terminalNamespace:"style"}:{});
-        if(lookup.kind!=="resolved"||lookup.declaration.statementId!==declaration.statementId)continue;
+        if(!absolute)continue;
         const text=formatDslReferencePath(absolute)+suffix;
         rooted.push({...candidate,label:text,sourceText:text});
       } else if(ownerStatement?.kind==="moduleDefinition"&&owner?.kind==="module"&&
@@ -2542,7 +2571,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         rooted.push({...candidate,label:text,sourceText:text});
       }
     }
-    candidates=rooted;
+    candidates=uniqueCandidates(rooted);
     const selector=parseDslSourceReferenceAt(input.lineText,logicalRange.from,input.lineText.length,{rolePostfix:true,allowIncompleteProperty:true});
     if(selector.kind==="valid")logicalRange.to=Math.max(logicalRange.to,selector.reference.pathRange.end);
   }

@@ -12394,7 +12394,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["local", "identity", "imported", "hidden-first", "reference", "fallback", "fatal-rust", "partial"] as const)("#1917 renders accepted Canvas completion through registered Hover (%s)", async mode => {
+  it.each(["local", "identity", "imported", "hidden-first", "reference", "fallback", "fatal-rust", "partial", "completion"] as const)("#1917 renders accepted Canvas completion through registered Hover (%s)", async mode => {
     const imported = mode === "imported" || mode === "partial";
     const hasImport = imported || mode === "identity";
     const hiddenFirst = mode === "hidden-first";
@@ -12415,6 +12415,7 @@ describe("VS Code production document lifecycle", () => {
       ...(imported ? ["instance I = lib::Marker()"] : []),
       ...(!scalarFailure && mode !== "imported" ? [`point P = coordinate(x: ${x}, y: ${y})`] : []),
       "point O = coordinate(x: 0, y: 0)",
+      ...(mode==="completion"?["namespace Choice {","point Target = coordinate(x: 6, y: 8)","}"]:[]),
       `line OP = segment(start: O, end: ${mode === "imported" ? "I.Tip" : "P"})`,
       ...((mode === "local" || mode === "identity") ?
         ["line Seam = offset(sources: [OP], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)"] : []),
@@ -12552,6 +12553,46 @@ describe("VS Code production document lifecycle", () => {
       expect(rustRequests.mock.calls.length).toBe(requestCount);
       expect(inbound).toContainEqual(expect.objectContaining({ type: "canvasHoverPublication", status: "requalified" }));
 
+      if (mode === "completion") {
+        const old=original.replace("end: P)","end: Choice::Ta)");
+        const token={isCancellationRequested:false} as vscode.CancellationToken;
+        document.setSourceText(old);document.version++;document.isDirty=true;
+        await act(async()=>{emitDocumentChange(document);});
+        // The old accepted 5 mm frame cannot answer the new edit.
+        expect(JSON.stringify(await hover())??"").not.toMatch(/5(?:\.0+)? mm/);
+        const provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
+        const native=document as unknown as vscode.TextDocument;
+        const offset=old.indexOf("Choice::Ta)")+"Choice::Ta".length;
+        const items=await vi.waitFor(async()=>{
+          const offered=await provider.provideCompletionItems(native,document.positionAt(offset) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);
+          const rows=Array.isArray(offered)?offered:offered?.items??[];
+          const item=rows.find(row=>row.label==="Target"||row.label==="Choice::Target");
+          expect(item).toBeDefined();return item!;
+        },{timeout:10000});
+        const range=items.range as vscode.Range;
+        const edited=old.slice(0,document.offsetAt(range.start))+String(items.insertText)+old.slice(document.offsetAt(range.end));
+        expect(edited).toBe(original.replace("end: P)","end: Choice::Target)"));
+        document.setSourceText(edited);document.version++;
+        await act(async()=>{emitDocumentChange(document);});
+        expect((JSON.stringify(await hover())??"")).not.toMatch(/5(?:\.0+)? mm/);
+        await vi.waitFor(async()=>expect(JSON.stringify(await hover())).toMatch(/10(?:\.0+)? mm/),{timeout:10000});
+        const from=edited.indexOf("Choice::Target")+"Choice::".length;
+        const reference=await registered!.provideHover(native,document.positionAt(from+1) as vscode.Position,token);
+        expect(reference?.range).toMatchObject({start:document.positionAt(from),end:document.positionAt(from+6)});
+        expect(JSON.stringify(reference?.contents)).toContain("Target");
+        expect(JSON.stringify(reference?.contents).replaceAll(String.fromCharCode(92),"")).toContain("(6, 8)");
+        const requests=rustRequests.mock.calls.length;
+        const count=()=>{
+          const previous=edited;
+          expect(document.getText()).toBe(previous);
+          expect(rustRequests.mock.calls.length).toBe(requests);
+        };
+        await registered!.provideHover(native,document.positionAt(from+1) as vscode.Position,token);
+        await registered!.provideHover(native,document.positionAt(from+1) as vscode.Position,{isCancellationRequested:true} as vscode.CancellationToken);
+        count();
+        expect(errors).toEqual([]);
+        return;
+      }
       if (mode === "partial") {
         const dependent = JSON.stringify(await hover("Dependent"))?.replaceAll(String.fromCharCode(92), "");
         expect(dependent).toContain("128.06 mm");
