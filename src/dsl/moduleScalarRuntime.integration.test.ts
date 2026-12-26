@@ -5588,7 +5588,7 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
     }
     const indexedFieldContents = compiled.scalarProgram?.statements.flatMap((statement) => {
       const initializer = statement.declaration.initializer;
-      return initializer.kind === "collectionIndex" && initializer.collectionValueId?.startsWith("record-field-contents:")
+      return initializer.kind === "collectionIndex" && (initializer.collectionValueId?.startsWith("record-field-contents:") || initializer.collectionSelection)
         ? [initializer]
         : [];
     }) ?? [];
@@ -5597,13 +5597,16 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
     expect(literalFieldIndexes.map((initializer) => (initializer.index.kind === "numberLiteral" ? initializer.index.value : null)))
       .toEqual([0, 1, 0, 1, 0, 1, 0, 1]);
     for (const initializer of indexedFieldContents) {
-      expect(collectionById.has(initializer.collectionValueId!)).toBe(true);
-      expect(initializer.collectionValueId).toMatch(/^record-field-contents:/);
+      const ids=initializer.collectionSelection?.candidateValueIds??[initializer.collectionValueId!];
+      expect(ids.length).toBeGreaterThan(0);
+      for(const id of ids){expect(collectionById.has(id)).toBe(true);expect(id).toMatch(/^record-field-contents:/);}
     }
     const dynamicFieldIndexes = indexedFieldContents.filter((initializer) => initializer.index.kind !== "numberLiteral");
     expect(dynamicFieldIndexes).toHaveLength(2);
     for (const initializer of dynamicFieldIndexes) {
-      expect(collectionById.get(initializer.collectionValueId!)).toMatchObject({ kind: "if" });
+      expect(initializer.collectionValueId).toBeNull();
+      expect(initializer.collectionSelection?.index).toMatchObject({kind:"reference"});
+      expect(initializer.collectionSelection?.candidateValueIds).toHaveLength(3);
     }
     const fieldLengthProducerFor = (name: string) => {
       const binding = compiled.bindingAnalysis!.catalog.bindings.find((candidate) =>

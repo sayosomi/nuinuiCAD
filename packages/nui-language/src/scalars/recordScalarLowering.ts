@@ -290,6 +290,28 @@ export const recordFieldContentsCollectionValueIdFor = (
   fieldPath.map((field) => [field.recordStatementId, field.fieldIndex])
 ])}`;
 
+export const mappedRecordMemberValueIdFor = (collectionValueId: string, index: number): string =>
+  recordValueCollectionIdFor([collectionValueId, String(index)], collectionValueId);
+export const indexedRecordFieldContentsCollectionValueIdFor = (
+  collectionValueId: string,
+  index: number,
+  fieldPath: readonly RecordFieldIdentity[]
+) => recordFieldContentsCollectionValueIdFor(
+  mappedRecordMemberValueIdFor(collectionValueId, index),
+  fieldPath
+);
+export const recordFieldContentsIdForOrdinal = (
+  record: {collectionValueId:string;members?:readonly {statementId:string}[] | null},
+  index: number,
+  fieldPath: readonly RecordFieldIdentity[],
+  scopedValueId: (valueId: string) => string
+): string => {
+  const listedRecord = record.members?.[index];
+  return listedRecord
+    ? recordFieldContentsCollectionValueIdFor(scopedValueId(recordValueCollectionIdFor([], listedRecord.statementId)), fieldPath)
+    : indexedRecordFieldContentsCollectionValueIdFor(scopedValueId(record.collectionValueId), index, fieldPath);
+};
+
 export const recordFieldContentsCollectionIdentityFor = (valueId: string): { recordCollectionValueId: string; fieldPath: RecordFieldIdentity[] } | null => {
   if (!valueId.startsWith("record-field-contents:")) return null;
   try {

@@ -6,7 +6,7 @@ import type { ScalarProgramCollection } from "../scalars/scalarProgram";
 import type { DslArraySemanticValue, GeometryArraySemanticValue } from "./geometryArraySemantics";
 import { dslRequiredValueTypeOf } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
-import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordFieldContentsCollectionIdentityFor, recordFieldContentsCollectionValueIdFor, recordScalarBindingIdForPath, recordValueCollectionIdentityFor, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
+import { recordComputedReceiverKeyFor, recordDefaultKeyFor, recordFieldCollectionValueIdFor, recordFieldContentsCollectionValueIdFor, recordFieldContentsIdForOrdinal, recordScalarBindingIdForPath, recordValueCollectionIdFor } from "../scalars/recordScalarLowering";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ScalarExpressionAst, ScalarReferenceNode } from "../scalars/expressionAst";
@@ -1269,12 +1269,11 @@ const indexedRecordFieldSpellingAt = (
   const token = local(property.span);
   const actual = findTypedSpellingNode(ast, token, (node): node is TypedScalarCollectionIndexNode =>
     node.kind === "collectionIndex" && sameSpan(node.nameSpan, token));
-  if (!actual || !actual.node.collectionValueId || actual.node.index.type?.kind !== "number") return null;
-  const projection = collections.get(actual.node.collectionValueId);
-  if (!projection) return null;
+  if (!actual || actual.node.index.type?.kind !== "number") return null;
+  const projection = actual.node.collectionValueId ? collections.get(actual.node.collectionValueId) : undefined;
   if (!hit.indexedContents) {
     const projectedId = recordFieldCollectionValueIdFor(statementId, selectedField.field, path);
-    if (actual.node.collectionValueId !== projectedId || projection.kind !== "recordField" ||
+    if (actual.node.collectionValueId !== projectedId || projection?.kind !== "recordField" ||
         projection.sourceValueId !== statementId || projection.field.recordStatementId !== leaf.recordStatementId ||
         projection.field.fieldIndex !== leaf.fieldIndex || actual.node.name !== indexed.source ||
         actual.node.collectionLength !== indexed.collectionLength || !sameSpan(actual.node.index.span, local(firstIndex.span)) ||
@@ -1283,29 +1282,26 @@ const indexedRecordFieldSpellingAt = (
     if (projectedPath.length !== path.length || projectedPath.some((field, i) =>
       field.recordStatementId !== path[i]?.recordStatementId || field.fieldIndex !== path[i]?.fieldIndex)) return null;
   } else {
-    const contents = recordFieldContentsCollectionIdentityFor(actual.node.collectionValueId);
-    if (!contents || actual.node.name !== indexed.source + "." + property.property ||
-        contents.fieldPath.length !== path.length || contents.fieldPath.some((field, i) =>
-          field.recordStatementId !== path[i]?.recordStatementId || field.fieldIndex !== path[i]?.fieldIndex)) return null;
+    if (actual.node.name !== indexed.source + "." + property.property) return null;
     if (firstIndex.kind === "numberLiteral" && Number.isInteger(firstIndex.value) && firstIndex.value >= 0) {
       const member = indexed.members?.[firstIndex.value];
-      if (!member || member.typeIdentity !== indexed.typeIdentity ||
-          actual.node.collectionValueId !== recordFieldContentsCollectionValueIdFor(
-            recordValueCollectionIdFor([], member.statementId), path)) return null;
+      if (!member || member.typeIdentity !== indexed.typeIdentity || !projection ||
+          actual.node.collectionValueId !== recordFieldContentsIdForOrdinal(indexed,firstIndex.value,path,id=>id)) return null;
     } else {
-      const own = recordValueCollectionIdentityFor(contents.recordCollectionValueId);
-      if (!own || own.statementId !== statementId || projection.kind !== "if" ||
-          projection.condition.kind !== "binary" || projection.condition.operator !== "==" ||
-          !sameSpan(projection.condition.left.span, firstIndex.span)) return null;
+      const selection=actual.node.collectionSelection;
+      const count=indexed.collectionLength??indexed.members?.length;
+      if(actual.node.collectionValueId!==null||!selection||count===undefined||count===null||
+         selection.candidateValueIds.length!==count||!sameSpan(selection.index.span,local(firstIndex.span))||
+         selection.index.type?.kind!=="number"||selection.candidateValueIds.some((id,i)=>
+           id!==recordFieldContentsIdForOrdinal(indexed,i,path,value=>value)||!collections.has(id)))return null;
     }
   }
   if (!hit.indexCaret) return { declaration, reference, range, bindingProof: (candidate: string) => !shadows(actual.binder, candidate) };
 
-  // A dynamic first index is owned by the compiler's selected contents
-  // descriptor; the outer typed node owns only the second index.
-  if (projection.kind !== "if" || projection.condition.kind !== "binary" || projection.condition.operator !== "==" ||
-      !sameSpan(projection.condition.left.span, firstIndex.span)) return null;
-  const read = scalarSite(source, compiled, useIndex, caret, projection.condition.left, 0, actual.binder);
+  // The exact authored outer index is now owned by the same consumer AST.
+  const selector=actual.node.collectionSelection?.index;
+  if(!selector)return null;
+  const read = scalarSite(source, compiled, useIndex, caret, selector, offset, actual.binder);
   if (read?.node.kind !== "reference" || !read.node.bindingId || !read.node.type) return null;
   const { name, nameSpan, bindingId } = read.node;
   const parsedIndex = parseDslSourceReference(name);
@@ -1317,11 +1313,15 @@ const indexedRecordFieldSpellingAt = (
   const documentId = compiled.moduleRuntimeContext?.rootDocumentId ??
     (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.documentId;
   const scopeId = compiled.bindingAnalysis?.catalog.scopeIndex.scopeOfStatement.get(useIndex);
-  if (scopeId === undefined || !originalBindingMatches(indexed.index, name, nameSpan, indexDecl, bindingId, documentId)) return null;
-  // The collection selector's source clock is its inclusive prerequisite
-  // boundary, not the declaration clock of the expression using the field.
-  const bindingProof = boundedConstProof(compiled, indexDecl, bindingId, projection.sourceOrder, read.binder,
-    { scopeId, statementIndex: useIndex }, { kind: "ownerless" }, "after");
+  if (scopeId === undefined || !originalBindingMatches(indexed.index, name, {start:nameSpan.start+offset,end:nameSpan.end+offset}, indexDecl, bindingId, documentId)) return null;
+  const useId=map.statementIdByStatementIndex?.get(useIndex);
+  const version=useId?compiled.bindingVersions?.versionsById.get(useId):undefined;
+  const elementId=map.elementIdByStatementIndex.get(useIndex);
+  const sourceOrder=version?.control.kind==="linear"?version.control.sourceOrder:
+    elementId?compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId):undefined;
+  if(sourceOrder===undefined)return null;
+  const bindingProof = boundedConstProof(compiled, indexDecl, bindingId, sourceOrder, read.binder,
+    { scopeId, statementIndex: useIndex }, { kind: "ownerless" });
   return bindingProof ? { declaration: indexDecl, reference: indexReference, range: read.span, bindingProof } : null;
 };
 
