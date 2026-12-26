@@ -106,6 +106,11 @@ const selectorRangeWithin=(code:string,cursor:number,owner:SelectorOwner)=>{
   let from=cursor,to=cursor;
   while(from>open+1&&isNameChar(code[from-1]!))from--;
   while(to<end&&isNameChar(code[to]!))to++;
+  // The rest of the current comma-delimited slot must be whitespace.
+  // A later independent modifier or the boundary of an unfinished
+  // selector is not part of the token being replaced.
+  const nextComma=content.topLevelCommas.find(index=>index>=to&&index<end);
+  if(code.slice(to,nextComma??end).trim())return null;
   // Reuse the real Style list grammar to prove the prefix and empty slot.
   const prefix=code.slice(open+1,from);
   const probe="Owner["+prefix+"StyleCompletionSlot]";

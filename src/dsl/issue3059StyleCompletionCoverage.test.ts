@@ -82,3 +82,28 @@ it.each(["group G[I|nk]=[Base]","point wrong words[I|nk]=coordinate(x:0,y:0)","e
  const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
  expect(queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true})?.candidates.filter(row=>row.kind==="style")??[]).toEqual([]);
 });
+
+it.each([
+ "point A[In| k]=coordinate(x:1,y:1)",
+ "extract E(source:Base,parts:[Part[In| / bad]:start..end])",
+ "transformCopy C(startPoint:P,parts:[Part[In| k]:Base])",
+ "point A[In| / bad, Guide]=coordinate(x:1,y:1)"
+])("#3059 malformed suffix in current Style slot is not offered: %s",fixture=>{
+ const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
+ expect(queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true})?.candidates.filter(row=>row.kind==="style")??[]).toEqual([]);
+});
+it.each([
+ "point A[In|  , Guide]=coordinate(x:1,y:1)",
+ "extract E(source:Base,parts:[Part[In|  , Guide]:start..end])",
+ "transformCopy C(startPoint:P,parts:[Part[In|  , Guide]:Base])"
+])("#3059 valid subsequent Style slot is retained: %s",fixture=>{
+ const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
+ const res=queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true});
+ const candidate=res?.candidates.find(c=>c.kind==="style"&&c.label==="Ink");
+ expect(candidate).toBeDefined();const range=res!.replacementRange;
+ expect(raw.slice(range.from,range.to)).toBe("In");
+ const edited=raw.slice(0,range.from)+dslCompletionInsertionTextFor(candidate!,res!.category,range,raw)+raw.slice(range.to);
+ expect(edited).toBe(raw.replace("[In  ,","[Ink  ,"));const after=state(edited);
+ expect(after.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+ expect(queryDslDefinition({...after,position:range.from+1})?.declarationRange).toEqual({from:root.indexOf("style Ink")+6,to:root.indexOf("style Ink")+9});
+});
