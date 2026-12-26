@@ -251,12 +251,17 @@ export type CanvasGeometryHitPart =
   | { kind: "mirrorPreview"; distancePx: number; pathIndex: number }
   | { kind: "fillInterior" | "textBounds" | "imageBounds" };
 
+/** Evidence for a genuinely painted interior, not a stroke or an inferred fill. */
+export type CanvasPaintedFillHitReceipt = { rank:number; isCurrent:()=>boolean };
+
 export type CanvasGeometryHitReceipt = CanvasGeometryHitCandidate & {
   part: CanvasGeometryHitPart;
   /** Zero is the leading hit after applying existing order and ID deduplication. */
   order: number;
   /** Actual authored/painted rank when supplied; auxiliary hits need not have one. */
   paintRank?: number;
+  /** Only when the winning hit came from the current painted interior. */
+  paintedFillReceipt?: CanvasPaintedFillHitReceipt;
 };
 
 type CanvasGeometryHitTestInput = {
@@ -272,12 +277,12 @@ type CanvasGeometryHitTestInput = {
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
   isFilledInterior?: (elementId: ElementId, screen: ScreenPoint) => boolean;
   /** Optional fill-only hits appended after existing hit kinds, ordered by actual paint. */
-  paintedFillHitRank?: (elementId: ElementId, screen: ScreenPoint) => number | undefined;
+  paintedFillHit?: (elementId: ElementId, screen: ScreenPoint) => CanvasPaintedFillHitReceipt | undefined;
   paintRank?: ReadonlyMap<ElementId, number>;
   mirrorPreviewLines?: readonly { elementId: ElementId; name: string; paths: ScreenPoint[][] }[];
 };
 
-type CanvasGeometryHitFact = CanvasGeometryHitCandidate & { part: CanvasGeometryHitPart };
+type CanvasGeometryHitFact = CanvasGeometryHitCandidate & { part: CanvasGeometryHitPart; paintedFillReceipt?: CanvasPaintedFillHitReceipt };
 
 const collectCanvasGeometryHits = <T>({
   screen,
@@ -291,7 +296,7 @@ const collectCanvasGeometryHits = <T>({
   texts = [],
   points,
   isFilledInterior,
-  paintedFillHitRank,
+  paintedFillHit,
   paintRank,
   mirrorPreviewLines = []
 }: CanvasGeometryHitTestInput, project: (fact: CanvasGeometryHitFact, order: number, rank: number | undefined) => T): { hits: T[]; hasNonFillHit: boolean } => {
@@ -311,8 +316,8 @@ const collectCanvasGeometryHits = <T>({
     } else if (isFilledInterior?.(candidate.elementId, screen)) {
       add(candidate, { kind: "fillInterior" }, index);
     } else {
-      const rank = paintedFillHitRank?.(candidate.elementId, screen);
-      if (rank !== undefined) fillOnly.push({ ...candidate, part: { kind: "fillInterior" }, rank });
+      const receipt = paintedFillHit?.(candidate.elementId, screen);
+      if (receipt) fillOnly.push({ ...candidate, part: { kind: "fillInterior" }, rank: receipt.rank, paintedFillReceipt: receipt });
     }
   };
 
@@ -393,8 +398,9 @@ const collectCanvasGeometryHits = <T>({
 };
 
 export const hitTestCanvasGeometryReceipts = (input: CanvasGeometryHitTestInput): CanvasGeometryHitReceipt[] =>
-  collectCanvasGeometryHits(input, ({ elementId, name, kind, part }, order, rank) => ({
-    elementId, name, kind, part, order, ...(rank === undefined ? {} : { paintRank: rank })
+  collectCanvasGeometryHits(input, ({ elementId, name, kind, part, paintedFillReceipt }, order, rank) => ({
+    elementId, name, kind, part, order, ...(rank === undefined ? {} : { paintRank: rank }),
+    ...(paintedFillReceipt ? { paintedFillReceipt } : {})
   })).hits;
 
 /** The presence of a non-fill hit is derived before ID de-duplication, for

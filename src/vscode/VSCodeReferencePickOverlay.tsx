@@ -7,7 +7,7 @@ import {
 import type { RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CanvasIdentityCandidate } from "../components/DrawingCanvasTypes";
-import { hitTestCanvasGeometryAll, type ScreenPoint } from "../components/DrawingCanvasHitTest";
+import { hitTestCanvasGeometryReceipts, type ScreenPoint } from "../components/DrawingCanvasHitTest";
 import { useCanvasOverlayData } from "../components/useCanvasOverlayData";
 import { type ViewportSize, worldToScreen } from "../components/canvasViewport";
 import { canvasThemeCssVariables, type CanvasTheme } from "../components/canvasTheme";
@@ -364,22 +364,28 @@ export const VSCodeReferencePickOverlay = ({
   const includePaintedFill = paintedFillHit && session.draft.status === "active" &&
     (session.mode === "retarget" ||
       session.target?.role === "geometry" && session.target.expectedGeometryInterface !== "point");
-  const paintAuthorityRef = useRef(false);
+  // The proof belongs to this particular active Pick request. A later
+  // request cannot revive a retired painted-interior permission, even if
+  // the pixels have not changed. Paint redraw equivalence remains owned by
+  // DrawingCanvas's existing isCurrent receipt.
+  const paintedPickAuthority = useMemo(() => includePaintedFill
+    ? { requestId: session.request.requestId } : null, [includePaintedFill, session.request.requestId]);
+  const paintAuthorityRef = useRef<typeof paintedPickAuthority>(null);
   useLayoutEffect(() => {
-    paintAuthorityRef.current = Boolean(includePaintedFill);
-    return () => { paintAuthorityRef.current = false; };
-  }, [includePaintedFill]);
+    paintAuthorityRef.current = paintedPickAuthority;
+    return () => { paintAuthorityRef.current = null; };
+  }, [paintedPickAuthority]);
   const geometryHitsAt = useCallback((screen: ScreenPoint) => {
-    // This callback is queried only after the stroke test has missed. Keep
-    // that distinction when the hit becomes a menu row or a selected draft.
-    const bodyHits = new Map<string, () => boolean>();
-    return filterReferencePickGeometryHits(hitTestCanvasGeometryAll({
+    const hits = hitTestCanvasGeometryReceipts({
       screen,
-      paintedFillHitRank: includePaintedFill ? (id, point) => {
+      paintedFillHit: includePaintedFill && paintedPickAuthority ? (id, point) => {
+        if (paintAuthorityRef.current !== paintedPickAuthority) return undefined;
         const geometry = wholeGeometryIds.has(id) ? candidateEvaluation.computedGeometry.get(id) : undefined;
         const hit = geometry ? paintedFillHit(geometry, point) : undefined;
-        if (hit) bodyHits.set(id, () => paintAuthorityRef.current && hit.isCurrent());
-        return hit?.rank;
+        return hit ? {
+          rank: hit.rank,
+          isCurrent: () => paintAuthorityRef.current === paintedPickAuthority && hit.isCurrent()
+        } : undefined;
       } : undefined,
       lines: overlay.overlayLines,
       arcs: overlay.overlayArcs,
@@ -390,8 +396,12 @@ export const VSCodeReferencePickOverlay = ({
       images: overlay.overlayImages,
       texts: overlay.overlayTexts,
       points: overlay.overlayPoints
-    }), canvasVisibleCandidates).map(hit => ({ ...hit, paintedFillIsCurrent: bodyHits.get(hit.elementId) }));
-  }, [overlay, canvasVisibleCandidates, candidateEvaluation, includePaintedFill, paintedFillHit, wholeGeometryIds]);
+    });
+    // Retain the evidence belonging to the actual winning hit. A stroke
+    // sharing an ID with an interior projection must not acquire fill proof.
+    return filterReferencePickGeometryHits(hits, canvasVisibleCandidates)
+      .map(hit => ({ ...hit, paintedFillIsCurrent: hit.paintedFillReceipt?.isCurrent }));
+  }, [overlay, canvasVisibleCandidates, candidateEvaluation, includePaintedFill, paintedFillHit, paintedPickAuthority, wholeGeometryIds]);
 
   // A drawable hit can expose several authored choices (including bulk
   // versus an occurrence). The existing click classification is also the

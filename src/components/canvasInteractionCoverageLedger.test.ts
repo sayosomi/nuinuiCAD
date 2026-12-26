@@ -40,6 +40,8 @@ const witnesses = {
   curve: ["src/components/DrawingCanvas.test.ts", "selects a visible Bezier curve within the curve hit distance"],
   image: ["src/components/DrawingCanvas.test.ts", "selects an image inside its transformed screen corners"],
   fillPick: ["src/vscode/VSCodeDrawingCanvas.test.tsx", "#2763 offers only the painted current figure for whole-reference Pick"],
+  pickReceipt: ["src/model/referencePickHitTest.test.ts", "retains the winning factual hit and exact fill proof after typed eligibility filtering"],
+  pickPaintRequest: ["src/vscode/VSCodeReferencePickOverlay.test.tsx", "does not revive a painted fill proof under a replacement Pick request"],
   constReveal: ["test/immutableGeometryRevealRust.integration.test.ts", "#3041 uses exact authored immutable snapshots"],
   constRevealHost: ["vscode-extension/src/extensionMutation.test.ts", "#3041 saved external alias path"],
   mirror: ["src/components/DrawingCanvas.test.ts", "#2558 selects the same display-only owner from either disconnected mirror stroke"],
@@ -148,7 +150,7 @@ const extraRows={
     modifierSelection:verify(3,"Apply only after confirming the fill click.","fill"),
     overlap:verify(4,"Keep actual fill hit ordering and deduplicate the same drawable.","fill"),
     hover:verify(5,"Visibility/paint and viewport changes retire both the pending and painted identity.","hoverPresentation"),
-    pick:verify(6,"Only eligible typed geometry from the actual fill hit set.","fillPick"),
+    pick:verify(6,"Only eligible typed geometry from actual painted hits; proof retires with its Pick request.","pickPaintRequest"),
     reveal:na("Fill pixels are not a separate resolved Source identity.")
   },
   derivedEndpoint:{
@@ -241,7 +243,8 @@ const geometryHitPartKinds={
   fillInterior:"Painted containment",textBounds:"Logical rotated text containment",imageBounds:"Transformed image containment"
 } satisfies Record<CanvasGeometryHitPart["kind"],string>;
 const geometryHitReceiptFields={
-  ...hitFields,part:"Factual hit part and metric",order:"Established winning hit sequence",paintRank:"Optional actual paint rank"
+  ...hitFields,part:"Factual hit part and metric",order:"Established winning hit sequence",paintRank:"Optional actual paint rank",
+  paintedFillReceipt:"Current painted containment proof on the winning fill hit only"
 } satisfies Record<keyof CanvasGeometryHitReceipt,string>;
 const measurementParts={stroke:"Length",start:"Start angle",end:"End angle"} satisfies Record<LineMeasurementHitReceipt["part"],string>;
 const generatedFields={
@@ -264,8 +267,8 @@ const existingOperationOwners=[
     role:"Rectangle membership uses the same identity operation and preserves its own requested ordering and primary policy."},
   {file:"src/components/DrawingCanvas.tsx",tokens:["hitTestLineMeasurementCandidates","hitTestLineCandidates","hitTestPointPickCandidates","hitTestBezierHandles"],
     role:"Measurement line, numeric reference, point target and control handle use dedicated existing geometric queries; compare only identical facts."},
-  {file:"src/vscode/VSCodeReferencePickOverlay.tsx",tokens:["hitTestCanvasGeometryAll","filterReferencePickGeometryHits","hitTestReferencePickPoints"],
-    role:"Registered Reference Pick reuses the body engine but constructs its own presented inputs; it additionally filters typed candidates."},
+  {file:"src/vscode/VSCodeReferencePickOverlay.tsx",tokens:["hitTestCanvasGeometryReceipts","paintedPickAuthority","filterReferencePickGeometryHits","hitTestReferencePickPoints"],
+    role:"Registered Reference Pick filters factual body hits and retains the winning painted-interior proof for the active request."},
   {file:"src/model/referencePickHitTest.ts",tokens:["filterReferencePickGeometryHits","hitTestPointPickCandidates"],
     role:"Body hit rank is retained; point/numeric anchor identities have a distinct path."},
   {file:"src/geometry/canvasSelectionEligibility.ts",tokens:["canvasPresentationEligibleElementIds","groupCanvasGeometry","moduleInstanceCanvasGeometry"],

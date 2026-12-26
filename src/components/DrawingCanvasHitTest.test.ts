@@ -286,6 +286,22 @@ describe("#2951 factual Canvas hit receipts", () => {
     expect(reads).toBeGreaterThan(0);expect(reads*2).toBe(twoQueryReads);
   });
 
+  it("retains painted evidence only for the winning fill hit, never a same-ID stroke",()=>{
+    const fillProof={rank:2,isCurrent:()=>true};
+    const args={
+      screen:{x:20,y:20},points:[],
+      polylines:[{polyline:polyline(),points:[{x:0,y:0},{x:50,y:0},{x:50,y:50}]}],
+      paintedFillHit:(id:string)=>id==="polyline"?fillProof:undefined
+    };
+    const fill=hitTestCanvasGeometryReceipts({...args,lines:[]});
+    expect(fill).toHaveLength(1);expect(fill[0]?.part.kind).toBe("fillInterior");
+    expect(fill[0]?.paintedFillReceipt).toBe(fillProof);
+    const stroke=hitTestCanvasGeometryReceipts({...args,
+      lines:[{line:line("polyline","same owner"),start:{x:0,y:20},end:{x:40,y:20}}]});
+    expect(stroke).toHaveLength(1);expect(stroke[0]?.part.kind).toBe("stroke");
+    expect(stroke[0]?.paintedFillReceipt).toBeUndefined();
+  });
+
   it("distinguishes actual text/image containment and the particular mirror path hit", () => {
     const args = {
       screen: { x: 20, y: 20 }, lines: [], points: [],

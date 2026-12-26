@@ -1,3 +1,4 @@
+import type { CanvasPaintedFillHitReceipt } from "./DrawingCanvasHitTest";
 import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import type { MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
@@ -59,7 +60,7 @@ export type CanvasHostOverlayLayout = {
   canvasModeChromeHeight: number;
   /** A current painted interior hit, with a live check for deferred selection/confirmation. */
   paintedFillHit?: (geometry: ComputedGeometry, screen: { x: number; y: number }) =>
-    { rank: number; isCurrent: () => boolean } | undefined;
+    CanvasPaintedFillHitReceipt | undefined;
   /** Current rendered position for an already-authorized copy target. */
   referenceCopyAnchorFor?: (elementId: ElementId) => { x: number; y: number } | null;
 };
