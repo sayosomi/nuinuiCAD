@@ -8796,6 +8796,12 @@ describe("VS Code production document lifecycle", () => {
       if (state?.status !== "current" || state.owner !== "multi-document") throw new Error("Missing current graph compiler");
       if (!state.snapshot.compiled) throw new Error("Missing current graph compile");
       const origins = state.snapshot.compiled.moduleMaterialization!.originByRuntimeElementId;
+      const publishGraphCopySelection = (runtimeElementId:string,generation:number) => handle({
+        type:"canvasObservationPublication",
+        snapshot:{...canvasObservationSnapshotFor(version),compiledDocumentRevision:graphRevision,
+          evaluationRevision:42,evaluationRequestRevision:42,selectedElementIds:[runtimeElementId],
+          nativeSelection:{generation,count:1,containsGenerated:false}}
+      });
       if (definitionOnly || transformed) {
         const subjects = geometry.filter(item => item.name === "Hidden");
         const local = subjects.find(item => (item.kind === "point" ? item.y : item.kind === "line" || item.kind === "offsetLine" || item.kind === "joinedPath" ? item.start?.y : null) === 70);
@@ -8804,6 +8810,7 @@ describe("VS Code production document lifecycle", () => {
         const select = async (item: typeof local, generation: number, owner = item) => {
           const origin = origins.get(owner.elementId);
           if (!origin) throw new Error("Missing tested geometry origin");
+          await publishGraphCopySelection(item.elementId,generation);
           await handle({
             type: "canvasReferenceCopyProof", generation, incarnationId: canvas.incarnationId,
             identity: {
@@ -8842,9 +8849,18 @@ describe("VS Code production document lifecycle", () => {
           expect(localProof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
             "Preview.Public", "Preview.Public#end", "Preview.Public#length"
           ]));
-        } else expect(localProof.leaves).toEqual([expect.objectContaining({
-          sourceText: definitionGenerated ? generatedReference : "box::Hidden", moduleDefinitionScope: "Face"
-        })]);
+        } else {
+          const definitionLeaf=expect.objectContaining({
+            sourceText:definitionGenerated?generatedReference:"box::Hidden",moduleDefinitionScope:"Face"
+          });
+          // Complete public coordinate/segment references now expose their
+          // legal Example-tail choices without losing the older definition choice.
+          const callerLeaves=pub&&(kind==="point"||kind==="line")
+            ? [expect.objectContaining({sourceText:"Preview.Public",exampleTailScope:true}),
+              ...(kind==="line"?["start","end"].map(key=>expect.objectContaining({sourceText:"Preview.Public#"+key,exampleTailScope:true})):[])]
+            : [];
+          expect(localProof.leaves).toEqual([...callerLeaves,definitionLeaf]);
+        }
         expect(localProof.privateModule).toBeUndefined();
         const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
         const start = async () => {
@@ -8853,7 +8869,8 @@ describe("VS Code production document lifecycle", () => {
           if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing definition copy invocation");
           return open;
         };
-        const leafKey = localProof.leaves.find(leaf => leaf.kind === "geometry")!.key;
+        const leafKey = localProof.leaves.find(leaf=>leaf.kind==="geometry"&&
+          (transformed&&pub?leaf.sourceText==="Preview.Public":leaf.moduleDefinitionScope==="Face"))!.key;
         const canceled = await start();
         await handle({ ...canceled, type: "canvasReferenceCopyCancel" });
         await handle({ ...canceled, type: "canvasReferenceCopyConfirmed", leafKey });
@@ -8936,6 +8953,7 @@ describe("VS Code production document lifecycle", () => {
           sourceStatementId: origin.sourceStatementId
         }
       };
+      await publishGraphCopySelection(item.elementId,1);
       await handle({ type: "canvasReferenceCopyProof", generation: 1, incarnationId: canvas.incarnationId, identity });
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing selected proof");
@@ -9592,12 +9610,15 @@ describe("VS Code production document lifecycle", () => {
       await publish(3, identity.runtimeElementId);
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing import-free definition proof");
-      expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: expectedText, moduleDefinitionScope: "Face" })]);
+      expect(proof.leaves).toEqual([
+        ...(pub&&(kind==="point"||kind==="line")?[expect.objectContaining({sourceText:"Preview.Public",exampleTailScope:true})]:[]),
+        expect.objectContaining({sourceText:expectedText,moduleDefinitionScope:"Face"})
+      ]);
       mocks.writeReferenceClipboard.mockClear();
       await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
       const open = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
       if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing local copy invocation");
-      const leafKey = proof.leaves[0]!.key;
+      const leafKey = proof.leaves.find(leaf=>leaf.moduleDefinitionScope==="Face")!.key;
       await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(expectedText);
