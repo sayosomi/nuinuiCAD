@@ -234,6 +234,23 @@ export type DslArrayCoalesceValue<TTarget> = {
 
 export type DslArraySemanticValue<TTarget> = DslArrayLiteralValue<TTarget> | DslArrayNoneValue | DslArrayAliasValue | DslArrayMappedValue | DslArrayConditionalValue<TTarget> | DslArrayCoalesceValue<TTarget>;
 
+/** Enumerate the map producers within a collection's typed control-flow tree.
+ * Shared by semantic analysis and editor operations; nested branch binders
+ * must not depend on whether a collection begins with a map. */
+export function collectionMappedValuesOf<TTarget>(value: GeometryArraySemanticValue<TTarget> | null): GeometryArrayMappedValue[];
+export function collectionMappedValuesOf<TTarget>(value: DslArraySemanticValue<TTarget> | null): DslArrayMappedValue[];
+export function collectionMappedValuesOf(value: GeometryArraySemanticValue<unknown> | DslArraySemanticValue<unknown> | null): (GeometryArrayMappedValue | DslArrayMappedValue)[];
+export function collectionMappedValuesOf(value: GeometryArraySemanticValue<unknown> | DslArraySemanticValue<unknown> | null): (GeometryArrayMappedValue | DslArrayMappedValue)[] {
+  if (!value) return [];
+  switch (value.kind) {
+    case "map": return [value];
+    case "if": return [...collectionMappedValuesOf(value.thenValue), ...collectionMappedValuesOf(value.elseValue)];
+    case "match": return value.arms.flatMap(arm => collectionMappedValuesOf(arm.value));
+    case "coalesce": return [...collectionMappedValuesOf(value.left), ...collectionMappedValuesOf(value.right)];
+    default: return [];
+  }
+}
+
 export type GeometryArrayMemberResolution<TTarget> =
   | { kind: "resolved"; value: GeometryArrayResolvedMember<TTarget> }
   | { kind: "invalid"; diagnostic: GeometryArraySemanticDiagnostic };

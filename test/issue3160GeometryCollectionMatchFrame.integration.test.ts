@@ -113,4 +113,18 @@ describe("#3160 geometry collection lexical match frame",()=>{
   }
  });
 
+ it("Rust rejects a valid match substituted for a different collection kind or an unknown owner",async()=>{
+  const f=fixtureFromSource(source("Root",["const K:number?=7","const L:point[]=if(true){[(4,1)]}else{[(6,1)]}","const M:point[]=match K {none=>[(0,0)] some N=>[(8,1)]}","point Marker=coordinate(x:L[0]#x,y:M[0]#x)"]),true,true);
+  const opts=optionsFor(f),nodes=opts.geometryCollectionNodesByValueId!;
+  const conditional=[...nodes].find(([,node])=>node.kind==="if");
+  const match=[...nodes].find(([,node])=>node.kind==="match");
+  expect(conditional).toBeDefined();
+  expect(match).toBeDefined();
+  for(const ownerId of [conditional![0],"foreign-unregistered-collection"]){
+    const mutated=new Map(nodes);
+    mutated.set(ownerId,match![1]);
+    await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:mutated})).rejects.toThrow(/matchValueId.*owner/i);
+  }
+ });
+
 });

@@ -228,9 +228,15 @@ pub(crate) fn validate_geometry_collection_match_authority(
         }
         let mut id = value_id;
         let mut seen = HashSet::new();
-        while let Some(ValidatedScalarProgramCollectionValue::Alias(next)) =
-            projection.get(id).copied()
-        {
+        loop {
+            let next = match projection.get(id).copied() {
+                Some(ValidatedScalarProgramCollectionValue::Alias(next)) => next,
+                Some(ValidatedScalarProgramCollectionValue::RecordField {
+                    source_value_id,
+                    ..
+                }) => source_value_id,
+                _ => break,
+            };
             if !seen.insert(id) {
                 return Err(invalid("geometry collection match authority alias cycle"));
             }
@@ -289,6 +295,11 @@ pub(crate) fn validate_geometry_collection_match_authority(
             ) => {
                 verify_owner(left_branch, left_value_id, projection)?;
                 verify_owner(right_branch, right_value_id, projection)?;
+            }
+            (GeometryInputCollectionNode::Match { .. }, _) => {
+                return Err(invalid(
+                    "geometry collection matchValueId disagrees with collection owner kind",
+                ));
             }
             _ => {}
         }

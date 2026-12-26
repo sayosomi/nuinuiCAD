@@ -817,3 +817,18 @@ it.each(["root","module","example"] as const)("#3160 registered map inside match
   const inner=[occurrence("root.nui",root,"some N","N","Selected"),occurrence("root.nui",root,"p#x+N","N","Selected"),occurrence("root.nui",root,"y:N","N","Selected")];
   await rename(texts,inner,inner,undefined,{requestedName:"Selected",selected:inner,undoRedo:true});
 },30000);
+
+for(const scope of ["root","module","example","saved"] as const) {
+  it.each(["array","range"] as const)(`#3160 registered nested value-for binder (%s, ${scope})`,async variant=>{
+    const body=["const N:number=90","const Selector:number?=7","const P:point[]=[(2,1)]",
+      variant==="array"
+        ?"const L:point[]=match Selector {none=>[(0,2)] some N=>for j in P {coordinate(x:j#x+N,y:N)}}"
+        :"const L:point[]=match Selector {none=>[(0,2)] some N=>for j in range(min:0,max:N,step:1){coordinate(x:j+N,y:N)}}",
+      "point Marker=coordinate(x:L[0]#x,y:2)"];
+    const root=["nui 1",'import "./lib.nui" as lib',...(scope==="saved"?["instance One=lib::Scan()","instance Two=lib::Scan()"]:["instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()","instance Two=Pattern()"]:[])])])].join("\n");
+    const lib=scope==="saved"?["nui 1","export module Scan(){",...body,"export {Marker}","}"].join("\n"):library;
+    const file=scope==="saved"?"lib.nui":"root.nui", text=scope==="saved"?lib:root;
+    const edits=[occurrence(file,text,"for j","j","Index"),occurrence(file,text,variant==="array"?"j#x+N":"j+N","j","Index")];
+    await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Index",selected:edits,undoRedo:scope!=="saved"});
+  },30000);
+}

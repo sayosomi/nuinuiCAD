@@ -114,7 +114,7 @@ import {
   moduleParameterByName
 } from "./geometryArraySemanticAnalysis";
 import type { GenericArraySourceTarget, GenericArrayValueSemantic, GeometryArraySourceTarget } from "./geometryArraySemanticAnalysis";
-import { resolveDslArrayExpression } from "./geometryArraySemantics";
+import { collectionMappedValuesOf, resolveDslArrayExpression } from "./geometryArraySemantics";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type {
   ModuleArgumentSemantic,
@@ -10295,26 +10295,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     analyzeRootCollectionControlFlow(value.value, value.statementIndex, value.source);
   }
 
-  const geometryMappedValuesOf = (value: GeometryArraySemanticValue<GeometryArraySourceTarget> | null): GeometryArrayMappedValue[] => {
-      const mappedValues: GeometryArrayMappedValue[] = [];
-      const collect = (candidate: GeometryArraySemanticValue<GeometryArraySourceTarget>) => {
-        if (candidate.kind === "map") {
-          mappedValues.push(candidate);
-          return;
-        }
-        if (candidate.kind === "if") {
-          collect(candidate.thenValue);
-          collect(candidate.elseValue);
-          return;
-        }
-        if (candidate.kind === "match") {
-          for (const arm of candidate.arms) collect(arm.value);
-        }
-        if (candidate.kind === "coalesce") { collect(candidate.left); collect(candidate.right); }
-      };
-      if (value) collect(value);
-      return mappedValues;
-    };
   const geometryMapScalarResolver = (
     mapped: GeometryArrayMappedValue, statementId: string, statementIndex: number, ownerIndex: number | null
   ) => (reference: { name: string; span: DslSpan }): ReferenceResolution => {
@@ -10346,7 +10326,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const statement = statements[value.statementIndex];
     const initializerSpan = statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined;
     if (!statement || statement.kind !== "typedDeclaration" || !initializerSpan) continue;
-    for (const mapped of geometryMappedValuesOf(value.value)) {
+    for (const mapped of collectionMappedValuesOf(value.value)) {
     if (mapped.rangeSource) {
       const bounds = analyzeValueForRangeBounds(value.statementIndex, null, mapped.rangeSource, collectionMapLexicalBindings.get(mapped));
       if (!bounds) continue;
@@ -10664,7 +10644,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (statement?.kind !== "typedDeclaration") continue;
       const initializerSpan = statement.payloadSpans.initializer;
       if (!initializerSpan) continue;
-      for (const mapped of geometryMappedValuesOf(value.value)) {
+      for (const mapped of collectionMappedValuesOf(value.value)) {
         if (mapped.rangeSource) {
           const bounds = analyzeValueForRangeBounds(value.statementIndex, definition.statementIndex, mapped.rangeSource, collectionMapLexicalBindings.get(mapped));
           if (!bounds) continue;
