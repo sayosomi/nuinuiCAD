@@ -160,11 +160,10 @@ import { geometryArrayCoordinateSource } from "./geometryArrayCoordinate";
 import type {
   RecordConstructorFieldSemantic,
   RecordDefinitionSemantic,
-  RecordFieldIdentity,
   RecordTypeIdentity,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
-import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
+import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, resolveRecordMember } from "./recordSemanticAnalysis";
 import {
   qualifySemanticIdentity,
   qualifySourceLocation,
@@ -8223,7 +8222,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           : null
       };
     }),
-    ...scalarRecordFieldPathsFor(definition).filter(({path}) => path.length > 1).map(({field,path,type}) => ({
+    // Constructors already own recursively lowered field inputs. Publishing
+    // another synthesized projection for them duplicates optional-ancestor
+    // reads and changes the carrier of an existing binding. Only computed
+    // Record values need the full nominal-path scalar projection here.
+    ...(expression.kind === "constructor" ? [] : scalarRecordFieldPathsFor(definition).filter(({path}) => path.length > 1)).map(({field,path,type}) => ({
       field: field.identity, fieldPath: path,
       expression: moduleRecordFieldExpressionFor(expression, {...field,type,fieldPath:path})
     }))
