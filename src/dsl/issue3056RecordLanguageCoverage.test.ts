@@ -140,3 +140,14 @@ it("#3056 rooted record value selects shadowed outer nominal value, excludes own
  expect(after.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
  expect(queryDslDefinition({...after,position:from+1})?.declarationRange).toEqual({from:definition,to:definition+4});
 });
+
+it.each([false,true])("#3056 Module argument uses the same rooted nominal Record owner (saved graph=%s)",async graph=>{
+ const raw=["nui 1","record Seam(wide:number)","record Other(wide:number)","module Read(s:Seam) {","const N:number=s.wide","export {N}","}","const Same:Seam=Seam(wide:9)","const Root:Seam=Seam(wide:8)","namespace Inside {","const Same:Other=Other(wide:1)","instance I=Read(s: ::Same)","}"].join("\n");
+ const state=await compile(raw,graph);expect(state.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ const result=query(state,"s: ::Sa");const choice=result?.candidates.find(row=>row.label==="::Same"||row.sourceText==="::Same");
+ expect(choice,JSON.stringify(result)).toBeDefined();expect(labels(result)).not.toContain("::Inside::Same");
+ const insertion=dslCompletionInsertionTextFor(choice!,result!.category,result!.replacementRange,raw),edited=raw.slice(0,result!.replacementRange.from)+insertion+raw.slice(result!.replacementRange.to);
+ expect(edited).toEqual(raw);
+ const target=raw.lastIndexOf("::Same")+2,decl=raw.indexOf("const Same")+6;
+ expect(queryDslDefinition({...state,position:target+1})?.declarationRange).toEqual({from:decl,to:decl+4});
+});

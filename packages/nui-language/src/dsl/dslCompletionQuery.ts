@@ -2442,6 +2442,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     ? strictStatementIndex
     : statementIndexForAuthoring(compiled, authoring ?? undefined, exact);
   let moduleArgumentGeometryInterface: "point"|"line"|"path"|null = null;
+  let moduleArgumentRecordTypeIdentity:string|null=null;
   if (compiled && exact && (context.kind === "moduleArgumentValue" || context.kind === "moduleQualifiedMember") &&
       context.argumentIndex !== undefined) {
     const { lineText, localPosition } = input;
@@ -2453,7 +2454,9 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const argument = scanCallArgs(lineText, { start: open + 1, end }).args[context.argumentIndex];
       if (argument?.key) {
         const parameters = currentModuleDefinitionParametersAt(compiled, input, statementIndex, exact);
-        const parameterKind=parameters?.find(parameter => parameter.name === argument.key)?.type?.kind;
+        const parameter=parameters?.find(parameter => parameter.name === argument.key);
+        const parameterKind=parameter?.type?.kind;
+        if(context.kind==="moduleArgumentValue"&&argument.valueSpan.start===context.from)moduleArgumentRecordTypeIdentity=parameter?.recordTypeIdentity??null;
         if(parameterKind==="point"||parameterKind==="line"||parameterKind==="path")moduleArgumentGeometryInterface=parameterKind;
         if (parameterKind === "point") {
           context = pointOffsetNumericCompletionAt(lineText, localPosition, argument.valueSpan) ?? context;
@@ -2562,10 +2565,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const text=stagedAuthoredReferenceRoles&&kind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
       return {...candidate,label:text,sourceText:text};
     }));
-    if(context.kind==="recordInitializer"&&!context.fieldLabel){
-      const expected=sourceRecordTypeIdentity(compiled,statementIndex,context.recordTypeName);
-      if(expected)rooted.push(...sourceRecordValueCandidates(compiled,statementIndex,expected,true));
-    }
+    const expectedRecordIdentity=context.kind==="recordInitializer"&&!context.fieldLabel
+      ?sourceRecordTypeIdentity(compiled,statementIndex,context.recordTypeName)
+      :context.kind==="moduleArgumentValue"?moduleArgumentRecordTypeIdentity:null;
+    if(expectedRecordIdentity)rooted.push(...sourceRecordValueCandidates(compiled,statementIndex,expectedRecordIdentity,true));
     for(const candidate of candidates){
       if(!root||!candidate.identity)continue;
       const sourceText=candidate.sourceText??candidate.label;
