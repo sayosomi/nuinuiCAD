@@ -352,7 +352,6 @@ export const declarativeInboundRoles=[["record-default",["recordField.defaultIni
   ["modifier-property",["statement.modifierProperty.property-expression","modifierPropertyField.value"]]] as const;
 const declarativeRoleSet=new Set<string>(declarativeInboundRoles.flatMap(([,roles])=>[...roles]));
 export const singleSelfInputIndexRoles=["scalar.recordFieldCollectionIndex.index","scalar.geometryProperty.index","typed.geometryProperty.index"] as const;
-const knownGap=(issue:number,evidence:string,reason:string):Disposition=>({status:"known-unsupported",issue,evidence,reason});
 
 const internalNamespaceIdentityRoles=["lexical.geometry","semantic.element","semantic.source","module.moduleSource","scalar.reference.name-or-local-argument"] as const;
 export { internalNamespaceIdentityRoles };
