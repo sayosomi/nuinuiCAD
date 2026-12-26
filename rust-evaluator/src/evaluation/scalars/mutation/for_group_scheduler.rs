@@ -2231,6 +2231,7 @@ fn capture_geometry_collection_node(
             program,
             execution_position,
             runtime_generation: existing_generation,
+            frame_owner_ids,
         } => {
             let (captured_source, captured_generation) = match source {
                 GeometryInputCollectionSource::Scalar {
@@ -2312,6 +2313,7 @@ fn capture_geometry_collection_node(
                 program: program.clone(),
                 execution_position: *execution_position,
                 runtime_generation: captured_generation,
+                frame_owner_ids: frame_owner_ids.clone(),
             })
         }
         GeometryInputCollectionNode::If {
@@ -2418,6 +2420,7 @@ fn clone_geometry_collection_node(
             program,
             execution_position,
             runtime_generation,
+            frame_owner_ids,
         } => Some(GeometryInputCollectionNode::GeometryValueMap {
             source: match source {
                 GeometryInputCollectionSource::Scalar {
@@ -2442,6 +2445,7 @@ fn clone_geometry_collection_node(
             program: program.clone(),
             execution_position: *execution_position,
             runtime_generation: *runtime_generation,
+            frame_owner_ids: frame_owner_ids.clone(),
         }),
         GeometryInputCollectionNode::If { .. }
         | GeometryInputCollectionNode::Match { .. }

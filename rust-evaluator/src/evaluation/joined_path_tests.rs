@@ -591,6 +591,7 @@ fn joined_path_consumes_its_compiler_selected_drawable_stage_snapshot() {
             )]),
         )]),
         geometry_collection_nodes: HashMap::new(),
+        geometry_frame_map_sources: None,
         optional_geometry_iteration_sources: Default::default(),
         explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_match_scalar_bindings: HashMap::new(),
