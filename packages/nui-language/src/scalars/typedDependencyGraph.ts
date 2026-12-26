@@ -473,7 +473,7 @@ const referencesInSelectedCollections = (
       }
     }
     else if (node.kind === "geometryProperty") {
-      if (canonicalRootText && node.collectionValueId) {
+      if (node.collectionValueId) {
         visitCollection(node.collectionValueId, undefined, lazy, activation, localBindingIds, new Set());
       }
       if (node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation, localBindingIds);
@@ -513,7 +513,10 @@ const referencesInSelectedCollections = (
       follow(value.elseValueId, guard("else", value.condition));
     } else if (value.kind === "match") {
       visit(value.scrutinee, lazy, activation, locals);
-      for (const arm of value.arms) follow(arm.valueId, guard(`match:${arm.label}`, value.scrutinee));
+      for (const arm of value.arms) {
+        const armLocals = arm.binderId ? new Set([...locals, arm.binderId]) : locals;
+        visitCollection(arm.valueId, index, lazy, guard(`match:${arm.label}`, value.scrutinee), armLocals, nextSeen, field);
+      }
     } else if (value.kind === "map") {
       // A range source is needed even when the body ignores its binder.
       if (!index || collections.get(value.sourceValueId)?.kind === "range") follow(value.sourceValueId);
@@ -2072,7 +2075,7 @@ export const buildTypedDependencyGraph = ({
     // typed binding nodes. They need no legacy source-splice occurrence join;
     // the resolved typed nodes retain the original statement-relative spans.
     const references = source.typedExpression && materialized
-      ? referencesIn(source.typedExpression).filter(reference => reference.bindingId !== null)
+      ? referencesIn(source.typedExpression, scalarCollectionsById).filter(reference => reference.bindingId !== null)
         .map(typed => ({ typed, source: { bindingId: typed.bindingId!, span: typed.span } }))
       : source.typedExpression
         ? typedNumericBindingReferences(source)

@@ -10,6 +10,14 @@ describe("#3160 geometry collection lexical match frame",()=>{
  let rust:ReturnType<typeof createRustStdioParityClient>;
  beforeAll(()=>{const bin=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof bin!=="string")throw Error("missing rust");rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:bin});},120000);
  afterAll(()=>rust?.dispose());
+ for(const K of ["12","none"])for(const kind of ["plain","map"] as const)it(`sparse Module match ${kind} length (${K}) selects the runtime scrutinee`,async()=>{
+  const f=fixtureFromSource(["nui 1","module Scan(){",`const K:number?=${K}`,"const R:point[]=match K {none=>[(1,2),(2,3)] some V=>[(V+9,5)]}",
+    ...(kind==="map"?["const M:point[]=for p in R {coordinate(x:p#x+40,y:p#y)}"]:[]),`point Marker=coordinate(x:${kind==="map"?"M":"R"}.length,y:1)`,"export {Marker}","}","const instance One=Scan()","point Read=coordinate(x:One.Marker#x,y:One.Marker#y)"].join("\n"),true,true),opts=optionsFor(f);
+  for(const result of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+    expect.soft(result.errors).toEqual([]);
+    expect.soft(result.computedGeometry.find(g=>g.kind==="point"&&g.name==="Read")).toMatchObject({x:K==="none"?2:1,y:1});
+  }
+ });
  for(const marker of ["1","M.length","M[0]#x","R[0]#x"])it("prior collection read "+marker,async()=>{
   const f=fixtureFromSource(source("Module",["const K:number?=12","const R:point[]=match K {none=>[(1,2)] some V=>[(V+9,5)]}","const M:point[]=for p in R {coordinate(x:p#x+40,y:p#y)}",`point Marker=coordinate(x:${marker},y:1)`,"for i in range(min:0,max:0,step:1) carry a:point[]=R {","next a=M","}","line Final=segment(start:a[0],end:(99,0))"]),true,true),opts=optionsFor(f);
   const ts=evaluateElementsReferencePayload(f.elements,opts),rs=await rust.evaluate(f.elements,opts);
