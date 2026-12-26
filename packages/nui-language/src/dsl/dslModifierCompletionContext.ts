@@ -1,3 +1,6 @@
+import { DSL_GEOMETRY_DECLARATION_CATEGORIES } from "./dslConstructions";
+import { extractPartSegments,parseDslExtract } from "./dslExtractParser";
+import { scanDslNesting } from "./dslArgScanner";
 import { instanceCompletionLine } from "./dslStatementKeywords";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -85,19 +88,43 @@ const selectorOpening = (code: string): number | null => {
   }
   const example = /^\s*example\s*\[/.exec(code);
   if (example) return example[0].length - 1;
-  const header = /^\s*(?:export\s+)?(point|line|arc|curve|path|group|text|instance|extract|transformCopy)\s+([^=()[\]]*?)\[/.exec(code);
-  if (!header || (header[1] === "instance" && !header[2]?.trim())) return null;
+  const header = /^\s*(?:export\s+)?([A-Za-z]+)\s+([^=()[\]]*?)\[/.exec(code);
+  if (!header || ![...DSL_GEOMETRY_DECLARATION_CATEGORIES,"group","instance","extract","transformCopy"].includes(header[1]!) || (header[1] === "instance" && !header[2]?.trim())) return null;
   return header[0].length - 1;
 };
 
+const selectorTokenRange=(code:string,cursor:number,open:number,limit=code.length)=>{
+  const close=matchingSquareClose(code,open);
+  const end=close<0?limit:Math.min(close,limit);
+  const prefix=code.slice(open+1,cursor);
+  if(cursor<=open||cursor>end||/["'=():]/.test(prefix))return null;
+  return tokenRange(code,cursor,/[^\s,[\]]/);
+};
+
 const selectorRangeAt = (code: string, cursor: number) => {
-  const open = selectorOpening(code);
-  if (open === null) return null;
-  const close = matchingSquareClose(code, open);
-  const end = close < 0 ? code.length : close;
-  const prefix = code.slice(open + 1, cursor);
-  if (cursor <= open || cursor > end || /["'=():]/.test(prefix)) return null;
-  return tokenRange(code, cursor, /[^\s,[\]]/);
+  const open=selectorOpening(code);
+  const declarationRange=open===null?null:selectorTokenRange(code,cursor,open);
+  if(declarationRange)return declarationRange;
+  const header=/^\s*(extract|transformCopy)\b/.exec(code);
+  if(!header)return null;
+  const offset=header[0].indexOf(header[1]!),source=code.slice(offset);
+  const declaration=header[1] as "extract"|"transformCopy";
+  const parsed=parseDslExtract(source,declaration);
+  const parts=parsed.payloadSpans.parts;
+  if(!parts)return null;
+  const at=cursor-offset;
+  const segment=extractPartSegments(source,parts).find(row=>row.span.start<=at&&at<=row.span.end);
+  if(!segment)return null;
+  const end=segment.colon<0?segment.span.end:segment.colon;
+  if(at>end)return null;
+  const scan=scanDslNesting(source,{start:segment.span.start,end});
+  const partOpen=[...scan.topLevelPositions].find(index=>source[index]==="[");
+  if(partOpen===undefined||!source.slice(segment.span.start,partOpen).trim())return null;
+  // Confirm the actual name with the parser's declaration-head grammar.
+  const head=parseNameWithModifiers(source,{start:segment.span.start,end:partOpen},[],true);
+  if(!head.name||!head.nameSpan||head.layerReference)return null;
+  const range=selectorTokenRange(source,at,partOpen,end);
+  return range?{from:range.from+offset,to:range.to+offset}:null;
 };
 
 /** Tolerant modifier-only authoring classifier. It never validates grammar. */

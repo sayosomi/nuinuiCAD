@@ -14,6 +14,23 @@ const trim = (source: string, start: number, end: number): DslSpan => {
 import { extractDeclarationArgumentsFor } from "./dslExtractDeclarationSchema";
 export { extractDeclarationArgumentsFor, transformCopyDeclarationArguments } from "./dslExtractDeclarationSchema";
 
+/** Shared authored parts-list boundaries; incomplete lists retain their last
+ * part so authoring can recover the same header without scanning operands. */
+export const extractPartSegments = (source:string,partsSpan:DslSpan) => {
+  if(source[partsSpan.start]!=="[")return [];
+  const outer=scanDslNesting(source,partsSpan);
+  const close=outer.matchedDelimiters.find(pair=>pair.open.index===partsSpan.start)?.close.index;
+  const content={start:partsSpan.start+1,end:close??partsSpan.end};
+  const nesting=scanDslNesting(source,content);
+  const limits=[content.start-1,...nesting.topLevelCommas,content.end];
+  return limits.slice(1).map((end,index)=>{
+    const span=trim(source,limits[index]!+1,end);
+    const positions=[...scanDslNesting(source,span).topLevelPositions];
+    const colon=positions.find(n=>source[n]===":")??-1;
+    return {span,colon,positions};
+  });
+};
+
 /** The extract grammar extends the shared declaration-head and argument
  * scanners. Interval punctuation is confined to the authored parts list. */
 export const parseDslExtract = (source: string, declaration: "extract" | "transformCopy" = "extract") => {
@@ -52,15 +69,9 @@ export const parseDslExtract = (source: string, declaration: "extract" | "transf
     if (source[partsSpan.start] !== "[" || source[partsSpan.end - 1] !== "]") {
       report("extract-parts-list-required", partsSpan, copy ? "parts は名前付きコピー元のリストで指定してください。" : "parts は名前付き区間のリストで指定してください。");
     }
-    const content = { start: partsSpan.start + 1, end: source[partsSpan.end - 1] === "]" ? partsSpan.end - 1 : partsSpan.end };
-    const nesting = scanDslNesting(source, content);
-    const limits = [content.start - 1, ...nesting.topLevelCommas, content.end];
     const names = new Set<string>();
-    for (let i = 1; i < limits.length; i++) {
-      const span = trim(source, limits[i - 1] + 1, limits[i]);
+    for(const {span,colon,positions} of extractPartSegments(source,partsSpan)){
       if (span.start === span.end) continue;
-      const positions = [...scanDslNesting(source, span).topLevelPositions];
-      const colon = positions.find(n => source[n] === ":") ?? -1;
       if (colon < 0) { report("extract-part-colon-required", span, "part 名の後に : が必要です。"); continue; }
       const partHead = parseNameWithModifiers(source, trim(source, span.start, colon), diagnostics, true);
       if (!partHead.name) report("extract-part-name-required", { start: span.start, end: colon }, "part 名が必要です。");
