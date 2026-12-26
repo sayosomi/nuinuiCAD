@@ -293,14 +293,12 @@ const authoredUsesForNode = (
   return result;
 };
 
-/**
- * Analyze exact graph-backed import usage. The analyzer deliberately keeps
- * direct Module alias proof separate from the generic occurrence universe so
- * imported member Definition/References/Rename identity remains unchanged.
- */
-export const analyzeMultiDocumentLintDiagnostics = (
+/** Return only import directives proven unused by the exact authored graph.
+ * Missing coverage is not a proof. Consumers may share the result without
+ * relying on a presentation diagnostic or navigation occurrence identity. */
+export const provenUnusedMultiDocumentImports = (
   input: MultiDocumentLintAnalysisInput
-): readonly MultiDocumentLintDiagnostic[] => {
+): readonly MultiDocumentImportDirective[] => {
   try {
     if (!exactGraphProof(input.graph)) return [];
     const { occurrenceIndex } = input;
@@ -319,22 +317,26 @@ export const analyzeMultiDocumentLintDiagnostics = (
       if (!node.artifact.imports.length) return [];
       const localUses = authoredUsesForNode(input.graph, moduleAnalysis, node);
       if (localUses === null) return [];
-      return node.artifact.imports.flatMap((directive) => {
+      return node.artifact.imports.filter(directive => {
         const key = identityKey(directive.identity);
-        if (localUses.has(key) || used.has(key)) return [];
-        return [{
-          severity: "warning" as const,
-          code: MULTI_DOCUMENT_LINT_DIAGNOSTIC_CODES.unusedImport,
-          message: `Import alias '${directive.alias}' is not used anywhere.`,
-          presentation: {
-            key: "diagnostic.unused-import",
-            parameters: { name: directive.alias }
-          },
-          location: directive.aliasLocation
-        }];
+        return !localUses.has(key) && !used.has(key);
       });
     });
   } catch {
     return [];
   }
 };
+
+/** Project the same semantic proof into source diagnostics. */
+export const analyzeMultiDocumentLintDiagnostics = (
+  input: MultiDocumentLintAnalysisInput
+): readonly MultiDocumentLintDiagnostic[] => provenUnusedMultiDocumentImports(input).map(directive => ({
+  severity: "warning",
+  code: MULTI_DOCUMENT_LINT_DIAGNOSTIC_CODES.unusedImport,
+  message: `Import alias '${directive.alias}' is not used anywhere.`,
+  presentation: {
+    key: "diagnostic.unused-import",
+    parameters: { name: directive.alias }
+  },
+  location: directive.aliasLocation
+}));
