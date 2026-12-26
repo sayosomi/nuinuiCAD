@@ -27,7 +27,6 @@ import type { TextTemplateAst } from "./textTemplate";
 import { inheritedCallLocalArgument } from "./typedExpressionAst";
 import type {
   ScalarExpressionResolvedGeometryTarget,
-  TypedBuiltinArgument,
   TypedScalarExpression
 } from "./typedExpressionAst";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramRecordField } from "./scalarProgram";
