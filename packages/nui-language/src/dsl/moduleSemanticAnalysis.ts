@@ -5663,7 +5663,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if(node.kind==="valueIf"||node.kind==="valueMatch"||node.kind==="binary"&&node.operator==="??"){
       const statementId=`${statementIdAt(stableStatementIdByIndex,statementIndex)}:inline-match-scrutinee:${node.span.start}:${node.span.end}`;
       if(!inlineGeometryOperandValues.has(statementId)){
-        const expression=parseGeometryValueExpression({
+        // The scalar AST owns its nearest local bindings. Reenter that exact
+        // lexical scope while analysing the detached geometry operand so a
+        // scalar binder can shadow a surrounding geometry binder as well as
+        // another scalar. Geometry binders are already registered by their
+        // typed arm; do not replace them with the scalar checker's invalid
+        // placeholder.
+        const previousScope=geometryMatchScopes.get(statementIndex);
+        const scalarLocals=(binders??[]).filter(binding=>binding.type&&binding.bindingId);
+        geometryMatchScopes.set(statementIndex,[...(previousScope??[]),...scalarLocals]);
+        let expression:ModuleGeometryValueExpressionSemantic|null;
+        try{expression=parseGeometryValueExpression({
           statementIndex,ownerIndex,source,node,expectedInterfaceType:required.kind,expectedValueType:declared,
           analyzeScalar:(raw,span,type)=>analyzeExpression(statementIndex,ownerIndex,raw,span,type,
             reference=>resolveIndexedScalar(statementIndex,ownerIndex,lexicalBindings,reference),
@@ -5676,7 +5686,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             scalarResolver:reference=>resolveIndexedScalar(statementIndex,ownerIndex,lexicalBindings,reference)
           }),
           addDiagnostic:diagnostic=>addLocal(statementIndex,diagnostic)
-        });
+        });}finally{
+          if(previousScope)geometryMatchScopes.set(statementIndex,previousScope);
+          else geometryMatchScopes.delete(statementIndex);
+        }
         if(!expression)return null;
         inlineGeometryOperandValues.set(statementId,{
           statementId,statementIndex,name:"(match scrutinee)",declaredInterfaceType:required.kind,
