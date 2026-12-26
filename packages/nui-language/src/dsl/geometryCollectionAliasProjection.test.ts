@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { projectGeometryCollectionAliases } from "../../packages/nui-language/src/dsl/geometryCollectionAliasProjection";
-import type { GeometryInputCollectionNode } from "../../packages/nui-language/src/model/cadDocumentTypes";
+import { projectGeometryCollectionAliases } from "./geometryCollectionAliasProjection";
+import type { GeometryInputCollectionNode } from "../model/cadDocumentTypes";
 
 it("projects only proven geometry aliases in any order, without replacing canonical nodes", () => {
   const canonical: GeometryInputCollectionNode = { kind: "leaf", targets: [] };
