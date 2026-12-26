@@ -1,12 +1,10 @@
 import {
   CONSTRUCTION_CATEGORY_MISMATCH_CODE, MISSING_DECLARED_TYPE_CODE,
-  dslTypoSuggestionDiagnosticCodes, type DslTypoSuggestionDiagnosticCode, type NuiQuickFixPlan
+  dslTypoSuggestionDiagnosticCodes, type DslTypoSuggestionDiagnosticCode, type NuiQuickFixPlan, type NuiNativeQuickFixDiagnosticCode, nuiNativeQuickFixDiagnosticCodes
 } from "@nuinuicad/nui-language";
 
-type NativeCode="invalid-choice-literal"|typeof MISSING_DECLARED_TYPE_CODE|typeof CONSTRUCTION_CATEGORY_MISMATCH_CODE;
-export type QuickFixCoverageCode=NativeCode|DslTypoSuggestionDiagnosticCode;
-export const quickFixCoverageRequired=[...dslTypoSuggestionDiagnosticCodes,"invalid-choice-literal",
-  MISSING_DECLARED_TYPE_CODE,CONSTRUCTION_CATEGORY_MISMATCH_CODE] as const;
+export type QuickFixCoverageCode=NuiNativeQuickFixDiagnosticCode|DslTypoSuggestionDiagnosticCode;
+export const quickFixCoverageRequired=[...dslTypoSuggestionDiagnosticCodes,...nuiNativeQuickFixDiagnosticCodes] as const;
 
 type ActiveFixture={
   kind:"active";
@@ -69,3 +67,6 @@ export const quickFixCoverageFixtures: Record<QuickFixCoverageCode,Fixture>={
 
 export const missingQuickFixCoverage=(completed:ReadonlySet<string>)=>
   quickFixCoverageRequired.filter(code=>!completed.has(code));
+
+export const quickFixRequiredReceipts=quickFixCoverageRequired.flatMap(code=>quickFixCoverageFixtures[code].kind==="active"?[`${code}:success`,`${code}:refusal`]:[`${code}:excluded`]);
+export const missingQuickFixRouteCoverage=(completed:ReadonlySet<string>)=>quickFixRequiredReceipts.filter(receipt=>!completed.has(receipt));
