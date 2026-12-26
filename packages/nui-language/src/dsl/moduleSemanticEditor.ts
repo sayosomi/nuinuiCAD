@@ -328,6 +328,10 @@ const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | nu
   // Numeric construction-input references have a separate verified authored
   // receiver projection; their lowering slot is not a source declaration.
   if (target.kind === "moduleLocal" && isModuleNumericConstructionInputSlotId(target.statementId)) return null;
+  if (target.kind === "moduleLocal" && target.carryBindingId) {
+    return { kind: "documentBinding", bindingId: target.carryBindingId };
+  }
+  if (target.kind === "geometryCarry") return { kind: "documentBinding", bindingId: target.bindingId };
   if (target.kind === "parameter" || target.kind === "parameterProperty") {
     return { kind: "moduleParameter", slot: {
       definitionStatementId: target.definitionStatementId,
@@ -678,6 +682,21 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
             if(reference.target?.kind!=="recordField")addScalarReference(compiled,index,reference,add,addSourceTarget);
         }
       );
+    }
+    for (const carry of definition.immutableCarries ?? []) {
+      addScalarExpression(carry.statementIndex, carry.initializer ?? null);
+      addScalarExpression(carry.nextStatementIndex, carry.next ?? null);
+      if(carry.geometryInitializer) addGeometryReference(compiled,carry.statementIndex,carry.geometryInitializer,add,addSourceTarget);
+      if(carry.geometryNext) addGeometryReference(compiled,carry.nextStatementIndex,carry.geometryNext,add,addSourceTarget);
+      if(carry.geometryNextExpression) {
+        const index=carry.nextStatementIndex;
+        addModuleGeometryValueExpressionOccurrences(carry.geometryNextExpression,
+          reference=>{
+            if(reference.elementNameSpan) addGeometryPropertyReference(compiled,index,reference as ModuleScalarExpressionSemantic["geometryProperties"][number],add,addSourceTarget);
+            else if(reference.span) addGeometryReference(compiled,index,{span:reference.span,nameSpan:reference.nameSpan,target:reference.target as ModuleGeometrySourceTarget|null},add,addSourceTarget);
+          },
+          scalar=>addScalarExpression(index,scalar));
+      }
     }
     for (const body of definition.bodyStatements) {
       const bodyStatement = compiled.statements[body.statementIndex];

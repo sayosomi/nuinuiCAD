@@ -574,3 +574,19 @@ point Marker=coordinate(x:A.out.length,y:B.out.length)`;
     await rename(texts,edits,edits,undefined,{requestedName:"renamed",selected:edits,undoRedo:true});
     await evaluate(texts,[{name:"Marker",x:1,y:1}],edits);
   },20000);
+
+it("#3035 registered F2/F12/Shift+F12 distinguish two carries and keep a saved dependency and Undo/Redo intact",async()=>{
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()","module Piece() {","namespace Origin {",
+    "for i in range(min:0,max:1,step:1) carry Sum:number=0 carry Other:number=10 {",
+    " next Sum=Sum+1"," next Other=Other+2","}","point Result=coordinate(x:Sum,y:Other)","}",
+    "namespace Elsewhere {","for j in range(min:0,max:0,step:1) carry Sum:number=99 {"," next Sum=Sum-2","}","}",
+    "export { Result:Origin::Result }","}","instance One=Piece()","instance Two=Piece()",
+    "point Tip=from(source:One.Result)","point TipTwo=from(source:Two.Result)"].join("\n");
+  const edits=[occurrence("root.nui",root,"carry Sum:number=0","Sum","Total"),
+    occurrence("root.nui",root,"next Sum=Sum+1","Sum","Total"),
+    occurrence("root.nui",root,"=Sum+1","Sum","Total"),
+    occurrence("root.nui",root,"x:Sum,y:Other","Sum","Total")];
+  const texts={"root.nui":root,"lib.nui":library};
+  await rename(texts,edits,edits,"Other",{requestedName:"Total",selected:edits,undoRedo:true});
+  await evaluate(texts,[{name:"Tip",x:2,y:14},{name:"TipTwo",x:2,y:14}],edits);
+},20000);

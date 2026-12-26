@@ -1,3 +1,4 @@
+import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { createTypedDependencyActivationIdentity } from "../scalars/typedDependencyActivationIdentity";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
@@ -15,7 +16,7 @@ import { authoredLogicalStatementEnvelopeAtIndex, createAuthoredPhysicalClaimsLo
 import { parseDslSnapshot } from "./dslParser";
 import { formatDslReferencePath, parseDslSourceReferenceAt, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
-import { buildSourceLexicalNamespaceIndex,sourceAbsoluteRootScope,sourceNamedScopePath,resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, staticSourceOwnerForStatement, type SourceLexicalDeclaration,type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { buildSourceLexicalNamespaceIndex,sourceAbsoluteRootScope,sourceNamedScopePath,resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, sourceDeclarationMatchesPhysicalOwner, staticSourceOwnerForStatement, type SourceLexicalDeclaration,type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import { resolvedIndexedForGroupTemplatePath,indexedForGroupTemplateNamedScope } from "./moduleSemanticAnalysis";
 import { DSL_INDENT } from "./dslTokens";
 import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
@@ -833,7 +834,9 @@ const pathSites = (
   const matchesDeclaration = (actual: DslSemanticOccurrence["identity"], target: SourceLexicalDeclaration) => {
     if (actual.kind === "source") return actual.statementId === target.statementId;
     if (actual.kind === "element") return actual.elementId === compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex);
-    if (actual.kind === "typed") return compiled.bindingAnalysis?.catalog.bindingsById.get(actual.bindingId)?.statementIndex === target.statementIndex;
+    if (actual.kind === "typed") return target.kind === "carry"
+      ? actual.bindingId === bindingIdForStableStatementId(target.statementId)
+      : compiled.bindingAnalysis?.catalog.bindingsById.get(actual.bindingId)?.statementIndex === target.statementIndex;
     if(actual.kind==="recordValue"||actual.kind==="recordType")return actual.statementId===target.statementId&&
       target.kind===(actual.kind==="recordValue"?"recordValue":"recordDefinition");
     if(actual.kind==="modifier")return target.kind==="style"&&actual.statementId===target.statementId;
@@ -925,7 +928,7 @@ const pathTo = (
   // their named scope; derive its spelling from that scope, not its physical
   // control-flow parent. The exact resolver still has to accept the path.
   const names=sourceNamedScopePath(view.statements,namespace,indexedTemplate?indexedForGroupTemplateNamedScope(namespace,target):target.scopeId,scope,false);
-  if(!names||view.ids.get(target.statementIndex)!==target.statementId)return null;
+  if(!names||!sourceDeclarationMatchesPhysicalOwner(target,view.ids.get(target.statementIndex)))return null;
   const parts=[...names,target.name];
   try {
     if(!moduleId){

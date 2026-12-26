@@ -729,15 +729,15 @@ const projectCarryRenameEdits = (
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
-  const after = compileDslDocument(candidateSource, {
+  const after = compiled.moduleRuntimeContext ? compileSourceSemanticRenameCandidate(candidateSource,compiled) : compileDslDocument(candidateSource, {
     ...sourceInterpretationFor(compiled),
     assignedElementIds: compiled.statementMap.elementIdByStatementIndex,
     assignedStatementIds: compiled.statementMap.statementIdByStatementIndex
   });
-  const renamed = after.sourceLexicalNamespace?.allDeclarations.some((candidate) =>
+  const renamed = after?.sourceLexicalNamespace?.allDeclarations.some((candidate) =>
     candidate.kind === "carry" && candidate.statementIndex === declaration.statementIndex && candidate.name === newName
   );
-  if (after.diagnostics.some((diagnostic) => diagnostic.severity === "error") || !renamed) {
+  if (!after || after.diagnostics.some((diagnostic) => diagnostic.severity === "error") || !renamed) {
     return { ok: false, rejection: unavailableRenameRejection() };
   }
   if (!semanticRenameOccurrencesRemainStable(compiled, after, edits)) {

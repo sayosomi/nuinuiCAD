@@ -1,3 +1,5 @@
+import { sourceCarryStatementIdFor } from "../scalars/immutableCarryIdentity";
+import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { analyzeExtractMember } from "./extractSemantic";
@@ -564,7 +566,7 @@ export const analyzeModuleBody = ({
             : null;
           if (!initializer || !next) continue;
           immutableCarries.push({
-            bindingId: `binding:${statementId}:carry:${carryIndex}`,
+            bindingId: bindingIdForStableStatementId(sourceCarryStatementIdFor(statementId,carryIndex)),
             statementId,
             statementIndex,
             carryIndex,
@@ -646,7 +648,7 @@ export const analyzeModuleBody = ({
         if ((initializer.resolution !== "resolved" && initializer.resolution !== "deferred") ||
             (!geometryNextExpression && next?.resolution !== "resolved" && next?.resolution !== "deferred")) continue;
         immutableCarries.push({
-          bindingId: `binding:${statementId}:carry:${carryIndex}`,
+          bindingId: bindingIdForStableStatementId(sourceCarryStatementIdFor(statementId,carryIndex)),
           statementId,
           statementIndex,
           carryIndex,

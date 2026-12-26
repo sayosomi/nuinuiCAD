@@ -41,7 +41,7 @@ import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces"
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, staticSourceOwnerForStatement, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, sourceDeclarationMatchesPhysicalOwner, staticSourceOwnerForStatement, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
@@ -4343,6 +4343,67 @@ const rootFoldedNameOfSpellingSiteAt = (
     return sameSourceLexicalDeclaration(candidate,declaration);
   };
   return { reference: parsed.reference, range, declaration, bindingProof };
+};
+
+/** A source-owned carry is one immutable declaration even though each loop
+ * frame has a different runtime value. Consume its resolved authored scalar
+ * read, then ask the ordinary lexical resolver to prove alternate paths. */
+export const sourceCarryScalarSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  if(!namespace?.carryDeclarations.length)return null;
+  const use = compiled.statements[useIndex];
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  const statementId = ids?.get(useIndex);
+  if (!use || !analysis || !statementId || use.sourceRevision !== source.sourceRevision ||
+      compiled.statementMap?.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements,useIndex);
+  const ownerId = ownerIndex === null ? undefined : ids?.get(ownerIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  if (ownerIndex !== null && (!owner || owner.statementIndex !== ownerIndex)) return null;
+  const body = owner && moduleBodyEntryAt(owner.bodyStatements,useIndex,statementId,use.kind,analysis.documentId);
+  const expressions: ModuleScalarExpressionSemantic[] = [];
+  if (body) expressions.push(...body.scalarExpressions.map(site=>site.expression),...body.textTemplateHoles.map(site=>site.expression));
+  if (owner) for (const carry of owner.immutableCarries ?? []) {
+    if (carry.statementIndex === useIndex && carry.initializer) expressions.push(carry.initializer);
+    if (carry.nextStatementIndex === useIndex && carry.next) expressions.push(carry.next);
+  }
+  if (!owner) {
+    const scalar = analysis.rootScalarExpressionsByStatementId.get(statementId)?.expression;
+    if (scalar) expressions.push(scalar);
+    const elementId=compiled.statementMap?.elementIdByStatementIndex.get(useIndex);
+    const elementSites=analysis.rootElementScalarExpressionsByStatementId.get(statementId) ?? (elementId
+      ? analysis.rootElementScalarExpressionsByStatementId.get(elementId) : undefined);
+    expressions.push(...(elementSites ?? []).map(site=>site.expression),
+      ...(analysis.rootOptionalTextHolesByStatementId?.get(statementId) ?? []).map(site=>site.expression));
+  }
+  const matches = expressions.flatMap(expression=>{
+    if(!expression.type)return [];
+    const read=authoredScalarReadAt(source,compiled,use,caret,expression);
+    if(!read)return [];
+    const ref=expression.references.filter(site=>site.resolution==="resolved" && sameSpan(site.nameSpan,read.node.nameSpan));
+    if(ref.length!==1)return [];
+    const target=ref[0]!.target;
+    const bindingId=target?.kind === "moduleLocal" ? target.carryBindingId : target?.kind === "documentBinding" ? target.bindingId : undefined;
+    if (!bindingId || !target || (target.kind!=="moduleLocal"&&target.kind!=="documentBinding"))return [];
+    const parsed=parseDslSourceReference(read.node.name);
+    if(parsed.kind!=="valid"||parsed.reference.pathText!==read.node.name||parsed.reference.property!==null||parsed.reference.occurrenceIndex!==null)return [];
+    const lookup=resolveSourceLexicalPath(namespace,useIndex,parsed.reference.path);
+    if(lookup.kind!=="resolved"||lookup.declaration.kind!=="carry"||
+      bindingIdForStableStatementId(lookup.declaration.statementId)!==bindingId||
+      lookup.declaration.statementIndex!==target.statementIndex||moduleOwnerIndexOf(compiled.statements,target.statementIndex)!==ownerIndex||
+      !sourceDeclarationMatchesPhysicalOwner(lookup.declaration,ids?.get(target.statementIndex)))return [];
+    const declaration=lookup.declaration;
+    return [{reference:parsed.reference,range:read.span,declaration,closedScopeId:owner?.bodyScopeId,terminalNamespace:undefined,
+      candidateProof:(path:DslReferencePath)=>{
+        if(shadows(read.binder,formatDslReferencePath(path)))return false;
+        const next=resolveSourceLexicalPath(namespace,useIndex,path);
+        return next.kind==="resolved"&&sameSourceLexicalDeclaration(next.declaration,declaration);
+      }}];
+  });
+  return matches.length===1?matches[0]:null;
 };
 
 export const typedReferenceSpellingSiteAt = (
