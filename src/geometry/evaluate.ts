@@ -1413,24 +1413,19 @@ export const evaluateElements = (
     let collectionRangeIssue: string | undefined;
     const materializeCollectionNode = (
       node: import("../types/geometry").GeometryInputCollectionNode,
-      seen: ReadonlySet<string> = new Set(),
-      selectedIndex?: number
+      seen: ReadonlySet<string> = new Set()
     ): GeometryInputTarget[] | null => {
       if (node.kind === "none") return null;
       if (node.kind === "leaf") {
-        // Validation materializes the whole leaf. Only the selected member
-        // contributes to an indexed consumer's publication receipt.
-        const targets = node.targets.map((target, index) =>
-          actualReads && selectedIndex !== undefined && index !== selectedIndex
-            ? actualReads.within(undefined, () => materialize(target))
-            : materialize(target));
+        // Whole-collection consumers request every member.
+        const targets = node.targets.map(target => materialize(target));
         return targets.some((target) => target === null) ? null : targets as GeometryInputTarget[];
       }
       if (node.kind === "carryReference") {
         if (seen.has(node.collectionValueId)) return null;
         const sourceNode = geometryCollectionNodesByValueId.get(node.collectionValueId);
         return sourceNode
-          ? materializeCollectionNode(sourceNode, new Set([...seen, node.collectionValueId]), selectedIndex)
+          ? materializeCollectionNode(sourceNode, new Set([...seen, node.collectionValueId]))
           : null;
       }
       if (node.kind === "geometryValueMap") {
@@ -1462,16 +1457,16 @@ export const evaluateElements = (
         const environment = scalarEnvironmentFor(node.sourceOrder);
         const condition = evaluateTypedExpression(node.condition, environment);
         if (condition.status !== "ok" || condition.value.kind !== "boolean") return null;
-        return materializeCollectionNode(condition.value.value ? node.thenBranch : node.elseBranch, seen, selectedIndex);
+        return materializeCollectionNode(condition.value.value ? node.thenBranch : node.elseBranch, seen);
       }
       if (node.kind === "coalesce") {
-        const left = materializeCollectionNode(node.leftBranch, seen, selectedIndex);
+        const left = materializeCollectionNode(node.leftBranch, seen);
         if (left) return left;
         if (collectionRangeIssue !== undefined) return null;
         const leftLength = geometryCollectionLengthForNode(node.leftBranch, scalarEnvironmentFor,
           valueId => geometryCollectionNodesByValueId.get(valueId), seen, code => { collectionRangeIssue = code; });
         if (collectionRangeIssue !== undefined || leftLength !== undefined) return null;
-        return materializeCollectionNode(node.rightBranch, seen, selectedIndex);
+        return materializeCollectionNode(node.rightBranch, seen);
       }
       const scrutinee = evaluateTypedExpression(node.scrutinee, scalarEnvironmentFor(node.sourceOrder));
       if (scrutinee.status !== "ok") return null;
@@ -1480,30 +1475,13 @@ export const evaluateElements = (
         : scrutinee.value.kind === "choice" ? scrutinee.value.value : undefined;
       if (label === undefined) return null;
       const arm = node.arms.find((candidate) => candidate.label === label);
-      return arm ? materializeCollectionNode(arm.value, seen, selectedIndex) : null;
-    };
-    const containsDeferredGeometryValueMap = (
-      node: import("../types/geometry").GeometryInputCollectionNode,
-      seen: ReadonlySet<string> = new Set()
-    ): boolean => {
-      if (node.kind === "geometryValueMap") return true;
-      if (node.kind === "carryReference") {
-        if (seen.has(node.collectionValueId)) return false;
-        const sourceNode = geometryCollectionNodesByValueId.get(node.collectionValueId);
-        return sourceNode
-          ? containsDeferredGeometryValueMap(sourceNode, new Set([...seen, node.collectionValueId]))
-          : false;
-      }
-      if (node.kind === "if") {
-        return containsDeferredGeometryValueMap(node.thenBranch, seen) || containsDeferredGeometryValueMap(node.elseBranch, seen);
-      }
-      if (node.kind === "match") return node.arms.some((arm) => containsDeferredGeometryValueMap(arm.value, seen));
-      if (node.kind === "coalesce") {
-        return containsDeferredGeometryValueMap(node.leftBranch, seen) || containsDeferredGeometryValueMap(node.rightBranch, seen);
-      }
-      return false;
+      return arm ? materializeCollectionNode(arm.value, seen) : null;
     };
     const materialize = (target: GeometryInputTarget, parameterKey?: string): GeometryInputTarget | null => {
+      if (target.kind === "capturedUnavailable") {
+        invalid(target, target.issueCode);
+        return null;
+      }
       if (target.kind === "drawable") {
         const elementId = activeForGroupElementIdMap.get(target.elementId) ?? target.elementId;
         actualReads?.stage(elementId, target.stagePath);
@@ -1636,7 +1614,7 @@ export const evaluateElements = (
       const collectionNode = target.value ?? (target.members.length === 0
         ? geometryCollectionNodesByValueId.get(target.collectionValueId)
         : undefined);
-      if (collectionNode && containsDeferredGeometryValueMap(collectionNode)) {
+      if (collectionNode) {
         let rangeSourceIssue: string | undefined;
         const collectionResolvers = {
           onRangeSourceError: (issueCode: string) => { rangeSourceIssue = issueCode; },
@@ -1659,32 +1637,15 @@ export const evaluateElements = (
         }
         const mapped = selected.kind === "geometryValueMap"
           ? collectionResolvers.materializeGeometryValueMap(selected)
-          : materialize(selected as GeometryInputTarget);
-        if (!mapped) {
-          invalid(target, "evaluation-collection-index-invalid");
-          return null;
-        }
+          : materialize(selected, parameterKey);
         return mapped;
       }
-      if (!collectionNode) {
-        // Explicit members may contain lazy record-field constructions.
-        // Materialize only the member selected by the validated index.
-        const selected = target.members[index];
-        if (selected) return materialize(selected, parameterKey);
-        invalid(target, "evaluation-collection-index-invalid");
-        return null;
-      }
-      const members = materializeCollectionNode(collectionNode, undefined, index);
-      if (!members || members.some((member) => member === null)) {
-        invalid(target, "evaluation-collection-index-invalid");
-        return null;
-      }
-      const selected = members[index];
-      if (!selected || selected.kind === "collectionIndex") {
-        invalid(target, "evaluation-collection-index-invalid");
-        return null;
-      }
-      return selected;
+      // Explicit members can also be lazy; only the selected operand belongs
+      // to an indexed consumer, never the rest of the collection.
+      const selected = target.members[index];
+      if (selected) return materialize(selected, parameterKey);
+      invalid(target, "evaluation-collection-index-invalid");
+      return null;
     };
 
     return { materialize, materializeCollectionNode };
@@ -3519,16 +3480,15 @@ export const evaluateElements = (
         const key = geometryValueOccurrenceKey(target.occurrence);
         const entry = lazyFrameGeometryValues.get(key);
         if (entry?.construction.kind === "coordinate") {
-          // The current frame owns these already-resolved scalar operands.
-          // Freeze the numeric point before the frame is retired, so a
-          // collection carry never revisits a prior iteration's bindings.
+          // Freeze each member's outcome in its producer frame. An invalid
+          // coordinate is retained as a failed slot, not a failed carry.
           const order = entry.sourceExecutionPosition ?? entry.executionPosition;
           const x = evaluateOccurrenceIndexForEvaluation(entry.construction.x, order, lookupBinding);
-          const y = evaluateOccurrenceIndexForEvaluation(entry.construction.y, order, lookupBinding);
+          const y = x.status === "ok" ? evaluateOccurrenceIndexForEvaluation(entry.construction.y, order, lookupBinding) : x;
           return x.status === "ok" && x.value.kind === "number" &&
             y.status === "ok" && y.value.kind === "number"
             ? { kind: "coordinate", anchor: { mode: "coordinate", x: x.value.value, y: y.value.value } }
-            : undefined;
+            : { kind: "capturedUnavailable", geometryType: "point", issueCode: x.status === "error" ? x.issueCode : y.status === "error" ? y.issueCode : "evaluation-geometry-value-unavailable" };
         }
         if (entry?.construction.kind !== "reference") return target;
         if (entry.construction.target.kind === "forGroupOccurrence") {
@@ -3565,8 +3525,12 @@ export const evaluateElements = (
         seen: ReadonlySet<string>
       ): import("../types/geometry").GeometryInputCollectionNode | undefined => {
         if (node.kind === "leaf") {
-          const targets = node.targets.map(target => captureGeometryCollectionTarget(target, nodes, lookupBinding));
-          return targets.every((target): target is NonNullable<typeof target> => target !== undefined) ? { ...node, targets } : undefined;
+          // A collection remains present even when one member cannot be
+          // captured. Retain that slot's failure until a consumer selects it.
+          const targets = node.targets.map(target => captureGeometryCollectionTarget(target, nodes, lookupBinding) ??
+            { kind: "capturedUnavailable" as const, geometryType: target.kind === "coordinate" ? "point" as const : target.geometryType,
+              issueCode: "evaluation-geometry-value-unavailable" });
+          return { ...node, targets };
         }
         if (node.kind === "carryReference") {
           if (seen.has(node.collectionValueId)) return undefined;

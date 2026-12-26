@@ -637,6 +637,11 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
         }
         _ => GeometryBuiltinRuntimeError::EvaluationIssue(issue_code),
     })?;
+    if let GeometryInputTarget::CapturedUnavailable { issue_code, .. } = &member {
+        return Err(GeometryBuiltinRuntimeError::EvaluationIssue(
+            issue_code.clone(),
+        ));
+    }
     // Demand the selected source prerequisite first, retaining both lowered
     // programs and binder identities for a nested map. No other member is read.
     let mut selected = &member;
@@ -858,7 +863,9 @@ pub(crate) fn lookup_geometry_value_binder_property(
         return unavailable_geometry_property(property_type);
     };
     match source {
-        GeometryInputTarget::RangeNumber(_) => unavailable_geometry_property(property_type),
+        GeometryInputTarget::CapturedUnavailable { .. } | GeometryInputTarget::RangeNumber(_) => {
+            unavailable_geometry_property(property_type)
+        }
         GeometryInputTarget::Drawable { element_id, .. } => lookup_geometry_property(
             state,
             element_id,
@@ -1465,6 +1472,9 @@ fn optional_geometry_target_present(
             return Ok(false);
         };
         return match source {
+            GeometryInputTarget::CapturedUnavailable { issue_code, .. } => Err(
+                GeometryBuiltinRuntimeError::EvaluationIssue(issue_code.clone()),
+            ),
             GeometryInputTarget::RangeNumber(_) => Ok(false),
             GeometryInputTarget::Drawable { element_id, .. } => {
                 let mut bound = target.clone();

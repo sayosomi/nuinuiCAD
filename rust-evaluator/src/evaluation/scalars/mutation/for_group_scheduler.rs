@@ -2048,22 +2048,30 @@ fn capture_geometry_collection_target(
     if construction.get("kind").and_then(Value::as_str) == Some("coordinate") {
         // The current producer frame owns the canonical scalar bindings;
         // freeze its numeric coordinate before retiring that frame.
-        let evaluate = |component: &str| {
+        let evaluate = |component: &str| -> Result<f64, String> {
+            let unavailable = || "evaluation-geometry-value-unavailable".to_owned();
             let expression = crate::evaluation::scalars::validate_typed_expression_payload(
-                construction.get(component)?,
+                construction.get(component).ok_or_else(unavailable)?,
             )
-            .ok()?;
-            let ScalarEvaluation::Ok {
-                value: ScalarValue::Number(value),
-                ..
-            } = evaluate_document_typed_expression(&expression, resolver, state, None)
-            else {
-                return None;
-            };
-            value.is_finite().then_some(value)
+            .map_err(|_| unavailable())?;
+            match evaluate_document_typed_expression(&expression, resolver, state, None) {
+                ScalarEvaluation::Ok {
+                    value: ScalarValue::Number(value),
+                    ..
+                } if value.is_finite() => Ok(value),
+                ScalarEvaluation::Error { issue_code, .. } => Err(issue_code),
+                _ => Err(unavailable()),
+            }
         };
-        return Some(GeometryInputTarget::Coordinate {
-            anchor: serde_json::json!({"mode":"coordinate", "x":evaluate("x")?, "y":evaluate("y")?}),
+        let coordinate = evaluate("x").and_then(|x| evaluate("y").map(|y| (x, y)));
+        return Some(match coordinate {
+            Ok((x, y)) => GeometryInputTarget::Coordinate {
+                anchor: serde_json::json!({"mode":"coordinate", "x":x, "y":y}),
+            },
+            Err(issue_code) => GeometryInputTarget::CapturedUnavailable {
+                geometry_type: "point".to_owned(),
+                issue_code,
+            },
         });
     }
     if construction.get("kind").and_then(Value::as_str) == Some("reference")
@@ -2165,6 +2173,27 @@ fn capture_geometry_collection_node(
                 .iter()
                 .map(|target| {
                     capture_geometry_collection_target(target, state, resolver, &mut HashSet::new())
+                        .or_else(|| {
+                            // Preserve an unavailable member of a present typed
+                            // collection; only its consumer can report failure.
+                            let geometry_type = match target {
+                                GeometryInputTarget::Drawable { geometry_type, .. }
+                                | GeometryInputTarget::GeometryValue { geometry_type, .. }
+                                | GeometryInputTarget::GeometryValueMap { geometry_type, .. }
+                                | GeometryInputTarget::ForGroupOccurrence {
+                                    geometry_type, ..
+                                }
+                                | GeometryInputTarget::CapturedUnavailable {
+                                    geometry_type, ..
+                                } => geometry_type.clone(),
+                                GeometryInputTarget::Coordinate { .. } => "point".to_owned(),
+                                _ => return None,
+                            };
+                            Some(GeometryInputTarget::CapturedUnavailable {
+                                geometry_type,
+                                issue_code: "evaluation-geometry-value-unavailable".to_owned(),
+                            })
+                        })
                 })
                 .collect::<Option<Vec<_>>>()?,
         }),
@@ -2419,6 +2448,13 @@ fn clone_geometry_collection_node(
 
 fn clone_geometry_input_target(target: &GeometryInputTarget) -> Option<GeometryInputTarget> {
     match target {
+        GeometryInputTarget::CapturedUnavailable {
+            geometry_type,
+            issue_code,
+        } => Some(GeometryInputTarget::CapturedUnavailable {
+            geometry_type: geometry_type.clone(),
+            issue_code: issue_code.clone(),
+        }),
         GeometryInputTarget::RangeNumber(value) => Some(GeometryInputTarget::RangeNumber(*value)),
         GeometryInputTarget::Drawable {
             element_id,

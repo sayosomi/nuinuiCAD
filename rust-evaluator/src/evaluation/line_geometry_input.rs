@@ -260,6 +260,9 @@ fn resolve_geometry_collection_endpoint_node_member(
                 .get(index)
                 .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
             match target {
+                GeometryInputTarget::CapturedUnavailable { .. } => {
+                    clone_static_geometry_input_target(target)
+                }
                 GeometryInputTarget::RangeNumber(_) => {
                     Err("evaluation-collection-index-invalid".to_owned())
                 }
@@ -500,6 +503,9 @@ fn resolve_geometry_collection_node_member(
                 .get(index)
                 .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
             match target {
+                GeometryInputTarget::CapturedUnavailable { .. } => {
+                    clone_static_geometry_input_target(target)
+                }
                 GeometryInputTarget::RangeNumber(_) => {
                     Err("evaluation-collection-index-invalid".to_owned())
                 }
@@ -528,7 +534,8 @@ fn resolve_geometry_collection_node_member(
                 GeometryInputTarget::Coordinate { anchor } => Ok(GeometryInputTarget::Coordinate {
                     anchor: anchor.clone(),
                 }),
-                GeometryInputTarget::GeometryValueMap { .. } => {
+                GeometryInputTarget::GeometryValueMap { .. }
+                | GeometryInputTarget::ForGroupOccurrence { .. } => {
                     let mut members = materialize_target(
                         target,
                         Some(resolver),
@@ -540,13 +547,13 @@ fn resolve_geometry_collection_node_member(
                         return Err("evaluation-collection-index-invalid".to_owned());
                     }
                     match members.pop().expect("one materialized map member") {
-                        member @ GeometryInputTarget::GeometryValue { .. } => Ok(member),
+                        member @ (GeometryInputTarget::GeometryValue { .. }
+                        | GeometryInputTarget::Drawable { .. }) => Ok(member),
                         _ => Err("evaluation-collection-index-unavailable".to_owned()),
                     }
                 }
                 GeometryInputTarget::CollectionValue { .. }
-                | GeometryInputTarget::CollectionIndex { .. }
-                | GeometryInputTarget::ForGroupOccurrence { .. } => {
+                | GeometryInputTarget::CollectionIndex { .. } => {
                     Err("evaluation-collection-index-unavailable".to_owned())
                 }
             }
@@ -1690,66 +1697,6 @@ fn point_anchor_for_target(
     }
 }
 
-fn contains_deferred_geometry_value_map(
-    node: &GeometryInputCollectionNode,
-    state: &EvaluationState,
-    seen_value_ids: &mut HashSet<String>,
-) -> bool {
-    match node {
-        GeometryInputCollectionNode::GeometryValueMap { .. } => true,
-        GeometryInputCollectionNode::CarryReference {
-            collection_value_id,
-            ..
-        } => {
-            if !seen_value_ids.insert(collection_value_id.clone()) {
-                return false;
-            }
-            let found = state
-                .geometry_collection_nodes
-                .get(collection_value_id)
-                .is_some_and(|source_node| {
-                    contains_deferred_geometry_value_map(source_node, state, seen_value_ids)
-                });
-            seen_value_ids.remove(collection_value_id);
-            found
-        }
-        GeometryInputCollectionNode::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            contains_deferred_geometry_value_map(then_branch, state, seen_value_ids)
-                || contains_deferred_geometry_value_map(else_branch, state, seen_value_ids)
-        }
-        GeometryInputCollectionNode::Match { arms, .. } => arms
-            .iter()
-            .any(|(_, branch)| contains_deferred_geometry_value_map(branch, state, seen_value_ids)),
-        GeometryInputCollectionNode::Coalesce {
-            left_branch,
-            right_branch,
-        } => {
-            contains_deferred_geometry_value_map(left_branch, state, seen_value_ids)
-                || contains_deferred_geometry_value_map(right_branch, state, seen_value_ids)
-        }
-        GeometryInputCollectionNode::None | GeometryInputCollectionNode::Leaf { .. } => false,
-    }
-}
-
-pub(crate) fn materialize_collection_node(
-    node: &GeometryInputCollectionNode,
-    resolver: Option<&dyn ScalarDocumentBindingResolver>,
-    state: &mut EvaluationState,
-    current_source_order: Option<f64>,
-) -> Result<Vec<GeometryInputTarget>, String> {
-    materialize_collection_node_with_seen(
-        node,
-        resolver,
-        state,
-        current_source_order,
-        &mut HashSet::new(),
-    )
-}
-
 fn materialize_collection_node_with_seen(
     node: &GeometryInputCollectionNode,
     resolver: Option<&dyn ScalarDocumentBindingResolver>,
@@ -1958,6 +1905,13 @@ fn clone_static_geometry_input_target(
     target: &GeometryInputTarget,
 ) -> Result<GeometryInputTarget, String> {
     match target {
+        GeometryInputTarget::CapturedUnavailable {
+            geometry_type,
+            issue_code,
+        } => Ok(GeometryInputTarget::CapturedUnavailable {
+            geometry_type: geometry_type.clone(),
+            issue_code: issue_code.clone(),
+        }),
         GeometryInputTarget::RangeNumber(value) => Ok(GeometryInputTarget::RangeNumber(*value)),
         GeometryInputTarget::Drawable {
             element_id,
@@ -1993,7 +1947,22 @@ fn clone_static_geometry_input_target(
     }
 }
 
-fn materialize_deferred_collection_member(
+pub(crate) fn materialize_collection_node(
+    node: &GeometryInputCollectionNode,
+    resolver: Option<&dyn ScalarDocumentBindingResolver>,
+    state: &mut EvaluationState,
+    current_source_order: Option<f64>,
+) -> Result<Vec<GeometryInputTarget>, String> {
+    materialize_collection_node_with_seen(
+        node,
+        resolver,
+        state,
+        current_source_order,
+        &mut HashSet::new(),
+    )
+}
+
+fn materialize_selected_collection_member(
     node: &GeometryInputCollectionNode,
     index: usize,
     resolver: &dyn ScalarDocumentBindingResolver,
@@ -2028,6 +1997,17 @@ fn materialize_deferred_collection_member(
     ) {
         return Err("evaluation-collection-index-invalid".to_owned());
     }
+    match &selected {
+        GeometryInputTarget::Drawable {
+            element_id,
+            stage_path,
+            ..
+        } => state.actual_reads.stage(element_id, stage_path.as_deref()),
+        GeometryInputTarget::GeometryValue { occurrence, .. } => {
+            state.actual_reads.geometry(occurrence)
+        }
+        _ => {}
+    }
     Ok(vec![selected])
 }
 
@@ -2055,6 +2035,7 @@ fn materialize_target(
     allow_equal_source_order: bool,
 ) -> Result<Vec<GeometryInputTarget>, String> {
     match target {
+        GeometryInputTarget::CapturedUnavailable { issue_code, .. } => Err(issue_code.clone()),
         GeometryInputTarget::GeometryValue { occurrence, .. }
             if occurrence.mapped_member_index.is_none() =>
         {
@@ -2285,9 +2266,18 @@ fn materialize_target(
                 ScalarEvaluation::Error { issue_code, .. } => return Err(issue_code),
             };
             if let Some(value) = value.as_ref() {
-                if contains_deferred_geometry_value_map(value, state, &mut HashSet::new()) {
-                    return materialize_deferred_collection_member(
-                        value,
+                return materialize_selected_collection_member(
+                    value,
+                    index,
+                    resolver,
+                    state,
+                    current_source_order,
+                );
+            }
+            if members.is_empty() {
+                if let Some(value) = state.read_geometry_collection(collection_value_id).cloned() {
+                    return materialize_selected_collection_member(
+                        value.as_ref(),
                         index,
                         resolver,
                         state,
@@ -2295,82 +2285,10 @@ fn materialize_target(
                     );
                 }
             }
-            if members.is_empty() {
-                if let Some(value) = state.read_geometry_collection(collection_value_id).cloned() {
-                    if contains_deferred_geometry_value_map(
-                        value.as_ref(),
-                        state,
-                        &mut HashSet::new(),
-                    ) {
-                        return materialize_deferred_collection_member(
-                            value.as_ref(),
-                            index,
-                            resolver,
-                            state,
-                            current_source_order,
-                        );
-                    }
-                }
-            }
-            let selected = if let Some(value) = value {
-                materialize_collection_node(value, Some(resolver), state, current_source_order)?
-                    .into_iter()
-                    .nth(index)
-            } else if !members.is_empty() {
-                let member = members
-                    .get(index)
-                    .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
-                return materialize_target(
-                    member,
-                    Some(resolver),
-                    state,
-                    current_source_order,
-                    false,
-                );
-            } else if let Some(value) = state.read_geometry_collection(collection_value_id).cloned()
-            {
-                materialize_collection_node(
-                    value.as_ref(),
-                    Some(resolver),
-                    state,
-                    current_source_order,
-                )?
-                .into_iter()
-                .nth(index)
-            } else {
-                let member = members
-                    .get(index)
-                    .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
-                return materialize_target(
-                    member,
-                    Some(resolver),
-                    state,
-                    current_source_order,
-                    false,
-                );
-            }
-            .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
-            if matches!(
-                selected,
-                GeometryInputTarget::CollectionIndex { .. }
-                    | GeometryInputTarget::CollectionValue { .. }
-                    | GeometryInputTarget::GeometryValueMap { .. }
-                    | GeometryInputTarget::ForGroupOccurrence { .. }
-            ) {
-                return Err("evaluation-collection-index-invalid".to_owned());
-            }
-            match &selected {
-                GeometryInputTarget::Drawable {
-                    element_id,
-                    stage_path,
-                    ..
-                } => state.actual_reads.stage(element_id, stage_path.as_deref()),
-                GeometryInputTarget::GeometryValue { occurrence, .. } => {
-                    state.actual_reads.geometry(occurrence)
-                }
-                _ => {}
-            }
-            Ok(vec![selected])
+            let member = members
+                .get(index)
+                .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
+            materialize_target(member, Some(resolver), state, current_source_order, false)
         }
         _ => Ok(vec![clone_static_geometry_input_target(target)?]),
     }
@@ -2600,7 +2518,9 @@ pub(crate) fn resolve_geometry_input_target(
     target: &GeometryInputTarget,
 ) -> Option<Value> {
     match target {
-        GeometryInputTarget::RangeNumber(_) => None,
+        GeometryInputTarget::CapturedUnavailable { .. } | GeometryInputTarget::RangeNumber(_) => {
+            None
+        }
         GeometryInputTarget::Drawable {
             element_id,
             point_key,
@@ -2646,7 +2566,9 @@ fn project_geometry_input_point(
 
 fn geometry_for_target(state: &EvaluationState, target: &GeometryInputTarget) -> Option<Value> {
     match target {
-        GeometryInputTarget::RangeNumber(_) => None,
+        GeometryInputTarget::CapturedUnavailable { .. } | GeometryInputTarget::RangeNumber(_) => {
+            None
+        }
         GeometryInputTarget::Drawable { geometry_type, .. }
             if geometry_type != "line" && geometry_type != "path" =>
         {

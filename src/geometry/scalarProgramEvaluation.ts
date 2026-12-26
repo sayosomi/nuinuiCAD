@@ -750,6 +750,7 @@ const resolveDocumentGeometryCollectionEndpoint = (
   const selected = resolveGeometryCollectionMemberForNode(node, index, environmentFor, collectionRuntime);
   const member = selected?.kind === "geometryValueMap" ? collectionRuntime.materializeGeometryValueMap!(selected) : selected;
   if (!member) return { kind: "error", issueCode: rangeSourceIssue ?? "evaluation-collection-index-unavailable" };
+  if (member.kind === "capturedUnavailable") return { kind: "error", issueCode: member.issueCode };
   if (member.kind === "geometryValue") {
     const key = geometryValueOccurrenceKey(member.occurrence);
     if (geometry.lazyGeometryValueOccurrences?.has(key) &&

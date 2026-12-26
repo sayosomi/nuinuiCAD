@@ -246,3 +246,51 @@ it("resolves a conditional coordinate collection using the current iteration bin
     expect([...result.computedGeometry.values()].flatMap(g=>g.kind==="point"&&g.name.endsWith("Marker")?[[g.x,g.y]]:[]),engine).toEqual([[4,2],[5,2]]);
   }
 });
+
+
+it.each([["unused invalid member",0,"(1,2)","(i+4,2),(i/zero,3)",true],["selected invalid member",1,"(1,2),(2,3)","(i+4,2),(i/zero,3)",false],["invalid member before selected valid member",1,"(1,2),(2,3)","(i/zero,3),(i+4,2)",true]] as const)("preserves member-specific failure across carry capture: %s",async(_label,index,initial,members,expectedValid)=>{
+  const source=["nui 1","const zero:number=0","const initial:point[]=["+initial+"]",
+    "for i in range(min:0,max:1,step:1) carry items:point[]=initial {",
+    "const local:point[]=["+members+"]","next items=local","}",
+    "const final:point=items["+index+"]","point Marker=from(source:final)"].join("\n");
+  const c=compileFreshCanonicalText(source,true).currentCompiled;
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("Missing canonical document");
+  const o=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined});
+  for(const [engine,result] of [["TS",evaluateElementsReference(c.document.elements,o)],["Rust",evaluationPayloadToResult(await rust.evaluate(c.document.elements,o))]] as const){
+    expect(result.errors.filter(e=>e.message.includes("carry next collection")),engine).toEqual([]);
+    const geometry=[...result.computedGeometry.values()];
+    if(expectedValid){
+      expect(result.errors,engine).toEqual([]);
+      expect(result.geometryValueErrors??[],engine).toEqual([]);
+      expect(geometry.find(g=>g.name==="Marker"),engine).toMatchObject({kind:"point",x:5,y:2});
+    }else{
+      expect(geometry.find(g=>g.name==="Marker"),engine).toBeUndefined();
+      expect(result.errors.length+(result.geometryValueErrors?.length??0),engine).toBeGreaterThan(0);
+    }
+  }
+});
+
+it.each([
+  ["selected point", "point Marker=offset(from:items[0],dx:0,dy:0)", true],
+  ["selected property", "point Marker=coordinate(x:items[0]#x,y:items[0]#y)", true],
+  ["whole collection", "line Marker=polyline(points:items,closed:false)", false]
+] as const)("requests only the operands of a %s consumer",async(_label,consumer,expectedValid)=>{
+  const source=["nui 1","const zero:number=0","const val:number=13",
+    "const items:point[]=[(val,2),(val/zero,3)]",consumer].join("\n");
+  const c=compileFreshCanonicalText(source,true).currentCompiled;
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("Missing canonical document");
+  const o=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined});
+  for(const [engine,result] of [["TS",evaluateElementsReference(c.document.elements,o)],["Rust",evaluationPayloadToResult(await rust.evaluate(c.document.elements,o))]] as const){
+    const marker=[...result.computedGeometry.values()].find(g=>g.name==="Marker");
+    if(expectedValid){
+      expect(result.errors,engine).toEqual([]);
+      expect(result.geometryValueErrors??[],engine).toEqual([]);
+      expect(marker,engine).toMatchObject({kind:"point",x:13,y:2});
+    }else{
+      expect(marker,engine).toBeUndefined();
+      expect(result.errors.length+(result.geometryValueErrors?.length??0),engine).toBeGreaterThan(0);
+    }
+  }
+});

@@ -249,7 +249,8 @@ pub(crate) fn resolve_geometry_builtin_target_with_mode(
         let mut bound = target.clone();
         bound.geometry_value_binder_id = None;
         match source {
-            GeometryInputTarget::RangeNumber(_) => {
+            GeometryInputTarget::CapturedUnavailable { .. }
+            | GeometryInputTarget::RangeNumber(_) => {
                 return Err(GeometryBuiltinRuntimeError::Unavailable)
             }
             GeometryInputTarget::Drawable { element_id, .. } => {
