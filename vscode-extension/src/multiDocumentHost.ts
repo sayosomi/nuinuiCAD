@@ -14,7 +14,7 @@ import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
 import { isStaticNamedAuthoredScope,isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
 import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnersForReplacement, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
-import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicCopyLeaves, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
   type CanvasErrorShape, type CanvasShapeHistory
@@ -1691,7 +1691,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   /** Read the exact compiled graph which published this local Canvas occurrence.
    * Local diagnostics ownership does not mean the installed graph is absent. */
-  localExampleReferenceCopyLeafFor(
+  localExampleReferenceCopyLeavesFor(
     document: vscode.TextDocument,
     authority: { rootDocumentId: string; graphRevision: number; sourceRevision: number },
     runtimeElementId: string
@@ -1706,9 +1706,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         state.graphRevision !== authority.graphRevision ||
         graph.rootSource.sourceRevision !== authority.sourceRevision ||
         compiled.moduleRuntimeContext?.graph !== graph) return null;
-    return canvasExampleTailCopyLeaf(compiled, runtimeElementId) ??
-      canvasLocalExampleTailPublicLineCopyLeaf(compiled, runtimeElementId) ??
-      canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, authority.rootDocumentId);
+    const tail=canvasExampleTailCopyLeaf(compiled,runtimeElementId);
+    if(tail)return [tail];
+    const publicLeaves=canvasLocalExampleTailPublicCopyLeaves(compiled,runtimeElementId);
+    if(publicLeaves.length)return publicLeaves;
+    const definition=canvasModuleDefinitionReferenceCopyLeaf(compiled,runtimeElementId,authority.rootDocumentId);
+    return definition?[definition]:[];
   }
 
   async isCanvasGraphCommitAuthorityCurrent(
