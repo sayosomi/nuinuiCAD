@@ -327,7 +327,7 @@ export type ResolveDslArrayExpressionInput<TTarget> = {
     sourceSpan: DslSpan,
     localBindings?: readonly { name: string; bindingId: string; collectionValueType?: DslArrayValueType }[]
   ) => DslArrayValueType | null;
-  resolveValueFor?: (expression: Extract<GeometryArrayExpression, { kind: "valueFor" }>) =>
+  resolveValueFor?: (expression: Extract<GeometryArrayExpression, { kind: "valueFor" }>, localBindings?: readonly { name: string; bindingId: string; collectionValueType?: DslArrayValueType }[]) =>
     | { kind: "resolved"; value: DslArrayMappedValue }
     | { kind: "invalid"; diagnostic: GeometryArraySemanticDiagnostic };
 };
@@ -445,7 +445,7 @@ export const resolveDslArrayExpression = <TTarget>(
       : { value: null, valueType: null, diagnostics };
   }
   if (input.expression.kind === "valueFor") {
-    const resolution = input.resolveValueFor?.(input.expression);
+    const resolution = input.resolveValueFor?.(input.expression, input.localBindings);
     if (!resolution) {
       return {
         value: null,

@@ -1811,6 +1811,7 @@ export const moduleRecordFieldExpressionFor = (
   }
   if (expression.kind === "reference" || expression.kind === "collectionIndex") {
     const reference = expression.reference;
+    const sourceFieldPath = [...(reference.fieldProjection?.fields.map(field => field.identity) ?? []), ...fieldPath];
     if (!reference.target) return null;
     if (reference.target.kind === "recordCollectionIndex" &&
         (!reference.target.members || reference.target.index.ast.kind !== "numberLiteral")) {
@@ -1852,7 +1853,7 @@ export const moduleRecordFieldExpressionFor = (
       fieldName: field.name,
       valueType: field.type,
       type: field.type,
-      ...(fieldPath.length > 1 ? { fieldPath } : {})
+      ...(sourceFieldPath.length > 1 ? { fieldPath: sourceFieldPath } : {})
     };
     return {
       ast: {

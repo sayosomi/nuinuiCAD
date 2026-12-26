@@ -602,6 +602,8 @@ export type ModuleRecordReferenceSemantic = {
   span: DslSpan;
   typeIdentity: RecordTypeIdentity | null;
   target: ModuleRecordSourceTarget | null;
+  /** Nominal member projection on the resolved receiver, not a new declaration. */
+  fieldProjection?: { receiverSpan: DslSpan; fields: readonly { identity: RecordFieldIdentity; span: DslSpan }[] };
   constructor: {
     name: string;
     nameSpan: DslSpan;

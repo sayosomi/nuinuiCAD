@@ -7599,6 +7599,28 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
     const authored = input.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(trimmed) : null;
+    // A map binder is a nominal Record receiver, not a Module instance.
+    // Preserve the resolved field path on the reference so every projection
+    // (scalar leaves, collection contents, geometry, source navigation) reads
+    // from the same member of the selected source Record.
+    const selectors = authored?.postfix;
+    if (authored && selectors?.length && selectors.every(selector => selector.kind === "member" && !selector.optional)) {
+      const baseSpan = { start: span.start + authored.pathRange.start, end: span.start + authored.pathRange.end };
+      const receiver = recordSourceLookup(statementIndex, ownerIndex, authored.pathText, baseSpan);
+      if (receiver.kind === "record" && receiver.target.kind === "recordValueForBinder") {
+        const fields = selectors.filter((selector): selector is Extract<typeof selector, { kind: "member" | "geometry" }> => selector.kind === "member");
+        const projected = recordMemberFor(receiver, fields.map(field => field.name).join("."));
+        if (!projected || !isDslRecordValueType(projected.valueType) || projected.valueType.identity !== expectedTypeIdentity ||
+            projected.fieldPath.length !== fields.length) {
+          return invalid("invalid", "Record field の nominal type が expected Record と一致しません。");
+        }
+        return { source: raw, span, typeIdentity: expectedTypeIdentity, valueType: projected.valueType,
+          target: receiver.target, constructor: null, resolution: "resolved",
+          fieldProjection: { receiverSpan: baseSpan, fields: fields.map((field, index) => ({
+            identity: projected.fieldPath[index]!, span: { start: span.start + field.nameRange.start, end: span.start + field.nameRange.end }
+          })) } };
+      }
+    }
     const member = authored?.postfix?.[0];
     const authoredMember = authored && authored.postfix?.length === 1 && member?.kind === "member" ? member : null;
     const parsed = authoredMember && authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(trimmed);
@@ -10317,22 +10339,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   analyzeRootRecordValues(true);
   for (const value of sourceNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
     if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
-    const mappedValues: DslArrayMappedValue[] = [];
-    const collect = (candidate: DslArraySemanticValue<GenericArraySourceTarget>) => {
-      if (candidate.kind === "map") {
-        mappedValues.push(candidate);
-        return;
-      }
-      if (candidate.kind === "if") {
-        collect(candidate.thenValue);
-        collect(candidate.elseValue);
-        return;
-      }
-      if (candidate.kind === "match") {
-        for (const arm of candidate.arms) collect(arm.value);
-      }
-    };
-    collect(value.value);
+    const mappedValues=collectionMappedValuesOf(value.value);
     const statement = statements[value.statementIndex];
     if (statement?.kind !== "typedDeclaration") continue;
     for (const mapped of mappedValues) {
@@ -10580,25 +10587,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (value.ownerModuleDefinitionStatementIndex !== definition.statementIndex || analyzedCarryValues.has(value.value)) continue;
       analyzeModuleCollectionControlFlow(value.statementIndex, value.source, value.value);
     }
-    const genericMappedValuesOf = (value: DslArraySemanticValue<GenericArraySourceTarget> | null): DslArrayMappedValue[] => {
-      const mappedValues: DslArrayMappedValue[] = [];
-      const collect = (candidate: DslArraySemanticValue<GenericArraySourceTarget>) => {
-        if (candidate.kind === "map") {
-          mappedValues.push(candidate);
-          return;
-        }
-        if (candidate.kind === "if") {
-          collect(candidate.thenValue);
-          collect(candidate.elseValue);
-          return;
-        }
-        if (candidate.kind === "match") {
-          for (const arm of candidate.arms) collect(arm.value);
-        }
-      };
-      if (value) collect(value);
-      return mappedValues;
-    };
     const mappedScalarCollectionBodies: ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number][] = [];
     const mappedRecordCollectionBodies: NonNullable<ModuleDefinitionSemantic["mappedRecordCollectionBodies"]>[number][] = [];
     const genericCollectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
@@ -10608,7 +10596,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (statement?.kind !== "typedDeclaration") continue;
       const initializerSpan = statement.payloadSpans.initializer;
       if (!initializerSpan) continue;
-      for (const mapped of genericMappedValuesOf(value.value)) {
+      for (const mapped of collectionMappedValuesOf(value.value)) {
         if (mapped.sourceElementType.kind === "record" || mapped.resultElementType.kind === "record") continue;
         const sourceElementType = scalarTypeOfDslValueType(mapped.sourceElementType);
         const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
@@ -10669,7 +10657,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           });
         }
       }
-      for (const mapped of genericMappedValuesOf(value.value)) {
+      for (const mapped of collectionMappedValuesOf(value.value)) {
         const body = moduleRecordCollectionBodyFor({
           value,
           mapped,

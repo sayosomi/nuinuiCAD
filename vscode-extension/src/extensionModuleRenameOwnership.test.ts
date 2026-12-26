@@ -899,3 +899,40 @@ for(const scope of ["root","example","module","saved"] as const) it.each(["Outer
  const edits=contexts.map(source=>occurrence(owner,text,source,name,"Replacement"));
  await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Replacement",selected:edits,undoRedo:scope!=="saved"});
 },30000);
+
+it.each(["root","module","example","saved"] as const)("#3156 registered Record map binder in anonymous coalesce rhs (%s)",async scope=>{
+  const record="record Pack(xs:number[],value:number)";
+  const body=["const Items:Pack[]=[Pack(xs:[2,3],value:3)]","const Other:Pack[]=[Pack(xs:[10,11],value:11)]","const Maybe:Pack[]?=if(false){Items}",
+    "const Choice:Pack[]=Maybe ?? for p in Other {Pack(xs:p.xs,value:p.value)}","point Marker=coordinate(x:Choice[0].value,y:Choice[0].xs[1])"];
+  const lib=scope==="saved"?["nui 1",record,"export module Pattern(){",...body,"export {Marker}","}"].join("\n"):library;
+  const root=scope==="saved"?["nui 1",'import "./lib.nui" as lib',"instance One=lib::Pattern()","instance Two=lib::Pattern()"].join("\n"):
+    ["nui 1",record,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+  const owner=scope==="saved"?"lib.nui":"root.nui",text=scope==="saved"?lib:root,texts={"root.nui":root,"lib.nui":lib};
+  const edits=[occurrence(owner,text,"for p in Other","p","member"),occurrence(owner,text,"p.xs","p","member"),occurrence(owner,text,"p.value","p","member")];
+  await rename(texts,edits,edits,undefined,{requestedName:"member",selected:edits,undoRedo:scope!=="saved"});
+},30000);
+
+it.each(["root","module","example","saved"] as const)("#3162 registered optional collection map source identity (%s)",async scope=>{
+  const record="record P(v:number)";
+  const body=["const Item:P[]=[P(v:90)]","const A:P[]=[P(v:3)]","const B:P[]=[P(v:11)]","const K:P[]?=if(true){B}",
+    "const C:P[]=match K {none=>A some Item=>for p in Item {P(v:p.v)}}","point Marker=coordinate(x:C[0].v,y:0)"];
+  const lib=scope==="saved"?["nui 1",record,"export module Pattern(){",...body,"export {Marker}","}"].join("\n"):library;
+  const root=scope==="saved"?["nui 1",'import "./lib.nui" as lib',"instance One=lib::Pattern()","instance Two=lib::Pattern()"].join("\n"):
+    ["nui 1",record,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+  const owner=scope==="saved"?"lib.nui":"root.nui",text=scope==="saved"?lib:root,texts={"root.nui":root,"lib.nui":lib};
+  const edits=[occurrence(owner,text,"some Item","Item","Selected"),occurrence(owner,text,"for p in Item","Item","Selected")];
+  await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:scope!=="saved"});
+},30000);
+
+for(const scope of ["root","module","example","saved"] as const)it.each(["binder","field"] as const)(`#3164 registered nested Record map ${scope} %s`,async role=>{
+ const definitions=["record Q(n:number)","record P(q:Q,v:number)"];
+ const body=["const B:P[]=[P(q:Q(n:5),v:11)]","const C:P[]=for p in B {P(q:p.q,v:p.v)}","point Marker=coordinate(x:C[0].q.n,y:0)"];
+ const lib=scope==="saved"?["nui 1",...definitions,"export module Pattern(){",...body,"export {Marker}","}"].join("\n"):library;
+ const root=scope==="saved"?["nui 1",'import "./lib.nui" as l',"instance One=l::Pattern()","instance Two=l::Pattern()"].join("\n"):
+ ["nui 1",...definitions,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+ const owner=scope==="saved"?"lib.nui":"root.nui",text=scope==="saved"?lib:root,texts={"root.nui":root,"lib.nui":lib};
+ const edits=[occurrence(owner,text,"for p in B","p","Selected"),occurrence(owner,text,"p.q","p","Selected"),occurrence(owner,text,"p.v","p","Selected")];
+ if(role==="binder"){await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:scope!=="saved"});return;}
+ const fields=[occurrence(owner,text,"record P(q:Q","q","Nested"),occurrence(owner,text,"q:Q(n:5)","q","Nested"),occurrence(owner,text,"q:p.q","q","Nested"),occurrence(owner,text,"p.q","q","Nested"),occurrence(owner,text,"C[0].q.n","q","Nested")];
+ await rename(texts,fields,fields,undefined,{requestedName:"Nested",selected:fields,undoRedo:scope!=="saved"});
+},30000);
