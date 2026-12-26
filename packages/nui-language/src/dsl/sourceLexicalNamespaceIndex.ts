@@ -56,15 +56,21 @@ export type SourceLexicalDeclaration = {
   statement: DslStatement;
 };
 
-export const sourceDeclarationMatchesPhysicalOwner = (declaration: SourceLexicalDeclaration, ownerStatementId: string | undefined): boolean => {
-  if (!ownerStatementId) return false;
-  if (declaration.kind !== "carry") return declaration.statementId === ownerStatementId;
+/** Resolve the individual carry clause, not the physical for statement or
+ * a same-spelled sibling. The declaration and its compiler owner must agree. */
+export const sourceCarryClauseForDeclaration = (declaration: SourceLexicalDeclaration, ownerStatementId: string | undefined) => {
   const statement = declaration.statement;
-  return statement.kind === "element" && statement.type === "forGroup" && !!declaration.nameSpan &&
-    !!statement.forCarries?.some((carry, index) =>
-      sourceCarryStatementIdFor(ownerStatementId, index) === declaration.statementId &&
-      carry.nameSpan.start === declaration.nameSpan!.start && carry.nameSpan.end === declaration.nameSpan!.end);
+  if (!ownerStatementId || declaration.kind !== "carry" || statement.kind !== "element" ||
+      statement.type !== "forGroup" || !declaration.nameSpan) return null;
+  return statement.forCarries?.find((carry, index) =>
+    sourceCarryStatementIdFor(ownerStatementId, index) === declaration.statementId &&
+    carry.nameSpan.start === declaration.nameSpan!.start && carry.nameSpan.end === declaration.nameSpan!.end) ?? null;
 };
+
+export const sourceDeclarationMatchesPhysicalOwner = (declaration: SourceLexicalDeclaration, ownerStatementId: string | undefined): boolean =>
+  !!ownerStatementId && (declaration.kind === "carry"
+    ? !!sourceCarryClauseForDeclaration(declaration, ownerStatementId)
+    : declaration.statementId === ownerStatementId);
 
 /** Same authored declaration within one current lexical index. Callers
  * crossing document boundaries must also prove qualified document identity. */

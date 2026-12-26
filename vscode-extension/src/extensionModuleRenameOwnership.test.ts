@@ -616,3 +616,19 @@ it("#3035 registered F2/F12/Shift+F12 distinguish two carries and keep a saved d
   await rename(texts,edits,edits,"Other",{requestedName:"Total",selected:edits,undoRedo:true});
   await evaluate(texts,[{name:"Tip",x:2,y:14},{name:"TipTwo",x:2,y:14}],edits);
 },20000);
+
+it("#3035 registered F2 includes collection carry consumed by a subsequent statement-for",async()=>{
+  const root=["nui 1",'import "./lib.nui" as lib',"namespace Origin {"," const Empty:number[]=[]",
+    " for i in Empty carry Items:number[]=[8] carry Other:number[]=[99] {",
+    "  next Items=Items","  next Other=Other"," }",
+    " for j in Items {","  point Inside=coordinate(x:5,y:0)"," }",
+    " point Marker=coordinate(x: Items[0],y: Other[0])","}"].join("\n");
+  const edits=[occurrence("root.nui",root,"carry Items:number[]","Items","Values"),
+    occurrence("root.nui",root,"next Items=Items","Items","Values"),
+    occurrence("root.nui",root,"=Items","Items","Values"),
+    occurrence("root.nui",root,"in Items {","Items","Values"),
+    occurrence("root.nui",root,"x: Items[0]","Items","Values")];
+  const texts={"root.nui":root,"lib.nui":library};
+  await rename(texts,edits,edits,"Other",{requestedName:"Values",selected:edits,undoRedo:true});
+  await evaluate(texts,[{name:"Marker",x:8,y:99}],edits);
+},20000);
