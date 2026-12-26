@@ -158,22 +158,46 @@ export const collectionValueSemanticForStatement = (
   analysis.valuesByStatementIndex.get(statementIndex) ??
   null;
 
-/** Resolve only statically-known literal/alias cardinality. Module parameter
- * and deferred export identities deliberately remain unresolved here; the
- * Module runtime supplies those values from the materialized argument. */
-export const collectionLengthForValueId = (
-  analysis: GeometryArraySemanticAnalysis,
-  valueId: string,
-  seen: ReadonlySet<string> = new Set()
-): number | null => {
-  if (seen.has(valueId)) return null;
-  const value = analysis.genericValuesByStatementId.get(valueId) ?? analysis.valuesByStatementId.get(valueId);
-  if (!value?.value) return null;
-  if (value.value.kind === "literal") return value.value.members.length;
-  if (value.value.kind === "none" || value.value.kind === "if" || value.value.kind === "match" || value.value.kind === "coalesce") return null;
-  if (value.value.kind === "map") return collectionLengthForValueId(analysis, value.value.sourceValueId, new Set([...seen, valueId]));
-  return collectionLengthForValueId(analysis, value.value.targetValueId, new Set([...seen, valueId]));
+/** A finite candidate roster upper bound is different from a known
+ * collection length. It must never be used as the selected runtime length. */
+export type CollectionCardinalityMode = "exact" | "upper-bound";
+export const collectionSemanticCardinality = (
+  value: NonNullable<DslCollectionValueSemantic["value"]>,
+  resolveSource: (valueId:string)=>number|null,
+  mode:CollectionCardinalityMode = "exact"
+):number|null=>{
+  if(value.kind==="literal")return value.members.length;
+  if(value.kind==="none")return mode==="upper-bound"?0:null;
+  if(value.kind==="if"||value.kind==="match"||value.kind==="coalesce"){
+    if(mode==="exact")return null;
+    const branches=value.kind==="if"?[value.thenValue,value.elseValue]:value.kind==="match"?value.arms.map(arm=>arm.value):[value.left,value.right];
+    const scrutineeId=value.kind==="match"?value.scrutinee?.references.find(reference=>reference.optionalCollectionMatch)?.optionalCollectionMatch?.collectionValueId:undefined;
+    const lengths=branches.map((branch,index)=>{
+      const binder=value.kind==="match"?value.arms[index]?.binderId:undefined;
+      return collectionSemanticCardinality(branch,sourceId=>resolveSource(binder&&scrutineeId&&sourceId===binder?scrutineeId:sourceId),mode);
+    });
+    return lengths.every((length):length is number=>length!==null)?Math.max(0,...lengths):null;
+  }
+  return resolveSource(value.kind==="map"?value.sourceValueId:value.targetValueId);
 };
+
+const collectionCardinalityForValueId = (
+  analysis: GeometryArraySemanticAnalysis,
+  valueId:string,seen:ReadonlySet<string>,mode:CollectionCardinalityMode
+):number|null=>{
+  if(seen.has(valueId))return null;
+  const value=analysis.genericValuesByStatementId.get(valueId)??analysis.valuesByStatementId.get(valueId);
+  if(!value?.value)return null;
+  return collectionSemanticCardinality(value.value,target=>collectionCardinalityForValueId(analysis,target,new Set([...seen,valueId]),mode),mode);
+};
+/** Resolve only statically-known literal/alias cardinality. Module parameter
+ * and deferred export identities deliberately remain unresolved here. */
+export const collectionLengthForValueId = (
+  analysis:GeometryArraySemanticAnalysis,valueId:string,seen:ReadonlySet<string>=new Set()
+):number|null=>collectionCardinalityForValueId(analysis,valueId,seen,"exact");
+export const collectionSelectionUpperBoundForValueId=(
+  analysis:GeometryArraySemanticAnalysis,valueId:string,seen:ReadonlySet<string>=new Set()
+):number|null=>collectionCardinalityForValueId(analysis,valueId,seen,"upper-bound");
 
 export type GeometryArraySemanticAnalysisInput = {
   stagedAuthoredEndpoint?: true;
