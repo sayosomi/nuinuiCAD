@@ -24,10 +24,11 @@ export const extractPartSegments = (source:string,partsSpan:DslSpan) => {
   const nesting=scanDslNesting(source,content);
   const limits=[content.start-1,...nesting.topLevelCommas,content.end];
   return limits.slice(1).map((end,index)=>{
-    const span=trim(source,limits[index]!+1,end);
+    const rawSpan={start:limits[index]!+1,end};
+    const span=trim(source,rawSpan.start,rawSpan.end);
     const positions=[...scanDslNesting(source,span).topLevelPositions];
     const colon=positions.find(n=>source[n]===":")??-1;
-    return {span,colon,positions};
+    return {span,rawSpan,colon,positions};
   });
 };
 

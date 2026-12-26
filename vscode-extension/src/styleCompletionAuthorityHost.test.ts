@@ -37,3 +37,23 @@ it.each(["\n","\r\n"])("#3059 registered part Style completion preserves text, i
   releaseClose();expect(await closing).toEqual([]);heldClose.mockRestore();expect(other.getText()).toBe(otherText);
  }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
 },30000);
+
+it.each(["\n","\r\n"])("#3059 registered blank part selector completion preserves comments and physical lines (newline=%j)",async newline=>{
+ const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3059-gap-")),path=join(folder,"root.nui");
+ const raw=["nui 1","style Guide {"," width:1px,","}","style Ink {"," width:2px,","}","line L=segment(start:(0,0),end:(10,0))","extract E(source:L,parts:[Part[Guide, // keep","  ","]:start..end])"].join(newline);
+ await writeFile(path,raw);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
+ try{
+  const native=doc as unknown as vscode.TextDocument,provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider,definitions=mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider,token={isCancellationRequested:false} as vscode.CancellationToken;
+  const cursor=raw.indexOf("  "+newline+"]:start..end")+2;
+  const item=await vi.waitFor(async()=>{
+    const result=await provider.provideCompletionItems(native,doc.positionAt(cursor) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);
+    const rows=Array.isArray(result)?result:result?.items??[];
+    const found=rows.find(row=>(typeof row.label==="string"?row.label:row.label.label)==="Ink");expect(found,JSON.stringify(rows)).toBeDefined();return found!;
+  },{timeout:10000});
+  const range=item.range as vscode.Range;
+  expect(doc.offsetAt(range.start)).toBe(cursor);expect(doc.offsetAt(range.end)).toBe(cursor);
+  const edited=raw.slice(0,cursor)+String(item.insertText)+raw.slice(cursor);expect(edited).toBe(raw.slice(0,cursor)+"Ink"+raw.slice(cursor));
+  doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
+  await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(cursor+1) as vscode.Position,token) as vscode.DefinitionLink[];expect(links).toHaveLength(1);expect(doc.offsetAt(links[0]!.targetSelectionRange.start)).toBe(edited.indexOf("style Ink")+6);},{timeout:10000});
+ }finally{for(const subscription of context.subscriptions)subscription.dispose();await rm(folder,{recursive:true,force:true});}
+},30000);

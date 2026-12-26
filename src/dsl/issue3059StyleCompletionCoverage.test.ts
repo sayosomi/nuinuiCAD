@@ -50,3 +50,35 @@ it.each(["group Set2=[I|nk]",'text T=label(text:"Part[I|nk]",anchor:(0,0),size:1
  const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
  const result=queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true});expect(result?.candidates.filter(c=>c.kind==="style")??[]).toEqual([]);
 });
+
+it.each([
+ "extract E(source:Base,parts:[Part[Guide, // current\n |\n]:start..end])",
+ "extract E(source:Base,parts:[Part[Guide,\n |",
+ "transformCopy C(startPoint:P,parts:[Part[Guide, // current\n |\n]:Base])",
+ "transformCopy C(startPoint:P,parts:[Part[Guide,\n |"
+])("#3059 blank continuation in a real part selector: %s",fixture=>{
+ const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
+ const res=queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true});
+ expect(res?.category,JSON.stringify(res)).toBe("modifierReference");
+ expect(res?.candidates.filter(c=>c.kind==="style").map(c=>c.label)).toEqual(["Ink","Guide"]);
+ expect(res?.replacementRange).toEqual({from:position,to:position});
+});
+it.each([
+ "extract E(source:Base,parts:[Part[In|:start..end])",
+ "transformCopy C(startPoint:P,parts:[Part[In|:Base])"
+])("#3059 an unclosed selector cannot consume following part operand: %s",fixture=>{
+ const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
+ const res=queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true});
+ const candidate=res?.candidates.find(c=>c.kind==="style"&&c.label==="Ink");
+ expect(candidate).toBeDefined();
+ if(candidate){
+  const range=res!.replacementRange;expect(raw.slice(range.from,range.to)).toBe("In");
+  expect(raw.slice(range.to)).toMatch(/^:/);
+  expect(raw.slice(0,range.from)+dslCompletionInsertionTextFor(candidate,res!.category,range,raw)+raw.slice(range.to)).toBe(raw.slice(0,range.from)+"Ink"+raw.slice(range.to));
+ }
+});
+it.each(["group G[I|nk]=[Base]","point wrong words[I|nk]=coordinate(x:0,y:0)","extract E(source:Base,parts:[wrong words[I|nk]:start..end])","transformCopy C(startPoint:P,parts:[wrong words[I|nk]:Base])"])
+("#3059 invalid heading cannot own a Style selector: %s",fixture=>{
+ const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
+ expect(queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true})?.candidates.filter(row=>row.kind==="style")??[]).toEqual([]);
+});
