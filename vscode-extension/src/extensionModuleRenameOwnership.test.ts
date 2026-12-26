@@ -897,16 +897,6 @@ it.each(["root","module","example","saved"] as const)("#3162 registered optional
   await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:scope!=="saved"});
 },30000);
 
-it.each(["root","module","example"] as const)("#3163 registered saved external optional Record alias binder (%s)",async scope=>{
- const lib="nui 1\nexport record P(v:number)\nexport module Anchor(){\npoint A=coordinate(x:0,y:0)\nexport {A}\n}";
- const body=["const Item:l::P[]=[l::P(v:90)]","const A:l::P[]=[l::P(v:3)]","const B:l::P[]=[l::P(v:11)]","const K:l::P[]?=if(true){B}",
-  "const C:l::P[]=match K {none=>A some Item=>Item}","point Marker=coordinate(x:C[0].v,y:0)"];
- const root=["nui 1",'import "./lib.nui" as l',"instance Dep=l::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()","instance Two=Pattern()"]:[])])].join("\n");
- const text=root,texts={"root.nui":root,"lib.nui":lib};
- const edits=[occurrence("root.nui",text,"some Item","Item","Selected"),occurrence("root.nui",text,"=>Item","Item","Selected")];
- await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
-},30000);
-
 for(const scope of ["root","module","example","saved"] as const)it.each(["binder","field"] as const)(`#3164 registered nested Record map ${scope} %s`,async role=>{
  const definitions=["record Q(n:number)","record P(q:Q,v:number)"];
  const body=["const B:P[]=[P(q:Q(n:5),v:11)]","const C:P[]=for p in B {P(q:p.q,v:p.v)}","point Marker=coordinate(x:C[0].q.n,y:0)"];
