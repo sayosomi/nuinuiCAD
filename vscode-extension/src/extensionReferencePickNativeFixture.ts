@@ -56,6 +56,9 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
     savedPath: string;
     pickListenerCount: () => number;
     waitForPickRetirement: (idleListenerCount: number) => Promise<void>;
+    /** Send a known terminal result while observing the current Pick's real
+     * disposal. Deliberately not used for intermediate or stale events. */
+    emitAndWaitForPickRetirement: (idleListenerCount: number, result: unknown) => Promise<void>;
     undo: () => Promise<unknown>;
     redo: () => Promise<unknown>;
   }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library,
@@ -165,6 +168,11 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       const emit = async (data: unknown) => {
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
       };
+      const emitAndWaitForPickRetirement = async (idleListenerCount: number, result: unknown) => {
+        const retired = waitForPickRetirement(idleListenerCount);
+        await emit(result);
+        await retired;
+      };
       const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
       // All current-graph consumers in this fixture share the same terminal
       // publication boundary, including subsequent edits and Undo. A Pick's
@@ -236,7 +244,7 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
       if (!run) throw Error("Reference Pick was not registered");
       const runAndWaitForPickStart=(options?:RegisteredPickStartOptions)=>runAndWaitForRegisteredPickStart(canvas,run,options);
       return await action({ run, replies, runAndWaitForPickStart, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),redo: async () => vscode.commands.executeCommand("redo"),
-        pickListenerCount: () => listeners.size, waitForPickRetirement, currentDraftAt, currentCompleted,
+        pickListenerCount: () => listeners.size, waitForPickRetirement, emitAndWaitForPickRetirement, currentDraftAt, currentCompleted,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {

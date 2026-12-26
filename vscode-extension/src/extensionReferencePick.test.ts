@@ -195,7 +195,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point A = coordinate(x:0,y:0)","point B = coordinate(x:40,y:0)",line,"}","}",
       ...(mode==="formal"?["instance Forbidden = Draft()"]:[]),
       "example {","namespace Nested {","instance Preview = Draft()","}","instance Saved=lib::Mark()","}",""].join("\n");
-    await setupNative(source,source.indexOf(selected),selected,async({doc,host,proof,runAndWaitForPickStart,patches,rust,emit,undo, currentCompleted})=>{
+    await setupNative(source,source.indexOf(selected),selected,async({doc,host,proof,runAndWaitForPickStart,patches,rust,emit,undo, currentCompleted, pickListenerCount, emitAndWaitForPickRetirement })=>{
+      const terminalIdle=pickListenerCount();
       const native=doc as unknown as vscode.TextDocument;
       const id=native.uri.toString();
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
@@ -246,8 +247,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         });
         const selected=result.candidateReferences.find(ref=>ref.base==="A");
         if(!selected)throw Error("no exact pick A");
-        await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected]});
-        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A"}]));
+        await emit(result);await emitAndWaitForPickRetirement(terminalIdle,{...result,status:"confirmed",resultKind:"geometry",references:[selected]});
+        expect(patches).toEqual([{...proof,text:"A"}]);
         const c = await currentCompleted(source.replace("<?>", "A"));
         const e=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
         expect(e.errors).toEqual([]);
@@ -272,7 +273,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line Rail = segment(start: <?>, end: B)", "point Kept = coordinate(x:8,y:9)",
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,runAndWaitForPickStart,emit,patches,undo, currentCompleted})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,runAndWaitForPickStart,emit,patches,undo, currentCompleted, pickListenerCount, emitAndWaitForPickRetirement })=>{
+      const terminalIdle=pickListenerCount();
       const native=doc as unknown as vscode.TextDocument;
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
       const published=await vi.waitFor(()=>{
@@ -305,10 +307,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(published.some(row => row.code === "module-semantic-invalid")).toBe(false);
       const p=current.candidateReferences.find(r=>r.base==="A");
       if(!p)throw Error("no same-owner A");
-      await emit(current);await emit({...current,status:"confirmed",resultKind:"geometry",references:[p]});
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A"}]));
+      await emit(current);await emitAndWaitForPickRetirement(terminalIdle,{...current,status:"confirmed",resultKind:"geometry",references:[p]});
+      expect(patches).toEqual([{...proof,text:"A"}]);
       const filled=source.replace("<?>","A");
-      await vi.waitFor(()=>expect(doc.getText()).toEqual(filled));
+      expect(doc.getText()).toEqual(filled);
       const completed = await currentCompleted(filled);
       const e=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
       expect(e.errors).toEqual([]);
@@ -385,7 +387,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point A = coordinate(x:1,y:2)", "point B = coordinate(x:6,y:2)",
       "line Rail = segment(start: A, end: <?>)", ...Array.from({ length: depth }, () => "}"),
       "example {", "point PreviewOnly = coordinate(x:3,y:4)", "}", ""].join("\n");
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, runAndWaitForPickStart, patches, rust, emit, undo }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, runAndWaitForPickStart, patches, rust, emit, undo, pickListenerCount, emitAndWaitForPickRetirement, currentCompleted }) => {
+      const idle=pickListenerCount();
       const native = doc as unknown as vscode.TextDocument;
       const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
       const published = () => (collection.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
@@ -418,18 +421,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const picked = request.candidateReferences.find(candidate => candidate.base === "B");
       if (!picked) throw Error("No same-owner end point B");
       await emit(request);
-      await emit({ ...request, status: "confirmed", resultKind: "geometry", references: [picked] });
+      await emitAndWaitForPickRetirement(idle,{ ...request, status: "confirmed", resultKind: "geometry", references: [picked] });
       const filled = source.replace("<?>", "B");
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B" }]));
+      expect(patches).toEqual([{ ...proof, text: "B" }]);
       expect(doc.getText()).toBe(filled);
-      const completed = await vi.waitFor(() => {
-        const current = host.diagnosticsStateFor(native);
-        if (current.status !== "current" || current.owner !== "multi-document") throw Error("Graph is not current");
-        const compiled = current.snapshot.formalOutput?.compiled;
-        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== filled)
-          throw Error("Expected completed formal-output graph");
-        return compiled;
-      });
+      await currentCompleted(filled);
+      const current = host.diagnosticsStateFor(native);
+      if (current.status !== "current" || current.owner !== "multi-document") throw Error("Graph is not current");
+      const completed=current.snapshot.formalOutput?.compiled;
+      if (!completed || !isLastGoodDslDocument(completed) || completed.spans.sourceMap.source !== filled)
+        throw Error("Expected completed formal-output graph");
       expect(completed.document.elements.some(element => element.name === "Rail")).toBe(true);
       expect(completed.document.elements.some(element => element.name === "PreviewOnly")).toBe(false);
       const result = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
@@ -501,7 +502,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
     await setupNative(source,source.indexOf("<?>"),"<?>",async(rig)=>{
-      const {host,doc,proof,rust,run, runAndWaitForPickStart,replies,emit,patches,undo,savedPath,currentCompleted}=rig;
+      const {host,doc,proof,rust,run, runAndWaitForPickStart,replies,emit,patches,undo,savedPath,currentCompleted,pickListenerCount,waitForPickRetirement}=rig;
+      const terminalIdle=pickListenerCount();
       const native=doc as unknown as vscode.TextDocument;
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
       const published=await vi.waitFor(()=>{
@@ -564,6 +566,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(current.candidateReferences.map(r=>r.base).sort()).toEqual(["A","B","Kept"]);
       const p=current.candidateReferences.find(r=>r.base==="B");
       if(!p)throw Error("no same-owner B");
+      const retired=waitForPickRetirement(terminalIdle);
       await emit(current);
       if(mode==="stale-source"){
         doc.setSourceText(source+"// edited in Source\n");doc.version++;emitDocumentChange(doc);
@@ -572,10 +575,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await writeFile(savedPath,library.replace("x:90","x:92"));
       }
       await emit({...current,status:"confirmed",resultKind:"geometry",references:[p]});
+      await retired;
       if(mode.startsWith("stale-")){expect(patches).toEqual([]);expect(doc.getText()).toContain("<?>");return;}
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      expect(patches).toEqual([{...proof,text:"B"}]);
       const filled=source.replace("<?>","B");
-      await vi.waitFor(()=>expect(doc.getText()).toEqual(filled));
+      expect(doc.getText()).toEqual(filled);
       const completed = await currentCompleted(filled);
       const finalState=host.diagnosticsStateFor(native);
       if(finalState.status!=="current"||finalState.owner!=="multi-document")throw Error("missing current formal projection");
@@ -611,7 +615,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
     await setupNative(source,source.indexOf("<?>"),"<?>",async(rig)=>{
-      const {host,doc,proof,rust,run, runAndWaitForPickStart,replies,emit,patches,undo,savedPath,currentCompleted}=rig;
+      const {host,doc,proof,rust,run, runAndWaitForPickStart,replies,emit,patches,undo,savedPath,currentCompleted,pickListenerCount,waitForPickRetirement}=rig;
+      const terminalIdle=pickListenerCount();
       const native=doc as unknown as vscode.TextDocument;
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
       const published=await vi.waitFor(()=>{
@@ -679,6 +684,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect([...before.computedGeometry.values()].map(g=>g.name)).not.toContain("Rail");
       const p=current.candidateReferences.find(r=>r.base==="B");
       if(!p)throw Error("no same-owner B");
+      const retired=waitForPickRetirement(terminalIdle);
       await emit(current);
       if(mode==="stale-source"){
         doc.setSourceText(source+"// edited in Source\n");doc.version++;emitDocumentChange(doc);
@@ -688,11 +694,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       }
       if (mode === "cancel") await emit({ ...current, status: "canceled" });
       await emit({...current,status:"confirmed",resultKind:"geometry",references:mode==="foreign-confirm"?[{base:"Other::Foreign"}]:[p]});
+      await retired;
       if(mode==="foreign-confirm" || mode==="cancel"){expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
       if(mode.startsWith("stale-")){expect(patches).toEqual([]);expect(doc.getText()).toContain("<?>");return;}
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      expect(patches).toEqual([{...proof,text:"B"}]);
       const filled=source.replace("<?>","B");
-      await vi.waitFor(()=>expect(doc.getText()).toEqual(filled));
+      expect(doc.getText()).toEqual(filled);
       const completed = await currentCompleted(filled);
       const finalState=host.diagnosticsStateFor(native);
       if(finalState.status!=="current"||finalState.owner!=="multi-document")throw Error("missing current formal projection");
@@ -784,7 +791,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "example {", "  instance Preview = Draft()", "  instance Saved = lib::Mark()", "}", ""
       ].join("\n");
       let savedCompleted: string | undefined;
-      await setupNative(source, "start", "<?>", async ({ doc, host, rust, runAndWaitForPickStart, proof, emit, patches, undo, acknowledge, savedPath, currentDraftAt, currentCompleted }) => {
+      await setupNative(source, "start", "<?>", async ({ doc, host, rust, runAndWaitForPickStart, proof, emit, patches, undo, acknowledge, savedPath, currentDraftAt, currentCompleted, pickListenerCount, emitAndWaitForPickRetirement }) => {
+        const terminalIdle=pickListenerCount();
         const native = doc as unknown as vscode.TextDocument;
         const current = host.diagnosticsStateFor(native);
         if (current.status !== "current" || current.owner !== "multi-document") throw new Error("No exact saved Graph");
@@ -850,8 +858,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           session = await open(session.requestId);
         }
         await emit(session);
-        await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [correct!] });
-        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+        await emitAndWaitForPickRetirement(terminalIdle,{ ...session, status: "confirmed", resultKind: "geometry", references: [correct!] });
+        expect(patches).toEqual([{ ...proof, text: "A" }]);
         const completed = source.slice(0, proof.from) + "A" + source.slice(proof.to);
         savedCompleted = completed;
         const compiled = await currentCompleted(completed);
@@ -947,7 +955,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(result.errors).toEqual([]);
         return [...result.computedGeometry.values()];
       };
-      await setupNative(source, key, "<?>", async ({ doc, host, rust, runAndWaitForPickStart, proof, emit, patches, undo, acknowledge, savedPath, currentDraftAt, currentCompleted }) => {
+      await setupNative(source, key, "<?>", async ({ doc, host, rust, runAndWaitForPickStart, proof, emit, patches, undo, acknowledge, savedPath, currentDraftAt, currentCompleted,pickListenerCount,emitAndWaitForPickRetirement }) => {
+        const terminalIdle=pickListenerCount();
         const native = doc as unknown as vscode.TextDocument;
         const diagnostics = host.diagnosticsStateFor(native);
         if (diagnostics.status !== "current" || diagnostics.owner !== "multi-document") throw Error("Expected current saved graph");
@@ -990,22 +999,22 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const submit = async () => {
           const ref = select();
           await emit(session);
-          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [ref] });
+          await emitAndWaitForPickRetirement(terminalIdle,{ ...session, status: "confirmed", resultKind: "geometry", references: [ref] });
         };
         expect(session.candidateReferences.some(ref => ref.base === "Fixed" || ref.authoredMember?.name === "Fixed")).toBe(false);
         if (kind === "point") {
           await emit(session);
-          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [{ base: "Saved.Fixed" }] });
+          await emitAndWaitForPickRetirement(terminalIdle,{ ...session, status: "confirmed", resultKind: "geometry", references: [{ base: "Saved.Fixed" }] });
           expect(patches).toEqual([]);
           session = await open(session.requestId);
           await emit(session);
-          await emit({ ...session, status: "canceled" });
+          await emitAndWaitForPickRetirement(terminalIdle,{ ...session, status: "canceled" });
           await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [select()] });
           expect(patches).toEqual([]);
           session = await open(session.requestId);
         }
         await submit();
-        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: replacement }]));
+        expect(patches).toEqual([{ ...proof, text: replacement }]);
         expect(doc.getText()).toBe(completed);
         const compiled = await currentCompleted(completed);
         const after = await evaluate(compiled, rust);
@@ -1097,7 +1106,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(result.errors).toEqual([]);
       return [...result.computedGeometry.values()];
     };
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, runAndWaitForPickStart, proof, patches, emit, undo, acknowledge, savedPath, currentDraftAt, currentCompleted }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, runAndWaitForPickStart, proof, patches, emit, undo, acknowledge, savedPath, currentDraftAt, currentCompleted, pickListenerCount, emitAndWaitForPickRetirement }) => {
+      const idle=pickListenerCount();
       const native = doc as unknown as vscode.TextDocument;
       const state = host.diagnosticsStateFor(native);
       if (state.status !== "current" || state.owner !== "multi-document") throw Error("Expected current saved graph");
@@ -1137,19 +1147,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const confirm = () => emit({ ...session, status: "confirmed", resultKind: "geometry", references: [selected] });
       if (ordinal === 0) {
         await emit(session);
-        await emit({ ...session, status: "confirmed", resultKind: "geometry",
+        await emitAndWaitForPickRetirement(idle,{ ...session, status: "confirmed", resultKind: "geometry",
           references: [{ base: "Saved.Public", authoredMember: { receiver: "Saved", name: "Public" } }] });
         expect(patches).toEqual([]);
         session = await open(session.requestId);
         await emit(session);
-        await emit({ ...session, status: "canceled" });
+        await emitAndWaitForPickRetirement(idle,{ ...session, status: "canceled" });
         await confirm();
         expect(patches).toEqual([]);
         session = await open(session.requestId);
       }
       await emit(session);
-      await confirm();
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+      await emitAndWaitForPickRetirement(idle,{ ...session,status:"confirmed",resultKind:"geometry",references:[selected] });
+      expect(patches).toEqual([{ ...proof, text: "A" }]);
       expect(doc.getText()).toBe(completedSource);
       const complete = await currentCompleted(completedSource);
       const after = await evalDrawables(complete, rust);
@@ -1743,7 +1753,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
   it.each(["start","end"] as const)("#2823 registered typed control %s",async side=>{
     const source=bezierAngleAuditSource(side,"angle(A, <?>)",true);
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,runAndWaitForPickStart,patches,emit,rust,undo, currentCompleted})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,runAndWaitForPickStart,patches,emit,rust,undo, currentCompleted, pickListenerCount, emitAndWaitForPickRetirement })=>{
+      const terminalIdle=pickListenerCount();
       const native=doc as unknown as vscode.TextDocument;
       expect((await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to))?.compiled.unassignedReferenceDraft).toBeDefined();
       const result=await runAndWaitForPickStart().then(req=>{
@@ -1753,8 +1764,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
       expect(result.candidateReferences.map(r=>r.base)).toContain("B");
       await emit(result);
-      await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      await emitAndWaitForPickRetirement(terminalIdle,{...result,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
+      expect(patches).toEqual([{...proof,text:"B"}]);
       const complete=source.replace("<?>","B");
       const compiled = await currentCompleted(complete);
       const evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
@@ -1841,7 +1852,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         // longer start timeout; all original edit and geometry oracles stay.
         await retired;
         expectedSource=expectedSource.slice(0,from)+selected+expectedSource.slice(from+3);
-        await vi.waitFor(()=>expect(patches).toHaveLength(step+1));
+        expect(patches).toHaveLength(step+1);
         expect(patches[step]).toEqual({from,to:from+3,text:selected});
         expect(doc.getText()).toBe(expectedSource);
         if(step===0){
@@ -1970,7 +1981,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const dir=realpathSync(await mkdtemp(join(tmpdir(),"audit2823reopen-")));
     const root=join(dir,"root.nui");
     try{
-      await setupNative(partial,from,"<?>",async({doc,host,proof,runAndWaitForPickStart,patches,emit,rust,undo, currentCompleted})=>{
+      await setupNative(partial,from,"<?>",async({doc,host,proof,runAndWaitForPickStart,patches,emit,rust,undo, currentCompleted, pickListenerCount, emitAndWaitForPickRetirement })=>{
+        const terminalIdle=pickListenerCount();
         const native=doc as unknown as vscode.TextDocument;
         const initial=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
         expect(initial?.compiled.unassignedReferenceDraft).toBeDefined();
@@ -1982,8 +1994,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           const r=req?.graphSnapshot?.result;
           if(req?.mode!=="target-bound"||r?.status!=="started")throw Error("not target bound");return r;
         });
-        await emit(r);await emit({...r,status:"confirmed",resultKind:"geometry",references:[{base:selected}]});
-        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:selected}]));
+        await emit(r);await emitAndWaitForPickRetirement(terminalIdle,{...r,status:"confirmed",resultKind:"geometry",references:[{base:selected}]});
+        expect(patches).toEqual([{...proof,text:selected}]);
         const completed=partial.replace("<?>",selected);
         await writeFile(root,completed);
         expect(await readFile(root,"utf8")).toBe(completed);
@@ -2004,13 +2016,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const dir=realpathSync(await mkdtemp(join(tmpdir(),"a2823-persist-"))),root=join(dir,"root.nui");
     const complete=bezierAngleAuditSource(side,"angle(A, B)",false,false,saved);
     const partial=original.slice(0,firstFrom)+values[first]!+original.slice(firstFrom+3);
-    const pick=async({runAndWaitForPickStart,emit,patches,proof,doc}:Parameters<Parameters<typeof setupNative>[3]>[0],name:string,want:string)=>{
+    const pick=async({runAndWaitForPickStart,emit,patches,proof,doc, pickListenerCount, emitAndWaitForPickRetirement }:Parameters<Parameters<typeof setupNative>[3]>[0],name:string,want:string)=>{
+      const terminalIdle=pickListenerCount();
       const r=await runAndWaitForPickStart().then(publication=>{
         const req=publication,r=req?.graphSnapshot?.result;
         if(req?.mode!=="target-bound"||r?.status!=="started")throw Error("not target bound");return r;
       });
-      await emit(r);await emit({...r,status:"confirmed",resultKind:"geometry",references:[{base:name}]});
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:name}]));
+      await emit(r);await emitAndWaitForPickRetirement(terminalIdle,{...r,status:"confirmed",resultKind:"geometry",references:[{base:name}]});
+      expect(patches).toEqual([{...proof,text:name}]);
       expect(doc.getText()).toBe(want);
     };
     try{
@@ -2704,8 +2717,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     let expected = source;
     const first = source.lastIndexOf("<?>");
     const pick = async (input: Parameters<Parameters<typeof setupNative>[3]>[0], reference: { base: string; pointKey?: string }, text: string) => {
+      const idle=input.pickListenerCount();
        const r = await input.runAndWaitForPickStart().then(publication=>{ const m = publication.graphSnapshot?.result; if (!m || m.status !== "started") throw Error("no saved reopened stage"); return m; });
-      await input.emit(r); await input.emit({ ...r, status: "confirmed", resultKind: "geometry", references: [reference] }); await vi.waitFor(() => expect(input.patches).toEqual([{ ...input.proof, text }]));
+      await input.emit(r); await input.emitAndWaitForPickRetirement(idle,{ ...r, status: "confirmed", resultKind: "geometry", references: [reference] }); expect(input.patches).toEqual([{ ...input.proof, text }]);
       const { from, to } = input.proof; expected = expected.slice(0, from) + text + expected.slice(to); expect(input.doc.getText()).toBe(expected);
     };
     try {
@@ -3149,7 +3163,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           `point Trial = offset(from: ${form === "endpoint-seed" ? "Rail#end" : "Seed"}, dx:1, dy:0)`,
         ...(form === "group-consumer" ? ["}"] : []), ""].join("\n");
       const old = form === "endpoint-seed" ? "Rail#end" : "Seed";
-      await setupNative(source, "from", old, async ({ doc, host, rust, runAndWaitForPickStart, emit, patches, proof, undo }) => {
+      await setupNative(source, "from", old, async ({ doc, host, rust, runAndWaitForPickStart, emit, patches, proof, undo, pickListenerCount, emitAndWaitForPickRetirement }) => {
+        const terminalIdle=pickListenerCount();
         const native = doc as unknown as vscode.TextDocument;
         const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
         if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("No current ordinary point-slot control");
@@ -3169,14 +3184,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const chosen=session.candidateReferences.find(ref=>ref.authoredMember?.name==="Edge"&&ref.authoredMember.receiver==="A");
         if(!chosen)throw Error("Missing exact forwarded point for typed static operand");
         await emit(session);
-        await emit({...session,status:"confirmed",resultKind:"geometry",references:[chosen]});
-        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A.Edge"}]));
+        await emitAndWaitForPickRetirement(terminalIdle,{...session,status:"confirmed",resultKind:"geometry",references:[chosen]});
+        expect(patches).toEqual([{...proof,text:"A.Edge"}]);
         const expected=source.slice(0,proof.from)+"A.Edge"+source.slice(proof.to);
-        const current=await vi.waitFor(async()=>{
-          const value=(await host.languageSemanticSnapshotFor(native))?.compiled;
-          if(!value||!isLastGoodDslDocument(value)||value.spans.sourceMap.source!==expected)throw Error("Await exact forwarded edit");
-          return value;
-        });
+        const current=await currentCompleted(expected);
         const frame=evaluationPayloadToResult(await rust.evaluate(current.document.elements,buildEvaluationOptions({compiledDocument:current,evaluationLimitIndex:undefined})));
         expect(frame.errors).toEqual([]);
         const output=[...frame.computedGeometry.values()].find(row=>row.name===(form==="pure-point"?"Out":"Trial"));
@@ -3435,7 +3446,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
        expect(e.errors).toEqual([]);
        return [...e.computedGeometry.values()];
     };
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,runAndWaitForPickStart,emit,patches,undo, currentCompleted})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,runAndWaitForPickStart,emit,patches,undo, currentCompleted, pickListenerCount, emitAndWaitForPickRetirement })=>{
+      const terminalIdle=pickListenerCount();
       const native=doc as unknown as vscode.TextDocument;
       const diag=host.diagnosticsStateFor(native);
       const formal=saved&&diag.status==="current"&&diag.owner==="multi-document"?diag.snapshot.formalOutput?.compiled:
@@ -3493,8 +3505,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       }
       expect(patches).toEqual([]);
       expect(doc.getText()).toBe(source);
-      await emit(result); await emit({...result,status:"confirmed",resultKind:"geometry",references:[pick]});
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      await emit(result); await emitAndWaitForPickRetirement(terminalIdle,{...result,status:"confirmed",resultKind:"geometry",references:[pick]});
+      expect(patches).toEqual([{...proof,text:replacement}]);
       expect(doc.getText()).toBe(completed);
       const after = await currentCompleted(completed);
       const ag=await evaluate(after,rust);
@@ -3519,7 +3531,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point Dependent = offset(from: Trial, dx:1, dy:1)",
       ...Array.from({ length: depth }, () => "}"), "}", ""].join("\n");
     const library = "nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc, proof, runAndWaitForPickStart, emit, patches, host, rust, undo, currentCompleted}) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc, proof, runAndWaitForPickStart, emit, patches, host, rust, undo, currentCompleted, pickListenerCount, emitAndWaitForPickRetirement }) => {
+      const terminalIdle=pickListenerCount();
       const native = doc as unknown as vscode.TextDocument;
       const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
       const diagnostics = () => (collection.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
@@ -3557,8 +3570,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(request.candidateReferences).toContainEqual({ base: "A" });
       expect(request.candidateReferences.some(candidate => /Outside|External/.test(candidate.base))).toBe(false);
       await emit(request);
-      await emit({ ...request, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+      await emitAndWaitForPickRetirement(terminalIdle,{ ...request, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      expect(patches).toEqual([{ ...proof, text: "A" }]);
       const filled = source.replace("<?>", "A");
       expect(doc.getText()).toBe(filled);
       const after = await currentCompleted(filled);
@@ -6078,6 +6091,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const startTextPick = async (
     rig: Parameters<Parameters<typeof setupNative>[3]>[0], slot: TextSlot, observeTerminal = false
   ) => {
+    const idle=rig.pickListenerCount();
     const source = rig.doc.getText();
     const from = textSlotStart(source, slot), to = from + "<?>".length;
     const start = rig.doc.positionAt(from), end = rig.doc.positionAt(to);
@@ -6128,9 +6142,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     // the receipt. The original promise still rejects for its actual caller.
     void terminal?.catch(() => {});
     await rig.emit(result);
-    return { result, from, to, replacement, terminal, complete: () => rig.emit({
-      ...result, status: "confirmed", resultKind: "geometry", references: [{ base: replacement }]
-    }) };
+    const message={...result,status:"confirmed",resultKind:"geometry",references:[{base:replacement}]};
+    return {result,from,to,replacement,terminal,
+      complete:()=>rig.emit(message),
+      completeAndRetire:()=>rig.emitAndWaitForPickRetirement(idle,message),
+      cancelAndRetire:()=>rig.emitAndWaitForPickRetirement(idle,{...result,status:"canceled"})
+    };
   };
 
   it.each((["Group", "Module"] as const).flatMap(scope => (["anchor", "length"] as const).map(first => ({ scope, first }))))(
@@ -6139,7 +6156,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source = textProbe(scope, roles);
     await setupNative(source, textSlotStart(source, roles[0]), "<?>", async rig => {
       const canceled = await startTextPick(rig, roles[0]);
-      await rig.emit({ ...canceled.result, status: "canceled" });
+      await canceled.cancelAndRetire();
       await canceled.complete();
       expect(rig.doc.getText()).toBe(source);
       expect(rig.patches).toEqual([]);
@@ -6149,7 +6166,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const observeTerminal = scope === "Module" && first === "length" && step === 1;
         const expectedVersion = rig.doc.version;
         const pick = await startTextPick(rig, slot, observeTerminal);
-        await pick.complete();
+        await pick.completeAndRetire();
         if (observeTerminal) {
           if (!pick.terminal) throw Error("Missing Text Pick terminal observation");
           // A queued confirmation is not the end of this request. Disposal is
@@ -6160,7 +6177,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           });
           expect(rig.patches).toHaveLength(step + 1);
         } else {
-          await vi.waitFor(() => expect(rig.patches).toHaveLength(step + 1));
+          expect(rig.patches).toHaveLength(step+1);
         }
         expect(rig.patches[step]).toEqual({ from: pick.from, to: pick.to, text: pick.replacement });
         expect(rig.doc.getText()).toBe(undoSource.slice(0, pick.from) + pick.replacement + undoSource.slice(pick.to));
@@ -6192,16 +6209,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     try {
       await setupNative(source, textSlotStart(source, "length"), "<?>", async rig => {
         original = rig.doc;
-        await (await startTextPick(rig, "length")).complete();
-        await vi.waitFor(() => expect(rig.doc.getText()).toBe(textProbe("Module", ["anchor"])));
+        await (await startTextPick(rig, "length")).completeAndRetire();
+        expect(rig.doc.getText()).toBe(textProbe("Module", ["anchor"]));
         await writeFile(join(dir, "root.nui"), rig.doc.getText());
       }, dir);
       const saved = await readFile(join(dir, "root.nui"), "utf8");
       await setupNative(saved, textSlotStart(saved, "anchor"), "<?>", async rig => {
         expect(rig.doc).not.toBe(original);
         expect(rig.doc.uri.toString()).toBe(original?.uri.toString());
-        await (await startTextPick(rig, "anchor")).complete();
-        await vi.waitFor(() => expect(rig.patches).toHaveLength(1));
+        await (await startTextPick(rig, "anchor")).completeAndRetire();
+        expect(rig.patches).toHaveLength(1);
         expect(rig.doc.getText()).toBe(textProbe("Module", []));
       }, dir);
     } finally {
@@ -6249,12 +6266,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source = textProbe(scope, ["anchor"]).replace(" | ${L#length}", "");
     const from = textSlotStart(source, "anchor");
     await setupNative(source, from, "<?>", async rig => {
-      await (await startTextPick(rig, "anchor")).complete();
-      await vi.waitFor(() => expect(rig.patches).toEqual([{ from, to: from + "<?>".length, text: "P" }]));
-      const current = await rig.host.languageSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument);
-      if (!current || !isLastGoodDslDocument(current.compiled)) throw Error("Missing completed ordinary Text");
-      const result = evaluationPayloadToResult(await rig.rust.evaluate(current.compiled.document.elements,
-        buildEvaluationOptions({ compiledDocument: current.compiled, evaluationLimitIndex: undefined })));
+      await (await startTextPick(rig, "anchor")).completeAndRetire();
+      expect(rig.patches).toEqual([{ from, to: from + "<?>".length, text: "P" }]);
+      const current=await rig.currentCompleted(source.slice(0,from)+"P"+source.slice(from+3));
+      const result = evaluationPayloadToResult(await rig.rust.evaluate(current.document.elements,
+        buildEvaluationOptions({ compiledDocument: current, evaluationLimitIndex: undefined })));
       expect(result.errors).toEqual([]);
       expect([...result.computedGeometry.values()].find(shape => shape.name === "Measured"))
         .toMatchObject({ kind: "text", text: "literal <?>", anchor: { x: 0, y: 2 } });
@@ -6375,6 +6391,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const otherOwner = authoritative.moduleMaterialization!.originByRuntimeElementId.get(other!.elementId);
         expect(otherOwner?.sourceStatementId).toBe(authored?.sourceStatementId);
         expect(otherOwner?.instancePath).not.toEqual(authored?.instancePath);
+        const terminalIdle=rig.pickListenerCount();
         await rig.acknowledge();
         await act(async () => { await rig.run(); });
         await flush();
@@ -6439,8 +6456,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           };
         }
         const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+        const retired=rig.waitForPickRetirement(terminalIdle);
         await act(async () => { fireEvent.keyDown(viewport,{key:mode === "canceled" ? "Escape" : "Enter"}); });
         await flush();
+        await retired;
         if (mode === "canceled") {
           expect(sent.some(m => m.type === "referencePickResult" && m.status === "canceled")).toBe(true);
           expect(rig.patches).toEqual([]);
@@ -6459,13 +6478,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(errors).toEqual([]);
           return;
         }
-        await vi.waitFor(() => expect(rig.patches).toEqual([{from,to:from+3,text:"P"}]));
+        expect(rig.patches).toEqual([{from,to:from+3,text:"P"}]);
         expect(rig.doc.getText()).toBe(source.slice(0,from)+"P"+source.slice(from+3));
-        const complete = await vi.waitFor(async () => {
-          const snapshot = await rig.host.languageSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument);
-          if (!snapshot || !isLastGoodDslDocument(snapshot.compiled)) throw Error("Missing committed exact graph");
-          return snapshot.compiled;
-        });
+        const complete = await rig.currentCompleted(source.slice(0,from)+"P"+source.slice(from+3));
         const result = evaluationPayloadToResult(await rig.rust.evaluate(complete.document.elements,
           buildEvaluationOptions({ compiledDocument: complete, evaluationLimitIndex: undefined })));
         expect(result.errors).toEqual([]);
@@ -6890,7 +6905,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const initial = moduleCopy(complete.replace("startPoint: From", "startPoint: <?>").replace("Top: A", "Top: <?>"));
     let firstDocument: TestDocument | undefined;
     try {
-      await setupNative(initial, "startPoint", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, proof }) => {
+      await setupNative(initial, "startPoint", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, proof, pickListenerCount, emitAndWaitForPickRetirement }) => {
+        const terminalIdle=pickListenerCount();
         firstDocument = doc;
         const started = await runAndWaitForPickStart().then(publication=>{
           const result = publication.graphSnapshot?.result;
@@ -6898,13 +6914,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           return result;
         });
         await emit(started);
-        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "From" }] });
-        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "From" }]));
+        await emitAndWaitForPickRetirement(terminalIdle,{ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "From" }] });
+        expect(patches).toEqual([{ ...proof, text: "From" }]);
         expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
         await writeFile(join(dir, "root.nui"), doc.getText());
       }, dir);
       const saved = await readFile(join(dir, "root.nui"), "utf8");
-      await setupNative(saved, "Top", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, proof, host }) => {
+      await setupNative(saved, "Top", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, proof, pickListenerCount, emitAndWaitForPickRetirement, currentCompleted }) => {
+        const terminalIdle=pickListenerCount();
         expect(doc).not.toBe(firstDocument);
         expect(doc.uri.toString()).toBe(firstDocument?.uri.toString());
         const started = await runAndWaitForPickStart().then(publication=>{
@@ -6913,10 +6930,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           return result;
         });
         await emit(started);
-        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+        await emitAndWaitForPickRetirement(terminalIdle,{ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+        expect(patches).toEqual([{ ...proof, text: "A" }]);
         expect(doc.getText()).toBe(moduleCopy(complete));
-        await vi.waitFor(async () => expect((await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled.document).toBeTruthy());
+        expect((await currentCompleted(moduleCopy(complete))).document).toBeTruthy();
       }, dir);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -7111,7 +7128,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const oldFrom = source.lastIndexOf(hole);
       let prior: Extract<ExtensionToVscodeMessage, { type: "referencePickStartRequest" }>["graphSnapshot"];
       let saved = "";
-      await setupNative(source, oldFrom, hole, async ({runAndWaitForPickStart, doc, emit, patches}) => {
+      await setupNative(source, oldFrom, hole, async ({runAndWaitForPickStart, doc, emit, patches, pickListenerCount, emitAndWaitForPickRetirement }) => {
+        const terminalIdle=pickListenerCount();
         const pick = async(previous?: number) => {
           return runAndWaitForPickStart().then(request=>{
             if (!request?.graphSnapshot || previous === request.requestId) throw Error("Expected a current ordinary marker");
@@ -7120,19 +7138,20 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         };
         const canceled = await pick();
         await emit(canceled.result);
-        await emit({ ...canceled.result, status:"canceled" });
+        await emitAndWaitForPickRetirement(terminalIdle,{ ...canceled.result, status:"canceled" });
         await emit({ ...canceled.result, status:"confirmed",resultKind:"geometry",references:[{base:"C"}] });
         expect(patches).toEqual([]);
         expect(doc.getText()).toBe(source);
         prior = await pick(canceled.result.requestId);
         await emit(prior.result);
-        await emit({ ...prior.result, status:"confirmed",resultKind:"geometry",references:[{base:"C"}] });
-        await vi.waitFor(() => expect(patches).toEqual([{from:oldFrom,to:oldFrom+3,text:"C"}]));
+        await emitAndWaitForPickRetirement(terminalIdle,{ ...prior.result, status:"confirmed",resultKind:"geometry",references:[{base:"C"}] });
+        expect(patches).toEqual([{from:oldFrom,to:oldFrom+3,text:"C"}]);
         saved = doc.getText();
         await writeFile(root, saved);
       }, undefined, root);
       const newFrom = saved.indexOf(hole);
-      await setupNative(saved, newFrom, hole, async ({runAndWaitForPickStart, doc, emit, patches}) => {
+      await setupNative(saved, newFrom, hole, async ({runAndWaitForPickStart, doc, emit, patches, pickListenerCount, emitAndWaitForPickRetirement }) => {
+        const terminalIdle=pickListenerCount();
         const current = await runAndWaitForPickStart().then(request=>{
           if (!request?.graphSnapshot) throw Error("Expected a current Edge slot from saved Source");
           return request.graphSnapshot;
@@ -7143,8 +7162,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await emit({ ...prior.result, status:"confirmed",resultKind:"geometry",references:[{base:"C"}] });
         expect(patches).toEqual([]);
         expect(doc.getText()).toBe(saved);
-        await emit({ ...current.result, status:"confirmed",resultKind:"geometry",references:[{base:"Alt",pointKey:"start"}] });
-        await vi.waitFor(() => expect(patches).toEqual([{from:newFrom,to:newFrom+3,text:"Alt#start"}]));
+        await emitAndWaitForPickRetirement(terminalIdle,{ ...current.result, status:"confirmed",resultKind:"geometry",references:[{base:"Alt",pointKey:"start"}] });
+        expect(patches).toEqual([{from:newFrom,to:newFrom+3,text:"Alt#start"}]);
         expect(doc.getText()).not.toContain(hole);
       }, undefined, root);
     } finally {
@@ -7222,7 +7241,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "nui 1", 'import "./lib.nui" as lib', "module Face() {", "namespace Body {", "instance In=lib::Rail()",
         "point End=coordinate(x:25,y:4)", declaration, "}", "}", "example {","instance Demo=Face()","}"
       ].join("\n");
-      await setupNative(source,kind==="point"?"start":"source","<?>",async({doc,host,proof,runAndWaitForPickStart,emit,patches,rust})=>{
+      await setupNative(source,kind==="point"?"start":"source","<?>",async({doc,proof,runAndWaitForPickStart,emit,patches,rust, pickListenerCount, emitAndWaitForPickRetirement, currentCompleted })=>{
+        const terminalIdle=pickListenerCount();
         const started=await runAndWaitForPickStart().then(request=>{
           if(!request?.graphSnapshot || request.mode!=="target-bound")throw Error("Missing exact typed draft");
           expect(request.targetProof).toMatchObject({expectedGeometryInterface:kind});
@@ -7232,13 +7252,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if(!selected)throw Error("Expected exact saved public " + spelling);
         expect(started.candidateReferences.some(reference=>reference.authoredMember?.name==="Hidden")).toBe(false);
         await emit(started);
-        await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected]});
-        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:spelling}]));
-        const completed=await vi.waitFor(async()=>{
-          const current=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
-          if(!current || !isLastGoodDslDocument(current))throw Error("Expected completed saved graph");
-          return current;
-        });
+        await emitAndWaitForPickRetirement(terminalIdle,{...started,status:"confirmed",resultKind:"geometry",references:[selected]});
+        expect(patches).toEqual([{...proof,text:spelling}]);
+        const expected=source.slice(0,proof.from)+spelling+source.slice(proof.to);
+        expect(doc.getText()).toBe(expected);
+        const completed=await currentCompleted(expected);
         const evaluated=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
           buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(evaluated.errors).toEqual([]);
@@ -7275,7 +7293,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each([["startPoint","From","To","point"],["Bottom","B","A","path"],["Bottom","B","From","path"]] as const)(
     "complete saved graph: registered Pick precisely replaces %s", async (key,old,chosen,type) => {
-      await setupNative(complete,key,old,async ({runAndWaitForPickStart,proof,doc,emit,patches})=>{
+      await setupNative(complete,key,old,async ({runAndWaitForPickStart,proof,doc,emit,patches, pickListenerCount, emitAndWaitForPickRetirement })=>{
+        const terminalIdle=pickListenerCount();
         const request=await runAndWaitForPickStart().then(msg=>{
           if (!msg?.graphSnapshot) throw Error("expected production graph-backed Pick: "+JSON.stringify(mocks.showErrorMessage.mock.calls));
           return msg;
@@ -7284,8 +7303,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const started=request.graphSnapshot!.result;
         expect(started.candidateReferences).toContainEqual({base:chosen});
         await emit(started);
-        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:chosen}]});
-        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:chosen}]));
+        await emitAndWaitForPickRetirement(terminalIdle,{...started,status:"confirmed",resultKind:"geometry",references:[{base:chosen}]});
+        expect(patches).toEqual([{...proof,text:chosen}]);
         expect(doc.getText()).toBe(complete.slice(0,proof.from)+chosen+complete.slice(proof.to));
       });
     }
@@ -7339,7 +7358,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
 
   it("repairs just the requested Bottom slot before other holes, without dropping any authored part",async()=>{
-    await setupNative(holes,"Bottom","<?>",async({runAndWaitForPickStart,doc,proof,emit,patches})=>{
+    await setupNative(holes,"Bottom","<?>",async({runAndWaitForPickStart,doc,proof,emit,patches, pickListenerCount, emitAndWaitForPickRetirement })=>{
+      const terminalIdle=pickListenerCount();
       const request=await runAndWaitForPickStart().then(msg=>{
         if (!msg?.graphSnapshot) throw Error("MISSING CURRENT EXPLICIT TRANSFORMCOPY GRAPH DRAFT");
         return msg;
@@ -7349,8 +7369,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(started.candidateReferences).toContainEqual({base:"B"});
       expect(started.candidateReferences.map(r=>r.base)).not.toContain("Copy");
       await emit(started);
-      await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      await emitAndWaitForPickRetirement(terminalIdle,{...started,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
+      expect(patches).toEqual([{...proof,text:"B"}]);
       expect(doc.getText()).toBe(holes.slice(0,proof.from)+"B"+holes.slice(proof.to));
       expect([...doc.getText().matchAll(/<\?>/g)]).toHaveLength(3);
       expect(doc.getText()).toContain("parts: [\n    Top: <?>,\n    Bottom: B,");
@@ -7433,6 +7453,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       };
       const edits: typeof rig.patches = [];
       const draftInputs: string[] = [];
+      const terminalIdle=rig.pickListenerCount();
       let priorRequest: number | undefined;
       let expected = source;
       for (const [slot, spelling] of picks) {
@@ -7460,18 +7481,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const started = request.graphSnapshot!.result;
         expect(started.candidateReferences).toContainEqual({ base: spelling });
         await rig.emit(started);
-        await rig.emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: spelling }] });
+        await rig.emitAndWaitForPickRetirement(terminalIdle,{ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: spelling }] });
         edits.push({ from, to, text: spelling });
         expected = expected.slice(0, from) + spelling + expected.slice(to);
-        await vi.waitFor(() => expect(rig.patches).toEqual(edits), { timeout: 2500 });
+        expect(rig.patches).toEqual(edits);
         expect(rig.doc.getText()).toBe(expected);
       }
-      const compiled = await vi.waitFor(async () => {
-        const current = (await rig.host.languageSemanticSnapshotFor(native))?.compiled;
-        if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== expected)
-          throw Error("No current completed document");
-        return current;
-      });
+      const compiled=await rig.currentCompleted(expected);
       const shapes = await evaluate(compiled);
       expectIndependent(shapes);
       expect(shapes.get("First")).toMatchObject({ x: firstX, y: 3 });
@@ -7607,7 +7623,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "transformCopy Next(startPoint: From, endPoint: To, parts: [NextTop: Copy.Top, NextPeer: B])",
       "point AfterNext = offset(from: Next.NextTop#end, dx: 0, dy: 0)", ""
     ].join("\n");
-    await setupNative(dependent, "Top", "<?>", async ({ doc, proof, host, rust, runAndWaitForPickStart, emit, patches }) => {
+    await setupNative(dependent, "Top", "<?>", async ({ doc, proof, host, rust, runAndWaitForPickStart, emit, patches, pickListenerCount, emitAndWaitForPickRetirement, currentCompleted }) => {
+      const terminalIdle=pickListenerCount();
       const typed = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
       const projected = typed?.compiled.unassignedReferenceDraft?.compiled;
       if (!projected || !isLastGoodDslDocument(projected)) throw new Error("No draft for the upstream and dependent copies");
@@ -7620,13 +7637,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
       const started = request.graphSnapshot!.result;
       await emit(started);
-      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
-      const completed = await vi.waitFor(async () => {
-        const result = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
-        if (!result || !isLastGoodDslDocument(result)) throw new Error("No rebuilt completed chained copy");
-        return result;
-      });
+      await emitAndWaitForPickRetirement(terminalIdle,{ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      expect(patches).toEqual([{ ...proof, text: "A" }]);
+      const expected = dependent.replace("Top: <?>", "Top: A");
+      expect(doc.getText()).toBe(expected);
+      const completed = await currentCompleted(expected);
       const elements = completed.document.elements;
       const output = evaluationPayloadToResult(await rust.evaluate(elements,
         buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
@@ -7640,7 +7655,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it("never commits the final copy slot when the real copy cannot evaluate", async () => {
     const invalid = complete.replace("Top: A", "Top: <?>").replace("startPoint: From,", "startPoint: From, scale: 0,");
-    await setupNative(invalid, "Top", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, proof, host, rust }) => {
+    await setupNative(invalid, "Top", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, proof, host, rust, pickListenerCount, emitAndWaitForPickRetirement }) => {
+      const terminalIdle=pickListenerCount();
       const typed = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
       if (!typed) throw new Error("No exact draft for the otherwise successful case");
       const request = await runAndWaitForPickStart().then(message=>{
@@ -7656,8 +7672,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         rejectedByRust ||= input.elements.some(element => element.name === "Top") && result.errors.length > 0;
         return result;
       };
-      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-      await vi.waitFor(() => expect(patches.length + mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0));
+      await emitAndWaitForPickRetirement(terminalIdle,{ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      expect(patches.length + mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0);
       expect(rejectedByRust).toBe(true);
       expect(patches).toEqual([]);
       expect(doc.getText()).toBe(invalid);
@@ -7701,7 +7717,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "#2623 refuses a completed Module copy when Rust omits its released drawable's %s",
     async missing => {
       const source = moduleCopy(complete.replace("Top: A", "Top: <?>"));
-      await setupNative(source, "Top", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, rust }) => {
+      await setupNative(source, "Top", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, rust, pickListenerCount, emitAndWaitForPickRetirement }) => {
+        const terminalIdle=pickListenerCount();
         const started = await runAndWaitForPickStart().then(publication=>{
           const result = publication.graphSnapshot?.result;
           if (!result) throw new Error("No registered final Module copy slot");
@@ -7729,8 +7746,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
               : { evaluatedElementIds: result.evaluatedElementIds.filter(id => id !== consumer.id) })
           };
         };
-        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-        await vi.waitFor(() => expect(patches.length + mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0));
+        await emitAndWaitForPickRetirement(terminalIdle,{ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+        expect(patches.length + mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0);
         expect(incompleteFinal).toBe(true);
         expect(patches).toEqual([]);
         expect(doc.getText()).toBe(source);
@@ -7741,7 +7758,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each(["file", "Module"] as const)("rechecks the saved dependency after final Copy evaluation in %s, before editing", async mode => {
     const source = complete.replace("Top: A", "Top: <?>");
     const initial = mode === "Module" ? moduleCopy(source) : source;
-    await setupNative(initial, "Top", "<?>", async ({ runAndWaitForPickStart, replies, doc, emit, patches, rust, savedPath }) => {
+    await setupNative(initial, "Top", "<?>", async ({ runAndWaitForPickStart, replies, doc, emit, patches, rust, savedPath, pickListenerCount, emitAndWaitForPickRetirement }) => {
+      const terminalIdle=pickListenerCount();
       const request = await runAndWaitForPickStart().then(message=>{
         if (!message?.graphSnapshot) throw new Error("No saved graph Copy slot");
         return message;
@@ -7758,10 +7776,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         }
         return result;
       };
-      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
-      await vi.waitFor(() => expect(changedDuringEvaluation).toBe(true));
-      await vi.waitFor(() => expect(patches.length + mocks.showErrorMessage.mock.calls.length +
-        replies().filter(message => message.type === "referencePickCancelRequest").length).toBeGreaterThan(0));
+      await emitAndWaitForPickRetirement(terminalIdle,{ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      expect(changedDuringEvaluation).toBe(true);
+      expect(patches.length + mocks.showErrorMessage.mock.calls.length +
+        replies().filter(message => message.type === "referencePickCancelRequest").length).toBeGreaterThan(0);
       expect(patches).toEqual([]);
       expect(doc.getText()).toBe(initial);
     });
