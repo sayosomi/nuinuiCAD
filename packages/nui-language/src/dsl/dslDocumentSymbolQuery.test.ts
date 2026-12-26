@@ -273,3 +273,17 @@ it("#2990 canonical construction categories each have an independent visibility/
     if(!row.details.length)expect(row.reason,key).toBeTruthy();
   }
 });
+
+it("#2990 Symbol display keeps authored Unicode selections and safe partial structure independently of version errors",()=>{
+  for(const prefix of ["nui 1\n","nui 2\n","nui 1\nnui 2\n",""]){
+    const source=prefix+"namespace Å {\n style 日本語 {\n width:1px,\n }\n point 雪=coordinate(x:0,y:0)\n}";
+    const {symbols}=queryFor(source);
+    const namespace=symbols[0]!;
+    expect(namespace).toMatchObject({name:"Å",detail:"namespace"});
+    expect(namespace.children.map(node=>[node.name,node.detail])).toEqual([["日本語","style"],["雪","point"]]);
+    for(const node of [namespace,...namespace.children]){
+      expect(node.selectionRange).toEqual({from:source.indexOf(node.name),to:source.indexOf(node.name)+node.name.length});
+    }
+    expect(queryFor(prefix).symbols).toEqual([]);
+  }
+});

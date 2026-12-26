@@ -13,7 +13,7 @@ it("#2990 registered Outline provides the exact recursive kinds and physical sel
   "nui 1","// 🧵","style Ink {"," width:1px,","}","const Fixed:number=2",
   "module Maker() {"," namespace Outer {","  namespace Inner {","   style Ink {","    width:2px,","   }",
   "   if (true) {","    point A=coordinate(x:0,y:0)","   } else {","    point A=coordinate(x:1,y:1)","   }",
-  "   for i in range(min:0,max:1,step:1) {","    point Generated=coordinate(x:i,y:0)","   }","  }"," }","}",
+  "   for i in range(min:0,max:1,step:1) {","    point 雪=coordinate(x:i,y:0)","   }","  }"," }","}",
   "instance Item=Maker()","const instance Hidden=Maker()","example {"," point Trial=coordinate(x:0,y:0)","}"
  ].join("\r\n");
  const doc=documentFor(file,`file://${file}`,raw);doc.languageId="nui";
@@ -51,7 +51,7 @@ it("#2990 registered Outline provides the exact recursive kinds and physical sel
    "Ink — style","Fixed — const","Maker — module","Maker/Outer — namespace","Maker/Outer/Inner — namespace","Maker/Outer/Inner/Ink — style",
    "Maker/Outer/Inner/if (true) — if","Maker/Outer/Inner/if (true)/THEN — then","Maker/Outer/Inner/if (true)/THEN/A — point",
    "Maker/Outer/Inner/if (true)/ELSE — else","Maker/Outer/Inner/if (true)/ELSE/A — point","Maker/Outer/Inner/for i — for",
-   "Maker/Outer/Inner/for i/Generated — point","Item — instance","Hidden — const instance","example — example","example/Trial — point"
+   "Maker/Outer/Inner/for i/雪 — point","Item — instance","Hidden — const instance","example — example","example/Trial — point"
   ];
   const first=await check(doc,expected);
   expect(await read(doc)).toBe(first);
@@ -59,6 +59,10 @@ it("#2990 registered Outline provides the exact recursive kinds and physical sel
   expect(doc.offsetAt(rootInk.selectionRange.start)).not.toBe(doc.offsetAt(nestedInk.selectionRange.start));
   expect(raw.slice(doc.offsetAt(rootInk.selectionRange.start),doc.offsetAt(rootInk.selectionRange.end))).toBe("Ink");
   expect(raw.slice(doc.offsetAt(nestedInk.selectionRange.start),doc.offsetAt(nestedInk.selectionRange.end))).toBe("Ink");
+  const snow=first[2]!.children[0]!.children[0]!.children.find(node=>node.name==="for i")!.children[0]!;
+  const authored=raw.indexOf("point 雪")+6;
+  expect([doc.offsetAt(snow.selectionRange.start),doc.offsetAt(snow.selectionRange.end)]).toEqual([authored,authored+1]);
+  expect(raw.slice(authored,authored+1)).toBe("雪");
   const edited=raw.replace("const Fixed","const Changed").replace(/\r\n/g,"\n");
   doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
   const second=await check(doc,expected.map(row=>row==="Fixed — const"?"Changed — const":row));
