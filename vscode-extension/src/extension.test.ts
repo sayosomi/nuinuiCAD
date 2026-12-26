@@ -12978,6 +12978,68 @@ describe("VS Code production document lifecycle", () => {
     }finally{context.subscriptions.forEach(entry=>entry.dispose());}
   });
 
+  it.each(["N::","::N::"])("#3114 registered Extract preserves moved instance through rename and Undo/Redo (%s)",async prefix=>{
+    const source=["nui 1","module M(lines:line[]) {","line Echo=segment(start:lines[0]#start,end:lines[0]#end)","}",
+      "line Base=segment(start:(0,0),end:(10,0))","const lines:line[]=[Base]","namespace N {","line Other=segment(start:(0,5),end:(10,5))","const lines:line[]=[Other]","}",
+      `instance Source=M(lines: ${prefix}lines)`].join("\n");
+    const expected=[source.slice(0,source.indexOf("instance Source")).trimEnd(),"module PartModule(lines: line[]) {","  instance Source=M(lines: lines)","}",
+      `instance Part = PartModule(lines: ${prefix}lines)`].join("\n");
+    const document=documentFor("/tmp/3114-extract.nui","file:///tmp/3114-extract.nui",source);
+    document.languageId="nui";
+    const rawText=document.getText;
+    document.getText=(range?:vscode.Range)=>range?rawText().slice(document.offsetAt(range.start),document.offsetAt(range.end)):rawText();
+    const editor=editorFor(document),caret=document.positionAt(source.indexOf("instance Source")+2);
+    editor.selection={start:caret,end:caret,active:caret,anchor:caret};
+    const context=setupAuthoredNativeGraph(editor,document);
+    const host=activeVscodeMultiDocumentHost()!,native=document as unknown as vscode.TextDocument;
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    const current=async(text:string,name:string)=>{
+      await vi.waitFor(async()=>expect((await host.languageSemanticSnapshotFor(native))?.sourceText).toBe(text));
+      const snapshot=await host.languageSemanticSnapshotFor(native);
+      const compiled=snapshot!.compiled;
+      expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+      const info=compiled.moduleSemanticAnalysis!.instances.find(instance=>instance.name===name);
+      expect(info).toBeDefined();
+      const opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+      const payload=await rust.evaluate(compiled.document!.elements,opts);
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.find(row=>row.kind==="line"&&row.name==="Echo")).toMatchObject({start:{x:0,y:5},end:{x:10,y:5}});
+      return info!.statementId;
+    };
+    const transition=async(text:string,reason?:number)=>{document.setSourceText(text);document.version++;emitDocumentChange(document,reason);};
+    mocks.showInputBox.mockResolvedValue("Part");
+    mocks.showQuickPick.mockResolvedValue({label:"Use module name: PartModule"});
+    try{
+      const originalId=await current(source,"Source");
+      editor.edit.mockImplementationOnce(async(run:(builder:TestEditor["editBuilder"])=>void)=>{
+        run(editor.editBuilder);
+        const edits=editor.editBuilder.replace.mock.calls.map(([range,value]:[vscode.Range,string])=>({from:document.offsetAt(range.start),to:document.offsetAt(range.end),value}));
+        const next=edits.sort((a,b)=>b.from-a.from).reduce((text,{from,to,value})=>text.slice(0,from)+value+text.slice(to),source);
+        expect(next).toBe(expected);
+        await transition(next);
+        return true;
+      });
+      commandHandlerFor("nuinuiCAD.extractModule")!();
+      await vi.waitFor(()=>expect(mocks.showInformationMessage).toHaveBeenCalledOnce());
+      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+      expect(await current(expected,"Source")).toBe(originalId);
+      const provider=mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
+      const pos=document.positionAt(expected.indexOf("instance Source")+"instance ".length+1) as unknown as vscode.Position;
+      const rename=await provider.provideRenameEdits(native,pos,"Renamed",undefined as never) as unknown as {replacements:{range:vscode.Range;replacement:string}[]};
+      expect(rename.replacements).toHaveLength(1);
+      const renamed=rename.replacements.map(row=>({from:document.offsetAt(row.range.start),to:document.offsetAt(row.range.end),text:row.replacement}))
+        .sort((a,b)=>b.from-a.from).reduce((text,row)=>text.slice(0,row.from)+row.text+text.slice(row.to),expected);
+      expect(renamed).toBe(expected.replace("instance Source","instance Renamed"));
+      await transition(renamed);
+      expect(await current(renamed,"Renamed")).toBe(originalId);
+      await transition(expected,1);expect(await current(expected,"Source")).toBe(originalId);
+      await transition(source,1);expect(await current(source,"Source")).toBe(originalId);
+      await transition(expected,2);expect(await current(expected,"Source")).toBe(originalId);
+      await transition(renamed,2);expect(await current(renamed,"Renamed")).toBe(originalId);
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+    }finally{rust.dispose();context.subscriptions.forEach(entry=>entry.dispose());}
+  });
+
   it("#1915 preserves imported Module refusal and leaves the saved library and same-name Source untouched", async () => {
     const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1915-import-"));
     const root = join(directory, "main.nui");
