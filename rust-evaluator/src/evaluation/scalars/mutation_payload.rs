@@ -125,6 +125,7 @@ pub(crate) enum ValidatedImmutableGeometryCarryTargetPlan {
 pub(crate) struct ValidatedImmutableCollectionCarry {
     pub(crate) binding_id: BindingId,
     pub(crate) collection_value_id: String,
+    pub(crate) string_element_type: bool,
     pub(crate) initializer_value_id: String,
     pub(crate) next_value_id: String,
 }
@@ -2415,7 +2416,12 @@ pub(crate) fn validate_binding_versions_payload(
                         require_field(carry, "nextSourceOrder", "immutable collection carry")?,
                         "immutable collection carry nextSourceOrder",
                     )?;
+                    let declared_type = require_field(carry, "declaredType", "immutable collection carry")?;
+                    let string_element_type = declared_type.get("kind").and_then(Value::as_str) == Some("array")
+                        && declared_type.get("elementType").is_some_and(|value|
+                            matches!(decode_scalar_type(value), Ok(ScalarType::String)));
                     collection_carries.push(ValidatedImmutableCollectionCarry {
+                        string_element_type,
                         binding_id: string(
                             require_field(carry, "bindingId", "immutable collection carry")?,
                             "immutable collection carry bindingId",

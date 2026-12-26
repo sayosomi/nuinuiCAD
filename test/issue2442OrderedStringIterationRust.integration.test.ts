@@ -166,7 +166,7 @@ it("#2442 validates each generic ordered string binder use through both property
   } finally { await rust.dispose(); }
 });
 
-it("#2442 does not treat a real ordered owner as a generic supplemental binder", async () => {
+it("#2442 ordered owner proves its direct string binder without a local alias", async () => {
   const f = fixtureFromSource(["nui 1", ...prefix, 'const Items: string[] = ["alpha"]',
     "for item in Items {", "  const Local: string = item", "  text T = label(text: Local, anchor: (0, 0))", "}"
   ].join("\n"), true);
@@ -183,7 +183,12 @@ it("#2442 does not treat a real ordered owner as a generic supplemental binder",
       const entries = input[channel]!.map(entry => entry.elementId === label.id ?
         { ...entry, bindingId: owner.iterationBindingId } : entry);
       const only = { ...input, propertyBindings: undefined, textPropertyBindings: undefined, [channel]: entries };
-      await expect(rust.evaluateInput(only)).rejects.toThrow(/scalar-payload-invalid-binding-id/);
+      const direct = evaluationPayloadToResult(await rust.evaluateInput(only));
+      expect(direct.errors).toEqual([]);
+      const row = direct.forGroupGeneratedRows?.find(occurrence => occurrence.templateElementId === label.id);
+      expect(direct.computedGeometry.get(row!.generatedElementId)).toMatchObject({ kind: "text", text: "alpha" });
+      const detached = only.elements.map(element => element.id === label.id ? { ...element, parentGroupId: null } : element);
+      await expect(rust.evaluateInput({ ...only, elements: detached })).rejects.toThrow(/scalar-payload-invalid-binding-id/);
     }
   } finally { await rust.dispose(); }
 });
