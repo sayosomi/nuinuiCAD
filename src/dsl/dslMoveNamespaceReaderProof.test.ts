@@ -789,14 +789,6 @@ it.each([false,true])("#2946 self input provenance reader (Module=%s)",async mod
   const source={normalizedSource:raw,sourceRevision:31},preparsed=parseDslSnapshot(source,true);
   const compiled=module?(await compileModule(raw)).compiled:compileDslDocument(raw,{preparsed,sourceRevision:31,stagedRootScalarReferenceRoles:true,
     assignedStatementIds:new Map(preparsed.statements.map((_,i)=>[i,"move-provenance:"+i]))});
-  if(!module){
-    // Existing root text-template compiler rejects this self provenance
-    // access before move admission. Do not invent a passing move or change
-    // the DSL evaluator as a side effect of its namespace proof.
-    expect(compiled.diagnostics.some(row=>row.code==="text-template-hole-invalid"&&row.severity==="error")).toBe(true);
-    expect(queryMoveElementSource(source,compiled,raw.indexOf("Result"))).toBeNull();
-    receipt("self-provenance","root");return;
-  }
   expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   const target=queryMoveElementSource(source,compiled,raw.indexOf("Result"))!;expect(target).not.toBeNull();
   const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
