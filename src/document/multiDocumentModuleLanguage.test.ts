@@ -1485,6 +1485,25 @@ it.each([false,true])("#2982 private structured vacancy binding retains its depe
   expect(invalid.compiled.unassignedReferenceDraft).toBeUndefined();
 });
 
+it("#2982 private draft diagnostics keep valid graph evaluation for retained Example inputs",async()=>{
+  const source=["nui 1",'import "./lib.nui" as lib',"module Face(X:number) {",
+    "point Pub=coordinate(x:X,y:11)","export { Point:Pub }","}","example {",
+    "namespace Two {","instance Demo=Face(X:77)","}","namespace Work {","instance Demo=Face(X:88)",
+    "instance Saved=lib::Other()","point A=coordinate(x:0,y:0)",
+    "point Trial=offset(from:<?>,dx:Two::Demo.Point#x,dy:-2)",
+    "point Dependent=offset(from:Trial,dx:0,dy:0)","}","}",""].join("\n");
+  const root=rootSource("2982-root",source,45);
+  const lib=savedSource("2982-lib","v1","nui 1\nexport module Other() {\n point P=coordinate(x:91,y:12)\n export { Point:P }\n}\n");
+  const {context,compiled}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+  expect(context.valid).toBe(true);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.filter(row=>row.severity==="error").map(row=>row.code)).toEqual(["unassigned-geometry-reference"]);
+  const retained=compiled.unassignedReferenceDraft?.compiled;
+  expect(retained?.document).toBeTruthy();
+  expect(retained?.typedDependencyGraph).toBeTruthy();
+  expect(retained?.document?.elements.some(row=>row.name==="Trial"||row.name==="Dependent")).toBe(false);
+});
+
 it("#2982 retains the exact saved public API while the local Module has a semantic error",async()=>{
   const source=diagnosticGraph2982("Guide::P","Top").replace("  instance I = M()","  instance I = M()\n  instance Extra = settings::Other()");
   const root=rootSource("2982-root",source,42);
