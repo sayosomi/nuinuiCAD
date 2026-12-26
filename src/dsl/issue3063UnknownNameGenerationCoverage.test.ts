@@ -23,6 +23,8 @@ const fixtures:readonly Fixture[]=[
   {producer:"dslParserCore.ts:unknown-dsl-keyword",source:"nui 1\npont P=coordinate(x:0,y:0)",code:"unknown-dsl-keyword",token:"pont",query:parse},
   {producer:"dslParser.ts:unknownTypeDiagnostic",source:"nui 1\nconst V:numbr=1",code:"unknown-type",token:"numbr",parameters:{type:"numbr"},query:parse},
   {producer:"dslParser.ts:unknownTypeDiagnostic",source:"nui 1\nmodule M(value:numbr) {\n}",code:"unknown-type",token:"numbr",parameters:{type:"numbr"},query:parse},
+  {producer:"dslParser.ts:unknownTypeDiagnostic",source:"nui 1\nconst V:numbr   ?=1",code:"unknown-type",token:"numbr",parameters:{type:"numbr"},query:parse},
+  {producer:"dslParser.ts:unknownTypeDiagnostic",source:"nui 1\nmodule M(value:numbr   ?) {\n}",code:"unknown-type",token:"numbr",parameters:{type:"numbr"},query:parse},
   {producer:"dslTypeParser.ts:unknownTypeDiagnostic",source:"numbr",code:"unknown-type",token:"numbr",parameters:{type:"numbr"},query:type},
   {producer:"dslCallParser.ts:unknownConstructionDiagnostic",source:"nui 1\nline L=segmnt(start:A,end:B)",code:"unknown-construction",token:"segmnt",parameters:{category:"line",construction:"segmnt"},query:parse},
   {producer:"dslCallParser.ts:unknownConstructionDiagnostic",source:"segmnt(start:A,end:B)",code:"unknown-construction",token:"segmnt",parameters:{category:"geometry",construction:"segmnt"},query:invocation},
@@ -35,18 +37,27 @@ const fixtures:readonly Fixture[]=[
 // Inventory the actual call sites in the bounded unknown-name producers.
 // New calls to these constructors or direct emission of the same codes
 // need an explicit witness decision, not a rendered-diagnostic count.
-const inventory=()=>{
+const inventory=(overrides:Readonly<Record<string,string>>={})=>{
   const result:Record<string,number>={};
   const ownerFiles=["dslParserCore.ts","dslParser.ts","dslTypeParser.ts","dslCallParser.ts","dslBezierKnots.ts"];
   const helpers=new Set(["unknownTypeDiagnostic","unknownConstructionDiagnostic","unknownConstructionArgumentDiagnostic"]);
   const codes=new Set(["unknown-dsl-keyword","unknown-type","unknown-construction","unknown-construction-argument"]);
   for(const file of ownerFiles){
-    const root=ts.createSourceFile(file,readFileSync(new URL("../../packages/nui-language/src/dsl/"+file,import.meta.url),"utf8"),ts.ScriptTarget.Latest,true);
+    const root=ts.createSourceFile(file,overrides[file]??readFileSync(new URL("../../packages/nui-language/src/dsl/"+file,import.meta.url),"utf8"),ts.ScriptTarget.Latest,true);
     const visit=(node:ts.Node)=>{
       if(ts.isCallExpression(node)){
         const key=ts.isIdentifier(node.expression)&&helpers.has(node.expression.text)?node.expression.text:
           node.arguments.find(arg=>ts.isStringLiteral(arg)&&codes.has(arg.text))?.getText(root).slice(1,-1);
         if(key){const id=file+":"+key;result[id]=(result[id]??0)+1;}
+      }
+      if(ts.isObjectLiteralExpression(node)){
+        for(const property of node.properties){
+          if(!ts.isPropertyAssignment(property))continue;
+          const name=property.name;
+          if((ts.isIdentifier(name)||ts.isStringLiteral(name))&&name.text==="code"&&ts.isStringLiteral(property.initializer)&&codes.has(property.initializer.text)){
+            const id=file+":direct:"+property.initializer.text;result[id]=(result[id]??0)+1;
+          }
+        }
       }
       ts.forEachChild(node,visit);
     };
@@ -66,7 +77,7 @@ const expectedSites={
 // Module parameter, drawing vs pure construction, named vs positional knot).
 const expectedWitnessCounts={
   "dslParserCore.ts:unknown-dsl-keyword":1,
-  "dslParser.ts:unknownTypeDiagnostic":2,
+  "dslParser.ts:unknownTypeDiagnostic":4,
   "dslTypeParser.ts:unknownTypeDiagnostic":1,
   "dslCallParser.ts:unknownConstructionDiagnostic":2,
   "dslCallParser.ts:unknownConstructionArgumentDiagnostic":2,
@@ -90,7 +101,10 @@ it("#3063 checks all actual unknown-name generator call sites and independent au
   requireWitnesses(covered);
   const missing={...covered,"dslBezierKnots.ts:unknownConstructionArgumentDiagnostic":1};
   expect(()=>requireWitnesses(missing)).toThrow();
-  expect(()=>expect(inventory()).toEqual({...expectedSites,"dslCallParser.ts:unknownConstructionDiagnostic":1})).toThrow();
+  const file="dslParser.ts",original=readFileSync(new URL("../../packages/nui-language/src/dsl/"+file,import.meta.url),"utf8");
+  const mutated=inventory({[file]:original+'\nfunction unclassified(){diagnostics.push({code:"unknown-type",span:typeSpan,message:text});}'});
+  expect(mutated[`${file}:direct:unknown-type`]).toBe(1);
+  expect(()=>expect(mutated).toEqual(expectedSites)).toThrow();
 });
 
 it("#3063 distinguishes missing keyword, known nominal and wrong-category controls",()=>{

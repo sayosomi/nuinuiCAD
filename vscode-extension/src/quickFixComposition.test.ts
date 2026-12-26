@@ -56,7 +56,7 @@ vi.mock("vscode", () => {
 
 import * as vscode from "vscode";
 import { isDslTypoSuggestionDiagnosticCode } from "@nuinuicad/nui-language";
-import { quickFixCoverageFixtures,quickFixCoverageRequired,missingQuickFixCoverage } from "./quickFixAuthorityFixtures";
+import { quickFixCoverageFixtures,quickFixCoverageRequired,missingQuickFixCoverage,missingQuickFixRouteCoverage } from "./quickFixAuthorityFixtures";
 import { spyOnDslTypoSuggestionQuery } from "../../packages/nui-language/test-support/spyOnDslTypoSuggestionQuery";
 import { buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor,
   savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -405,7 +405,7 @@ it.each([
 });
 
 it("#2993 every classified code exercises Core and composed Host, or proves authored exclusion",async()=>{
-  const receipts=new Set<string>();
+  const receipts=new Set<string>(),routeReceipts=new Set<string>();
   for(const code of quickFixCoverageRequired){
     const fixture=quickFixCoverageFixtures[code];
     const document=documentFor(fixture.source,`/tmp/2993-${code}.nui`);
@@ -430,7 +430,7 @@ it("#2993 every classified code exercises Core and composed Host, or proves auth
       diagnostic.source="nuinuiCAD";diagnostic.code=code;
       expect(actionsFor(document,provider,diagnostic)).toEqual([]);
       expect(mocks.applyEdit).not.toHaveBeenCalled();
-      receipts.add(code);
+      receipts.add(code);routeReceipts.add(`${code}:excluded`);
       continue;
     }
     const diagnosisFrom=fixture.source.lastIndexOf(fixture.diagnosisToken);
@@ -452,6 +452,11 @@ it("#2993 every classified code exercises Core and composed Host, or proves auth
       expect(actions,code).toHaveLength(1);
       expect(actions[0]?.isPreferred,code).toBe(fixture.preferred);
       expect(spy,code).not.toHaveBeenCalled();
+      // An otherwise correct action captured at an old revision is refused for every route.
+      document.version++;await apply(actions[0]?.command?.arguments?.[0]);
+      expect(mocks.applyEdit,code).not.toHaveBeenCalled();expect(spy,code).not.toHaveBeenCalled();
+      routeReceipts.add(`${code}:refusal`);
+      const fresh=actionsFor(document,provider,diagnostic);expect(fresh,code).toHaveLength(1);
       if(fixture.presentation==="explicit-search"){
         mocks.showQuickPick.mockImplementation(async(items:unknown[])=>{
           const match=items.find(row=>(row as {label:string}).label===fixture.newText);
@@ -469,7 +474,7 @@ it("#2993 every classified code exercises Core and composed Host, or proves auth
         raw=raw.slice(0,offset(edit.range.start))+edit.newText+raw.slice(offset(edit.range.end));
         document.version++;return true;
       });
-      await apply(actions[0]?.command?.arguments?.[0]);
+      await apply(fresh[0]?.command?.arguments?.[0]);
       expect(spy,code).toHaveBeenCalledTimes(fixture.presentation==="explicit-search"?1:0);
       expect(mocks.showQuickPick,code).toHaveBeenCalledTimes(fixture.presentation==="explicit-search"?1:0);
       expect(mocks.applyEdit,code).toHaveBeenCalledTimes(1);
@@ -479,8 +484,9 @@ it("#2993 every classified code exercises Core and composed Host, or proves auth
       expect(document.getText(),code).toBe(fixture.source.slice(0,from)+fixture.newText+fixture.source.slice(to));
       const corrected=createLanguageAnalysisSession(raw,{stagedRootScalarReferenceRoles:true});
       expect(corrected.getDiagnostics().some(row=>row.code===code),code).toBe(false);
-      receipts.add(code);
+      receipts.add(code);routeReceipts.add(`${code}:success`);
     }finally{spy.mockRestore();}
   }
   expect(missingQuickFixCoverage(receipts)).toEqual([]);
+  expect(missingQuickFixRouteCoverage(routeReceipts)).toEqual([]);
 });
