@@ -886,3 +886,16 @@ it.each(["root","module","example"] as const)("#3163 registered saved external o
  const edits=[occurrence("root.nui",text,"some Item","Item","Selected"),occurrence("root.nui",text,"=>Item","Item","Selected")];
  await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
 },30000);
+
+for(const scope of ["root","example","module","saved"] as const) it.each(["Outer","Inner","Alias"] as const)(`#3179 selected Record field keeps ${scope} %s identity`,async name=>{
+ const record="record Pack(xs:number[],value:number)";
+ const body=["const Items:Pack[]=[Pack(xs:[2,3],value:3)]","const K:number?=7","const Choice:Pack[]=match K {none=>Items some N=>[Pack(xs:[N,N+1],value:N)]}",
+   "const Outer:number=0","const Inner:number=1","const Selected:Pack=Choice[Outer]","const Alias:Pack=Selected","point Marker=coordinate(x:Alias.value,y:Alias.xs[Inner])","point Length=coordinate(x:Alias.xs.length,y:0)"];
+ const lib=scope==="saved"?["nui 1",record,"export module Scan(){",...body,"}"] .join("\n"):library;
+ const root=scope==="saved"?["nui 1",'import "./lib.nui" as lib',"instance One=lib::Scan()","instance Two=lib::Scan()"].join("\n"):
+  ["nui 1",record,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="example"?"example {":"module Scan(){",...body,"}",...(scope==="module"?["instance One=Scan()","instance Two=Scan()"]:[])])].join("\n");
+ const owner=scope==="saved"?"lib.nui":"root.nui",text=scope==="saved"?lib:root;
+ const contexts=name==="Outer"?["const Outer","Choice[Outer]"]:name==="Inner"?["const Inner","xs[Inner]"]:["const Alias","x:Alias.value","y:Alias.xs[Inner]","x:Alias.xs.length"];
+ const edits=contexts.map(source=>occurrence(owner,text,source,name,"Replacement"));
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Replacement",selected:edits,undoRedo:scope!=="saved"});
+},30000);
