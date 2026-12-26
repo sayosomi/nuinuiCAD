@@ -107,7 +107,14 @@ it("#3054 typed instance-view parameter shows the exact authored definition path
  const session=createNuiLanguageSession(raw),semantic=currentCompiledSemanticSnapshotFor(session);
  expect(semantic?.compiled.diagnostics).toEqual([]);
  const at=raw.indexOf("Read(source: Provided)")+ "Read(source: ".length;
- expect(queryDslSignatureHelp({source:{normalizedSource:raw,sourceRevision:session.getSourceRevision()},position:at,semantic})?.signatures[0]?.parameters[0]).toMatchObject({
+ const source={normalizedSource:raw,sourceRevision:session.getSourceRevision()};
+ expect(queryDslSignatureHelp({source,position:at,semantic})?.signatures[0]?.parameters[0]).toMatchObject({
   name:"source",type:"instance G::Maker",optional:false,authoredDocumentation:{variants:[{locale:"en",markdown:"Input instance."}]}
  });
+ const editing=raw.replace("Read(source: Provided)","Read()");
+ const editingSession=createNuiLanguageSession(editing);
+ const labelAt=editing.lastIndexOf("Read(")+"Read(".length;
+ const label=editingSession.completion(labelAt)?.candidates.find(candidate=>candidate.kind==="argumentName"&&candidate.label==="source");
+ expect(label).toBeDefined();
+ expect(label?.documentation).toEqual({variants:[{locale:"en",markdown:"Input instance."}]});
 });

@@ -15,8 +15,9 @@ it("#3054 registered providers select exact saved Module descriptions through co
   " const N:number=count"," export {"," /// @en"," /// "+tag+" amount"," Amount:N"," }","}"
  ].join("\n");
  const root=["nui 1",'import "./lib.nui" as lib','import "./other.nui" as other',
-  "instance first = lib::Panel(value: 1, )","instance second = other::Panel(value: 2, )",
-  "const A: number = first.Amount","const B: number = second.Amount"].join("\n");
+  library("Local",5).split("\n").slice(1).join("\n"),
+  "instance first = lib::Panel(value: 1, )","instance second = other::Panel(value: 2, )","instance third = Panel(value: 3, )",
+  "const A: number = first.Amount","const B: number = second.Amount","const C: number = third.Amount"].join("\n");
  await writeFile(rootPath,root);await writeFile(libPath,library("Saved",3));await writeFile(otherPath,library("Other",9));
  let hover:vscode.HoverProvider|undefined;
  mocks.registerHoverProvider=(_selector,provider)=>{hover=provider;return disposable();};
@@ -27,7 +28,9 @@ it("#3054 registered providers select exact saved Module descriptions through co
   const completion=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
   const signature=mocks.signatureHelpRegistrations[0]!.provider as vscode.SignatureHelpProvider;
   const token={isCancellationRequested:false} as vscode.CancellationToken;
-  const callAt=(alias:string)=>doc.getText().indexOf(alias+"::Panel(value: ")+ (alias+"::Panel(value: 1, ").length;
+  const callAt=(alias:string)=>alias==="local"
+   ? doc.getText().indexOf("instance third = Panel(value: 3, ")+"instance third = Panel(value: 3, ".length
+   : doc.getText().indexOf(alias+"::Panel(value: ")+(alias+"::Panel(value: 1, ").length;
   const memberAt=(receiver:string)=>doc.getText().indexOf(receiver+".Amount")+receiver.length+2;
   const complete=async(at:number,cancellation=token)=>await completion.provideCompletionItems(native,doc.positionAt(at) as vscode.Position,cancellation,{triggerKind:0} as vscode.CompletionContext);
   const help=async(at:number,cancellation=token)=>await signature.provideSignatureHelp(native,doc.positionAt(at) as vscode.Position,cancellation,undefined as never);
@@ -52,6 +55,7 @@ it("#3054 registered providers select exact saved Module descriptions through co
   };
   await vi.waitFor(async()=>verify("lib","first","Saved",3),{timeout:10000});
   await verify("other","second","Other",9);
+  await verify("local","third","Local",5);
   // Opening dirty dependency bytes must not replace the saved public API.
   const dirty=documentFor(libPath,`file://${libPath}`,library("Dirty",8));dirty.languageId="nui";
   Object.defineProperty(dirty,"isDirty",{configurable:true,value:true});
@@ -76,6 +80,7 @@ it("#3054 registered providers select exact saved Module descriptions through co
   expect(await oldCompletion).toEqual([]);
   heldOldStrict.mockRestore();heldOldCompletion.mockRestore();
   await verify("other","second","Other",9);
+  await verify("local","third","Local",5);
   const at=callAt("lib"),candidate=items(await complete(at)).find(item=>item.label==="count")!;
   const range=candidate.range as vscode.Range,raw=doc.getText();
   const edited=raw.slice(0,doc.offsetAt(range.start))+String(candidate.insertText)+"7"+raw.slice(doc.offsetAt(range.end));
