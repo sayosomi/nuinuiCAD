@@ -694,9 +694,6 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
   if (kind === "instance") {
     const headerEnd = [...nesting.topLevelPositions].find(index => code[index] === "=") ?? code.length;
     const optionOpen = [...nesting.topLevelPositions].find(index => code[index] === "(" && index < headerEnd);
-    const optionClose = optionOpen === undefined
-      ? undefined
-      : nesting.matchedDelimiters.find(pair => pair.open.index === optionOpen)?.close.index;
     const candidates=[...nesting.topLevelPositions].filter(index=>
       index<headerEnd&&code.slice(index,index+2)==="in"&&index>=keyword[0].length&&
       /\s/.test(code[index-1]!)&&/\s/.test(code[index+2]??""));

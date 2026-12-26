@@ -77,8 +77,7 @@ it.each([
   expect(raw.slice(0,range.from)+dslCompletionInsertionTextFor(candidate,res!.category,range,raw)+raw.slice(range.to)).toBe(raw.slice(0,range.from)+"Ink"+raw.slice(range.to));
  }
 });
-it.each(["group G[I|nk]=[Base]","point wrong words[I|nk]=coordinate(x:0,y:0)","extract E(source:Base,parts:[wrong words[I|nk]:start..end])","transformCopy C(startPoint:P,parts:[wrong words[I|nk]:Base])"])
-("#3059 invalid heading cannot own a Style selector: %s",fixture=>{
+it.each(["group G[I|nk]=[Base]","point wrong words[I|nk]=coordinate(x:0,y:0)","extract E(source:Base,parts:[wrong words[I|nk]:start..end])","transformCopy C(startPoint:P,parts:[wrong words[I|nk]:Base])"])("#3059 invalid heading cannot own a Style selector: %s",fixture=>{
  const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
  expect(queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true})?.candidates.filter(row=>row.kind==="style")??[]).toEqual([]);
 });
