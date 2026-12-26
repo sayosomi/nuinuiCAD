@@ -84,6 +84,16 @@ it("#2540 presents a scoped single leaf and waits for Enter instead of copying o
   expect(onChoose).not.toHaveBeenCalled();
 });
 
+it("#2701 shows each proved copy candidate's own scope even when mixed",()=>{
+  const moduleLeaf={...leaves[0]!,moduleDefinitionScope:"Face"};
+  const exampleLeaf={...leaves[1]!,exampleTailScope:true as const};
+  const {onChoose}=fixture([moduleLeaf,exampleLeaf]);
+  const tree=screen.getByRole("tree",{name:"Copy Reference"});
+  expect(within(tree).getByText("Use inside the definition of Face (Module body scope)")).toBeVisible();
+  expect(within(tree).getByText("Use inside this Example (at the end of the Example body)")).toBeVisible();
+  expect(onChoose).not.toHaveBeenCalled();
+});
+
 it("#2540 waits for an explicit choice with a single definition-scoped candidate", async () => {
   const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
   const preparation: CanvasReferenceCopyPreparation = {
