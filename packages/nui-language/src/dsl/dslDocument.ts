@@ -5309,11 +5309,7 @@ const compileDslDocumentCore = (
         authoredScalarMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) =>
           new Map(authoredScalarReferences(statementIndex).map(ref => [ref.span.start, ref])) : undefined,
         authoredPublicScalarSourceName: options.stagedRootScalarReferenceRoles ? (statementIndex, span) => {
-          const id = stableStatementIdByIndex.get(statementIndex);
-          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
-          const references = site?.expression.references ?? (id
-            ? [...authoredRecordArgumentReferences(statementIndex, id), ...authoredRecordDefaultReferences(statementIndex)] : []);
-          const reference = references.find(row => row.span.start === span.start && row.span.end === span.end &&
+          const reference = authoredScalarReferences(statementIndex).find(row => row.span.start === span.start && row.span.end === span.end &&
             row.authoredMember && row.resolution === "resolved" && row.target?.kind === "deferredModuleScalarExport");
           return reference?.target?.kind === "deferredModuleScalarExport" ? reference.target.exportName : undefined;
         } : undefined,
@@ -6308,6 +6304,7 @@ const compileDslDocumentCore = (
                 }
               } : {}),
               scalarSourceName: documentScalarAnalysis?.scalarSourceName,
+              scalarPropertyIssue: node => numericConstructionInputs?.propertyIssue({ statementIndex, node }) ?? null,
               loweredHoles: moduleScalarCompilation?.rootOptionalTextHolesByStatementIndex.get(statementIndex),
               projectStaticName: sourceLexicalNamespace ? (call, localBinders) => {
                 const id = stableStatementIdByIndex?.get(statementIndex);

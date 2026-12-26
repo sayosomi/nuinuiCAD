@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CanvasGeometryHitCandidate } from "../components/DrawingCanvasHitTest";
+import type { CanvasGeometryHitCandidate, CanvasGeometryHitReceipt } from "../components/DrawingCanvasHitTest";
 import type { ReferencePickCandidate } from "./referencePickCandidates";
 import {
   filterReferencePickGeometryHits,
@@ -110,6 +110,21 @@ describe("referencePickHitTest", () => {
       hits,
       [geometryCandidate("line"), geometryCandidate("curve")]
     )).toEqual(hits.slice(0, 2));
+  });
+
+  it("retains the winning factual hit and exact fill proof after typed eligibility filtering",()=>{
+    let current=true;
+    const receipt={rank:3,isCurrent:()=>current};
+    const hits:CanvasGeometryHitReceipt[]=[
+      {elementId:"excluded",kind:"line",name:"same",part:{kind:"stroke",distancePx:0},order:0},
+      {elementId:"stroke",kind:"line",name:"same",part:{kind:"stroke",distancePx:2},order:1},
+      {elementId:"painted",kind:"polyline",name:"same",part:{kind:"fillInterior"},order:2,paintRank:3,paintedFillReceipt:receipt}
+    ];
+    const result=filterReferencePickGeometryHits(hits,[geometryCandidate("painted"),geometryCandidate("stroke")]);
+    expect(result).toEqual([hits[1],hits[2]]);
+    expect(result[0]?.paintedFillReceipt).toBeUndefined();
+    expect(result[1]?.paintedFillReceipt).toBe(receipt);
+    current=false;expect(result[1]?.paintedFillReceipt?.isCurrent()).toBe(false);
   });
 
   it("keeps coincident numeric semantic points distinct and makes body fallback explicit", () => {

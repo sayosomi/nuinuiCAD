@@ -870,6 +870,110 @@ describe("VS Code production document lifecycle", () => {
     expect(mocks.signatureHelpRegistrations[0]!.triggerCharacters).toEqual(["(", ",", ":"]);
   });
 
+  it("#3033 registered Source definition and diagnostics preserve a text input owner", async()=>{
+    const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3033-input-"));
+    const root=join(folder,"root.nui");
+    const valid=["nui 1", "const Size:number=3", "namespace Origin {",
+      '  text Result=label(text:sourceName(Result#input#size) ?? "none",anchor:(0,0),size:Size)',"}"].join("\n");
+    const invalid=valid.replace("Result#input#size","Result#input#missing");
+    await writeFile(root,valid);
+    const document=documentFor(root,`file://${root}`,valid);
+    document.languageId="nui";
+    const context=setupAuthoredNativeGraph(editorFor(document),document);
+    try {
+      const host=activeVscodeMultiDocumentHost()!;
+      const collection=mocks.diagnosticCollections.find(({name})=>name==="nuinuiCAD")!;
+      const native=document as unknown as vscode.TextDocument;
+      const errors=()=>((collection.entries.get(document.uri.toString())??[]) as readonly vscode.Diagnostic[]).filter(row=>row.severity===0);
+      await vi.waitFor(async()=>{
+        expect(host.diagnosticsStateFor(native)).toMatchObject({status:"current",documentVersion:document.version});
+        expect(errors()).toEqual([]);
+        const occurrence=valid.indexOf("Result#input#size");
+        const owner=valid.indexOf("text Result")+"text ".length;
+        const provider=mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider;
+        const proof=await provider.provideDefinition(native,document.positionAt(occurrence+1) as vscode.Position,{} as vscode.CancellationToken);
+        expect(proof).toMatchObject([{targetSelectionRange:{start:document.positionAt(owner),end:document.positionAt(owner+6)}}]);
+      });
+      document.setSourceText(invalid);document.version++;emitDocumentChange(document);
+      await vi.waitFor(()=>{
+        const at=invalid.indexOf("#missing")+1;
+        expect(errors()).toContainEqual(expect.objectContaining({range:{start:document.positionAt(at),end:document.positionAt(at+7)}}));
+      });
+      document.setSourceText(valid);document.version++;emitDocumentChange(document);
+      await vi.waitFor(()=>{
+        expect(host.diagnosticsStateFor(native)).toMatchObject({status:"current",documentVersion:document.version});
+        expect(errors()).toEqual([]);
+      });
+    }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
+  });
+
+  it.each([false,true])("#3034 registered diagnostics keep the authored default error and clear it after repair (saved=%s)",async saved=>{
+    const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3034-default-"));
+    const root=join(folder,"root.nui"),library=join(folder,"lib.nui");
+    const invalid=["nui 1",(saved?"export ":"")+"module Pattern() {",
+      "  point P=coordinate(x:1,y:2)","  module Read(X:number=P#x) {",
+      "    point Out=coordinate(x:X,y:0)","  }","  instance Child=Read()","}",
+      ...(!saved?["instance One=Pattern()"]:[])].join("\n");
+    const valid=invalid.replace("X:number=P#x","A:number=2,X:number=A+1");
+    const rootText=saved?["nui 1",'import "./lib.nui" as lib',"point P=coordinate(x:99,y:99)","instance One=lib::Pattern()"].join("\n"):invalid;
+    await writeFile(root,rootText);
+    if(saved)await writeFile(library,invalid);
+    const rootDoc=documentFor(root,`file://${root}`,rootText);
+    rootDoc.languageId="nui";
+    const editor=editorFor(rootDoc);
+    const context=setupAuthoredNativeGraph(editor,rootDoc);
+    try{
+      const host=activeVscodeMultiDocumentHost()!;
+      const ownerPath=saved?library:root;
+      const owner=saved?documentFor(library,`file://${library}`,invalid):rootDoc;
+      owner.languageId="nui";
+      const collection=mocks.diagnosticCollections.find(({name})=>name==="nuinuiCAD")!;
+      const at=invalid.indexOf("P#x");
+      const declaration=invalid.indexOf("point P")+6;
+      if(saved){
+        // The registered root Graph reads the saved dependency first, then
+        // opening its Source must expose the same author-side physical error.
+        await vi.waitFor(()=>{
+          const state=host.diagnosticsStateFor(rootDoc as unknown as vscode.TextDocument);
+          if(state.status!=="current"||state.owner!=="multi-document")throw Error("Waiting for the registered saved graph diagnostic");
+          const savedDiagnostic=state.snapshot.diagnostics.find(diagnostic=>
+            diagnostic.presentation?.key==="diagnostic.module-geometry-reference-in-default");
+          expect(savedDiagnostic).toMatchObject({severity:"error",location:{
+            source:expect.objectContaining({documentId:`file://${ownerPath}`,kind:"dependency-saved"})
+          }});
+          // The saved Graph summary currently carries statement-wide ranges
+          // (#2994); the author-side Source diagnostic below must be exact.
+          expect(savedDiagnostic!.location.range.from).toBeLessThanOrEqual(at);
+          expect(savedDiagnostic!.location.range.to).toBeGreaterThanOrEqual(at+3);
+        });
+        mocks.textDocuments=[rootDoc,owner];emitDocumentOpen(owner);
+      }
+      const authoredErrors=()=>collection.entries.get(owner.uri.toString()) as readonly vscode.Diagnostic[]|undefined;
+      await vi.waitFor(()=>{
+        const found=authoredErrors()?.find(row=>row.code==="module-geometry-reference-in-default");
+        expect(found).toMatchObject({range:{start:owner.positionAt(at),end:owner.positionAt(at+3)}});
+        expect(found?.relatedInformation?.[0]?.location).toMatchObject({uri:owner.uri,
+          range:{start:owner.positionAt(declaration),end:owner.positionAt(declaration+1)}});
+      });
+      owner.setSourceText(valid);owner.version++;emitDocumentChange(owner);
+      if(saved){
+        await writeFile(library,valid);
+        for(const listener of mocks.documentSaveListeners)listener(owner);
+      }
+      await vi.waitFor(()=>{
+        expect(host.diagnosticsStateFor(owner as unknown as vscode.TextDocument)).toMatchObject({status:"current",documentVersion:owner.version});
+        expect((authoredErrors()??[]).filter(row=>row.severity===0)).toEqual([]);
+        if(saved){
+          const caller=host.diagnosticsStateFor(rootDoc as unknown as vscode.TextDocument);
+          if(caller.status!=="current"||caller.owner!=="multi-document")throw Error("Waiting for repaired saved Graph");
+          expect(caller.snapshot.diagnostics.filter(diagnostic=>diagnostic.severity==="error")).toEqual([]);
+          expect(rootDoc.getText()).toBe(rootText);
+        }
+      });
+      expect(owner.getText()).toBe(valid);
+    }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
+  });
+
   it("publishes Module diagnostic related information through the current document URI", () => {
     const source = [
       "nui 1",
