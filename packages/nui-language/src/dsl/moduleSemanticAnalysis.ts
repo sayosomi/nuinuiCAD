@@ -2182,8 +2182,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ownerIndex,
         reference
       ),
-      resolveOptionalGeometryMatch: referenceContext === "ordinary" ? node => optionalGeometryMatchSource(
-        statementIndex, ownerIndex, input.logicalTextByStatementIndex?.get(statementIndex) ?? (`${" ".repeat(span.start)}${raw}`), node
+      resolveOptionalGeometryMatch: referenceContext === "ordinary" ? (node,binders) => optionalGeometryMatchSource(
+        statementIndex, ownerIndex, input.logicalTextByStatementIndex?.get(statementIndex) ?? (`${" ".repeat(span.start)}${raw}`), node,binders
       ) : undefined,
       withGeometryMatchBinding: (name, binderId, reference, run) => withGeometryMatchBinding(
         statementIndex, name, binderId, dslRequiredValueTypeOf(reference.valueType), run, reference
@@ -3777,6 +3777,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
       const memberRequiredValueType = member ? dslRequiredValueTypeOf(member.valueType) : null;
       if (member && memberRequiredValueType && isDslGeometryValueType(memberRequiredValueType)) {
+        if(isDslOptionalValueType(member.valueType)&&!options.requireOptional&&!isDslOptionalValueType(options.expectedValueType))
+          return rejectOptionalSource(recordPropertyRange?{start:semanticSpan.start+recordPropertyRange.start,end:semanticSpan.start+recordPropertyRange.end}:recordBaseSpan,recordProperty??recordBase);
         const pointKey = member.property;
         const expectedInterfaceType = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
         const compatible = isModuleGeometryInterfaceAssignable(memberRequiredValueType.kind, expectedInterfaceType) &&
@@ -5532,29 +5534,105 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return { kind: "segment", span: { start: constructionSpan.start, end: initializerSpan.end }, start: endpoint(startArgument), end: endpoint(endArgument) };
   };
 
-  function optionalGeometryMatchSource(
+  function geometryMatchOperandType(
     statementIndex: number, ownerIndex: number | null, source: string, node: ScalarExpressionAst
-  ): ModuleGeometryReferenceSemantic | null {
-    if (node.kind === "group") return optionalGeometryMatchSource(statementIndex, ownerIndex, source, node.expression);
+  ): DslValueType | null | undefined {
+    if (node.kind === "group") return geometryMatchOperandType(statementIndex, ownerIndex, source, node.expression);
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     let declared: DslValueType | null | undefined;
     if (node.kind === "reference") {
-      if (geometryMatchBindingForPath(statementIndex, node.name)) return null;
+      const local=geometryMatchBindingForPath(statementIndex,node.name);
+      if(local?.geometry)return {kind:local.geometry.sourceElementType};
+      if(local)return null;
       const path = parseDslReferenceToken(node.name);
       const lookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
       if (lookup.kind === "parameter") declared = lookup.parameter.parameter.valueType;
       else if (lookup.kind === "resolved" && lookup.declaration.statement.kind === "typedDeclaration") declared = lookup.declaration.statement.valueType;
+      else if(lookup.kind==="resolved"&&lookup.declaration.statement.kind==="element"){
+        const type=moduleGeometryInterfaceTypeOfElement(lookup.declaration.statement);
+        if(type)declared={kind:type};
+      }
     } else if (node.kind === "referenceAccess" && node.receiver.kind === "reference") {
       const [member] = node.postfix;
+      if (geometryMatchBindingForPath(statementIndex, node.receiver.name)) return null;
       if (node.postfix.length === 1 && member?.kind === "member" && !member.optional) {
-        if (geometryMatchBindingForPath(statementIndex, node.receiver.name)) return null;
         const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, node.receiver, member);
         const exported = qualified && qualifiedScalarExportFor(qualified);
         if (exported?.kind === "geometry") declared = exported.declaredValueType;
       }
+      if(!declared&&node.postfix.every(part=>part.kind==="member"&&!part.optional)){
+        const record=recordSourceLookup(lookupIndex,ownerIndex,node.receiver.name,node.receiver.nameSpan);
+        if(record.kind==="record"&&!isDslOptionalValueType(record.valueType)){
+          const field=recordMemberFor(record,node.postfix.map(part=>part.kind==="member"?part.name:"").join("."));
+          declared=field?.valueType;
+        }
+      }
     }
+    if(node.kind==="call"){
+      const kinds=new Set(constructionSpecsFor(node.name).flatMap(spec=>{
+        const type=moduleGeometryInterfaceTypeOfConstruction(spec.category,spec);
+        return type?[type]:[];
+      }));
+      if(kinds.size===1)declared={kind:[...kinds][0]!};
+    }
+    if(node.kind==="pointOffset")declared={kind:"point"};
+    if(node.kind==="valueIf"||node.kind==="valueMatch"){
+      const branches=node.kind==="valueIf"?[node.thenBranch,node.elseBranch]:node.arms.map(arm=>arm.expression);
+      let kind:ModuleGeometryInterfaceType|undefined,optional=false;
+      for(let branch of branches){
+        while(branch?.kind==="group")branch=branch.expression;
+        if(!branch||branch.kind==="noneLiteral"){optional=true;continue;}
+        const t=geometryMatchOperandType(statementIndex,ownerIndex,source,branch),required=dslRequiredValueTypeOf(t);
+        if(!isDslGeometryValueType(required))return null;
+        if(!kind)kind=required.kind;
+        else if(isModuleGeometryInterfaceAssignable(kind,required.kind))kind=required.kind;
+        else if(!isModuleGeometryInterfaceAssignable(required.kind,kind))return null;
+        optional||=isDslOptionalValueType(t);
+      }
+      if(kind)declared=optional?{kind:"optional",valueType:{kind}}:{kind};
+    }
+    if(node.kind==="binary"&&node.operator==="??")
+      declared=dslCoalesceResultType(geometryMatchOperandType(statementIndex,ownerIndex,source,node.left),geometryMatchOperandType(statementIndex,ownerIndex,source,node.right));
+    return declared;
+  }
+
+  function optionalGeometryMatchSource(
+    statementIndex:number,ownerIndex:number|null,source:string,node:ScalarExpressionAst,binders:readonly CollectionControlFlowBinding[]=[]
+  ):ModuleGeometryReferenceSemantic|null{
+    if(node.kind==="group")return optionalGeometryMatchSource(statementIndex,ownerIndex,source,node.expression,binders);
+    const declared=geometryMatchOperandType(statementIndex,ownerIndex,source,node);
     const required = dslRequiredValueTypeOf(declared);
     if (!isDslOptionalValueType(declared) || !isDslGeometryValueType(required)) return null;
+    if(node.kind==="valueIf"||node.kind==="valueMatch"||node.kind==="binary"&&node.operator==="??"){
+      const statementId=`${statementIdAt(stableStatementIdByIndex,statementIndex)}:inline-match-scrutinee:${node.span.start}:${node.span.end}`;
+      if(!inlineGeometryOperandValues.has(statementId)){
+        const expression=parseGeometryValueExpression({
+          statementIndex,ownerIndex,source,node,expectedInterfaceType:required.kind,expectedValueType:declared,
+          analyzeScalar:(raw,span,type)=>analyzeExpression(statementIndex,ownerIndex,raw,span,type,
+            reference=>resolveIndexedScalar(statementIndex,ownerIndex,binders,reference),
+            ownerIndex===null?undefined:reference=>resolveBodyBareScalar(statementIndex,ownerIndex,reference),
+            reference=>resolveGeometryProperty(statementIndex,ownerIndex,reference)),
+          resolveReference:(raw,span,options)=>resolveGeometry(statementIndex,ownerIndex,raw,span,required.kind,{
+            expectedInterfaceType:required.kind,expectedValueType:options?.expectedValueType,requireOptional:options?.requireOptional,
+            role:required.kind==="point"?"pointReference":"lineReference"}),
+          parseConstruction:(raw,span,type)=>parseGeometryValueConstruction(statementIndex,ownerIndex,raw,span,type),
+          addDiagnostic:diagnostic=>addLocal(statementIndex,diagnostic)
+        });
+        if(!expression)return null;
+        inlineGeometryOperandValues.set(statementId,{
+          statementId,statementIndex,name:"(match scrutinee)",declaredInterfaceType:required.kind,
+          declaredValueType:declared,inlineMatchScrutinee:true,inlineMatchCapturedBindings:binders.flatMap(binding=>binding.bindingId&&binding.type?[binding.bindingId]:[]),
+          ownerModuleDefinitionStatementId:ownerIndex===null?null:statementIdAt(stableStatementIdByIndex,ownerIndex),
+          ownerModuleDefinitionStatementIndex:ownerIndex,exported:false,initializer:null,construction:null,
+          valueExpression:expression,backingTarget:null
+        });
+      }
+      return geometryReference(source.slice(node.span.start,node.span.end),node.span,required.kind==="point"?"point":"line",{
+        kind:"geometryValue",statementId,statementIndex,declaredInterfaceType:required.kind,backingTarget:null,
+        ownerModuleDefinitionStatementIndex:ownerIndex,
+        ownerModuleDefinitionStatementId:ownerIndex===null?null:statementIdAt(stableStatementIdByIndex,ownerIndex)
+      },"resolved",null,required.kind==="point"?"pointReference":"lineReference",null,declared);
+    }
     const reference = resolveGeometry(statementIndex, ownerIndex, source.slice(node.span.start,node.span.end), node.span, required.kind, {
       expectedInterfaceType: required.kind, expectedValueType: declared, requireOptional: true, allowCoordinate: false,
       role: required.kind === "point" ? "pointReference" : "lineReference"

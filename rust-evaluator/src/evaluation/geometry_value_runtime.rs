@@ -2680,7 +2680,7 @@ fn with_geometry_value_match_arm<T>(
     run: impl FnOnce(&GeometryValueMatchArm, &mut EvaluationState) -> Option<T>,
 ) -> Option<T> {
     let selected =
-        match evaluate_document_typed_expression(scrutinee, resolver, state, Some(source_order)) {
+        match super::scalar_expression_runtime::evaluate_document_typed_expression_with_geometry_demands(scrutinee,resolver,state,Some(source_order),None) {
             ScalarEvaluation::Ok { r#type, value } => match (r#type, value) {
                 (ScalarType::Choice { .. }, ScalarValue::Choice { value, .. }) => {
                     Some((value, None))

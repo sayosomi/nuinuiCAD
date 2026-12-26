@@ -1135,6 +1135,8 @@ const lowerScalarPropertyAst = (
       (property.target?.kind === "recordField" && !property.target.property))
   );
   const visit = (node: ModuleScalarExpressionSemantic["ast"]): ModuleScalarExpressionSemantic["ast"] => {
+    const match=semantic.references.find(ref=>ref.optionalGeometryMatch&&ref.span.start===node.span.start&&ref.span.end===node.span.end);
+    if(match)return {kind:"reference",name:match.name,nameSpan:match.nameSpan,span:match.span};
     switch (node.kind) {
       case "referenceAccess": {
         const collectionIndex = projectAuthoredCollectionIndex(node);
@@ -1386,7 +1388,7 @@ const typecheckGeometryTargetFor = (
       binderId: target.binderId,
       statementId: target.statementId,
       statementIndex: -1,
-      geometryType: occurrence.endpointKey ? "path" : target.sourceElementType,
+      geometryType,
       ...(pointKey ? { pointKey } : {})
     };
   }
@@ -2497,9 +2499,13 @@ export const lowerExpression = (
       const args = node.args.map((argument, argumentIndex) => {
         if (argument.kind === "geometryReference" || argument.kind === "geometryEndpoint") {
           const occurrence = geometryBuiltinForCallArgument(node, argumentIndex);
-          const binder = occurrence?.reference.target?.kind === "geometryValueForBinder" ? occurrence.reference.target.binderId : undefined;
-          const bound = binder ? scalarGeometryMatchTargets.get(binder) : undefined;
-          const loweredTarget = bound ?? (occurrence ? geometryBuiltinForTarget?.(occurrence) : undefined);
+          const operand=occurrence?.reference.target?unwrapModuleGeometrySourceTarget(occurrence.reference.target):undefined;
+          const binder=operand?.target.kind==="geometryValueForBinder"?operand.target.binderId:undefined;
+          const bound=binder?scalarGeometryMatchTargets.get(binder):undefined;
+          const loweredTarget=bound&&occurrence?{
+            ...bound,geometryType:occurrence.endpointKey?"path" as const:occurrence.expectedGeometryType,
+            ...(operand?.pointKey?{pointKey:operand.pointKey}:{})
+          }:(occurrence?geometryBuiltinForTarget?.(occurrence):undefined);
           // The checked argument owns its typed index in the actual consumer
           // scope. Geometry-owner resolution may have separately lowered the
           // same index in the producer scope (without root input bindings).
@@ -9126,7 +9132,8 @@ export const compileModuleScalarRuntime = ({
       const requiredType = dslRequiredValueTypeOf(valueType);
       if (!isDslGeometryValueType(requiredType)) continue;
       const fieldValue = recordFieldValueExpressionAt(selectedExpression, fieldPath, requiredType.kind);
-      if (fieldValue?.kind !== "geometry" || !fieldValue.expression || fieldValue.expression.kind === "reference") continue;
+      if (fieldValue?.kind !== "geometry" || !fieldValue.expression ||
+          (fieldValue.expression.kind === "reference" && !isDslOptionalValueType(valueType))) continue;
       const occurrence = geometryValueOccurrenceForRecordField(selectedTarget, fieldPath, path);
       const virtualValue: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic = {
         statementId: occurrence.sourceStatementId,
@@ -9168,7 +9175,7 @@ export const compileModuleScalarRuntime = ({
     const path = context?.path ?? [];
     const executionPosition = runtimeEventPositionForValue(path, value.statementIndex);
     if (value.valueExpression) {
-      const expression = lowerGeometryValueExpression(value, value.valueExpression, context, executionPosition, captures);
+      const expression = lowerGeometryValueExpression(value, value.valueExpression, context, executionPosition, value.inlineMatchCapturedBindings?.length?new Map([...captures,...value.inlineMatchCapturedBindings.map(id=>[id,id] as const)]):captures);
       if (!expression) return undefined;
       if (emit) {
         geometryValueProgramEntries.push({
@@ -9178,7 +9185,8 @@ export const compileModuleScalarRuntime = ({
           occurrence: { sourceStatementId: value.statementId, instancePath: [...path] },
           sourceExecutionPosition: executionPosition,
           executionPosition,
-          construction: expression
+          construction: expression,
+          ...(value.inlineMatchScrutinee ? {lazy:true as const}: {})
         });
       }
       return expression;

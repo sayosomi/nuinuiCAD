@@ -2002,6 +2002,7 @@ fn mapped_geometry_demand_retains_the_selected_condition_and_dynamic_index() {
                         declared_interface_type: "point".to_owned(),
                     }),
                     source_order: 3.0,
+                    captured_bindings: Vec::new(),
                 },
             ))
         }

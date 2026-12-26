@@ -353,7 +353,7 @@ const resolveAndTypecheck = ({
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
   resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }) => ModuleCollectionIndexReferenceResolution;
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
-  resolveOptionalGeometryMatch?: (node: ScalarExpressionAst) => ModuleGeometryReferenceSemantic | null;
+  resolveOptionalGeometryMatch?: (node: ScalarExpressionAst, binders:readonly ModuleScalarMatchBinder[]) => ModuleGeometryReferenceSemantic | null;
   withGeometryMatchBinding?: <T>(name: string, binderId: string, reference: ModuleGeometryReferenceSemantic, run: () => T) => T;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
@@ -960,7 +960,7 @@ const resolveAndTypecheck = ({
         }
         const firstScrutineeReference = resolvedTypes.length;
         const geometryMatch = !collectionMatch && !(node.scrutinee.kind === "reference" && boundNames.has(node.scrutinee.name))
-          ? resolveOptionalGeometryMatch?.(node.scrutinee) ?? null : null;
+          ? resolveOptionalGeometryMatch?.(node.scrutinee,scalarMatchBinders()) ?? null : null;
         const scrutinee = geometryMatch && isDslOptionalValueType(geometryMatch.valueType)
           ? (() => {
               const name = geometryMatch.source;
@@ -1247,7 +1247,7 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
   resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }) => ModuleCollectionIndexReferenceResolution;
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
-  resolveOptionalGeometryMatch?: (node: ScalarExpressionAst) => ModuleGeometryReferenceSemantic | null;
+  resolveOptionalGeometryMatch?: (node: ScalarExpressionAst, binders:readonly ModuleScalarMatchBinder[]) => ModuleGeometryReferenceSemantic | null;
   withGeometryMatchBinding?: <T>(name: string, binderId: string, reference: ModuleGeometryReferenceSemantic, run: () => T) => T;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;

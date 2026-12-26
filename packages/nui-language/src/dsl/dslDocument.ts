@@ -4712,6 +4712,11 @@ const compileDslDocumentCore = (
       index:target.index??null,geometryType:target.geometryType,...(target.pointKey?{pointKey:target.pointKey}:{}),
       ...(target.stagePath?{stagePath:target.stagePath}:{})};
     const required = dslRequiredValueTypeOf(reference.valueType);
+    if(reference.target.kind==="recordFieldValue"&&reference.target.record.kind==="recordValue"&&
+        isDslOptionalValueType(reference.target.valueType)&&isDslGeometryValueType(required)){
+      const occurrence=geometryValueOccurrenceForRecordField(reference.target.record,reference.target.fieldPath??[reference.target.field],[]);
+      return {kind:"geometryValue",occurrence,statementId:occurrence.sourceStatementId,statementIndex:reference.target.record.statementIndex,geometryType:required.kind};
+    }
     if (reference.target.kind === "deferredModuleExport" && isDslGeometryValueType(required)) {
       const source = reference.target;
       const instance = moduleSemanticCompilation?.instancesByStatementId.get(source.instanceStatementId);
@@ -5721,7 +5726,7 @@ const compileDslDocumentCore = (
           const pointKey = unwrapped.pointKey;
           if (unwrapped.target.kind === "geometryValueForBinder" && unwrapped.target.matchSource) {
             const source = rootGeometryMatchTarget(unwrapped.target.matchSource,statementIndex);
-            return source ? {...source,...(pointKey?{pointKey}:{})} : undefined;
+            return source ? {...source,geometryType:expectedGeometryType,...(pointKey?{pointKey}:{})} : undefined;
           }
           if (unwrapped.target.kind === "geometryCarry") {
             return {

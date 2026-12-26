@@ -2815,6 +2815,21 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
         )
     }
 
+    fn lookup_optional_member_in_frame(
+        &self,
+        target: &ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+        captures: &[(String, ScalarEvaluation)],
+    ) -> ScalarEvaluation {
+        if matches!(
+            target,
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { .. }
+        ) {
+            return crate::evaluation::scalar_expression_runtime::lookup_optional_geometry_property_with_captures(
+                self.state,self.resolver,target,r#type,Some(self.source_order),captures);
+        }
+        self.lookup_optional_member(target, r#type)
+    }
     fn lookup_optional_member(
         &self,
         target: &ScalarExpressionResolvedOptionalMemberTarget,

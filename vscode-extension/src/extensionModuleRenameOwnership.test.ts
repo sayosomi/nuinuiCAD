@@ -755,3 +755,14 @@ it.each(["root","module","example"] as const)("#3123 registered direct construct
   const edits=[occurrence("root.nui",root,"some Item","Item","Selected"),occurrence("root.nui",root,"Start,Item","Item","Selected"),occurrence("root.nui",root,"Item#x","Item","Selected")];
   await rename({"root.nui":root,"lib.nui":library},edits,edits,"Start",{requestedName:"Selected",selected:edits,undoRedo:true});
 },30000);
+
+it.each(["root","module","example"] as const)("#3123 registered inline scrutinee retains both geometry and match identities (%s)",async scope=>{
+  const body=["point End=coordinate(x:5,y:99)","const Measure:number=match (if(true){End}) {none=>0 some Item=>Item#x}","point Result=coordinate(x:Measure,y:100)"];
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[
+    scope==="module"?"module Pattern() {":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+  const binder=[occurrence("root.nui",root,"some Item","Item","Selected"),occurrence("root.nui",root,"Item#x","Item","Selected")];
+  const point=[occurrence("root.nui",root,"point End","End","Tip"),occurrence("root.nui",root,"{End}","End","Tip")];
+  const texts={"root.nui":root,"lib.nui":library};
+  await rename(texts,binder,binder,undefined,{requestedName:"Selected",selected:binder,undoRedo:true});
+  await rename(texts,point,point,undefined,{requestedName:"Tip",selected:point,undoRedo:true});
+},30000);

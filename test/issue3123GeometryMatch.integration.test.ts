@@ -205,4 +205,47 @@ describe("#3123 geometry-value match lexical bindings",()=>{
   }
  });
 
+ for(const scope of ["Root","Example","Module"])for(const [expr,expected] of [
+  ["lineAngle(Item#start,Axis#start)",45],
+  ["distance(Start,Item#end)",5]
+ ] as const)it(`${scope}: selected optional line endpoint measurement ${expr}`,async()=>{
+    const f=fixtureFromSource(wrap(scope,["point Start=coordinate(x:0,y:5)","line Axis=segment(start:(0,0),end:(5,0))",
+      "const Original:line?=segment(start:(0,0),end:(5,5))",
+      `const Measure:number=match Original {none=>0 some Item=>${expr}}`, "point Result=coordinate(x:Measure,y:100)"]),true,true),opts=optionsFor(f);
+    for(const result of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+      expect(result.errors).toEqual([]);expect(result.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+    }
+ });
+
+ for(const scope of ["Root","Example","Module"])for(const [input,expected] of [["End",5],["none",2]] as const)it(`${scope}: optional geometry record field as match scrutinee ${input}`,async()=>{
+    const f=fixtureFromSource(["nui 1","record Box(p:point?)",...(scope==="Root"?[]:[scope==="Module"?"module Pattern(){":"example {"]),
+      "point End=coordinate(x:5,y:99)",`const Container:Box=Box(p:${input})`,
+      "const Measure:number=match Container.p {none=>2 some Item=>Item#x}","point Result=coordinate(x:Measure,y:100)",
+      ...(scope==="Root"?[]:["}"]),...(scope==="Module"?["instance One=Pattern()"]:[])].join("\n"),true,true),opts=optionsFor(f);
+    for(const result of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+      expect(result.errors).toEqual([]);expect(result.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+    }
+ });
+
+ for(const scope of ["Root","Example","Module"])for(const [condition,expected] of [["true",5],["false",2]] as const)
+ it(`${scope}: inline optional geometry if scrutinee ${condition}`,async()=>{
+    const f=fixtureFromSource(wrap(scope,["point End=coordinate(x:5,y:99)",`const Measure:number=match (if(${condition}){End}) {none=>2 some Item=>Item#x}`,
+      "point Result=coordinate(x:Measure,y:100)"]),true,true),opts=optionsFor(f);
+    const payloads=[evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)];
+    for(const [i,p] of payloads.entries()){
+      expect(p.errors,i===0?"TS":"Rust").toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+    }
+ });
+
+ for(const scope of ["Root","Example","Module"])for(const [input,expected] of [["2",5],["none",1]] as const)
+ it(`${scope}: nested inline optional geometry inside scalar binder frame ${input}`,async()=>{
+    const f=fixtureFromSource(wrap(scope,["point End=coordinate(x:5,y:99)",`const Input:number?=${input}`,
+      "const Measure:number=match Input {none=>1 some Count=>match (if(Count>0){End}) {none=>2 some Item=>Item#x}}",
+      "point Result=coordinate(x:Measure,y:100)"]),true,true),opts=optionsFor(f);
+    const payloads=[evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)];
+    for(const [i,p] of payloads.entries()){
+      expect(p.errors,i===0?"TS":"Rust").toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+    }
+ });
+
 });
