@@ -193,7 +193,10 @@ it("#3055 definition-root endpoint and geometry-value input use the same lexical
   "namespace Inside {","point Base=coordinate(x:50,y:0)","line Rail=segment(start:(50,0),end:(60,0))"].join("\n");
  for(const [statement,token,selected] of [
   ["point Result=onLine(from: ::Ra,distance:2)","::Ra","::Rail#start"],
-  ["const Result:point = ::Ba","::Ba","::Base"]
+  ["const Result:point = ::Ba","::Ba","::Base"],
+  ["const Result:point[] = [::Ba]","::Ba","::Base"],
+  ["const Result:line[] = [::Ra]","::Ra","::Rail"],
+  ["const Result:path[] = [::Ra]","::Ra","::Rail"]
  ] as const){
   const raw=prefix+"\n"+statement+"\n}",offset=raw.lastIndexOf(token)+token.length;
   const state=compile(raw);

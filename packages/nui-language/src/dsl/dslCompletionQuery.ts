@@ -2536,8 +2536,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     // the shadowed definition-root declaration may be missing from the
     // existing relative candidates. Enumerate the same typed owners with
     // the exact absolute lexical proof, rather than re-labeling bare results.
+    const geometryKindForInterface=(type:"point"|"line"|"path"):DslGeometryReferenceKind=>type==="line"?"strictLine":type;
     const geometryKind=context.kind==="parameter"?dslGeometryReferenceKindForParameter(context.parameter)
-      :context.kind==="geometryValueInitializer"?context.declaredType:null;
+      :context.kind==="geometryValueInitializer"?geometryKindForInterface(context.declaredType)
+      :context.kind==="geometryArrayValue"&&context.mode==="member"?geometryKindForInterface(context.expectedType.elementType):null;
     const rooted:DslCompletionCandidate[]=geometryKind?sourceGeometryDeclarations(compiled,statementIndex,geometryKind,true).map(candidate=>{
       const text=stagedAuthoredReferenceRoles&&geometryKind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
       return {...candidate,label:text,sourceText:text};
