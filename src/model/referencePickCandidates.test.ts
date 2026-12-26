@@ -8,6 +8,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { EvaluationResult } from "../types/geometry";
+import { hitTestReferencePickPoints } from "./referencePickHitTest";
 import * as pointAnchors from "./pointAnchors";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import {
@@ -506,6 +507,19 @@ describe("referencePickCandidates", () => {
     const evaluation = evaluateSource(compiled);
     const target = targetAt(source, compiled, "Line#length");
     const candidates = referencePickCandidates({ compiled, evaluation, target });
+
+    // #2951: actual authored Curve start and its second knot are coincident.
+    // Hit facts must keep both independent roles, not choose by position or name.
+    const curve = [...evaluation.computedGeometry.values()].find(item=>item.name==="Curve");
+    if (curve?.kind !== "bezierCurve") throw new Error("missing curve");
+    const coincident = hitTestReferencePickPoints({
+      screen:{x:0,y:0}, candidates:candidates.filter(item=>item.elementId===curve.elementId),
+      worldToScreen:point=>point, hitRadiusPx:0.1
+    });
+    const roles = coincident.map(hit=>hit.option.kind==="numericProperty" && hit.option.subgeometry.kind==="point"
+      ? hit.option.subgeometry.anchor.pointKey : null);
+    expect(roles).toEqual([`intermediate:${curve.intermediateSlotIds[1]}`,"start"]);
+    expect(coincident.map(hit=>hit.candidateElementId)).toEqual([curve.elementId,curve.elementId]);
 
     const optionsFor = (name: string) => {
       const geometry = [...evaluation.computedGeometry.values()].find((item) => item.name === name);
