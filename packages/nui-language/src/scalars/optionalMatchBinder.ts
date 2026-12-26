@@ -1,9 +1,20 @@
+import { encodeIdentityTuple } from "../document/identityTuple";
 /** Stable binding identity shared by typed scalar and collection matches. */
 export const optionalMatchBinderId = (
   matchStart: number,
   labelStart: number,
   binderStart: number
 ): string => `optional-match-binder:${matchStart}:${labelStart}:${binderStart}`;
+
+/** Collection expressions are parsed per declaration. Qualify their local
+ * positional identity with the authored owner rather than sharing it across
+ * unrelated declarations with the same token offsets. */
+export const collectionOptionalMatchBinderId = (
+  ownerId: string, matchStart: number, labelStart: number, binderStart: number
+): string => `${optionalMatchBinderId(matchStart,labelStart,binderStart)}:owner:${encodeIdentityTuple([ownerId])}`;
+
+export const isOptionalMatchBinderId = (id:string):boolean =>
+  /^optional-match-binder:\d+:\d+:\d+(?::owner:.+)?$/u.test(id);
 
 import type { DslSpan } from "../dsl/dslTypes";
 import { inheritedCallLocalArgument,type TypedScalarExpression,type ScalarExpressionResolvedGeometryTarget } from "./typedExpressionAst";

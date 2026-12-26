@@ -422,7 +422,7 @@ fn empty_state() -> EvaluationState {
         geometry_frame_map_sources: None,
         optional_geometry_iteration_sources: Default::default(),
         explicit_none_geometry_binders: std::collections::HashSet::new(),
-        geometry_match_scalar_bindings: HashMap::new(),
+        geometry_match_scalar_bindings: Default::default(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
@@ -620,6 +620,8 @@ fn geometry_collection_match_selects_optional_some_and_none_arms() {
         state.geometry_collection_nodes.insert(
             value_id.to_owned(),
             std::sync::Arc::new(GeometryInputCollectionNode::Match {
+                scalar_binder_id: None,
+                match_value_id: "test-match".to_owned(),
                 scrutinee: std::sync::Arc::new(scrutinee),
                 source_order: 1.0,
                 arms: vec![
@@ -684,6 +686,8 @@ fn geometry_collection_optional_match_selects_indexed_some_and_none_members() {
         state.geometry_collection_nodes.insert(
             value_id.to_owned(),
             std::sync::Arc::new(GeometryInputCollectionNode::Match {
+                scalar_binder_id: None,
+                match_value_id: "test-match".to_owned(),
                 scrutinee: std::sync::Arc::new(optional_collection_length(scrutinee)),
                 source_order: 1.0,
                 arms: vec![

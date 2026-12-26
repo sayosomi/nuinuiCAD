@@ -66,9 +66,9 @@ export type IncrementalLinearMutationEvaluator = {
   peekCurrent:(bindingId:BindingId)=>ScalarEvaluation|undefined;
   resolveCollectionValueId: (collectionValueId: string, sourceOrder: number) => string | undefined;
   resolveCollectionSnapshot: (collectionValueId: string, sourceOrder: number) => ScalarProgramCollectionSnapshot | undefined;
-  resolveCollectionIndex: (collectionValueId: string, index: number, elementType: ScalarExpressionType, collectionLength: number | null, targetSourceOrder: number, sourceOrder: number) => ScalarEvaluation;
-  resolveCollectionLength: (collectionValueId: string, sourceOrder: number) => number | undefined;
-  resolveCollectionLengthEvaluation: (collectionValueId: string, sourceOrder: number) => number | Extract<ScalarEvaluation, { status: "error" }> | undefined;
+  resolveCollectionIndex: (collectionValueId: string, index: number, elementType: ScalarExpressionType, collectionLength: number | null, targetSourceOrder: number, sourceOrder: number,localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>) => ScalarEvaluation;
+  resolveCollectionLength: (collectionValueId: string, sourceOrder: number,localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>) => number | undefined;
+  resolveCollectionLengthEvaluation: (collectionValueId: string, sourceOrder: number,localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>) => number | Extract<ScalarEvaluation, { status: "error" }> | undefined;
   finalize: (
     position: BindingReadPosition,
     dependencyExecutionPositionByVersionId?: ReadonlyMap<BindingVersionId, number>,
@@ -471,7 +471,7 @@ export const createIncrementalLinearMutationEvaluator = (
       ...(resolveCollectionLength ? {
         lookupCollectionLength: (collectionValueId: string) =>
           resolveCollectionLength(collectionValueId, sourceOrder) ??
-          collectionResolver?.environmentFor(sourceOrder).lookupCollectionLength?.(collectionValueId)
+          collectionResolver?.environmentFor(sourceOrder,locals).lookupCollectionLength?.(collectionValueId)
       } : {}),
       ...(resolveGeometryProperty ? {
         lookupGeometryProperty: inspectionFrame?.geometryPropertyLookup
@@ -902,17 +902,17 @@ export const createIncrementalLinearMutationEvaluator = (
       reads?.read(`binding:${collectionValueId}`);
       return resolveCollectionCarrySnapshot(collectionValueId, sourceOrder, activeCollectionCarrySnapshots);
     },
-    resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder) => {
-      const lookup = collectionResolver?.environmentFor(sourceOrder).lookupCollectionIndex;
+    resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder,localBindings) => {
+      const lookup = collectionResolver?.environmentFor(sourceOrder,localBindings).lookupCollectionIndex;
       if (!lookup) {
         return { status: "error", type: elementType, issueCode: "evaluation-collection-index-unavailable" };
       }
       return lookup(collectionValueId, index, elementType, collectionLength, targetSourceOrder);
     },
-    resolveCollectionLength: (collectionValueId, sourceOrder) =>
-      collectionResolver?.environmentFor(sourceOrder).lookupCollectionLength?.(collectionValueId),
-    resolveCollectionLengthEvaluation: (collectionValueId, sourceOrder) =>
-      collectionResolver?.environmentFor(sourceOrder).lookupCollectionLengthEvaluation?.(collectionValueId),
+    resolveCollectionLength: (collectionValueId, sourceOrder,localBindings) =>
+      collectionResolver?.environmentFor(sourceOrder,localBindings).lookupCollectionLength?.(collectionValueId),
+    resolveCollectionLengthEvaluation: (collectionValueId, sourceOrder,localBindings) =>
+      collectionResolver?.environmentFor(sourceOrder,localBindings).lookupCollectionLengthEvaluation?.(collectionValueId),
     finalize,
     runForGroup
   };

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::scalars::TypedScalarExpression;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryInputCollectionNode {
     None,
     Leaf {
@@ -38,6 +38,13 @@ pub(crate) enum GeometryInputCollectionNode {
         scrutinee: Arc<TypedScalarExpression>,
         source_order: f64,
         arms: Vec<(String, GeometryInputCollectionNode)>,
+        scalar_binder_id: Option<String>,
+        match_value_id: String,
+    },
+    /// Evaluator-only committed lexical scope. The wire decoder cannot create it.
+    CapturedMatch {
+        bindings: Vec<(String, super::scalars::ScalarEvaluation)>,
+        branch: Box<GeometryInputCollectionNode>,
     },
     Coalesce {
         left_branch: Box<GeometryInputCollectionNode>,
@@ -45,7 +52,7 @@ pub(crate) enum GeometryInputCollectionNode {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryInputCollectionSource {
     Scalar {
         value_id: String,
@@ -68,7 +75,7 @@ pub(crate) struct GeometryValueOccurrence {
     pub(crate) runtime_generation: Option<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryInputTarget {
     CapturedUnavailable {
         geometry_type: String,
@@ -506,7 +513,8 @@ pub(crate) struct EvaluationState {
         HashMap<String, OptionalGeometryIterationSource>,
     pub(crate) geometry_value_binders: HashMap<String, GeometryInputTarget>,
     /// Lexical scalar values in the selected geometry-value expression arm.
-    pub(crate) geometry_match_scalar_bindings: HashMap<String, super::scalars::ScalarEvaluation>,
+    pub(crate) geometry_match_scalar_bindings:
+        std::cell::RefCell<HashMap<String, super::scalars::ScalarEvaluation>>,
     /// Only explicit none in a live optional geometry iteration frame.
     pub(crate) explicit_none_geometry_binders: HashSet<String>,
     pub(crate) generated_input_values:

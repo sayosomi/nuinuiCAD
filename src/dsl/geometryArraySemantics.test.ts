@@ -17,7 +17,7 @@ const literal = (source: string) => {
 describe("geometry array typed value semantics", () => {
   it("preserves literal order and duplicate definition-backed targets", () => {
     const expression = literal("[A, B, A]");
-    const result = resolveGeometryArrayExpression({
+    const result = resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: pointArray,
       expression,
       resolveMember: (member) => ({ kind: "resolved", value: { interfaceType: "point", target: member.text } }),
@@ -31,14 +31,14 @@ describe("geometry array typed value semantics", () => {
 
   it("lifts line-to-path covariance element-wise and rejects reverse/point conversions", () => {
     const lineMember = literal("[L]");
-    expect(resolveGeometryArrayExpression({
+    expect(resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: pathArray,
       expression: lineMember,
       resolveMember: () => ({ kind: "resolved", value: { interfaceType: "line", target: "L" } }),
       resolveArrayReference: () => ({ kind: "invalid", diagnostic: { code: "unexpected", message: "unexpected", span: { start: 0, end: 0 } } })
     }).diagnostics).toEqual([]);
 
-    const reverse = resolveGeometryArrayExpression({
+    const reverse = resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: lineArray,
       expression: lineMember,
       resolveMember: () => ({ kind: "resolved", value: { interfaceType: "path", target: "curve" } }),
@@ -46,7 +46,7 @@ describe("geometry array typed value semantics", () => {
     });
     expect(reverse.diagnostics).toContainEqual(expect.objectContaining({ code: "geometry-array-member-type-mismatch" }));
 
-    const pointMismatch = resolveGeometryArrayExpression({
+    const pointMismatch = resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: pointArray,
       expression: lineMember,
       resolveMember: () => ({ kind: "resolved", value: { interfaceType: "line", target: "L" } }),
@@ -57,7 +57,7 @@ describe("geometry array typed value semantics", () => {
 
   it("keeps named array pass-through as an alias instead of flattening members", () => {
     const expression = literal("straightEdges");
-    const result = resolveGeometryArrayExpression({
+    const result = resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: pathArray,
       expression,
       resolveMember: () => ({ kind: "invalid", diagnostic: { code: "unexpected", message: "unexpected", span: { start: 0, end: 0 } } }),
@@ -73,7 +73,7 @@ describe("geometry array typed value semantics", () => {
 
   it("rejects path[] -> line[] named alias assignment", () => {
     const expression = literal("paths");
-    const result = resolveGeometryArrayExpression({
+    const result = resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: lineArray,
       expression,
       resolveMember: () => ({ kind: "invalid", diagnostic: { code: "unexpected", message: "unexpected", span: { start: 0, end: 0 } } }),
@@ -87,7 +87,7 @@ describe("geometry array typed value semantics", () => {
     const numberArray = { kind: "array" as const, elementType: { kind: "number" as const } };
     const memberResolver = () => ({ kind: "resolved" as const, value: { elementType: { kind: "number" as const }, target: "member" } });
 
-    const missingElse = resolveDslArrayExpression({
+    const missingElse = resolveDslArrayExpression({bindingOwnerId:"fixture",
       expectedType: numberArray,
       expression: literal("if (true) { [1] }"),
       resolveMember: memberResolver,
@@ -98,7 +98,7 @@ describe("geometry array typed value semantics", () => {
       message: "else を省略できる value-if の結果型は optional collection である必要があります。"
     }));
 
-    const coalesce = resolveDslArrayExpression({
+    const coalesce = resolveDslArrayExpression({bindingOwnerId:"fixture",
       expectedType: numberArray,
       expression: literal("values ?? []"),
       resolveMember: memberResolver,
@@ -106,7 +106,7 @@ describe("geometry array typed value semantics", () => {
     });
     expect(coalesce.diagnostics).toContainEqual(expect.objectContaining({ code: "coalesce-left-not-optional" }));
 
-    const unsupportedValueFor = resolveDslArrayExpression({
+    const unsupportedValueFor = resolveDslArrayExpression({bindingOwnerId:"fixture",
       expectedType: numberArray,
       expression: literal("for item in values { item }"),
       resolveMember: memberResolver,
@@ -114,7 +114,7 @@ describe("geometry array typed value semantics", () => {
     });
     expect(unsupportedValueFor.diagnostics).toContainEqual(expect.objectContaining({ code: "array-value-for-unsupported" }));
 
-    const mismatch = resolveDslArrayExpression({
+    const mismatch = resolveDslArrayExpression({bindingOwnerId:"fixture",
       expectedType: numberArray,
       expression: literal("values"),
       resolveMember: memberResolver,
@@ -131,7 +131,7 @@ describe("geometry array typed value semantics", () => {
   });
 
   it("keeps geometry collection semantic diagnostics locale-neutral", () => {
-    const invalidExpected = resolveGeometryArrayExpression({
+    const invalidExpected = resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: pointArray,
       expectedValueType: { kind: "number" as const },
       expression: literal("[]"),
@@ -140,7 +140,7 @@ describe("geometry array typed value semantics", () => {
     });
     expect(invalidExpected.diagnostics).toContainEqual(expect.objectContaining({ code: "geometry-array-expected-array" }));
 
-    const missingElse = resolveGeometryArrayExpression({
+    const missingElse = resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: pointArray,
       expression: literal("if (true) { [] }"),
       resolveMember: () => ({ kind: "resolved" as const, value: { interfaceType: "point" as const, target: "point" } }),
@@ -148,7 +148,7 @@ describe("geometry array typed value semantics", () => {
     });
     expect(missingElse.diagnostics).toContainEqual(expect.objectContaining({ code: "value-if-missing-else" }));
 
-    const unsupportedValueFor = resolveGeometryArrayExpression({
+    const unsupportedValueFor = resolveGeometryArrayExpression({bindingOwnerId:"fixture",
       expectedType: pointArray,
       expression: literal("for item in values { item }"),
       resolveMember: () => ({ kind: "resolved" as const, value: { interfaceType: "point" as const, target: "point" } }),
