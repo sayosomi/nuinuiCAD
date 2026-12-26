@@ -1,4 +1,5 @@
 import type { DslStatement } from "./dslTypes";
+import type { DslConstructionCategory } from "./dslConstructions";
 import {
   type DslPhysicalSpan,
   type DocumentRange,
@@ -36,17 +37,45 @@ export type DslDocumentSymbolQueryInput = {
 
 type StructuralSymbolKind = "moduleDefinition" | "modifierDefinition" | "namespace" | "group" | "conditionalGroup" | "forGroup" | "extract" | "transformCopy" | "example";
 
-const structuralSymbolKindOf = (statement: DslStatement): StructuralSymbolKind | null => {
-  if (statement.kind === "moduleDefinition" || statement.kind === "modifierDefinition" || statement.kind === "namespace" || statement.kind === "group" || statement.kind === "example") return statement.kind;
-  if (statement.kind === "extract") return statement.declaration;
-  if (statement.kind !== "element") return null;
-  return statement.type === "conditionalGroup" || statement.type === "forGroup"
-    ? statement.type
-    : null;
+type StatementSymbolRole = StructuralSymbolKind | "leaf" | "element" | "generatedHead" | "hidden";
+
+// Exhaustive authored syntax classification. A new statement kind must
+// explicitly opt in or remain hidden, never accidentally fall through.
+const statementSymbolRoles = {
+  moduleExportBlock: "hidden", example: "example", namespace: "namespace",
+  geometrySet: "leaf", geometrySetApply: "hidden", layerDeclaration: "hidden",
+  layout: "hidden", print: "hidden", svg: "hidden", import: "hidden",
+  fileReExport: "hidden", moduleDefinition: "moduleDefinition",
+  recordDefinition: "hidden", recordComputedField: "hidden",
+  modifierDefinition: "modifierDefinition", modifierProfileBlock: "hidden",
+  modifierProperty: "hidden", moduleInstance: "leaf", extract: "generatedHead",
+  group: "group", element: "element", transformation: "hidden", version: "hidden",
+  place: "hidden", typedDeclaration: "leaf", next: "hidden", blockEnd: "hidden", blockElse: "hidden"
+} as const satisfies Record<DslStatement["kind"],StatementSymbolRole>;
+
+// The current outline exposes named authored drawables, not control syntax,
+// mutation syntax or unsupported path-category declarations. Generated part
+// declarations are retained by their separate authored projection owner.
+const geometrySymbolKinds = {
+  point: "property", line: "field", path: null, curve: "field", arc: "field",
+  text: "string", image: "file", group: null, if: null, for: null,
+  transformation: null, mutation: null
+} as const satisfies Record<DslConstructionCategory,DslDocumentSymbolKind|null>;
+
+const drawableSymbolKindOf = (statement: Extract<DslStatement,{kind:"element"}>): DslDocumentSymbolKind|null => {
+  const kind=Object.hasOwn(geometrySymbolKinds,statement.category)
+    ? geometrySymbolKinds[statement.category as DslConstructionCategory] : null;
+  return kind ?? (statement.extractPart ? "field" : null);
 };
 
-const isStructuralSymbol = (statement: DslStatement): boolean =>
-  structuralSymbolKindOf(statement) !== null;
+const statementSymbolRoleOf = (statement: DslStatement): Exclude<StatementSymbolRole,"element"|"generatedHead"> => {
+  if(statement.kind==="extract")return statement.declaration;
+  if(statement.kind==="element"){
+    if(statement.type==="conditionalGroup"||statement.type==="forGroup")return statement.type;
+    return statement.name&&drawableSymbolKindOf(statement) ? "leaf" : "hidden";
+  }
+  return statementSymbolRoles[statement.kind];
+};
 
 const isExactCurrentRange = (
   range: DocumentRange,
@@ -77,14 +106,6 @@ const detailWithModifiers = (base: string, modifierNames: readonly string[] | un
   const names = modifierNames ?? [];
   return names.length > 0 ? `${base} [${names.join(", ")}]` : base;
 };
-
-const isNamedGeometryCategory = (category: string): boolean =>
-  category === "point" ||
-  category === "line" ||
-  category === "curve" ||
-  category === "arc" ||
-  category === "text" ||
-  category === "image";
 
 const symbolNameSelectionRange = (
   statement: DslStatement,
@@ -149,8 +170,8 @@ const leafSymbolFor = (
     return selectionRange
       ? {
           name: statement.name,
-          detail: "",
-          kind: statement.bindingKind === "const" ? "constant" : "variable",
+          detail: "const",
+          kind: "constant",
           range,
           selectionRange,
           children: []
@@ -160,20 +181,15 @@ const leafSymbolFor = (
   if (statement.kind === "modifierDefinition") {
     const selectionRange = symbolNameSelectionRange(statement, source);
     return selectionRange
-      ? { name: statement.name, detail: "", kind: "struct", range, selectionRange, children: [] }
+      ? { name: statement.name, detail: "style", kind: "struct", range, selectionRange, children: [] }
       : null;
   }
-  if (statement.kind !== "element" || !statement.name || (!isNamedGeometryCategory(statement.category) && !statement.extractPart)) return null;
+  if (statement.kind !== "element" || !statement.name) return null;
+  const kind=drawableSymbolKindOf(statement);
+  if(!kind)return null;
 
   const selectionRange = symbolNameSelectionRange(statement, source);
   if (!selectionRange) return null;
-  const kind = statement.category === "point"
-    ? "property"
-    : statement.category === "text"
-      ? "string"
-      : statement.category === "image"
-        ? "file"
-        : "field";
   return {
     name: statement.name,
     detail: detailWithModifiers(statement.category, statement.modifierNames),
@@ -265,7 +281,7 @@ const conditionalBranchesFor = (
   if (!thenRange) return [];
   const branches: DslDocumentSymbol[] = [{
     name: "THEN",
-    detail: "",
+    detail: "then",
     kind: "namespace",
     range: thenRange,
     selectionRange: keywordRange,
@@ -279,7 +295,7 @@ const conditionalBranchesFor = (
     if (!elseSelectionRange) return [];
     branches.push({
       name: "ELSE",
-      detail: "",
+      detail: "else",
       kind: "namespace",
       range: elseRange,
       selectionRange: elseSelectionRange,
@@ -293,17 +309,16 @@ const structuralSymbolFor = (
   statement: DslStatement,
   statementIndex: number,
   blocks: BlockStatementsByOpener,
-  source: SourceSnapshot
+  source: SourceSnapshot,
+  structuralKind: StructuralSymbolKind
 ): DslDocumentSymbol | null => {
-  const structuralKind = structuralSymbolKindOf(statement);
-  if (!structuralKind) return null;
   if (structuralKind === "extract" || structuralKind === "transformCopy") return leafSymbolFor(statement, source);
   const range = structuralRangeFor(statement, statementIndex, blocks, source);
   if (!range) return null;
   if (structuralKind === "example") {
     const selectionRange = keywordSelectionRange(statement, source);
     return selectionRange
-      ? { name: "example", detail: "", kind: "namespace", range, selectionRange, children: [] }
+      ? { name: "example", detail: "example", kind: "namespace", range, selectionRange, children: [] }
       : null;
   }
   if (structuralKind === "conditionalGroup") {
@@ -313,7 +328,7 @@ const structuralSymbolFor = (
     return keywordRange && branches.length > 0
       ? {
           name: `if (${condition})`,
-          detail: "",
+          detail: "if",
           kind: "namespace",
           range,
           selectionRange: keywordRange,
@@ -325,7 +340,7 @@ const structuralSymbolFor = (
     const selectionRange = keywordSelectionRange(statement, source);
     const variable = statement.attrs.find((attribute) => attribute.key === "variable")?.value ?? "";
     return selectionRange
-      ? { name: `for ${variable}`, detail: "", kind: "namespace", range, selectionRange, children: [] }
+      ? { name: `for ${variable}`, detail: "for", kind: "namespace", range, selectionRange, children: [] }
       : null;
   }
   const leaf = leafSymbolFor(statement, source);
@@ -386,12 +401,15 @@ export const queryDslDocumentSymbols = (
   const structuralSymbolsByIndex = new Map<number, DslDocumentSymbol>();
   const blockStatements = blockStatementsByOpenerFor(input.statements);
   for (const [statementIndex, statement] of input.statements.entries()) {
-    const symbol = isStructuralSymbol(statement)
-      ? structuralSymbolFor(statement, statementIndex, blockStatements, input.source)
+    const role=statementSymbolRoleOf(statement);
+    if(role==="hidden")continue;
+    const structural=role!=="leaf";
+    const symbol = structural
+      ? structuralSymbolFor(statement, statementIndex, blockStatements, input.source,role)
       : leafSymbolFor(statement, input.source);
     if (symbol) {
       symbolsByIndex.set(statementIndex, symbol);
-      if (isStructuralSymbol(statement)) structuralSymbolsByIndex.set(statementIndex, symbol);
+      if (structural) structuralSymbolsByIndex.set(statementIndex, symbol);
     }
   }
 
