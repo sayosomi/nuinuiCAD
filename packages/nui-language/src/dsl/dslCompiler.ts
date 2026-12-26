@@ -2208,22 +2208,31 @@ export const buildSourceOutputModel = ({
       }
       if (!target) continue;
       const placementId = sourceIdAt(stableStatementIdByIndex, memberIndex);
+      const originAttribute = member.attrs.find(attribute => attribute.key === "origin");
+      const originDiagnostics: DslDiagnostic[] = [];
+      const origin = resolveLayoutOrigin({
+        moduleGeometryRuntime,
+        deferInstances: !moduleSemanticAnalysis,
+        token: originAttribute?.value,
+        statementIndex: memberIndex,
+        target: target.group,
+        targetDeclaration: target.declaration,
+        sourceNamespace,
+        elements,
+        elementIdByStatementIndex,
+        line: member.line,
+        diagnostics: originDiagnostics
+      });
+      // All failures emitted by this resolution concern the authored origin
+      // operand. Carry its parser-owned span to the common compiler projector.
+      for (const issue of originDiagnostics) diagnostics.push(originAttribute ? {
+        ...issue, logicalSpan: { start: originAttribute.valueStart, end: originAttribute.valueEnd },
+        statementIndex: memberIndex
+      } : issue);
       placements.push({
         id: placementId,
         ...(target.geometrySetTarget?{geometrySetTarget:target.geometrySetTarget}:{groupId:target.group!.id}),
-        origin: resolveLayoutOrigin({
-          moduleGeometryRuntime,
-          deferInstances: !moduleSemanticAnalysis,
-          token: attr(member.attrs, "origin"),
-          statementIndex: memberIndex,
-          target: target.group,
-          targetDeclaration: target.declaration,
-          sourceNamespace,
-          elements,
-          elementIdByStatementIndex,
-          line: member.line,
-          diagnostics
-        }),
+        origin,
         at: { x: atX, y: atY },
         ...(scaleSource !== undefined ? { scale: normalizedNumeric(scaleSource, elements, nameContext) } : {}),
         angleDeg: normalizedAngle,

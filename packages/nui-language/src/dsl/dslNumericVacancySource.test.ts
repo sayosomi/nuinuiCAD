@@ -39,12 +39,12 @@ it("withholds the exact copy head, generated members and downstream reader",asyn
 });
 
 it.each([
- ["point Reader=coordinate(x:,y:Missing)","Missing", "Reader"],
- ["point Reader=coordinate(x:,y:Missing#x)","Missing#x","Reader"],
- ["point Reader=coordinate(x:,y:A#garbage)","garbage","Reader"],
- ["point Reader=coordinate(x:,y:Rail#x)","x","Reader"],
- ["const N:number=\nconst M:number=N+Missing","Missing","M"]
-])("retains the independent authored scalar error for %s",async(line,error,owner)=>{
+ ["point Reader=coordinate(x:,y:Missing)","Missing", "Reader","numeric-binding-unresolved"],
+ ["point Reader=coordinate(x:,y:Missing#x)","Missing#x","Reader","module-geometry-property-reference"],
+ ["point Reader=coordinate(x:,y:A#garbage)","garbage","Reader","module-unknown-geometry-property"],
+ ["point Reader=coordinate(x:,y:Rail#x)","x","Reader","module-unknown-geometry-property"],
+ ["const N:number=\nconst M:number=N+Missing","Missing","M","undefined-binding"]
+])("retains the independent authored scalar error for %s",async(line,error,owner,code)=>{
  const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","point B=coordinate(x:2,y:1)","line Rail=segment(start:A,end:B)",line,"point Trial=coordinate(x:,y:3)"].join("\n");
  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
  const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
@@ -53,7 +53,12 @@ it.each([
  const index=compiled.statements.findIndex(row=>row.name===owner);
  expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(x=>x.name)).toEqual(["A","B","Rail"]);
  const diagnostics=compiled.diagnostics.filter(item=>item.statementIndex===index&&item.physicalSpan?.segments.some(span=>span.from<span.to&&error.includes(normalizedSource.slice(span.from,span.to))));
- expect(diagnostics).toEqual([expect.objectContaining({severity:"error",statementIndex:index})]);
+ expect(diagnostics).toEqual([expect.objectContaining({severity:"error",statementIndex:index,code})]);
+ if(code==="module-unknown-geometry-property")expect(diagnostics[0]?.presentation).toMatchObject({
+   key:"diagnostic.module-unknown-geometry-property",parameters:{property:error}
+ });
+ const segment=diagnostics[0]?.physicalSpan?.segments[0];
+ expect(segment&&normalizedSource.slice(segment.from,segment.to)).toBe(error);
  expect(compiled.unassignedReferenceDraft?.withheldSourceDiagnostics).toContainEqual(diagnostics[0]);
 });
 it.each([
@@ -170,4 +175,27 @@ it("does not hide an occupied type error adjacent to a valid missing operand",as
   const {compiled,index}=await moduleNumericDraftFixture("number","true +");
   expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({severity:"error",statementIndex:index})]));
   expect(compiled.diagnostics.some(row=>row.severity==="error"&&row.code!=="unassigned-geometry-reference")).toBe(true);
+});
+
+it("#3063 keeps two authored type failures when independent numeric vacancies are present",async()=>{
+  const rows=["nui 1","// 日本語😀","point A=coordinate(x:5,y:7)","const N:number=","const M:number=",
+    "const Bad1:number=N+true","const Bad2:number=M+true","point Trial=coordinate(x:,y:3)"];
+  const compile=async(normalizedSource:string,sourceRevision:number)=>{
+    const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision,normalizedSource},
+      loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+    const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+    const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+    return compileDslDocument(normalizedSource,{sourceRevision,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+  };
+  for(const [index,source] of [rows.join("\n"),rows.join("\n").replace("N+true","N+1"),
+    rows.join("\n").replace("N+true","N+1").replace("M+true","M+2")].entries()){
+    const revision=41+index;
+    const compiled=await compile(source,revision);
+    const expected=[...source.matchAll(/true/g)].map(match=>({from:match.index!,to:match.index!+4}));
+    const issues=compiled.diagnostics.filter(row=>row.code==="scalar-type-mismatch");
+    expect(issues.map(row=>row.physicalSpan?.segments[0])).toEqual(expected);
+    expect(issues.every(row=>row.physicalSpan?.sourceRevision===revision)).toBe(true);
+    expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A"]);
+    expect(compiled.unassignedReferenceDraft?.compiled.spans.sourceMap.source).toBe(source);
+  }
 });

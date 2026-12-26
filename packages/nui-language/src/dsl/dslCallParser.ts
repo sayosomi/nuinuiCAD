@@ -1,3 +1,4 @@
+import { unknownConstructionDiagnostic, unknownConstructionArgumentDiagnostic } from "./dslUnknownNameDiagnostic";
 import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import { getBuiltinConstantDefinition } from "../scalars/builtinConstants";
 import { IDENTIFIER_PATTERN } from "../scalars/literalScanner";
@@ -487,21 +488,12 @@ const validateArgs = (
     const message = categories.length > 0
       ? `category「${category}」と construction「${construction}」の組み合わせは不一致です。使用できる category: ${categories.join("、")}。${category} の候補: ${candidates}。`
       : `category「${category}」に construction「${construction}」はありません。候補: ${candidates}。`;
-      diagnostic(
-        diagnostics,
-        message,
-        constructionSpan ?? categorySpan,
-        categories.length > 0 ? CONSTRUCTION_CATEGORY_MISMATCH_CODE : "unknown-construction",
-        {
-          key: `diagnostic.${categories.length > 0 ? CONSTRUCTION_CATEGORY_MISMATCH_CODE : "unknown-construction"}`,
-          parameters: {
-            category,
-            construction,
-            ...(categories.length > 0 ? { categories: categories.join(", ") } : {}),
-            candidates
-          }
-        }
-      );
+    if (categories.length > 0) {
+      diagnostic(diagnostics, message, constructionSpan ?? categorySpan, CONSTRUCTION_CATEGORY_MISMATCH_CODE,
+        { category, construction, categories: categories.join(", "), candidates });
+    } else {
+      diagnostics.push(unknownConstructionDiagnostic(category, construction, constructionSpan ?? categorySpan, message, candidates));
+    }
     return null;
   }
 
@@ -542,20 +534,8 @@ const validateScannedArgs = (
       continue;
     }
     if (!allowed.has(arg.key)) {
-      diagnostic(
-        diagnostics,
-        `construction「${construction}」に引数「${arg.key}」はありません。候補: ${[...allowed.keys()].join("、")}。`,
-        arg.keySpan!,
-        "unknown-construction-argument",
-        {
-          key: "diagnostic.unknown-construction-argument",
-          parameters: {
-            construction,
-            argument: arg.key,
-            candidates: [...allowed.keys()].join(", ")
-          }
-        }
-      );
+      diagnostics.push(unknownConstructionArgumentDiagnostic(construction, arg.key, [...allowed.keys()], arg.keySpan!,
+        `construction「${construction}」に引数「${arg.key}」はありません。候補: ${[...allowed.keys()].join("、")}。`));
       continue;
     }
     if (arg.key === positional?.arg) {
@@ -697,10 +677,8 @@ export const parseDslConstructionInvocation = (
   if (construction === "transformCopy") {
     retiredTransformCopy(diagnostics, { start: 0, end: construction.length });
   } else if (!category) {
-    diagnostic(diagnostics, `未知の construction「${construction}」です。`, { start: 0, end: construction.length }, "unknown-construction", {
-      key: "diagnostic.unknown-construction",
-      parameters: { category: "geometry", construction }
-    });
+    diagnostics.push(unknownConstructionDiagnostic("geometry", construction, { start: 0, end: construction.length },
+      `未知の construction「${construction}」です。`));
   } else {
     validateArgs(category, construction, { start: 0, end: construction.length }, { start: 0, end: construction.length },
       scanned.args, diagnostics, payloadSpans, allowCommonArguments);

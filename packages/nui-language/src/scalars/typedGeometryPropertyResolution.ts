@@ -30,6 +30,8 @@ import type { ScalarExpressionType } from "./types";
 export type GeometryPropertyResolutionIssue = {
   span: { start: number; end: number };
   message: string;
+  /** A compiler-proven authored geometry operand, not an inferred name. */
+  cause?: "authored-geometry-reference";
   presentation?: DslDiagnosticPresentation;
 };
 
@@ -171,7 +173,8 @@ export const resolveGeometryPropertyMetadata = (
         geometryPropertyReferences.set(input.span.start, proof);
       } else {
         geometryPropertyReferences.set(input.span.start, null);
-        issues.push({ span: indexed.propertySpan, message: "数値ジオメトリ属性と受け手が一致しません。" });
+        issues.push({ span: indexed.propertySpan, message: "数値ジオメトリ属性と受け手が一致しません。",
+          cause: "authored-geometry-reference" });
       }
       if (indexed.occurrenceIndex) visit(indexed.occurrenceIndex);
       return;
@@ -184,7 +187,9 @@ export const resolveGeometryPropertyMetadata = (
       const first = postfix[member ? 1 : 0];
       const reject = (span: GeometryPropertyResolutionIssue["span"]): void => {
         geometryPropertyReferences.set(input.span.start, null);
-        issues.push({ span, message: "ジオメトリ属性と受け手が一致しません。" });
+        issues.push({ span, message: "ジオメトリ属性と受け手が一致しません。",
+          ...(receiver.kind === "reference" && first?.kind === "geometry" && !first.optional
+            ? { cause: "authored-geometry-reference" as const } : {}) });
       };
       if (context?.allowDirectAuthoredCollectionLength && receiver.kind === "reference" &&
           !receiver.localArgumentDotSpan && !receiver.name.includes("::") && !localBinders.has(receiver.name) &&
