@@ -672,3 +672,76 @@ it.each(["root", "module"] as const)("#2609 changes only the selected multiline 
   }));
   expect([...result.errors]).toEqual([]);
 });
+
+
+describe("#3005 occurrence-aware ordered Source edits",()=>{
+  it.each(["P","::P"])("keeps the exact selected original spelling and refuses invented duplicates (%s)",tail=>{
+    const array=`[P, Q, ${tail}]`;
+    const source=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)",
+      "const Path:path=polyline(points:"+array+")","path Out=from(source:Path)"].join("\n");
+    const {compiled,position,proof}=fixture(source,array,1,true);
+    expect(compiled.diagnostics).toEqual([]);
+    const P={base:"P"},Q={base:"Q"};
+    const input={source:{normalizedSource:source,sourceRevision:REVISION},compiled,normalizedSourceOffset:position,targetProof:proof,
+      allowedCandidateReferences:[P,Q],requiresGraphDraftValidation:true};
+    const plan=(rows:number[])=>{
+      const references=rows.map(index=>index===1?Q:P);
+      return planVscodeReferencePickSourceEdit({...input,references,
+        occurrences:references.map((reference,index)=>({reference,sourceOrdinal:rows[index]!}))});
+    };
+    expect(plan([0,1,2])?.replacement).toBe(array);
+    expect(plan([0,1])?.replacement).toBe("[P, Q]");
+    const last=plan([1,2]);
+    expect(last?.replacement).toBe(`[Q, ${tail}]`);
+    expect(referencePickSeedReferences({...proof,oldText:last!.replacement},true)).toEqual([{base:"Q"},{base:tail}]);
+    expect(plan([2,1,0])?.replacement).toBe(`[${tail}, Q, P]`);
+    expect(plan([0,0,1])).toBeNull();
+    expect(planVscodeReferencePickSourceEdit({...input,references:[P,Q]})).toBeNull();
+    expect(planVscodeReferencePickSourceEdit({...input,references:[P,Q,P],
+      occurrences:[{reference:P,sourceOrdinal:0},{reference:Q,sourceOrdinal:1},{reference:P,sourceOrdinal:null}]})).toBeNull();
+    expect(planVscodeReferencePickSourceEdit({...input,references:[P,Q],
+      occurrences:[{reference:P,sourceOrdinal:1},{reference:Q,sourceOrdinal:1}]})).toBeNull();
+    const rewritten=source.slice(0,last!.range.from)+last!.replacement+source.slice(last!.range.to);
+    expect(compile(rewritten,REVISION+1,true).diagnostics).toEqual([]);
+  });
+
+  it("moves comments with their explicit original member and keeps standalone trivia",()=>{
+    const array="[\n  P, // first\n  // standalone\n  Q, // middle\n  ::P // last\n]";
+    const source=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)",
+      "const Path:path=polyline(points:"+array+")","path Out=from(source:Path)"].join("\n");
+    const {compiled,position,proof}=fixture(source,"P, // first",1,true);
+    expect(compiled.diagnostics).toEqual([]);
+    const P={base:"P"},Q={base:"Q"};
+    const plan=(rows:number[])=>{
+      const references=rows.map(index=>index===1?Q:P);
+      return planVscodeReferencePickSourceEdit({source:{normalizedSource:source,sourceRevision:REVISION},
+        compiled,normalizedSourceOffset:position,targetProof:proof,allowedCandidateReferences:[P,Q],requiresGraphDraftValidation:true,references,
+        occurrences:references.map((reference,index)=>({reference,sourceOrdinal:rows[index]!}))});
+    };
+    expect(plan([0,1,2])?.replacement).toBe(array);
+    expect(plan([2,1,0])?.replacement).toBe("[\n  ::P, // last\n  // standalone\n  Q, // middle\n  P // first\n]");
+    const firstRemoved=plan([1,2])?.replacement;
+    const lastRemoved=plan([0,1])?.replacement;
+    expect(firstRemoved).toBe("[\n   // first\n  // standalone\n  Q, // middle\n  ::P // last\n]");
+    expect(lastRemoved).toBe("[\n  P, // first\n  // standalone\n  Q // middle\n   // last\n]");
+    expect(plan([2,0])?.replacement).toContain("// middle");
+    for(const replacement of [firstRemoved,lastRemoved,plan([2,1,0])?.replacement]){
+      expect(replacement).toBeDefined();
+      const rewritten=source.slice(0,proof.range.from)+replacement+source.slice(proof.range.to);
+      expect(compile(rewritten,REVISION+1,true).diagnostics).toEqual([]);
+    }
+  });
+});
+
+it("#3005 independently proved dynamic closed count",()=>{
+ const list="[P, Q, R, P]";
+ const source=["nui 1","const C:boolean=true","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:5)","point R=coordinate(x:10,y:0)","line Result=polyline(points:"+list+",closed:C)"].join("\n");
+ const {compiled,position,proof}=fixture(source,list,1,true);
+ expect(compiled.diagnostics).toEqual([]);
+ const P={base:"P"},Q={base:"Q"},R={base:"R"};
+ if(!isLastGoodDslDocument(compiled))throw Error("Expected valid dynamic closed fixture");
+ const initial=evaluateElementsReference(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+ expect([...initial.errors]).toEqual([]);
+ const plan=planVscodeReferencePickSourceEdit({source:{normalizedSource:source,sourceRevision:REVISION},compiled,normalizedSourceOffset:position,targetProof:proof,allowedCandidateReferences:[P,Q,R],requiresGraphDraftValidation:true,references:[P,Q],occurrences:[{reference:P,sourceOrdinal:0},{reference:Q,sourceOrdinal:1}]});
+ expect(plan).toBeNull();
+});

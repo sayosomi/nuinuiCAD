@@ -25,6 +25,7 @@ export const pureConstructionSyntaxFor=(statement:Extract<DslStatement,{kind:"ty
   const {spec,parsed}=direct;
   const call=parsed.invocation;
   if(!call||call.callSpan.end!==span.end-1)return null;
+  const argumentValues=new Map(call.args.flatMap(arg=>arg.key?[[arg.key,logicalText.slice(arg.valueSpan.start,arg.valueSpan.end).trim()] as const]:[]));
   const marked=raw.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
   const structuredByKey=new Map(call.args.flatMap(arg=>{
     if(!arg.key||!spec.args.some(schema=>schema.arg===arg.key&&schema.special==="intermediates"))return [];
@@ -39,7 +40,7 @@ export const pureConstructionSyntaxFor=(statement:Extract<DslStatement,{kind:"ty
   const onlyExactEmptyRoleDiagnostics=parsed.diagnostics.every(diagnostic=>diagnostic.code==="missing-attribute-value"&&
     emptyRoles.some(leaf=>leaf.start===diagnostic.span.start&&leaf.end===diagnostic.span.end));
   const slots:{key:string;span:DslSpan;activation:DslSpan;geometryInterface:"point"|"line"|"path";role:"geometry"|"endpoint";multiplicity:"single"|"multiple";structure?:"knot"|"list";ordinal?:number;members?:readonly DslSpan[]}[]=[];
-  if(!onlyExactEmptyRoleDiagnostics)return {span,spec,type,slots,authoring:false};
+  if(!onlyExactEmptyRoleDiagnostics)return {span,spec,type,slots,argumentValues,authoring:false};
   for(const arg of call.args){
     if(!arg.key||!arg.keySpan)continue;
     const schema=spec.args.find(a=>a.arg===arg.key&&!a.positional);
@@ -72,7 +73,7 @@ export const pureConstructionSyntaxFor=(statement:Extract<DslStatement,{kind:"ty
     }
     slots.push({key:arg.key,span:value,activation,geometryInterface:role.expectedGeometryInterface,role:role.role,multiplicity:role.multiplicity,...(role.multiplicity==="multiple"?{structure:"list" as const}:{})});
   }
-  return {span,spec,type,slots,authoring:marked||emptyRoles.length>0};
+  return {span,spec,type,slots,argumentValues,authoring:marked||emptyRoles.length>0};
 };
 
 export const pureConstructionReferenceSourceFor = (compiled:CompiledDslDocument,index:number)=>{
@@ -95,7 +96,7 @@ export const pureConstructionReferenceSourceFor = (compiled:CompiledDslDocument,
   const exactChecked=!!map&&checked?.statementId===id&&checked.declaredInterfaceType===type&&!!checked.construction&&
     (authored===undefined||authored===syntax.spec.construction);
   // A recognized but unproved owner cannot borrow another operand.
-  return {statementId:id,span,slots:exactChecked||syntax.authoring?syntax.slots:[]};
+  return {statementId:id,span,spec:syntax.spec,argumentValues:syntax.argumentValues,slots:exactChecked||syntax.authoring?syntax.slots:[]};
 };
 
 

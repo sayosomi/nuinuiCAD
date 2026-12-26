@@ -40,6 +40,25 @@ describe("referencePickSession", () => {
     expect(confirmReferencePickSession(session).status).toBe("active");
     expect(confirmedReferencePickResult(cancelReferencePickSession(session))).toBeNull();
   });
+  it("#3005 edits existing duplicate rows by occurrence, never by a clicked geometry key",()=>{
+    const initial=startReferencePickSession({
+      expectedGeometryInterface:"point",role:"geometry",multiplicity:"multiple",preserveSeedOccurrences:true,
+      seedReferences:[{base:"P"},{base:"Q"},{base:"P"}],seedSpellings:["P","Q","::P"]
+    });
+    expect(initial.draftReferences).toEqual([{base:"P"},{base:"Q"},{base:"P"}]);
+    expect(initial.occurrenceDraft.rows.map(row=>row.authoredText)).toEqual(["P","Q","::P"]);
+    const clicked=selectReferencePickDraft(initial,hover("p","P"));
+    expect(clicked.draftReferences).toEqual(initial.draftReferences);
+    expect(removeReferencePickDraft(clicked,referencePickDraftKey({base:"P"}))).toBe(clicked);
+    const first=removeReferencePickDraft(clicked,"seed:0");
+    const last=removeReferencePickDraft(clicked,"seed:2");
+    expect(first.draftReferences).toEqual([{base:"Q"},{base:"P"}]);
+    expect(last.draftReferences).toEqual([{base:"P"},{base:"Q"}]);
+    expect(moveReferencePickDraft(clicked,"seed:2",0).occurrenceDraft.rows.map(row=>row.sourceOrdinal)).toEqual([2,0,1]);
+    expect(confirmedReferencePickResult(confirmReferencePickSession(first))).toEqual(first.draftReferences);
+    expect(confirmedReferencePickResult(cancelReferencePickSession(initial))).toBeNull();
+  });
+
   it("tracks hover without changing the draft", () => {
     const initial = startReferencePickSession({
       expectedGeometryInterface: "point",

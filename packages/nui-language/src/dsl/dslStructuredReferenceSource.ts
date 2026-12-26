@@ -1,6 +1,7 @@
+import { parseScalarExpression } from "../scalars/expressionParser";
 import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
 import { constructionArgumentSource, ordinaryConstructionArgumentState } from "./dslConstructionArgumentSource";
-import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
+import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget, pureConstructionReferenceSourceFor } from "./dslPureConstructionReferenceSource";
 import { completedStageHeaderSourceForTarget } from "./dslStageReferenceSource";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { completedGeneratedReferenceSourceAt, generatedMemberCensus } from "./dslGeneratedReferenceSource";
@@ -227,6 +228,37 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
   });
   return matches.length === 1 ? { ...matches[0]!, statementId:anchor.statementId, type:statement.type, scope, scopeId:anchor.scopeId,
     geometryInterface:target.expectedGeometryInterface } : null;
+};
+
+/** Cardinality belongs to the typed construction input, not to the
+ * number of distinct Canvas hits. Only whole-list occurrence editing uses
+ * this conservative authored minimum. Dynamic flags are not evaluated here. */
+export const orderedConstructionReferenceSelectionCount = (
+  compiled:CompiledDslDocument,target:DslReferencePickTarget
+): {min:number;max?:number} => {
+  const baseline=target.selectionCount??{min:1};
+  if(target.multiplicity!=="multiple"||target.syntax==="transformationTarget")return baseline;
+  const statement=compiled.statements[target.sourceAnchor.statementIndex];
+  const pure=occupiedPureConstructionPickSource(compiled,target);
+  const drawable=occupiedStructuredPickSource(compiled,target);
+  if(!statement)return baseline;
+  const pureOwner=pure&&statement.kind==="typedDeclaration"?pureConstructionReferenceSourceFor(compiled,target.sourceAnchor.statementIndex):null;
+  const spec=statement.kind==="element"&&drawable
+    ?constructionFor(statement.category,statement.construction):pureOwner?.spec;
+  const argument=spec?.args.find(arg=>arg.arg===(pure?.label??drawable?.label));
+  const minimum=argument?.orderedListMinimum;
+  if(!minimum)return baseline;
+  const flag=minimum.unlessFalse?.argument;
+  const source=flag&&(statement.kind==="element"
+    ?statement.attrs.find(attr=>attr.key===flag)?.value.trim()
+    :pureOwner?.argumentValues.get(flag));
+  // Missing flag uses the construction default (open). A nonliteral
+  // expression may be true for any Module occurrence; preserve the stronger
+  // minimum without triggering a second evaluation. Grouped false is exact.
+  let ast=source?parseScalarExpression(source,{start:0,end:source.length}).ast:null;
+  while(ast?.kind==="group")ast=ast.expression;
+  const mayBeTrue=!!source&&!(ast?.kind==="booleanLiteral"&&ast.value===false);
+  return {...baseline,min:Math.max(baseline.min,mayBeTrue?minimum.unlessFalse!.minimum:minimum.open)};
 };
 
 const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{

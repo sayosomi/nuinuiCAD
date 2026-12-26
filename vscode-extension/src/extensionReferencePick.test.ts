@@ -5476,14 +5476,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, libraryFixture);
   });
 
-  it("#2655 does not claim support for an unbound bare parameter publication", () => {
+  it("#2910 makes the former #2655 negative case a valid required input publication without widening optional inputs", () => {
     const source = [
       "nui 1", "export module Face(Base: point) {", "point Q=coordinate(x:55,y:11)", "export { Point: Q, Fixed: Base }", "}",
       "example {", "point A=coordinate(x:0,y:0)", "instance Demo=Face(Base:A)", "line Trial=segment(start:A,end:Demo.Fixed)", "}", ""
     ].join("\n");
     const completed = compileDslDocument(source);
-    expect(completed.document).toBeNull();
-    expect(completed.diagnostics.some(issue => issue.severity === "error" && issue.line === 4)).toBe(true);
+    expect(completed.document).not.toBeNull();
+    expect(completed.diagnostics.filter(issue => issue.severity === "error")).toEqual([]);
+    const optional = compileDslDocument(source.replace("Base: point)", "Base: point?)"));
+    expect(optional.document).toBeNull();
+    expect(optional.diagnostics.some(issue => issue.severity === "error" && issue.line === 4 &&
+      issue.code === "module-export-reference-ineligible")).toBe(true);
   });
 
   it("#2655 does not guess the binding of an ambiguous occupied parameter alias", async () => {
