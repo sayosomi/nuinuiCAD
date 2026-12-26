@@ -9,8 +9,7 @@ import {
 } from "@nuinuicad/nui-language";
 import { createTranslator, resolveLocale } from "./localization";
 import { nativeShowQuickPick } from "./nativeQuickInput";
-import { normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
-import { captureQuickFixSourceAuthority, currentQuickFixDocument, currentQuickFixSession,
+import { applyVerifiedQuickFixSplice, captureQuickFixSourceAuthority, currentQuickFixDocument, currentQuickFixSession,
   isQuickFixDocument, isQuickFixSourceAuthority, quickFixDocumentSnapshot,
   type QuickFixSourceAuthority } from "./quickFixSourceAuthority";
 import { typoSuggestionTranslationCatalog } from "./typoSuggestionLocalization";
@@ -80,7 +79,6 @@ export const createNuiTypoQuickFixProvider = (
   }
 });
 
-const isIndex = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isFingerprint = (value:unknown):value is Fingerprint => !!fingerprintFor(value);
 const isSearchPayload = (value: unknown): value is SearchPayload => {
   if (!value || typeof value !== "object") return false;
@@ -118,6 +116,7 @@ export const createNuiTypoQuickFixApplyHandler = (
       (plan): plan is TypoPlan => plan.kind === "typo-suggestion" && plan.sourceRevision === payload.sourceRevision
     );
     const plans = plansFor();
+    if(request!==generation||exactSession()!==session)return;
     const translate = translationFor(displayLanguageFor());
     if (!plans.length) {
       await vscode.window.showInformationMessage(translate("typoSuggestion.none"));
@@ -136,13 +135,10 @@ export const createNuiTypoQuickFixApplyHandler = (
     const plan = plansFor().find(candidate => samePlan(selectedPlan, candidate));
     if (!plan) return;
     const { edit } = plan;
-    const normalized = normalizedSourceFor(payload.rawSource);
-    if (!isIndex(edit.from) || !isIndex(edit.to) || edit.from >= edit.to || edit.to > normalized.length ||
-        normalized.slice(edit.from, edit.to) !== edit.expectedText || edit.newText !== plan.candidate.label ||
-        request !== generation || exactSession() !== session) return;
-
-    const workspaceEdit = new vscode.WorkspaceEdit();
-    workspaceEdit.replace(document.uri, vscodeRangeForNormalized(document, payload.rawSource, edit), edit.newText);
-    await vscode.workspace.applyEdit(workspaceEdit);
+    if(edit.newText!==plan.candidate.label)return;
+    await applyVerifiedQuickFixSplice({
+      authority:payload,document,session,sessionFor,edit,allowInsertion:false,
+      stillCurrent:()=>request===generation
+    });
   };
 };
