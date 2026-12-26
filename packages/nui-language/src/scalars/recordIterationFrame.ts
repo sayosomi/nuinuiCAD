@@ -51,54 +51,61 @@ const literalSourceIdentity=(id:string):{path:string[];statementId:string}|null=
   return statementId&&(!document||parts.length===1)?{path:document?[]:parts,statementId}:null;
 };
 
-export const recordIterationFrameReceiptFor=(
-  values:readonly ScalarProgramCollection[],sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false
-):RecordIterationFrameReceipt|null=>{
+/** All loops in one compiled/evaluated document share the collection
+ * index and lazily-built reverse dependency graph. */
+export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCollection[])=>{
   const nodes=new Map(values.map(node=>[node.valueId,node]));
-  let source=nodes.get(sourceValueId);
-  const seen=new Set<string>();
-  while(source?.kind==="alias"&&!seen.has(source.valueId)){
-    seen.add(source.valueId);source=nodes.get(source.targetValueId);
-  }
-  if(source?.kind!=="literal")return null;
-  const sourceIdentity=literalSourceIdentity(source.valueId);
-  if(!sourceIdentity)return null;
-  const ids:string[]=[],memberOrigins:("named"|"inline"|"none")[]=[],explicitNoneOrdinals:number[]=[],absentMemberOrdinals:number[]=[];
-  for(const [ordinal,member] of source.members.entries()){
-    if(member.kind!=="recordReference"||member.typeIdentity!==typeIdentity)return null;
-    const target=nodes.get(member.targetValueId);
-    const identity=recordValueCollectionIdentityFor(member.targetValueId);
-    if(!target||!member.origin||!identity)return null;
-    const synthetic=identity.statementId.startsWith("record-array-member:");
-    if(member.origin==="named"?synthetic:
-      identity.statementId!==inlineRecordCollectionMemberId(sourceIdentity.statementId,0,ordinal)||
-      JSON.stringify(identity.path)!==JSON.stringify(sourceIdentity.path))return null;
-    if(member.origin==="inline"){
-      const valid=target.kind==="literal"&&target.members.length===1&&target.members[0]?.kind==="record"&&target.members[0].typeIdentity===typeIdentity&&target.members[0].fields.every(field=>{
-        const path=field.fieldPath??[{recordStatementId:field.recordStatementId,fieldIndex:field.fieldIndex}];
-        const expected=identity.path.length?`module-record-binding:${encodeIdentityTuple(["value",...identity.path,identity.statementId,...path.flatMap(part=>[part.recordStatementId,String(part.fieldIndex)])])}`:recordScalarBindingIdForPath(identity.statementId,path);
-        return field.bindingId===expected;
-      })||target.kind==="recordMap"&&target.sourceValueId===`${member.targetValueId}:constructor-seed`&&target.sourceTypeIdentity===typeIdentity&&target.resultTypeIdentity===typeIdentity&&target.binderFields.length===0&&target.binderId===`${member.targetValueId}:constructor-binder`;
-      if(!valid)return null;
+  let reverse:Map<string,string[]>|undefined;
+  return (
+    sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false
+  ):RecordIterationFrameReceipt|null=>{
+    let source=nodes.get(sourceValueId);
+    const seen=new Set<string>();
+    while(source?.kind==="alias"&&!seen.has(source.valueId)){
+      seen.add(source.valueId);source=nodes.get(source.targetValueId);
     }
-    if(member.origin==="none"&&target.kind!=="none"||member.origin==="inline"&&target.kind==="none")return null;
-    ids.push(member.targetValueId);memberOrigins.push(member.origin);
-    if(member.origin==="none")explicitNoneOrdinals.push(ordinal);
-    if(target.kind==="none")absentMemberOrdinals.push(ordinal);
-  }
-  const binderValueId=recordIterationBinderValueIdFor(iterationBindingId);
-  if(nodes.has(binderValueId))return null;
-  const reverse=new Map<string,string[]>();
-  for(const node of values)for(const dependency of collectionEdges(node)){
-    const group=reverse.get(dependency)??[];group.push(node.valueId);reverse.set(dependency,group);
-  }
-  const consumers=new Set<string>(),pending=[binderValueId];
-  while(pending.length){
-    for(const consumer of reverse.get(pending.pop()!)??[]){
-      if(!consumers.has(consumer)){consumers.add(consumer);pending.push(consumer);}
+    if(source?.kind!=="literal")return null;
+    const sourceIdentity=literalSourceIdentity(source.valueId);
+    if(!sourceIdentity)return null;
+    const ids:string[]=[],memberOrigins:("named"|"inline"|"none")[]=[],explicitNoneOrdinals:number[]=[],absentMemberOrdinals:number[]=[];
+    for(const [ordinal,member] of source.members.entries()){
+      if(member.kind!=="recordReference"||member.typeIdentity!==typeIdentity)return null;
+      const target=nodes.get(member.targetValueId);
+      const identity=recordValueCollectionIdentityFor(member.targetValueId);
+      if(!target||!member.origin||!identity)return null;
+      const synthetic=identity.statementId.startsWith("record-array-member:");
+      if(member.origin==="named"?synthetic:
+        identity.statementId!==inlineRecordCollectionMemberId(sourceIdentity.statementId,0,ordinal)||
+        JSON.stringify(identity.path)!==JSON.stringify(sourceIdentity.path))return null;
+      if(member.origin==="inline"){
+        const valid=target.kind==="literal"&&target.members.length===1&&target.members[0]?.kind==="record"&&target.members[0].typeIdentity===typeIdentity&&target.members[0].fields.every(field=>{
+          const path=field.fieldPath??[{recordStatementId:field.recordStatementId,fieldIndex:field.fieldIndex}];
+          const expected=identity.path.length?`module-record-binding:${encodeIdentityTuple(["value",...identity.path,identity.statementId,...path.flatMap(part=>[part.recordStatementId,String(part.fieldIndex)])])}`:recordScalarBindingIdForPath(identity.statementId,path);
+          return field.bindingId===expected;
+        })||target.kind==="recordMap"&&target.sourceValueId===`${member.targetValueId}:constructor-seed`&&target.sourceTypeIdentity===typeIdentity&&target.resultTypeIdentity===typeIdentity&&target.binderFields.length===0&&target.binderId===`${member.targetValueId}:constructor-binder`;
+        if(!valid)return null;
+      }
+      if(member.origin==="none"&&target.kind!=="none"||member.origin==="inline"&&target.kind==="none")return null;
+      ids.push(member.targetValueId);memberOrigins.push(member.origin);
+      if(member.origin==="none")explicitNoneOrdinals.push(ordinal);
+      if(target.kind==="none")absentMemberOrdinals.push(ordinal);
     }
-  }
-  if(!source.members.length&&!consumers.size&&!hasFieldProjection)return null;
-  return {binderValueId,sourceValueId,literalValueId:source.valueId,typeIdentity,sourceOrder,
-    memberValueIds:ids,memberOrigins,explicitNoneOrdinals,absentMemberOrdinals,consumerValueIds:[...consumers].sort()};
+    const binderValueId=recordIterationBinderValueIdFor(iterationBindingId);
+    if(nodes.has(binderValueId))return null;
+    if(!reverse){
+      reverse=new Map();
+      for(const node of values)for(const dependency of collectionEdges(node)){
+        const group=reverse.get(dependency)??[];group.push(node.valueId);reverse.set(dependency,group);
+      }
+    }
+    const consumers=new Set<string>(),pending=[binderValueId];
+    while(pending.length){
+      for(const consumer of reverse.get(pending.pop()!)??[]){
+        if(!consumers.has(consumer)){consumers.add(consumer);pending.push(consumer);}
+      }
+    }
+    if(!source.members.length&&!consumers.size&&!hasFieldProjection)return null;
+    return {binderValueId,sourceValueId,literalValueId:source.valueId,typeIdentity,sourceOrder,
+      memberValueIds:ids,memberOrigins,explicitNoneOrdinals,absentMemberOrdinals,consumerValueIds:[...consumers].sort()};
+  };
 };

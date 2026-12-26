@@ -61,7 +61,7 @@ import {
   type ImmutableGeometryCarryTargetPlan,
   type BindingVersionGraph
 } from "../scalars/bindingVersions";
-import { recordIterationFrameReceiptFor } from "../scalars/recordIterationFrame";
+import { createRecordIterationFrameResolver } from "../scalars/recordIterationFrame";
 import { compileTextTemplates, type TextTemplateAst } from "../scalars/textTemplate";
 import { projectLocalNameOfCall } from "./dslReferenceNameSemantics";
 import { buildTypedDependencyGraph, typedDependencyEndpointId, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
@@ -7577,15 +7577,18 @@ const compileDslDocumentCore = (
   }
   // Publish the same receipt for root and generated Module loop owners,
   // after all source descriptors have been finalized.
-  if(scalarProgram?.collectionValues)compiled.elements=compiled.elements.map(element=>{
-    if(element.type!=="forGroup"||!element.iterationSourceValueId||element.iterationSourceOrder===undefined)return element;
-    const nominal=dslRequiredValueTypeOf(element.iterationElementValueType);
-    if(nominal?.kind!=="record"||!nominal.identity)return element;
-    const owner=moduleScalarCompilation?.forGroupMutationOwnerByElementId.get(element.id);
-    const iterationId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
-    const receipt=recordIterationFrameReceiptFor(scalarProgram!.collectionValues!,element.iterationSourceValueId,element.iterationSourceOrder,iterationId,nominal.identity,!!element.iterationRecordProjection);
-    return receipt?{...element,recordIterationFrame:receipt}:element;
-  });
+  if(scalarProgram?.collectionValues){
+    const resolveRecordFrame=createRecordIterationFrameResolver(scalarProgram.collectionValues);
+    compiled.elements=compiled.elements.map(element=>{
+      if(element.type!=="forGroup"||!element.iterationSourceValueId||element.iterationSourceOrder===undefined)return element;
+      const nominal=dslRequiredValueTypeOf(element.iterationElementValueType);
+      if(nominal?.kind!=="record"||!nominal.identity)return element;
+      const owner=moduleScalarCompilation?.forGroupMutationOwnerByElementId.get(element.id);
+      const iterationId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
+      const receipt=resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,iterationId,nominal.identity,!!element.iterationRecordProjection);
+      return receipt?{...element,recordIterationFrame:receipt}:element;
+    });
+  }
   projectGeometryCollectionAliases(geometryCollectionNodesByValueId, scalarProgram?.collectionValues ?? []);
   if (geometryCollectionNodesByValueId.size > 0 || optionalGeometryIterationSources.size > 0) {
     compiled = {

@@ -98,7 +98,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, recordIterationFrameReceiptFor } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -488,6 +488,7 @@ export const evaluateElements = (
     }
   };
   const activeIterationRecordValues = new Map<string, string>();
+  let resolveRecordFrame:ReturnType<typeof createRecordIterationFrameResolver>|undefined;
   const geometryRuntime = {
     actualReads,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
@@ -3185,7 +3186,7 @@ export const evaluateElements = (
         actualReads ? actualReads.member(memberReads[index] ??= new Map(), binding, evaluate) : evaluate();
       let iterationValueOverrides: readonly ScalarEvaluation[] | undefined;
       let iterationRecordFieldOverrides: readonly ReadonlyMap<BindingId, ScalarEvaluation>[] | undefined;
-      let actualRecordFrame:ReturnType<typeof recordIterationFrameReceiptFor>=null;
+      let actualRecordFrame:RecordIterationFrameReceipt|null=null;
       let readOptionalRecordFields: ((index: number) => ReadonlyMap<BindingId, ScalarEvaluation>) | undefined;
       let iterationGeometryMembersForLoop: readonly (Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "geometryValueMap" }> | undefined)[] | undefined;
       let optionalGeometryMembersForLoop: import("@nuinuicad/nui-language").OptionalGeometryIterationSource | undefined;
@@ -3253,7 +3254,8 @@ export const evaluateElements = (
         const nominalRecord=iterationType.kind==="optional"?iterationType.valueType:iterationType;
         const requestedFrame=forGroupElement.recordIterationFrame;
         if(requestedFrame&&!recordProjection?.optionalMemberValueIds&&nominalRecord.kind==="record"&&nominalRecord.identity&&forGroupElement.iterationSourceOrder!==undefined){
-          const derived=recordIterationFrameReceiptFor(options.scalarProgram?.collectionValues??[],forGroupElement.iterationSourceValueId,
+          resolveRecordFrame??=createRecordIterationFrameResolver(options.scalarProgram?.collectionValues??[]);
+          const derived=resolveRecordFrame(forGroupElement.iterationSourceValueId,
             forGroupElement.iterationSourceOrder,iterationBindingId,nominalRecord.identity,!!recordProjection);
           if(derived&&JSON.stringify(derived)===JSON.stringify(requestedFrame)&&derived.memberValueIds.length===length&&
             (iterationType.kind==="optional"||!derived.absentMemberOrdinals.length))actualRecordFrame=derived;
