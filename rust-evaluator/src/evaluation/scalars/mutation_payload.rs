@@ -383,6 +383,49 @@ pub(crate) struct ValidatedForGroupOwner {
 pub(crate) struct ValidatedWholeRecordIteration {
     pub(crate) alias_value_id: String,
     pub(crate) member_value_ids: Vec<String>,
+    pub(crate) consumer_value_ids: Vec<String>,
+}
+
+fn literal_record_source_identity(id: &str) -> Option<(Vec<String>, String)> {
+    let (document, mut tail) = if let Some(value) = id.strip_prefix("module-collection:") {
+        (false, value)
+    } else if let Some(value) = id.strip_prefix("module-document-collection:") {
+        (true, value)
+    } else {
+        return Some((Vec::new(), id.to_owned()));
+    };
+    let mut parts = Vec::new();
+    while !tail.is_empty() {
+        let (length, body) = tail.split_once(':')?;
+        let count = length.parse::<usize>().ok()?;
+        let mut units = 0;
+        let mut length_bytes = 0;
+        for character in body.chars() {
+            if units == count {
+                break;
+            }
+            units += character.len_utf16();
+            length_bytes += character.len_utf8();
+            if units > count {
+                return None;
+            }
+        }
+        if count != units {
+            return None;
+        }
+        let part = body.get(..length_bytes)?.to_owned();
+        let consumed = tail.len() - body.len() + length_bytes;
+        if encode_identity_tuple(&[part.clone()]) != tail.get(..consumed)? {
+            return None;
+        }
+        parts.push(part);
+        tail = body.get(length_bytes..)?;
+    }
+    let statement = parts.pop()?;
+    if document && parts.len() != 1 {
+        return None;
+    }
+    Some((if document { Vec::new() } else { parts }, statement))
 }
 
 fn decode_module_local_optional_record_iteration(
@@ -766,6 +809,7 @@ fn decode_whole_record_iteration_members(
     Ok(ValidatedWholeRecordIteration {
         alias_value_id: alias_value_id.to_owned(),
         member_value_ids,
+        consumer_value_ids: Vec::new(),
     })
 }
 
@@ -1479,6 +1523,89 @@ fn decode_optional_record_iteration_authority(
     Ok(OptionalRecordIterationAuthority { owners, schemas })
 }
 
+// Projected field slots must be present in the nominal singleton's
+// declared schema; field evaluation itself remains lazy and can fail.
+fn record_singleton_has_field(
+    nodes: &HashMap<&str, &ValidatedScalarProgramCollectionValue>,
+    value_id: &str,
+    field: &ValidatedScalarProgramRecordFieldIdentity,
+    allow_none: bool,
+    seen: &mut HashSet<String>,
+) -> bool {
+    if !seen.insert(value_id.to_owned()) {
+        return false;
+    }
+    let expected_type = match &field.r#type {
+        ScalarType::Optional { value_type } if allow_none => value_type.as_ref(),
+        other => other,
+    };
+    let valid = match nodes.get(value_id).copied() {
+        Some(ValidatedScalarProgramCollectionValue::None) => allow_none,
+        Some(ValidatedScalarProgramCollectionValue::Alias(target)) => {
+            record_singleton_has_field(nodes, target, field, allow_none, seen)
+        }
+        Some(ValidatedScalarProgramCollectionValue::Literal(members)) => match members.as_slice() {
+            [ValidatedScalarProgramCollectionMember::Record { fields, .. }] => {
+                fields
+                    .iter()
+                    .filter(|candidate| {
+                        record_field_path_matches(
+                            &candidate.record_statement_id,
+                            candidate.field_index,
+                            candidate.field_path.as_deref(),
+                            field,
+                        ) && &candidate.r#type == expected_type
+                    })
+                    .count()
+                    == 1
+            }
+            [ValidatedScalarProgramCollectionMember::RecordReference {
+                target_value_id, ..
+            }] => record_singleton_has_field(nodes, target_value_id, field, allow_none, seen),
+            _ => false,
+        },
+        Some(ValidatedScalarProgramCollectionValue::RecordMap { fields, .. }) => {
+            fields
+                .iter()
+                .filter(|candidate| {
+                    record_field_path_matches(
+                        &candidate.record_statement_id,
+                        candidate.field_index,
+                        candidate.field_path.as_deref(),
+                        field,
+                    ) && &candidate.r#type == expected_type
+                })
+                .count()
+                == 1
+        }
+        Some(ValidatedScalarProgramCollectionValue::If {
+            then_value_id,
+            else_value_id,
+            ..
+        }) => {
+            record_singleton_has_field(nodes, then_value_id, field, allow_none, seen)
+                && record_singleton_has_field(nodes, else_value_id, field, allow_none, seen)
+        }
+        Some(ValidatedScalarProgramCollectionValue::Match { arms, .. }) => {
+            !arms.is_empty()
+                && arms.iter().all(|arm| {
+                    record_singleton_has_field(nodes, &arm.value_id, field, allow_none, seen)
+                })
+        }
+        Some(ValidatedScalarProgramCollectionValue::Coalesce {
+            left_value_id,
+            right_value_id,
+            ..
+        }) => {
+            record_singleton_has_field(nodes, left_value_id, field, true, seen)
+                && record_singleton_has_field(nodes, right_value_id, field, allow_none, seen)
+        }
+        _ => false,
+    };
+    seen.remove(value_id);
+    valid
+}
+
 fn decode_record_iteration_projection(
     element: &Value,
     json: &Value,
@@ -1496,7 +1623,13 @@ fn decode_record_iteration_projection(
         label,
     )?;
     let optional_members = projection.get("optionalMemberValueIds");
-    let optional = optional_members.is_some();
+    let canonical_frame = element.get("recordIterationFrame");
+    let optional = optional_members.is_some()
+        || canonical_frame.is_some()
+            && element
+                .pointer("/iterationElementValueType/kind")
+                .and_then(Value::as_str)
+                == Some("optional");
     let nominal_id = string(require_field(projection, "typeIdentity", label)?, label)?;
     let source_value_id = string(
         element
@@ -1581,6 +1714,73 @@ fn decode_record_iteration_projection(
             field_path: field.field_path,
         }))
     }).collect::<Result<Vec<_>, _>>()?;
+    if canonical_frame.is_some() {
+        // The actual literal RecordReference roster is validated against the
+        // shared frame receipt below. Scalar field slots are only projections
+        // of that roster; never accept a separate ordinal/member witness.
+        if optional_members.is_some() {
+            return Err(issue(
+                Code::InvalidControlOwner,
+                "canonical Record frame contains a separate member roster",
+            ));
+        }
+        if optional && module_members.is_none() {
+            let owner = element
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| authority.owners.remove(id));
+            if !owner.is_some_and(|owner| {
+                Some(owner.source) == element.get("iterationSource").and_then(Value::as_str)
+                    && owner.source_value_id == source_value_id
+                    && Some(owner.source_order as u64)
+                        == element.get("iterationSourceOrder").and_then(Value::as_u64)
+                    && owner.type_identity == nominal_id
+                    && authority.schemas.get(nominal_id).is_some_and(|schema| {
+                        fields
+                            .iter()
+                            .all(|(_, field)| schema.contains(&field.field_index))
+                    })
+            }) {
+                return Err(issue(Code::InvalidControlOwner,"canonical optional Record projection disagrees with its lexical source or nominal schema"));
+            }
+        }
+        let invalid = || {
+            issue(
+                Code::InvalidFieldType,
+                "canonical Record projection requires nominal source members",
+            )
+        };
+        let member_ids = members
+            .iter()
+            .map(|member| match member {
+                ValidatedScalarProgramCollectionMember::RecordReference {
+                    type_identity,
+                    target_value_id,
+                    ..
+                } if type_identity == nominal_id => Ok(target_value_id.clone()),
+                _ => Err(invalid()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let nodes: HashMap<_, _> = collections
+            .iter()
+            .map(|node| (node.value_id.as_str(), &node.value))
+            .collect();
+        if !member_ids.iter().all(|id| {
+            fields.iter().all(|(_, field)| {
+                record_singleton_has_field(&nodes, id, field, optional, &mut HashSet::new())
+            })
+        }) {
+            return Err(issue(
+                Code::InvalidFieldType,
+                "canonical Record projection does not match a unique typed member field",
+            ));
+        }
+        return Ok(ValidatedRecordIterationProjection {
+            source_value_id: source_value_id.to_owned(),
+            fields,
+            optional_member_value_ids: optional.then_some(member_ids),
+        });
+    }
     if let Some(raw_ids) = optional_members {
         let owner = element
             .get("id")
@@ -2196,24 +2396,28 @@ pub(crate) fn validate_binding_versions_payload(
     }
     // The generic RecordMap decoder does not retain the normalized binder
     // identity. Inspect it only for the optional singleton proof boundary.
-    let record_map_binders: HashMap<_, _> =
-        if optional_record_authority.owners.is_empty() && module_optional_callers.is_empty() {
-            HashMap::new()
-        } else {
-            object
-                .get("collectionValues")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter(|value| value.get("kind").and_then(Value::as_str) == Some("recordMap"))
-                .filter_map(|value| {
-                    Some((
-                        value.get("valueId")?.as_str()?,
-                        value.get("binderId")?.as_str()?,
-                    ))
-                })
-                .collect()
-        };
+    let record_map_binders: HashMap<_, _> = if optional_record_authority.owners.is_empty()
+        && module_optional_callers.is_empty()
+        && !elements
+            .iter()
+            .any(|element| element.get("recordIterationFrame").is_some())
+    {
+        HashMap::new()
+    } else {
+        object
+            .get("collectionValues")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|value| value.get("kind").and_then(Value::as_str) == Some("recordMap"))
+            .filter_map(|value| {
+                Some((
+                    value.get("valueId")?.as_str()?,
+                    value.get("binderId")?.as_str()?,
+                ))
+            })
+            .collect()
+    };
     let mut optional_match_binder_ids = HashSet::new();
     let mut collection_local_bindings = HashMap::<String, HashSet<BindingId>>::new();
     for collection in &collection_values {
@@ -3512,7 +3716,7 @@ pub(crate) fn validate_binding_versions_payload(
             else {
                 return None;
             };
-            if members.is_empty()||!members.iter().all(|member|matches!(member,ValidatedScalarProgramCollectionMember::RecordReference{type_identity,..}if type_identity==nominal)){return None;}
+            if (members.is_empty()&&receipt.is_none())||!members.iter().all(|member|matches!(member,ValidatedScalarProgramCollectionMember::RecordReference{type_identity,..}if type_identity==nominal)){return None;}
             Some((element_id, optional, nominal, source_id, members))
         })();
         let Some((element_id, optional, nominal, source_id, members)) = candidate else {
@@ -3528,6 +3732,7 @@ pub(crate) fn validate_binding_versions_payload(
             receipt,
             &[
                 "binderValueId",
+                "sourceValueId",
                 "literalValueId",
                 "typeIdentity",
                 "sourceOrder",
@@ -3557,6 +3762,8 @@ pub(crate) fn validate_binding_versions_payload(
                 _ => None,
             })
             .collect();
+        let (source_path, source_statement) =
+            literal_record_source_identity(source_id).ok_or_else(invalid_frame)?;
         let mut member_origins = Vec::new();
         let mut none_ordinals = Vec::new();
         let mut absent_ordinals = Vec::new();
@@ -3573,6 +3780,72 @@ pub(crate) fn validate_binding_versions_payload(
                 .get(target_value_id.as_str())
                 .copied()
                 .ok_or_else(invalid_frame)?;
+            let identity: Value = serde_json::from_str(
+                target_value_id
+                    .strip_prefix("record-value:")
+                    .ok_or_else(invalid_frame)?,
+            )
+            .map_err(|_| invalid_frame())?;
+            let tuple = identity
+                .as_array()
+                .filter(|parts| parts.len() == 2)
+                .ok_or_else(invalid_frame)?;
+            let member_path = tuple[0]
+                .as_array()
+                .filter(|path| path.iter().all(Value::is_string))
+                .ok_or_else(invalid_frame)?;
+            let member_statement = tuple[1].as_str().ok_or_else(invalid_frame)?;
+            let expected = format!(
+                "record-array-member:{}",
+                encode_identity_tuple(&[
+                    source_statement.clone(),
+                    "0".to_owned(),
+                    ordinal.to_string()
+                ])
+            );
+            if origin == "named" && member_statement.starts_with("record-array-member:")
+                || origin != "named"
+                    && (member_statement != expected
+                        || *member_path
+                            != serde_json::json!(source_path).as_array().unwrap().clone())
+            {
+                return Err(invalid_frame());
+            }
+            if origin == "inline" {
+                let valid_constructor = match target {
+                    ValidatedScalarProgramCollectionValue::Literal(members) => {
+                        matches!(members.as_slice(),[ValidatedScalarProgramCollectionMember::Record{type_identity,fields}]if type_identity==nominal&&fields.iter().all(|field|{
+                            let path=field.field_path.as_deref().unwrap_or(&[]);
+                            let field_parts=if path.is_empty(){vec![field.record_statement_id.clone(),field.field_index.to_string()]}else{path.iter().flat_map(|part|[part.record_statement_id.clone(),part.field_index.to_string()]).collect()};
+                            let (prefix,mut parts)=if source_path.is_empty(){(if field_parts.len()==2{"record-field-binding:"}else{"record-field-binding-path:"},vec![member_statement.to_owned()])}else{
+                                let mut parts=vec!["value".to_owned()];parts.extend(source_path.iter().cloned());parts.push(member_statement.to_owned());("module-record-binding:",parts)
+                            };
+                            parts.extend(field_parts);field.binding_id==format!("{prefix}{}",encode_identity_tuple(&parts))
+                        }))
+                    }
+                    ValidatedScalarProgramCollectionValue::RecordMap {
+                        source_value_id,
+                        source_type_identity,
+                        result_type_identity,
+                        binder_fields,
+                        ..
+                    } => {
+                        source_value_id == &format!("{target_value_id}:constructor-seed")
+                            && source_type_identity == nominal
+                            && result_type_identity == nominal
+                            && binder_fields.is_empty()
+                            && record_map_binders
+                                .get(target_value_id.as_str())
+                                .is_some_and(|binder| {
+                                    *binder == format!("{target_value_id}:constructor-binder")
+                                })
+                    }
+                    _ => false,
+                };
+                if !valid_constructor {
+                    return Err(invalid_frame());
+                }
+            }
             let is_none = matches!(target, ValidatedScalarProgramCollectionValue::None);
             if origin == "none" && !is_none || origin == "inline" && is_none || !optional && is_none
             {
@@ -3600,6 +3873,10 @@ pub(crate) fn validate_binding_versions_payload(
         let mut consumers: Vec<_> = consumers.into_iter().collect();
         consumers.sort();
         if receipt.get("binderValueId").and_then(Value::as_str) != Some(binder_id.as_str())
+            || receipt.get("sourceValueId").and_then(Value::as_str)
+                != element
+                    .get("iterationSourceValueId")
+                    .and_then(Value::as_str)
             || receipt.get("literalValueId").and_then(Value::as_str) != Some(source_id)
             || receipt.get("typeIdentity").and_then(Value::as_str) != Some(nominal)
             || receipt.get("sourceOrder").and_then(Value::as_f64)
@@ -3618,6 +3895,7 @@ pub(crate) fn validate_binding_versions_payload(
         let proof = ValidatedWholeRecordIteration {
             alias_value_id: binder_id,
             member_value_ids: member_ids,
+            consumer_value_ids: consumers,
         };
         if let Some(owner) = owner {
             if owner.whole_record_alias.is_some() {

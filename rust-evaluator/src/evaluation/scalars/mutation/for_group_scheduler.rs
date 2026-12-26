@@ -2746,6 +2746,23 @@ impl ScalarDocumentBindingResolver for ForGroupExecutionBindingResolver<'_, '_, 
             None,
         )
     }
+
+    fn resolve_optional_collection_member(
+        &self,
+        target: &super::super::types::ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+        state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        self.resolver
+            .resolve_optional_collection_member_with_bindings(
+                target,
+                r#type,
+                state,
+                &self.visible_bindings(),
+                None,
+                None,
+            )
+    }
 }
 
 struct ForGroupExecutionEvaluationEnvironment<'a, 'b> {

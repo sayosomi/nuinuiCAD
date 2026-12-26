@@ -98,7 +98,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, recordIterationBinderValueIdFor, recordIterationFrameReceiptFor } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, recordIterationFrameReceiptFor } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -3185,6 +3185,7 @@ export const evaluateElements = (
         actualReads ? actualReads.member(memberReads[index] ??= new Map(), binding, evaluate) : evaluate();
       let iterationValueOverrides: readonly ScalarEvaluation[] | undefined;
       let iterationRecordFieldOverrides: readonly ReadonlyMap<BindingId, ScalarEvaluation>[] | undefined;
+      let actualRecordFrame:ReturnType<typeof recordIterationFrameReceiptFor>=null;
       let readOptionalRecordFields: ((index: number) => ReadonlyMap<BindingId, ScalarEvaluation>) | undefined;
       let iterationGeometryMembersForLoop: readonly (Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "geometryValueMap" }> | undefined)[] | undefined;
       let optionalGeometryMembersForLoop: import("@nuinuicad/nui-language").OptionalGeometryIterationSource | undefined;
@@ -3249,7 +3250,16 @@ export const evaluateElements = (
         const recordCollection = moduleRecordValueId
           ? collections?.find(candidate => candidate.valueId === moduleRecordValueId)
           : collection;
-        const optionalIds = recordProjection?.optionalMemberValueIds;
+        const nominalRecord=iterationType.kind==="optional"?iterationType.valueType:iterationType;
+        const requestedFrame=forGroupElement.recordIterationFrame;
+        if(requestedFrame&&!recordProjection?.optionalMemberValueIds&&nominalRecord.kind==="record"&&nominalRecord.identity&&forGroupElement.iterationSourceOrder!==undefined){
+          const derived=recordIterationFrameReceiptFor(options.scalarProgram?.collectionValues??[],forGroupElement.iterationSourceValueId,
+            forGroupElement.iterationSourceOrder,iterationBindingId,nominalRecord.identity,!!recordProjection);
+          if(derived&&JSON.stringify(derived)===JSON.stringify(requestedFrame)&&derived.memberValueIds.length===length&&
+            (iterationType.kind==="optional"||!derived.absentMemberOrdinals.length))actualRecordFrame=derived;
+        }
+        const frameMembers=actualRecordFrame?.memberValueIds;
+        const optionalIds = requestedFrame?(iterationType.kind==="optional"?frameMembers:undefined):recordProjection?.optionalMemberValueIds;
         if (recordProjection && optionalIds && optionalIds.length === length) {
           readOptionalRecordFields = index => new Map(recordProjection.fields.map(field => {
             const memberValueId = optionalIds[index];
@@ -3265,6 +3275,7 @@ export const evaluateElements = (
         } else if (recordCollection?.kind === "literal" && resolveCollectionRecordField) {
           const recordMembers = iterationValues.map((index) => {
             const member = recordCollection.members[index];
+            if(recordProjection&&actualRecordFrame&&member?.kind==="recordReference")return new Map(recordProjection.fields.map(field=>[field.bindingId,resolveMember(index,field.bindingId,()=>resolveCollectionRecordField(forGroupElement.iterationSourceValueId!,index,field,sourceOrder))] as const));
             if (!member || member.kind !== "record") return new Map<BindingId, ScalarEvaluation>();
             if (moduleRecordValueId && recordProjection) {
               return new Map(recordProjection.fields.map(field => [field.bindingId, resolveMember(index, field.bindingId, () => resolveCollectionRecordField(
@@ -3480,14 +3491,8 @@ export const evaluateElements = (
         });
       const legacyWholeRecord = moduleWholeRecord ?? (rootWholeRecord || undefined);
       const nodes = new Map(options.scalarProgram?.collectionValues?.map(node=>[node.valueId,node]));
-      const iterationType=forGroupElement.iterationElementValueType,nominal=iterationType?.kind==="optional"?iterationType.valueType:iterationType;
-      const receipt=forGroupElement.recordIterationFrame;
-      const actualReceipt=receipt&&nominal?.kind==="record"&&nominal.identity&&forGroupElement.iterationSourceValueId&&forGroupElement.iterationSourceOrder!==undefined
-        ?recordIterationFrameReceiptFor(options.scalarProgram?.collectionValues??[],forGroupElement.iterationSourceValueId,forGroupElement.iterationSourceOrder,iterationBindingId,nominal.identity):null;
-      const validFrame=receipt&&actualReceipt&&JSON.stringify(receipt)===JSON.stringify(actualReceipt)&&
-        (iterationType?.kind==="optional"||!receipt.absentMemberOrdinals.length)&&receipt.memberValueIds.length===iterationValues.length;
-      const canonicalMembers=validFrame?actualReceipt.memberValueIds:undefined;
-      const canonicalAliasId=validFrame?recordIterationBinderValueIdFor(iterationBindingId):undefined;
+      const canonicalMembers=actualRecordFrame?.memberValueIds;
+      const canonicalAliasId=actualRecordFrame?.binderValueId;
       const legacyMembers = legacyWholeRecord && (() => {
         return legacyWholeRecord.memberValueIds.map((memberId, ordinal) => {
           const statementId = inlineRecordCollectionMemberId(legacyWholeRecord.sourceStatementId, 0, ordinal);

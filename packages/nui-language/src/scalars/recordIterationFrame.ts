@@ -1,11 +1,15 @@
 import type { ScalarProgramCollection } from "./scalarProgram";
 import {recordIterationBinderValueIdFor} from "./bindingVersions";
+import {encodeIdentityTuple} from "../document/identityTuple";
+import {inlineRecordCollectionMemberId} from "../dsl/recordSemanticAnalysis";
+import {recordValueCollectionIdentityFor,recordScalarBindingIdForPath} from "./recordScalarLowering";
 
 /** The compiler's source-owned loop receipt. Both evaluators derive the same
  * ordered Record projection and reject divergence instead of borrowing a
  * second list of member values. */
 export type RecordIterationFrameReceipt = {
   binderValueId:string;
+  sourceValueId:string;
   literalValueId:string;
   typeIdentity:string;
   sourceOrder:number;
@@ -28,8 +32,27 @@ const collectionEdges=(value:ScalarProgramCollection):readonly string[]=>{
   }
 };
 
+const literalSourceIdentity=(id:string):{path:string[];statementId:string}|null=>{
+  const modulePrefix="module-collection:",documentPrefix="module-document-collection:";
+  if(!id.startsWith(modulePrefix)&&!id.startsWith(documentPrefix))return {path:[],statementId:id};
+  const document=id.startsWith(documentPrefix);
+  let tail=id.slice((document?documentPrefix:modulePrefix).length);
+  const parts:string[]=[];
+  while(tail.length){
+    const colon=tail.indexOf(":");
+    if(colon<1||!/^\d+$/.test(tail.slice(0,colon)))return null;
+    const count=Number(tail.slice(0,colon));
+    if(!Number.isSafeInteger(count)||count>tail.length-colon-1)return null;
+    const part=tail.slice(colon+1,colon+1+count);
+    if(encodeIdentityTuple([part])!==tail.slice(0,colon+1+count))return null;
+    parts.push(part);tail=tail.slice(colon+1+count);
+  }
+  const statementId=parts.pop();
+  return statementId&&(!document||parts.length===1)?{path:document?[]:parts,statementId}:null;
+};
+
 export const recordIterationFrameReceiptFor=(
-  values:readonly ScalarProgramCollection[],sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string
+  values:readonly ScalarProgramCollection[],sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false
 ):RecordIterationFrameReceipt|null=>{
   const nodes=new Map(values.map(node=>[node.valueId,node]));
   let source=nodes.get(sourceValueId);
@@ -37,12 +60,27 @@ export const recordIterationFrameReceiptFor=(
   while(source?.kind==="alias"&&!seen.has(source.valueId)){
     seen.add(source.valueId);source=nodes.get(source.targetValueId);
   }
-  if(source?.kind!=="literal"||!source.members.length)return null;
+  if(source?.kind!=="literal")return null;
+  const sourceIdentity=literalSourceIdentity(source.valueId);
+  if(!sourceIdentity)return null;
   const ids:string[]=[],memberOrigins:("named"|"inline"|"none")[]=[],explicitNoneOrdinals:number[]=[],absentMemberOrdinals:number[]=[];
   for(const [ordinal,member] of source.members.entries()){
     if(member.kind!=="recordReference"||member.typeIdentity!==typeIdentity)return null;
     const target=nodes.get(member.targetValueId);
-    if(!target||!member.origin)return null;
+    const identity=recordValueCollectionIdentityFor(member.targetValueId);
+    if(!target||!member.origin||!identity)return null;
+    const synthetic=identity.statementId.startsWith("record-array-member:");
+    if(member.origin==="named"?synthetic:
+      identity.statementId!==inlineRecordCollectionMemberId(sourceIdentity.statementId,0,ordinal)||
+      JSON.stringify(identity.path)!==JSON.stringify(sourceIdentity.path))return null;
+    if(member.origin==="inline"){
+      const valid=target.kind==="literal"&&target.members.length===1&&target.members[0]?.kind==="record"&&target.members[0].typeIdentity===typeIdentity&&target.members[0].fields.every(field=>{
+        const path=field.fieldPath??[{recordStatementId:field.recordStatementId,fieldIndex:field.fieldIndex}];
+        const expected=identity.path.length?`module-record-binding:${encodeIdentityTuple(["value",...identity.path,identity.statementId,...path.flatMap(part=>[part.recordStatementId,String(part.fieldIndex)])])}`:recordScalarBindingIdForPath(identity.statementId,path);
+        return field.bindingId===expected;
+      })||target.kind==="recordMap"&&target.sourceValueId===`${member.targetValueId}:constructor-seed`&&target.sourceTypeIdentity===typeIdentity&&target.resultTypeIdentity===typeIdentity&&target.binderFields.length===0&&target.binderId===`${member.targetValueId}:constructor-binder`;
+      if(!valid)return null;
+    }
     if(member.origin==="none"&&target.kind!=="none"||member.origin==="inline"&&target.kind==="none")return null;
     ids.push(member.targetValueId);memberOrigins.push(member.origin);
     if(member.origin==="none")explicitNoneOrdinals.push(ordinal);
@@ -60,6 +98,7 @@ export const recordIterationFrameReceiptFor=(
       if(!consumers.has(consumer)){consumers.add(consumer);pending.push(consumer);}
     }
   }
-  return {binderValueId,literalValueId:source.valueId,typeIdentity,sourceOrder,
+  if(!source.members.length&&!consumers.size&&!hasFieldProjection)return null;
+  return {binderValueId,sourceValueId,literalValueId:source.valueId,typeIdentity,sourceOrder,
     memberValueIds:ids,memberOrigins,explicitNoneOrdinals,absentMemberOrdinals,consumerValueIds:[...consumers].sort()};
 };

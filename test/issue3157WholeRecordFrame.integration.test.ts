@@ -64,7 +64,7 @@ describe("#3157 canonical whole-record iteration frames",()=>{
       await expect(rust.evaluate(fixture.elements,replace([members[0]!,{...members[1]!,targetValueId}]))).rejects.toThrow(/record reference member.*nominal singleton/);
     }
   });
-  for(const from of ["caller","local"] as const) for(const memberKind of ["inline","named"] as const)for(const use of ["direct","alias"] as const)it(`required ${from} ${memberKind} ${use}`,async()=>{
+  for(const from of ["caller","local"] as const) for(const memberKind of ["inline","named"] as const)for(const use of ["direct","alias","mixed"] as const)it(`required ${from} ${memberKind} ${use}`,async()=>{
     const members=memberKind==="inline"?"[Pair(x:2),Pair(x:8)]":"[A,B]";
     const declaration=[...(memberKind==="named"?["const A:Pair=Pair(x:2)","const B:Pair=Pair(x:8)"]:[]),`const Inputs:Pair[]=${members}`];
     await evaluate([
@@ -72,8 +72,8 @@ describe("#3157 canonical whole-record iteration frames",()=>{
       from==="caller"?"module Scan(items:Pair[]){":"module Scan(){",
       ...(from==="local"?declaration:[]),
       `for item in ${from==="caller"?"items":"Inputs"} {`,
-      ...(use==="alias"?["const typed:Pair=item"]:[]),
-      `point Mark=coordinate(x:${use==="alias"?"typed":"item"}.x,y:100)`,"}","}",
+      ...(use!=="direct"?["const typed:Pair=item"]:[]),
+      `point Mark=coordinate(x:${use==="direct"?"item":"typed"}.x,y:${use==="mixed"?"item.x":"100"})`,"}","}",
       from==="caller"?"instance One=Scan(items:Inputs)":"instance One=Scan()"
     ],[2,8]);
   });
@@ -100,6 +100,40 @@ describe("#3157 canonical whole-record iteration frames",()=>{
       ...(from==="caller"?["}","instance One=Scan(items:Inputs)"]:from==="local"?["}","instance One=Scan()"]:[])
     ],[2,99,8]);
   });
+  for(const where of ["root","caller","local"] as const)it(`optional direct and alias share a single roster with carry (${where})`,async()=>{
+    const decl=["const A:Pair=Pair(x:7)","const B:Pair=Pair(x:23)","const Inputs:Pair?[]=[A,none,B]"];
+    await evaluate([
+      ...(where!=="local"?decl:[]),
+      ...(where==="caller"?["module Scan(items:Pair?[]){"]:where==="local"?["module Scan(){",...decl]:[]),
+      "const fallback:Pair=Pair(x:99)",
+      `for item in ${where==="caller"?"items":"Inputs"} carry total:number=0 {`,
+      "const typed:Pair?=item","const chosen:Pair=typed ?? fallback",
+      "point Mark=coordinate(x:chosen.x,y:item?.x ?? 99)",
+      where==="root"?"next total=total+1":"next total=total+chosen.x","}",
+      "point MarkTotal=coordinate(x:total,y:0)",
+      ...(where==="caller"?["}","instance Use=Scan(items:Inputs)"]:where==="local"?["}","instance Use=Scan()"]:[])
+    ],[7,99,23,where==="root"?3:129]);
+  });
+  it("empty required and optional Record array frames generate no member",async()=>{
+    for(const type of ["Pair","Pair?"]){
+      const f=fixtureFromSource(["nui 1","record Pair(x:number)",`const Empty:${type}[]=[]`,`module Scan(items:${type}[]){`,"for item in items {",
+        `const typed:${type}=item`,`point Mark=coordinate(x:${type==="Pair"?"typed.x":"typed?.x ?? 9"},y:0)`,"}","}","instance One=Scan(items:Empty)"].join("\n"),true,true),opts=optionsFor(f);
+      for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+        expect(payload.errors).toEqual([]);expect(payload.forGroupGeneratedRows??[]).toEqual([]);
+      }
+    }
+  });
+  it("rejects a forged inline member ordinal even if graph and roster agree",async()=>{
+    const f=fixtureFromSource(["nui 1","record Pair(x:number)","const items:Pair?[]=[Pair(x:1),none,Pair(x:2)]","for item in items {","const typed:Pair?=item","point Mark=coordinate(x:typed?.x ?? 9,y:0)","}"].join("\n"),true,true),opts=optionsFor(f),graph=opts.scalarProgram!;
+    const loop=f.elements.find(e=>e.type==="forGroup");if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing roster");
+    const frame=loop.recordIterationFrame;
+    const collections=graph.collectionValues!.map(node=>node.valueId===frame.literalValueId&&node.kind==="literal"?{...node,members:[node.members[2]!,node.members[1]!,node.members[0]!]}:node);
+    const elements=f.elements.map(e=>e.id===loop.id?{...loop,recordIterationFrame:{...frame,memberValueIds:[frame.memberValueIds[2]!,frame.memberValueIds[1]!,frame.memberValueIds[0]!]}}:e);
+    const changed={...opts,scalarProgram:{...graph,collectionValues:collections}};
+    await expect(rust.evaluate(elements,changed)).rejects.toThrow(/compiled owner or members/);
+    const ts=evaluateElementsReferencePayload(elements,changed);
+    expect(ts.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
+  });
   it("rejects a forged nominal frame, reordered source, false absence, and foreign consumer",async()=>{
     const fixture=fixtureFromSource(["nui 1","record Pair(x:number)","const A:Pair=Pair(x:2)","const B:Pair=Pair(x:8)","const Inputs:Pair?[]=[A,none,B]","module Scan(items:Pair?[]){","const fallback:Pair=Pair(x:99)","for item in items {","const typed:Pair?=item","const resolved:Pair=typed ?? fallback","point Mark=coordinate(x:resolved.x,y:100)","}","}","instance One=Scan(items:Inputs)"].join("\n"),true,true);
     const opts=optionsFor(fixture),graph=opts.scalarProgram!;
@@ -121,7 +155,7 @@ describe("#3157 canonical whole-record iteration frames",()=>{
       expect(ts.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
       expect(ts.errors.length).toBeGreaterThan(0);
     }
-    for(const recordIterationFrame of [{...proof,sourceOrder:proof.sourceOrder+0.25},{...proof,binderValueId:"foreign-owner"},{...proof,memberValueIds:[...proof.memberValueIds].reverse()}]){
+    for(const recordIterationFrame of [{...proof,sourceValueId:"foreign-source"},{...proof,sourceOrder:proof.sourceOrder+0.25},{...proof,binderValueId:"foreign-owner"},{...proof,memberValueIds:[...proof.memberValueIds].reverse()}]){
       const elements=fixture.elements.map(element=>element.id===loop.id?{...loop,recordIterationFrame}:element);
       await expect(rust.evaluate(elements,opts)).rejects.toThrow(/Record iteration frame.*compiled owner or members/);
     }

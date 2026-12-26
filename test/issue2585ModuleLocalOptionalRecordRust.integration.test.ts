@@ -220,9 +220,7 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
       binding.elementId === after.id && binding.parameterKey === "x"
         ? { ...binding, typedExpression: probe.typedExpression }
         : binding);
-    const result = await rust!.evaluateInput({ ...wire, scalarExpressionPayload: { ...payload, numericBindings } });
-    expect(result.computedGeometry.some(point => point.elementId === after.id)).toBe(false);
-    expect(result.errors.some(error => error.elementName === "After")).toBe(true);
+    await expect(rust!.evaluateInput({...wire,scalarExpressionPayload:{...payload,numericBindings}})).rejects.toThrow(/inactive owner/);
   });
 
   it.each([[pair(1), [7, 1]], ["none", [83, 89]]] as const)(

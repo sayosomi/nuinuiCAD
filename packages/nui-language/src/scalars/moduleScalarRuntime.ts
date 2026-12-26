@@ -4092,6 +4092,10 @@ export const compileModuleScalarRuntime = ({
         if (!parameter || value?.kind !== "collection" || optional !== isDslOptionalValueType(elementType) ||
             nominal?.kind !== "record" || nominal.identity !== target.record.typeIdentity ||
             source?.ownerModuleDefinitionStatementIndex !== null || source.value?.kind !== "literal") continue;
+        // Literal nominal arrays use the common binder field projection;
+        // avoid a second frame-local scalar roster for direct field readers.
+        if (recordIterationLiteralMembers(value.targetValueId, source.value,
+          sourceNamespace?.recordSemanticAnalysis, nominal.identity, optional)) continue;
         let optionalMemberValueIds: string[] | undefined;
         if (optional) {
           const caller = optionalModuleRecordCallers.get(value.targetValueId);
@@ -5605,7 +5609,8 @@ export const compileModuleScalarRuntime = ({
               ? Math.max(0, Math.floor(executionPositionForValue(context.path, record.targetSourceOrder)))
               : record.targetSourceOrder;
           }
-        } else if (target.record.kind === "deferredModuleRecordExport" || target.record.kind === "recordParameter" && context) {
+        } else if (target.record.kind === "deferredModuleRecordExport" || context &&
+            (target.record.kind === "recordParameter" || target.record.kind === "recordValueForBinder" && !resolvedBindingForContext(target,context))) {
           const recordParameter = recordParameterCollectionForTargetContext(target, context);
           if (recordParameter) {
             sourceValueId = recordParameter.collectionValueId;
