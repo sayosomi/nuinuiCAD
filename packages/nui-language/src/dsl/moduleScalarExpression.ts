@@ -345,7 +345,8 @@ const resolveAndTypecheck = ({
   canResolveAuthoredCollectionIndex,
   resolveOptionalMember,
   resolveGeometryBuiltin,
-  earlierCallArguments
+  earlierCallArguments,
+  inheritedCollectionMatchBinders = []
 }: {
   ast: ScalarExpressionAst;
   sourceText?: string;
@@ -364,6 +365,7 @@ const resolveAndTypecheck = ({
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
   earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
+  inheritedCollectionMatchBinders?: readonly ModuleCollectionMatchBinder[];
 }): { semantic: ModuleScalarExpressionSemantic; diagnostics: ModuleScalarLocalDiagnostic[] } => {
   const diagnostics: ModuleScalarLocalDiagnostic[] = [];
   const resolvedReferences: ModuleScalarReference[] = [];
@@ -577,6 +579,13 @@ const resolveAndTypecheck = ({
       }
       case "reference":
         if (node.localArgumentDotSpan) return node;
+        if (collectionMatchBinders.has(node.name)) {
+          // A collection binder is not a scalar value; a bare read must
+          // publish a failed resolution rather than omit the checker row.
+          resolveNodeReference(node, { target: null, type: null, resolution: "invalid",
+            diagnostic: localIssue("module-scalar-type-mismatch", node.span, "collection の局所束縛は scalar として使用できません。") });
+          return node;
+        }
         if (!boundNames.has(node.name)) {
           const collectionMatch = optionalCollectionMatchesBySpanStart.get(node.span.start);
           if (!collectionMatch) {
@@ -1020,7 +1029,8 @@ const resolveAndTypecheck = ({
     }
   };
 
-  const resolvedAst = resolve(ast);
+  const inheritedCollections = new Map(inheritedCollectionMatchBinders.map(binding => [binding.name, binding]));
+  const resolvedAst = resolve(ast, new Set(inheritedCollections.keys()), inheritedCollections);
   const checked = checkResolved(resolvedAst, expectedType, resolvedTypes);
   for (const diagnostic of checked.diagnostics) {
     const code = diagnostic.code === "local-argument-unavailable"
@@ -1238,6 +1248,7 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveOptionalMember,
   resolveGeometryBuiltin,
   earlierCallArguments,
+  inheritedCollectionMatchBinders,
   diagnostics
 }: {
   raw: string;
@@ -1258,6 +1269,7 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
   earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
+  inheritedCollectionMatchBinders?: readonly ModuleCollectionMatchBinder[];
   diagnostics: ModuleScalarLocalDiagnostic[];
 }): ModuleScalarExpressionSemantic | null => {
   const sourceText = `${" ".repeat(span.start)}${raw}`;
@@ -1284,7 +1296,7 @@ export const parseAndCheckModuleScalarExpression = ({
     canResolveAuthoredCollectionIndex,
     resolveOptionalMember,
     resolveGeometryBuiltin,
-    earlierCallArguments
+    earlierCallArguments, inheritedCollectionMatchBinders
   });
   diagnostics.push(...checked.diagnostics);
   return rolePostfix && checked.semantic ? { ...checked.semantic, authoredReferenceRoles: true } : checked.semantic;
