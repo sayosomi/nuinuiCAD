@@ -4,6 +4,8 @@
 // src/scalars/scalarExpressionPositionClassifier.ts for the shared
 // operand/operator position analysis this delegates to.
 
+import { scanCallArgs } from "./dslArgScanner";
+import { isBareDslIdentifierChar } from "./dslTokens";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
 import type { DslSpan } from "./dslTypes";
 import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
@@ -176,7 +178,14 @@ const constructorArgumentSegments = (source: string, open: number, end: number) 
 export const recordIdentifierEditAt=(source:string,start:number,end:number,pos:number,qualified=false)=>{
   let tokenStart=start;
   while(tokenStart<end&&/\s/.test(source[tokenStart]??""))tokenStart++;
-  const token=source.slice(tokenStart,end).match(qualified?/^(?:::)?[\p{L}\p{N}_]+(?:(?:::|\.)[\p{L}\p{N}_]+)*/u:/^[\p{L}\p{N}_]+/u)?.[0]??"";
+  let token:string;
+  if(qualified) {
+    token=source.slice(tokenStart,end).match(/^(?:::)?[\p{L}\p{N}_]+(?:(?:::|\.)[\p{L}\p{N}_]+)*/u)?.[0]??"";
+  }else{
+    // Constructor label tokens share the lexer's actual identifier boundary.
+    let cursor=tokenStart;while(cursor<end&&isBareDslIdentifierChar(source[cursor]!))cursor++;
+    token=source.slice(tokenStart,cursor);
+  }
   if(!token)return {from:pos,to:pos,leading:"",trailing:""};
   const tokenEnd=tokenStart+token.length,from=Math.min(pos,tokenStart),to=Math.max(pos,tokenEnd);
   if(pos<start||pos>end||source.slice(tokenEnd,to).trim())return null;
@@ -190,11 +199,10 @@ export const recordConstructorLabelContextAt = (source:string,open:number,end:nu
   const segments=constructorArgumentSegments(source,open,end);
   const current=segments.find(row=>row.start<=pos&&pos<=row.end);
   if(!current)return null;
-  const providedFieldNames=segments.filter(row=>row!==current).flatMap(row=>{
-    const colon=topLevelColon(source,row.start,row.end);
-    const name=colon<0?"":source.slice(row.start,colon).trim();
-    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)?[name]:[];
-  });
+  // Use the same named-argument scanner as Record construction, including
+  // non-ASCII names and recovery of supplied arguments after the cursor.
+  const providedFieldNames=segments.filter(row=>row!==current).flatMap(row=>
+    scanCallArgs(source,row).args.flatMap(argument=>argument.key===null?[]:[argument.key]));
   const currentColon=topLevelColon(source,current.start,current.end);
   const edit=recordIdentifierEditAt(source,current.start,currentColon<0?current.end:currentColon,Math.min(pos,currentColon<0?current.end:currentColon));
   if(!edit)return null;
