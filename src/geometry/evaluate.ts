@@ -98,7 +98,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, recordIterationBinderValueIdFor } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -3478,11 +3478,28 @@ export const evaluateElements = (
               position.kind === "literal" && position.type.kind === "number" && position.value.kind === "number" &&
               position.value.value === ordinal);
         });
-      const wholeRecord = moduleWholeRecord ?? (rootWholeRecord || undefined);
-      const wholeRecordMembers = wholeRecord && (() => {
-        const nodes = new Map(options.scalarProgram?.collectionValues?.map(node => [node.valueId, node]));
-        return wholeRecord.memberValueIds.map((memberId, ordinal) => {
-          const statementId = inlineRecordCollectionMemberId(wholeRecord.sourceStatementId, 0, ordinal);
+      const legacyWholeRecord = moduleWholeRecord ?? (rootWholeRecord || undefined);
+      const nodes = new Map(options.scalarProgram?.collectionValues?.map(node => [node.valueId, node]));
+      const sourceId = forGroupElement.iterationSourceValueId;
+      let sourceNode = sourceId ? nodes.get(sourceId) : undefined;
+      const seen = new Set<string>();
+      while (sourceNode?.kind === "alias" && !seen.has(sourceNode.valueId)) {
+        seen.add(sourceNode.valueId);
+        sourceNode = nodes.get(sourceNode.targetValueId);
+      }
+      const iterationType = forGroupElement.iterationElementValueType;
+      const nominal = iterationType?.kind === "optional" ? iterationType.valueType : iterationType;
+      // Derive the membership from the actual Record reference collection,
+      // not a separately supplied list or the spelling of a local alias.
+      const canonicalMembers = nominal?.kind === "record" && nominal.identity &&
+        sourceNode?.kind === "literal" && sourceNode.members.length === iterationValues.length &&
+        sourceNode.members.every(member=>member.kind==="recordReference"&&member.typeIdentity===nominal.identity)
+        ? sourceNode.members.flatMap(member=>member.kind==="recordReference"?[member.targetValueId]:[])
+        : undefined;
+      const canonicalAliasId = canonicalMembers ? recordIterationBinderValueIdFor(iterationBindingId) : undefined;
+      const legacyMembers = legacyWholeRecord && (() => {
+        return legacyWholeRecord.memberValueIds.map((memberId, ordinal) => {
+          const statementId = inlineRecordCollectionMemberId(legacyWholeRecord.sourceStatementId, 0, ordinal);
           if (memberId !== recordValueCollectionIdFor(moduleWholeRecord?.instancePath ?? [], statementId)) return undefined;
           const member = nodes.get(memberId);
           if (rootWholeRecord && (member?.kind === "none") !== rootWholeRecord.explicitNoneOrdinals.includes(ordinal)) return undefined;
@@ -3490,24 +3507,26 @@ export const evaluateElements = (
           const seed = nodes.get(seedId);
           if (member?.kind === "none") return seed === undefined ? memberId : undefined;
           if (member?.kind !== "recordMap" || member.sourceValueId !== seedId ||
-              member.sourceTypeIdentity !== wholeRecord.typeIdentity || member.resultTypeIdentity !== wholeRecord.typeIdentity ||
+              member.sourceTypeIdentity !== legacyWholeRecord.typeIdentity || member.resultTypeIdentity !== legacyWholeRecord.typeIdentity ||
               member.binderFields.length !== 0 || seed?.kind !== "literal" || seed.members.length !== 1) return undefined;
           const record = seed.members[0];
-          return record?.kind === "record" && record.typeIdentity === wholeRecord.typeIdentity &&
+          return record?.kind === "record" && record.typeIdentity === legacyWholeRecord.typeIdentity &&
             record.fields.length === 0 ? memberId : undefined;
         });
       })();
+      const wholeRecordAliasId = canonicalAliasId ?? legacyWholeRecord?.aliasValueId;
+      const wholeRecordMembers = canonicalMembers ?? legacyMembers;
       const rangeBindings = rangeRead ? new Map([[`binding:${iterationBindingId}`, rangeRead]]) : undefined;
       const installIterationBindings = (ordinal: number): void => {
         actualReads?.bindMembers(rangeBindings ?? memberReads[ordinal]);
-        if (!wholeRecord) return;
-        activeIterationRecordValues.delete(wholeRecord.aliasValueId);
+        if (!wholeRecordAliasId) return;
+        activeIterationRecordValues.delete(wholeRecordAliasId);
         const member = wholeRecordMembers?.[ordinal];
-        if (member !== undefined) activeIterationRecordValues.set(wholeRecord.aliasValueId, member);
+        if (member !== undefined) activeIterationRecordValues.set(wholeRecordAliasId, member);
       };
       const withIterationRecord = <T>(run: () => T): T => {
         try { return run(); }
-        finally { if (wholeRecord) activeIterationRecordValues.delete(wholeRecord.aliasValueId); }
+        finally { if (wholeRecordAliasId) activeIterationRecordValues.delete(wholeRecordAliasId); }
       };
       const immutableForGroupPlan = options.bindingVersions?.immutableForGroups?.get(
         mutationOwner?.ownerStatementId ?? (sourceElement ?? element).id

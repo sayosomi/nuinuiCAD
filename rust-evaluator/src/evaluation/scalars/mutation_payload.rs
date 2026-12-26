@@ -3421,6 +3421,99 @@ pub(crate) fn validate_binding_versions_payload(
             }
         }
     }
+    // The scalar collection graph itself owns the ordered Record roster.
+    // Derive the selected singleton binding from the existing verified loop
+    // owner instead of accepting another independent alias/member witness.
+    let collection_nodes: HashMap<_, _> = collection_values
+        .iter()
+        .map(|row| (row.value_id.as_str(), &row.value))
+        .collect();
+    for element in elements {
+        if element.get("type").and_then(Value::as_str) != Some("forGroup") {
+            continue;
+        }
+        let Some(element_id) = element.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(element_type) = element.get("iterationElementValueType") else {
+            continue;
+        };
+        let nominal_type = if element_type.get("kind").and_then(Value::as_str) == Some("optional") {
+            element_type.get("valueType").unwrap_or(element_type)
+        } else {
+            element_type
+        };
+        if nominal_type.get("kind").and_then(Value::as_str) != Some("record") {
+            continue;
+        }
+        let Some(nominal) = nominal_type.get("identity").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(mut source_id) = element
+            .get("iterationSourceValueId")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let mut source_seen = HashSet::new();
+        while let Some(ValidatedScalarProgramCollectionValue::Alias(target)) =
+            collection_nodes.get(source_id).copied()
+        {
+            if !source_seen.insert(source_id) {
+                break;
+            }
+            source_id = target;
+        }
+        let Some(ValidatedScalarProgramCollectionValue::Literal(members)) =
+            collection_nodes.get(source_id).copied()
+        else {
+            continue;
+        };
+        if !members.iter().all(|member| matches!(member, ValidatedScalarProgramCollectionMember::RecordReference { type_identity, .. } if type_identity == nominal)) { continue; }
+        // Empty legacy collections do not require a new authority. They create
+        // no frames and no selected member to resolve.
+        if members.is_empty() {
+            continue;
+        }
+        let owner = for_group_owners_by_element_id.get_mut(element_id);
+        let iteration_id = owner
+            .as_deref()
+            .map(|owner| owner.iteration_binding_id.clone())
+            .unwrap_or_else(|| format!("binding:iteration:{element_id}"));
+        let proof = ValidatedWholeRecordIteration {
+            alias_value_id: format!(
+                "record-iteration-binder:{}",
+                encode_identity_tuple(&[iteration_id])
+            ),
+            member_value_ids: members
+                .iter()
+                .filter_map(|member| match member {
+                    ValidatedScalarProgramCollectionMember::RecordReference {
+                        target_value_id,
+                        ..
+                    } => Some(target_value_id.clone()),
+                    _ => None,
+                })
+                .collect(),
+        };
+        if let Some(owner) = owner {
+            if owner.whole_record_alias.is_some() {
+                return Err(issue(
+                    Code::InvalidControlOwner,
+                    "duplicate Record iteration frame authority",
+                ));
+            }
+            owner.whole_record_alias = Some(proof);
+        } else if generic_whole_record_aliases
+            .insert(element_id.to_owned(), proof)
+            .is_some()
+        {
+            return Err(issue(
+                Code::InvalidControlOwner,
+                "duplicate Record iteration frame authority",
+            ));
+        }
+    }
     Ok(ValidatedBindingVersions {
         versions,
         binding_ids,

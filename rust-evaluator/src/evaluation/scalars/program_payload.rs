@@ -140,6 +140,10 @@ pub(crate) enum ValidatedScalarProgramCollectionMember {
         type_identity: String,
         fields: Vec<ValidatedScalarProgramRecordField>,
     },
+    RecordReference {
+        type_identity: String,
+        target_value_id: String,
+    },
 }
 
 #[derive(Debug)]
@@ -320,6 +324,7 @@ pub(crate) fn decode_collection_values(
                             "bindingId",
                             "typeIdentity",
                             "fields",
+                            "targetValueId",
                         ],
                         "scalar program collection member",
                     )?;
@@ -400,6 +405,28 @@ pub(crate) fn decode_collection_values(
                                 type_identity,
                                 fields,
                             });
+                        }
+                        "recordReference" => {
+                            let label = "scalar program record reference member";
+                            reject_unexpected_fields(
+                                member,
+                                &["kind", "typeIdentity", "targetValueId"],
+                                label,
+                            )?;
+                            decoded_members.push(
+                                ValidatedScalarProgramCollectionMember::RecordReference {
+                                    type_identity: non_empty_string(
+                                        require_field(member, "typeIdentity", label)?,
+                                        label,
+                                    )?
+                                    .to_owned(),
+                                    target_value_id: non_empty_string(
+                                        require_field(member, "targetValueId", label)?,
+                                        label,
+                                    )?
+                                    .to_owned(),
+                                },
+                            );
                         }
                         _ => {
                             return Err(issue(
@@ -728,6 +755,121 @@ pub(crate) fn decode_collection_values(
             value_id,
             value: decoded_value,
         });
+    }
+    // A reference member is a nominal singleton, not an arbitrary array.
+    // Validate the complete reachable value graph before using its ordinal.
+    let nodes: std::collections::HashMap<_, _> = decoded
+        .iter()
+        .map(|row| (row.value_id.as_str(), &row.value))
+        .collect();
+    fn proves_singleton(
+        nodes: &std::collections::HashMap<&str, &ValidatedScalarProgramCollectionValue>,
+        id: &str,
+        nominal: &str,
+        active: &mut HashSet<String>,
+        allow_none: bool,
+        memo: &mut std::collections::HashMap<(String, String, bool), bool>,
+    ) -> bool {
+        let key = (id.to_owned(), nominal.to_owned(), allow_none);
+        if let Some(proved) = memo.get(&key) {
+            return *proved;
+        }
+        if !active.insert(id.to_owned()) {
+            return false;
+        }
+        let valid = match nodes.get(id).copied() {
+            Some(ValidatedScalarProgramCollectionValue::None) => allow_none,
+            Some(ValidatedScalarProgramCollectionValue::Literal(members)) => {
+                match members.as_slice() {
+                    [ValidatedScalarProgramCollectionMember::Record { type_identity, .. }] => {
+                        type_identity == nominal
+                    }
+                    [ValidatedScalarProgramCollectionMember::RecordReference {
+                        type_identity,
+                        target_value_id,
+                    }] => {
+                        type_identity == nominal
+                            && proves_singleton(
+                                nodes,
+                                target_value_id,
+                                nominal,
+                                active,
+                                allow_none,
+                                memo,
+                            )
+                    }
+                    _ => false,
+                }
+            }
+            Some(ValidatedScalarProgramCollectionValue::Alias(target)) => {
+                proves_singleton(nodes, target, nominal, active, allow_none, memo)
+            }
+            Some(ValidatedScalarProgramCollectionValue::If {
+                then_value_id,
+                else_value_id,
+                ..
+            }) => {
+                proves_singleton(nodes, then_value_id, nominal, active, allow_none, memo)
+                    && proves_singleton(nodes, else_value_id, nominal, active, allow_none, memo)
+            }
+            Some(ValidatedScalarProgramCollectionValue::Match { arms, .. }) => {
+                !arms.is_empty()
+                    && arms.iter().all(|arm| {
+                        proves_singleton(nodes, &arm.value_id, nominal, active, allow_none, memo)
+                    })
+            }
+            Some(ValidatedScalarProgramCollectionValue::Coalesce {
+                left_value_id,
+                right_value_id,
+                ..
+            }) => {
+                proves_singleton(nodes, left_value_id, nominal, active, true, memo)
+                    && proves_singleton(nodes, right_value_id, nominal, active, allow_none, memo)
+            }
+            Some(ValidatedScalarProgramCollectionValue::RecordMap {
+                source_value_id,
+                source_type_identity,
+                result_type_identity,
+                ..
+            }) => {
+                result_type_identity == nominal
+                    && proves_singleton(
+                        nodes,
+                        source_value_id,
+                        source_type_identity,
+                        active,
+                        allow_none,
+                        memo,
+                    )
+            }
+            _ => false,
+        };
+        active.remove(id);
+        memo.insert(key, valid);
+        valid
+    }
+    let mut memo = std::collections::HashMap::new();
+    for row in &decoded {
+        if let ValidatedScalarProgramCollectionValue::Literal(members) = &row.value {
+            for member in members {
+                if let ValidatedScalarProgramCollectionMember::RecordReference {
+                    type_identity,
+                    target_value_id,
+                } = member
+                {
+                    if !proves_singleton(
+                        &nodes,
+                        target_value_id,
+                        type_identity,
+                        &mut HashSet::new(),
+                        true,
+                        &mut memo,
+                    ) {
+                        return Err(issue(Code::InvalidFieldType, "scalar program record reference member must identify a nominal singleton or none"));
+                    }
+                }
+            }
+        }
     }
     Ok(decoded)
 }

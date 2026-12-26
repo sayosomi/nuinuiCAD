@@ -153,6 +153,10 @@ export type RootOptionalRecordIteration = Omit<ModuleLocalOptionalRecordIteratio
   explicitNoneOrdinals: readonly number[];
 };
 
+/** The selected nominal Record belongs to the loop binder, not a particular local alias. */
+export const recordIterationBinderValueIdFor = (iterationBindingId: string) =>
+  `record-iteration-binder:${encodeIdentityTuple([iterationBindingId])}`;
+
 export const rootIterationRecordAliasValueId = (ownerId: string, aliasStatementId: string) =>
   `root-iteration-record-alias:${encodeIdentityTuple([ownerId, aliasStatementId])}`;
 

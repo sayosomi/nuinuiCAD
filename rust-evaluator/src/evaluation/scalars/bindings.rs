@@ -427,7 +427,7 @@ fn record_field_matches(
     )
 }
 
-fn record_type_identity_matches(
+pub(super) fn record_type_identity_matches(
     type_identity: &str,
     field: &ValidatedScalarProgramRecordFieldIdentity,
 ) -> bool {
@@ -1084,6 +1084,26 @@ impl<'a> ScalarBindingResolver<'a> {
                     return unavailable_binding(current);
                 }
                 ValidatedScalarProgramCollectionValue::Literal(members) => {
+                    if let Some(ValidatedScalarProgramCollectionMember::RecordReference {
+                        type_identity,
+                        target_value_id,
+                    }) = members.get(index as usize)
+                    {
+                        if !record_type_identity_matches(type_identity, field) {
+                            return unavailable_binding(current);
+                        }
+                        return self.resolve_record_field_with_seen(
+                            target_value_id,
+                            RecordFieldLookup {
+                                index: 0.0,
+                                field,
+                                collection_length: Some(1.0),
+                            },
+                            state,
+                            seen,
+                            &current_local_bindings,
+                        );
+                    }
                     let Some(ValidatedScalarProgramCollectionMember::Record {
                         type_identity,
                         fields,
@@ -1566,7 +1586,8 @@ impl<'a> ScalarBindingResolver<'a> {
                     .cloned()
                     .unwrap_or_else(|| self.resolve(binding_id, state))
             }
-            ValidatedScalarProgramCollectionMember::Record { .. } => {
+            ValidatedScalarProgramCollectionMember::Record { .. }
+            | ValidatedScalarProgramCollectionMember::RecordReference { .. } => {
                 return ScalarEvaluation::Error {
                     r#type: element_type.clone(),
                     issue_code: "evaluation-collection-index-unavailable".to_owned(),
