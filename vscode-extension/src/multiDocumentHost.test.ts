@@ -8703,6 +8703,20 @@ export module Helper(x: number) {
     }finally{host.dispose();}
   });
 
+  it("#3176 a partial index caused by a dirty dependency cannot authorize import-only fallback",async()=>{
+    const path="/workspace/patterns/dirty-unused.nui",lib="/workspace/modules/library.nui";
+    const source=["nui 1",'import "../modules/library.nui" as lib',"const NumberValue:number=2","const Read:number=NumberValue+1"].join("\n");
+    mocks.files.set(lib,encoder.encode("nui 1\nexport record P(v:number)"));
+    const doc=documentFor(path,source),dirty=documentFor(lib,"nui 1\nexport record P(",{dirty:true});
+    mocks.textDocuments=[doc,dirty];const host=createVscodeModuleMultiDocumentHost();host.start();
+    try{
+      await vi.waitFor(()=>expect(latestCurrentGraphFor(doc.uri.toString())?.valid).toBe(true));
+      const position=normalizedPositionAt(source,source.indexOf("NumberValue"));
+      expect(await host.prepareRename(doc,position)).toEqual({handled:true,value:undefined});
+      expect(await host.provideRenameEdits(doc,position,"Changed")).toEqual({handled:true,value:undefined});
+    }finally{host.dispose();}
+  });
+
   it("#1636 discards edits when root state changes during dependency verification", async () => {
     const rootPath = "/workspace/patterns/concurrent.nui";
     const libraryPath = "/workspace/modules/library.nui";

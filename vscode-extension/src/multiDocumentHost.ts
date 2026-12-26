@@ -92,6 +92,7 @@ import {
   documentIdFromHost,
   qualifySemanticIdentity,
   savedSourceFingerprintFromHost,
+  sameDocumentSourceSnapshot,
   type DependencySavedSourceSnapshot,
   type DocumentId,
   type DocumentQualifiedSemanticIdentity,
@@ -3953,7 +3954,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     documentId: DocumentId
   ): boolean {
     const rootNode = graph.nodes.get(documentId);
-    if (!rootNode || !graph.valid || index.graph !== graph || graph.rootDocumentId !== documentId) return true;
+    if (!rootNode || !graph.valid || index.graph !== graph || graph.rootDocumentId !== documentId ||
+        index.sourceByDocument.size !== graph.nodes.size || [...graph.nodes].some(([id,node])=>{
+          const source=index.sourceByDocument.get(id);
+          return !source || !sameDocumentSourceSnapshot(source,node.artifact.source);
+        })) return true;
     const cached = this.renameGraphRequirements.get(index);
     if (cached !== undefined) return cached;
     // A valid occurrence index is not necessarily a complete import-usage
@@ -3969,7 +3974,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         // A partial navigation index (e.g. root layout/print constructs)
         // cannot prove a graph rename. The independent authored Graph proof
         // can still prove that every import is unused, so only in that case
-        // the established standalone rename path remains available.
+        // the established standalone rename path remains available. The
+        // exact index source roster above excludes any dirty dependency.
         const unused = new Set(provenUnusedMultiDocumentImports({ graph, ...(index.valid ? { occurrenceIndex: index } : {}) }));
         return rootNode.artifact.imports.some(directive => !unused.has(directive));
       })();
