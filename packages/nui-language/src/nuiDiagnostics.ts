@@ -176,7 +176,16 @@ export const createNuiDiagnosticSourceProjection = (sourceText: string) => {
       return from === null || to === null || to < from ? null : { from, to };
     },
     toDiagnostic: (diagnostic: DslDiagnostic): NuiDiagnostic | null =>
-      projectNuiDiagnostic(source, index, diagnostic)
+      projectNuiDiagnostic(source, index, diagnostic),
+    toOwnedDiagnostic: (diagnostic: DslDiagnostic, sourceRevision: number): NuiDiagnostic | null => {
+      if ((diagnostic.sourceRevision !== undefined && diagnostic.sourceRevision !== sourceRevision) ||
+          (diagnostic.physicalSpan && diagnostic.physicalSpan.sourceRevision !== sourceRevision)) return null;
+      return projectNuiDiagnostic(source, index, {
+        ...diagnostic,
+        relatedInformation: diagnostic.relatedInformation?.filter(related =>
+          related.physicalSpan.sourceRevision === sourceRevision)
+      });
+    }
   };
 };
 

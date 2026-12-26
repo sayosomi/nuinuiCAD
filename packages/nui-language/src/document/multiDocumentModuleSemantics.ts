@@ -25,6 +25,7 @@ import {
   qualifySemanticIdentity,
   qualifySourceLocation,
   sourceIdentityOf,
+  sameDocumentSourceIdentity,
   type DocumentId,
   type DocumentQualifiedSemanticIdentity,
   type DocumentQualifiedSourceLocation
@@ -32,6 +33,7 @@ import {
 import type { MultiDocumentPublicApiEntry } from "./multiDocumentPublicApi";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "../dsl/dslReferenceTokens";
 import { buildSourceLexicalNamespaceIndex, resolveSourceGeneratedPart, resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
+import { createNuiDiagnosticSourceProjection } from "../nuiDiagnostics";
 import type { DslDiagnostic, DslDiagnosticPresentation } from "../dsl/dslTypes";
 import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
@@ -363,6 +365,10 @@ export const analyzeMultiDocumentModuleSemantics = (
   const semanticDiagnostics = [...analysesByDocument.entries()].flatMap(([documentId, analysis]) => {
     const node = graph.nodes.get(documentId);
     if (!node) return [];
+    const source = node.artifact.source;
+    const identity = sourceIdentityOf(source);
+    const sourceRevision = node.artifact.parsed.sourceMap.sourceRevision;
+    const projection = createNuiDiagnosticSourceProjection(source.normalizedSource);
     return analysis.diagnostics
       .filter((diagnostic) => diagnostic.code !== "module-recursion")
       .flatMap((diagnostic): MultiDocumentModuleSemanticDiagnostic[] => {
@@ -378,11 +384,18 @@ export const analyzeMultiDocumentModuleSemantics = (
         }];
       }
       const statement = node.artifact.parsed.statements.find((candidate) => candidate.line === diagnostic.line);
-      const span = diagnostic.physicalSpan;
-      const segments = (statement?.kind === "moduleExportBlock" || diagnostic.code === "geometry-set-public-drawable-unavailable") && span?.sourceRevision === node.artifact.parsed.sourceMap.sourceRevision
-        ? span?.segments : undefined;
-      const location = segments?.length
-        ? qualifySourceLocation(sourceIdentityOf(node.artifact.source), { from: segments[0]!.from, to: segments.at(-1)!.to })
+      const authored = diagnostic.location
+        ? sameDocumentSourceIdentity(diagnostic.location.source, identity) && projection.fromOffsets(diagnostic.location.range)
+          ? diagnostic.location.range : null
+        : (() => {
+            const precise = projection.toOwnedDiagnostic(diagnostic, sourceRevision);
+            return precise ? projection.toOffsets(precise.range) : null;
+          })();
+      // Keep a structural error location for invalid graphs even when no
+      // exact range can be displayed. The Host checks authoredDiagnostic
+      // independently and must not present this fallback as an exact range.
+      const location = authored
+        ? qualifySourceLocation(identity, authored)
         : statement ? sourceLocationForStatement(node, node.artifact.parsed.statements.indexOf(statement)) : null;
       return location
         ? [{

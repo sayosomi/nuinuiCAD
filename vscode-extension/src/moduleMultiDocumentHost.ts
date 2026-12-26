@@ -20,6 +20,7 @@ import type {
 import {
   qualifySourceLocation,
   sourceIdentityOf,
+  sameDocumentSourceIdentity,
   type DocumentId,
   type DocumentQualifiedSourceLocation,
   type DocumentSourceIdentity
@@ -35,10 +36,7 @@ import {
 } from "./multiDocumentHost";
 import { createNuiDiagnosticSourceProjection } from "@nuinuicad/nui-language";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
-import {
-  compilerDiagnosticsFor,
-  type CompilerDiagnostic
-} from "./compilerDiagnostics";
+import type { CompilerDiagnostic } from "./compilerDiagnostics";
 
 const sameStatementIds = (
   left: ReadonlyMap<number, string>,
@@ -268,7 +266,13 @@ const projectDslDiagnostic = (
   sourceIdentity: DocumentSourceIdentity,
   diagnostic: import("@nuinuicad/nui-language").DslDiagnostic
 ): VscodeMultiDocumentDiagnostic | null => {
-  const projected = projection.toDiagnostic(diagnostic);
+  const revision = sourceIdentity.kind === "root-current" ? sourceIdentity.sourceRevision : 0;
+  if (diagnostic.location && !sameDocumentSourceIdentity(diagnostic.location.source, sourceIdentity)) return null;
+  const owned = diagnostic.location ? {
+    ...diagnostic, exactSpanOnly: true as const,
+    physicalSpan: { sourceRevision: revision, segments: [diagnostic.location.range] }
+  } : diagnostic;
+  const projected = projection.toOwnedDiagnostic(owned, revision);
   return projected ? projectCompilerDiagnostic(projection, sourceIdentity, projected) : null;
 };
 
@@ -298,6 +302,14 @@ export const projectVscodeModuleDiagnostics = (
     projections.set(source, projection);
     return projection;
   };
+  const sourceForLocation = (location: DocumentQualifiedSourceLocation) => {
+    const source = graph.nodes.get(location.source.documentId)?.artifact.source;
+    return source && sameDocumentSourceIdentity(sourceIdentityOf(source), location.source) &&
+      projectionFor(source.normalizedSource).fromOffsets(location.range) ? source : null;
+  };
+  const graphAuthoredSummaryKeys = new Set<string>();
+  const summaryKey = (row: {code?: string;message:string;location:DocumentQualifiedSourceLocation}) =>
+    JSON.stringify([row.code,row.message,row.location]);
   const add = (diagnostic: VscodeMultiDocumentDiagnostic | null): void => {
     if (diagnostic) diagnostics.push(diagnostic);
   };
@@ -309,15 +321,16 @@ export const projectVscodeModuleDiagnostics = (
     relatedLocations: readonly DocumentQualifiedSourceLocation[] = [],
     presentation: VscodeMultiDocumentDiagnostic["presentation"] = { key: `diagnostic.${code}` }
   ): void => {
+    if (!sourceForLocation(location)) return;
+    const relatedInformation = relatedLocations.filter(related=>sourceForLocation(related))
+      .map(related=>({message,location:related,presentation}));
     add({
       severity,
       code,
       message,
       presentation,
       location,
-      ...(relatedLocations.length > 0
-        ? { relatedInformation: relatedLocations.map((related) => ({ message, location: related, presentation })) }
-        : {})
+      ...(relatedInformation.length > 0 ? { relatedInformation } : {})
     });
   };
 
@@ -458,6 +471,19 @@ export const projectVscodeModuleDiagnostics = (
         raw?.code === "invalid-source-reference" && raw.presentation?.key === "diagnostic.invalid-source-reference" &&
         raw.presentation.parameters?.reference === "<?>" && physical?.sourceRevision === root.sourceRevision && seg &&
         seg.from >= marker.from && seg.to <= marker.to && seg.to > seg.from) continue;
+    if (raw) {
+      graphAuthoredSummaryKeys.add(summaryKey(diagnostic));
+      const source=sourceForLocation(diagnostic.location);
+      if (!source) continue;
+      const projected=projectDslDiagnostic(projectionFor(source.normalizedSource),sourceIdentityOf(source),raw);
+      if (projected) {
+        // Preserve the aggregate code/severity policy, but never substitute
+        // its structural statement envelope for the author's exact range.
+        add({...projected,severity:"error",code:diagnostic.code,message:diagnostic.message,
+          presentation:diagnostic.presentation??projected.presentation});
+      }
+      continue;
+    }
     addQualified(
       "error",
       diagnostic.code,
@@ -483,30 +509,27 @@ export const projectVscodeModuleDiagnostics = (
   if (diagnosticCompiled && diagnosticCompiled.spans.sourceMap.source === graph.rootSource.normalizedSource &&
       diagnosticCompiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision) {
     const sourceIdentity = sourceIdentityOf(graph.rootSource);
-    const base = compilerDiagnosticsFor(
-      graph.rootSource.normalizedSource,
-      diagnosticCompiled.diagnostics.map(diagnostic => diagnostic === placeholderDiagnostic
+    const base = [
+      ...diagnosticCompiled.diagnostics.map(diagnostic => diagnostic === placeholderDiagnostic
         ? { ...diagnostic, severity: "warning" as const, message: "The geometry reference is a placeholder. Pick in Canvas or enter a reference.",
             presentation: { key: "diagnostic.authoring-geometry-placeholder" } }
         : diagnostic),
-      diagnosticCompiled.bindingIssueDiagnostics ?? []
-    );
-    for (const diagnostic of base) add(projectCompilerDiagnostic(projectionFor(graph.rootSource.normalizedSource), sourceIdentity, diagnostic));
-    if (diagnosticCompiled.moduleRuntimeContext?.graph === graph) {
-      for (const diagnostic of diagnosticCompiled.diagnostics) {
-        const location = diagnostic.location;
-        if (location?.source.kind !== "dependency-saved") continue;
-        const saved = graph.nodes.get(location.source.documentId)?.artifact.source;
-        if (saved?.kind !== "dependency-saved" || saved.savedSourceFingerprint !== location.source.savedSourceFingerprint ||
-            location.range.from < 0 || location.range.to <= location.range.from ||
-            location.range.to > saved.normalizedSource.length) continue;
-        add({
-          severity: diagnostic.severity, message: diagnostic.message, location,
-          ...(diagnostic.code ? { code: diagnostic.code } : {}),
-          ...(diagnostic.presentation ? { presentation: diagnostic.presentation } : {})
-        });
+      ...(diagnosticCompiled.bindingIssueDiagnostics ?? [])
+    ];
+    for (const diagnostic of base) {
+      const location = diagnostic.location;
+      if (!location) {
+        add(projectDslDiagnostic(projectionFor(graph.rootSource.normalizedSource),sourceIdentity,diagnostic));
+        continue;
       }
+      if (location.source.kind === "dependency-saved" && diagnosticCompiled.moduleRuntimeContext?.graph !== graph) continue;
+      const source=sourceForLocation(location);
+      if (!source || graphAuthoredSummaryKeys.has(summaryKey({...diagnostic,location}))) continue;
+      // A document-qualified compiler diagnostic is never reinterpreted as
+      // a root line/column. Its exact owner is the only position authority.
+      add(projectDslDiagnostic(projectionFor(source.normalizedSource),sourceIdentityOf(source),diagnostic));
     }
+
   }
 
   const unique = new Map<string, VscodeMultiDocumentDiagnostic>();

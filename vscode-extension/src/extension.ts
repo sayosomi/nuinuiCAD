@@ -59,7 +59,7 @@ import {
   outputPreviewSourceDiagnosticIdentityMatchesFor
 } from "../../src/vscode/outputPreviewDiagnostics";
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
-import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor, usesLocalModuleGraphForGeometryConstConversion, type DslDiagnostic } from "@nuinuicad/nui-language";
+import { createNuiDiagnosticSourceProjection, analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor, usesLocalModuleGraphForGeometryConstConversion, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, NormalizedSourceRange, SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
 import { canvasDraftSourceDefinitionTarget } from "./canvasDraftSourceDefinition";
@@ -2127,28 +2127,31 @@ export const activate = (
   const toVscodeMultiDocumentDiagnostic = (
     root: { document: vscode.TextDocument; normalizedSource: string },
     snapshot: VscodeMultiDocumentDiagnosticSnapshot,
-    diagnostic: VscodeMultiDocumentDiagnostic
+    diagnostic: VscodeMultiDocumentDiagnostic,
+    positionProjectionFor: (source: string) => ReturnType<typeof createNuiDiagnosticSourceProjection>
   ): { key: string; diagnostic: vscode.Diagnostic } | null => {
     const projectionFor = (location: DocumentQualifiedSourceLocation) => {
       const source = sourceSnapshotFor(snapshot, location);
       if (!source) return null;
+      const range=positionProjectionFor(source.normalizedSource).fromOffsets(location.range);
+      if (!range) return null;
       // diagnosticsStateFor(root) proves the open owner. A root-current
       // location must never fall back to the graph's canonical URI.
       if (source.kind === "root-current") {
         return source.documentId === snapshot.graph.rootDocumentId &&
           source.normalizedSource === root.normalizedSource && root.document.version === snapshot.documentVersion
-          ? { source, document: root.document }
+          ? { source, document: root.document, range }
           : null;
       }
       const document = targetDocumentFor(String(source.documentId));
       if (!currentDiagnosticSourceFor(snapshot, source, document)) return null;
-      return { source, document };
+      return { source, document, range };
     };
     const projection = projectionFor(diagnostic.location);
     if (!projection) return null;
-    const { source, document } = projection;
+    const { source, document, range } = projection;
     const result = new vscode.Diagnostic(
-      normalizedRangeFor(source.normalizedSource, diagnostic.location.range),
+      toVscodeDiagnosticRange(range),
       diagnosticMessageFor(diagnostic, extensionDisplayLanguage()),
       diagnostic.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
     );
@@ -2158,10 +2161,10 @@ export const activate = (
       result.relatedInformation = diagnostic.relatedInformation.flatMap((related) => {
         const projection = projectionFor(related.location);
         if (!projection) return [];
-        const { source, document } = projection;
+        const { source, document, range } = projection;
         const uri = document?.uri ?? vscode.Uri.parse(String(source.documentId));
         return [new vscode.DiagnosticRelatedInformation(
-          new vscode.Location(uri, normalizedRangeFor(source.normalizedSource, related.location.range)),
+          new vscode.Location(uri, toVscodeDiagnosticRange(range)),
           diagnosticRelatedTextFor(related, extensionDisplayLanguage())
         )];
       });
@@ -2558,9 +2561,17 @@ export const activate = (
       const targetKeys = new Set(rows.map(row => String(row.location.source.documentId)));
       for (const id of targetKeys) automaticKeys.add(id);
       if (rows.length) nextAutomatic = { document, snapshot: capturedState.snapshot, rows, targetKeys };
+      const positionProjections=new Map<string,ReturnType<typeof createNuiDiagnosticSourceProjection>>();
+      const positionProjectionFor=(source:string)=>{
+        const cached=positionProjections.get(source);
+        if(cached)return cached;
+        const projection=createNuiDiagnosticSourceProjection(source);
+        positionProjections.set(source,projection);
+        return projection;
+      };
       for (const diagnostic of capturedState.snapshot.diagnostics) {
         if (diagnostic.code === "unused-import") continue;
-        const projected = toVscodeMultiDocumentDiagnostic(root, capturedState.snapshot, diagnostic);
+        const projected = toVscodeMultiDocumentDiagnostic(root, capturedState.snapshot, diagnostic, positionProjectionFor);
         if (!projected) continue;
         const bucket = projectedByUri.get(projected.key) ?? [];
         bucket.push(projected.diagnostic);

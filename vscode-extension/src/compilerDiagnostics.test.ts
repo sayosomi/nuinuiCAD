@@ -308,4 +308,17 @@ describe("#2994 shared diagnostic position projection",()=>{
     expect(main?.relatedInformation).toHaveLength(1);
     expect(projection.toDiagnostic(diagnostic({exactSpanOnly:true,line:1,column:1,physicalSpan:{sourceRevision:5,segments:[{from:99,to:100}]}}))).toBeNull();
   });
+  it("rejects stale exact main ranges and keeps only related spans from the current revision",()=>{
+    const projection=createNuiDiagnosticSourceProjection("😀ab\n");
+    expect(projection.toOwnedDiagnostic(diagnostic({sourceRevision:3,line:1,column:1}),4)).toBeNull();
+    expect(projection.toOwnedDiagnostic(diagnostic({exactSpanOnly:true,physicalSpan:{sourceRevision:3,segments:[{from:2,to:3}]}}),4)).toBeNull();
+    const row=projection.toOwnedDiagnostic(diagnostic({
+      sourceRevision:4,exactSpanOnly:true,physicalSpan:{sourceRevision:4,segments:[{from:2,to:3}]},
+      relatedInformation:[
+        {message:"stale",physicalSpan:{sourceRevision:3,segments:[{from:0,to:2}]}},
+        {message:"current",physicalSpan:{sourceRevision:4,segments:[{from:3,to:4}]}}
+      ]
+    }),4);
+    expect(row?.relatedInformation).toEqual([{message:"current",range:{start:{line:0,character:3},end:{line:0,character:4}}}]);
+  });
 });

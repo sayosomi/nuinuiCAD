@@ -941,10 +941,21 @@ describe("VS Code production document lifecycle", () => {
           expect(savedDiagnostic).toMatchObject({severity:"error",location:{
             source:expect.objectContaining({documentId:`file://${ownerPath}`,kind:"dependency-saved"})
           }});
-          // The saved Graph summary currently carries statement-wide ranges
-          // (#2994); the author-side Source diagnostic below must be exact.
-          expect(savedDiagnostic!.location.range.from).toBeLessThanOrEqual(at);
-          expect(savedDiagnostic!.location.range.to).toBeGreaterThanOrEqual(at+3);
+          // #2994: the unopened saved document and the author-side Source
+          // both must retain the same precise range and related declaration.
+          expect(savedDiagnostic!.location.range).toEqual({from:at,to:at+3});
+          expect(savedDiagnostic!.relatedInformation).toEqual([expect.objectContaining({
+            location:{source:expect.objectContaining({kind:"dependency-saved",documentId:`file://${ownerPath}`}),
+              range:{from:declaration,to:declaration+1}}
+          })]);
+          const projected=collection.entries.get(`file://${ownerPath}`) as readonly vscode.Diagnostic[]|undefined;
+          const savedIssue=projected?.find(row=>row.code==="module-semantic-invalid");
+          expect(savedIssue?.range).toEqual({start:owner.positionAt(at),end:owner.positionAt(at+3)});
+          expect(savedIssue?.relatedInformation).toHaveLength(1);
+          expect(savedIssue?.relatedInformation?.[0]?.location.uri.toString()).toBe(owner.uri.toString());
+          expect(savedIssue?.relatedInformation?.[0]?.location.range).toEqual({start:owner.positionAt(declaration),end:owner.positionAt(declaration+1)});
+          const callerIssues=collection.entries.get(rootDoc.uri.toString()) as readonly vscode.Diagnostic[]|undefined;
+          expect(callerIssues?.some(row=>row.code==="module-semantic-invalid"||row.code==="module-geometry-reference-in-default")).toBeFalsy();
         });
         mocks.textDocuments=[rootDoc,owner];emitDocumentOpen(owner);
       }
@@ -971,6 +982,41 @@ describe("VS Code production document lifecycle", () => {
         }
       });
       expect(owner.getText()).toBe(valid);
+    }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
+  });
+
+  it("#2994 keeps identical saved diagnostics in their own URIs and UTF-16 positions",async()=>{
+    const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2994-two-saved-"));
+    const root=join(folder,"root.nui"),one=join(folder,"one.nui"),two=join(folder,"two.nui");
+    const source=["nui 1","export module Pattern() {","  point 日本=coordinate(x:1,y:2)",
+      "  module Read(X:number=/*😀*/ 日本#x) {","    point Out=coordinate(x:X,y:0)","  }","  instance Child=Read()","}"].join("\n");
+    const rootText=["nui 1",'import "./one.nui" as one','import "./two.nui" as two',
+      "point 日本=coordinate(x:99,y:99)","instance One=one::Pattern()","instance Two=two::Pattern()"].join("\n");
+    await writeFile(root,rootText);await writeFile(one,source.replace(/\n/g,"\r\n"));await writeFile(two,source);
+    const rootDoc=documentFor(root,`file://${root}`,rootText);rootDoc.languageId="nui";
+    const context=setupAuthoredNativeGraph(editorFor(rootDoc),rootDoc);
+    try{
+      const host=activeVscodeMultiDocumentHost()!;
+      const collection=mocks.diagnosticCollections.find(({name})=>name==="nuinuiCAD")!;
+      const at=source.indexOf("日本#x"),declaration=source.indexOf("point 日本")+6;
+      const diagnosticKey="diagnostic.module-geometry-reference-in-default";
+      await vi.waitFor(()=>{
+        const state=host.diagnosticsStateFor(rootDoc as unknown as vscode.TextDocument);
+        if(state.status!=="current"||state.owner!=="multi-document")throw Error("Waiting for the two saved diagnostic owners");
+        const diagnostics=state.snapshot.diagnostics.filter(row=>row.presentation?.key===diagnosticKey);
+        expect(diagnostics).toHaveLength(2);
+        for(const file of [one,two]){
+          const uri=`file://${file}`;
+          const actual=diagnostics.find(row=>String(row.location.source.documentId)===uri);
+          expect(actual?.location).toMatchObject({source:{kind:"dependency-saved",documentId:uri},range:{from:at,to:at+4}});
+          expect(actual?.relatedInformation).toEqual([expect.objectContaining({location:{source:expect.objectContaining({kind:"dependency-saved",documentId:uri}),range:{from:declaration,to:declaration+2}}})]);
+          const shown=(collection.entries.get(uri) as readonly vscode.Diagnostic[]|undefined)?.find(row=>row.code==="module-semantic-invalid");
+          // 23 ASCII units before the comment, 6 UTF-16 units in /*😀*/, one space.
+          expect(shown?.range).toMatchObject({start:{line:3,character:30},end:{line:3,character:34}});
+          expect(shown?.relatedInformation?.[0]?.location.uri.toString()).toBe(uri);
+          expect(shown?.relatedInformation?.[0]?.location.range).toMatchObject({start:{line:2,character:8},end:{line:2,character:10}});
+        }
+      });
     }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
   });
 
