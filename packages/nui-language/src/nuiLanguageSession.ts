@@ -87,9 +87,9 @@ import type { LastGoodDslDocument } from "./document/canonicalDocument";
 import {
   nuiDiagnosticsForState,
   toNuiDiagnostic,
-  type NuiDiagnostic,
-  type NuiDiagnosticRange
+  type NuiDiagnostic
 } from "./nuiDiagnostics";
+import { sameNuiDiagnosticFingerprint, type NuiDiagnosticFingerprint } from "./nuiDiagnosticFingerprint";
 import { registerNuiLanguageSessionDocument } from "./internal/nuiLanguageSessionDocument";
 
 const normalizedSourceFor = (sourceText: string): string => sourceText.replace(/\r\n/g, "\n");
@@ -108,11 +108,7 @@ export type NuiSourceValueStepResult = {
   backward: DslSourceValueStepPlan | null;
 };
 
-export type NuiQuickFixInput = {
-  source: "nuinuiCAD";
-  code: string;
-  range: NuiDiagnosticRange;
-};
+export type NuiQuickFixInput = NuiDiagnosticFingerprint;
 
 export type NuiQuickFixDiagnosticFingerprint = NuiQuickFixInput;
 
@@ -146,6 +142,17 @@ export type NuiQuickFixPlan =
       edit: NuiQuickFixEdit;
     };
 
+/** Canonical native Quick Fix routes. Core dispatch and host coverage share
+ * this registry so a new diagnostic under an existing plan cannot disappear. */
+export const nuiNativeQuickFixPlanKinds={
+  [MISSING_DECLARED_TYPE_CODE]:"typed-variable",
+  "invalid-choice-literal":"typed-variable",
+  [CONSTRUCTION_CATEGORY_MISMATCH_CODE]:"construction-category"
+} as const satisfies Record<string,Exclude<NuiQuickFixPlan["kind"],"typo-suggestion">>;
+export type NuiNativeQuickFixDiagnosticCode=keyof typeof nuiNativeQuickFixPlanKinds;
+export const nuiNativeQuickFixDiagnosticCodes=Object.keys(nuiNativeQuickFixPlanKinds) as NuiNativeQuickFixDiagnosticCode[];
+export const isNuiNativeQuickFixDiagnosticCode=(code:string):code is NuiNativeQuickFixDiagnosticCode=>Object.hasOwn(nuiNativeQuickFixPlanKinds,code);
+
 type CurrentSemantic = DslCompletionSemanticSnapshot & {
   sourceText: string;
   compiled: CompiledDslDocument;
@@ -165,21 +172,6 @@ const exactSourceFor = (sourceText: string, sourceRevision: number): SourceSnaps
   normalizedSource: normalizedSourceFor(sourceText),
   sourceRevision
 });
-
-const samePosition = (
-  left: { line: number; character: number },
-  right: { line: number; character: number }
-): boolean => left.line === right.line && left.character === right.character;
-
-const sameRange = (
-  left: NuiDiagnosticRange,
-  right: NuiDiagnosticRange
-): boolean => samePosition(left.start, right.start) && samePosition(left.end, right.end);
-
-const sameFingerprint = (
-  left: NuiQuickFixInput,
-  right: NuiDiagnostic
-): boolean => right.source === left.source && right.code === left.code && sameRange(left.range, right.range);
 
 const dslDiagnosticsFor = (compiled: CompiledDslDocument): readonly DslDiagnostic[] => [
   ...compiled.diagnostics,
@@ -550,12 +542,12 @@ export class NuiLanguageSession {
     if (!semantic) return [];
 
     const projectedDiagnostics = this.diagnostics();
-    const target = projectedDiagnostics.find((diagnostic) => sameFingerprint(input, diagnostic));
+    const target = projectedDiagnostics.find((diagnostic) => sameNuiDiagnosticFingerprint(input, diagnostic));
     if (!target) return [];
 
     const rawDiagnostic = dslDiagnosticsFor(semantic.compiled).find((diagnostic) => {
       const projected = toNuiDiagnostic(rawSourceText, diagnostic);
-      return projected ? sameFingerprint(input, projected) : false;
+      return projected ? sameNuiDiagnosticFingerprint(input, projected) : false;
     });
     if (!rawDiagnostic) return [];
 
@@ -581,7 +573,8 @@ export class NuiLanguageSession {
       }
     }
 
-    if (rawDiagnostic.code === MISSING_DECLARED_TYPE_CODE || rawDiagnostic.code === "invalid-choice-literal") {
+    const nativeKind=rawDiagnostic.code&&isNuiNativeQuickFixDiagnosticCode(rawDiagnostic.code)?nuiNativeQuickFixPlanKinds[rawDiagnostic.code]:null;
+    if (nativeKind === "typed-variable") {
       const descriptorsByDiagnostic = typedVariableQuickFixes(
         semantic.sourceText,
         semantic.compiled.statements,
@@ -589,7 +582,7 @@ export class NuiLanguageSession {
       );
       for (const [index, diagnostic] of semantic.compiled.diagnostics.entries()) {
         const projected = toNuiDiagnostic(rawSourceText, diagnostic);
-        if (!projected || !sameFingerprint(input, projected)) continue;
+        if (!projected || !sameNuiDiagnosticFingerprint(input, projected)) continue;
         for (const descriptor of descriptorsByDiagnostic[index] ?? []) {
           plans.push({
             kind: "typed-variable",
@@ -602,7 +595,7 @@ export class NuiLanguageSession {
       }
     }
 
-    if (rawDiagnostic.code === CONSTRUCTION_CATEGORY_MISMATCH_CODE) {
+    if (nativeKind === "construction-category") {
       const categoryPlans = queryDslConstructionCategoryQuickFixes({
         source,
         diagnostic: rawDiagnostic,

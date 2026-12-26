@@ -324,7 +324,7 @@ describe("VS Code typo Quick Fix provider", () => {
   });
 });
 
-it.each(["edited", "closed/reopened", "different session", "new search"] as const)(
+it.each(["edited", "closed/reopened", "different session", "new search", "different compilation", "changed candidate identity"] as const)(
   "rejects an old picker result after %s", async (change) => {
     const source = "nui 1\nconst width: number = 10\nconst result: number = widht";
     const doc = documentFor(source);
@@ -346,7 +346,13 @@ it.each(["edited", "closed/reopened", "different session", "new search"] as cons
     if (change === "edited") doc.setSourceText(source.replace("10", "11"));
     else if (change === "closed/reopened") mocks.textDocuments[0] = documentFor(source);
     else if (change === "different session") session = createLanguageAnalysisSession(source);
-    else {
+    else if(change==="different compilation"){
+      vi.spyOn(session,"quickFixCompilationIdentity").mockReturnValue({} as ReturnType<typeof session.quickFixCompilationIdentity>);
+    }else if(change==="changed candidate identity"){
+      const currentPlans=session.quickFixes.bind(session);
+      vi.spyOn(session,"quickFixes").mockImplementation(input=>currentPlans(input).map(plan=>
+        plan.kind==="typo-suggestion"?{...plan,candidate:{...plan.candidate,identity:"different-owner"}}:plan));
+    }else {
       mocks.showQuickPick.mockResolvedValueOnce(undefined);
       await apply(payload);
       expect(mocks.showQuickPick).toHaveBeenCalledTimes(2);

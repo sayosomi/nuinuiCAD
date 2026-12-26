@@ -79,6 +79,7 @@ export * from "./scalars/scalarProgram";
 export * from "./scalars/rangeValues";
 export { moduleRecordCollectionBinderFieldIdForPath } from "./scalars/moduleScalarRuntime";
 export * from "./nuiDiagnostics";
+export * from "./nuiDiagnosticFingerprint";
 export * from "./nuiLanguageSession";
 export * from "./dsl/bindingCatalogAdapter";
 export * from "./dsl/dslActivity";
