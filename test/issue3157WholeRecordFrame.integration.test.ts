@@ -250,16 +250,24 @@ describe("#3157 canonical whole-record iteration frames",()=>{
     const good=evaluateElementsReferencePayload(f.elements,opts);
     expect(good.errors).toEqual([]);expect(good.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Mark")?[g.x]:[])).toEqual([42,42]);
     const invalidOptions=[
+      {...opts,scalarProgram:{...graph,collectionValues:[{kind:"none" as const,valueId:frame.memberValueIds[0]!},...graph.collectionValues!]}},
+      {...opts,scalarProgram:{...graph,collectionValues:[{...source,members:[...source.members].reverse()},...graph.collectionValues!]}},
       {...opts,scalarProgram:{...graph,collectionValues:graph.collectionValues!.map(n=>n.valueId===frame.memberValueIds[0]?{kind:"alias" as const,valueId:n.valueId,targetValueId:frame.memberValueIds[1]!}:n)}},
       {...opts,bindingVersions:{...opts.bindingVersions!,recordIterationSourceAuthority:[...authorities,{...authorities[0]!,ownerElementId:"foreign"}]}},
       {...opts,bindingVersions:{...opts.bindingVersions!,recordIterationSourceAuthority:[...authorities,authorities[0]!]}},
       {...opts,scalarProgram:{...graph,collectionValues:graph.collectionValues!.map(n=>n===source?{...source,members:[...source.members].reverse()}:n)}}
     ];
     for(const changed of invalidOptions){
-      await expect(rust.evaluate(f.elements,changed)).rejects.toThrow(/Record iteration frame/);
+      await expect(rust.evaluate(f.elements,changed)).rejects.toThrow(/Record iteration frame|collection valueId must be unique/);
       const ts=evaluateElementsReferencePayload(f.elements,changed);
       expect(ts.errors.length).toBeGreaterThan(0);expect(ts.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
     }
+    const missing=f.elements.map(e=>{if(e.id!==loop.id)return e;const copy={...loop};delete copy.recordIterationFrame;return copy;});
+    const missingAuthority={...opts,bindingVersions:{...opts.bindingVersions!,recordIterationSourceAuthority:[]}};
+    await expect(rust.evaluate(missing,missingAuthority)).rejects.toThrow(/Record iteration frame/);
+    const invalid=evaluateElementsReferencePayload(missing,missingAuthority);
+    expect(invalid.errors.length).toBeGreaterThan(0);
+    expect(invalid.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
   });
 
 });

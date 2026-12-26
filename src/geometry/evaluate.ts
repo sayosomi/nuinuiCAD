@@ -98,7 +98,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, createRecordIterationMemberSourceResolver, recordIterationSourceAuthorityFor, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, createRecordIterationSourceIndex, createRecordIterationMemberSourceResolver, recordIterationSourceAuthorityFor, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -493,6 +493,7 @@ export const evaluateElements = (
   // unused bindings, empty arrays, disabled branches, or the evaluation limit.
   const recordFrameAuthorityByOwner=new Map<string,NonNullable<NonNullable<typeof options.bindingVersions>["recordIterationSourceAuthority"]>[number]>();
   const validatedRecordFrames=new Map<string,RecordIterationFrameReceipt>();
+  const requiredRecordFrameOwners=new Set<string>();
   const invalidRecordFrameOwners=new Set<string>();
   let foreignRecordAuthority=false;
   for(const authority of options.bindingVersions?.recordIterationSourceAuthority??[]){
@@ -501,22 +502,25 @@ export const evaluateElements = (
     if(foreign||recordFrameAuthorityByOwner.has(authority.ownerElementId))invalidRecordFrameOwners.add(authority.ownerElementId);
     recordFrameAuthorityByOwner.set(authority.ownerElementId,authority);
   }
-  if(recordFrameAuthorityByOwner.size||elements.some(element=>element.type==="forGroup"&&element.recordIterationFrame)){
+  if(recordFrameAuthorityByOwner.size||elements.some(element=>element.type==="forGroup"&&(element.recordIterationFrame||element.iterationElementValueType?.kind==="record"||element.iterationElementValueType?.kind==="optional"&&element.iterationElementValueType.valueType.kind==="record"))){
     const values=options.scalarProgram?.collectionValues??[];
+    const sourceIndex=createRecordIterationSourceIndex(values);
     const resolveRecordFrame=createRecordIterationFrameResolver(values);
     const resolveMemberSources=createRecordIterationMemberSourceResolver(values);
     for(const element of elements){
       if(element.type!=="forGroup")continue;
       const authority=recordFrameAuthorityByOwner.get(element.id),receipt=element.recordIterationFrame;
-      if(!authority&&!receipt)continue;
       const type=element.iterationElementValueType;
       const nominal=type?.kind==="optional"?type.valueType:type;
       const owner=options.forGroupMutationOwnerByElementId?.get(element.id)??options.moduleForGroupExecutionOwnerByElementId?.get(element.id);
       const bindingId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
-      const derived=receipt&&element.iterationSourceValueId&&element.iterationSource&&element.iterationSourceOrder!==undefined&&nominal?.kind==="record"&&nominal.identity&&!element.iterationRecordProjection?.optionalMemberValueIds
+      const derived=element.iterationSourceValueId&&element.iterationSource&&element.iterationSourceOrder!==undefined&&nominal?.kind==="record"&&nominal.identity&&!element.iterationRecordProjection?.optionalMemberValueIds
         ?resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,bindingId,nominal.identity,!!element.iterationRecordProjection,type?.kind==="optional")
         :null;
-      if(derived&&authority&&!invalidRecordFrameOwners.has(element.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(element.id,element.iterationSource!,derived,resolveMemberSources(derived.memberValueIds)))&&JSON.stringify(derived)===JSON.stringify(receipt)){
+      const required=!!authority||!!receipt||!!derived||!!(element.iterationSourceValueId&&nominal?.kind==="record"&&nominal.identity&&(sourceIndex.duplicate||sourceIndex.requiresFrame(element.iterationSourceValueId,nominal.identity)));
+      if(!required)continue;
+      requiredRecordFrameOwners.add(element.id);
+      if(derived&&authority&&receipt&&!sourceIndex.duplicate&&!invalidRecordFrameOwners.has(element.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(element.id,element.iterationSource!,derived,resolveMemberSources(derived.memberValueIds)))&&JSON.stringify(derived)===JSON.stringify(receipt)){
         validatedRecordFrames.set(element.id,derived);
       }else invalidRecordFrameOwners.add(element.id);
     }
@@ -3289,7 +3293,7 @@ export const evaluateElements = (
           ? collections?.find(candidate => candidate.valueId === moduleRecordValueId)
           : collection;
         const frameOwnerId=(sourceElement??forGroupElement).id;
-        const requiresCanonicalFrame=recordFrameAuthorityByOwner.has(frameOwnerId)||!!forGroupElement.recordIterationFrame;
+        const requiresCanonicalFrame=requiredRecordFrameOwners.has(frameOwnerId)||!!forGroupElement.recordIterationFrame;
         if(requiresCanonicalFrame){
           const derived=validatedRecordFrames.get(frameOwnerId);
           if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId)&&derived&&derived.memberValueIds.length===length)actualRecordFrame=derived;
