@@ -10023,7 +10023,7 @@ it.each(["source","right","left","start","end","line","point","saved","endpoint"
   }
 }));
 
-it.each(["occurrence","collection","record","extract","endpoint","outside","dynamic","collection-outside","collection-dynamic"] as const)(
+it.each(["occurrence","collection","record","extract","endpoint","outside","dynamic","collection-outside","collection-dynamic","consumer-collection","consumer-carry","consumer-both"] as const)(
   "#3027 registered existing static input composition (%s)",withRegisteredHostProof(async mode=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3027-composed-"));
   const path=join(folder,"pattern.nui"),library=join(folder,"library.nui");
@@ -10035,11 +10035,15 @@ it.each(["occurrence","collection","record","extract","endpoint","outside","dyna
   const form=mode==="extract"?"extract Work(source: "+token+",parts:[Edge:start..end])":
     mode==="endpoint"?"transformCopy Work(startPoint: "+token+",parts:[Edge:L])":
     "transformCopy Work(startPoint:A,parts:[Edge: "+token+"])";
+  const consumer=mode==="consumer-collection"?"for j in Ns {":mode==="consumer-carry"?"for j in range(min:0,max:1,step:1) carry Prev:point=A {":
+    mode==="consumer-both"?"for j in Ns carry Prev:point=A {":null;
   const source=["nui 1",'import "./library.nui" as lib',"record R(l:line)","namespace G {",
     "point A=coordinate(x:0,y:0)","instance I=lib::Producer()","line L=from(source: I.Edge)",
     "const Lines:line[]=[L]","const Rec:R=R(l:L)","const idx:number=0",
-    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:(i*10,0),end:(i*10+5,0))","}",
-    form,"}"].join("\n");
+    "for i in range(min:0,max:1,step:1) {","line Mark=segment(start:(i*10,0),end:(i*10+5+i,0))","}",
+    ...(mode==="consumer-collection"||mode==="consumer-both"?["const Ns:number[]=[0,1]"]:[]),
+    ...(consumer?[consumer]:[]),form,...(mode==="consumer-carry"||mode==="consumer-both"?["next Prev=A"]:[]),
+    ...(consumer?["}"]:[]),"}"].join("\n");
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
   let context:ReturnType<typeof setup>|undefined;
   try{
@@ -10059,16 +10063,22 @@ it.each(["occurrence","collection","record","extract","endpoint","outside","dyna
       return compiled;
     };
     const original=await capture(source);
-    const observe=async(compiled:LastGoodDslDocument)=>{
+    const observe=async(compiled:LastGoodDslDocument,ordinal=1)=>{
       const elements=compiled.document.elements;
       const prepared=prepareRustEvaluation(elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
       expect(prepared.rustEligible).toBe(true);
       const result=await evaluatePreparedRust(prepared,rust.evaluateInput);
       expect(result.errors).toEqual([]);
-      const edge=elements.find(row=>row.name==="Edge")!;
-      const geometry=result.computedGeometry.get(edge.id);
-      expect(geometry).toBeDefined();
       const member=compiled.statements.findIndex(s=>s.kind==="element"&&s.name==="Edge"&&s.extractPart);
+      const templateId=compiled.statementMap!.elementIdByStatementIndex.get(member);
+      const edge=elements.find(row=>row.id===templateId)!;
+      expect(edge).toMatchObject({name:"Edge",type:"materializedPath"});
+      const rows=result.forGroupGeneratedRows?.filter(row=>row.templateElementId===edge.id)??[];
+      const geometry=consumer?rows.map(row=>result.computedGeometry.get(row.generatedElementId)):result.computedGeometry.get(edge.id);
+      if(consumer){
+        expect(rows).toHaveLength(2);
+        expect(geometry).toEqual([expect.objectContaining({kind:"offsetLine"}),expect.objectContaining({kind:"offsetLine"})]);
+      }else expect(geometry).toBeDefined();
       const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis!;
       const construction=analysis.geometryValuesByStatementIndex.get(member)?.construction;
       const reference=construction?.kind==="extractInterval"?construction.source:construction?.kind==="transformCopy"?
@@ -10077,11 +10087,11 @@ it.each(["occurrence","collection","record","extract","endpoint","outside","dyna
       if(mode==="record")expect(target).toMatchObject({kind:"recordFieldValue",fieldName:"l"});
       else if(mode==="collection"||mode==="extract")expect(target).toMatchObject({kind:"collectionIndex",index:{ast:{kind:"numberLiteral",value:0}}});
       else{
-        expect(target).toMatchObject({kind:"forGroupOccurrence",index:{ast:{kind:"numberLiteral",value:1}},...mode==="endpoint"?{pointKey:"end"}:{}});
+        expect(target).toMatchObject({kind:"forGroupOccurrence",index:{ast:{kind:"numberLiteral",value:ordinal}},...mode==="endpoint"?{pointKey:"end"}:{}});
         const mark=elements.find(row=>row.name==="Mark")!;
         const rows=result.forGroupGeneratedRows!.filter(row=>row.templateElementId===mark.id);
         expect(rows).toHaveLength(2);
-        expect(result.computedGeometry.get(rows[1]!.generatedElementId)).toMatchObject({start:{x:10,y:0},end:{x:15,y:0}});
+        expect(result.computedGeometry.get(rows[1]!.generatedElementId)).toMatchObject({start:{x:10,y:0},end:{x:16,y:0}});
       }
       return geometry;
     };
@@ -10101,6 +10111,13 @@ it.each(["occurrence","collection","record","extract","endpoint","outside","dyna
       const pasted=source.slice(0,start)+full+source.slice(start+token.length);
       doc.setSourceText(pasted);doc.version++;emitDocumentChange(doc,1);
       expect(await observe(await capture(pasted))).toEqual(before);
+      if(mode==="occurrence"){
+        // Wrong occurrence is a different physical generated result, even
+        // though both rows have the same authored name.
+        const wrong=pasted.replace(full,"::G::Mark[0]");
+        doc.setSourceText(wrong);doc.version++;emitDocumentChange(doc,1);
+        expect(await observe(await capture(wrong),0)).not.toEqual(before);
+      }
     }
     expect(await readFile(path,"utf8")).toBe(source);
   }finally{

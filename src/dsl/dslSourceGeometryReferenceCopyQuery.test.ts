@@ -1110,6 +1110,36 @@ it.each([
   }
 });
 
+it.each(["if (A#x == 0) {","for j in Ns {","for j in range(min:0,max:1,step:1) carry Prev:point=A {",
+  "for j in Ns carry Prev:point=A {"].flatMap(header=>[
+  "transformCopy Work(startPoint:A,parts:[Edge: $])","extract Work(source: $,parts:[Edge:start..end])",
+  "transformCopy Work(startPoint: $#end,parts:[Edge:L])"
+].map(form=>({header,form}))))("#3027 completed static provider input composes within an independent caller $header $form",({header,form})=>{
+  const token="Mark[1]";
+  const compile=(spelling:string)=>view([...generatedInputCompositionPrefix,
+    ...(header.startsWith("for j in Ns")?["const Ns:number[]=[0,1]"]:[]),header,
+    form.replace("$",spelling),...(header.includes(" carry ")?["next Prev=A"]:[]),"}","}"]);
+  const original=compile(token);
+  expect(original.compiled.diagnostics).toEqual([]);
+  const choices=original.at(token,1);
+  const endpoint=form.includes("$#end");
+  expect(choices.map(choice=>choice.text)).toEqual(endpoint?["::G::Mark[1]#end","G::Mark[1]#end","Mark[1]#end","::G::Mark[1]"]:
+    ["::G::Mark[1]","G::Mark[1]","Mark[1]"]);
+  for(const choice of choices.filter(choice=>choice.kind!=="whole")){
+    const copied=compile(endpoint?choice.text.slice(0,-4):choice.text);
+    expect(copied.compiled.diagnostics).toEqual([]);
+    const index=copied.compiled.statements.findIndex(row=>row.kind==="element"&&row.name==="Edge"&&row.extractPart);
+    const analysis=copied.compiled.moduleSemanticAnalysis??copied.compiled.sourceSemanticAnalysis!;
+    const construction=analysis.geometryValuesByStatementIndex.get(index)?.construction;
+    const target=construction?.kind==="extractInterval"?construction.source.target:construction?.kind==="transformCopy"?
+      endpoint?construction.startPoint.target:construction.source.target:null;
+    expect(target).toMatchObject({kind:"forGroupOccurrence",statementIndex:copied.compiled.statements.findIndex(row=>row.name==="Mark"),
+      index:{ast:{kind:"numberLiteral",value:1}},...(endpoint?{pointKey:"end"}:{})});
+  }
+  const invalid=compile("Mark[2]");
+  expect(invalid.at("Mark[2]",1)).toEqual([]);
+});
+
 it.each(["Mark[2]","Mark[idx]","Mark[0+1]","Mark[(1)]","Lines[1]","Lines[idx]","Lines[0+0]","Lines","Mark"])(
   "#3027 existing static proof still refuses unproved %s",token=>{
     const initial=view([...generatedInputCompositionPrefix,"transformCopy Work(startPoint:A,parts:[Edge: "+token+"])","}"]);
