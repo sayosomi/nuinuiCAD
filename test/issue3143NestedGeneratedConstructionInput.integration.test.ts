@@ -74,7 +74,7 @@ describe("#3143 nested generated construction input as an occurrence index",()=>
  },60000);
  it.each(["Root","Example","Module"])("unknown input is rejected in nested ordinal %s",async(scope)=>{
   const source=wrap(scope,sourceBody("Mark[Mark[1]#input#unknown-10]#y",0));
-  expect(()=>fixtureFromSource(source,true,true)).toThrow(/construction-input-unknown|numeric-binding-unresolved|module-unknown-geometry-property/);
+  expect(()=>fixtureFromSource(source,true,true)).toThrow(/construction-input-unknown/);
  });
  it.each(["Root","Example","Module"])("qualified independent namespaces with same template names %s",async(scope)=>{
   const body=["namespace A {"," for i in range(min:0,max:3,step:1) {","  point Mark=coordinate(x:0,y:i+10)"," }","}","namespace B {"," for i in range(min:0,max:3,step:1) {","  point Mark=coordinate(x:0,y:i+20)"," }","}","point First=coordinate(x:0,y:A::Mark[A::Mark[1]#input#y-10]#y)","point Second=coordinate(x:0,y:B::Mark[B::Mark[2]#input#y-20]#y)"];
@@ -90,7 +90,7 @@ describe("#3143 nested generated construction input as an occurrence index",()=>
  });
  for(const scope of ["Root","Example","Module"])for(const [arg,code] of [["distance","construction-input-omitted"],["enabled","construction-input-unsupported"]] as const)it(`${scope}: ${code} in nested ordinal`,()=>{
   const body=["line Guide=segment(start:(0,0),end:(100,0))","for i in range(min:0,max:2,step:1) {"," point Mark=onLine(from:Guide#end,ratio:0.5)","}",`point Result=coordinate(x:0,y:Mark[Mark[1]#input#${arg}]#y)`];
-  expect(()=>fixtureFromSource(wrap(scope,body),true,true)).toThrow(new RegExp(code+"|numeric-binding-unresolved|module-unknown-geometry-property"));
+  expect(()=>fixtureFromSource(wrap(scope,body),true,true)).toThrow(new RegExp(code));
  });
  it.each(["Root","Example","Module"])("wrong type for inner ordinal %s",scope=>{
   expect(()=>fixtureFromSource(wrap(scope,sourceBody("Mark[Mark[true]#input#y-10]#y",0)),true,true)).toThrow(/index-type|type-mismatch|numeric-binding-unresolved/);
