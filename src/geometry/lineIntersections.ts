@@ -3,6 +3,7 @@ import type { LineLikeGeometryInput } from "./linePaths";
 import { cubicDerivativeAt, cubicPointAt, type BezierLikeSegment } from "./bezierMath";
 
 type Point = { x: number; y: number };
+type TangentDirection = { unit: Point; angularUncertainty: number };
 type OffsetLine = { segments: readonly (ComputedOffsetLineSegment | ComputedGeometryValueOffsetLine["segments"][number])[] };
 type OffsetLineSegment = ComputedOffsetLineSegment | ComputedGeometryValueOffsetLine["segments"][number];
 
@@ -12,6 +13,7 @@ type IntersectionSegment = {
   startDistance: number;
   endDistance: number;
   extension: boolean;
+  tangentDirection?: TangentDirection;
   primitive:
     // Only genuinely straight sources (line geometry, offsetLine "line"
     // sub-segments, && extension rays) produce this primitive -- arcLine &&
@@ -247,40 +249,49 @@ const pathSegmentsForLine = (geometry: LineLikeGeometryInput) => {
   return offsetPathSegments(geometry);
 };
 
+/** Direction evidence is based on physical coordinates (or the authored
+ * analytic angle), never on a synthetic ray endpoint. Error allowance is
+ * proportional to floating point input magnitude relative to the tangent
+ * vector, so distinct shallow angles do not become coincident. */
+const tangentFromPoints = (start: Point, end: Point): TangentDirection | null => {
+  const vector=vectorBetween(start,end),length=Math.hypot(vector.x,vector.y);
+  const unit=normalizeVector(vector);
+  if(!unit)return null;
+  const scale=Math.max(Math.abs(start.x),Math.abs(start.y),Math.abs(end.x),Math.abs(end.y),length,1);
+  return {unit,angularUncertainty:8*Number.EPSILON*scale/length};
+};
 const bezierStartForward = (segment: { start: Point; control1: Point; control2: Point; end: Point }) =>
-  normalizeVector(vectorBetween(segment.start, segment.control1)) ??
-  normalizeVector(vectorBetween(segment.start, segment.control2)) ??
-  normalizeVector(vectorBetween(segment.start, segment.end));
+  tangentFromPoints(segment.start, segment.control1) ??
+  tangentFromPoints(segment.start, segment.control2) ??
+  tangentFromPoints(segment.start, segment.end);
 
 const bezierEndForward = (segment: { start: Point; control1: Point; control2: Point; end: Point }) =>
-  normalizeVector(vectorBetween(segment.control2, segment.end)) ??
-  normalizeVector(vectorBetween(segment.control1, segment.end)) ??
-  normalizeVector(vectorBetween(segment.start, segment.end));
+  tangentFromPoints(segment.control2, segment.end) ??
+  tangentFromPoints(segment.control1, segment.end) ??
+  tangentFromPoints(segment.start, segment.end);
 
-const arcForwardTangent = (angleDeg: number, sweepAngleDeg: number) => {
+const arcForwardTangent = (angleDeg: number, sweepAngleDeg: number):TangentDirection => {
   const angleRad = degreesToRadians(angleDeg);
   const direction = sweepAngleDeg >= 0 ? 1 : -1;
-  return {
-    x: -Math.sin(angleRad) * direction,
-    y: Math.cos(angleRad) * direction
-  };
+  return {unit:{x:-Math.sin(angleRad)*direction,y:Math.cos(angleRad)*direction},
+    angularUncertainty:8*Number.EPSILON*Math.max(1,Math.abs(angleRad))};
 };
 
 const offsetSegmentStartForward = (segment: OffsetLineSegment) => {
-  if (segment.kind === "line") return normalizeVector(vectorBetween(segment.start, segment.end));
+  if (segment.kind === "line") return tangentFromPoints(segment.start, segment.end);
   if (segment.kind === "bezier") return bezierStartForward(segment);
   return arcForwardTangent(segment.startAngleDeg, segment.sweepAngleDeg);
 };
 
 const offsetSegmentEndForward = (segment: OffsetLineSegment) => {
-  if (segment.kind === "line") return normalizeVector(vectorBetween(segment.start, segment.end));
+  if (segment.kind === "line") return tangentFromPoints(segment.start, segment.end);
   if (segment.kind === "bezier") return bezierEndForward(segment);
   return arcForwardTangent(segment.startAngleDeg + segment.sweepAngleDeg, segment.sweepAngleDeg);
 };
 
 const endpointTangents = (geometry: LineLikeGeometryInput) => {
   if (geometry.kind === "line") {
-    const forward = normalizeVector(vectorBetween(geometry.start, geometry.end));
+    const forward = tangentFromPoints(geometry.start, geometry.end);
     return forward ? { start: geometry.start, end: geometry.end, startForward: forward, endForward: forward } : null;
   }
   if (geometry.kind === "arcLine") {
@@ -306,8 +317,8 @@ const endpointTangents = (geometry: LineLikeGeometryInput) => {
     const first = geometry.segments.find((segment) => distance(segment.start, segment.end) > EPSILON);
     const last = [...geometry.segments].reverse().find((segment) => distance(segment.start, segment.end) > EPSILON);
     if (!first || !last) return null;
-    const startForward = normalizeVector(vectorBetween(first.start, first.end));
-    const endForward = normalizeVector(vectorBetween(last.start, last.end));
+    const startForward = tangentFromPoints(first.start, first.end);
+    const endForward = tangentFromPoints(last.start, last.end);
     return startForward && endForward
       ? { start: geometry.start, end: geometry.end, startForward, endForward }
       : null;
@@ -335,24 +346,26 @@ const extensionSegments = (
   return [
     {
       start: {
-        x: tangents.start.x - tangents.startForward.x * EXTENSION_LENGTH,
-        y: tangents.start.y - tangents.startForward.y * EXTENSION_LENGTH
+        x: tangents.start.x - tangents.startForward.unit.x * EXTENSION_LENGTH,
+        y: tangents.start.y - tangents.startForward.unit.y * EXTENSION_LENGTH
       },
       end: tangents.start,
       startDistance: -EXTENSION_LENGTH,
       endDistance: 0,
       extension: true,
+      tangentDirection: tangents.startForward,
       primitive: { kind: "line" }
     },
     {
       start: tangents.end,
       end: {
-        x: tangents.end.x + tangents.endForward.x * EXTENSION_LENGTH,
-        y: tangents.end.y + tangents.endForward.y * EXTENSION_LENGTH
+        x: tangents.end.x + tangents.endForward.unit.x * EXTENSION_LENGTH,
+        y: tangents.end.y + tangents.endForward.unit.y * EXTENSION_LENGTH
       },
       startDistance: totalDistance,
       endDistance: totalDistance + EXTENSION_LENGTH,
       extension: true,
+      tangentDirection: tangents.endForward,
       primitive: { kind: "line" }
     }
   ];
@@ -955,10 +968,11 @@ const extensionAnchor = (segment: IntersectionSegment): Point =>
  * raw cross product of the million-unit artificial extension and a segment.
  * Preserve interval provenance so a true overlap cannot become a root. */
 const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment): EdgeStraightRelation => {
-  const av=vectorBetween(a.start,a.end),bv=vectorBetween(b.start,b.end);
-  const al=Math.hypot(av.x,av.y),bl=Math.hypot(bv.x,bv.y);
-  if(al<=EPSILON||bl<=EPSILON)return null;
-  const au={x:av.x/al,y:av.y/al},bu={x:bv.x/bl,y:bv.y/bl};
+  const ad=a.tangentDirection??tangentFromPoints(a.start,a.end);
+  const bd=b.tangentDirection??tangentFromPoints(b.start,b.end);
+  const al=a.extension?EXTENSION_LENGTH:distance(a.start,a.end),bl=b.extension?EXTENSION_LENGTH:distance(b.start,b.end);
+  if(!ad||!bd||al<=EPSILON||bl<=EPSILON)return null;
+  const au=ad.unit,bu=bd.unit;
   const ao=extensionAnchor(a),bo=extensionAnchor(b),delta=vectorBetween(ao,bo);
   const amin=a.extension&&a.startDistance<0?-al:0,bmin=b.extension&&b.startDistance<0?-bl:0;
   const amax=amin+al,bmax=bmin+bl;
@@ -975,7 +989,7 @@ const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment): Ed
   // multiplying an angular rounding error by EXTENSION_LENGTH must not
   // turn tangency at the authored finite interval into an isolated root.
   const physicalSupport=(segment:IntersectionSegment)=>segment.extension?[extensionAnchor(segment)]:[segment.start,segment.end];
-  if(Math.abs(denominator)<=EPSILON&&physicalSupport(b).every(point=>onSupport(point,ao,au))&&
+  if(Math.abs(denominator)<=ad.angularUncertainty+bd.angularUncertainty&&physicalSupport(b).every(point=>onSupport(point,ao,au))&&
       physicalSupport(a).every(point=>onSupport(point,bo,bu))){
     const b0=dot(vectorBetween(ao,b.start),au),b1=dot(vectorBetween(ao,b.end),au);
     const lo=Math.max(amin,Math.min(b0,b1)),hi=Math.min(amax,Math.max(b0,b1));
@@ -1001,8 +1015,9 @@ const onEdgeOverlap = (point: Point,interval: EdgeOverlap):boolean=>{
 };
 
 const connectedEdgeOverlaps=(a:EdgeOverlap,b:EdgeOverlap):boolean=>{
-  const au=normalizeVector(vectorBetween(a.start,a.end)),bu=normalizeVector(vectorBetween(b.start,b.end));
-  return !!au&&!!bu&&Math.abs(cross(au,bu))<=EPSILON&&
+  const au=a.first.tangentDirection??tangentFromPoints(a.first.start,a.first.end);
+  const bu=b.first.tangentDirection??tangentFromPoints(b.first.start,b.first.end);
+  return !!au&&!!bu&&Math.abs(cross(au.unit,bu.unit))<=au.angularUncertainty+bu.angularUncertainty&&
     (onEdgeOverlap(a.start,b)||onEdgeOverlap(a.end,b)||onEdgeOverlap(b.start,a)||onEdgeOverlap(b.end,a));
 };
 

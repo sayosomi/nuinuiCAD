@@ -768,6 +768,14 @@ describe("#2923 edge endpoint-contact and tangent extension classification",()=>
     const parallel=findEdgeIntersections(offset([[0,0],[10,0]],0,0),offset([[0,1],[10,1]],0,0));
     expect(parallel.error).toBeUndefined();expect(parallel.intersections).toEqual([]);
   });
+  it.each([2e-9,5e-9,1e-8,5e-8])("does not identify a genuinely distinct shallow angle as collinear (%s)",delta=>{
+    for(const [x,y] of [[0,0],[116.25155969772146,-20],[116.35155969772146,-19.9]]){
+      const result=findEdgeIntersections(offset([[0,0],[10,0]],x!,y!),offset([[0,0],[10,delta]],x!,y!));
+      expect(result.error).toBeUndefined();expect(result.intersections).toHaveLength(1);
+      expect(result.intersections[0]!.x).toBeCloseTo(x!,8);
+      expect(result.intersections[0]!.y).toBeCloseTo(y!,8);
+    }
+  });
   it("does not cure true finite overlap or extension-only collinear overlap",()=>{
     const a=offset([[0,0],[3,4]],0,0);
     for(const coordinates of [[[1.5,2],[4.5,6]],[[6,8],[9,12]]] as Array<Array<[number,number]>>){

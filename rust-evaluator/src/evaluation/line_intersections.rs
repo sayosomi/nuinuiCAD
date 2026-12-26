@@ -16,6 +16,12 @@ struct Point {
     y: f64,
 }
 
+#[derive(Clone, Copy)]
+struct TangentDirection {
+    unit: Point,
+    angular_uncertainty: f64,
+}
+
 #[derive(Clone)]
 enum SegmentPrimitive {
     // Only genuinely straight sources (line geometry, offsetLine "line"
@@ -47,6 +53,7 @@ struct IntersectionSegment {
     start_distance: f64,
     end_distance: f64,
     extension: bool,
+    tangent_direction: Option<TangentDirection>,
     primitive: SegmentPrimitive,
 }
 
@@ -122,6 +129,7 @@ fn point_path_segments(points: &[Point]) -> Vec<IntersectionSegment> {
             start_distance: accumulated,
             end_distance: accumulated + length,
             extension: false,
+            tangent_direction: None,
             primitive: SegmentPrimitive::Line,
         });
         accumulated += length;
@@ -171,6 +179,7 @@ fn push_arc_chords(
             start_distance: *accumulated,
             end_distance: *accumulated + length,
             extension: false,
+            tangent_direction: None,
             primitive: SegmentPrimitive::Arc {
                 center,
                 radius: safe_radius,
@@ -232,6 +241,7 @@ fn push_bezier_chords(
             start_distance: *accumulated,
             end_distance: *accumulated + length,
             extension: false,
+            tangent_direction: None,
             primitive: SegmentPrimitive::Bezier {
                 segment: segment.clone(),
                 t_start: index as f64 / CURVE_STEPS as f64,
@@ -279,6 +289,7 @@ fn offset_path_segments(line: &Value) -> Option<Vec<IntersectionSegment>> {
                         start_distance: accumulated,
                         end_distance: accumulated + length,
                         extension: false,
+                        tangent_direction: None,
                         primitive: SegmentPrimitive::Line,
                     });
                     accumulated += length;
@@ -353,43 +364,66 @@ fn path_segments_for_line(geometry: &Value) -> Option<Vec<IntersectionSegment>> 
     }
 }
 
-fn bezier_start_forward(segment: &Value) -> Option<Point> {
+/// Direction evidence from the physical tangent, with roundoff proportional
+/// to the coordinate magnitude relative to the defining vector's length.
+fn tangent_from_points(start: Point, end: Point) -> Option<TangentDirection> {
+    let vector = vector_between(start, end);
+    let length = vector.x.hypot(vector.y);
+    let unit = normalize_vector(vector)?;
+    let scale = start
+        .x
+        .abs()
+        .max(start.y.abs())
+        .max(end.x.abs())
+        .max(end.y.abs())
+        .max(length)
+        .max(1.0);
+    Some(TangentDirection {
+        unit,
+        angular_uncertainty: 8.0 * f64::EPSILON * scale / length,
+    })
+}
+
+fn bezier_start_forward(segment: &Value) -> Option<TangentDirection> {
     let start = segment.get("start").and_then(value_point)?;
     let control1 = segment.get("control1").and_then(value_point)?;
     let control2 = segment.get("control2").and_then(value_point)?;
     let end = segment.get("end").and_then(value_point)?;
 
-    normalize_vector(vector_between(start, control1))
-        .or_else(|| normalize_vector(vector_between(start, control2)))
-        .or_else(|| normalize_vector(vector_between(start, end)))
+    tangent_from_points(start, control1)
+        .or_else(|| tangent_from_points(start, control2))
+        .or_else(|| tangent_from_points(start, end))
 }
 
-fn bezier_end_forward(segment: &Value) -> Option<Point> {
+fn bezier_end_forward(segment: &Value) -> Option<TangentDirection> {
     let start = segment.get("start").and_then(value_point)?;
     let control1 = segment.get("control1").and_then(value_point)?;
     let control2 = segment.get("control2").and_then(value_point)?;
     let end = segment.get("end").and_then(value_point)?;
 
-    normalize_vector(vector_between(control2, end))
-        .or_else(|| normalize_vector(vector_between(control1, end)))
-        .or_else(|| normalize_vector(vector_between(start, end)))
+    tangent_from_points(control2, end)
+        .or_else(|| tangent_from_points(control1, end))
+        .or_else(|| tangent_from_points(start, end))
 }
 
-fn arc_forward_tangent(angle_deg: f64, sweep_angle_deg: f64) -> Point {
+fn arc_forward_tangent(angle_deg: f64, sweep_angle_deg: f64) -> TangentDirection {
     let angle_rad = angle_deg.to_radians();
     let direction = if sweep_angle_deg >= 0.0 { 1.0 } else { -1.0 };
-    Point {
-        x: -angle_rad.sin() * direction,
-        y: angle_rad.cos() * direction,
+    TangentDirection {
+        unit: Point {
+            x: -angle_rad.sin() * direction,
+            y: angle_rad.cos() * direction,
+        },
+        angular_uncertainty: 8.0 * f64::EPSILON * angle_rad.abs().max(1.0),
     }
 }
 
-fn offset_segment_start_forward(segment: &Value) -> Option<Point> {
+fn offset_segment_start_forward(segment: &Value) -> Option<TangentDirection> {
     match segment.get("kind")?.as_str()? {
         "line" => {
             let start = segment.get("start").and_then(value_point)?;
             let end = segment.get("end").and_then(value_point)?;
-            normalize_vector(vector_between(start, end))
+            tangent_from_points(start, end)
         }
         "bezier" => bezier_start_forward(segment),
         "arc" => Some(arc_forward_tangent(
@@ -400,12 +434,12 @@ fn offset_segment_start_forward(segment: &Value) -> Option<Point> {
     }
 }
 
-fn offset_segment_end_forward(segment: &Value) -> Option<Point> {
+fn offset_segment_end_forward(segment: &Value) -> Option<TangentDirection> {
     match segment.get("kind")?.as_str()? {
         "line" => {
             let start = segment.get("start").and_then(value_point)?;
             let end = segment.get("end").and_then(value_point)?;
-            normalize_vector(vector_between(start, end))
+            tangent_from_points(start, end)
         }
         "bezier" => bezier_end_forward(segment),
         "arc" => {
@@ -423,8 +457,8 @@ fn offset_segment_end_forward(segment: &Value) -> Option<Point> {
 struct EndpointTangents {
     start: Point,
     end: Point,
-    start_forward: Point,
-    end_forward: Point,
+    start_forward: TangentDirection,
+    end_forward: TangentDirection,
 }
 
 fn endpoint_tangents(geometry: &Value) -> Option<EndpointTangents> {
@@ -432,7 +466,7 @@ fn endpoint_tangents(geometry: &Value) -> Option<EndpointTangents> {
         "line" => {
             let start = geometry.get("start").and_then(value_point)?;
             let end = geometry.get("end").and_then(value_point)?;
-            let forward = normalize_vector(vector_between(start, end))?;
+            let forward = tangent_from_points(start, end)?;
             Some(EndpointTangents {
                 start,
                 end,
@@ -506,8 +540,8 @@ fn endpoint_tangents(geometry: &Value) -> Option<EndpointTangents> {
             Some(EndpointTangents {
                 start: geometry.get("start").and_then(value_point)?,
                 end: geometry.get("end").and_then(value_point)?,
-                start_forward: normalize_vector(vector_between(first_start, first_end))?,
-                end_forward: normalize_vector(vector_between(last_start, last_end))?,
+                start_forward: tangent_from_points(first_start, first_end)?,
+                end_forward: tangent_from_points(last_start, last_end)?,
             })
         }
         _ => None,
@@ -534,24 +568,26 @@ fn extension_segments(
     vec![
         IntersectionSegment {
             start: Point {
-                x: tangents.start.x - tangents.start_forward.x * EXTENSION_LENGTH,
-                y: tangents.start.y - tangents.start_forward.y * EXTENSION_LENGTH,
+                x: tangents.start.x - tangents.start_forward.unit.x * EXTENSION_LENGTH,
+                y: tangents.start.y - tangents.start_forward.unit.y * EXTENSION_LENGTH,
             },
             end: tangents.start,
             start_distance: -EXTENSION_LENGTH,
             end_distance: 0.0,
             extension: true,
+            tangent_direction: Some(tangents.start_forward),
             primitive: SegmentPrimitive::Line,
         },
         IntersectionSegment {
             start: tangents.end,
             end: Point {
-                x: tangents.end.x + tangents.end_forward.x * EXTENSION_LENGTH,
-                y: tangents.end.y + tangents.end_forward.y * EXTENSION_LENGTH,
+                x: tangents.end.x + tangents.end_forward.unit.x * EXTENSION_LENGTH,
+                y: tangents.end.y + tangents.end_forward.unit.y * EXTENSION_LENGTH,
             },
             start_distance: total_distance,
             end_distance: total_distance + EXTENSION_LENGTH,
             extension: true,
+            tangent_direction: Some(tangents.end_forward),
             primitive: SegmentPrimitive::Line,
         },
     ]
@@ -1407,21 +1443,27 @@ fn edge_straight_relation<'a>(
     a: &'a IntersectionSegment,
     b: &'a IntersectionSegment,
 ) -> Option<EdgeStraightRelation<'a>> {
-    let av = vector_between(a.start, a.end);
-    let bv = vector_between(b.start, b.end);
-    let al = av.x.hypot(av.y);
-    let bl = bv.x.hypot(bv.y);
+    let ad = a
+        .tangent_direction
+        .or_else(|| tangent_from_points(a.start, a.end))?;
+    let bd = b
+        .tangent_direction
+        .or_else(|| tangent_from_points(b.start, b.end))?;
+    let al = if a.extension {
+        EXTENSION_LENGTH
+    } else {
+        distance(a.start, a.end)
+    };
+    let bl = if b.extension {
+        EXTENSION_LENGTH
+    } else {
+        distance(b.start, b.end)
+    };
     if al <= EPSILON || bl <= EPSILON {
         return None;
     }
-    let au = Point {
-        x: av.x / al,
-        y: av.y / al,
-    };
-    let bu = Point {
-        x: bv.x / bl,
-        y: bv.y / bl,
-    };
+    let au = ad.unit;
+    let bu = bd.unit;
     let ao = extension_anchor(a);
     let bo = extension_anchor(b);
     let delta = vector_between(ao, bo);
@@ -1464,7 +1506,7 @@ fn edge_straight_relation<'a>(
             on_support(segment.start, origin, unit) && on_support(segment.end, origin, unit)
         }
     };
-    if denominator.abs() <= EPSILON
+    if denominator.abs() <= ad.angular_uncertainty + bd.angular_uncertainty
         && physical_on_support(b, ao, au)
         && physical_on_support(a, bo, bu)
     {
@@ -1515,13 +1557,21 @@ fn on_edge_overlap(point: Point, interval: &EdgeOverlap) -> bool {
 }
 
 fn connected_edge_overlaps(a: &EdgeOverlap, b: &EdgeOverlap) -> bool {
-    let Some(au) = normalize_vector(vector_between(a.start, a.end)) else {
+    let Some(au) = a
+        .first
+        .tangent_direction
+        .or_else(|| tangent_from_points(a.first.start, a.first.end))
+    else {
         return false;
     };
-    let Some(bu) = normalize_vector(vector_between(b.start, b.end)) else {
+    let Some(bu) = b
+        .first
+        .tangent_direction
+        .or_else(|| tangent_from_points(b.first.start, b.first.end))
+    else {
         return false;
     };
-    cross(au, bu).abs() <= EPSILON
+    cross(au.unit, bu.unit).abs() <= au.angular_uncertainty + bu.angular_uncertainty
         && (on_edge_overlap(a.start, b)
             || on_edge_overlap(a.end, b)
             || on_edge_overlap(b.start, a)
