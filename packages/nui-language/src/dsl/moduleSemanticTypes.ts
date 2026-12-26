@@ -950,6 +950,8 @@ export type ModuleGeometryValueSemantic = {
   conditionalExportGuard?: ConditionalPointExportReceipt;
   /** Compiler-owned argument occurrence; not an authored or exported name. */
   inlinePointOffset?: true;
+  /** A typed, non-drawable coordinate supplied as a collection member. */
+  inlineCollectionCoordinate?: true;
   declaredInterfaceType: ModuleGeometryInterfaceType;
   /** Full canonical declaration type, including the optional wrapper. */
   declaredValueType?: DslValueType;
@@ -961,6 +963,13 @@ export type ModuleGeometryValueSemantic = {
   valueExpression: ModuleGeometryValueExpressionSemantic | null;
   backingTarget: ModuleGeometrySourceTarget | null;
 };
+
+/** Compiler-owned inline geometry operands are not declarations. */
+export const isInlineGeometryOperand = (value: ModuleGeometryValueSemantic | null | undefined): boolean =>
+  Boolean(value?.inlinePointOffset || value?.inlineCollectionCoordinate);
+
+export const inlineCollectionCoordinateValueId = (statementId: StatementIdentity, start: number): StatementIdentity =>
+  `${statementId}:inline-collection-coordinate:${start}`;
 
 export type ResolvedModuleParameter = {
   definitionStatementId: StatementIdentity;
@@ -1021,6 +1030,9 @@ export type ResolvedModuleParameterBinding = {
   /** Binding lifecycle only; optionality is carried by `parameterValueType`. */
   state: "supplied" | "omitted" | "defaulted";
   value: ModuleArgumentSemantic | null;
+  /** Source-only resolved named geometry members of an existing geometry
+   * literal argument; the runtime uses its unchanged argument carrier. */
+  sourceGeometryCollectionReferences?: readonly ModuleGeometryReferenceSemantic[];
 };
 
 type ResolvedModuleExportBase = {

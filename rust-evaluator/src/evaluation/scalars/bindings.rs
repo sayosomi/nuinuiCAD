@@ -243,6 +243,12 @@ pub(crate) trait ScalarDocumentBindingResolver {
         None
     }
 
+    fn refresh_geometry_materialization_occurrence(
+        &self,
+        _occurrence: &crate::evaluation::types::GeometryValueOccurrence,
+    ) {
+    }
+
     /// The existing generated frame owns template -> runtime identity. An
     /// unindexed ancestor reference may consume that exact identity directly.
     fn current_geometry_element_id(&self, _template_id: &str) -> Option<String> {
@@ -1849,6 +1855,18 @@ impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
         })
     }
 
+    fn refresh_geometry_materialization_occurrence(
+        &self,
+        occurrence: &crate::evaluation::types::GeometryValueOccurrence,
+    ) {
+        self.geometry_requests.refresh_frame_occurrence(occurrence);
+        if let Some(iteration) = self.iteration.as_ref() {
+            iteration
+                .document
+                .refresh_geometry_materialization_occurrence(occurrence);
+        }
+    }
+
     fn iteration_declaration_resolver<'frame>(
         &'frame self,
         owner_binding_ids: HashSet<BindingId>,
@@ -2293,6 +2311,7 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
             endpoint,
             index,
             Some(self.source_order),
+            None,
         )
     }
 }

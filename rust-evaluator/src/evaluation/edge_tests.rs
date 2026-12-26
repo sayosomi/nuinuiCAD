@@ -617,3 +617,241 @@ fn edge_reports_geometry_errors() {
     });
     assert!(invalid_index.errors[0].message.contains("0以上の整数"));
 }
+
+fn issue2923_offset_line(a: (f64, f64), b: (f64, f64), delta: (f64, f64)) -> serde_json::Value {
+    let start = json!({"x":a.0+delta.0,"y":a.1+delta.1});
+    let end = json!({"x":b.0+delta.0,"y":b.1+delta.1});
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    json!({"kind":"offsetLine","start":start,"end":end,"length":length,"closed":false,
+        "segments":[{"kind":"line","start":start,"end":end,"length":length}]})
+}
+
+#[test]
+fn issue2923_edge_tangent_extensions_keep_a_single_finite_contact_after_translation() {
+    for delta in [
+        (0.0, 0.0),
+        (116.25155969772146, -20.0),
+        (116.35155969772146, -19.9),
+        (-199.45, 217.89),
+    ] {
+        let first = issue2923_offset_line((0.0, 0.0), (3.0, 4.0), delta);
+        let second = issue2923_offset_line((0.0, 0.0), (-3.0, -4.0), delta);
+        for (a, b) in [(&first, &second), (&second, &first)] {
+            let result = super::line_intersections::find_edge_intersections(a, b, true).unwrap();
+            assert!(result.error.is_none(), "{delta:?} {:?}", result.error);
+            assert_eq!(result.intersections.len(), 1);
+            let contact = result.intersections[0];
+            assert!((contact.x - delta.0).abs() < 1e-8);
+            assert!((contact.y - delta.1).abs() < 1e-8);
+            assert!(contact.line1_distance.abs() < 1e-8);
+            assert!(contact.line2_distance.abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn issue2923_edge_rejects_true_overlap_and_extension_only_overlap() {
+    let first = issue2923_offset_line((0.0, 0.0), (3.0, 4.0), (0.0, 0.0));
+    for (a, b) in [((1.5, 2.0), (4.5, 6.0)), ((6.0, 8.0), (9.0, 12.0))] {
+        let second = issue2923_offset_line(a, b, (0.0, 0.0));
+        assert!(
+            super::line_intersections::find_edge_intersections(&first, &second, true)
+                .unwrap()
+                .error
+                .is_some()
+        );
+    }
+}
+
+fn issue2923_offset_path(points: &[(f64, f64)], delta: (f64, f64)) -> serde_json::Value {
+    let mut length = 0.0;
+    let segments = points
+        .windows(2)
+        .map(|pair| {
+            let a = pair[0];
+            let b = pair[1];
+            let segment = issue2923_offset_line(a, b, delta);
+            length += segment["length"].as_f64().unwrap();
+            segment["segments"][0].clone()
+        })
+        .collect::<Vec<_>>();
+    json!({"kind":"offsetLine","start":segments[0]["start"],"end":segments.last().unwrap()["end"],"length":length,"closed":false,"segments":segments})
+}
+
+#[test]
+fn issue2923_edge_keeps_isolated_extended_roots_and_distance_order() {
+    for delta in [
+        (0.0, 0.0),
+        (116.25155969772146, -20.0),
+        (116.35155969772146, -19.9),
+        (-199.45, 217.89),
+    ] {
+        let first = issue2923_offset_path(&[(0.0, 0.0), (3.0, 4.0), (6.0, 4.0)], delta);
+        let second = issue2923_offset_path(
+            &[
+                (0.0, 0.0),
+                (-3.0, -4.0),
+                (-3.0, -8.0),
+                (10.0, -8.0),
+                (10.0, 10.0),
+            ],
+            delta,
+        );
+        let finite =
+            super::line_intersections::find_edge_intersections(&first, &second, false).unwrap();
+        assert!(finite.error.is_none());
+        assert_eq!(finite.intersections.len(), 1);
+        let result =
+            super::line_intersections::find_edge_intersections(&first, &second, true).unwrap();
+        assert!(result.error.is_none(), "{delta:?} {:?}", result.error);
+        assert_eq!(result.intersections.len(), 2);
+        for (root, (x, y, d1, d2)) in result
+            .intersections
+            .iter()
+            .zip([(0.0, 0.0, 0.0, 0.0), (10.0, 4.0, 12.0, 34.0)])
+        {
+            assert!((root.x - delta.0 - x).abs() < 1e-7);
+            assert!((root.y - delta.1 - y).abs() < 1e-7);
+            assert!((root.line1_distance - d1).abs() < 1e-7);
+            assert!((root.line2_distance - d2).abs() < 1e-7);
+        }
+    }
+}
+
+#[test]
+fn issue2923_edge_keeps_real_curved_offset_tangent_contact_under_translation() {
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../test/fixtures/evaluation/issue2923TangentContact.json"
+    ))
+    .unwrap();
+    for fixture in fixtures.as_array().unwrap() {
+        for extensions in [false, true] {
+            for swapped in [false, true] {
+                let (a, b) = if swapped {
+                    (&fixture["second"], &fixture["first"])
+                } else {
+                    (&fixture["first"], &fixture["second"])
+                };
+                let result =
+                    super::line_intersections::find_edge_intersections(a, b, extensions).unwrap();
+                assert!(result.error.is_none(), "{:?}", result.error);
+                assert_eq!(result.intersections.len(), 1);
+                let r = result.intersections[0];
+                let station = fixture["secondStation"].as_f64().unwrap();
+                assert!((r.x - fixture["contact"]["x"].as_f64().unwrap()).abs() < 1e-7);
+                assert!((r.y - fixture["contact"]["y"].as_f64().unwrap()).abs() < 1e-7);
+                assert!((r.line1_distance - if swapped { station } else { 0.0 }).abs() < 1e-3);
+                assert!((r.line2_distance - if swapped { 0.0 } else { station }).abs() < 1e-3);
+                let finite = super::line_intersections::find_edge_intersections(a, b, false)
+                    .unwrap()
+                    .intersections[0];
+                assert!((r.line1_distance - finite.line1_distance).abs() < 1e-8);
+                assert!((r.line2_distance - finite.line2_distance).abs() < 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn issue2923_edge_rejects_unrelated_overlap_even_with_a_finite_contact() {
+    let a = issue2923_offset_path(&[(0.0, 0.0), (3.0, 4.0), (6.0, 4.0)], (0.0, 0.0));
+    let b = issue2923_offset_path(
+        &[
+            (0.0, 0.0),
+            (-3.0, -4.0),
+            (-3.0, -8.0),
+            (10.0, -8.0),
+            (10.0, 4.0),
+            (12.0, 4.0),
+        ],
+        (0.0, 0.0),
+    );
+    let finite = super::line_intersections::find_edge_intersections(&a, &b, false).unwrap();
+    assert!(finite.error.is_none());
+    assert_eq!(finite.intersections.len(), 1);
+    assert!(
+        super::line_intersections::find_edge_intersections(&a, &b, true)
+            .unwrap()
+            .error
+            .is_some()
+    );
+    let a = issue2923_offset_line((0.0, 0.0), (10.0, 0.0), (0.0, 0.0));
+    let b = issue2923_offset_line((0.0, 1.0), (10.0, 1.0), (0.0, 0.0));
+    let result = super::line_intersections::find_edge_intersections(&a, &b, true).unwrap();
+    assert!(result.error.is_none());
+    assert!(result.intersections.is_empty());
+}
+
+#[test]
+fn issue2923_edge_retains_isolated_extension_roots_near_suppressed_overlap_boundaries() {
+    for gap in [5e-6, 2e-5] {
+        let a = issue2923_offset_path(
+            &[
+                (0.0, 0.0),
+                (2.0, 0.0),
+                (2.0, 1.0),
+                (-2.0, 1.0),
+                (-2.0, gap),
+                (-3.0, gap),
+            ],
+            (0.0, 0.0),
+        );
+        let b = issue2923_offset_path(
+            &[
+                (0.0, 0.0),
+                (-10.0, 0.0),
+                (-10.0, 1.0),
+                (-5.0, 1.0),
+                (-5.0, gap),
+                (-4.0, 1.0),
+            ],
+            (0.0, 0.0),
+        );
+        let result = super::line_intersections::find_edge_intersections(&a, &b, true).unwrap();
+        assert!(result.error.is_none(), "{gap} {:?}", result.error);
+        assert_eq!(result.intersections.len(), 3);
+        for (x, y) in [(-10.0, gap), (-5.0, gap), (0.0, 0.0)] {
+            assert!(result
+                .intersections
+                .iter()
+                .any(|p| (p.x - x).abs() < 1e-9 && (p.y - y).abs() < 1e-9));
+        }
+    }
+}
+#[test]
+fn issue2923_edge_preserves_represented_oblique_tiny_straight_intervals() {
+    for sep in [2e-10, 5e-10, 1e-9] {
+        for origin in [0.0, 1000.0, 1e6] {
+            let delta = (origin, origin);
+            let a = issue2923_offset_line((0.0, 0.0), (10.0, 10.0), delta);
+            let parallel = issue2923_offset_line((0.0, sep), (10.0, 10.0 + sep), delta);
+            let overlap = issue2923_offset_line((10.0 - sep, 10.0 - sep), (20.0, 20.0), delta);
+            let gap = issue2923_offset_line((10.0 + sep, 10.0 + sep), (20.0, 20.0), delta);
+            let touch = issue2923_offset_line((10.0, 10.0), (20.0, 20.0), delta);
+            for swapped in [false, true] {
+                let run = |b: &Value, extensions| {
+                    if swapped {
+                        super::line_intersections::find_edge_intersections(b, &a, extensions)
+                            .unwrap()
+                    } else {
+                        super::line_intersections::find_edge_intersections(&a, b, extensions)
+                            .unwrap()
+                    }
+                };
+                let result = run(&parallel, true);
+                assert!(
+                    result.error.is_none() && result.intersections.is_empty(),
+                    "{sep} {origin} {:?} {}",
+                    result.error,
+                    result.intersections.len()
+                );
+                assert!(run(&overlap, false).error.is_some());
+                let result = run(&gap, false);
+                assert!(result.error.is_none() && result.intersections.is_empty());
+                assert!(run(&gap, true).error.is_some());
+                let result = run(&touch, true);
+                assert!(result.error.is_none() && result.intersections.len() == 1);
+            }
+        }
+    }
+}
