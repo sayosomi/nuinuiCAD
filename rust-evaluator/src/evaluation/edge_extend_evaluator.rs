@@ -154,7 +154,7 @@ pub(crate) fn evaluate_edge_with_commit(
         return false;
     }
 
-    let Some(intersection_result) = find_edge_intersections(&line1, &line2) else {
+    let Some(intersection_result) = find_edge_intersections(&line1, &line2, true) else {
         state
             .errors
             .push(dependency_error(state, element, &endpoint1.line_id));

@@ -1454,11 +1454,19 @@ fn edge_straight_relation<'a>(
     let on_support = |point: Point, origin: Point, unit: Point| {
         cross(vector_between(origin, point), unit).abs() <= EPSILON
     };
+    // Only physical endpoints/anchors are evidence of support. The artificial
+    // million-unit endpoint amplifies angular rounding error and is not a
+    // real observation of a tangent overlap.
+    let physical_on_support = |segment: &IntersectionSegment, origin: Point, unit: Point| {
+        if segment.extension {
+            on_support(extension_anchor(segment), origin, unit)
+        } else {
+            on_support(segment.start, origin, unit) && on_support(segment.end, origin, unit)
+        }
+    };
     if denominator.abs() <= EPSILON
-        && on_support(b.start, ao, au)
-        && on_support(b.end, ao, au)
-        && on_support(a.start, bo, bu)
-        && on_support(a.end, bo, bu)
+        && physical_on_support(b, ao, au)
+        && physical_on_support(a, bo, bu)
     {
         let b0 = dot(vector_between(ao, b.start), au);
         let b1 = dot(vector_between(ao, b.end), au);
@@ -1681,8 +1689,9 @@ pub(crate) fn find_line_intersections(
 pub(crate) fn find_edge_intersections(
     line1: &Value,
     line2: &Value,
+    use_extensions: bool,
 ) -> Option<LineIntersectionResult> {
-    find_intersections(line1, line2, true, true)
+    find_intersections(line1, line2, use_extensions, true)
 }
 
 fn find_intersections(

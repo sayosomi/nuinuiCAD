@@ -971,8 +971,12 @@ const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment): Ed
       line2Distance:b.startDistance+(b.endDistance-b.startDistance)*(tb-bmin)/bl}};
   };
   const onSupport=(point:Point,origin:Point,unit:Point)=>Math.abs(cross(vectorBetween(origin,point),unit))<=EPSILON;
-  if(Math.abs(denominator)<=EPSILON&&onSupport(b.start,ao,au)&&onSupport(b.end,ao,au)&&
-      onSupport(a.start,bo,bu)&&onSupport(a.end,bo,bu)){
+  // The far endpoint of an artificial ray is not a geometric observation:
+  // multiplying an angular rounding error by EXTENSION_LENGTH must not
+  // turn tangency at the authored finite interval into an isolated root.
+  const physicalSupport=(segment:IntersectionSegment)=>segment.extension?[extensionAnchor(segment)]:[segment.start,segment.end];
+  if(Math.abs(denominator)<=EPSILON&&physicalSupport(b).every(point=>onSupport(point,ao,au))&&
+      physicalSupport(a).every(point=>onSupport(point,bo,bu))){
     const b0=dot(vectorBetween(ao,b.start),au),b1=dot(vectorBetween(ao,b.end),au);
     const lo=Math.max(amin,Math.min(b0,b1)),hi=Math.min(amax,Math.max(b0,b1));
     if(hi<lo-EPSILON)return null;
@@ -1092,10 +1096,10 @@ const closedSegmentsIntersect = (segments: IntersectionSegment[]): boolean => {
   return false;
 };
 
-export const findLineIntersections = (
+const findIntersections = (
   line1: LineLikeGeometryInput,
   line2: LineLikeGeometryInput,
-  options: { useExtensions: boolean; edgeEndpointContact?: boolean }
+  options: { useExtensions: boolean; edgeEndpointContact: boolean }
 ): LineIntersectionResult => {
   const baseSegments1 = pathSegmentsForLine(line1);
   const baseSegments2 = pathSegmentsForLine(line2);
@@ -1162,7 +1166,9 @@ export const findLineIntersections = (
   return { intersections };
 };
 
+export const findLineIntersections=(a:LineLikeGeometryInput,b:LineLikeGeometryInput,options:{useExtensions:boolean}):LineIntersectionResult=>
+  findIntersections(a,b,{useExtensions:options.useExtensions,edgeEndpointContact:false});
 /** Endpoint-mutating edge has a finite-contact contract distinct from
  * intersection and cornerRadius. They retain their current semantics. */
-export const findEdgeIntersections=(a:LineLikeGeometryInput,b:LineLikeGeometryInput):LineIntersectionResult=>
-  findLineIntersections(a,b,{useExtensions:true,edgeEndpointContact:true});
+export const findEdgeIntersections=(a:LineLikeGeometryInput,b:LineLikeGeometryInput,useExtensions=true):LineIntersectionResult=>
+  findIntersections(a,b,{useExtensions,edgeEndpointContact:true});

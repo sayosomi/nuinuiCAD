@@ -871,6 +871,10 @@ intersection when one is available.
 
 **Notes:** The endpoints must be available line endpoints and the requested
 intersection must be geometrically valid.
+A single finite contact stays one intersection when its endpoint tangent
+extension overlaps the other path from that contact. Actual overlapping
+finite portions and unrelated or extension-only overlaps remain errors.
+Other isolated extension intersections retain their distance ordering.
 
 ### `extend`
 

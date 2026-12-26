@@ -2472,6 +2472,19 @@ retain authored target order. Bulk and indexed recipes combine in source order
 for each occurrence; an unavailable explicit occurrence is an error and an
 empty bulk selection is a no-op. No occurrence silently defaults to zero.
 
+For `edge`, a unique point of contact between the finite source paths remains
+a single intersection when an auxiliary endpoint tangent extension overlaps
+the other finite path from that contact. The connected tangent overlap does
+not produce extra roots. Isolated extension intersections remain eligible
+and are ordered by distance along the first path, then the second path, then
+the intersection coordinates. The index is zero-based. Positive-length
+finite overlap, an unrelated extension overlap, or extension overlap without
+a finite contact is ambiguous and remains an error. The result is invariant
+under translating both paths without changing their shape. Both selected
+endpoints are changed together; an invalid index or ambiguous intersection
+does not change either endpoint. This is the endpoint-mutating edge contract,
+not a change to the intersection point or cornerRadius constructions.
+
 Every geometry **value** reference selects exactly the recipe prefix preceding
 its source use. This applies to `L`, derived points such as `L#start`, numeric
 properties, geometry builtin operands, arrays, and Module arguments. Reads in a
