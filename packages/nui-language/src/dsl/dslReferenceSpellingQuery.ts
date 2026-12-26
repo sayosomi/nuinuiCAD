@@ -10,7 +10,7 @@ import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImporte
 import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
-import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleStaticGeometrySpellingSiteAt, localModuleGeneratedEndpointSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, localModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleStaticGeometrySpellingSiteAt, localModuleGeneratedEndpointSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, localModuleSameNameArgumentSpellingEdits, sourceCarryReferenceSpellingSiteAt, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt, referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
@@ -87,7 +87,7 @@ const referenceSpellingEditsAtOwner = (
   }
   const publicPoint = use?.kind === "element" ? importedPublicPointSpellingEdits(source, compiled, useIndex, caret) : null;
   if (publicPoint) return publicPoint;
-  const special = constructionInputSpellingSiteAt(source,compiled,useIndex,caret) ?? (use?.kind === "element" && use.type === "symmetricCopyLine"
+  const special = constructionInputSpellingSiteAt(source,compiled,useIndex,caret) ?? sourceCarryReferenceSpellingSiteAt(source,compiled,useIndex,caret) ?? (use?.kind === "element" && use.type === "symmetricCopyLine"
     ? mirrorCopySpellingSiteAt(source, compiled, useIndex, caret)
     : use?.kind === "element" && use.construction === "offset"
       ? (use.attrs.some(attr => attr.key === "from" && attr.value.endsWith("#input#from"))

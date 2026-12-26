@@ -6605,7 +6605,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
 it.each(
   (["local", "import-only", "instance"] as const).flatMap(mode =>
     (["shorten", "expand"] as const).flatMap(direction =>
-      ["offset", "list", "knot", "materialization"].map(family => [mode, direction, family] as const)))
+      ["offset", "list", "knot", "materialization", "carryMaterialization"].map(family => [mode, direction, family] as const)))
 )("#2119 registered Palette %s %s preserves the %s Source path", async (mode, direction, family) => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2119-"));
   const filename = join(folder, "root.nui");
@@ -6616,9 +6616,10 @@ it.each(
     offset: "point Probe = offset(from: $, dx: 1, dy: 0)",
     list: "line Probe = polyline(points: [A, (1, 2), $, A])",
     knot: "curve Probe = bezier(start: A, end: C, intermediates: [knot(angle: 0, point: $, incoming: 1, outgoing: 2)])",
-    materialization: "point Probe = from(source: $)"
+    materialization: "point Probe = from(source: $)",
+    carryMaterialization: "point Probe = from(source: $)"
   };
-  const reference = family === "offset" ? "AB" : "B";
+  const reference = family === "offset" ? "AB" : family === "carryMaterialization" ? "Pos" : "B";
   const property = family === "offset" ? "#end" : "";
   const from = direction === "shorten" ? `::Front::${reference}` : reference;
   const to = direction === "shorten" ? reference : `::Front::${reference}`;
@@ -6628,6 +6629,8 @@ it.each(
     "namespace Front {", "  point A = coordinate(x: 0, y: 0)",
     "  point B = coordinate(x: 6, y: 0)", "  point C = coordinate(x: 10, y: 3)",
     "  line AB = segment(start: A, end: B)",
+    ...(family === "carryMaterialization" ? ["  const Seed:point=coordinate(x:3,y:4)", "  const Empty:number[]=[]",
+      "  for i in Empty carry Pos:point=Seed {", "    next Pos=Pos", "  }"] : []),
     `  ${requiredFamily[family]} // retain`, "}", ""
   ].join("\n").replace("$", "$" + property);
   const source = template.replace("$", from);

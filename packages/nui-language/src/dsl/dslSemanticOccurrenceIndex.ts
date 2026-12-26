@@ -1,3 +1,4 @@
+import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdentity";
 import { resolvedIndexedForGroupTemplatePath } from "./moduleSemanticAnalysis";
 import { addModuleGeometryValueExpressionOccurrences,type ModuleGeometryOccurrenceInput } from "./moduleGeometryValueReferenceTraversal";
 import { moduleParameterByName } from "./geometryArraySemanticAnalysis";
@@ -52,6 +53,7 @@ import {
   resolveSourcePublicStyleColorConst,
   resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
+  sourceCarryClauseForDeclaration,
   type SourceLexicalDeclaration
 } from "./sourceLexicalNamespaceIndex";
 import type {
@@ -139,6 +141,30 @@ export const dslSemanticIdentityKey = (identity: DslSemanticIdentity): string =>
   return `module:${moduleSemanticTargetKey(identity.target)}`;
 };
 
+type SourceCarryIndex = {
+  byStatementId: ReadonlyMap<string,SourceLexicalDeclaration>;
+  byBindingId: ReadonlyMap<string,SourceLexicalDeclaration>;
+  byCollectionId: ReadonlyMap<string,SourceLexicalDeclaration>;
+};
+const sourceCarryIndexes=new WeakMap<readonly SourceLexicalDeclaration[],SourceCarryIndex>();
+const sourceCarryIndex=(compiled:CompiledDslDocument):SourceCarryIndex=>{
+  const declarations=compiled.sourceLexicalNamespace?.carryDeclarations;
+  const cached=declarations&&sourceCarryIndexes.get(declarations);
+  if(cached)return cached;
+  const byStatementId=new Map<string,SourceLexicalDeclaration>();
+  const byBindingId=new Map<string,SourceLexicalDeclaration>();
+  const byCollectionId=new Map<string,SourceLexicalDeclaration>();
+  for(const declaration of declarations??[])if(declaration.kind==="carry"){
+    const bindingId=bindingIdForStableStatementId(declaration.statementId);
+    byStatementId.set(declaration.statementId,declaration);
+    byBindingId.set(bindingId,declaration);
+    byCollectionId.set(immutableCarryCollectionValueId(bindingId),declaration);
+  }
+  const result={byStatementId,byBindingId,byCollectionId};
+  if(declarations)sourceCarryIndexes.set(declarations,result);
+  return result;
+};
+
 const statementIndexForId = (compiled: CompiledDslDocument, statementId: string) =>
   compiled.statementMap?.statementIndexByStatementId?.get(statementId);
 
@@ -155,6 +181,8 @@ export const semanticIdentityForModuleTarget = (
   target = canonicalModuleSemanticTarget(compiled, target);
   if (target.kind === "documentBinding") return { kind: "typed", bindingId: target.bindingId };
   if (target.kind === "moduleSource" && target.documentId === undefined) {
+    const carry=sourceCarryIndex(compiled).byStatementId.get(target.statementId);
+    if(carry)return declarationIdentity(compiled,carry);
     const statementIndex = statementIndexForId(compiled, target.statementId);
     const namespace=compiled.sourceLexicalNamespace;
     const name=statementIndex===undefined?undefined:compiled.statements[statementIndex]?.name;
@@ -196,9 +224,9 @@ const declarationIdentity = (
   compiled: CompiledDslDocument,
   declaration: SourceLexicalDeclaration
 ): DslSemanticIdentity | null => {
+  if (declaration.kind === "carry") return { kind: "typed", bindingId: bindingIdForStableStatementId(declaration.statementId) };
   const elementId = elementIdForStatementIndex(compiled, declaration.statementIndex);
   if (elementId) return { kind: "element", elementId };
-  if (declaration.kind === "carry") return { kind: "typed", bindingId: bindingIdForStableStatementId(declaration.statementId) };
   if (declaration.kind === "recordDefinition") return { kind: "recordType", statementId: declaration.statementId };
   if (declaration.kind === "recordValue") return { kind: "recordValue", statementId: declaration.statementId };
   if (declaration.kind === "typedDeclaration") {
@@ -417,10 +445,12 @@ const addTypedOccurrences = (
   }
   const addCollectionReferences = (statementIndex: number, expression: TypedScalarExpression): void => {
     if (expression.kind === "collectionIndex") {
-      const binding = expression.collectionValueId
-        ? analysis.catalog.bindingsById.get(bindingIdForStableStatementId(expression.collectionValueId))
-        : undefined;
-      if (binding && isDslArrayValueType(binding.declaredType)) {
+      const collectionId = expression.collectionValueId;
+      const carry = collectionId ? sourceCarryIndex(compiled).byCollectionId.get(collectionId) : undefined;
+      const binding = collectionId ? analysis.catalog.bindingsById.get(bindingIdForStableStatementId(collectionId)) : undefined;
+      if (carry && collectionId) {
+        addResolvedCollectionSource(compiled, add, statementIndex, expression.nameSpan, collectionId);
+      } else if (binding && isDslArrayValueType(binding.declaredType)) {
         addPhysicalOccurrence(add, compiled, statementIndex, expression.nameSpan, { kind: "typed", bindingId: binding.id }, "reference");
       }
       addCollectionReferences(statementIndex, expression.index);
@@ -570,6 +600,11 @@ const addImmutableCarryOccurrences = (compiled: CompiledDslDocument, add: AddOcc
     addPhysicalOccurrence(add, compiled, declaration.statementIndex, declaration.nameSpan, identity, "declaration");
   }
   if (identityByName.size === 0) return;
+  const carryByBinding=sourceCarryIndex(compiled).byBindingId;
+  for(const site of compiled.sourceCarryReferenceSites??[]){
+    const owner=carryByBinding.get(site.bindingId);
+    if(owner)addQualifiedPathOccurrences(compiled,add,site.statementIndex,site.span,{kind:"typed",bindingId:site.bindingId},undefined,undefined,owner.statementId);
+  }
 
   for (const [statementIndex, statement] of compiled.statements.entries()) {
     if (statement.kind !== "next" || !statement.nameSpan) continue;
@@ -1285,6 +1320,12 @@ const addDeferredGeometryArrayExportReference = (
 };
 
 const addResolvedCollectionSource = (compiled:CompiledDslDocument,add:AddOccurrence,statementIndex:number,span:DslSpan,targetValueId:string) => {
+  const carry=sourceCarryIndex(compiled).byCollectionId.get(targetValueId);
+  if(carry){
+    const parsed=parsedGeometryArrayReferenceAt(compiled,statementIndex,span);
+    if(parsed)addQualifiedPathOccurrences(compiled,add,statementIndex,parsed.pathSpan,declarationIdentity(compiled,carry),undefined,undefined,carry.statementId);
+    return;
+  }
   const target=moduleCollectionSourceTarget(compiled,targetValueId);
   if (!target) {
     const deferred=parseGeometryArrayDeferredModuleExportId(targetValueId);
@@ -1498,6 +1539,17 @@ const addGeometryArrayConsumerOccurrences = (compiled: CompiledDslDocument, add:
     const span = { start: valueSpan.start + parsed.reference.pathRange.start, end: valueSpan.start + parsed.reference.pathRange.end };
     if (resolved.segments.length === path.segments.length) {
       const declaration = resolved.segments[resolved.segments.length - 1];
+      if (declaration?.kind === "carry") {
+        const clause = sourceCarryClauseForDeclaration(declaration,
+          compiled.statementMap?.statementIdByStatementIndex?.get(declaration.statementIndex));
+        if (resolved.lookup.kind === "resolved" && clause && isDslArrayValueType(clause.valueType)) {
+          // The collection's canonical identity is the individual carried value,
+          // never the physical statement or a generated instance.
+          addResolvedCollectionSource(compiled, add, statementIndex, span,
+            immutableCarryCollectionValueId(bindingIdForStableStatementId(declaration.statementId)));
+        }
+        return;
+      }
       if (declaration?.kind !== "typedDeclaration") return;
       if (!analysis.valuesByStatementIndex.has(declaration.statementIndex) &&
           !analysis.genericValuesByStatementId.has(declaration.statementId)) return;
@@ -1762,13 +1814,24 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       for (const reference of expression?.references ?? []) {
         const target = reference.target;
         if (!target || reference.resolution !== "resolved") continue;
+        if (target.kind === "collectionValue" && reference.collectionValueId) {
+          const carry = sourceCarryIndex(compiled).byCollectionId.get(reference.collectionValueId);
+          if (carry && carry.statementId === target.statementId && carry.statementIndex === target.statementIndex) {
+            addResolvedCollectionSource(compiled, add, statementIndex, reference.nameSpan, reference.collectionValueId);
+            continue;
+          }
+        }
         if (target.kind === "documentBinding" || target.kind === "moduleLocal" || target.kind === "collectionValue") {
           const range = physicalRange(compiled, statementIndex, reference.nameSpan);
           const path = range && readDslReferencePathSegments(compiled.spans.sourceMap.source, range.from, range.to);
           if (!path || path.kind !== "valid" || path.segments.length < 2) continue;
-          const identity = target.kind === "documentBinding" ? { kind: "typed", bindingId: target.bindingId } as const :
-            semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId });
-          addQualifiedPathOccurrences(compiled, add, statementIndex, reference.nameSpan, identity, undefined, undefined, target.statementId);
+          const carryId = target.kind === "moduleLocal" ? target.carryBindingId : undefined;
+          const carry = carryId ? sourceCarryIndex(compiled).byBindingId.get(carryId) : undefined;
+          if (carryId && (!carry||carry.statementIndex!==target.statementIndex)) continue;
+          const identity = carryId ? { kind: "typed", bindingId: carryId } as const :
+            target.kind === "documentBinding" ? { kind: "typed", bindingId: target.bindingId } as const :
+              semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId });
+          addQualifiedPathOccurrences(compiled, add, statementIndex, reference.nameSpan, identity, undefined, undefined, carry?.statementId ?? target.statementId);
         } else if (target.kind === "deferredModuleScalarExport" || target.kind === "deferredModuleCollectionExport") {
           if (target.referenceSpan.start < target.instanceSpan.start)
             addQualifiedPathOccurrences(compiled, add, statementIndex,
@@ -2082,7 +2145,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (value) addCollectionControlFlowOccurrences(statementIndex, value);
   };
   const collectionAnalysis = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
-  for (const value of collectionAnalysis?.genericValues ?? []) {
+  for (const value of [...collectionAnalysis?.genericValues ?? [],...compiled.sourceCarryCollectionValues??[]]) {
     if (value.value?.kind === "literal" || value.value?.kind === "alias" || value.value?.kind === "if" || value.value?.kind === "match") {
       addCollectionControlFlowOccurrences(value.statementIndex, value.value);
     }
@@ -2203,6 +2266,19 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     addQualifiedPathOccurrences(compiled, add, statementIndex, site.reference.nameSpan, finalTarget);
   }
   for (const definition of analysis.definitions) {
+    for (const carry of definition.immutableCarries ?? []) {
+      for (const [statementIndex, expression] of [[carry.statementIndex,carry.initializer],[carry.nextStatementIndex,carry.next]] as const) {
+        if(!expression)continue;
+        for(const reference of expression.references) addCollectionIndexBase(statementIndex, reference);
+        for(const reference of expression.geometryProperties) addGeometry(statementIndex,reference);
+        addSpecialScalarOccurrences(statementIndex,expression);
+        for(const reference of expression.optionalMembers??[])addOptionalMember(statementIndex,reference);
+      }
+      if(carry.geometryInitializer)addGeometry(carry.statementIndex,carry.geometryInitializer);
+      if(carry.geometryNext)addGeometry(carry.nextStatementIndex,carry.geometryNext);
+      if(carry.geometryNextExpression)addModuleGeometryValueExpressionOccurrences(carry.geometryNextExpression,
+        reference=>addGeometry(carry.nextStatementIndex,reference),expression=>addSpecialScalarOccurrences(carry.nextStatementIndex,expression));
+    }
     for (const body of definition.bodyStatements) {
       const statement = compiled.statements[body.statementIndex];
       if (statement?.kind === "element" && statement.type === "forGroup" && statement.payloadSpans.variable) {

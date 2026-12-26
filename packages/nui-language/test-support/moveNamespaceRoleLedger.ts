@@ -352,7 +352,6 @@ export const declarativeInboundRoles=[["record-default",["recordField.defaultIni
   ["modifier-property",["statement.modifierProperty.property-expression","modifierPropertyField.value"]]] as const;
 const declarativeRoleSet=new Set<string>(declarativeInboundRoles.flatMap(([,roles])=>[...roles]));
 export const singleSelfInputIndexRoles=["scalar.recordFieldCollectionIndex.index","scalar.geometryProperty.index","typed.geometryProperty.index"] as const;
-const knownGap=(issue:number,evidence:string,reason:string):Disposition=>({status:"known-unsupported",issue,evidence,reason});
 
 const internalNamespaceIdentityRoles=["lexical.geometry","semantic.element","semantic.source","module.moduleSource","scalar.reference.name-or-local-argument"] as const;
 export { internalNamespaceIdentityRoles };
@@ -478,8 +477,8 @@ export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderL
   if(row.id==="lexical.import")for(const kind of moveKinds)
     dispositions[kind]["inside-to-outside"]=provedConstruction("direct-saved-scalar-no-admission","Direct saved exported scalar is not currently a legal numeric drawing operand (root and Module compiler no-admission); imported Module public value through local instance is separately proved.");
   if(row.id==="lexical.carry"){
-    dispositions.single["inside-to-outside"]=knownGap(3035,"carry-provider-single","Unqualified scalar carry from the same old namespace requires a distinct carry-slot identity; current operation refuses without edit.");
-    dispositions.namespace["inside-to-outside"]=provedConstruction("carry-provider-namespace","Already qualified external carry provider remains identical when its reader namespace moves. Required requalification through shadowed carry still refuses without edit (#3035).");
+    dispositions.single["inside-to-outside"]=provedConstruction("carry-provider-single","Distinct carry-slot identity requalifies the unqualified scalar carry to its original namespace.");
+    dispositions.namespace["inside-to-outside"]=provedConstruction("carry-provider-namespace","Already qualified external carry provider remains identical when its reader namespace moves. Required requalification through shadowed carry preserves the original slot (#3035).");
   }
   if(declarativeRoleSet.has(row.id))for(const kind of moveKinds)
     dispositions[kind]["outside-to-inside"]=provedConstruction("declarative-in-"+kind,"Actual root or Module-private Style paint reader and Record declaration default/computed forms: preserve existing refusal for unadmitted rewrite or compiler admission failure.");

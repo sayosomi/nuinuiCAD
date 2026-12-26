@@ -1552,7 +1552,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           kind: "moduleLocal",
           statementId,
           statementIndex: declaration.statementIndex,
-          carryBindingId: `binding:${statementId}:carry:${carryIndex}`
+          carryBindingId: bindingIdForStableStatementId(declaration.statementId)
         },
         type,
         resolution: "resolved"
