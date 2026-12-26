@@ -30,10 +30,12 @@ export type RecordIterationSourceAuthority={
   typeIdentity:string;
   memberValueIds:readonly string[];
   memberOrigins:readonly ("named"|"inline"|"none")[];
+  /** A detached singleton graph proof; no aliases into the editable receipt or executable graph. */
+  memberSources:readonly ScalarProgramCollection[];
 };
-export const recordIterationSourceAuthorityFor=(ownerElementId:string,source:string,frame:RecordIterationFrameReceipt):RecordIterationSourceAuthority=>({
+export const recordIterationSourceAuthorityFor=(ownerElementId:string,source:string,frame:RecordIterationFrameReceipt,memberSources:readonly ScalarProgramCollection[]):RecordIterationSourceAuthority=>({
   ownerElementId,source,sourceValueId:frame.sourceValueId,sourceOrder:frame.sourceOrder,typeIdentity:frame.typeIdentity,
-  memberValueIds:frame.memberValueIds,memberOrigins:frame.memberOrigins
+  memberValueIds:[...frame.memberValueIds],memberOrigins:[...frame.memberOrigins],memberSources
 });
 
 const collectionEdges=(value:ScalarProgramCollection):readonly string[]=>{
@@ -46,6 +48,26 @@ const collectionEdges=(value:ScalarProgramCollection):readonly string[]=>{
     case "literal":return value.members.flatMap(member=>member.kind==="recordReference"?[member.targetValueId]:[]);
     default:return [];
   }
+};
+
+/** Shared by compiler and TS verifier. Preserve the actual nominal singleton
+ * graph, including alias destinations, absence and typed field bindings.
+ * Geometry projection receipts are a separate authority, not Record values. */
+export const createRecordIterationMemberSourceResolver=(values:readonly ScalarProgramCollection[])=>{
+  const nodes=new Map(values.map(row=>[row.valueId,row]));
+  return (ids:readonly string[]):ScalarProgramCollection[]=>{
+    const matched=new Map<string,ScalarProgramCollection>(),pending=[...ids];
+    while(pending.length){
+      const id=pending.pop()!;
+      if(matched.has(id))continue;
+      const row=nodes.get(id);
+      if(!row)continue;
+      const snapshot=JSON.parse(JSON.stringify(row,(key,value)=>key==="geometryLeafTargets"||key==="geometryFieldViews"?undefined:value)) as ScalarProgramCollection;
+      matched.set(id,snapshot);
+      pending.push(...collectionEdges(row));
+    }
+    return [...matched.values()].sort((left,right)=>left.valueId<right.valueId?-1:left.valueId>right.valueId?1:0);
+  };
 };
 
 const literalSourceIdentity=(id:string):{path:string[];statementId:string}|null=>{

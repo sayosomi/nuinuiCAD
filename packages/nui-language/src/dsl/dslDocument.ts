@@ -61,7 +61,7 @@ import {
   type ImmutableGeometryCarryTargetPlan,
   type BindingVersionGraph
 } from "../scalars/bindingVersions";
-import { createRecordIterationFrameResolver, recordIterationSourceAuthorityFor, type RecordIterationSourceAuthority } from "../scalars/recordIterationFrame";
+import { createRecordIterationFrameResolver, createRecordIterationMemberSourceResolver, recordIterationSourceAuthorityFor, type RecordIterationSourceAuthority } from "../scalars/recordIterationFrame";
 import { compileTextTemplates, type TextTemplateAst } from "../scalars/textTemplate";
 import { projectLocalNameOfCall } from "./dslReferenceNameSemantics";
 import { buildTypedDependencyGraph, typedDependencyEndpointId, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
@@ -7579,6 +7579,7 @@ const compileDslDocumentCore = (
   // after all source descriptors have been finalized.
   if(scalarProgram?.collectionValues){
     const resolveRecordFrame=createRecordIterationFrameResolver(scalarProgram.collectionValues);
+    const resolveMemberSources=createRecordIterationMemberSourceResolver(scalarProgram.collectionValues);
     const frameAuthorities:RecordIterationSourceAuthority[]=[];
     compiled.elements=compiled.elements.map(element=>{
       if(element.type!=="forGroup"||!element.iterationSourceValueId||element.iterationSourceOrder===undefined)return element;
@@ -7587,7 +7588,7 @@ const compileDslDocumentCore = (
       const owner=moduleScalarCompilation?.forGroupMutationOwnerByElementId.get(element.id);
       const iterationId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
       const receipt=resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,iterationId,nominal.identity,!!element.iterationRecordProjection,element.iterationElementValueType?.kind==="optional");
-      if(receipt&&element.iterationSource)frameAuthorities.push(recordIterationSourceAuthorityFor(element.id,element.iterationSource,receipt));
+      if(receipt&&element.iterationSource)frameAuthorities.push(recordIterationSourceAuthorityFor(element.id,element.iterationSource,receipt,resolveMemberSources(receipt.memberValueIds)));
       return receipt?{...element,recordIterationFrame:receipt}:element;
     });
     if(bindingVersions&&frameAuthorities.length)bindingVersions.recordIterationSourceAuthority=frameAuthorities;

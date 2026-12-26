@@ -3633,9 +3633,8 @@ pub(crate) fn validate_binding_versions_payload(
         .iter()
         .map(|row| (row.value_id.as_str(), &row.value))
         .collect();
-    let mut reverse_edges: HashMap<String, Vec<String>> = HashMap::new();
-    for row in &collection_values {
-        let children: Vec<&str> = match &row.value {
+    fn collection_dependencies(value: &ValidatedScalarProgramCollectionValue) -> Vec<&str> {
+        match value {
             ValidatedScalarProgramCollectionValue::Alias(target) => vec![target],
             ValidatedScalarProgramCollectionValue::Map {
                 source_value_id, ..
@@ -3670,7 +3669,11 @@ pub(crate) fn validate_binding_versions_payload(
                 })
                 .collect(),
             _ => Vec::new(),
-        };
+        }
+    }
+    let mut reverse_edges: HashMap<String, Vec<String>> = HashMap::new();
+    for row in &collection_values {
+        let children = collection_dependencies(&row.value);
         for child in children {
             reverse_edges
                 .entry(child.to_owned())
@@ -3684,6 +3687,13 @@ pub(crate) fn validate_binding_versions_payload(
             "Record iteration frame does not match its compiled owner or members",
         )
     };
+    let raw_collection_rows: HashMap<_, _> = object
+        .get("collectionValues")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row.get("valueId")?.as_str()?, row)))
+        .collect();
     let mut source_authorities = HashMap::new();
     if let Some(raw) = object.get("recordIterationSourceAuthority") {
         for entry in raw.as_array().ok_or_else(invalid_frame)? {
@@ -3698,6 +3708,7 @@ pub(crate) fn validate_binding_versions_payload(
                     "typeIdentity",
                     "memberValueIds",
                     "memberOrigins",
+                    "memberSources",
                 ],
                 "Record iteration source authority",
             )?;
@@ -3937,6 +3948,44 @@ pub(crate) fn validate_binding_versions_payload(
         let authored = source_authorities
             .remove(element_id)
             .ok_or_else(invalid_frame)?;
+        // The compiler's detached member-source proof retains the exact
+        // nominal singleton owner graph, independently of the roster.
+        let mut required_sources = HashSet::new();
+        let mut pending_sources: Vec<_> = member_ids.iter().map(String::as_str).collect();
+        while let Some(id) = pending_sources.pop() {
+            if !required_sources.insert(id) {
+                continue;
+            }
+            let node = collection_nodes
+                .get(id)
+                .copied()
+                .ok_or_else(invalid_frame)?;
+            pending_sources.extend(collection_dependencies(node));
+        }
+        let mut proved_sources = HashSet::new();
+        for row in authored
+            .get("memberSources")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid_frame)?
+        {
+            let id = row
+                .get("valueId")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid_frame)?;
+            let raw = raw_collection_rows
+                .get(id)
+                .and_then(|raw| raw.as_object())
+                .ok_or_else(invalid_frame)?;
+            let mut expected = raw.clone();
+            expected.remove("geometryLeafTargets");
+            expected.remove("geometryFieldViews");
+            if !proved_sources.insert(id) || row != &Value::Object(expected) {
+                return Err(invalid_frame());
+            }
+        }
+        if proved_sources != required_sources {
+            return Err(invalid_frame());
+        }
         if authored.get("source").and_then(Value::as_str)
             != element.get("iterationSource").and_then(Value::as_str)
             || authored.get("sourceValueId").and_then(Value::as_str)

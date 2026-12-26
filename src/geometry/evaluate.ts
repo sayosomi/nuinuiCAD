@@ -98,7 +98,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, recordIterationSourceAuthorityFor, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId, createRecordIterationFrameResolver, createRecordIterationMemberSourceResolver, recordIterationSourceAuthorityFor, type RecordIterationFrameReceipt } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -489,7 +489,13 @@ export const evaluateElements = (
   };
   const activeIterationRecordValues = new Map<string, string>();
   let resolveRecordFrame:ReturnType<typeof createRecordIterationFrameResolver>|undefined;
-  const recordFrameAuthorityByOwner=new Map(options.bindingVersions?.recordIterationSourceAuthority?.map(authority=>[authority.ownerElementId,authority]));
+  const recordFrameAuthorityByOwner=new Map<string,NonNullable<NonNullable<typeof options.bindingVersions>["recordIterationSourceAuthority"]>[number]>();
+  const duplicateRecordFrameOwners=new Set<string>();
+  for(const authority of options.bindingVersions?.recordIterationSourceAuthority??[]){
+    if(recordFrameAuthorityByOwner.has(authority.ownerElementId))duplicateRecordFrameOwners.add(authority.ownerElementId);
+    recordFrameAuthorityByOwner.set(authority.ownerElementId,authority);
+  }
+  let resolveRecordMemberSources:ReturnType<typeof createRecordIterationMemberSourceResolver>|undefined;
   const geometryRuntime = {
     actualReads,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
@@ -3260,7 +3266,8 @@ export const evaluateElements = (
           const derived=resolveRecordFrame(forGroupElement.iterationSourceValueId,
             forGroupElement.iterationSourceOrder,iterationBindingId,nominalRecord.identity,!!recordProjection,iterationType.kind==="optional");
           const authority=recordFrameAuthorityByOwner.get(forGroupElement.id);
-          if(derived&&authority&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(forGroupElement.id,forGroupElement.iterationSource!,derived))&&JSON.stringify(derived)===JSON.stringify(requestedFrame)&&derived.memberValueIds.length===length&&
+          resolveRecordMemberSources??=createRecordIterationMemberSourceResolver(options.scalarProgram?.collectionValues??[]);
+          if(derived&&authority&&!duplicateRecordFrameOwners.has(forGroupElement.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(forGroupElement.id,forGroupElement.iterationSource!,derived,resolveRecordMemberSources(derived.memberValueIds)))&&JSON.stringify(derived)===JSON.stringify(requestedFrame)&&derived.memberValueIds.length===length&&
             (iterationType.kind==="optional"||!derived.absentMemberOrdinals.length))actualRecordFrame=derived;
         }
         if(requiresCanonicalFrame&&!actualRecordFrame&&length===0){errors.push(geometryError(element,"Record反復の参照元を確認できません。"));return;}

@@ -201,4 +201,40 @@ describe("#3157 canonical whole-record iteration frames",()=>{
     }
   });
 
+  for(const scope of ["root","local","caller"] as const)it(`detached owner and named singleton authority (${scope})`,async()=>{
+    const decl=["const A:Pair?=Pair(x:2)","const B:Pair?=Pair(x:8)","const Inputs:Pair?[]=[A,B]"];
+    const f=fixtureFromSource(["nui 1","record Pair(x:number)",...(scope!=="local"?decl:[]),...(scope==="local"?["module Scan(){",...decl]:scope==="caller"?["module Scan(items:Pair?[]){"]:[]),
+      "const fallback:Pair=Pair(x:99)",`for item in ${scope==="caller"?"items":"Inputs"} {`,"const typed:Pair?=item","const chosen:Pair=typed ?? fallback","point Mark=coordinate(x:chosen.x,y:0)","}",
+      ...(scope==="local"?["}","instance One=Scan()"]:scope==="caller"?["}","instance One=Scan(items:Inputs)"]:[])].join("\n"),true,true);
+    const opts=optionsFor(f),graph=opts.scalarProgram!;
+    const loop=f.elements.find(e=>e.type==="forGroup");
+    if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing frame");
+    const frame=loop.recordIterationFrame,authorities=opts.bindingVersions!.recordIterationSourceAuthority!;
+    const authority=authorities.find(row=>row.ownerElementId===loop.id)!;
+    expect(authority.memberValueIds).not.toBe(frame.memberValueIds);
+    const nodes=graph.collectionValues!,source=nodes.find(n=>n.valueId===frame.literalValueId);
+    const first=nodes.find(n=>n.valueId===frame.memberValueIds[0]),second=nodes.find(n=>n.valueId===frame.memberValueIds[1]);
+    if(source?.kind!=="literal"||!first||!second)throw Error("missing source proof");
+    const reject=async(elements:typeof f.elements,changed:typeof opts)=>{
+      await expect(rust.evaluate(elements,changed)).rejects.toThrow(/Record iteration frame|record reference member/);
+      const ts=evaluateElementsReferencePayload(elements,changed);
+      expect(ts.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
+      expect(ts.errors.length).toBeGreaterThan(0);
+    };
+    // Mutate the actual receipt array in place. The immutable authority
+    // must never share the same JS reference.
+    (frame.memberValueIds as string[]).reverse();
+    await reject(f.elements,{...opts,scalarProgram:{...graph,collectionValues:nodes.map(n=>n.valueId===source.valueId?{...source,members:[...source.members].reverse()}:n)}});
+    (frame.memberValueIds as string[]).reverse();
+    for(const replacement of [
+      {kind:"alias" as const,valueId:first.valueId,targetValueId:second.valueId},
+      {...second,valueId:first.valueId},
+      {kind:"none" as const,valueId:first.valueId}
+    ]){
+      const elements=f.elements.map(e=>e.id===loop.id?{...loop,recordIterationFrame:{...frame,absentMemberOrdinals:replacement.kind==="none"?[0]:frame.absentMemberOrdinals}}:e);
+      await reject(elements,{...opts,scalarProgram:{...graph,collectionValues:nodes.map(n=>n===first?replacement:n)}});
+    }
+    await reject(f.elements,{...opts,bindingVersions:{...opts.bindingVersions!,recordIterationSourceAuthority:[...authorities,authority]}});
+  });
+
 });
