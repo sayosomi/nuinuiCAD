@@ -1386,7 +1386,7 @@ const typecheckGeometryTargetFor = (
       binderId: target.binderId,
       statementId: target.statementId,
       statementIndex: -1,
-      geometryType: occurrence.endpointKey ? "path" : target.sourceElementType,
+      geometryType,
       ...(pointKey ? { pointKey } : {})
     };
   }
@@ -2497,9 +2497,13 @@ export const lowerExpression = (
       const args = node.args.map((argument, argumentIndex) => {
         if (argument.kind === "geometryReference" || argument.kind === "geometryEndpoint") {
           const occurrence = geometryBuiltinForCallArgument(node, argumentIndex);
-          const binder = occurrence?.reference.target?.kind === "geometryValueForBinder" ? occurrence.reference.target.binderId : undefined;
-          const bound = binder ? scalarGeometryMatchTargets.get(binder) : undefined;
-          const loweredTarget = bound ?? (occurrence ? geometryBuiltinForTarget?.(occurrence) : undefined);
+          const operand=occurrence?.reference.target?unwrapModuleGeometrySourceTarget(occurrence.reference.target):undefined;
+          const binder=operand?.target.kind==="geometryValueForBinder"?operand.target.binderId:undefined;
+          const bound=binder?scalarGeometryMatchTargets.get(binder):undefined;
+          const loweredTarget=bound&&occurrence?{
+            ...bound,geometryType:occurrence.endpointKey?"path" as const:occurrence.expectedGeometryType,
+            ...(operand?.pointKey?{pointKey:operand.pointKey}:{})
+          }:(occurrence?geometryBuiltinForTarget?.(occurrence):undefined);
           // The checked argument owns its typed index in the actual consumer
           // scope. Geometry-owner resolution may have separately lowered the
           // same index in the producer scope (without root input bindings).
@@ -9126,7 +9130,8 @@ export const compileModuleScalarRuntime = ({
       const requiredType = dslRequiredValueTypeOf(valueType);
       if (!isDslGeometryValueType(requiredType)) continue;
       const fieldValue = recordFieldValueExpressionAt(selectedExpression, fieldPath, requiredType.kind);
-      if (fieldValue?.kind !== "geometry" || !fieldValue.expression || fieldValue.expression.kind === "reference") continue;
+      if (fieldValue?.kind !== "geometry" || !fieldValue.expression ||
+          (fieldValue.expression.kind === "reference" && !isDslOptionalValueType(valueType))) continue;
       const occurrence = geometryValueOccurrenceForRecordField(selectedTarget, fieldPath, path);
       const virtualValue: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic = {
         statementId: occurrence.sourceStatementId,

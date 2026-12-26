@@ -3777,6 +3777,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
       const memberRequiredValueType = member ? dslRequiredValueTypeOf(member.valueType) : null;
       if (member && memberRequiredValueType && isDslGeometryValueType(memberRequiredValueType)) {
+        if(isDslOptionalValueType(member.valueType)&&!options.requireOptional&&!isDslOptionalValueType(options.expectedValueType))
+          return rejectOptionalSource(recordPropertyRange?{start:semanticSpan.start+recordPropertyRange.start,end:semanticSpan.start+recordPropertyRange.end}:recordBaseSpan,recordProperty??recordBase);
         const pointKey = member.property;
         const expectedInterfaceType = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
         const compatible = isModuleGeometryInterfaceAssignable(memberRequiredValueType.kind, expectedInterfaceType) &&
@@ -5546,11 +5548,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       else if (lookup.kind === "resolved" && lookup.declaration.statement.kind === "typedDeclaration") declared = lookup.declaration.statement.valueType;
     } else if (node.kind === "referenceAccess" && node.receiver.kind === "reference") {
       const [member] = node.postfix;
+      if (geometryMatchBindingForPath(statementIndex, node.receiver.name)) return null;
       if (node.postfix.length === 1 && member?.kind === "member" && !member.optional) {
-        if (geometryMatchBindingForPath(statementIndex, node.receiver.name)) return null;
         const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, node.receiver, member);
         const exported = qualified && qualifiedScalarExportFor(qualified);
         if (exported?.kind === "geometry") declared = exported.declaredValueType;
+      }
+      if(!declared&&node.postfix.every(part=>part.kind==="member"&&!part.optional)){
+        const record=recordSourceLookup(lookupIndex,ownerIndex,node.receiver.name,node.receiver.nameSpan);
+        if(record.kind==="record"&&!isDslOptionalValueType(record.valueType)){
+          const field=recordMemberFor(record,node.postfix.map(part=>part.kind==="member"?part.name:"").join("."));
+          declared=field?.valueType;
+        }
       }
     }
     const required = dslRequiredValueTypeOf(declared);

@@ -24,7 +24,7 @@ import {
 } from "./moduleGeometryInterfaces";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import type { RecordFieldIdentity } from "./recordSemanticAnalysis";
-import { isDslGeometryValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 import { recordFieldCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
@@ -948,11 +948,12 @@ export const sourceAliasForTarget = (
     const { expression, recordValueExpression, fieldContextPath: resolvedPath, fieldOccurrencePath, fieldRecordTarget, mapBinders } =
       recordFieldValueSourceFor(target.record, target.fieldPath ?? [target.field], currentPath, contextsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
     let fieldContextPath = resolvedPath;
-    if (!isDslGeometryValueType(target.valueType)) return undefined;
+    const fieldGeometryType=dslRequiredValueTypeOf(target.valueType);
+    if (!isDslGeometryValueType(fieldGeometryType)) return undefined;
     if (!expression && (recordValueExpression?.kind === "if" || recordValueExpression?.kind === "match" || recordValueExpression?.kind === "none")) {
       return lowerAliasWithPointKey({ kind: "value",
         occurrence: geometryValueOccurrenceForRecordField(fieldRecordTarget, target.fieldPath ?? [target.field], fieldOccurrencePath),
-        geometryType: target.valueType.kind === "point" ? "point" : "line", interfaceType: target.valueType.kind
+        geometryType: fieldGeometryType.kind === "point" ? "point" : "line", interfaceType: fieldGeometryType.kind
       }, target.pointKey);
     }
     if (!expression && fieldRecordTarget.kind === "recordCollectionIndex" && fieldRecordTarget !== target.record) {
@@ -973,8 +974,8 @@ export const sourceAliasForTarget = (
       return lowerAliasWithPointKey({
         kind: "value",
         occurrence: geometryValueOccurrenceForRecordField(fieldRecordTarget, target.fieldPath ?? [target.field], fieldOccurrencePath),
-        geometryType: target.valueType.kind === "point" ? "point" : "line",
-        interfaceType: target.valueType.kind
+        geometryType: fieldGeometryType.kind === "point" ? "point" : "line",
+        interfaceType: fieldGeometryType.kind
       }, target.pointKey);
     }
     if (expression.kind === "collection" && target.collectionIndex !== undefined && expression.value?.kind === "alias") {
