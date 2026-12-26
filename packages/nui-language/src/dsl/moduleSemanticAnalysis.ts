@@ -2347,9 +2347,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   return { node, resolution: { target, type: target.type, resolution: "resolved", authoredOrdinaryMember: true } };
                 }
               }
-              const resolution = geometryPropertyResolver?.({ ...ordinary, scalarMatchBinders });
+              const scopeBindings = [...lexicalBindings, ...(scalarMatchBinders ?? [])];
+              const lexicalPath = parseDslReferenceToken(receiver.name);
+              const local = !lexicalPath.absolute && lexicalPath.segments.length === 1
+                ? [...scopeBindings].reverse().find(binding => binding.name === lexicalPath.segments[0]) : undefined;
+              const resolution = geometryPropertyResolver?.({ ...ordinary, scalarMatchBinders: scopeBindings });
               const target = resolution?.target;
-              if (resolution?.diagnostic && (resolution.diagnostic.code === "module-record-field-unknown" ||
+              // A diagnostic proved by the actual local scalar binder is
+              // authoritative. Do not drop it and expose an outer collection.
+              if (resolution?.diagnostic && (Boolean(local?.type) || resolution.diagnostic.code === "module-record-field-unknown" ||
                   (resolution.diagnostic.code === "module-optional-value-required" && target?.kind === "recordField"))) {
                 return { node: ordinary, resolution: { ...resolution, authoredOrdinaryMember: true } };
               }

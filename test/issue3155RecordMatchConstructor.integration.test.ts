@@ -127,4 +127,9 @@ describe("#3155 Record match constructor lexical frame",()=>{
     expect(()=>fixtureFromSource(source(scope,[...prefix,`const Choice:Pack[]=match K {none=>Items some N=>match J {none=>Items some N=>[Pack(xs:[1,2],value:${expression})]}}`,"point Result=coordinate(x:Choice[0].value,y:0)"]),true,true)).toThrow(/failed to compile/);
    }
   });
+  for(const scope of ["root","example","module"] as const)for(const field of ["scalar","array"])it(`scalar binder cannot read outer collection length ${scope} ${field}`,()=>{
+   const constructor=field==="scalar"?"Pack(xs:[1,2],value:N.length)":"Pack(xs:[1,N.length],value:N)";
+   const raw=source(scope,["const N:number[]=[90,90,90]","const J:number?=11","const Items:Pack[]=[Pack(xs:[2,3],value:3)]",`const Choice:Pack[]=match J {none=>Items some N=>[${constructor}]}`,"point Result=coordinate(x:Choice[0].value,y:Choice[0].xs[1])"]);
+   expect(()=>fixtureFromSource(raw,true,true)).toThrow(/parity source failed to compile/);
+  });
 });
