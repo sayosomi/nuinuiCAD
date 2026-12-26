@@ -10,7 +10,7 @@ import { authoredLogicalStatementEnvelopeAtIndex, authoredStatementIdentityAt, s
 import { sourceOperationReadOnlyRootContext } from "../document/sourceOperationAuthority";
 import type { DocumentSourceIdentity, DocumentId } from "../document/multiDocumentPrimitives";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
-import { generatedMemberCensus } from "./dslGeneratedReferenceSource";
+import { generatedMemberCensus, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
@@ -432,12 +432,71 @@ export const authoredRootStructuredPointListReferences = (
   return result;
 };
 
+/** Generated members have synthetic statement owners. Source Copy reads the
+ * parser-owned head cell, joining every applicable member's typed construction
+ * input at precisely that cell. Shared inputs are never selected by ordinal
+ * or by spelling alone: the complete compiler reference (including stage and
+ * qualified target identity) must agree across all applicable parts. */
+const authoredGeneratedInputReferences = (compiled:CompiledDslDocument,analysis:ModuleSemanticAnalysis,caret?:number) => {
+  const map=compiled.statementMap, ids=map?.statementIdByStatementIndex,namespace=compiled.sourceLexicalNamespace;
+  if(!ids||!namespace)return [];
+  const result:{index:number;reference:ModuleGeometryReferenceSemantic;label?:{start:number;end:number}}[]=[];
+  for(const [index,head] of compiled.statements.entries()){
+    if(head.kind!=="extract"||caret!==undefined&&(caret<head.documentRange.from||caret>head.documentRange.to))continue;
+    const census=generatedMemberCensus(compiled.statements,ids,index);
+    if(!census||map.statementIndexByStatementId?.get(census.id)!==index)continue;
+    const useScope=namespace.scopeIndex.scopeOfStatement.get(index);
+    const boundary=useScope?scopeChain(namespace.scopeIndex,useScope)
+      .map(id=>namespace.scopeIndex.scopes.get(id))
+      .find(scope=>scope?.kind==="root"||scope?.kind==="module"||scope?.kind==="example"):undefined;
+    const definition=boundary?.kind==="module"?analysis.definitions.find(row=>row.bodyScopeId===boundary.id):undefined;
+    if(!boundary||boundary.kind==="module"&&!definition)continue;
+    const slots=generatedReferenceSlotsInHead(compiled.spans,head);
+    for(const slot of slots){
+      if(slot.state!=="occupied")continue;
+      const members=slot.structuredSlot?
+        [census.members.get(slot.structuredSlot.index)]:[...census.members.values()];
+      const references=members.map(member=>{
+        if(!member||map.statementIndexByStatementId?.get(member.id)!==member.index||
+          slot.structuredSlot&&member.name!==slot.structuredSlot.name)return null;
+        const value=analysis.geometryValuesByStatementIndex.get(member.index);
+        const construction=value?.construction;
+        if(!value||value.statementId!==member.id||value.statementIndex!==member.index||value.name!==member.name||
+          value.declaredInterfaceType!==moduleGeometryInterfaceTypeOfElement(compiled.statements[member.index])||
+          value.ownerModuleDefinitionStatementId!==(definition?.statementId??null)||
+          value.ownerModuleDefinitionStatementIndex!==(definition?.statementIndex??null)||
+          value.identity&&(value.identity.localIdentity!==member.id||value.identity.documentId!==analysis.documentId))return null;
+        const field=slot.structuredSlot?.field??slot.label;
+        const reference=head.declaration==="extract"&&construction?.kind==="extractInterval"?
+          field==="source"?construction.source:field==="left"?construction.left:field==="right"?construction.right:null:
+          head.declaration==="transformCopy"&&construction?.kind==="transformCopy"?
+          field==="source"?construction.source:field==="startPoint"?construction.startPoint:field==="endPoint"?construction.endPoint:null:null;
+        if(!reference||typeof reference==="string"||reference.source!==slot.source||!sameSpan(reference.span,slot.logicalSpan)||
+          reference.coordinate||!reference.target||reference.resolution!=="resolved"&&reference.resolution!=="deferred"||
+          !slot.interfaces.some(type=>reference.expectedGeometryKind===(type==="point"?"point":"line")))return null;
+        return reference;
+      });
+      const reference=references[0];
+      // The compiler's reference is a plain semantic record, including exact
+      // source span and the complete typed target (not a runtime ID).
+      if(!reference||references.some(other=>!other||JSON.stringify(other)!==JSON.stringify(reference)))continue;
+      const attrs=head.attrs.filter(attr=>attr.key===slot.label);
+      const attr=attrs.length===1?attrs[0]:undefined;
+      const label=attr&&(!slot.structuredSlot||slots.filter(other=>other.label===slot.label).length===1&&head.parts.length===1)
+        ?{start:attr.keyStart,end:attr.keyStart+attr.key.length}:undefined;
+      result.push({index,reference,...(label?{label}:{})});
+    }
+  }
+  return result;
+};
+
 export const authoredGeometrySemanticCandidates = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   analysis: ModuleSemanticAnalysis,
   includeExactSites: boolean,
-  selection: "reveal" | "reference-copy" = "reveal"
+  selection: "reveal" | "reference-copy" = "reveal",
+  caret?:number
 ): readonly SemanticCandidate[] => {
   const result: SemanticCandidate[] = [];
   const seen = new Set<string>();
@@ -478,6 +537,10 @@ export const authoredGeometrySemanticCandidates = (
   };
 
   if (selection === "reference-copy") {
+    for(const {index,reference,label} of authoredGeneratedInputReferences(compiled,analysis,caret)){
+      addReference(index,reference);
+      if(label)addReference(index,reference,label,"argument-label");
+    }
     for (const { statementIndex, references, memberCount, label } of authoredRootStructuredPointListReferences(compiled, analysis)) {
       for (const reference of references) {
         addReference(statementIndex, reference);
@@ -489,6 +552,9 @@ export const authoredGeometrySemanticCandidates = (
   const addGeometrySite = (statementIndex: number, site: ModuleGeometryReferenceSite, siblings: readonly ModuleGeometryReferenceSite[]) => {
     if (site.runtimeOnly) return;
     const statement = compiled.statements[statementIndex];
+    // Synthetic member input sites belong to the authored head for Copy.
+    // Reveal keeps its separate existing exact-target semantics.
+    if(selection==="reference-copy"&&statement?.kind==="element"&&statement.extractPart)return;
     if (selection === "reference-copy" && statement?.kind === "typedDeclaration" &&
         isDslGeometryValueType(statement.valueType) && resolvedAuthoredReference(site.reference)) {
       const init = statement.payloadSpans.initializer;
