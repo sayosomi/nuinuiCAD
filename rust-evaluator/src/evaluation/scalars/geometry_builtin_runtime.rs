@@ -122,6 +122,7 @@ impl PartialEq for GeometryBuiltinRuntimeTarget {
 pub(crate) struct GeometryMaterializationDemand {
     pub(crate) target: std::sync::Arc<GeometryInputTarget>,
     pub(crate) source_order: f64,
+    pub(crate) captured_bindings: Vec<(String, super::types::ScalarEvaluation)>,
 }
 impl GeometryMaterializationDemand {
     pub(crate) fn occurrence(&self) -> &crate::evaluation::types::GeometryValueOccurrence {

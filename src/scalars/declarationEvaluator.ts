@@ -30,6 +30,7 @@ import type { ScalarInspectionCapture } from "./scalarInspection";
 import type { BindingId } from "@nuinuicad/nui-language";
 import {
   evaluateTypedExpression,
+  geometryPresenceEvaluation,
   createTypedExpressionEvaluation,
   ScalarBindingDemand,
   GeometryMaterializationDemand,
@@ -515,6 +516,10 @@ export const createScalarProgramCollectionResolver = (
         : { status: "error", type, issueCode: "evaluation-runtime-value-type-mismatch" };
     }
 
+    if (target.kind === "geometryPresence") {
+      if (!resolveGeometryTarget) return { status: "error", type, issueCode: "evaluation-geometry-property-unavailable" };
+      return geometryPresenceEvaluation(resolveGeometryTarget(target.target, sourceOrder), type);
+    }
     const receiverPresent = target.receiver.kind === "collection"
       ? presentFor(target.receiver.collectionValueId, sourceOrder, new Set(), localBindings, collectionCarrySnapshots)
       : resolveGeometryTarget?.(target.receiver.target, sourceOrder) === undefined

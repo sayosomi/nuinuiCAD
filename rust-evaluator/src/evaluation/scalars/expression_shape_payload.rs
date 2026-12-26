@@ -1008,6 +1008,25 @@ fn decode_optional_member_target(
             )
         })?;
     match kind {
+        "geometryPresence" => {
+            reject_unexpected_fields(object, &["kind", "target"], "geometry presence target")?;
+            let target = decode_geometry_target_payload(require_field(
+                object,
+                "target",
+                "geometry presence target",
+            )?)?
+            .ok_or_else(|| {
+                issue(
+                    Code::InvalidFieldType,
+                    "geometry presence target must not be null",
+                )
+            })?;
+            Ok(
+                ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence {
+                    target: Box::new(target),
+                },
+            )
+        }
         "collectionLength" => {
             reject_unexpected_fields(
                 object,

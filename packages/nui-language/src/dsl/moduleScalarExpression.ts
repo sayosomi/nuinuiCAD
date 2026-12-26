@@ -335,6 +335,8 @@ const resolveAndTypecheck = ({
   resolveReference,
   resolveCollectionIndex,
   resolveOptionalCollectionMatch,
+  resolveOptionalGeometryMatch,
+  withGeometryMatchBinding,
   resolveBareReference,
   resolveGeometryProperty,
   resolveAuthoredGeometryProperty,
@@ -351,6 +353,8 @@ const resolveAndTypecheck = ({
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
   resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }) => ModuleCollectionIndexReferenceResolution;
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
+  resolveOptionalGeometryMatch?: (node: ScalarExpressionAst, binders:readonly ModuleScalarMatchBinder[]) => ModuleGeometryReferenceSemantic | null;
+  withGeometryMatchBinding?: <T>(name: string, binderId: string, reference: ModuleGeometryReferenceSemantic, run: () => T) => T;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
   resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
@@ -835,7 +839,7 @@ const resolveAndTypecheck = ({
               // receiver's resolution before the scalar index in the common
               // typechecker. Preserve the rewritten typed index AST as well
               // (including local match binders) instead of discarding it.
-              if (sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex") {
+              if ((sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex") && !boundNames.has(sourceArgument.name)) {
                 resolvedTypes.push({
                   kind: "resolvedGeometry",
                   target: typecheckGeometryTarget(reference, expectedGeometryType)
@@ -955,7 +959,19 @@ const resolveAndTypecheck = ({
           optionalCollectionMatchesBySpanStart.set(node.scrutinee.span.start, collectionMatch);
         }
         const firstScrutineeReference = resolvedTypes.length;
-        const scrutinee = resolve(node.scrutinee, boundNames, collectionMatchBinders);
+        const geometryMatch = !collectionMatch && !(node.scrutinee.kind === "reference" && boundNames.has(node.scrutinee.name))
+          ? resolveOptionalGeometryMatch?.(node.scrutinee,scalarMatchBinders()) ?? null : null;
+        const scrutinee = geometryMatch && isDslOptionalValueType(geometryMatch.valueType)
+          ? (() => {
+              const name = geometryMatch.source;
+              const nameSpan = geometryMatch.nameSpan ?? geometryMatch.span;
+              resolvedReferences.push({name,nameSpan,span:geometryMatch.span,target:geometryMatch.target,
+                resolution:geometryMatch.resolution === "deferred" ? "resolved" : geometryMatch.resolution,
+                optionalGeometryMatch:geometryMatch});
+              resolvedTypes.push({kind:"resolvedOptionalGeometryMatch",type:geometryMatch.valueType,target:null});
+              return {kind:"reference" as const,name,nameSpan,span:geometryMatch.span};
+            })()
+          : resolve(node.scrutinee, boundNames, collectionMatchBinders);
         const scrutineeType = !collectionMatch && node.arms.some(arm => arm.label === "some" && arm.binder)
           ? checkResolved(scrutinee, null, resolvedTypes.slice(firstScrutineeReference), activeMatchBindings).type
           : null;
@@ -988,10 +1004,11 @@ const resolveAndTypecheck = ({
                 : binderId && collectionMatch ? { id, collectionValueType: collectionMatch.match.valueType } : { invalid: true });
             }
             try {
-              return {
-                ...arm,
-                expression: resolve(arm.expression, arm.binder ? new Set([...boundNames, arm.binder]) : boundNames, localBinders)
-              };
+              const resolveArm = () => resolve(arm.expression, arm.binder ? new Set([...boundNames, arm.binder]) : boundNames, localBinders);
+              const expression = arm.label === "some" && arm.binder && geometryMatch && withGeometryMatchBinding
+                ? withGeometryMatchBinding(arm.binder, optionalMatchBinderId(node.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end), geometryMatch, resolveArm)
+                : resolveArm();
+              return { ...arm, expression };
             } finally { activeMatchBindings = previousBindings; }
           })
         };
@@ -1035,7 +1052,11 @@ const resolveAndTypecheck = ({
     ));
   }
   const type = diagnostics.length === 0 && !invalidGeometryProperty ? checked.type : null;
-  const sourceOptionalMatchBindings=authoredOptionalMatchBindings(checked.typed, projectedOperands);
+  const sourceOptionalMatchBindings=authoredOptionalMatchBindings(checked.typed, projectedOperands, geometryBuiltinArguments.flatMap(argument => {
+    const target = argument.reference.target;
+    return target?.kind === "geometryValueForBinder" && target.matchSource && argument.reference.nameSpan
+      ? [{binderId:target.binderId,name:target.name,span:argument.reference.nameSpan}] : [];
+  }));
   return {
     semantic: {
       ast, type, references: resolvedReferences, geometryProperties, optionalMembers, geometryBuiltinArguments,
@@ -1206,6 +1227,8 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveReference,
   resolveCollectionIndex,
   resolveOptionalCollectionMatch,
+  resolveOptionalGeometryMatch,
+  withGeometryMatchBinding,
   resolveBareReference,
   resolveGeometryProperty,
   resolveAuthoredGeometryProperty,
@@ -1224,6 +1247,8 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
   resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }) => ModuleCollectionIndexReferenceResolution;
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
+  resolveOptionalGeometryMatch?: (node: ScalarExpressionAst, binders:readonly ModuleScalarMatchBinder[]) => ModuleGeometryReferenceSemantic | null;
+  withGeometryMatchBinding?: <T>(name: string, binderId: string, reference: ModuleGeometryReferenceSemantic, run: () => T) => T;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
   resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
@@ -1249,6 +1274,8 @@ export const parseAndCheckModuleScalarExpression = ({
     resolveReference,
     resolveCollectionIndex,
     resolveOptionalCollectionMatch,
+    resolveOptionalGeometryMatch,
+    withGeometryMatchBinding,
     resolveBareReference,
     resolveGeometryProperty,
     resolveAuthoredGeometryProperty,

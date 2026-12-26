@@ -233,6 +233,14 @@ pub(crate) trait ScalarEvaluationEnvironment {
         Ok(self.lookup_collection_length(collection_value_id))
     }
 
+    fn lookup_optional_member_in_frame(
+        &self,
+        target: &ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+        _captures: &[(String, ScalarEvaluation)],
+    ) -> ScalarEvaluation {
+        self.lookup_optional_member(target, r#type)
+    }
     fn lookup_optional_member(
         &self,
         _target: &ScalarExpressionResolvedOptionalMemberTarget,
@@ -529,7 +537,18 @@ impl<E: ScalarEvaluationEnvironment + ?Sized> ScalarEvaluationEnvironment
         target: &ScalarExpressionResolvedOptionalMemberTarget,
         r#type: &ScalarType,
     ) -> ScalarEvaluation {
-        self.base.lookup_optional_member(target, r#type)
+        self.lookup_optional_member_in_frame(target, r#type, &[])
+    }
+    fn lookup_optional_member_in_frame(
+        &self,
+        target: &ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+        captures: &[(String, ScalarEvaluation)],
+    ) -> ScalarEvaluation {
+        let mut captures = captures.to_vec();
+        captures.push((self.binding_id.to_owned(), self.binding.clone()));
+        self.base
+            .lookup_optional_member_in_frame(target, r#type, &captures)
     }
 }
 
