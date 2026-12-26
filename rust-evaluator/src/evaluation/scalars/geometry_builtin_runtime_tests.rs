@@ -85,6 +85,7 @@ fn state_with_geometry(
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        retired_geometry_value_errors: Vec::new(),
         inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     }
