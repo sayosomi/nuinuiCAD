@@ -27,6 +27,7 @@ const completeCases=(["local","local-import","external"] as const).flatMap(autho
 const draftCases=(["ordinary-point","ordinary-line","local-public-point","saved-public-point"] as const).flatMap(target=>
   [false,true].map(escape=>({author:target==="saved-public-point"?"external" as const:"local-import" as const,
     nested:true,kind:target==="ordinary-line"?"line" as const:"point" as const,other:false,draft:true,localTarget:target.startsWith("ordinary"),escape,interpose:"none" as const})));
+const noDependencyDraftCases=draftCases.filter(row=>row.author==="local-import").map(row=>({...row,author:"local" as const}));
 const invalidationCases=(["source","saved","focus","selection","restart","cancel","active"] as const).flatMap(interpose=>[false,true].map(localTarget=>({
   author:localTarget?"local-import" as const:"external" as const,
   nested:true,kind:"point" as const,other:false,draft:true,localTarget,escape:false,interpose
@@ -34,7 +35,7 @@ const invalidationCases=(["source","saved","focus","selection","restart","cancel
 const lateSelectionCases=(["local-import","external"] as const).map(author=>({
   author,nested:true,kind:"point" as const,other:false,draft:false,localTarget:false,escape:false,interpose:"late-selection" as const
 }));
-it.each([...completeCases,...draftCases,...invalidationCases,...lateSelectionCases])("#2701 copy scope $author nested=$nested $kind other=$other draft=$draft local=$localTarget escape=$escape interpose=$interpose",
+it.each([...completeCases,...draftCases,...noDependencyDraftCases,...invalidationCases,...lateSelectionCases])("#2701 copy scope $author nested=$nested $kind other=$other draft=$draft local=$localTarget escape=$escape interpose=$interpose",
 async({author,nested,kind,other,draft,localTarget,escape,interpose})=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2701-public-"));
   const root=join(folder,"root.nui"),lib=join(folder,"lib.nui");

@@ -14,7 +14,7 @@ import { indexGeneratedCanvasSelection } from "../../src/model/generatedCanvasSe
 import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, canvasPartialExampleTailCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { readFileSync, writeFileSync } from "node:fs";
 import { expect,it,vi } from "vitest";
-import { mocks,emitDocumentChange,commandHandlerFor,messageHandlerFor,openOutputPreviewPanelFor } from "./extensionTestFixture";
+import { mocks,emitDocumentChange,commandHandlerFor,messageHandlerFor,openOutputPreviewPanelFor,canvasObservationSnapshotFor,publishCanvasObservation } from "./extensionTestFixture";
 import { setupNative } from "./extensionReferencePickNativeFixture";
 import * as vscode from "vscode";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -500,6 +500,14 @@ const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end"|"A.Edge#
       const owner=sourceOwnerForRuntimeElementId(compiled,subject.elementId)!;
       expect(owner).toBeDefined();
       const generation=index+1;
+      // Host-only fixture: publish the normal single-selection observation
+      // for the real evaluated shape, as the mounted Canvas does.
+      await publishCanvasObservation(panel,{
+        ...canvasObservationSnapshotFor(doc.version),compiledDocumentRevision:graphRevision,
+        evaluationRevision:42,evaluationRequestRevision:42,
+        selectedElementIds:[subject.elementId],
+        nativeSelection:{generation,count:1,containsGenerated:false}
+      });
       await handle({type:"canvasReferenceCopyProof",generation,incarnationId:panel.incarnationId,identity:{
         generation,incarnationId:panel.incarnationId!,documentVersion:doc.version,hostDocumentUri,normalizedSource:raw,runtimeElementId:subject.elementId,
         graph:{rootDocumentId:hostDocumentUri,graphRevision,sourceRevision,evaluationRequestId:42,sourceStatementId:owner.sourceStatementId,sourceDocumentId:owner.sourceDocumentId??hostDocumentUri,instancePath:owner.origin?.instancePath??[]}
@@ -529,7 +537,12 @@ const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end"|"A.Edge#
       }));
       if(replaceSavedFor)writeFileSync(savedPath,library.replace("dx:10","dx:20"));
       if(interrupt==="cancel")await handle({...open,type:"canvasReferenceCopyCancel"});
-      if(interrupt==="selection")await handle({type:"canvasReferenceCopyProof",incarnationId:panel.incarnationId!,generation:generation+1,identity:null});
+      if(interrupt==="selection"){
+        await publishCanvasObservation(panel,{...canvasObservationSnapshotFor(doc.version),compiledDocumentRevision:graphRevision,
+          evaluationRevision:42,evaluationRequestRevision:42,selectedElementIds:[],
+          nativeSelection:{generation:generation+1,count:0,containsGenerated:false}});
+        await handle({type:"canvasReferenceCopyProof",incarnationId:panel.incarnationId!,generation:generation+1,identity:null});
+      }
       await handle({...open,type:"canvasReferenceCopyConfirmed",leafKey:leaf!.key});
       expect(mocks.writeReferenceClipboard.mock.calls.slice(before)).toEqual(replaceSavedFor||interrupt?[]:[[copy]]);
       if(replaceSavedFor||interrupt)return {source:doc.getText(),raw,patches};
@@ -610,6 +623,9 @@ it("#3025 imported generated public alias in a named Example uses its own static
     expect(replies()).toContainEqual(expect.objectContaining({type:'rustEvaluationResponse',id:42}));
     mocks.activeTabInput=new mocks.TabInputWebview('nuinuiCAD.canvas');panel.active=true;
     const generation=1;
+    await publishCanvasObservation(panel,{...canvasObservationSnapshotFor(doc.version),compiledDocumentRevision:graphRevision,
+      evaluationRevision:42,evaluationRequestRevision:42,selectedElementIds:[edge.elementId],
+      nativeSelection:{generation,count:1,containsGenerated:false}});
     await handle({type:'canvasReferenceCopyProof',generation,incarnationId:panel.incarnationId,identity:{generation,incarnationId:panel.incarnationId!,documentVersion:doc.version,hostDocumentUri,normalizedSource:raw,runtimeElementId:edge.elementId,
       graph:{rootDocumentId:hostDocumentUri,graphRevision,sourceRevision,evaluationRequestId:42,sourceStatementId:owner.sourceStatementId,sourceDocumentId:owner.sourceDocumentId??hostDocumentUri,instancePath:owner.origin?.instancePath??[]}}});
     const proof=replies().findLast(message=>message.type==='canvasReferenceCopyProofResult'&&message.generation===generation);

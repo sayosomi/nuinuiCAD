@@ -3676,9 +3676,13 @@ describe("VS Code production document lifecycle", () => {
                 } }); });
                 await settleDeliveredTransport();
               }
+              const noticesBefore=mocks.showErrorMessage.mock.calls.length;
               await act(async () => { await command(); });
               await settleDeliveredTransport();
               expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+              if(unsupported)expect(mocks.showErrorMessage.mock.calls.slice(noticesBefore)).toContainEqual([
+                "nuinuiCAD: This reference is not proven in the unfinished preview. Select an independently evaluated drawable or complete the missing input, then retry."
+              ]);
               expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
               expect(editor.edit).not.toHaveBeenCalled();
               expect(document.getText()).toBe(source);
@@ -10803,6 +10807,13 @@ describe("VS Code production document lifecycle", () => {
         graph: { graphRevision: graph.graphRevision, sourceRevision: graph.sourceRevision, rootDocumentId: hostDocumentUri,
           evaluationRequestId: 44, sourceDocumentId: hostDocumentUri, instancePath: [] }
       };
+      const publishSelection = (runtimeElementId:string, generation:number) => handle({
+        type: "canvasObservationPublication",
+        snapshot: {...canvasObservationSnapshotFor(doc.version),compiledDocumentRevision:graph.graphRevision,
+          evaluationRevision:44,evaluationRequestRevision:44,
+          selectedElementIds:[runtimeElementId],nativeSelection:{generation,count:1,containsGenerated:false}}
+      });
+      await publishSelection(item.id,1);
       await handle({ type: "canvasReferenceCopyProof", generation: 1, incarnationId, identity });
       const proof = messages().findLast(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw Error("missing normal partial proof");
@@ -10823,6 +10834,7 @@ describe("VS Code production document lifecycle", () => {
       });
       if (partialRustResponse?.type !== "rustEvaluationResponse") throw Error("missing Rust result");
       expect((partialRustResponse.payload as EvaluationPayload).computedGeometry.some(entry => entry.elementId === probe.id)).toBe(false);
+      await publishSelection(probe.id,2);
       await handle({
         type: "canvasReferenceCopyProof", generation: 2, incarnationId,
         identity: { ...identity, generation: 2, runtimeElementId: probe.id }
