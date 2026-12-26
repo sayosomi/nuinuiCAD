@@ -686,3 +686,18 @@ it.each(["root","module","example"] as const)("#3126 registered F2/F12/Shift+F12
  const binding=[occurrence("root.nui",root,"const B:number?","B","Maybe"),occurrence("root.nui",root,"match B","B","Maybe")];
  await rename(texts,binding,binding,undefined,{requestedName:"Maybe",selected:binding,undoRedo:true});
 },20000);
+
+it.each(["root","module","example"] as const)("#3145 registered F2/F12/Shift+F12 for a measurement within an ordinal (%s)", async scope => {
+  const lib="nui 1\nexport module Producer() {\nconst Seed:number=2\nexport {Seed}\n}";
+  const body=["point Start=coordinate(x:0,y:0)","point End=coordinate(x:2,y:0)","const Optional:number?=2",
+    "for i in range(min:0,max:4,step:1) {"," point Mark=coordinate(x:i,y:i+10)"," point Alt=coordinate(x:i,y:20-i)","}",
+    "point Result=coordinate(x:100,y:Mark[match Optional {none=>0 some N=>distance(Mark[N],Alt[N])-4}]#y)"];
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Producer()",...(scope==="root"?body:[scope==="module"?"module M() {":"example {",...body,"}",...(scope==="module"?["instance One=M()","instance Two=M()"]:[])])].join("\n");
+  const texts={"root.nui":root,"lib.nui":lib};
+  const binder=[occurrence("root.nui",root,"some N","N","Selected"),occurrence("root.nui",root,"Mark[N]","N","Selected"),occurrence("root.nui",root,"Alt[N]","N","Selected")];
+  await rename(texts,binder,binder,undefined,{requestedName:"Selected",selected:binder,undoRedo:true});
+  const mark=[occurrence("root.nui",root,"point Mark","Mark","Sample"),occurrence("root.nui",root,"Mark[match","Mark","Sample"),occurrence("root.nui",root,"Mark[N]","Mark","Sample")];
+  await rename(texts,mark,mark,undefined,{requestedName:"Sample",selected:mark,undoRedo:true});
+  const alt=[occurrence("root.nui",root,"point Alt","Alt","Other"),occurrence("root.nui",root,"Alt[N]","Alt","Other")];
+  await rename(texts,alt,alt,undefined,{requestedName:"Other",selected:alt,undoRedo:true});
+}, 20000);

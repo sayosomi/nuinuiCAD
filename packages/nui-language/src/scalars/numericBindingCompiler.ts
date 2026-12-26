@@ -576,6 +576,7 @@ export const compileNumericBindings = ({
       ? resolveBuiltinGeometryArguments({
           ast: candidate.scalarParseResult.ast,
           statementIndex: candidate.statementIndex,
+          collectAuthoredAccessIndices: stagedRootScalarReferenceRoles,
           scalarReferenceResolutions: candidate.references.map((_, index) => resolutions.get(`${candidate.key}:${index}`)!),
           sourceDeclarationsByStatementId,
           additionalGeometryResolver: additionalGeometryResolver

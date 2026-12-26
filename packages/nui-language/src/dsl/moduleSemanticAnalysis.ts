@@ -3209,6 +3209,33 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     return declarations;
   };
+  // All authored geometry ordinals use the same typed scalar, property and
+  // builtin-argument resolver. The property and measurement grammar paths
+  // supply the scope of their consumer, never a separate reference scan.
+  const analyzeGeometryOrdinal = (
+    statementIndex: number,
+    ownerIndex: number | null,
+    raw: string,
+    indexSpan: DslSpan,
+    options: {
+      scalarResolver?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
+      bareScalarResolver?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
+      geometryPropertyResolver?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
+    } = {}
+  ) => analyzeExpression(
+    statementIndex, ownerIndex, raw, indexSpan, { kind: "number" },
+    options.scalarResolver ?? (reference => resolveIndexedScalar(statementIndex, ownerIndex, [], reference)),
+    options.bareScalarResolver,
+    options.geometryPropertyResolver ?? (reference => resolveGeometryProperty(statementIndex, ownerIndex, reference)),
+    reference => resolveGeometry(statementIndex, ownerIndex, reference.name, reference.span, reference.expectedGeometryType, {
+      expectedInterfaceType: reference.expectedGeometryType,
+      scalarMatchBinders: reference.scalarMatchBinders,
+      scalarResolver: options.scalarResolver,
+      bareScalarResolver: options.bareScalarResolver,
+      geometryPropertyResolver: options.geometryPropertyResolver,
+      role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
+    })
+  );
   const resolveGeometry = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -3245,20 +3272,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         })
       };
     }
-    // Every geometry occurrence uses the ordinary typed numeric-expression
-    // authority, regardless of which grammar projected the receiver/index.
-    const analyzeGeometryIndex=(raw:string,indexSpan:DslSpan)=>analyzeExpression(
-      statementIndex,ownerIndex,raw,indexSpan,{kind:"number"},
-      options.scalarResolver??(reference=>resolveIndexedScalar(statementIndex,ownerIndex,[],reference)),
-      options.bareScalarResolver,
-      options.geometryPropertyResolver??(reference=>resolveGeometryProperty(statementIndex,ownerIndex,reference)),
-      reference=>resolveGeometry(statementIndex,ownerIndex,reference.name,reference.span,reference.expectedGeometryType,{
-        expectedInterfaceType:reference.expectedGeometryType,scalarMatchBinders:reference.scalarMatchBinders,
-        scalarResolver:options.scalarResolver,bareScalarResolver:options.bareScalarResolver,
-        geometryPropertyResolver:options.geometryPropertyResolver,
-        role:reference.expectedGeometryType==="point"?"pointReference":"lineReference"
-      })
-    );
+    const analyzeGeometryIndex = (raw: string, indexSpan: DslSpan) =>
+      analyzeGeometryOrdinal(statementIndex, ownerIndex, raw, indexSpan, options);
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const statement = statements[statementIndex];
     const requiresTypedPresentEndpoint = options.requirePresentTypedSource === true ||
@@ -6586,20 +6601,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? (() => {
             const indexSpan = reference.occurrenceIndexSpan ?? reference.occurrenceIndex.span;
             const source = input.logicalTextByStatementIndex?.get(statementIndex);
-            return analyzeExpression(
-              statementIndex,
-              ownerIndex,
-              source?.slice(indexSpan.start, indexSpan.end) ?? "",
-              indexSpan,
-              { kind: "number" },
-              candidate => resolveIndexedScalar(statementIndex, ownerIndex, reference.scalarMatchBinders ?? [], candidate),
-              undefined,
-              candidate => resolveGeometryProperty(statementIndex, ownerIndex, {
+            return analyzeGeometryOrdinal(statementIndex, ownerIndex, source?.slice(indexSpan.start, indexSpan.end) ?? "", indexSpan, {
+              scalarResolver: candidate => resolveIndexedScalar(statementIndex, ownerIndex, reference.scalarMatchBinders ?? [], candidate),
+              geometryPropertyResolver: candidate => resolveGeometryProperty(statementIndex, ownerIndex, {
                 ...candidate, scalarMatchBinders: [...(reference.scalarMatchBinders ?? []), ...(candidate.scalarMatchBinders ?? [])]
-              }),
-              undefined,
-              undefined
-            );
+              })
+            });
           })()
         : null;
       const styleType = (reference.authoredIndexed || reference.authoredStyle) && sourceTarget ? styleReadPropertyType(reference.property) : null;
