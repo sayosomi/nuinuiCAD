@@ -2392,26 +2392,29 @@ export const activate = (
   };
 
   const partialCopySelectionByIdentity = new WeakMap<CanvasReferenceCopyIdentity, {
-    escaped: () => boolean;
+    idleFence: () => boolean;
     generation: number;
   }>();
   const partialReferenceCopyAuthority = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {
     const host = activeVscodeMultiDocumentHost();
     const state = host?.diagnosticsStateFor(session.document);
     const runtime = currentCanvasGraphRuntimePublicationFor(session.document, state)?.canvasRuntime;
-    const escaped = referencePickFeature.currentDraftEscapeFor(session.document);
     const observation = ordinaryDefinitionObservation(session);
     const selection = observation?.nativeSelection;
     const prior = partialCopySelectionByIdentity.get(identity);
+    // Copy is an ordinary selection operation, not an Esc-only Pick receipt.
+    // Reuse the native Pick-idleness epoch so a later Pick (including a
+    // start followed by cancellation) can never revive an earlier chooser.
+    const idleFence = prior?.idleFence ?? referencePickFeature.captureDraftDefinitionIdle();
     if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
         !runtime?.unassignedReferenceDraft || !runtime.evaluationOnly || !runtime.partialEvaluation ||
         !identity.graph || identity.staleGraph || identity.localGraph || identity.localExample || identity.generated ||
         identity.batchSelectionGeneration !== undefined ||
-        !escaped || observation?.documentVersion !== identity.documentVersion ||
+        !idleFence?.() || observation?.documentVersion !== identity.documentVersion ||
         observation.compiledDocumentRevision !== identity.graph.graphRevision ||
         selection?.count !== 1 || selection.containsReadOnlyOrdinary !== true ||
         observation.selectedElementIds[0] !== identity.runtimeElementId ||
-        (prior && (prior.escaped !== escaped || prior.generation !== selection.generation)) ||
+        (prior && prior.generation !== selection.generation) ||
         referencePickFeature.isActiveFor(session.document) ||
         !canvasReferenceCopyIdentityIsCurrent(session, identity)) return null;
     const accepted = currentCanvasReferenceCopyGraph(session, identity);
@@ -2422,7 +2425,7 @@ export const activate = (
     if (origin?.kind !== "moduleBody" || origin.sourceDocumentId !== identity.graph.sourceDocumentId ||
         origin.sourceStatementId !== identity.graph.sourceStatementId ||
         JSON.stringify(origin.instancePath) !== JSON.stringify(identity.graph.instancePath)) return null;
-    return { host, snapshot: state.snapshot, accepted, escaped, generation: selection.generation };
+    return { host, snapshot: state.snapshot, accepted, idleFence, generation: selection.generation };
   };
 
   const clearCanvasReferenceCopy = (session: DocumentSession): void => {
@@ -5791,7 +5794,7 @@ export const activate = (
             const leaf = accepted ? canvasPartialExampleTailPublicLineCopyLeaf(accepted.compiled,
               accepted.result.decoded ??= evaluationPayloadToResult(accepted.result.payload), identity.runtimeElementId) : null;
             if (authority && leaf) partialCopySelectionByIdentity.set(identity, {
-              escaped: authority.escaped, generation: authority.generation
+              idleFence: authority.idleFence, generation: authority.generation
             });
             return { identity, leaves: leaf ? [leaf] : [], privateModule: false, unsupported: false, displayName: undefined };
           }

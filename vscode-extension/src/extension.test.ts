@@ -3663,7 +3663,7 @@ describe("VS Code production document lifecycle", () => {
                 g.kind === "point" && ["PastedOne", "PastedTwo"].includes(g.name ?? "") ? [[g.name, g.x, g.y]] : []);
               expect(actual).toEqual([["PastedOne", 17, 31], ["PastedTwo", 50, 31]]);
             }
-            const unsupported = ["never-started", "cancel-button", "restart", "different-hole", "private"].includes(draftF12Probe);
+            const unsupported = ["different-hole", "private"].includes(draftF12Probe);
             if (unsupported || draftF12Probe === "forged" || draftF12Probe === "old-eval") {
               if (!unsupported) {
                 const proof = toHost.findLast(m => m.type === "canvasReferenceCopyProof" && m.identity?.runtimeElementId === rail.elementId);
