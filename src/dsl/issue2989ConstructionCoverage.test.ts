@@ -1,0 +1,108 @@
+import { allConstructionSpecs, queryDslCompletion, queryDslSignatureHelp, dslCompletionInsertionTextFor } from "@nuinuicad/nui-language";
+import { expect,it } from "vitest";
+
+type Row={registry:readonly string[];signature:readonly string[];source?:string;reason?:string};
+const ordinary=(category:string,construction:string,args:string):Row=>({
+  registry:args.split(" ").filter(Boolean),signature:args.split(" ").filter(Boolean),source:`${category} P=${construction}(`
+});
+const transformation=(operation:string,args:string):Row=>({
+  registry:[...args.split(" ").filter(Boolean),"enabled"],signature:args.split(" ").filter(Boolean),source:`${operation} A(`
+});
+const inactive=(args:string,reason:string):Row=>({registry:args.split(" ").filter(Boolean),signature:[],reason});
+// Independent source-contract roster. Internal mutation-shaped serializer
+// entries aren't declarations; condition and collection binder syntax isn't
+// a construction call. Their registry rows are still classified.
+const roster:Record<string,Row>={
+  "point:coordinate":ordinary("point","coordinate","x y"),
+  "point:from":ordinary("point","from","source"),
+  "point:offset":ordinary("point","offset","from dx dy"),
+  "point:polar":ordinary("point","polar","from angle distance"),
+  "point:between":ordinary("point","between","start end distance ratio"),
+  "point:onLine":ordinary("point","onLine","from distance ratio"),
+  "point:intersection":ordinary("point","intersection","line1 line2 index extensions"),
+  "point:tangentOffset":ordinary("point","tangentOffset","line base angle curveSide distance"),
+  "point:bezierExtremePoint":ordinary("point","bezierExtremePoint","source segmentIndex direction"),
+  "point:bezierBulgePoint":ordinary("point","bezierBulgePoint","source segmentIndex"),
+  "line:segment":ordinary("line","segment","start end"),
+  "line:from":ordinary("line","from","source"),
+  "line:polar":ordinary("line","polar","start angle length"),
+  "line:commonTangent":ordinary("line","commonTangent","first second kind side"),
+  "line:offset":ordinary("line","offset","sources distance side closed suppressTrimWarnings"),
+  "line:join":ordinary("line","join","paths closed"),
+  "line:polyline":ordinary("line","polyline","points closed"),
+  "line:split":ordinary("line","split","source at"),
+  "line:mirrorCopy":ordinary("line","mirrorCopy","axis1 axis2 baseLines"),
+  "path:from":ordinary("path","from","source"),
+  "transformation:edge":transformation("edge","index"),
+  "transformation:extend":transformation("extend","to"),
+  "transformation:move":transformation("move","from to scale angleDeg mirrorX"),
+  "transformation:mirrorMove":transformation("mirrorMove","axis1 axis2"),
+  "transformation:reverse":transformation("reverse",""),
+  "mutation:edge":inactive("end1 end2 index","internal mutation schema; Source uses transformation target then call"),
+  "mutation:extend":inactive("end to","internal mutation schema; Source uses transformation target then call"),
+  "mutation:move":inactive("targets from to scale angleDeg mirrorX","internal mutation schema; Source uses transformation target then call"),
+  "mutation:mirrorMove":inactive("targets axis1 axis2","internal mutation schema; Source uses transformation target then call"),
+  "mutation:reverse":inactive("target","internal mutation schema; Source uses transformation target then call"),
+  "curve:bezier":ordinary("curve","bezier","start end startAngle startLength endAngle endLength intermediates"),
+  "arc:arc":ordinary("arc","arc","center radius start end direction"),
+  "arc:through":ordinary("arc","through","point1 point2 point3 start end"),
+  "arc:corner":ordinary("arc","corner","end1 end2 radius index"),
+  "text:label":ordinary("text","label","text anchor size angleDeg anchorPosition"),
+  "image:image":ordinary("image","image","source origin naturalWidthPx naturalHeightPx sourceDpi targetPixelsPerMm scale angleDeg mirrorX"),
+  "group:":inactive("","group set notation has no construction call"),
+  "if:":inactive("condition","condition expression completion, not argument names or signature"),
+  "for:":{registry:["variable","min","max","step"],signature:["min","max","step"],source:"for i in range("}
+};
+const query=(statement:string)=>{
+  const normalizedSource="nui 1\n"+statement,source={normalizedSource,sourceRevision:19};
+  return {source,completion:queryDslCompletion({source,position:normalizedSource.length}),
+    signature:queryDslSignatureHelp({source,position:normalizedSource.length})};
+};
+const argumentsOf=(result:ReturnType<typeof queryDslCompletion>)=>result?.candidates.filter(row=>row.kind==="argumentName")??[];
+
+it("#2989 every canonical construction and argument has a classified actual authoring result",()=>{
+  const keys=allConstructionSpecs().map(spec=>spec.category+":"+spec.construction);
+  expect([...keys].sort()).toEqual(Object.keys(roster).sort());
+  const covered=new Set<string>();
+  for(const spec of allConstructionSpecs()){
+    const key=spec.category+":"+spec.construction,row=roster[key]!;
+    expect(spec.args.map(arg=>arg.arg),key).toEqual(row.registry);
+    if(row.source){
+      const {source,completion,signature}=query(row.source);
+      expect(argumentsOf(completion).map(candidate=>candidate.label),key).toEqual(row.signature);
+      expect(signature?.signatures[0]?.parameters.map(parameter=>parameter.name),key).toEqual(row.signature);
+      for(const candidate of argumentsOf(completion)){
+        expect(dslCompletionInsertionTextFor(candidate,completion!.category,completion!.replacementRange,source.normalizedSource),key+":"+candidate.label).toBe(candidate.label+": ");
+      }
+      if(row.signature.length)expect(completion?.replacementRange).toEqual({from:source.normalizedSource.length,to:source.normalizedSource.length});
+    }else{
+      expect(row.reason).toBeTruthy();
+      if(spec.category==="mutation"){
+        const modern=roster["transformation:"+spec.construction]!;
+        const {signature}=query(modern.source!);
+        expect(signature?.signatures[0]?.parameters.map(parameter=>parameter.name),key).toEqual(modern.signature);
+      }else{
+        const nonCall=query(spec.category==="if"?"if (":"group G(");
+        expect(argumentsOf(nonCall.completion)).toEqual([]);
+        expect(nonCall.signature).toBeNull();
+      }
+    }
+    covered.add(key);
+  }
+  expect([...covered].sort()).toEqual(Object.keys(roster).sort());
+});
+
+it("#2989 selects the exact inner call without pretending unknown or non-call operands are construction calls",()=>{
+  for(const [statement,name,active] of [
+    ["point P=coordinate(x:abs(","abs",0],
+    ["module M(input:point) {\n point P=offset(from:input,dx: ","offset",1],
+    ["point P=coordinate(x:1,y: ","coordinate",1],
+    ["point P=coordinate(x:unknown(",undefined,undefined],
+    ["curve C=bezier(start:A,end:B,intermediates:[knot(point: ",undefined,undefined],
+    ["const P:point=coordinate(x: ",undefined,undefined]
+  ] as const){
+    const {signature}=query(statement);
+    expect(signature?.signatures[0]?.name,statement).toBe(name);
+    expect(signature?.activeParameter,statement).toBe(active);
+  }
+});
