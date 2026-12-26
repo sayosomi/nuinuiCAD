@@ -67,6 +67,8 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
   resolve(repositoryRoot, "vscode-extension/src/extension.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionSourceCommands.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/extensionEdgeContact.test.ts"),
+  resolve(repositoryRoot, "test/issue2923EdgeContactRust.integration.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePick.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickConstruction.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickOrdinaryConstruction.test.ts"),
