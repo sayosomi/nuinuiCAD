@@ -1055,12 +1055,12 @@ it.each(["record","generated"] as const)("#2946 independently refuses unresolved
   receipt("single-index-no-admission",mode);
 });
 
-it("#2946 nested Module geometry default is an independently tracked compiler blocker",async()=>{
+it("#3034 nested Module geometry default produces a precise diagnostic without move admission",async()=>{
   const raw=["nui 1","module Pattern(){"," namespace Dest {"," }"," point P=coordinate(x:1,y:2)"," module Read(X:number=P#x){",
     "  point Out=coordinate(x:X,y:0)"," }"," instance Child=Read()","}","instance One=Pattern()",""].join("\n");
-  // #3034 currently fails before a compiled snapshot can be admitted. The
-  // move command does not attempt a source edit based on an absent snapshot.
-  await expect(compileModule(raw,undefined,true)).rejects.toThrow(/isRangeGeometryBinderPath/);
+  const {source,compiled}=await compileModule(raw,undefined,true);
+  expect(compiled.diagnostics.some(row=>row.code==="module-geometry-reference-in-default")).toBe(true);
+  expect(queryMoveElementSource(source,compiled,raw.indexOf("point P")+6)).toBeNull();
   receipt("nested-module-default-no-admission","current");
 });
 
