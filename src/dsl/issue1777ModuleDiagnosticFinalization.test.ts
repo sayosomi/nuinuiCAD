@@ -733,3 +733,22 @@ it("#3063 retains same-message independent origins and fully qualifies each save
   expect(saved.map(row=>row.location.range)).toEqual(related);
   expect(compiled.diagnostics.filter(row=>row.location?.source.documentId===library.documentId).map(row=>row.location?.range)).toEqual(related);
 });
+
+it("#3063 retains the saved diagnostic and its related declaration in the final compiler graph receipt",async()=>{
+  const dependencySource=["nui 1","module Helper(required:number) {","}","export module Sample() {","  instance Use=Helper()","}"].join("\n");
+  const root=["nui 1",'import "./mini_lib.nui" as lib',"instance M=lib::Sample()"].join("\n");
+  const {compiled,library}=await compileGraphRoot(root,95,{dependencySource,expectValidGraph:false});
+  expect(compiled.document).toBeNull();
+  const primary=dependencySource.lastIndexOf("Helper"),related=dependencySource.indexOf("required");
+  const qualified=compiled.diagnostics.filter(row=>row.location?.source.documentId===library.documentId);
+  expect(qualified).toHaveLength(1);
+  expect(qualified[0]?.location?.range).toEqual({from:primary,to:primary+6});
+  expect(qualified[0]?.physicalSpan).toBeUndefined();
+  const graph=compiled.moduleRuntimeContext?.analysis;
+  const receipts=graph?.diagnostics.filter(row=>row.location.source.documentId===library.documentId)??[];
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]?.location).toEqual(qualified[0]?.location);
+  expect(receipts[0]?.authoredDiagnostic).toMatchObject({code:"module-missing-argument",severity:"error",
+    relatedInformation:[{physicalSpan:{segments:[{from:related,to:related+8}]}}]});
+  expect(receipts[0]?.authoredDiagnostic?.relatedInformation?.[0]?.presentation?.key).toMatch(/^diagnostic\.related\./);
+});
