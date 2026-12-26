@@ -496,6 +496,50 @@ export const reconcileStatements = (
   const replaceHunks = hunks.filter(
     (hunk) => hunk.oldEnd > hunk.oldStart && hunk.newEnd > hunk.newStart
   );
+  // Both relocation and rename fallback use the same unique authored
+  // name/kind proof. Do not let a positional replacement steal the identity
+  // of a moved declaration that is still present inside the same edit hunk.
+  const uniqueNamedRelocationPairs = (): readonly (readonly [number,number])[] => {
+    const oldByKey = new Map<string, number[]>();
+    const newByKey = new Map<string, number[]>();
+    for (const [residue, statements, groups] of [
+      [oldResidue,oldStatements,oldByKey],
+      [newResidue,newStatements,newByKey]
+    ] as const) {
+      for (const index of residueList(residue)) {
+        const statement=statements[index]!;
+        const key=JSON.stringify([statement.name,identityKindOf(statement)]);
+        groups.set(key,[...(groups.get(key)??[]),index]);
+      }
+    }
+    return [...newByKey].flatMap(([key,newIndexes])=>{
+      const oldIndexes=oldByKey.get(key);
+      return oldIndexes?.length===1 && newIndexes.length===1
+        ? [[oldIndexes[0]!,newIndexes[0]!] as const] : [];
+    });
+  };
+  for (const [oldIndex,newIndex] of uniqueNamedRelocationPairs()) {
+    if (!oldStatements[oldIndex]?.name||!oldResidue.has(oldIndex)||!newResidue.has(newIndex)) continue;
+    const oldScope=scopeKey("old",oldIndex),newScope=scopeKey("new",newIndex);
+    if(oldScope===newScope)continue;
+    const hunk=replaceHunks.find(candidate=>
+      oldIndex>=candidate.oldStart&&oldIndex<candidate.oldEnd&&
+      newIndex>=candidate.newStart&&newIndex<candidate.newEnd);
+    if(!hunk)continue;
+    const kind=identityKindOf(oldStatements[oldIndex]!);
+    const hasPositionalAlternative=(side:"old"|"new",start:number,end:number,excluded:number,scope:string)=>{
+      const residue=side==="old"?oldResidue:newResidue;
+      const statements=side==="old"?oldStatements:newStatements;
+      for(let index=start;index<end;index++){
+        if(residue.has(index)&&index!==excluded&&identityKindOf(statements[index]!)===kind&&
+          scopeKey(side,index)===scope)return true;
+      }
+      return false;
+    };
+    if(hasPositionalAlternative("new",hunk.newStart,hunk.newEnd,newIndex,oldScope)||
+      hasPositionalAlternative("old",hunk.oldStart,hunk.oldEnd,oldIndex,newScope))match(oldIndex,newIndex,5);
+  }
+
   // The named point declaration is the same authored object when its
   // coordinate/XY/polar *representation* changes in place. This is Source
   // identity, not a proof that its numeric value is unchanged. Keep the
@@ -595,25 +639,9 @@ export const reconcileStatements = (
   }
 
   // ==== 段階5: 残余全体で「名前+型」が新旧1対1のときのみ継承(スコープ非依存) ====
-  // グループ跨ぎの移動(indent/outdent)・branch切替をここで救済する(ユーザー承認済みの拡張)。
-  {
-    const oldByKey = new Map<string, number[]>();
-    for (const index of residueList(oldResidue)) {
-      const statement = oldStatements[index];
-      const key = `${statement.name}|${identityKindOf(statement)}`;
-      oldByKey.set(key, [...(oldByKey.get(key) ?? []), index]);
-    }
-    const newByKey = new Map<string, number[]>();
-    for (const index of residueList(newResidue)) {
-      const statement = newStatements[index];
-      const key = `${statement.name}|${identityKindOf(statement)}`;
-      newByKey.set(key, [...(newByKey.get(key) ?? []), index]);
-    }
-    for (const [key, newIndexes] of newByKey) {
-      const oldIndexes = oldByKey.get(key);
-      if (!oldIndexes || oldIndexes.length !== 1 || newIndexes.length !== 1) continue;
-      match(oldIndexes[0], newIndexes[0], 5);
-    }
+  // グループ跨ぎの移動(indent/outdent)・branch切替をここで救済する。
+  for (const [oldIndex,newIndex] of uniqueNamedRelocationPairs()) {
+    if(oldResidue.has(oldIndex)&&newResidue.has(newIndex))match(oldIndex,newIndex,5);
   }
 
   let inheritedCount = assignedIds.size;
