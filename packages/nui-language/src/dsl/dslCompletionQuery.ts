@@ -2471,6 +2471,11 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const classifiedContext = useAuthoringContext && authoring
     ? dslCompletionContextAt(input.lineText, input.localPosition, false, stagedAuthoredReferenceRoles)
     : strictContext ?? dslCompletionContextAt(input.lineText, input.localPosition, startsInBlockComment, stagedAuthoredReferenceRoles);
+  // The tolerant and strict argument classifiers share the same authored
+  // call definition. If a nested call owns the caret, do not return the
+  // enclosing construction's argument names through a different classifier.
+  if(classifiedContext?.kind==="argument"&&authoring&&
+     (authoring.kind!=="construction"||authoring.constructionSpec!==classifiedContext.spec))return null;
   let context = classifiedContext?.kind === "argument" && useAuthoringContext && authoring
     ? {
         ...classifiedContext,
