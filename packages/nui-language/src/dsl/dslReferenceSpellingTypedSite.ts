@@ -1317,7 +1317,7 @@ const indexedRecordFieldSpellingAt = (
   const useId=map.statementIdByStatementIndex?.get(useIndex);
   const version=useId?compiled.bindingVersions?.versionsById.get(useId):undefined;
   const elementId=map.elementIdByStatementIndex.get(useIndex);
-  const sourceOrder=version?.control.kind==="linear"?version.control.sourceOrder:
+  const sourceOrder=version?.control.kind==="linear"?version.sourceOrder:
     elementId?compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId):undefined;
   if(sourceOrder===undefined)return null;
   const bindingProof = boundedConstProof(compiled, indexDecl, bindingId, sourceOrder, read.binder,

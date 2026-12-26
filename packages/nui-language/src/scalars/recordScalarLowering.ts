@@ -301,7 +301,7 @@ export const indexedRecordFieldContentsCollectionValueIdFor = (
   fieldPath
 );
 export const recordFieldContentsIdForOrdinal = (
-  record: {collectionValueId:string;members?:readonly {statementId:string}[] | null},
+  record: {collectionValueId:string;members?:readonly ({statementId:string}|null)[] | null},
   index: number,
   fieldPath: readonly RecordFieldIdentity[],
   scopedValueId: (valueId: string) => string
