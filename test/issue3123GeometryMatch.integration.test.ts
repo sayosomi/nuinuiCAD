@@ -1,0 +1,182 @@
+import {dirname,join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {afterAll,beforeAll,describe,expect,inject,it} from "vitest";
+import {compileDslDocument,createModuleRuntimeContext} from "@nuinuicad/nui-language";
+import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost} from "@nuinuicad/nui-language/workspace";
+import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
+import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
+import {createRustStdioParityClient,fixtureFromSource,optionsFor} from "./evaluationParitySupport";
+
+const repoRoot=join(dirname(fileURLToPath(import.meta.url)),"..");
+
+const wrap=(scope:string,lines:string[])=>["nui 1",...(scope==="Root"?lines:[scope==="Example"?"example {":"module Pattern(){",...lines,"}",...(scope==="Module"?["instance One=Pattern()"]:[])])].join("\n");
+describe("#3123 geometry-value match lexical bindings",()=>{
+ let rust:ReturnType<typeof createRustStdioParityClient>;
+ beforeAll(()=>{
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+  if(typeof binary!=="string"||!binary)throw new Error("missing immutable Rust stdio");
+  rust=createRustStdioParityClient(repoRoot,{prebuiltBinaryPath:binary});
+ },120000);
+ afterAll(()=>rust?.dispose());
+ for(const scope of ["Root","Example","Module"])for(const [input,expr,expected] of [
+  ["2","match Input {none=>coordinate(x:0,y:100) some Item=>coordinate(x:Item,y:100)}",2],
+  ["none","match Input {none=>coordinate(x:0,y:100) some Item=>coordinate(x:Item,y:100)}",0],
+  ["2","match Input {none=>coordinate(x:0,y:100) some Item=>coordinate(x:Item+1,y:100)}",3],
+  ["2","match Input {none=>coordinate(x:0,y:100) some Item=>if(Item>1){coordinate(x:Item,y:100)}else{coordinate(x:0,y:100)}}",2],
+  ["2","match Input {none=>coordinate(x:0,y:100) some Item=>match Other {none=>coordinate(x:Item,y:100) some Item=>coordinate(x:Item,y:100)}}",7],
+ ] as const)it(`${scope} ${input}: ${expr}`,async()=>{
+  const source=wrap(scope,[`const Input:number?=${input}`,"const Other:number?=7","const Item:number=9",`const Chosen:point=${expr}`,"point Result=from(source:Chosen)"]);
+  const f=fixtureFromSource(source,true,true), options=optionsFor(f);
+  for(const payload of [evaluateElementsReferencePayload(f.elements,options),await rust.evaluate(f.elements,options)]){
+   expect(payload.errors).toEqual([]);
+   expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+  }
+ },60000);
+
+ for(const scope of ["Root","Example","Module"]) {
+  it(`${scope}: scalar binder shadows outer drawable, cannot capture it`,()=>{
+   const source=wrap(scope,["const Input:number?=2","point Item=coordinate(x:8,y:4)",
+    "const Chosen:point=match Input {none=>coordinate(x:0,y:100) some Item=>offset(from:Item,dx:0,dy:100)}","point Result=from(source:Chosen)"]);
+   expect(()=>fixtureFromSource(source,true,true)).toThrow(/failed to compile/);
+  });
+  it(`${scope}: scalar binder does not leak outside arm`,()=>{
+   const source=wrap(scope,["const Input:number?=2","const Chosen:point=match Input {none=>coordinate(x:0,y:100) some Item=>coordinate(x:Item,y:100)}",
+    "point Result=coordinate(x:Item,y:100)"]);
+   expect(()=>fixtureFromSource(source,true,true)).toThrow(/failed to compile/);
+  });
+  it(`${scope}: boolean optional uses same scope and evaluates chosen branch`,async()=>{
+   const source=wrap(scope,["const Input:boolean?=true","const Chosen:point=match Input {none=>coordinate(x:0,y:100) some Item=>if(Item){coordinate(x:7,y:100)}else{coordinate(x:3,y:100)}}","point Result=from(source:Chosen)"]);
+   const f=fixtureFromSource(source,true,true),opts=optionsFor(f);
+   for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+    expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([7]);
+   }
+  });
+ }
+
+ for(const scope of ["Root","Example","Module"])for(const [input,expression,expected] of [
+  ["coordinate(x:2,y:100)","match Original {none=>coordinate(x:0,y:100) some Item=>Item}",2],
+  ["none","match Original {none=>coordinate(x:0,y:100) some Item=>Item}",0],
+  ["coordinate(x:3,y:99)","match Original {none=>coordinate(x:0,y:100) some Item=>coordinate(x:Item#x+1,y:100)}",4],
+  ["coordinate(x:3,y:99)","match Original {none=>coordinate(x:0,y:100) some Item=>offset(from:Item,dx:1,dy:1)}",4],
+ ] as const)it(`${scope}: optional geometry ${input}: ${expression}`,async()=>{
+  const f=fixtureFromSource(wrap(scope,[`const Original:point?=${input}`,`const Chosen:point=${expression}`,"point Result=from(source:Chosen)"]),true,true),opts=optionsFor(f);
+  const payloads=[evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)];
+  for(const payload of payloads){
+   expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+  }
+ },60000);
+
+ for(const scope of ["Root","Example","Module"])for(const [type,input,expression,expected] of [
+  ["point","coordinate(x:3,y:5)","match Original {none=>0 some Item=>Item#x}",3],
+  ["point","none","match Original {none=>0 some Item=>Item#x}",0],
+  ["point","coordinate(x:3,y:0)","match Original {none=>0 some Item=>distance(Start,Item)}",3],
+  ["line","segment(start:Start,end:End)","match Original {none=>0 some Item=>Item#length}",5],
+  ["line","none","match Original {none=>0 some Item=>Item#length}",0],
+  ["path","segment(start:Start,end:End)","match Original {none=>0 some Item=>Item#end#x}",5],
+ ] as const)it(`${scope}: scalar from optional ${type} ${input}: ${expression}`,async()=>{
+  const body=["point Start=coordinate(x:0,y:0)","point End=coordinate(x:5,y:0)",
+    `const Original:${type}?=${input}`,`const Chosen:number=${expression}`,"point Result=coordinate(x:Chosen,y:100)"];
+  const f=fixtureFromSource(wrap(scope,body),true,true),opts=optionsFor(f);
+  for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+   expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+  }
+ },60000);
+ for(const scope of ["Root","Example","Module"])for(const kind of ["line","path"])it(`${scope}: optional ${kind} as geometry result`,async()=>{
+  const body=["point Start=coordinate(x:0,y:0)","point End=coordinate(x:5,y:0)",
+    `const Original:${kind}?=segment(start:Start,end:End)`,`const Chosen:${kind}=match Original {none=>segment(start:End,end:Start) some Item=>Item}`,
+    "point Result=coordinate(x:Chosen#length,y:100)"];
+  const f=fixtureFromSource(wrap(scope,body),true,true),opts=optionsFor(f);
+  for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+   expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([5]);
+  }
+ },60000);
+
+ it("saved Module optional geometry parameter uses actual supplied and absent values per instance",async()=>{
+  const definition=["nui 1","export module Scan(Input:point?) {",
+    "const Chosen:point=match Input {none=>coordinate(x:0,y:100) some Item=>offset(from:Item,dx:Item#x,dy:100)}",
+    "const Measure:number=match Input {none=>0 some Item=>Item#x}",
+    "point Result=coordinate(x:Chosen#x,y:100+Measure)","export {Result}","}"].join("\n");
+  const source=["nui 1",'import "./provider.nui" as lib',"const Original:point=coordinate(x:3,y:0)",
+    "instance One=lib::Scan(Input:Original)","instance Two=lib::Scan(Input:none)"].join("\n");
+  const root={kind:"root-current" as const,sourceRevision:1,normalizedSource:source,documentId:documentIdFromHost("file:///3123/root.nui")};
+  const graph=await buildMultiDocumentImportGraph({root,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async(_importer,request)=>request==="./provider.nui"?{status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///3123/provider.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("3123-provider"),normalizedSource:definition}}:{status:"failed",reason:"missing"}}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  expect(context.valid).toBe(true);
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context,namespaceTransition:true,stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const elements=compiled.document!.elements,options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document!.evaluationLimitIndex});
+  for(const payload of [evaluateElementsReferencePayload(elements,options),await rust.evaluate(elements,options)]){
+   expect(payload.errors).toEqual([]);
+   expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y>=100?[[row.x,row.y]]:[])).toEqual([[6,103],[0,100]]);
+  }
+ },60000);
+
+ it("optional geometry public export of two Module instances",async()=>{
+  const source=["nui 1","module Producer(On:boolean){","point Always=coordinate(x:6,y:0)","const Original:point?=if(On){Always}","export {tip:Original}","}",
+    "instance One=Producer(On:true)","instance Two=Producer(On:false)",
+    "const A:number=match One.tip {none=>0 some Item=>Item#x}",
+    "const B:point=match Two.tip {none=>coordinate(x:2,y:100) some Item=>offset(from:Item,dx:0,dy:100)}",
+    "point Result=coordinate(x:A,y:B#x)"].join("\n");
+  const f=fixtureFromSource(source,true,true),opts=optionsFor(f);
+  for(const p of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+   expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.name==="Result"?[[row.x,row.y]]:[])).toEqual([[6,2]]);
+  }
+ },60000);
+
+ for(const scope of ["Root","Example","Module"]) {
+  it(`${scope}: selected line endpoint retains underlying occurrence`,async()=>{
+   const f=fixtureFromSource(wrap(scope,["point Start=coordinate(x:1,y:100)","point End=coordinate(x:5,y:100)",
+    "const Original:line?=segment(start:Start,end:End)","const Chosen:point=match Original {none=>coordinate(x:0,y:100) some Item=>Item#end}","point Result=from(source:Chosen)"]),true,true),opts=optionsFor(f);
+   for(const p of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+    expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.name.endsWith("Result")?[row.x]:[])).toEqual([5]);
+   }
+  });
+  it(`${scope}: inner scalar binder cannot capture outer geometry binder`,()=>{
+   const source=wrap(scope,["const Original:point?=coordinate(x:5,y:0)","const Input:number?=2","const Value:number=match Original {none=>0 some Item=>match Input {none=>Item#x some Item=>Item#x}}","point Result=coordinate(x:Value,y:100)"]);
+   expect(()=>fixtureFromSource(source,true,true)).toThrow(/failed to compile/);
+  });
+ }
+
+ for(const scope of ["Root","Example","Module"]) {
+  it(`${scope}: inactive optional arm is not evaluated`,async()=>{
+   const f=fixtureFromSource(wrap(scope,["const Input:number?=none","const Chosen:point=match Input {none=>coordinate(x:4,y:100) some Item=>coordinate(x:Item/0,y:100)}","point Result=from(source:Chosen)"]),true,true),opts=optionsFor(f);
+   for(const p of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+    expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([4]);
+   }
+  });
+  it(`${scope}: optional geometry failure is not successful none`,async()=>{
+   const f=fixtureFromSource(wrap(scope,["const Zero:number=0","const Original:point?=coordinate(x:1/Zero,y:100)","const Chosen:point=match Original {none=>coordinate(x:0,y:100) some Item=>Item}","point Result=from(source:Chosen)"]),true,true),opts=optionsFor(f);
+   for(const p of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+    expect(p.errors.length).toBeGreaterThan(0);expect(p.computedGeometry.filter(row=>row.kind==="point"&&row.y===100)).toEqual([]);
+   }
+  });
+  it(`${scope}: lexical geometry remains available in selected coalesce branch`,async()=>{
+   const f=fixtureFromSource(wrap(scope,["const Other:point?=none","const Original:point?=coordinate(x:5,y:99)",
+     "const Chosen:point=match Original {none=>coordinate(x:0,y:100) some Item=>Other ?? offset(from:Item,dx:2,dy:1)}","point Result=from(source:Chosen)"]),true,true),opts=optionsFor(f);
+   const payloads=[evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)];
+   for(const p of payloads){
+    expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([7]);
+   }
+  });
+ }
+ for(const scope of ["Root","Example","Module"]) {
+  it(`${scope}: nested local conditional chooses only ACTUAL geometry prerequisite`,async()=>{
+   const f=fixtureFromSource(wrap(scope,["point A=coordinate(x:7,y:99)","point B=coordinate(x:9,y:99)","const Input:number?=2",
+    "const Chosen:point=match Input {none=>coordinate(x:0,y:100) some Item=>if(Item>1){offset(from:A,dx:0,dy:1)}else{offset(from:B,dx:0,dy:1)}}",
+    "point Result=from(source:Chosen)"]),true,true),opts=optionsFor(f);
+   for(const p of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+    expect(p.errors).toEqual([]);expect(p.computedGeometry.filter(row=>row.kind==="point"&&row.y===100).map(row=>row.kind==="point"?row.x:0)).toEqual([7]);
+   }
+  });
+  it(`${scope}: optional local construction in coalesce must run in lexical frame`,async()=>{
+   const f=fixtureFromSource(wrap(scope,["const Original:point?=coordinate(x:5,y:99)","point Fallback=coordinate(x:0,y:99)",
+    "const Chosen:point=match Original {none=>coordinate(x:0,y:100) some Item=>(if(Item#x>1){offset(from:Item,dx:2,dy:1)}) ?? offset(from:Fallback,dx:0,dy:1)}",
+    "point Result=from(source:Chosen)"]),true,true),opts=optionsFor(f);
+   for(const p of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+    expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([7]);
+   }
+  });
+ }
+
+});

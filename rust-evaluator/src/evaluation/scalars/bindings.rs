@@ -2053,7 +2053,8 @@ impl ScalarDocumentBindingResolver for ScalarBindingResolver<'_> {
                 },
                 Err(error) => result_for_scalar_type(error, r#type),
             },
-            ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { .. }
+            | ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
                 ScalarEvaluation::Error {
                     r#type: r#type.clone(),
                     issue_code: "evaluation-optional-member-unavailable".to_owned(),
@@ -2293,7 +2294,8 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
             | ScalarExpressionResolvedOptionalMemberTarget::RecordField { .. } => self
                 .resolver
                 .resolve_optional_collection_member(target, r#type, self.state),
-            ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { .. }
+            | ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
                 lookup_optional_geometry_property(
                     self.state,
                     self.resolver,

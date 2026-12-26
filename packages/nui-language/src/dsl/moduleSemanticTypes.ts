@@ -222,6 +222,8 @@ export type ModuleGeometrySourceTarget =
       statementIndex: number;
       name: string;
       sourceElementType: ModuleGeometryInterfaceType;
+      matchSource?: ModuleGeometryReferenceSemantic;
+      pointKey?: string;
       stagePath?: readonly string[];
     }
   | {
@@ -403,6 +405,7 @@ export type ModuleGeometryPropertySourceTarget =
       statementIndex: number;
       name: string;
       sourceElementType: ModuleGeometryInterfaceType;
+      matchSource?: ModuleGeometryReferenceSemantic;
       property: string;
       pointKey?: string;
       stagePath?: readonly string[];
@@ -534,6 +537,7 @@ export type ModuleScalarReference = {
   /** Present when a whole optional collection is the scrutinee of `match`.
    * The collection keeps its canonical identity in the collection runtime. */
   optionalCollectionMatch?: import("../scalars/typedExpressionAst").ScalarExpressionResolvedOptionalCollectionMatch;
+  optionalGeometryMatch?: ModuleGeometryReferenceSemantic;
 };
 
 export type ModuleStaticNameReference = {
@@ -946,6 +950,7 @@ export type ModuleGeometryValueExpressionSemantic =
       kind: "match";
       span: DslSpan;
       scrutinee: ModuleScalarExpressionSemantic | null;
+      geometryScrutinee?: ModuleGeometryReferenceSemantic;
       arms: readonly {
         label: string;
         labelSpan: DslSpan;

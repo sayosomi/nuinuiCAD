@@ -31,7 +31,7 @@ import type { ScalarExpressionType, ScalarType } from "./types";
 import type {
   ScalarExpressionResolvedCollectionIndex,
   ScalarExpressionResolvedGeometryProperty,
-  ScalarExpressionResolvedOptionalCollectionMatch,
+  ScalarExpressionResolvedOptionalMatch,
   ScalarExpressionResolvedOptionalMember,
   ScalarExpressionResolvedReference,
   TypedScalarExpression
@@ -141,7 +141,7 @@ export type PrepareScalarExpression = (input: {
 type OptionalCollectionMatchResolver = (input: {
   statementIndex: number;
   node: Extract<ScalarExpressionAst, { kind: "reference" }>;
-}) => ScalarExpressionResolvedOptionalCollectionMatch | null;
+}) => ScalarExpressionResolvedOptionalMatch | null;
 
 export type CollectionMatchBinder = {
   name: string;
@@ -164,7 +164,7 @@ type RecordFieldCollectionIndexResolver = (input: {
 }) => ScalarExpressionResolvedCollectionIndex | null;
 
 type AuthoredOrdinaryMemberProof = Pick<Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
-  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> & { authoredRecordGeometry?: true };
+  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> & { authoredRecordGeometry?: true; authoredGeometryBinder?: true };
 
 type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedDeclarationReference[] };
 type StaticNameReference = NonNullable<Extract<ScalarExpressionAst, { kind: "stringLiteral" }>["staticNameReference"]>;
@@ -201,7 +201,7 @@ export const projectAuthoredInitializerAccesses = (
         if (ordinaryProof?.span.end === node.span.end) {
           const ordinary = projectAuthoredPublicRecordCollectionField(node)?.field ?? projectAuthoredOrdinaryMember(node);
           if (ordinary) return visit({ ...ordinary, ...ordinaryProof });
-          if (ordinaryProof.authoredRecordGeometry) return { kind: "geometryProperty", ...ordinaryProof };
+          if (ordinaryProof.authoredRecordGeometry || ordinaryProof.authoredGeometryBinder) return { kind: "geometryProperty", ...ordinaryProof };
         }
         // The member/index spelling alone does not distinguish an exported
         // array from an indexed Record field; retain the exact Record proof.
@@ -474,7 +474,7 @@ export const referenceResolutionsForAst = (
   ast: ScalarExpressionAst,
   collectionResolutions: ReadonlyMap<number, ScalarExpressionResolvedCollectionIndex>,
   ordinary: readonly (BindingResolution | ScalarExpressionResolvedReference)[],
-  optionalCollectionMatchResolutions: ReadonlyMap<number, ScalarExpressionResolvedOptionalCollectionMatch>
+  optionalCollectionMatchResolutions: ReadonlyMap<number, ScalarExpressionResolvedOptionalMatch>
 ): readonly (BindingResolution | ScalarExpressionResolvedReference)[] => {
   const output: (BindingResolution | ScalarExpressionResolvedReference)[] = [];
   let cursor = 0;
@@ -530,8 +530,8 @@ const optionalCollectionMatchResolutionsForAst = (
   ast: ScalarExpressionAst,
   statementIndex: number,
   resolver: OptionalCollectionMatchResolver | undefined
-): ReadonlyMap<number, ScalarExpressionResolvedOptionalCollectionMatch> => {
-  const resolutions = new Map<number, ScalarExpressionResolvedOptionalCollectionMatch>();
+): ReadonlyMap<number, ScalarExpressionResolvedOptionalMatch> => {
+  const resolutions = new Map<number, ScalarExpressionResolvedOptionalMatch>();
   const visit = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): void => {
     if (node.kind === "valueMatch") {
       if (node.scrutinee.kind === "reference" && !boundNames.has(node.scrutinee.name)) {
@@ -565,7 +565,7 @@ const optionalCollectionMatchResolutionsForAst = (
 
 const collectionMatchBindersByNodeStartForAst = (
   ast: ScalarExpressionAst,
-  optionalCollectionMatchResolutions: ReadonlyMap<number, ScalarExpressionResolvedOptionalCollectionMatch>
+  optionalCollectionMatchResolutions: ReadonlyMap<number, ScalarExpressionResolvedOptionalMatch>
 ): ReadonlyMap<number, readonly CollectionMatchBinder[]> => {
   const byNodeStart = new Map<number, readonly CollectionMatchBinder[]>();
   const visit = (node: ScalarExpressionAst, binders: readonly CollectionMatchBinder[]): void => {
@@ -593,7 +593,7 @@ const collectionMatchBindersByNodeStartForAst = (
         ? optionalCollectionMatchResolutions.get(node.scrutinee.span.start)
         : undefined;
       for (const arm of node.arms) {
-        const binder = collectionMatch && arm.label === "some" && arm.binder
+        const binder = collectionMatch?.kind === "resolvedOptionalCollectionMatch" && arm.label === "some" && arm.binder
           ? {
               name: arm.binder,
               bindingId: optionalMatchBinderId(node.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end),
@@ -1193,7 +1193,7 @@ export const analyzeTypedDeclarations = ({
   }
   if (diagnostics.length > 0) return { diagnostics };
 
-  const optionalCollectionMatchResolutionByBindingId = new Map<BindingId, ReadonlyMap<number, ScalarExpressionResolvedOptionalCollectionMatch>>();
+  const optionalCollectionMatchResolutionByBindingId = new Map<BindingId, ReadonlyMap<number, ScalarExpressionResolvedOptionalMatch>>();
   const collectionMatchBindersByNodeStartByBindingId = new Map<BindingId, ReadonlyMap<number, readonly CollectionMatchBinder[]>>();
   for (const binding of catalog.bindings) {
     const parsed = parsedByBindingId.get(binding.id);

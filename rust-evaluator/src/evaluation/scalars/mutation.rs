@@ -2849,7 +2849,8 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
                         Some(&traversal_seen),
                     )
             }
-            ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { .. }
+            | ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
                 lookup_optional_geometry_property(
                     self.state,
                     self.resolver,
@@ -2995,7 +2996,8 @@ impl ScalarMutationResolver<'_> {
                     Err(error) => result_for_scalar_type(error, r#type),
                 }
             }
-            ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
+            ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { .. }
+            | ScalarExpressionResolvedOptionalMemberTarget::GeometryProperty { .. } => {
                 ScalarEvaluation::Error {
                     r#type: r#type.clone(),
                     issue_code: "evaluation-optional-member-unavailable".to_owned(),

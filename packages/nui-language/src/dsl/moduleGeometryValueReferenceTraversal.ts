@@ -1,3 +1,4 @@
+import {optionalMatchBinderId,type AuthoredOptionalMatchBinding} from "../scalars/optionalMatchBinder";
 import type {
   ModuleArgumentSemantic,ModuleGeometryReferenceSemantic,ModuleGeometryValueExpressionSemantic,ModuleScalarExpressionSemantic
 } from "./moduleSemanticTypes";
@@ -14,7 +15,8 @@ export const addModuleGeometryValueExpressionOccurrences = (
   expression: ModuleGeometryValueExpressionSemantic,
   addGeometry: (reference: ModuleGeometryOccurrenceInput) => void,
   addScalarReferences?: (scalar: ModuleScalarExpressionSemantic) => void,
-  addCollectionReference?: (collection: Extract<ModuleArgumentSemantic, { kind: "collection" }>) => void
+  addCollectionReference?: (collection: Extract<ModuleArgumentSemantic, { kind: "collection" }>) => void,
+  withMatchArm?: (binderId:string,name:string,declarationSpan:{start:number;end:number},bodySpan:{start:number;end:number},visit:()=>void)=>void
 ) => {
   const addScalar = (scalar: ModuleScalarExpressionSemantic | null) => {
     if (scalar) addScalarReferences?.(scalar);
@@ -63,7 +65,31 @@ export const addModuleGeometryValueExpressionOccurrences = (
       return;
     }
     addScalar(current.scrutinee);
-    for (const arm of current.arms) if (arm.expression) visit(arm.expression);
+    if (current.geometryScrutinee) addGeometry(current.geometryScrutinee);
+    for (const arm of current.arms) if (arm.expression) {
+      const body=arm.expression;
+      if (withMatchArm && arm.label==="some"&&arm.binder&&arm.binderSpan)
+        withMatchArm(optionalMatchBinderId(current.span.start,arm.labelSpan.start,arm.binderSpan.start),arm.binder,arm.binderSpan,body.span,()=>visit(body));
+      else visit(body);
+    }
   };
   visit(expression);
+};
+
+/** Exact lexical declaration and uses of geometry-result optional matches. */
+export const authoredGeometryValueMatchBindings = (expression:ModuleGeometryValueExpressionSemantic):readonly AuthoredOptionalMatchBinding[] => {
+  const sites:Array<AuthoredOptionalMatchBinding & {referenceSpans:{start:number;end:number}[]}>=[],active=new Map<string,typeof sites[number]>();
+  const read=(target:unknown,span:{start:number;end:number}|undefined)=>{
+    if(!span||!target||typeof target!=="object"||!("binderId" in target)||typeof target.binderId!=="string")return;
+    const site=active.get(target.binderId);
+    if(site&&span.start>=site.bodySpan.start&&span.end<=site.bodySpan.end&&
+      !site.referenceSpans.some(row=>row.start===span.start&&row.end===span.end))site.referenceSpans.push(span);
+  };
+  addModuleGeometryValueExpressionOccurrences(expression,ref=>read(ref.target,ref.nameSpan??ref.elementNameSpan),
+    scalar=>scalar.references.forEach(ref=>read(ref.target,ref.nameSpan)),undefined,(id,name,declarationSpan,bodySpan,visit)=>{
+      const prior=active.get(id),site={name,declarationSpan,bodySpan,referenceSpans:[] as {start:number;end:number}[]};
+      sites.push(site);active.set(id,site);
+      try{visit();}finally{if(prior)active.set(id,prior);else active.delete(id);}
+    });
+  return sites;
 };

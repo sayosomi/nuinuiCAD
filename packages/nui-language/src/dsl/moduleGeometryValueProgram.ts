@@ -218,7 +218,7 @@ export type GeometryValueProgramNode =
   | {
       kind: "match";
       scrutinee: TypedScalarExpression;
-      arms: readonly { label: string; expression: GeometryValueProgramNode }[];
+      arms: readonly { label: string; binderId?: string; geometryBinderId?: string; expression: GeometryValueProgramNode }[];
     };
 
 /** Host-neutral, already-resolved immutable geometry value execution entry.

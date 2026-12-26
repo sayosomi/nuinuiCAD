@@ -98,6 +98,8 @@ pub(crate) struct GeometryValueBezierIntermediate {
 #[derive(Debug)]
 pub(crate) struct GeometryValueMatchArm {
     pub(crate) label: String,
+    pub(crate) binder_id: Option<String>,
+    pub(crate) geometry_binder_id: Option<String>,
     pub(crate) expression: Box<GeometryValueConstruction>,
 }
 
@@ -689,8 +691,35 @@ fn decode_entry(value: &Value) -> Result<GeometryValueProgramEntry, String> {
                                 format!("geometry value match arm {index} is missing expression")
                             })?,
                         )?;
+                        let binder_id = match arm_object.get("binderId") {
+                            None => None,
+                            Some(Value::String(id)) if !id.is_empty() && label == "some" => {
+                                Some(id.clone())
+                            }
+                            _ => {
+                                return Err(
+                                    "geometry value match arm has an invalid binder".to_owned()
+                                )
+                            }
+                        };
+                        let geometry_binder_id = match arm_object.get("geometryBinderId") {
+                            None => None,
+                            Some(Value::String(id))
+                                if !id.is_empty() && label == "some" && binder_id.is_none() =>
+                            {
+                                Some(id.clone())
+                            }
+                            _ => {
+                                return Err(
+                                    "geometry value match arm has an invalid geometry binder"
+                                        .to_owned(),
+                                )
+                            }
+                        };
                         Ok(GeometryValueMatchArm {
                             label,
+                            binder_id,
+                            geometry_binder_id,
                             expression: Box::new(expression),
                         })
                     })
@@ -2491,58 +2520,45 @@ pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(
     ) {
         return None;
     }
-    fn node_at_path<'a>(
-        mut node: &'a GeometryValueConstruction,
-        path: &[String],
-    ) -> Option<&'a GeometryValueConstruction> {
-        for part in path {
-            node = match (part.as_str(), node) {
-                ("left", GeometryValueConstruction::Coalesce { left, .. }) => left,
-                ("right", GeometryValueConstruction::Coalesce { right, .. }) => right,
-                ("then", GeometryValueConstruction::If { then_branch, .. }) => then_branch,
-                ("else", GeometryValueConstruction::If { else_branch, .. }) => else_branch,
-                (label, GeometryValueConstruction::Match { arms, .. }) => arms
-                    .iter()
-                    .find(|arm| format!("match:{}", arm.label) == label)?
-                    .expression
-                    .as_ref(),
-                _ => return None,
-            };
-        }
-        Some(node)
-    }
-
-    let entry_view = GeometryValueProgramEntryView {
-        declared_interface_type: &entry.declared_interface_type,
-        occurrence: &entry.occurrence,
-    };
-    let GeometryValueConstruction::Coalesce { left, .. } = node_at_path(&entry.construction, path)?
-    else {
-        return None;
-    };
-    if optional_geometry_binder_reference(left).is_some() {
-        // Loop-owned presence must not be committed by the document controller.
-        return None;
-    }
-    let left_path = path
-        .iter()
-        .cloned()
-        .chain(std::iter::once("left".to_owned()))
-        .collect::<Vec<_>>();
-    evaluate_geometry_value_observed(
-        left,
-        &entry_view,
+    with_geometry_value_controller_node(
+        &entry.construction,
+        path,
         resolver,
         state,
         entry.source_execution_position,
-        &left_path,
-        "probe",
-    );
-    // A failed left evaluation is not a selected fallback.
-    Some(
-        !state
-            .explicit_none_geometry_values
-            .contains(&entry.occurrence),
+        |node, state| {
+            let GeometryValueConstruction::Coalesce { left, .. } = node else {
+                return None;
+            };
+            if optional_geometry_binder_reference(left)
+                .is_some_and(|id| !state.geometry_value_binders.contains_key(id))
+            {
+                return None;
+            }
+            let entry_view = GeometryValueProgramEntryView {
+                declared_interface_type: &entry.declared_interface_type,
+                occurrence: &entry.occurrence,
+            };
+            let left_path = path
+                .iter()
+                .cloned()
+                .chain(std::iter::once("left".to_owned()))
+                .collect::<Vec<_>>();
+            evaluate_geometry_value_observed(
+                left,
+                &entry_view,
+                resolver,
+                state,
+                entry.source_execution_position,
+                &left_path,
+                "probe",
+            );
+            Some(
+                !state
+                    .explicit_none_geometry_values
+                    .contains(&entry.occurrence),
+            )
+        },
     )
 }
 
@@ -2653,6 +2669,206 @@ fn evaluate_geometry_value_branch(
     } else {
         evaluate_geometry_value_node(construction, entry, resolver, state, source_order, path);
     }
+}
+
+fn with_geometry_value_match_arm<T>(
+    scrutinee: &TypedScalarExpression,
+    arms: &[GeometryValueMatchArm],
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    source_order: f64,
+    run: impl FnOnce(&GeometryValueMatchArm, &mut EvaluationState) -> Option<T>,
+) -> Option<T> {
+    let selected =
+        match evaluate_document_typed_expression(scrutinee, resolver, state, Some(source_order)) {
+            ScalarEvaluation::Ok { r#type, value } => match (r#type, value) {
+                (ScalarType::Choice { .. }, ScalarValue::Choice { value, .. }) => {
+                    Some((value, None))
+                }
+                (ScalarType::Optional { .. }, ScalarValue::None) => Some(("none".to_owned(), None)),
+                (ScalarType::Optional { value_type }, value) => Some((
+                    "some".to_owned(),
+                    Some(ScalarEvaluation::Ok {
+                        r#type: *value_type,
+                        value,
+                    }),
+                )),
+                _ => None,
+            },
+            _ => None,
+        };
+    let (label, binding) = selected?;
+    let arm = arms.iter().find(|arm| arm.label == label)?;
+    let geometry_previous = if let Some(id) = &arm.geometry_binder_id {
+        let TypedScalarExpression::OptionalMember {
+            target:
+                Some(super::scalars::ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence {
+                    target,
+                }),
+            ..
+        } = scrutinee
+        else {
+            return None;
+        };
+        let geometry_type = match target.geometry_type {
+            super::scalars::GeometryInterfaceType::Point => "point",
+            super::scalars::GeometryInterfaceType::Line => "line",
+            super::scalars::GeometryInterfaceType::Path => "path",
+        }
+        .to_owned();
+        let member = if let Some(occurrence) = &target.geometry_value_occurrence {
+            Some(GeometryInputTarget::GeometryValue {
+                occurrence: occurrence.clone(),
+                geometry_type,
+                point_key: target.point_key.clone(),
+                stage_path: target.stage_path.clone(),
+            })
+        } else if let Some(binder_id) = &target.geometry_value_binder_id {
+            state
+                .geometry_value_binders
+                .get(binder_id)
+                .and_then(|member| {
+                    super::line_geometry_input::clone_selected_geometry_target(member, state).ok()
+                })
+        } else if target.for_group_template_element_id.is_none() {
+            Some(GeometryInputTarget::Drawable {
+                element_id: target.statement_id.clone(),
+                geometry_type,
+                point_key: target.point_key.clone(),
+                stage_path: target.stage_path.clone(),
+            })
+        } else {
+            None
+        };
+        let member = member?;
+        Some((
+            state.geometry_value_binders.insert(id.clone(), member),
+            state.explicit_none_geometry_binders.remove(id),
+        ))
+    } else {
+        None
+    };
+    let previous = if let Some(id) = &arm.binder_id {
+        let value = binding?;
+        state
+            .geometry_match_scalar_bindings
+            .insert(id.clone(), value)
+    } else {
+        None
+    };
+    let result = run(arm, state);
+    if let (Some(id), Some((previous, was_none))) = (&arm.geometry_binder_id, geometry_previous) {
+        if let Some(previous) = previous {
+            state.geometry_value_binders.insert(id.clone(), previous);
+        } else {
+            state.geometry_value_binders.remove(id);
+        }
+        if was_none {
+            state.explicit_none_geometry_binders.insert(id.clone());
+        }
+    }
+    if let Some(id) = &arm.binder_id {
+        if let Some(previous) = previous {
+            state
+                .geometry_match_scalar_bindings
+                .insert(id.clone(), previous);
+        } else {
+            state.geometry_match_scalar_bindings.remove(id);
+        }
+    }
+    result
+}
+
+fn with_geometry_value_controller_node<T>(
+    node: &GeometryValueConstruction,
+    path: &[String],
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    source_order: f64,
+    run: impl FnOnce(&GeometryValueConstruction, &mut EvaluationState) -> Option<T>,
+) -> Option<T> {
+    let Some((head, tail)) = path.split_first() else {
+        return run(node, state);
+    };
+    match (head.as_str(), node) {
+        ("left", GeometryValueConstruction::Coalesce { left, .. }) => {
+            with_geometry_value_controller_node(left, tail, resolver, state, source_order, run)
+        }
+        ("right", GeometryValueConstruction::Coalesce { right, .. }) => {
+            with_geometry_value_controller_node(right, tail, resolver, state, source_order, run)
+        }
+        ("then", GeometryValueConstruction::If { then_branch, .. }) => {
+            with_geometry_value_controller_node(
+                then_branch,
+                tail,
+                resolver,
+                state,
+                source_order,
+                run,
+            )
+        }
+        ("else", GeometryValueConstruction::If { else_branch, .. }) => {
+            with_geometry_value_controller_node(
+                else_branch,
+                tail,
+                resolver,
+                state,
+                source_order,
+                run,
+            )
+        }
+        (label, GeometryValueConstruction::Match { scrutinee, arms }) => {
+            with_geometry_value_match_arm(
+                scrutinee,
+                arms,
+                resolver,
+                state,
+                source_order,
+                |arm, state| {
+                    if label != format!("match:{}", arm.label) {
+                        return None;
+                    }
+                    with_geometry_value_controller_node(
+                        &arm.expression,
+                        tail,
+                        resolver,
+                        state,
+                        source_order,
+                        run,
+                    )
+                },
+            )
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn evaluate_geometry_value_scalar_controller_at_path(
+    entry: &GeometryValueProgramEntry,
+    path: &[String],
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+) -> Option<ScalarEvaluation> {
+    with_geometry_value_controller_node(
+        &entry.construction,
+        path,
+        resolver,
+        state,
+        entry.source_execution_position,
+        |node, state| {
+            let expression = match node {
+                GeometryValueConstruction::If { condition, .. } => condition,
+                GeometryValueConstruction::Match { scrutinee, .. } => scrutinee,
+                _ => return None,
+            };
+            Some(evaluate_document_typed_expression(
+                expression,
+                resolver,
+                state,
+                Some(entry.source_execution_position),
+            ))
+        },
+    )
 }
 
 fn evaluate_geometry_value_node(
@@ -2766,45 +2982,33 @@ fn evaluate_geometry_value_node(
             );
         }
         GeometryValueConstruction::Match { scrutinee, arms } => {
-            let label = match evaluate_document_typed_expression(
+            if with_geometry_value_match_arm(
                 scrutinee,
-                resolver,
-                state,
-                Some(source_order),
-            ) {
-                ScalarEvaluation::Ok { r#type, value } => match (r#type, value) {
-                    (ScalarType::Choice { .. }, ScalarValue::Choice { value, .. }) => Some(value),
-                    (ScalarType::Optional { .. }, ScalarValue::None) => Some("none".to_owned()),
-                    (ScalarType::Optional { .. }, _) => Some("some".to_owned()),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let Some(label) = label else {
-                append_geometry_value_error(
-                    state,
-                    entry,
-                    "Geometry value match scrutinee is unavailable or has no matching case.",
-                );
-                return;
-            };
-            let Some(arm) = arms.iter().find(|arm| arm.label == label) else {
-                append_geometry_value_error(
-                    state,
-                    entry,
-                    "Geometry value match scrutinee is unavailable or has no matching case.",
-                );
-                return;
-            };
-            evaluate_geometry_value_branch(
-                &arm.expression,
-                entry,
+                arms,
                 resolver,
                 state,
                 source_order,
-                path,
-                GeometryValueBranchSelection::Selected(&format!("match:{}", arm.label)),
-            );
+                |arm, state| {
+                    evaluate_geometry_value_branch(
+                        &arm.expression,
+                        entry,
+                        resolver,
+                        state,
+                        source_order,
+                        path,
+                        GeometryValueBranchSelection::Selected(&format!("match:{}", arm.label)),
+                    );
+                    Some(())
+                },
+            )
+            .is_none()
+            {
+                append_geometry_value_error(
+                    state,
+                    entry,
+                    "Geometry value match scrutinee or selected binder is unavailable.",
+                );
+            }
         }
         _ => evaluate_geometry_value_leaf(construction, entry, resolver, state, source_order),
     }
