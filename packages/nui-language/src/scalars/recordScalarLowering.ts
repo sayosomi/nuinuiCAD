@@ -1812,7 +1812,8 @@ export const moduleRecordFieldExpressionFor = (
   if (expression.kind === "reference" || expression.kind === "collectionIndex") {
     const reference = expression.reference;
     if (!reference.target) return null;
-    if (reference.target.kind === "recordCollectionIndex" && !reference.target.members) {
+    if (reference.target.kind === "recordCollectionIndex" &&
+        (!reference.target.members || reference.target.index.ast.kind !== "numberLiteral")) {
       const collectionValueId = `record-field-collection:${JSON.stringify(
         fieldPath.length === 1
           ? [reference.target.collectionValueId, field.identity.recordStatementId, field.identity.fieldIndex]
