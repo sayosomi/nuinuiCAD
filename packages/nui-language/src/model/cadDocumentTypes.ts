@@ -310,6 +310,8 @@ export type GeometryInputCollectionNode =
       program: import("../dsl/moduleGeometryValueProgram").GeometryValueProgramNode;
       executionPosition: number;
       runtimeGeneration?: number;
+      /** The compiler-owned frame templates that retire uncaptured map members. */
+      frameOwnerIds?: readonly string[];
     }
   | { kind: "if"; condition: TypedScalarExpression; sourceOrder: number; thenBranch: GeometryInputCollectionNode; elseBranch: GeometryInputCollectionNode }
   | { kind: "match"; scrutinee: TypedScalarExpression; sourceOrder: number; arms: readonly { label: string; value: GeometryInputCollectionNode }[] }

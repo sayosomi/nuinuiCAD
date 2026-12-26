@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { compileDslDocument, createDslSemanticOccurrenceIndex, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { planExtractModule } from "@nuinuicad/nui-language/document";
-import { applyLineSplices } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { applyLineSplices, isLastGoodDslDocument, reconcileStatements } from "@nuinuicad/nui-language/document";
 
 const REVISION = 75;
 
@@ -173,4 +175,42 @@ describe("planExtractModule checkpoint 3 geometry arrays", () => {
     expect(next).toContain("  const first: line[] = [A]");
     expect(next).toContain("  const second: path[] = first");
   });
+});
+
+describe("#3114 Extract exact qualified geometry collection instance identity",()=>{
+ for(const prefix of ["N::","::N::"])it(prefix+" moved instance",()=>{
+  const source=["nui 1","module M(lines:line[]) {","line Echo=segment(start:lines[0]#start,end:lines[0]#end)","}",
+    "line Base=segment(start:(0,0),end:(10,0))","const lines:line[]=[Base]","namespace N {","line Other=segment(start:(0,5),end:(10,5))","const lines:line[]=[Other]","}",
+    `instance Source=M(lines: ${prefix}lines)`].join("\n");
+  const compiled=compileCurrent(source,true);
+  const index=compiled.statements.findIndex(s=>s.kind==="moduleInstance"&&s.name==="Source");
+  const id=statementIdAt(compiled,index);
+  const result=planExtractModule({source:{normalizedSource:source,sourceRevision:REVISION},compiled,statementIds:[id],moduleName:"Extracted",instanceName:"Part"});
+  expect(result.status,result.status==="rejected"?JSON.stringify(result):"").toBe("planned");
+  if(result.status!=="planned")return;
+  expect(result.dependencies.map(d=>d.typeText)).toEqual(["line[]"]);
+  const nextSource=applyLineSplices(source,result.splices);
+  expect(nextSource).toContain("instance Source=M(lines: lines)");
+  expect(nextSource).toContain(`instance Part = Extracted(lines: ${prefix}lines)`);
+  const parsed=parseDslSnapshot({normalizedSource:nextSource,sourceRevision:REVISION+1},true);
+  const reconciled=reconcileStatements({oldStatements:compiled.statements,oldLines:compiled.sourceLines,
+    oldElementIds:compiled.statementMap!.elementIdByStatementIndex,oldStatementIds:compiled.statementMap!.statementIdByStatementIndex,
+    newStatements:parsed.statements,newLines:nextSource.split("\n")});
+  const after=compileDslDocument(nextSource,{preparsed:parsed,sourceRevision:REVISION+1,stagedRootScalarReferenceRoles:true,
+    assignedStatementIds:reconciled.assignedIds,assignedElementIds:reconciled.assignedIds});
+  expect(after.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  const moved=after.moduleSemanticAnalysis?.instances.find(instance=>instance.name==="Source");
+  const wrapper=after.moduleSemanticAnalysis?.instances.find(instance=>instance.name==="Part");
+  expect(moved?.statementId).toBe(id);
+  expect(wrapper?.statementId).not.toBe(id);
+  expect(moved?.callee?.definitionStatementId).toBe(compiled.moduleSemanticAnalysis?.instances.find(instance=>instance.name==="Source")?.callee?.definitionStatementId);
+  const evaluate=(doc:CompiledDslDocument)=>{
+    if(!isLastGoodDslDocument(doc))throw Error("expected last-good compiled document");
+    const result=evaluateElements(doc.document!.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
+    expect(result.errors).toEqual([]);
+    return [...result.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Echo");
+  };
+  expect(evaluate(compiled)).toMatchObject({start:{x:0,y:5},end:{x:10,y:5}});
+  expect(evaluate(after)).toMatchObject({start:{x:0,y:5},end:{x:10,y:5}});
+ });
 });

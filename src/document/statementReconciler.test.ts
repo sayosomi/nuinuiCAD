@@ -610,3 +610,26 @@ describe("#2918 authored point representation identity",()=>{
     expect(idByName(b.next,"Renamed")).not.toBe(idByName(b.old,"P"));
   });
 });
+
+describe("#3114 named relocations before competing positional replacements",()=>{
+  const idFor=(doc:CompiledDslDocument,name:string)=>doc.statementMap!.statementIdByStatementIndex!.get(doc.statements.findIndex(s=>s.kind==="moduleInstance"&&s.name===name));
+  it("retains a uniquely moved instance both on introducing and removing its wrapper",()=>{
+    const source=["nui 1","module M(width:number) {","}","const n:number=2","instance Original=M(width:n)"].join("\n");
+    const wrapped=["nui 1","module M(width:number) {","}","const n:number=2","module Wrapper(n:number) {","instance Original=M(width: n)","}","instance New=Wrapper(n:n)"].join("\n");
+    const forward=reconcileSources(source,wrapped);
+    expect(idFor(forward.next,"Original")).toBe(idFor(forward.old,"Original"));
+    expect(idFor(forward.next,"New")).not.toBe(idFor(forward.old,"Original"));
+    const backward=reconcileSources(wrapped,source);
+    expect(idFor(backward.next,"Original")).toBe(idFor(backward.old,"Original"));
+    expect(idFor(backward.next,"Original")).not.toBe(idFor(backward.old,"New"));
+  });
+  it("does not prioritize an ambiguous same-name moved candidate",()=>{
+    const source=["nui 1","module M(width:number) {","}","const n:number=2","instance Original=M(width:n)"].join("\n");
+    const changed=["nui 1","module M(width:number) {","}","const n:number=2","module Wrapper(n:number) {","instance Original=M(width: n)","}","module Second(n:number) {","instance Original=M(width: n+1)","}","instance New=Wrapper(n:n)"].join("\n");
+    const {old,next}=reconcileSources(source,changed);
+    const original=idFor(old,"Original");
+    const movedIds=next.statements.flatMap((statement,index)=>statement.kind==="moduleInstance"&&statement.name==="Original"?[next.statementMap!.statementIdByStatementIndex!.get(index)]:[]);
+    expect(movedIds).toHaveLength(2);
+    expect(movedIds).not.toContain(original);
+  });
+});
