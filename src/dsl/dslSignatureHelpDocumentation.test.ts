@@ -58,3 +58,32 @@ describe("Module Signature Help authored documentation", () => {
     expect(queryDslSignatureHelp({ source: stale, position, semantic })).toBeNull();
   });
 });
+
+it("#3054 canonical Module parameter types include Record, arrays and optional element types",()=>{
+ const raw=["nui 1","record R(x:number)",
+   "module M(n:number=1,s:string=\"x\",b:boolean=false,c:choice(left,right)=@left,p:point?,l:line?,g:path?,r:R?,nums:number[]?,points:point[]?,labels:string?[]) {","}",
+   "instance I=M(labels:[], n: 2, ",")"].join("\n");
+ const session=createNuiLanguageSession(raw),semantic=currentCompiledSemanticSnapshotFor(session);
+ const source={normalizedSource:raw,sourceRevision:session.getSourceRevision()},at=raw.indexOf("n: 2")+3;
+ expect(semantic?.compiled.diagnostics).toEqual([]);
+ const signature=queryDslSignatureHelp({source,position:at,semantic});
+ expect(signature?.activeParameter).toBe(0);
+ expect(signature?.signatures[0]?.parameters.map(({name,type,optional,defaultValue,allowedValues})=>[name,type,optional,defaultValue,allowedValues])).toEqual([
+  ["n","number",false,"1",undefined],["s","string",false,'"x"',undefined],["b","boolean",false,"false",["true","false"]],
+  ["c","choice(left, right)",false,"@left",["left","right"]],["p","point",true,undefined,undefined],
+  ["l","line",true,undefined,undefined],["g","path",true,undefined,undefined],["r","R",true,undefined,undefined],
+  ["nums","number[]",true,undefined,undefined],["points","point[]",true,undefined,undefined],["labels","string?[]",false,undefined,undefined]
+ ]);
+});
+
+it("#3054 typed instance-view parameter shows the exact authored definition path",()=>{
+ const raw=["nui 1","namespace G {","module Maker() {"," point P=coordinate(x:0,y:0)"," export { P }","}","}",
+  "module Read("," /// @en"," /// Input instance."," source: instance G::Maker",") {","}",
+  "instance Provided=G::Maker()","instance Use=Read(source: Provided)"].join("\n");
+ const session=createNuiLanguageSession(raw),semantic=currentCompiledSemanticSnapshotFor(session);
+ expect(semantic?.compiled.diagnostics).toEqual([]);
+ const at=raw.indexOf("Read(source: Provided)")+ "Read(source: ".length;
+ expect(queryDslSignatureHelp({source:{normalizedSource:raw,sourceRevision:session.getSourceRevision()},position:at,semantic})?.signatures[0]?.parameters[0]).toMatchObject({
+  name:"source",type:"instance G::Maker",optional:false,authoredDocumentation:{variants:[{locale:"en",markdown:"Input instance."}]}
+ });
+});
