@@ -662,8 +662,14 @@ export type ModuleRecordValueExpressionSemantic =
       valueType?: DslValueType;
     };
 
+/** Stable within one authored scalar expression; callers scope the index to its owner. */
+export const geometryBuiltinArgumentSiteKey = (name: string, callSpan: DslSpan, index: number) =>
+  JSON.stringify([name, callSpan.start, callSpan.end, index]);
+
 export type ModuleGeometryBuiltinArgumentSemantic = {
   builtinName: string;
+  /** Exact authored call identity, never a containing call with the same name. */
+  callSpan: DslSpan;
   argumentIndex: number;
   span: DslSpan;
   /** Exact authored name of a checked named geometry argument. */
