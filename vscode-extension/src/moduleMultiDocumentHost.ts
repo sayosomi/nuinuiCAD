@@ -219,8 +219,15 @@ const completionModuleRootCompile = (stagedRootScalarReferenceRoles?: true): Vsc
     compiled.spans.sourceMap.source !== source.normalizedSource ||
     compiled.spans.sourceMap.sourceRevision !== source.sourceRevision
   ) return null;
+  // The tolerant compile may have no executable StatementMap. Its source
+  // namespace still has to come from the exact bound saved graph, including
+  // the nominal Record identities used by the Module signature. A separate
+  // standalone namespace can otherwise describe an incompatible identity.
+  const namespace=context.documentFor(source.documentId)?.sourceLexicalNamespace;
+  if(!namespace)return null;
   return {
     ...compiled,
+    sourceLexicalNamespace:namespace,
     moduleSemanticAnalysis: rootAnalysis,
     moduleRuntimeContext: context
   };

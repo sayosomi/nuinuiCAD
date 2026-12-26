@@ -306,3 +306,29 @@ it("#3055 Module collection argument literal uses the same typed member root pro
  const result=queryDslCompletion({...state,position:raw.lastIndexOf("::Sa")+4,stagedAuthoredReferenceRoles:true});
  expect(result?.candidates.filter(row=>row.kind==="geometry")??[]).toEqual([]);
 });
+
+it.each(["Module argument","point array","onLine"] as const)("#3055 endpoint completion replaces an existing endpoint as one reference (%s)",role=>{
+ const prefix=["nui 1","line Axis=segment(start:(0,0),end:(7,2))","module Fit(anchor:point) {","}","namespace Mid {","line Axis=segment(start:(0,0),end:(9,5))"].join("\n");
+ for(const [typed,caret] of [["::Ax",4],["::Axis",6],["::Axis",4]] as const){
+  for(const existing of ["#start","#end"]){
+   const operand=typed+existing,statement=role==="Module argument"?`instance U=Fit(anchor: ${operand})`:role==="point array"?`const Points:point[]=[${operand},(1,2)]`:`point P=onLine(from: ${operand},distance:1)`;
+   const raw=prefix+"\n"+statement+"\n}",position=raw.lastIndexOf(operand)+caret;
+   const result=queryDslCompletion({...compile(raw),position,stagedAuthoredReferenceRoles:true});
+   const candidate=result?.candidates.find(row=>row.label==="::Axis#end"||row.sourceText==="::Axis#end");
+   expect(candidate,JSON.stringify(result)).toBeDefined();
+   const insertion=dslCompletionInsertionTextFor(candidate!,result!.category,result!.replacementRange,raw);
+   const edited=raw.slice(0,result!.replacementRange.from)+insertion+raw.slice(result!.replacementRange.to);
+   expect(edited).toBe(raw.replace(operand,"::Axis#end"));
+   const completed=compile(edited,8),declaration=prefix.indexOf("line Axis")+5,reference=edited.lastIndexOf("::Axis#end")+2;
+   expect(completed.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+   if(role==="point array"){
+    const array=completed.compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find(row=>row.name==="Points")?.value;
+    expect(array?.kind).toBe("literal");
+    if(array?.kind!=="literal")throw Error("expected geometry array");
+    expect(array.members[0]?.target).toMatchObject({kind:"geometry",statementIndex:1,pointKey:"end"});
+   }else{
+    expect(queryDslDefinition({...completed,position:reference+1})?.declarationRange).toEqual({from:declaration,to:declaration+4});
+   }
+  }
+ }
+});
