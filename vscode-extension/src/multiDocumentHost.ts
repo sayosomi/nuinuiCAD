@@ -69,6 +69,7 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import {
   buildMultiDocumentSemanticOccurrenceIndex,
+  provenUnusedMultiDocumentImports,
   isMultiDocumentPublicIdentity,
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
@@ -3944,6 +3945,38 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return supportedDocument(document) ? this.activateRootForConsumer(document) : Promise.resolve(null);
   }
 
+  private readonly renameGraphRequirements = new WeakMap<MultiDocumentSemanticOccurrenceIndex, boolean>();
+
+  private renameRequiresSavedSemanticGraph(
+    graph: MultiDocumentImportGraph<unknown>,
+    index: MultiDocumentSemanticOccurrenceIndex,
+    documentId: DocumentId
+  ): boolean {
+    const rootNode = graph.nodes.get(documentId);
+    if (!rootNode || !graph.valid || index.graph !== graph || graph.rootDocumentId !== documentId) return true;
+    const cached = this.renameGraphRequirements.get(index);
+    if (cached !== undefined) return cached;
+    // A valid occurrence index is not necessarily a complete import-usage
+    // proof: some nominal types and constructors retain Core-local identities.
+    // Use the existing exact authored import-usage analysis to prove fallback
+    // is safe, not the absence of cross-document navigation occurrences.
+    const requiresGraph = rootNode.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance") ||
+      (index.valid && index.occurrences.some(occurrence =>
+        occurrence.kind === "reference" &&
+        occurrence.location.source.documentId === documentId &&
+        occurrence.identity.documentId !== documentId
+      )) || (() => {
+        // A partial navigation index (e.g. root layout/print constructs)
+        // cannot prove a graph rename. The independent authored Graph proof
+        // can still prove that every import is unused, so only in that case
+        // the established standalone rename path remains available.
+        const unused = new Set(provenUnusedMultiDocumentImports({ graph, ...(index.valid ? { occurrenceIndex: index } : {}) }));
+        return rootNode.artifact.imports.some(directive => !unused.has(directive));
+      })();
+    this.renameGraphRequirements.set(index, requiresGraph);
+    return requiresGraph;
+  }
+
   private async importedModuleRenameAuthorityFor(
     document: vscode.TextDocument
   ): Promise<ImportedModuleRenameAuthorityResult> {
@@ -3956,15 +3989,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (rootNode.artifact.imports.length === 0) return { status: "not-imported" };
     if (!graph.valid) return { status: "unavailable" };
 
-    const hasModuleInstance = rootNode.artifact.parsed.statements.some(
-      (statement) => statement.kind === "moduleInstance"
-    );
-    if (!hasModuleInstance) return { status: "import-only" };
+    const index = state.indexAuthority?.index;
+    // A local rename can require saved semantics without any Module instance.
+    // An absent or stale index is not proof that local analysis suffices.
+    // A current partial index may only fall back on independent full authored
+    // import non-use proof. It can never authorize a graph-based edit.
+    if (!index || index.graph !== graph) return { status: "unavailable" };
+    if (!this.renameRequiresSavedSemanticGraph(graph, index, documentId)) return { status: "import-only" };
+    if (!index.valid) return { status: "unavailable" };
 
     const semanticSnapshot = await this.languageSemanticSnapshotFor(document);
     if (!current.isCurrent()) return { status: "unavailable" };
     const compiled = current.compiled;
-    const index = state.indexAuthority?.index;
     if (
       !semanticSnapshot ||
       !compiled ||
@@ -4083,7 +4119,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       authority.graph.rootSource.sourceRevision === authority.sourceRevision &&
       rootNode?.artifact.source === authority.graph.rootSource &&
       rootNode.artifact.imports.length > 0 &&
-      rootNode.artifact.parsed.statements.some((statement) => statement.kind === "moduleInstance") &&
+      this.renameRequiresSavedSemanticGraph(authority.graph, authority.index, authority.documentId) &&
       authority.compiled.spans.sourceMap.source === authority.sourceText &&
       authority.compiled.spans.sourceMap.sourceRevision === authority.sourceRevision &&
       authority.compiled.moduleRuntimeContext?.graph === authority.graph &&

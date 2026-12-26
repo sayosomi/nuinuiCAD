@@ -5,6 +5,7 @@ import {
 import {
   analyzeAuthoredModuleSemanticsForLint,
   analyzeMultiDocumentLintDiagnostics,
+  provenUnusedMultiDocumentImports,
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
   buildMultiDocumentSemanticOccurrenceIndex,
@@ -372,6 +373,10 @@ describe("multi-document unused-import lint diagnostics", () => {
     }));
     const from = source.indexOf("unused");
     expect(result.analysis.valid).toBe(true);
+    const unused = provenUnusedMultiDocumentImports({graph:result.graph,moduleAnalysis:result.analysis});
+    const directives = result.graph.nodes.get(result.graph.rootDocumentId)!.artifact.imports;
+    expect(unused).toHaveLength(1);
+    expect(unused[0]).toBe(directives.find(directive=>directive.alias==="unused"));
     expect(result.diagnostics).toEqual([expect.objectContaining({
       severity: "warning", code: "unused-import",
       location: {
@@ -388,6 +393,8 @@ describe("multi-document unused-import lint diagnostics", () => {
     const other = await buildFixture(source, dependencies);
     const index = buildMultiDocumentSemanticOccurrenceIndex({ graph });
     expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis, occurrenceIndex: index })).toHaveLength(1);
+    expect(provenUnusedMultiDocumentImports({graph,moduleAnalysis:analysis,occurrenceIndex:index})[0]).toBe(graph.nodes.get(graph.rootDocumentId)!.artifact.imports[0]);
+    expect(provenUnusedMultiDocumentImports({graph,moduleAnalysis:other.analysis,occurrenceIndex:index})).toEqual([]);
     expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: other.analysis })).toEqual([]);
     expect(analyzeMultiDocumentLintDiagnostics({
       graph, moduleAnalysis: analysis, occurrenceIndex: buildMultiDocumentSemanticOccurrenceIndex({ graph: other.graph })
@@ -400,6 +407,7 @@ describe("multi-document unused-import lint diagnostics", () => {
       expect(analyzeMultiDocumentLintDiagnostics({
         graph, moduleAnalysis: analysis, occurrenceIndex: { ...index, sourceByDocument }
       })).toEqual([]);
+      expect(provenUnusedMultiDocumentImports({ graph, moduleAnalysis:analysis, occurrenceIndex:{...index,sourceByDocument} })).toEqual([]);
     }
   });
 
@@ -571,7 +579,7 @@ it.each(proof2350Cases)("#2350 authored proof probe core %s", async (name, initi
     const lint = analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis });
     const expectedUnused = [
       ...(mode === "saved" ? ["importerUnused"] : []),
-      ...(name === "coalesce" ? [] : name === "unused-constructor" ? ["ctorLib", "unusedLib"] : ["unusedLib"])
+      ...(name === "unused-constructor" ? ["ctorLib", "unusedLib"] : ["unusedLib"])
     ];
     expect.soft(lint.map(row => row.presentation.parameters?.name)).toEqual(expectedUnused);
     for (const alias of expectedUnused) {
@@ -639,16 +647,15 @@ it.each(proof2350Cases)("#2350 authored proof probe core %s", async (name, initi
       const checked = rootBodies.filter(body => body.statementId === id && body.statementIndex === index &&
         body.sourceTypeIdentity === record!.statementId && body.resultTypeIdentity === record!.statementId &&
         body.expression.span.start === start && body.expression.span.end === start + expected.length);
-      // Base's coalesce shape is valid but has no checked map body. A future
-      // collector must withhold the affected node's unused conclusion here.
-      if (name === "coalesce") expect(checked).toEqual([]);
-      else expect(checked).toEqual([expect.objectContaining({ binderId: site.binderId,
+      // Coalesce now provides the same authored map-body receipt as the
+      // other collection controls; require exact constructor ownership.
+      expect(checked).toEqual([expect.objectContaining({ binderId: site.binderId,
         expression: expect.objectContaining({ kind: "constructor", constructor: expect.objectContaining({
           name: `${constructor}::Pair`, targetTypeIdentity: record!.statementId
         }) })
       })]);
     }
-    expect(rootBodies).toHaveLength(name === "coalesce" ? 0 : constructors.length);
+    expect(rootBodies).toHaveLength(constructors.length);
     if (name === "two-branches") expect(rootBodies[0]!.binderId).toBe(rootBodies[1]!.binderId);
   }
 });
@@ -726,16 +733,14 @@ it.each(proof2350Cases)("#2350 authored adapter preserves checked bodies and exa
       expect(found.statementIdByStatementIndex.get(retained)).toBe(artifact.statementIdByStatementIndex.get(projected));
     }
     const bodies = found.analysis.mappedRecordCollectionBodies;
-    expect(bodies).toHaveLength(name === "coalesce" ? 0 : expected.length);
-    if (name !== "coalesce") {
-      for (const { name: constructor, start, end } of expected) {
-        const matches = bodies.filter(body => body.expression.span.start === start && body.expression.span.end === end);
-        expect(matches).toEqual([expect.objectContaining({
-          statementId, statementIndex: authoredIndex, sourceTypeIdentity: nominal, resultTypeIdentity: nominal,
-          expression: expect.objectContaining({ kind: "constructor",
-            constructor: expect.objectContaining({ name: constructor, targetTypeIdentity: nominal }) })
-        })]);
-      }
+    expect(bodies).toHaveLength(expected.length);
+    for (const { name: constructor, start, end } of expected) {
+      const matches = bodies.filter(body => body.expression.span.start === start && body.expression.span.end === end);
+      expect(matches).toEqual([expect.objectContaining({
+        statementId, statementIndex: authoredIndex, sourceTypeIdentity: nominal, resultTypeIdentity: nominal,
+        expression: expect.objectContaining({ kind: "constructor",
+          constructor: expect.objectContaining({ name: constructor, targetTypeIdentity: nominal }) })
+      })]);
     }
     if (name === "two-branches") expect(bodies[0]!.binderId).toBe(bodies[1]!.binderId);
     expect(analyzeAuthoredModuleSemanticsForLint(graph, analysis, normal.documentId)).toBe(found);
