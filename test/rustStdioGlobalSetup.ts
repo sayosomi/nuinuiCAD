@@ -112,6 +112,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3156RecordCoalesceMap.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3162OptionalRecordMapSource.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3163ExternalOptionalRecordCollection.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3164NestedRecordMapBinder.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3149ConditionalRecordFieldContents.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3123GeometryMatch.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3126MeasurementMatchIndex.integration.test.ts"),

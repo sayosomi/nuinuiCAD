@@ -7578,6 +7578,28 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
     const authored = input.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(trimmed) : null;
+    // A map binder is a nominal Record receiver, not a Module instance.
+    // Preserve the resolved field path on the reference so every projection
+    // (scalar leaves, collection contents, geometry, source navigation) reads
+    // from the same member of the selected source Record.
+    const selectors = authored?.postfix;
+    if (authored && selectors?.length && selectors.every(selector => selector.kind === "member" && !selector.optional)) {
+      const baseSpan = { start: span.start + authored.pathRange.start, end: span.start + authored.pathRange.end };
+      const receiver = recordSourceLookup(statementIndex, ownerIndex, authored.pathText, baseSpan);
+      if (receiver.kind === "record" && receiver.target.kind === "recordValueForBinder") {
+        const fields = selectors.filter((selector): selector is Extract<typeof selector, { kind: "member" | "geometry" }> => selector.kind === "member");
+        const projected = recordMemberFor(receiver, fields.map(field => field.name).join("."));
+        if (!projected || !isDslRecordValueType(projected.valueType) || projected.valueType.identity !== expectedTypeIdentity ||
+            projected.fieldPath.length !== fields.length) {
+          return invalid("invalid", "Record field の nominal type が expected Record と一致しません。");
+        }
+        return { source: raw, span, typeIdentity: expectedTypeIdentity, valueType: projected.valueType,
+          target: receiver.target, constructor: null, resolution: "resolved",
+          fieldProjection: { receiverSpan: baseSpan, fields: fields.map((field, index) => ({
+            identity: projected.fieldPath[index]!, span: { start: span.start + field.nameRange.start, end: span.start + field.nameRange.end }
+          })) } };
+      }
+    }
     const member = authored?.postfix?.[0];
     const authoredMember = authored && authored.postfix?.length === 1 && member?.kind === "member" ? member : null;
     const parsed = authoredMember && authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(trimmed);

@@ -1117,7 +1117,10 @@ const qualifiedModuleRecordExportAt = (
   addGeometry?: (reference: ModuleGeometryOccurrenceInput) => void
 ) => {
   if (reference.target) {
-    addModuleRecordTarget(compiled, add, statementIndex, reference.target, reference.span);
+    addModuleRecordTarget(compiled, add, statementIndex, reference.target, reference.fieldProjection?.receiverSpan ?? reference.span);
+    for (const field of reference.fieldProjection?.fields ?? []) {
+      addPhysicalOccurrence(add, compiled, statementIndex, field.span, recordFieldIdentityOccurrence(field.identity), "reference");
+    }
   }
   if (reference.constructor) addRecordConstructorOccurrences(compiled, add, statementIndex, reference.constructor);
   for (const field of reference.constructor?.fields ?? []) {
