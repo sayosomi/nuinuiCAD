@@ -17,6 +17,7 @@ const existingTargetFiles = [
 const constReaderTargetFile=targetFile("test/constReaderRust.integration.test.ts");
 const migratedTargetFiles = [
   constReaderTargetFile,
+  targetFile("src/dsl/issue2983OptionalBinder.test.ts"),
   targetFile("test/moduleDemandRust.integration.test.ts"),
   targetFile("test/moduleDemandQueryRust.integration.test.ts"),
   targetFile("test/sourcePositionReferences.integration.test.ts"),
