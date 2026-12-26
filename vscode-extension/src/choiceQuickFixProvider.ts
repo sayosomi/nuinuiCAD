@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { CONSTRUCTION_CATEGORY_MISMATCH_CODE, nuiDiagnosticFingerprintFor, nuiDiagnosticFingerprintKey, sameNuiDiagnosticFingerprint, type NuiDiagnosticFingerprint } from "@nuinuicad/nui-language";
+import { CONSTRUCTION_CATEGORY_MISMATCH_CODE, nuiDiagnosticFingerprintFor, nuiDiagnosticFingerprintKey, sameNuiDiagnosticFingerprint, type NuiDiagnosticFingerprint, type NuiNativeQuickFixDiagnosticCode, isNuiNativeQuickFixDiagnosticCode } from "@nuinuicad/nui-language";
 import { MISSING_DECLARED_TYPE_CODE } from "@nuinuicad/nui-language";
 import type {
   TypedVariableQuickFixDescriptor,
@@ -35,10 +35,7 @@ type ChoiceDiagnosticFingerprint = NuiDiagnosticFingerprint<typeof INVALID_CHOIC
 type MissingDeclaredTypeDiagnosticFingerprint = NuiDiagnosticFingerprint<typeof MISSING_DECLARED_TYPE_CODE>;
 type ConstructionCategoryMismatchDiagnosticFingerprint = NuiDiagnosticFingerprint<typeof CONSTRUCTION_CATEGORY_MISMATCH_CODE>;
 
-type NativeDiagnosticFingerprint =
-  | ChoiceDiagnosticFingerprint
-  | MissingDeclaredTypeDiagnosticFingerprint
-  | ConstructionCategoryMismatchDiagnosticFingerprint;
+type NativeDiagnosticFingerprint = { [Code in NuiNativeQuickFixDiagnosticCode]: NuiDiagnosticFingerprint<Code> }[NuiNativeQuickFixDiagnosticCode];
 
 type ChoiceQuickFixPayload = QuickFixSourceAuthority & {
   targetDiagnostic: NativeDiagnosticFingerprint;
@@ -69,9 +66,7 @@ const constructionCategoryMismatchFingerprintFor = (diagnostic: unknown):Constru
   nuiDiagnosticFingerprintFor(diagnostic,(code):code is typeof CONSTRUCTION_CATEGORY_MISMATCH_CODE=>code===CONSTRUCTION_CATEGORY_MISMATCH_CODE);
 
 const nativeFingerprintFor = (diagnostic: CompilerDiagnostic): NativeDiagnosticFingerprint | undefined =>
-  fingerprintFor(diagnostic) ??
-  missingDeclaredTypeFingerprintFor(diagnostic) ??
-  constructionCategoryMismatchFingerprintFor(diagnostic);
+  nuiDiagnosticFingerprintFor(diagnostic,isNuiNativeQuickFixDiagnosticCode) as NativeDiagnosticFingerprint|undefined;
 
 const contextDiagnosticFor = (
   fingerprint: NativeDiagnosticFingerprint,

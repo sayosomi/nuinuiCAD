@@ -1115,6 +1115,28 @@ describe("VS Code production document lifecycle", () => {
     }finally{spy.mockRestore();context.subscriptions.forEach(entry=>entry.dispose());}
   });
 
+  it.each([
+    {code:"invalid-choice-literal",row:"const side:choice(left)=@center",start:25,end:31,replacement:"left",preferred:true,expected:"const side:choice(left)=@left"},
+    {code:"missing-declared-type",row:"const width = 10",start:11,end:11,replacement:": ",preferred:undefined,expected:"const width:  = 10"},
+    {code:"construction-category-mismatch",row:"point P=segment(start:(0,0),end:(1,0))",start:0,end:5,replacement:"line",preferred:undefined,expected:"line P=segment(start:(0,0),end:(1,0))"}
+  ])("#2993 registered ordinary Quick Fix contract $code",async fixture=>{
+    const source=["nui 1","// 😀 前置",fixture.row,"// tail"].join("\r\n");
+    const document=documentFor(`/tmp/2993-registered-${fixture.code}.nui`,`file:///tmp/2993-registered-${fixture.code}.nui`,source);document.languageId="nui";
+    const spy=spyOnDslTypoSuggestionQuery(),context=setup(false,editorFor(document),[document]);
+    try{
+      const provider=mocks.codeActionRegistrations.find(row=>row.providedCodeActionKinds.includes("quickfix"))!.provider as vscode.CodeActionProvider;
+      const apply=commandHandlerFor("nuinuiCAD.applyChoiceQuickFix")!;const collection=mocks.diagnosticCollections.find(row=>row.name==="nuinuiCAD")!;
+      const diagnostic=()=>((collection.entries.get(document.uri.toString())??[]) as vscode.Diagnostic[]).find(row=>row.code===fixture.code);
+      await vi.waitFor(()=>expect(diagnostic()).toBeDefined());
+      const actions=await provider.provideCodeActions(document as unknown as vscode.TextDocument,new vscode.Range(new vscode.Position(2,0),new vscode.Position(2,fixture.row.length)),{diagnostics:[diagnostic()!],triggerKind:vscode.CodeActionTriggerKind.Invoke,only:undefined},{isCancellationRequested:false} as vscode.CancellationToken) as vscode.CodeAction[];
+      expect(actions).toHaveLength(1);expect(actions[0]?.isPreferred).toBe(fixture.preferred);expect(spy).not.toHaveBeenCalled();
+      mocks.applyEdit.mockResolvedValue(true);await apply(actions[0]!.command!.arguments![0]);
+      expect(mocks.applyEdit).toHaveBeenCalledTimes(1);expect(mocks.workspaceEdits.at(-1)?.replacements).toEqual([{uri:document.uri,range:new vscode.Range(new vscode.Position(2,fixture.start),new vscode.Position(2,fixture.end)),replacement:fixture.replacement}]);
+      const repaired=source.replace(fixture.row,fixture.expected);document.setSourceText(repaired);document.version++;emitDocumentChange(document);
+      await apply(actions[0]!.command!.arguments![0]);expect(mocks.applyEdit).toHaveBeenCalledTimes(1);expect(spy).not.toHaveBeenCalled();expect(document.getText()).toBe(repaired);
+    }finally{spy.mockRestore();context.subscriptions.forEach(entry=>entry.dispose());}
+  });
+
   it("publishes Module diagnostic related information through the current document URI", () => {
     const source = [
       "nui 1",

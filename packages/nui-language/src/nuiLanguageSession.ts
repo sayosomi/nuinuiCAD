@@ -142,6 +142,17 @@ export type NuiQuickFixPlan =
       edit: NuiQuickFixEdit;
     };
 
+/** Canonical native Quick Fix routes. Core dispatch and host coverage share
+ * this registry so a new diagnostic under an existing plan cannot disappear. */
+export const nuiNativeQuickFixPlanKinds={
+  [MISSING_DECLARED_TYPE_CODE]:"typed-variable",
+  "invalid-choice-literal":"typed-variable",
+  [CONSTRUCTION_CATEGORY_MISMATCH_CODE]:"construction-category"
+} as const satisfies Record<string,Exclude<NuiQuickFixPlan["kind"],"typo-suggestion">>;
+export type NuiNativeQuickFixDiagnosticCode=keyof typeof nuiNativeQuickFixPlanKinds;
+export const nuiNativeQuickFixDiagnosticCodes=Object.keys(nuiNativeQuickFixPlanKinds) as NuiNativeQuickFixDiagnosticCode[];
+export const isNuiNativeQuickFixDiagnosticCode=(code:string):code is NuiNativeQuickFixDiagnosticCode=>Object.hasOwn(nuiNativeQuickFixPlanKinds,code);
+
 type CurrentSemantic = DslCompletionSemanticSnapshot & {
   sourceText: string;
   compiled: CompiledDslDocument;
@@ -562,7 +573,8 @@ export class NuiLanguageSession {
       }
     }
 
-    if (rawDiagnostic.code === MISSING_DECLARED_TYPE_CODE || rawDiagnostic.code === "invalid-choice-literal") {
+    const nativeKind=rawDiagnostic.code&&isNuiNativeQuickFixDiagnosticCode(rawDiagnostic.code)?nuiNativeQuickFixPlanKinds[rawDiagnostic.code]:null;
+    if (nativeKind === "typed-variable") {
       const descriptorsByDiagnostic = typedVariableQuickFixes(
         semantic.sourceText,
         semantic.compiled.statements,
@@ -583,7 +595,7 @@ export class NuiLanguageSession {
       }
     }
 
-    if (rawDiagnostic.code === CONSTRUCTION_CATEGORY_MISMATCH_CODE) {
+    if (nativeKind === "construction-category") {
       const categoryPlans = queryDslConstructionCategoryQuickFixes({
         source,
         diagnostic: rawDiagnostic,

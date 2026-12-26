@@ -194,7 +194,9 @@ describe("queryDslReferencePickTarget", () => {
       expect(queryAt(source, compiled, at), `cursor at ${at}`).toEqual(expected);
     }
     expect(queryAt(source, compiled, source.lastIndexOf("closed:"))).toBeNull();
-    expect(queryAt(source, compiled, source.indexOf("Fake"))).toBeNull();
+    // The fake reference in a line-end comment is never interpreted; the
+    // whole, proven ordered array is now the activation target (#3136).
+    expect(queryAt(source, compiled, source.indexOf("Fake"))).toEqual(expected);
   });
 
   it.each([
