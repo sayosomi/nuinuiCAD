@@ -2570,7 +2570,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       :context.kind==="moduleArgumentValue"?moduleArgumentRecordTypeIdentity:null;
     if(expectedRecordIdentity)rooted.push(...sourceRecordValueCandidates(compiled,statementIndex,expectedRecordIdentity,true));
     for(const candidate of candidates){
-      if(!root||!candidate.identity)continue;
+      if(!root||!candidate.identity||candidate.kind==="recordConstructor")continue;
       const sourceText=candidate.sourceText??candidate.label;
       const parsed=parseDslSourceReferenceAt(sourceText,0,sourceText.length,{rolePostfix:true});
       if(parsed.kind!=="valid"||parsed.end!==sourceText.length)continue;

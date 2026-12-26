@@ -145,9 +145,15 @@ it.each([false,true])("#3056 Module argument uses the same rooted nominal Record
  const raw=["nui 1","record Seam(wide:number)","record Other(wide:number)","module Read(s:Seam) {","const N:number=s.wide","export {N}","}","const Same:Seam=Seam(wide:9)","const Root:Seam=Seam(wide:8)","namespace Inside {","const Same:Other=Other(wide:1)","instance I=Read(s: ::Same)","}"].join("\n");
  const state=await compile(raw,graph);expect(state.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
  const result=query(state,"s: ::Sa");const choice=result?.candidates.find(row=>row.label==="::Same"||row.sourceText==="::Same");
- expect(choice,JSON.stringify(result)).toBeDefined();expect(labels(result)).not.toContain("::Inside::Same");
+ expect(choice,JSON.stringify(result)).toBeDefined();expect(labels(result)).not.toContain("::Inside::Same");expect(result?.candidates.filter(row=>row.kind==="recordConstructor")).toEqual([]);
  const insertion=dslCompletionInsertionTextFor(choice!,result!.category,result!.replacementRange,raw),edited=raw.slice(0,result!.replacementRange.from)+insertion+raw.slice(result!.replacementRange.to);
  expect(edited).toEqual(raw);
  const target=raw.lastIndexOf("::Same")+2,decl=raw.indexOf("const Same")+6;
  expect(queryDslDefinition({...state,position:target+1})?.declarationRange).toEqual({from:decl,to:decl+4});
+});
+
+it.each([false,true])("#3056 filters supplied constructor labels on both sides (saved graph=%s)",async graph=>{
+ const raw=["nui 1","record Seam(wide:number,extra:number)","module Read(s:Seam) {","const N:number=s.wide","export {N}","}","instance I=Read(s:Seam(wide:1,extra:2))","const B:Seam=Seam(wide:1,extra:2)"].join("\n");
+ const state=await compile(raw,graph);expect(state.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ for(const marker of ["instance I=Read(s:Seam(","const B:Seam=Seam("]){const result=query(state,marker);expect(labels(result),JSON.stringify(result)).toEqual(["wide"]);}
 });

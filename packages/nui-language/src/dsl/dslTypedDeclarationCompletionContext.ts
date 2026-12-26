@@ -154,6 +154,7 @@ const constructorArgumentSegments = (source: string, open: number, end: number) 
     }
     if (character === '"' || character === "'") quote = character;
     else if (character === "(" || character === "[") depth += 1;
+    else if (character === ")" && depth === 0) { segments.push({ start, end: index }); return segments; }
     else if (character === ")" || character === "]") depth = Math.max(0, depth - 1);
     else if (character === "," && depth === 0) {
       segments.push({ start, end: index });
@@ -162,6 +163,24 @@ const constructorArgumentSegments = (source: string, open: number, end: number) 
   }
   segments.push({ start, end });
   return segments;
+};
+
+/** Locate the actively edited field, and exclude all other supplied labels,
+ * including labels after the caret. Root and Module arguments use this same
+ * syntax-only projection. */
+export const recordConstructorLabelContextAt = (source:string,open:number,end:number,pos:number) => {
+  const segments=constructorArgumentSegments(source,open,end);
+  const current=segments.find(row=>row.start<=pos&&pos<=row.end);
+  if(!current)return null;
+  const providedFieldNames=segments.filter(row=>row!==current).flatMap(row=>{
+    const colon=topLevelColon(source,row.start,row.end);
+    const name=colon<0?"":source.slice(row.start,colon).trim();
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)?[name]:[];
+  });
+  const currentColon=topLevelColon(source,current.start,current.end);
+  let from=current.start;
+  while(from<pos&&/\s/.test(source[from]??""))from+=1;
+  return {fieldLabel:currentColon<0||pos<=currentColon,from,providedFieldNames};
 };
 
 /** Record constructor field-label completion is deliberately syntax-only
@@ -195,36 +214,8 @@ export const recordDeclarationInitializerCompletionContextAt = (
     };
   }
 
-  const segments = constructorArgumentSegments(prefix, open, prefix.length);
-  const current = segments[segments.length - 1]!;
-  const providedFieldNames: string[] = [];
-  for (const segment of segments) {
-    const colon = topLevelColon(prefix, segment.start, segment.end);
-    if (colon < 0) continue;
-    const name = prefix.slice(segment.start, colon).trim();
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) providedFieldNames.push(name);
-  }
-  const currentColon = topLevelColon(prefix, current.start, current.end);
-  if (currentColon >= 0) {
-    return {
-      kind: "recordInitializer",
-      from: pos,
-      to: pos,
-      initializerFrom: span.start,
-      recordTypeName,
-      fieldLabel: false,
-      providedFieldNames
-    };
-  }
-  let from = span.start + current.start;
-  while (from < span.start + current.end && /\s/.test(logicalText[from] ?? "")) from += 1;
-  return {
-    kind: "recordInitializer",
-    from,
-    to: pos,
-    initializerFrom: span.start,
-    recordTypeName,
-    fieldLabel: true,
-    providedFieldNames
-  };
+  const label=recordConstructorLabelContextAt(logicalText,span.start+open,span.end,pos);
+  if(!label)return null;
+  return {kind:"recordInitializer",from:label.fieldLabel?label.from:pos,to:pos,
+    initializerFrom:span.start,recordTypeName,fieldLabel:label.fieldLabel,providedFieldNames:label.providedFieldNames};
 };

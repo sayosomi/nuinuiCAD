@@ -1,3 +1,4 @@
+import { recordConstructorLabelContextAt } from "./dslTypedDeclarationCompletionContext";
 import { languageModuleDefinitionForInstance,exportSlotCompletionKey,exportIdentityForCandidate } from "./moduleLanguageAuthority";
 import { authoredConstructionInputInterface } from "./dslConstructionInputMetadata";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
@@ -169,30 +170,6 @@ const recordValueCandidates = (
   return result;
 };
 
-const constructorFieldNames = (source: string, from: number, to: number) => {
-  const names: string[] = [];
-  let start = from;
-  let depth = 0;
-  let quote: string | null = null;
-  for (let index = from; index <= to; index += 1) {
-    const character = source[index] ?? ",";
-    if (quote) {
-      if (character === quote && source[index - 1] !== "\\") quote = null;
-      continue;
-    }
-    if (character === '"' || character === "'") quote = character;
-    else if (character === "(" || character === "[") depth += 1;
-    else if (character === ")" || character === "]") depth = Math.max(0, depth - 1);
-    else if (character === "," && depth === 0) {
-      const segment = source.slice(start, index);
-      const label = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:/.exec(segment)?.[1];
-      if (label) names.push(label);
-      start = index + 1;
-    }
-  }
-  return names;
-};
-
 const recordConstructorFieldCandidates = (
   compiled: CompiledDslDocument,
   statementIndex:number,
@@ -208,10 +185,9 @@ const recordConstructorFieldCandidates = (
   const first=(name:string)=>{const lookup=lookupFor(compiled,statementIndex,name,request.scopeId,request.sourceOrderIndex)?.lookup;return lookup?.kind==="resolved"?lookup.declaration:null;};
   const definition=recordLanguageDefinitionForSpelling(compiled,prefix.slice(0,open).trim(),first);
   if(!definition||definition.statementId!==expectedTypeIdentity)return [];
-  const provided = new Set(constructorFieldNames(prefix, open + 1, prefix.length));
-  const current = prefix.slice(prefix.lastIndexOf(",") + 1);
-  if (current.includes(":")) return [];
-  return recordLanguageFields(definition,"constructor",provided)
+  const field=recordConstructorLabelContextAt(request.liveStatementText,valueSpan.start+open,valueSpan.end,request.logicalCursorPosition);
+  if(!field?.fieldLabel)return [];
+  return recordLanguageFields(definition,"constructor",new Set(field.providedFieldNames))
     .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}` }));
 };
 
