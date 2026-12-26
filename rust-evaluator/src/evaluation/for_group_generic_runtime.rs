@@ -251,6 +251,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 resolver.set_whole_record_iteration(alias, iteration_index, iteration_values.len());
             }
             if GENERATED && observing == local_loop_inspection::Observation::Selected {
+                let diagnostic_count = state.frame_diagnostic_count();
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.begin_generated_frame(
                         &template_for_group_id,
@@ -258,7 +259,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         &iteration_binding_id,
                         iteration_index,
                         variable_value,
-                        state.errors.len() + state.geometry_value_errors.len(),
+                        diagnostic_count,
                     );
                 }
             }
@@ -277,6 +278,16 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
                 .or(self.fallback_scalar_binding_resolver);
+            super::geometry_value_runtime::refresh_lazy_geometry_frame(
+                state,
+                &template_for_group_id,
+                true,
+                |occurrence| {
+                    if let Some(resolver) = document_resolver {
+                        resolver.refresh_geometry_materialization_occurrence(occurrence);
+                    }
+                },
+            );
             if let Some(resolver) = document_resolver {
                 let fields = resolver.resolve_generic_record_fields(
                     &template_for_group_id,
@@ -474,6 +485,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .explicit_none_geometry_binders
                 .remove(&iteration_binding_id);
             if observing == local_loop_inspection::Observation::Selected {
+                let diagnostic_count = state.frame_diagnostic_count();
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.generic_retire(
                         iteration_index,
@@ -506,7 +518,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         request.retire_generated_frame(
                             &template_for_group_id,
                             local_loop_inspection::Route::Generic,
-                            state.errors.len() + state.geometry_value_errors.len(),
+                            diagnostic_count,
                         );
                     }
                 }

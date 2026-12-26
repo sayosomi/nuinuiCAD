@@ -595,6 +595,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
     endpoint: &TypedBuiltinArgument,
     index: f64,
     current_source_order: Option<f64>,
+    current_element_ids: Option<&HashMap<String, String>>,
 ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
     let TypedBuiltinArgument::GeometryCollectionArgument {
         collection_value_id,
@@ -636,6 +637,11 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
         }
         _ => GeometryBuiltinRuntimeError::EvaluationIssue(issue_code),
     })?;
+    if let GeometryInputTarget::CapturedUnavailable { issue_code, .. } = &member {
+        return Err(GeometryBuiltinRuntimeError::EvaluationIssue(
+            issue_code.clone(),
+        ));
+    }
     // Demand the selected source prerequisite first, retaining both lowered
     // programs and binder identities for a nested map. No other member is read.
     let mut selected = &member;
@@ -679,6 +685,25 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
         }
         break;
     }
+    if let GeometryInputTarget::GeometryValue { occurrence, .. } = &member {
+        if state.lazy_geometry_value_programs.contains_key(occurrence)
+            && !state.computed_geometry_values.contains_key(occurrence)
+            && !state
+                .geometry_value_errors
+                .iter()
+                .any(|error| error.occurrence == *occurrence)
+        {
+            return Err(GeometryBuiltinRuntimeError::MaterializationDemand(
+                super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand {
+                    target: std::sync::Arc::new(
+                        super::line_geometry_input::clone_selected_geometry_target(&member, state)
+                            .map_err(GeometryBuiltinRuntimeError::EvaluationIssue)?,
+                    ),
+                    source_order: current_source_order.unwrap_or(*target_source_order),
+                },
+            ));
+        }
+    }
     if let GeometryInputTarget::Coordinate { anchor } = &member {
         if *expected_geometry_type != super::scalars::GeometryInterfaceType::Point {
             return Err(GeometryBuiltinRuntimeError::Unavailable);
@@ -720,9 +745,25 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
         ),
         _ => return Err(GeometryBuiltinRuntimeError::CollectionIndexUnavailable),
     };
+    // An ordinary selected drawable belongs to the active generated frame
+    // just like a direct unindexed geometry reference. The resolver has
+    // already established that exact template-to-occurrence mapping.
+    let current_member_id = geometry_value_occurrence
+        .is_none()
+        .then(|| {
+            current_element_ids
+                .and_then(|ids| ids.get(&statement_id))
+                .cloned()
+                .or_else(|| resolver.current_geometry_element_id(&statement_id))
+        })
+        .flatten();
     let target = ScalarExpressionResolvedGeometryTarget {
-        statement_id,
-        statement_index: *target_source_order,
+        statement_index: if current_member_id.is_some() {
+            -1.0
+        } else {
+            *target_source_order
+        },
+        statement_id: current_member_id.unwrap_or(statement_id),
         geometry_type: *expected_geometry_type,
         point_key,
         stage_path: stage_path.clone().or(member_stage_path),
@@ -822,7 +863,9 @@ pub(crate) fn lookup_geometry_value_binder_property(
         return unavailable_geometry_property(property_type);
     };
     match source {
-        GeometryInputTarget::RangeNumber(_) => unavailable_geometry_property(property_type),
+        GeometryInputTarget::CapturedUnavailable { .. } | GeometryInputTarget::RangeNumber(_) => {
+            unavailable_geometry_property(property_type)
+        }
         GeometryInputTarget::Drawable { element_id, .. } => lookup_geometry_property(
             state,
             element_id,
@@ -1429,6 +1472,9 @@ fn optional_geometry_target_present(
             return Ok(false);
         };
         return match source {
+            GeometryInputTarget::CapturedUnavailable { issue_code, .. } => Err(
+                GeometryBuiltinRuntimeError::EvaluationIssue(issue_code.clone()),
+            ),
             GeometryInputTarget::RangeNumber(_) => Ok(false),
             GeometryInputTarget::Drawable { element_id, .. } => {
                 let mut bound = target.clone();
@@ -1705,6 +1751,7 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
             endpoint,
             index,
             self.current_source_order,
+            self.geometry_element_ids,
         )
     }
 }

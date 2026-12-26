@@ -494,6 +494,14 @@ impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
             .take_geometry_materialization_demand()
     }
 
+    fn refresh_geometry_materialization_occurrence(
+        &self,
+        occurrence: &crate::evaluation::types::GeometryValueOccurrence,
+    ) {
+        self.declaration_resolver()
+            .refresh_geometry_materialization_occurrence(occurrence);
+    }
+
     fn resolve_optional_collection_member(
         &self,
         target: &super::scalars::ScalarExpressionResolvedOptionalMemberTarget,
@@ -1090,6 +1098,7 @@ mod tests {
             instance_base_geometry: HashMap::new(),
             errors: Vec::new(),
             geometry_value_errors: Vec::new(),
+            retired_geometry_value_errors: Vec::new(),
             inactive_geometry_value_instance_paths: Vec::new(),
             warnings: Vec::new(),
         }

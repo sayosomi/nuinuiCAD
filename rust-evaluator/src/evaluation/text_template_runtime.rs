@@ -192,7 +192,7 @@ impl ScalarEvaluationEnvironment for TextTemplateRuntimeContext<'_> {
             .resolver
             .ok_or(GeometryBuiltinRuntimeError::CollectionIndexUnavailable)?;
         super::scalar_expression_runtime::resolve_geometry_collection_endpoint_target(
-            self.state, resolver, argument, index, None,
+            self.state, resolver, argument, index, None, None,
         )
     }
 

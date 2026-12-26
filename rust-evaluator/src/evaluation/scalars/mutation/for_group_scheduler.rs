@@ -1276,6 +1276,7 @@ impl ScalarMutationResolver<'_> {
                     );
                 }
                 if GENERATED {
+                    let diagnostic_count = state.frame_diagnostic_count();
                     if let Some(request) = state.local_loop_inspection.as_mut().filter(|request| {
                         request.generated_legacy.as_ref().is_some_and(|capture| {
                             capture.matches_owner_route(
@@ -1294,7 +1295,7 @@ impl ScalarMutationResolver<'_> {
                                     context.iteration_binding_id,
                                     context.iteration_index,
                                     actual_binder,
-                                    state.errors.len() + state.geometry_value_errors.len(),
+                                    diagnostic_count,
                                 );
                             }
                         }
@@ -1328,53 +1329,12 @@ impl ScalarMutationResolver<'_> {
                     }
                     environment.install_readonly_record_fields(fields.into_iter().collect())?;
                 }
-                // Compiler-projected control owners identify frame templates.
-                // Refresh the existing canonical slots; root values stay cached.
-                let occurrences = state
-                    .lazy_geometry_value_programs
-                    .iter()
-                    .filter_map(|(occurrence, entry)| {
-                        entry
-                            .get("frameOwnerIds")
-                            .and_then(Value::as_array)
-                            .is_some_and(|owners| {
-                                owners
-                                    .iter()
-                                    .any(|id| id.as_str() == Some(&owner.owner_statement_id))
-                            })
-                            .then_some(occurrence.clone())
-                    })
-                    .collect::<Vec<_>>();
-                for occurrence in occurrences {
-                    if let Some(journal) = state.schedule_journal.as_mut() {
-                        let ty = state
-                            .lazy_geometry_value_programs
-                            .get(&occurrence)
-                            .and_then(|entry| entry.get("declaredInterfaceType"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        let status = if state.computed_geometry_values.contains_key(&occurrence) {
-                            "value"
-                        } else if state.explicit_none_geometry_values.contains(&occurrence) {
-                            "none"
-                        } else if state
-                            .geometry_value_errors
-                            .iter()
-                            .any(|error| error.occurrence == occurrence)
-                        {
-                            "error"
-                        } else {
-                            "unavailable"
-                        };
-                        journal.geometry_value(&occurrence, ty, "retired", &[], status);
-                    }
-                    state.computed_geometry_values.remove(&occurrence);
-                    state.explicit_none_geometry_values.remove(&occurrence);
-                    state
-                        .geometry_value_errors
-                        .retain(|error| error.occurrence != occurrence);
-                    self.geometry_requests.refresh_frame_occurrence(&occurrence);
-                }
+                crate::evaluation::geometry_value_runtime::refresh_lazy_geometry_frame(
+                    state,
+                    &owner.owner_statement_id,
+                    false,
+                    |occurrence| self.geometry_requests.refresh_frame_occurrence(occurrence),
+                );
                 version_index = 0;
                 executed.clear();
                 self.reset_loop_conditional_results();
@@ -1548,6 +1508,7 @@ impl ScalarMutationResolver<'_> {
                     environment,
                     state,
                 )?;
+                let diagnostic_count = state.frame_diagnostic_count();
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     let projected_field = request
                         .record_field_binding()
@@ -1564,7 +1525,7 @@ impl ScalarMutationResolver<'_> {
                         request.retire_generated_frame(
                             &owner.owner_statement_id,
                             InspectionRoute::Ordered,
-                            state.errors.len() + state.geometry_value_errors.len(),
+                            diagnostic_count,
                         );
                     }
                 }
@@ -2087,6 +2048,35 @@ fn capture_geometry_collection_target(
         return clone_geometry_input_target(target);
     };
     let construction = entry.get("construction")?;
+    if construction.get("kind").and_then(Value::as_str) == Some("coordinate") {
+        // The current producer frame owns the canonical scalar bindings;
+        // freeze its numeric coordinate before retiring that frame.
+        let evaluate = |component: &str| -> Result<f64, String> {
+            let unavailable = || "evaluation-geometry-value-unavailable".to_owned();
+            let expression = crate::evaluation::scalars::validate_typed_expression_payload(
+                construction.get(component).ok_or_else(unavailable)?,
+            )
+            .map_err(|_| unavailable())?;
+            match evaluate_document_typed_expression(&expression, resolver, state, None) {
+                ScalarEvaluation::Ok {
+                    value: ScalarValue::Number(value),
+                    ..
+                } if value.is_finite() => Ok(value),
+                ScalarEvaluation::Error { issue_code, .. } => Err(issue_code),
+                _ => Err(unavailable()),
+            }
+        };
+        let coordinate = evaluate("x").and_then(|x| evaluate("y").map(|y| (x, y)));
+        return Some(match coordinate {
+            Ok((x, y)) => GeometryInputTarget::Coordinate {
+                anchor: serde_json::json!({"mode":"coordinate", "x":x, "y":y}),
+            },
+            Err(issue_code) => GeometryInputTarget::CapturedUnavailable {
+                geometry_type: "point".to_owned(),
+                issue_code,
+            },
+        });
+    }
     if construction.get("kind").and_then(Value::as_str) == Some("reference")
         && construction.pointer("/target/kind").and_then(Value::as_str)
             == Some("forGroupOccurrence")
@@ -2186,6 +2176,27 @@ fn capture_geometry_collection_node(
                 .iter()
                 .map(|target| {
                     capture_geometry_collection_target(target, state, resolver, &mut HashSet::new())
+                        .or_else(|| {
+                            // Preserve an unavailable member of a present typed
+                            // collection; only its consumer can report failure.
+                            let geometry_type = match target {
+                                GeometryInputTarget::Drawable { geometry_type, .. }
+                                | GeometryInputTarget::GeometryValue { geometry_type, .. }
+                                | GeometryInputTarget::GeometryValueMap { geometry_type, .. }
+                                | GeometryInputTarget::ForGroupOccurrence {
+                                    geometry_type, ..
+                                }
+                                | GeometryInputTarget::CapturedUnavailable {
+                                    geometry_type, ..
+                                } => geometry_type.clone(),
+                                GeometryInputTarget::Coordinate { .. } => "point".to_owned(),
+                                _ => return None,
+                            };
+                            Some(GeometryInputTarget::CapturedUnavailable {
+                                geometry_type,
+                                issue_code: "evaluation-geometry-value-unavailable".to_owned(),
+                            })
+                        })
                 })
                 .collect::<Option<Vec<_>>>()?,
         }),
@@ -2353,24 +2364,28 @@ fn capture_geometry_collection_node(
         GeometryInputCollectionNode::Coalesce {
             left_branch,
             right_branch,
-        } => Some(GeometryInputCollectionNode::Coalesce {
-            left_branch: Box::new(capture_geometry_collection_node(
+        } => {
+            let left = capture_geometry_collection_node(
                 left_branch,
                 nodes,
                 runtime_generation,
                 seen_value_ids,
                 state,
                 resolver,
-            )?),
-            right_branch: Box::new(capture_geometry_collection_node(
-                right_branch,
-                nodes,
-                runtime_generation,
-                seen_value_ids,
-                state,
-                resolver,
-            )?),
-        }),
+            )?;
+            if matches!(left, GeometryInputCollectionNode::None) {
+                capture_geometry_collection_node(
+                    right_branch,
+                    nodes,
+                    runtime_generation,
+                    seen_value_ids,
+                    state,
+                    resolver,
+                )
+            } else {
+                Some(left)
+            }
+        }
         _ => clone_geometry_collection_node(node),
     }
 }
@@ -2436,6 +2451,13 @@ fn clone_geometry_collection_node(
 
 fn clone_geometry_input_target(target: &GeometryInputTarget) -> Option<GeometryInputTarget> {
     match target {
+        GeometryInputTarget::CapturedUnavailable {
+            geometry_type,
+            issue_code,
+        } => Some(GeometryInputTarget::CapturedUnavailable {
+            geometry_type: geometry_type.clone(),
+            issue_code: issue_code.clone(),
+        }),
         GeometryInputTarget::RangeNumber(value) => Some(GeometryInputTarget::RangeNumber(*value)),
         GeometryInputTarget::Drawable {
             element_id,
@@ -2776,6 +2798,7 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
             endpoint,
             index,
             Some(self.source_order as f64),
+            None,
         )
     }
 
