@@ -99,6 +99,18 @@ describe("planExtractModule checkpoint 3 geometry arrays", () => {
     }
   });
 
+  it("#3103 preserves the callee label when a moved collection is an outside shorthand argument",()=>{
+    const source=["nui 1","module M(lines:line[]) {","}",
+      "line A=segment(start:(0,0),end:(10,0))","const lines:line[]=[A]","instance Caller=M(lines)"].join("\n");
+    const result=plan(source,[4],true);
+    expect(result.status,JSON.stringify(result)).toBe("planned");
+    if(result.status!=="planned")return;
+    expect(result.exports.map(entry=>entry.name)).toEqual(["lines"]);
+    const transformed=applyLineSplices(source,result.splices);
+    expect(transformed).toContain("instance Caller=M(lines: Part.lines)");
+    expect(compileCurrent(transformed,true).diagnostics).toEqual([]);
+  });
+
   it("extracts a direct point-array literal without inventing runtime scalar semantics when authored identity is available", () => {
     const source = [
       "nui 1",
