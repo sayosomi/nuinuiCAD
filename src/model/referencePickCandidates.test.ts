@@ -8,6 +8,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { EvaluationResult } from "../types/geometry";
+import { hitTestReferencePickPoints } from "./referencePickHitTest";
 import * as pointAnchors from "./pointAnchors";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import {
@@ -489,6 +490,37 @@ describe("referencePickCandidates", () => {
     expect(secondIdentity).not.toEqual(firstIdentity);
     expect(firstEntry?.sourceStatementId).toBe(secondEntry?.sourceStatementId);
     expect(firstEntry?.instancePath).not.toEqual(secondEntry?.instancePath);
+  });
+
+  it("#2951 keeps coincident authored Bezier start and intermediate option identities distinct", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 30, y: 0)",
+      "point C = coordinate(x: 15, y: 10)",
+      "line Line = segment(start: A, end: B)",
+      "arc Arc = arc(center: A, radius: 20, start: 0, end: 90)",
+      "curve Curve = bezier(start: A, end: B, startAngle: 0, startLength: 5, endAngle: 180, endLength: 5, intermediates: [knot(point: C, angle: 45, incoming: 5, outgoing: 5), knot(point: A, angle: 45, incoming: 5, outgoing: 5)])",
+      "point Use = offset(from: A, dx: Line#length, dy: 0)"
+    ].join("\n");
+    const compiled = compileSource(source, true);
+    const evaluation = evaluateSource(compiled);
+    const target = targetAt(source, compiled, "Line#length");
+    const candidates = referencePickCandidates({ compiled, evaluation, target });
+
+    // #2951: actual authored Curve start and its second knot are coincident.
+    // Hit facts must keep both independent roles, not choose by position or name.
+    const curve = [...evaluation.computedGeometry.values()].find(item=>item.name==="Curve");
+    if (curve?.kind !== "bezierCurve") throw new Error("missing curve");
+    const coincident = hitTestReferencePickPoints({
+      screen:{x:0,y:0}, candidates:candidates.filter(item=>item.elementId===curve.elementId),
+      worldToScreen:point=>point, hitRadiusPx:0.1
+    });
+    const roles = coincident.map(hit=>hit.option.kind==="numericProperty" && hit.option.subgeometry.kind==="point"
+      ? hit.option.subgeometry.anchor.pointKey : null);
+    expect(roles).toEqual([`intermediate:${curve.intermediateSlotIds[1]}`,"start"]);
+    expect(coincident.map(hit=>hit.candidateElementId)).toEqual([curve.elementId,curve.elementId]);
+
   });
 
   it("curates endpoint-aware numeric properties for line, arc, and Bezier subgeometry", () => {

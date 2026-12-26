@@ -53,10 +53,10 @@ export const hitTestReferencePickPoints = ({
 /** Canvas keeps ownership of geometric hit testing and draw-order ranking.
  * Reference Pick only removes hits that are not valid candidates for the
  * current Source target. */
-export const filterReferencePickGeometryHits = (
-  hits: readonly CanvasGeometryHitCandidate[],
+export const filterReferencePickGeometryHits = <Hit extends CanvasGeometryHitCandidate>(
+  hits: readonly Hit[],
   candidates: readonly ReferencePickCandidate[]
-): CanvasGeometryHitCandidate[] => {
+): Hit[] => {
   const eligibleIds = new Set(
     candidates
       .filter((candidate) => candidate.options.some((option) =>

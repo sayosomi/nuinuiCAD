@@ -2,8 +2,9 @@ import { act, render, screen } from "@testing-library/react";
 import type { RefObject } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComputedLine, ComputedPoint, EvaluationResult } from "../types/geometry";
+import { evaluateElements } from "../geometry/evaluate";
 import { pickModeSessionForTarget } from "../model/pickModeSession";
-import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
+import { effectiveCompiledDocument, initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { VSCodeApp as VSCodeAppForTest } from "./VSCodeApp";
 
@@ -122,6 +123,44 @@ describe("VSCodeApp Reveal viewport fitting", () => {
       panX: -168,
       panY: 84
     });
+  });
+
+  it("#2951 applies resolved derived geometry owners without any pointer hit and refuses stale requests", async () => {
+    const source=[
+      "nui 1",
+      "point A=coordinate(x:0,y:0)","point B=coordinate(x:30,y:0)","point C=coordinate(x:15,y:10)",
+      "arc Arc=arc(center:A,radius:20,start:0,end:90)",
+      "arc OtherArc=arc(center:A,radius:20,start:0,end:90)",
+      "curve Curve=bezier(start:A,end:B,startAngle:0,startLength:5,endAngle:180,endLength:5,intermediates:[knot(point:C,angle:45,incoming:5,outgoing:5)])",
+      "curve OtherCurve=bezier(start:A,end:B,startAngle:0,startLength:5,endAngle:180,endLength:5,intermediates:[knot(point:C,angle:45,incoming:5,outgoing:5)])",
+      "point FromCenter=offset(from:Arc#center,dx:0,dy:1)",
+      "point FromKnot=offset(from:A,dx:Curve#intermediatePoints[1]#x,dy:1)"
+    ].join("\n");
+    const api={postMessage:vi.fn()};
+    render(<VSCodeAppForTest api={api}/>);setViewportRect();
+    const send=async(data:unknown)=>act(async()=>window.dispatchEvent(new MessageEvent("message",{data})));
+    await send({type:"replaceTextDocument",sourceText:source,documentVersion:72});
+    const elements=useCadDocumentStore.getState().elements;
+    const byName=(name:string)=>elements.find(e=>e.name===name)!.id;
+    const realContext=await vi.importActual<typeof import("../geometry/productionEvaluationContext")>("../geometry/productionEvaluationContext");
+    const compiled=effectiveCompiledDocument(useCadDocumentStore.getState());
+    const runtime=evaluateElements(elements,realContext.buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    Object.assign(drawingCanvasProps.evaluation,runtime);
+    expect(runtime.errors).toEqual([]);
+    const requests=[["Arc#center","Arc","OtherArc",29511],["Curve#intermediatePoints[1]#x","Curve","OtherCurve",29512]] as const;
+    for(const [token,expected,decoy,requestId] of requests){
+      await act(async()=>useCadUiStore.getState().setSelectedElementId(byName(decoy)));
+      await send({type:"canvasNavigationRequest",requestId,documentVersion:72,
+        normalizedSourceOffset:source.indexOf(token)+token.length-2});
+      expect(useCadUiStore.getState().selectedElementId).toBe(byName(expected));
+      expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type:"canvasNavigationResult",requestId,status:"resolved",degradations:[]
+      }));
+    }
+    await send({type:"canvasRevealStarted",requestId:29514});
+    await send({type:"canvasNavigationRequest",requestId:29513,documentVersion:72,normalizedSourceOffset:source.indexOf("Arc#center")+3});
+    expect(useCadUiStore.getState().selectedElementId).toBe(byName("Curve"));
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
 
   it("#2941 the host query shape is a temporary overlay and cannot enter normal selection or survive a stale request",async()=>{

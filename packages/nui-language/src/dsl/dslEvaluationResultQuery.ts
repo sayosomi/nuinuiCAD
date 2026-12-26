@@ -15,6 +15,7 @@ import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImpor
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
+import { isInlineGeometryOperand } from "./moduleSemanticTypes";
 import type { ModuleDefinitionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleRecordConstructorFieldSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
@@ -1731,7 +1732,7 @@ const proveImmutableOccurrence = (compiled: CompiledDslDocument, index: number, 
   if (!value || analysis?.geometryValuesByStatementIndex.get(index) !== value || value.statementId !== statementId ||
       value.statementIndex !== index || value.name !== statement.name || value.declaredValueType?.kind !== kind ||
       value.declaredInterfaceType !== kind || value.ownerModuleDefinitionStatementId !== null ||
-      value.ownerModuleDefinitionStatementIndex !== null || value.exported || value.inlinePointOffset ||
+      value.ownerModuleDefinitionStatementIndex !== null || value.exported || isInlineGeometryOperand(value) ||
       !value.construction || value.initializer || (value.valueExpression && value.valueExpression.kind !== "construction")) return null;
   const initializer = statement.payloadSpans.initializer;
   if (!initializer || !sameSpan(value.construction.span, initializer) ||
@@ -2149,7 +2150,7 @@ const proveSegmentPointConstOccurrence = (
         semantic.statementIndex !== statementIndex || semantic.statementId !== statementId ||
         semantic.name !== statement.name || semantic.declaredInterfaceType !== "point" || semantic.declaredValueType?.kind !== "point" ||
         semantic.ownerModuleDefinitionStatementId !== null || semantic.ownerModuleDefinitionStatementIndex !== null ||
-        semantic.exported || semantic.inlinePointOffset || semantic.valueExpression ||
+        semantic.exported || isInlineGeometryOperand(semantic) || semantic.valueExpression ||
         !statement.payloadSpans.initializer) return null;
     return { statement, semantic, initializer: statement.payloadSpans.initializer };
   };

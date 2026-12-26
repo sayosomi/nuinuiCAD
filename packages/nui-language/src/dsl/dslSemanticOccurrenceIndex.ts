@@ -61,6 +61,7 @@ import type {
   RecordDefinitionSemantic,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
+import { isInlineGeometryOperand } from "./moduleSemanticTypes";
 import type {
   ModuleRecordReferenceSemantic,
   ModuleRecordFieldValueExpressionSemantic,
@@ -2191,7 +2192,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   // Pure geometry construction inputs are semantic reference occurrences too.
   // Reuse the existing value-expression traversal and resolved scalar targets.
   for (const value of analysis.geometryValues) {
-    if (value.ownerModuleDefinitionStatementId !== null&&!value.inlinePointOffset) continue;
+    if (value.ownerModuleDefinitionStatementId !== null&&!isInlineGeometryOperand(value)) continue;
     const expression = value.valueExpression ?? (value.construction
       ? { kind: "construction" as const, span: value.construction.span, construction: value.construction }
       : undefined);

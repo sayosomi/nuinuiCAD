@@ -1524,6 +1524,64 @@ describe("DrawingCanvas rendering", () => {
     expect(paths).toEqual(["B", "A"]);
   });
 
+  it.each([
+    {name:"ordinary",shiftKey:false,ctrlKey:false,selected:["tip-a"]},
+    {name:"Shift",shiftKey:true,ctrlKey:false,selected:["anchor","tip-a"]},
+    {name:"Ctrl",shiftKey:false,ctrlKey:true,selected:["anchor","tip-a"]}
+  ])("#2951 same-position hover and overlap retain the same distinct identities ($name)",async({shiftKey,ctrlKey,selected})=>{
+    const elements:CadElement[]=[
+      {id:"anchor",type:"freePoint",name:"Anchor",activity:"visible",x:-30,y:30},
+      {id:"tip-a",type:"freePoint",name:"Tip",activity:"visible",x:50,y:-50},
+      {id:"tip-b",type:"freePoint",name:"Tip",activity:"visible",x:50,y:-50}
+    ];
+    useCadStore.setState({elements,previewElements:null});
+    const evaluation=evaluateElements(elements),source=useCadDocumentStore.getState().sourceText;
+    const canvasFocusRef=createRef<HTMLDivElement>();
+    const defaults=createFakeCanvasHostAdapter({
+      elements,canonicalElements:elements,showCanvasPointNames:false,identityOwnerPaths:new Map([["tip-a","A"],["tip-b","B"]]),
+      getCanvasSelectionSnapshot:canvasSelectionSnapshot,
+      previewCanvasSelection:(before,element,mode)=>previewCanvasSelection(before,element,mode,elements),
+      cancelCanvasSelectionSession:(before,eligibility)=>cancelCanvasSelectionSession(before,elements,eligibility),
+      finalizeCanvasSelectionSession
+    });
+    const StatefulCanvas=()=>{
+      const selectedElementId=useCadUiStore(state=>state.selectedElementId);
+      const selectedElementIds=useCadUiStore(state=>state.selectedElementIds);
+      return createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:{...defaults,selectedElementId,selectedElementIds}});
+    };
+    const {container}=render(createElement(StatefulCanvas));
+    const viewport=container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    await waitFor(()=>expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has("anchor")).toBe(true));
+    act(()=>useCadUiStore.getState().setSelectedElementId("anchor"));
+    const historyBefore=useCadDocumentStore.getState().selectionPast.length;
+    fireEvent.pointerMove(viewport,{buttons:0,clientX:300,clientY:250,pointerId:1});
+    const hoverRows=await waitFor(()=>{
+      const rows=container.querySelectorAll(".canvas-hover-identity-candidate-menu [role='option']");
+      expect(rows).toHaveLength(2);return [...rows];
+    });
+    expect(hoverRows.map(row=>row.querySelector("strong")?.textContent)).toEqual(["Tip","Tip"]);
+    expect(hoverRows.map(row=>row.querySelector("small")?.textContent)).toEqual(["point · B","point · A"]);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(["anchor"]);
+    const chooseA=(pointerId:number)=>{
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:300,clientY:250,pointerId,shiftKey,ctrlKey});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:300,clientY:250,pointerId,shiftKey,ctrlKey});
+      const rows=[...viewport.querySelectorAll<HTMLButtonElement>(".canvas-overlap-candidate-menu [role='option']")];
+      expect(rows.map(row=>row.id)).toEqual(["canvas-overlap-candidate-tip-b","canvas-overlap-candidate-tip-a"]);
+      expect(rows.map(row=>row.querySelector(".canvas-overlap-candidate-menu__group-path")?.textContent)).toEqual(["B","A"]);
+      fireEvent.click(rows[1]!);
+      expect(viewport.querySelector(".canvas-overlap-candidate-menu")).toBeNull();
+    };
+    chooseA(2);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+    expect(useCadDocumentStore.getState().selectionPast.length).toBe(historyBefore+1);
+    if(ctrlKey){
+      chooseA(3);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(["anchor"]);
+      expect(useCadDocumentStore.getState().selectionPast.length).toBe(historyBefore+2);
+    }
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+  });
+
   it("confirms a directly clicked non-active overlap candidate from the original selection baseline", () => {
     const callOrder: string[] = [];
     const previewCanvasSelection = vi.fn<CanvasHostAdapter["previewCanvasSelection"]>((before, elementId) => {
@@ -1817,6 +1875,24 @@ describe("DrawingCanvas rendering", () => {
     expect(candidatePreview?.[2]).toBe("add");
   });
 
+  it("#2951 a read-only presented body retains its identity for normal selection and Hover", async () => {
+    const elements: CadElement[]=[{id:"readonly-line",name:"Rail",type:"line",activity:"visible",
+      startPoint:{mode:"coordinate",x:0,y:0},endPoint:{mode:"coordinate",x:100,y:0}}];
+    const selectElement=vi.fn<CanvasHostAdapter["selectElement"]>();
+    const {container,viewport}=renderWithHostAdapter({
+      elements,canonicalElements:elements,runtimeElementIds:new Set(["readonly-line"]),
+      selectedElementId:null,selectedElementIds:[],selectElement
+    });
+    const {x:clientX,y:clientY}=screenFor({x:50,y:0});
+    fireEvent.pointerMove(viewport,{buttons:0,clientX,clientY,pointerId:1});
+    await waitFor(()=>expect(container.querySelector('[data-element-identity="readonly-line"]')).toBeInTheDocument());
+    expect(selectElement).not.toHaveBeenCalled();
+    fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX,clientY,pointerId:2});
+    fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX,clientY,pointerId:2});
+    expect(selectElement).toHaveBeenLastCalledWith("readonly-line","replace");
+    expect(useCadUiStore.getState().canvasReadOnlyElementIds?.has("readonly-line")).toBe(true);
+  });
+
   it("shows one named hover behind an unnamed front hit without opening a popup", async () => {
     const elements: CadElement[] = [
       { id: "unnamed-point", name: "", type: "freePoint", activity: "visible", x: 0, y: 0 },
@@ -1856,6 +1932,87 @@ describe("DrawingCanvas rendering", () => {
     expect(container.querySelector(".canvas-hover-identity-candidate-menu")).toHaveClass(
       "canvas-hover-identity-candidate-menu"
     );
+  });
+
+  it("#2951 retires old hover requests without consuming a newer evaluation's pointer",()=>{
+    const original:CadElement[]=[
+      {id:"old",name:"Old",type:"freePoint",activity:"visible",x:0,y:0},
+      {id:"new",name:"New",type:"freePoint",activity:"visible",x:100,y:0}
+    ];
+    const updated:CadElement[]=original.map(element=>element.id==="old"?{...element,x:100}:{...element,x:0});
+    const before=evaluateElements(original),after=evaluateElements(updated);
+    const canvasFocusRef=createRef<HTMLDivElement>();
+    const host=createFakeCanvasHostAdapter({elements:original,canonicalElements:original,selectedElementId:null,
+      selectedElementIds:[],showCanvasPointNames:false});
+    const view=render(createElement(DrawingCanvas,{evaluation:before,canvasFocusRef,hostAdapter:host}));
+    const viewport=view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const callbacks=new Map<number,FrameRequestCallback>();let serial=0;
+    const raf=vi.spyOn(window,"requestAnimationFrame").mockImplementation(callback=>{
+      callbacks.set(++serial,callback);return serial;
+    });
+    const cancel=vi.spyOn(window,"cancelAnimationFrame").mockImplementation(()=>{});
+    const move=()=>{
+      fireEvent.pointerMove(viewport,{buttons:0,clientX:250,clientY:200,pointerId:1});
+      const id=serial;expect(callbacks.has(id)).toBe(true);return id;
+    };
+    const flush=(id:number)=>act(()=>callbacks.get(id)!(performance.now()));
+    const hovered=(id:string)=>view.container.querySelector(`[data-element-identity="${id}"].overlay-element-identity-hovered`);
+    try{
+      const first=move();flush(first);expect(hovered("old")).toBeInTheDocument();
+      const retired=move();
+      view.rerender(createElement(DrawingCanvas,{evaluation:after,canvasFocusRef,hostAdapter:{
+        ...host,elements:updated,canonicalElements:updated,compiledDocumentRevision:1
+      }}));
+      expect(cancel).toHaveBeenCalledWith(retired);expect(hovered("old")).toBeNull();
+      const fresh=move();expect(fresh).not.toBe(retired);
+      flush(retired); // deliberately simulate a callback already dispatched before cancellation
+      expect(hovered("old")).toBeNull();expect(hovered("new")).toBeNull();
+      flush(fresh);expect(hovered("new")).toBeInTheDocument();
+      expect(host.selectElement).not.toHaveBeenCalled();expect(host.previewCanvasSelection).not.toHaveBeenCalled();
+      const pending=move();
+      fireEvent.pointerLeave(viewport,{pointerId:1});flush(pending);
+      expect(hovered("new")).toBeNull();
+    }finally{view.unmount();raf.mockRestore();cancel.mockRestore();}
+  });
+
+  it("#2951 invalidates a painted hover when layers, viewport or mode change",()=>{
+    const compiled=compileFreshCanonicalText(["nui 1","layer Draft","point A in Draft = coordinate(x:0,y:0)",
+      "point B=coordinate(x:0,y:0)"].join("\n"));
+    if(!compiled.doc.document) throw Error("expected layer fixture");
+    const elements=compiled.doc.document.elements;
+    const evaluation=evaluateElements(elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+    const layer=projectCanvasLayerPresentation({compiledDocument:compiled.doc,elements,evaluation});
+    const draft=layer.layers.find(row=>row.name==="Draft")!;
+    const a=elements.find(element=>element.name==="A")!.id,b=elements.find(element=>element.name==="B")!.id;
+    const canvasFocusRef=createRef<HTMLDivElement>();
+    const host=createFakeCanvasHostAdapter({elements,canonicalElements:elements,compiledDocument:compiled.currentCompiled,
+      selectedElementId:null,selectedElementIds:[],showCanvasPointNames:false,canvasLayerPresentation:layer});
+    const view=render(createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:host}));
+    const viewport=view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const callbacks=new Map<number,FrameRequestCallback>();let serial=0;
+    const raf=vi.spyOn(window,"requestAnimationFrame").mockImplementation(callback=>{callbacks.set(++serial,callback);return serial;});
+    const cancel=vi.spyOn(window,"cancelAnimationFrame").mockImplementation(()=>{});
+    const move=(x=250,y=200)=>{
+      fireEvent.pointerMove(viewport,{buttons:0,clientX:x,clientY:y,pointerId:1});
+      const id=serial;return ()=>act(()=>callbacks.get(id)!(performance.now()));
+    };
+    const hovered=(id:string)=>view.container.querySelector(`[data-element-identity="${id}"].overlay-element-identity-hovered`);
+    const popup=()=>view.container.querySelector(".canvas-hover-identity-candidate-menu");
+    try{
+      move()();expect(popup()).toBeInTheDocument();
+      const hiddenHost={...host,canvasLayerPresentation:{...layer,hiddenLayerIds:new Set([draft.id])}};
+      view.rerender(createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:hiddenHost}));
+      expect(popup()).toBeNull();expect(hovered(a)).toBeNull();
+      move()();expect(hovered(b)).toBeInTheDocument();expect(popup()).toBeNull();
+      const movedHost={...hiddenHost,canvasViewport:{panX:20,panY:0,zoom:2}};
+      view.rerender(createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:movedHost}));
+      expect(hovered(b)).toBeNull();
+      const pending=move(270,200);
+      const modalHost={...movedHost,canvasReferenceCopyPopupOpen:true};
+      view.rerender(createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:modalHost}));
+      pending();expect(hovered(b)).toBeNull();expect(popup()).toBeNull();
+      expect(host.selectElement).not.toHaveBeenCalled();
+    }finally{view.unmount();raf.mockRestore();cancel.mockRestore();}
   });
 
   it("suppresses hover identity while point picking is active", async () => {
@@ -2960,6 +3117,27 @@ describe("DrawingCanvas point dragging", () => {
     expect(selected.container.querySelectorAll(".overlay-bezier-handle-point")).toHaveLength(2);
   });
 
+  it("#2951 modifier clicks on a proved Bezier control select its owning curve and preserve the exact control role", () => {
+    const elements=bezierShiftTestElements();
+    const selectElement=vi.fn<CanvasHostAdapter["selectElement"]>();
+    const moveBezierHandleByDelta=vi.fn<CanvasHostAdapter["moveBezierHandleByDelta"]>(()=>({status:"applied"}));
+    const {container,viewport}=renderWithHostAdapter({
+      elements,canonicalElements:elements,selectedElementId:"curve-ac",selectedElementIds:["curve-ac"],
+      showCanvasDraggableTargets:true,draggableSourceProof:e=>e.id==="curve-ac",selectElement,moveBezierHandleByDelta
+    });
+    const marker=container.querySelector('[data-draggable-handle="curve-ac:start"] .overlay-bezier-handle-point')!;
+    const clientX=Number(marker.getAttribute("cx")),clientY=Number(marker.getAttribute("cy"));
+    for(const [key,mode,pointerId] of [["shiftKey","add",2],["ctrlKey","toggle",3]] as const){
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX,clientY,pointerId,[key]:true});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX,clientY,pointerId,[key]:true});
+      expect(selectElement).toHaveBeenLastCalledWith("curve-ac",mode);
+    }
+    expect(moveBezierHandleByDelta).toHaveBeenCalledTimes(2);
+    expect(moveBezierHandleByDelta.mock.calls.map(([call])=>[call.elementId,call.bezierHandleRole,Math.abs(call.dx),Math.abs(call.dy),call.angleLocked])).toEqual([
+      ["curve-ac","start",0,0,true],["curve-ac","start",0,0,false]
+    ]);
+  });
+
   it("drags a selected Bezier start handle on the canvas", () => {
     useCadStore.setState({
       selectedElementId: "curve-ac",
@@ -3945,6 +4123,30 @@ describe("DrawingCanvas point dragging", () => {
     expect(vi.mocked(view.hostAdapter.selectElement).mock.calls.map(call => call[0])).toEqual([id, id, right]);
     expect(useCadUiStore.getState().canvasReadOnlyElementIds?.has(id)).toBe(true);
     expect(useCadUiStore.getState().canvasReadOnlyElementIds?.has(right)).not.toBe(true);
+  });
+
+  it("#2951 modifier clicks and Hover retain the actual navigation-only mirror identity", async () => {
+    const view = renderSourceBackedCanvas({source:[
+      "nui 1",
+      "line Right = segment(start: (20, 10), end: (55, 10))",
+      "line Existing = segment(start: (-20, 10), end: (-35, 10))",
+      "line Left = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
+    ].join("\n"), showCanvasGeometryNames:false});
+    const id = view.elements.find(element => element.name === "Left")!.id;
+    const viewport = view.container.querySelector(".canvas-viewport")!;
+    const {x:clientX,y:clientY} = screenFor({x:-30,y:10});
+    fireEvent.pointerMove(viewport,{buttons:0,clientX,clientY,pointerId:1});
+    await waitFor(()=>expect(view.container.querySelector(".canvas-hover-identity-candidate-menu")).toBeInTheDocument());
+    expect([...view.container.querySelectorAll(".canvas-hover-identity-candidate-menu [role=option] strong")].map(row=>row.textContent)).toEqual(["Left","Existing"]);
+    expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+    const unique=screenFor({x:-49,y:10});
+    for(const [key,mode,pointerId] of [["shiftKey","add",2],["ctrlKey","toggle",3]] as const){
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:unique.x,clientY:unique.y,pointerId,[key]:true});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:unique.x,clientY:unique.y,pointerId,[key]:true});
+      expect(view.hostAdapter.selectElement).toHaveBeenLastCalledWith(id,mode);
+    }
+    expect(view.hostAdapter.movePointElementByDelta).not.toHaveBeenCalled();
+    expect(view.hostAdapter.moveBezierHandleByDelta).not.toHaveBeenCalled();
   });
 
   it("#2558 never uses a stale or failed mirror preview, or exposes a mirror to line Pick", () => {
@@ -5464,6 +5666,31 @@ it("#2401 Escape dismisses draggable targets without clearing the existing selec
   fireEvent.keyDown(viewport, { key: "Escape" });
   expect(hideCanvasDraggableTargets).toHaveBeenCalledTimes(1);
   expect(clearCanvasSelection).not.toHaveBeenCalled();
+});
+
+it("#2951 hidden ordinary markers hover and select only through the enabled explicit draggable presentation", async () => {
+  const elements: CadElement[]=[{id:"explicit-drag",name:"Marker",type:"freePoint",activity:"visible",x:4,y:8}];
+  const selectElement=vi.fn<CanvasHostAdapter["selectElement"]>();
+  const {viewport,container,rerenderHostAdapter}=renderWithHostAdapter({
+    elements,canonicalElements:elements,selectedElementId:null,selectedElementIds:[],
+    showCanvasPoints:false,showCanvasDraggableTargets:true,draggableSourceProof:()=>true,selectElement
+  });
+  const marker=container.querySelector('[data-draggable-point="explicit-drag"]')!;
+  const clientX=Number(marker.getAttribute("cx")),clientY=Number(marker.getAttribute("cy"));
+  fireEvent.pointerMove(viewport,{buttons:0,clientX,clientY,pointerId:1});
+  await waitFor(()=>expect(container.querySelector('[data-element-identity="explicit-drag"]')).toBeInTheDocument());
+  expect(selectElement).not.toHaveBeenCalled();
+  fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX,clientY,pointerId:2,shiftKey:true});
+  fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX,clientY,pointerId:2,shiftKey:true});
+  expect(selectElement).toHaveBeenLastCalledWith("explicit-drag","add");
+  const count=selectElement.mock.calls.length;
+  rerenderHostAdapter({showCanvasDraggableTargets:false});
+  expect(container.querySelector('[data-draggable-point="explicit-drag"]')).toBeNull();
+  fireEvent.pointerMove(viewport,{buttons:0,clientX,clientY,pointerId:3});
+  fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX,clientY,pointerId:3,shiftKey:true});
+  fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX,clientY,pointerId:3,shiftKey:true});
+  expect(selectElement).toHaveBeenCalledTimes(count);
+  expect(container.querySelector('[data-element-identity="explicit-drag"]')).toBeNull();
 });
 
 it("#2401 drags a proved point with ordinary point display off without losing its admission during the gesture", () => {

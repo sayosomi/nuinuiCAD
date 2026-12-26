@@ -277,6 +277,15 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
                 .or(self.fallback_scalar_binding_resolver);
+            super::geometry_value_runtime::refresh_lazy_geometry_frame(
+                state,
+                &template_for_group_id,
+                |occurrence| {
+                    if let Some(resolver) = document_resolver {
+                        resolver.refresh_geometry_materialization_occurrence(occurrence);
+                    }
+                },
+            );
             if let Some(resolver) = document_resolver {
                 let fields = resolver.resolve_generic_record_fields(
                     &template_for_group_id,

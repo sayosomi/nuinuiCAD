@@ -1,10 +1,9 @@
 import type { CadElement, ElementId, PointAnchor } from "../types/geometry";
 import { derivedAnchor, referenceAnchor } from "../model/pointAnchors";
-import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
+import { geometryArrayCoordinateAnchor } from "./geometryArrayCoordinate";
 import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import type { NameIndex } from "./dslReferences";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
-import { coordinateComponent } from "./dslParameterSpanScanner";
 import type {
   GeometryArraySemanticAnalysis,
   GeometryArraySourceTarget,
@@ -55,18 +54,6 @@ const lowerValue = (
   return ids;
 };
 
-const coordinateAnchor = (source: string): PointAnchor | null => {
-  const span = { start: 0, end: source.length };
-  const x = coordinateComponent(source, span, "x");
-  const y = coordinateComponent(source, span, "y");
-  if (!x || !y) return null;
-  return {
-    mode: "coordinate",
-    x: makeAuthoredNumericExpression(source.slice(x.start, x.end)),
-    y: makeAuthoredNumericExpression(source.slice(y.start, y.end))
-  };
-};
-
 const lowerPointValue = (
   analysis: GeometryArraySemanticAnalysis,
   value: GeometryArraySemanticValue<GeometryArraySourceTarget>,
@@ -88,7 +75,7 @@ const lowerPointValue = (
   const anchors: PointAnchor[] = [];
   for (const member of value.members) {
     if (member.target.kind === "coordinate") {
-      const anchor = coordinateAnchor(member.target.source);
+      const anchor = geometryArrayCoordinateAnchor(member.target);
       if (!anchor) return null;
       anchors.push(anchor);
       continue;

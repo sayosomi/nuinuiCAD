@@ -782,8 +782,9 @@ export class ScalarBindingDemand {
 /** Internal request; only the document evaluation owner may service it. */
 export class GeometryMaterializationDemand {
   constructor(
-    readonly target: Extract<import("../types/geometry").GeometryInputTarget, { kind: "geometryValueMap" }>,
-    readonly sourceOrder: number
+    readonly target: Extract<import("../types/geometry").GeometryInputTarget, { kind: "geometryValueMap" | "geometryValue" }>,
+    readonly sourceOrder: number,
+    readonly lookupBinding?: ScalarEvaluationEnvironment["lookupBinding"]
   ) {}
 }
 

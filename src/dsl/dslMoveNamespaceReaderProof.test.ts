@@ -789,14 +789,6 @@ it.each([false,true])("#2946 self input provenance reader (Module=%s)",async mod
   const source={normalizedSource:raw,sourceRevision:31},preparsed=parseDslSnapshot(source,true);
   const compiled=module?(await compileModule(raw)).compiled:compileDslDocument(raw,{preparsed,sourceRevision:31,stagedRootScalarReferenceRoles:true,
     assignedStatementIds:new Map(preparsed.statements.map((_,i)=>[i,"move-provenance:"+i]))});
-  if(!module){
-    // Existing root text-template compiler rejects this self provenance
-    // access before move admission. Do not invent a passing move or change
-    // the DSL evaluator as a side effect of its namespace proof.
-    expect(compiled.diagnostics.some(row=>row.code==="text-template-hole-invalid"&&row.severity==="error")).toBe(true);
-    expect(queryMoveElementSource(source,compiled,raw.indexOf("Result"))).toBeNull();
-    receipt("self-provenance","root");return;
-  }
   expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   const target=queryMoveElementSource(source,compiled,raw.indexOf("Result"))!;expect(target).not.toBeNull();
   const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
@@ -1052,12 +1044,12 @@ it.each(["record","generated"] as const)("#2946 independently refuses unresolved
   receipt("single-index-no-admission",mode);
 });
 
-it("#2946 nested Module geometry default is an independently tracked compiler blocker",async()=>{
+it("#3034 nested Module geometry default produces a precise diagnostic without move admission",async()=>{
   const raw=["nui 1","module Pattern(){"," namespace Dest {"," }"," point P=coordinate(x:1,y:2)"," module Read(X:number=P#x){",
     "  point Out=coordinate(x:X,y:0)"," }"," instance Child=Read()","}","instance One=Pattern()",""].join("\n");
-  // #3034 currently fails before a compiled snapshot can be admitted. The
-  // move command does not attempt a source edit based on an absent snapshot.
-  await expect(compileModule(raw,undefined,true)).rejects.toThrow(/isRangeGeometryBinderPath/);
+  const {source,compiled}=await compileModule(raw,undefined,true);
+  expect(compiled.diagnostics.some(row=>row.code==="module-geometry-reference-in-default")).toBe(true);
+  expect(queryMoveElementSource(source,compiled,raw.indexOf("point P")+6)).toBeNull();
   receipt("nested-module-default-no-admission","current");
 });
 
