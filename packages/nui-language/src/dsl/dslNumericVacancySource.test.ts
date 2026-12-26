@@ -171,3 +171,26 @@ it("does not hide an occupied type error adjacent to a valid missing operand",as
   expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({severity:"error",statementIndex:index})]));
   expect(compiled.diagnostics.some(row=>row.severity==="error"&&row.code!=="unassigned-geometry-reference")).toBe(true);
 });
+
+it("#3063 keeps two authored type failures when independent numeric vacancies are present",async()=>{
+  const rows=["nui 1","// 日本語😀","point A=coordinate(x:5,y:7)","const N:number=","const M:number=",
+    "const Bad1:number=N+true","const Bad2:number=M+true","point Trial=coordinate(x:,y:3)"];
+  const compile=async(normalizedSource:string,sourceRevision:number)=>{
+    const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision,normalizedSource},
+      loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
+    const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
+    const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph));
+    return compileDslDocument(normalizedSource,{sourceRevision,moduleRuntimeContext:context,preparsed:parsed,stagedRootScalarReferenceRoles:true});
+  };
+  for(const [index,source] of [rows.join("\n"),rows.join("\n").replace("N+true","N+1"),
+    rows.join("\n").replace("N+true","N+1").replace("M+true","M+2")].entries()){
+    const revision=41+index;
+    const compiled=await compile(source,revision);
+    const expected=[...source.matchAll(/true/g)].map(match=>({from:match.index!,to:match.index!+4}));
+    const issues=compiled.diagnostics.filter(row=>row.code==="scalar-type-mismatch");
+    expect(issues.map(row=>row.physicalSpan?.segments[0])).toEqual(expected);
+    expect(issues.every(row=>row.physicalSpan?.sourceRevision===revision)).toBe(true);
+    expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A"]);
+    expect(compiled.unassignedReferenceDraft?.compiled.spans.sourceMap.source).toBe(source);
+  }
+});

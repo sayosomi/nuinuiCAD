@@ -71,3 +71,42 @@ describe("stable unknown-name diagnostics", () => {
     expect(compiled.diagnostics.some((item) => item.message.includes("この位置より後"))).toBe(false);
   });
 });
+
+describe("#3063 unknown-name facts stay attached to their original token", () => {
+  it.each([
+    { line: "const Value: numbr = 10", token: "numbr", parameters: { type: "numbr" } },
+    { line: "module Pattern(value: numbr) {\n}", token: "numbr", parameters: { type: "numbr" } }
+  ])("retains the same type diagnostic contract for $line", ({ line, token, parameters }) => {
+    const source = "nui 1\n// 日本語😀\n" + line;
+    const rows = parseDslSnapshot({ normalizedSource: source, sourceRevision: 17 }).diagnostics.filter(row => row.code === "unknown-type");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ severity: "error", presentation: { key: "diagnostic.unknown-type", parameters },
+      physicalSpan: { sourceRevision: 17, segments: [{ from: source.indexOf(token), to: source.indexOf(token) + token.length }] } });
+  });
+
+  it("distinguishes identical argument spellings in separate authored calls", () => {
+    const raw = ["nui 1", "// 日本語😀", "point A = coordinate(xx: 1, y: 2)", "point B = coordinate(",
+      "  xx: 3, y: 4)", ""].join("\n");
+    const expected = [...raw.matchAll(/xx/g)].map(hit => ({ from: hit.index!, to: hit.index! + 2 }));
+    const rows = parseDslSnapshot({ normalizedSource: raw, sourceRevision: 31 }).diagnostics.filter(row => row.code === "unknown-construction-argument");
+    expect(rows.map(row => row.physicalSpan?.segments[0])).toEqual(expected);
+    for (const row of rows) expect(row).toMatchObject({ severity: "error", presentation: {
+      key: "diagnostic.unknown-construction-argument", parameters: { construction: "coordinate", argument: "xx" }
+    } });
+    const repaired = raw.replace("xx: 1", "x: 1");
+    const remaining = parseDslSnapshot({ normalizedSource: repaired, sourceRevision: 32 }).diagnostics.filter(row => row.code === "unknown-construction-argument");
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.physicalSpan).toEqual({ sourceRevision: 32, segments: [{ from: repaired.indexOf("xx"), to: repaired.indexOf("xx") + 2 }] });
+  });
+
+  it("preserves the nested knot's own argument candidates and exact name", () => {
+    const source = ["nui 1", "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
+      "curve C=bezier(start:A,end:B,intermediates:[knot(point:A,angle:0,incoming:1,outgoing:2,wrong:3)])"].join("\n");
+    const rows = parseDslSnapshot({ normalizedSource: source, sourceRevision: 17 }).diagnostics.filter(row => row.code === "unknown-construction-argument");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ severity: "error", presentation: {
+      key: "diagnostic.unknown-construction-argument", parameters: { construction: "knot", argument: "wrong", candidates: "point, angle, incoming, outgoing" }
+    } });
+    expect(exactText(source, rows[0]!)).toBe("wrong");
+  });
+});

@@ -2,6 +2,7 @@ import type { DslDiagnostic, DslSpan, DslStatement, ParseDslResult } from "./dsl
 import { physicalSpanForLogicalRange, type SourceSnapshot } from "./logicalStatementSourceMap";
 import { annotateGeometryArraySourceTypes } from "./geometryArraySourceAnnotations";
 import { dslRequiredValueTypeOf, nominalRecordTypeOfDslValueType } from "./dslValueTypes";
+import { unknownTypeDiagnostic } from "./dslUnknownNameDiagnostic";
 import * as core from "./dslParserCore";
 
 export {
@@ -38,15 +39,16 @@ const unknownRecordTypeDiagnostics = (
     if (declarationNames.has(name) || name.includes("::")) return;
     const logical = base.logicalStatementByRangeFrom.get(statement.documentRange.from);
     const physicalSpan = logical ? physicalSpanForLogicalRange(base.sourceMap, logical, span) : null;
+    const issue = unknownTypeDiagnostic(name, span, moduleParameter
+        ? `不明な型注釈です: ${name}。module parameter の型は number/string/boolean/choice(...)/point/line/path/point[]/line[]/path[] または record 型を指定してください。`
+        : `不明な型注釈です: ${name}`);
     diagnostics.push({
       severity: "error",
       line: statement.line,
       column: span.start + 1,
-      code: "unknown-type",
-      presentation: { key: "diagnostic.unknown-type", parameters: { type: name } },
-      message: moduleParameter
-        ? `不明な型注釈です: ${name}。module parameter の型は number/string/boolean/choice(...)/point/line/path/point[]/line[]/path[] または record 型を指定してください。`
-        : `不明な型注釈です: ${name}`,
+      code: issue.code,
+      presentation: issue.presentation,
+      message: issue.message,
       sourceRevision: base.sourceRevision,
       exactSpanOnly: true,
       ...(physicalSpan ? { physicalSpan } : {})

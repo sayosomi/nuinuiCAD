@@ -1,3 +1,4 @@
+import { unknownTypeDiagnostic } from "./dslUnknownNameDiagnostic";
 import type { ScalarType } from "../scalars/types";
 import { scanScalarLiteral } from "../scalars/literalScanner";
 import type { DslDiagnosticPresentation, DslSpan } from "./dslTypes";
@@ -161,12 +162,8 @@ export const parseDslScalarType = (
   const choiceMatch = CHOICE_HEAD.exec(text);
   if (!choiceMatch) {
     const accepted = options.acceptedTypeDescription ?? "number/string/boolean/choice(...)";
-    diagnostics.push({
-      message: `不明な型注釈です: ${text}(${accepted} のいずれかを指定してください)`,
-      span: typeSpan,
-      code: "unknown-type",
-      presentation: { key: "diagnostic.unknown-type", parameters: { type: text } }
-    });
+    diagnostics.push(unknownTypeDiagnostic(text, typeSpan,
+      `不明な型注釈です: ${text}(${accepted} のいずれかを指定してください)`));
     return { declaredType: null, choiceOptionSpans: [] };
   }
 
