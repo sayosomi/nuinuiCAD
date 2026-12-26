@@ -186,3 +186,53 @@ it("#1967 keeps public drawable array members distinct from the exported array a
   const plan = planDslRenameEdits(snapshot, members[0]!.from + 1, "visibleTip");
   expect(plan?.edits).toEqual([declaration, ...members].map(span => ({ ...span, expectedText: "tip", newText: "visibleTip" })));
 });
+
+describe("typed coordinate collection operand references", () => {
+  it("keeps root scalar identity across named and inline point arrays", () => {
+    const source = [
+      "nui 1",
+      "module Relay(input:point[]) {",
+      "const alias:point[]=input",
+      "export {out:alias}",
+      "}",
+      "const val:number=13",
+      "const points:point[]=[(val*2,val+1)]",
+      "instance A=Relay(input:[(val,0)])",
+      "point Marker=coordinate(x:points[0]#x,y:A.out[0]#y)"
+    ].join("\n");
+    const input={source:sourceSnapshot(source),semantic:semantic(source,true)};
+    const declaration=source.indexOf("const val")+"const ".length;
+    const uses=[source.indexOf("val*2"),source.indexOf("val+1"),source.indexOf("val,0")];
+    for(const position of uses){
+      expect(queryDslDefinition({...input,position})?.declarationRange.from).toBe(declaration);
+    }
+    const rename=planDslRenameEdits(input,declaration,"size");
+    expect(rename?.edits.map(edit=>edit.from).sort((a,b)=>a-b)).toEqual([declaration,...uses]);
+  });
+
+  it("keeps a caller Module parameter distinct from the same name in a callee", () => {
+    const source=[
+      "nui 1",
+      "module Relay(input:point[],n:number) {",
+      "point Local=coordinate(x:n,y:0)",
+      "const alias:point[]=input",
+      "export {out:alias}",
+      "}",
+      "module Host(n:number) {",
+      "const own:point[]=[(n+1,n)]",
+      "instance A=Relay(input:[(n,n*2)],n:99)",
+      "point Marker=coordinate(x:A.out[0]#x,y:own[0]#y)",
+      "export {Marker}",
+      "}",
+      "instance H=Host(n:13)"
+    ].join("\n");
+    const input={source:sourceSnapshot(source),semantic:semantic(source,true)};
+    const declaration=source.indexOf("Host(n:")+"Host(".length;
+    const uses=[source.indexOf("n+1"),source.indexOf("n)]"),source.indexOf("(n,n*2)")+1,source.indexOf("n*2")];
+    for(const position of uses){
+      expect(queryDslDefinition({...input,position})?.declarationRange.from).toBe(declaration);
+    }
+    const rename=planDslRenameEdits(input,declaration,"width");
+    expect(rename?.edits.map(edit=>edit.from).sort((a,b)=>a-b)).toEqual([declaration,...uses,source.indexOf("Host(n:13)")+"Host(".length]);
+  });
+});

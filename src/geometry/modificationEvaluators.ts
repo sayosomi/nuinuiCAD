@@ -25,7 +25,7 @@ import {
   offsetSegmentEndForwardAngle,
   offsetSegmentStartForwardAngle
 } from "./lineMeasurements";
-import { findLineIntersections } from "./lineIntersections";
+import { findEdgeIntersections } from "./lineIntersections";
 import { isLineLikeGeometry, type LineLikeGeometry } from "./linePaths";
 import {
   dependencyError,
@@ -617,7 +617,7 @@ export const evaluateModificationElement = (
       return true;
     }
 
-    const intersectionResult = findLineIntersections(line1, line2, { useExtensions: true });
+    const intersectionResult = findEdgeIntersections(line1, line2);
     if (intersectionResult.error) {
       errors.push(geometryError(element, intersectionResult.error));
       return true;

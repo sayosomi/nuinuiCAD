@@ -1508,7 +1508,9 @@ fn point_from_input_target(
     stage_path_override: Option<&[String]>,
 ) -> Option<(f64, f64)> {
     match target {
-        GeometryInputTarget::RangeNumber(_) => None,
+        GeometryInputTarget::CapturedUnavailable { .. } | GeometryInputTarget::RangeNumber(_) => {
+            None
+        }
         GeometryInputTarget::Coordinate { anchor } => anchor
             .get("x")
             .and_then(Value::as_f64)
@@ -1657,7 +1659,8 @@ fn target_geometry(
     if let Some(binder_id) = &target.geometry_value_binder_id {
         let source = state.geometry_value_binders.get(binder_id)?;
         return match source {
-            GeometryInputTarget::RangeNumber(_) => None,
+            GeometryInputTarget::CapturedUnavailable { .. }
+            | GeometryInputTarget::RangeNumber(_) => None,
             GeometryInputTarget::Drawable {
                 element_id,
                 stage_path,
@@ -1731,7 +1734,9 @@ fn geometry_input_target_source_identity(
     target: &GeometryInputTarget,
 ) -> Option<GeometryValueSourceIdentity> {
     match target {
-        GeometryInputTarget::RangeNumber(_) => None,
+        GeometryInputTarget::CapturedUnavailable { .. } | GeometryInputTarget::RangeNumber(_) => {
+            None
+        }
         GeometryInputTarget::Drawable { element_id, .. } => {
             Some(GeometryValueSourceIdentity::Drawable(element_id.clone()))
         }
@@ -2350,6 +2355,59 @@ pub(crate) fn mark_geometry_value_instance_inactive(state: &mut EvaluationState,
     state
         .geometry_value_errors
         .retain(|error| !inactive_geometry_value_occurrence(paths, &error.occurrence));
+}
+
+/// A lazy immutable geometry value belongs to its concrete iteration frame,
+/// not to the template across iterations. Refresh the exact owner in both
+/// ordinary and ordered schedulers, retaining completed unrelated values.
+pub(crate) fn refresh_lazy_geometry_frame(
+    state: &mut EvaluationState,
+    owner_id: &str,
+    mut refresh: impl FnMut(&crate::evaluation::types::GeometryValueOccurrence),
+) {
+    // Compiler-projected control owners identify frame templates.
+    // Refresh the existing canonical slots; root values stay cached.
+    let occurrences = state
+        .lazy_geometry_value_programs
+        .iter()
+        .filter_map(|(occurrence, entry)| {
+            entry
+                .get("frameOwnerIds")
+                .and_then(Value::as_array)
+                .is_some_and(|owners| owners.iter().any(|id| id.as_str() == Some(owner_id)))
+                .then_some(occurrence.clone())
+        })
+        .collect::<Vec<_>>();
+    for occurrence in occurrences {
+        if let Some(journal) = state.schedule_journal.as_mut() {
+            let ty = state
+                .lazy_geometry_value_programs
+                .get(&occurrence)
+                .and_then(|entry| entry.get("declaredInterfaceType"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let status = if state.computed_geometry_values.contains_key(&occurrence) {
+                "value"
+            } else if state.explicit_none_geometry_values.contains(&occurrence) {
+                "none"
+            } else if state
+                .geometry_value_errors
+                .iter()
+                .any(|error| error.occurrence == occurrence)
+            {
+                "error"
+            } else {
+                "unavailable"
+            };
+            journal.geometry_value(&occurrence, ty, "retired", &[], status);
+        }
+        state.computed_geometry_values.remove(&occurrence);
+        state.explicit_none_geometry_values.remove(&occurrence);
+        state
+            .geometry_value_errors
+            .retain(|error| error.occurrence != occurrence);
+        refresh(&occurrence);
+    }
 }
 
 pub(crate) fn evaluate_geometry_value_entry(
