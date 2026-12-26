@@ -2213,14 +2213,24 @@ export const lowerExpression = (
           const target = recordCollectionTargetFor(field);
           if (target) fieldContentsValueId = recordFieldContentsCollectionValueIdFor(target.collectionValueId,fieldPath);
         }
+        // Collection fields of a singleton Record use the same canonical
+        // owner/order as ordinary indexed reads (including captured match
+        // binders). A lexical declaration index is not a runtime event.
+        const fieldOwner = field && field.record.kind !== "recordCollectionIndex"
+          ? recordParameterCollectionForTarget?.(field) ?? recordCollectionTargetFor(field)
+          : null;
+        const fieldOwnerOrder = field?.record.kind === "recordValue" && field.record.sourceLocalMatchBinderId
+          ? -1
+          : fieldOwner?.targetSourceOrder;
         const resolved = reference?.resolution === "resolved" && reference.collectionElementType
           ? {
               kind: "resolvedCollectionIndex" as const,
               collectionValueId: fieldContentsValueId ?? "",
               collectionLength: null,
-              targetSourceOrder: reference.targetSourceOrder !== null && reference.targetSourceOrder !== undefined && reference.targetSourceOrder >= 0
-                ? collectionSourceOrderFor(reference.targetSourceOrder)
-                : reference.targetSourceOrder ?? -1,
+              targetSourceOrder: fieldOwnerOrder ?? (
+                reference.targetSourceOrder !== null && reference.targetSourceOrder !== undefined && reference.targetSourceOrder >= 0
+                  ? collectionSourceOrderFor(reference.targetSourceOrder)
+                  : reference.targetSourceOrder ?? -1),
               type: reference.collectionElementType
             }
           : null;
