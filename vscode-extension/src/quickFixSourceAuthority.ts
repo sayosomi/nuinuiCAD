@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import type { NuiLanguageSession } from "@nuinuicad/nui-language";
+import { normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
 
 export type QuickFixDocumentSnapshot = {
   uri:string;
@@ -75,4 +76,35 @@ export const currentQuickFixSession=(
       objectIdentities.get(session.quickFixCompilationIdentity())===authority.compilationIdentity&&
       currentQuickFixDocument(authority)===document?session:null;
   }catch{return null;}
+};
+
+type VerifiedQuickFixSplice={
+  from:number;
+  to:number;
+  expectedText:string;
+  newText:string;
+};
+
+/** Commit exactly the Core's current edit, never the published diagnostic
+ * range. Empty edits are permitted only for insertion-capable plans. */
+export const applyVerifiedQuickFixSplice=async({
+  authority,document,session,sessionFor,edit,allowInsertion,stillCurrent=()=>true
+}:{
+  authority:QuickFixSourceAuthority;
+  document:vscode.TextDocument;
+  session:NuiLanguageSession;
+  sessionFor:(document:vscode.TextDocument)=>NuiLanguageSession;
+  edit:VerifiedQuickFixSplice;
+  allowInsertion:boolean;
+  stillCurrent?:()=>boolean;
+}):Promise<void>=>{
+  const normalized=normalizedSourceFor(authority.rawSource);
+  if(!index(edit.from)||!index(edit.to)||edit.from>edit.to||
+      (!allowInsertion&&edit.from===edit.to)||edit.to>normalized.length||
+      normalized.slice(edit.from,edit.to)!==edit.expectedText||
+      !stillCurrent()||currentQuickFixDocument(authority)!==document)return;
+  const workspaceEdit=new vscode.WorkspaceEdit();
+  workspaceEdit.replace(document.uri,vscodeRangeForNormalized(document,authority.rawSource,edit),edit.newText);
+  if(!stillCurrent()||currentQuickFixSession(authority,document,sessionFor)!==session)return;
+  await vscode.workspace.applyEdit(workspaceEdit);
 };

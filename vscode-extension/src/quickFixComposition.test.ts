@@ -55,6 +55,7 @@ vi.mock("vscode", () => {
 }, { virtual: true });
 
 import * as vscode from "vscode";
+import { isDslTypoSuggestionDiagnosticCode } from "@nuinuicad/nui-language";
 import { spyOnDslTypoSuggestionQuery } from "../../packages/nui-language/test-support/spyOnDslTypoSuggestionQuery";
 import { buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor,
   savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -364,4 +365,40 @@ it("#1843 searches only the selected diagnostic, caches exact requests, and refu
     expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
     expect(mocks.applyEdit.mock.calls[0]?.[0].edits[0]).toMatchObject({ newText: "width", range: first.range });
   } finally { spy.mockRestore(); }
+});
+
+it.each([
+  {code:"invalid-choice-literal",line:"const side: choice(left, right) = @center",from:35,to:41,newText:"left",expected:"const side: choice(left, right) = @left"},
+  {code:"missing-declared-type",line:"const extra = 10",from:11,to:11,newText:": ",expected:"const extra:  = 10"},
+  {code:"construction-category-mismatch",line:"point P = segment(start: (0,0), end: (2,0))",from:0,to:5,newText:"line",expected:"line P = segment(start: (0,0), end: (2,0))"}
+])("#2993 $code applies only the Core splice without searching unrelated typos",async({code,line,from,to,newText,expected})=>{
+  // Fatal parser/type-declaration errors legitimately prevent the later
+  // binding pass. For those fixes use two independent parser-level typos.
+  const scalarTypos=code==="invalid-choice-literal";
+  const rows=["nui 1","const width:number=10",scalarTypos?"const result:number=widht":"poinnt A=coordinate(x:0,y:0)",
+    "const height:number=20",scalarTypos?"const second:number=heigth":"point B=coordinat(x:0,y:0)","// 😀 前置",line,"// tail"];
+  const source=rows.join("\r\n");
+  const document=documentFor(source);
+  const spy=spyOnDslTypoSuggestionQuery();
+  try{
+    const session=createLanguageAnalysisSession(source);
+    mocks.textDocuments.push(document);
+    const provider=createNuiChoiceQuickFixProvider(()=>session);
+    const apply=createNuiChoiceQuickFixApplyHandler(()=>session);
+    const diagnostic=vscodeDiagnosticFor(document,session,code);
+    expect(session.getDiagnostics().filter(row=>isDslTypoSuggestionDiagnosticCode(row.code))).toHaveLength(2);
+    const actions=actionsFor(document,provider,diagnostic);
+    expect(actions.length).toBeGreaterThan(0);
+    expect(spy).not.toHaveBeenCalled();
+    await apply(actions[0]?.command?.arguments?.[0]);
+    expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+    expect(mocks.applyEdit.mock.calls[0]?.[0].edits).toEqual([{
+      uri:document.uri,range:new vscode.Range(new vscode.Position(6,from),new vscode.Position(6,to)),newText
+    }]);
+    const updated=[...rows];updated[6]=line.slice(0,from)+newText+line.slice(to);
+    expect(updated.join("\r\n")).toBe([...rows.slice(0,6),expected,rows[7]].join("\r\n"));
+    expect(document.getText()).toBe(source);
+    expect(mocks.showQuickPick).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+  }finally{spy.mockRestore();}
 });

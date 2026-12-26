@@ -1,6 +1,5 @@
 import * as vscode from "vscode";
 import { CONSTRUCTION_CATEGORY_MISMATCH_CODE, nuiDiagnosticFingerprintFor, sameNuiDiagnosticFingerprint, type NuiDiagnosticFingerprint } from "@nuinuicad/nui-language";
-import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import { MISSING_DECLARED_TYPE_CODE } from "@nuinuicad/nui-language";
 import type {
   TypedVariableQuickFixDescriptor,
@@ -18,8 +17,8 @@ import {
   createNuiTypoQuickFixProvider,
   NUI_TYPO_QUICK_FIX_APPLY_COMMAND
 } from "./typoQuickFixProvider";
-import { normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
-import { captureQuickFixSourceAuthority, currentQuickFixDocument, currentQuickFixSession,
+import { normalizedSourceFor } from "./sourceOffsetAdapter";
+import { applyVerifiedQuickFixSplice, captureQuickFixSourceAuthority, currentQuickFixDocument, currentQuickFixSession,
   isQuickFixDocument, isQuickFixSourceAuthority, quickFixDocumentSnapshot,
   type QuickFixSourceAuthority } from "./quickFixSourceAuthority";
 
@@ -275,33 +274,11 @@ const createNuiConstructionCategoryQuickFixApplyHandler = (
   const session=currentQuickFixSession(payload,document,sessionFor);
   if(!session)return;
   const currentRawSource=payload.rawSource;
-  const source = {
-    normalizedSource: normalizedSourceFor(currentRawSource),
-    sourceRevision: payload.sourceRevision
-  } satisfies SourceSnapshot;
   const plan = categoryPlanForPayload(payload, currentRawSource, session);
-  if (!plan || plan.targetCategory !== payload.targetCategory) return;
-
-  const { edit } = plan;
-  if (
-    edit.newText !== payload.targetCategory ||
-    !isInteger(edit.from) ||
-    !isInteger(edit.to) ||
-    edit.from < 0 ||
-    edit.to <= edit.from ||
-    edit.to > source.normalizedSource.length ||
-    source.normalizedSource.slice(edit.from, edit.to) !== edit.expectedText
-  ) return;
-
-  if(currentQuickFixSession(payload,document,sessionFor)!==session)return;
-
-  const workspaceEdit = new vscode.WorkspaceEdit();
-  workspaceEdit.replace(
-    document.uri,
-    vscodeRangeForNormalized(document, payload.rawSource, { from: edit.from, to: edit.to }),
-    payload.targetCategory
-  );
-  await vscode.workspace.applyEdit(workspaceEdit);
+  if (!plan || plan.targetCategory !== payload.targetCategory || plan.edit.newText!==payload.targetCategory) return;
+  await applyVerifiedQuickFixSplice({
+    authority:payload,document,session,sessionFor,edit:plan.edit,allowInsertion:false
+  });
 };
 
 const createNuiChoiceOnlyQuickFixApplyHandler = (
@@ -319,25 +296,11 @@ const createNuiChoiceOnlyQuickFixApplyHandler = (
 
   const normalizedSource = normalizedSourceFor(currentRawSource);
   if (descriptor.sourceSnapshot !== normalizedSource) return;
-  const { from, to } = descriptor.action;
-  if (
-    !isInteger(from) ||
-    !isInteger(to) ||
-    from < 0 ||
-    to < from ||
-    to > normalizedSource.length ||
-    normalizedSource.slice(from, to) !== descriptor.action.expectedOldText
-  ) return;
-
-  if(currentQuickFixSession(payload,document,sessionFor)!==session)return;
-
-  const workspaceEdit = new vscode.WorkspaceEdit();
-  workspaceEdit.replace(
-    document.uri,
-    vscodeRangeForNormalized(document, payload.rawSource, { from, to }),
-    descriptor.action.insert
-  );
-  await vscode.workspace.applyEdit(workspaceEdit);
+  const {from,to,expectedOldText,insert}=descriptor.action;
+  await applyVerifiedQuickFixSplice({
+    authority:payload,document,session,sessionFor,
+    edit:{from,to,expectedText:expectedOldText,newText:insert},allowInsertion:true
+  });
 };
 
 export const createNuiChoiceQuickFixProvider = (
