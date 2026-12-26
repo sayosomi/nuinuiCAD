@@ -46,6 +46,7 @@ struct IntersectionSegment {
     end: Point,
     start_distance: f64,
     end_distance: f64,
+    extension: bool,
     primitive: SegmentPrimitive,
 }
 
@@ -120,6 +121,7 @@ fn point_path_segments(points: &[Point]) -> Vec<IntersectionSegment> {
             end,
             start_distance: accumulated,
             end_distance: accumulated + length,
+            extension: false,
             primitive: SegmentPrimitive::Line,
         });
         accumulated += length;
@@ -168,6 +170,7 @@ fn push_arc_chords(
             end,
             start_distance: *accumulated,
             end_distance: *accumulated + length,
+            extension: false,
             primitive: SegmentPrimitive::Arc {
                 center,
                 radius: safe_radius,
@@ -228,6 +231,7 @@ fn push_bezier_chords(
             end,
             start_distance: *accumulated,
             end_distance: *accumulated + length,
+            extension: false,
             primitive: SegmentPrimitive::Bezier {
                 segment: segment.clone(),
                 t_start: index as f64 / CURVE_STEPS as f64,
@@ -274,6 +278,7 @@ fn offset_path_segments(line: &Value) -> Option<Vec<IntersectionSegment>> {
                         end,
                         start_distance: accumulated,
                         end_distance: accumulated + length,
+                        extension: false,
                         primitive: SegmentPrimitive::Line,
                     });
                     accumulated += length;
@@ -535,6 +540,7 @@ fn extension_segments(
             end: tangents.start,
             start_distance: -EXTENSION_LENGTH,
             end_distance: 0.0,
+            extension: true,
             primitive: SegmentPrimitive::Line,
         },
         IntersectionSegment {
@@ -545,6 +551,7 @@ fn extension_segments(
             },
             start_distance: total_distance,
             end_distance: total_distance + EXTENSION_LENGTH,
+            extension: true,
             primitive: SegmentPrimitive::Line,
         },
     ]
@@ -1365,6 +1372,195 @@ fn refine_intersection(
     Some(intersection)
 }
 
+struct EdgeOverlap<'a> {
+    start: Point,
+    end: Point,
+    first: &'a IntersectionSegment,
+    second: &'a IntersectionSegment,
+}
+
+enum EdgeStraightRelation<'a> {
+    Point(LineIntersection),
+    Overlap(EdgeOverlap<'a>),
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a.x * b.x + a.y * b.y
+}
+fn along(origin: Point, unit: Point, amount: f64) -> Point {
+    Point {
+        x: origin.x + unit.x * amount,
+        y: origin.y + unit.y * amount,
+    }
+}
+fn extension_anchor(segment: &IntersectionSegment) -> Point {
+    if segment.extension && segment.start_distance < 0.0 {
+        segment.end
+    } else {
+        segment.start
+    }
+}
+
+/// Classify edge straight portions in local length-unit coordinates instead
+/// of a raw cross product magnified by the artificial million-unit extension.
+fn edge_straight_relation<'a>(
+    a: &'a IntersectionSegment,
+    b: &'a IntersectionSegment,
+) -> Option<EdgeStraightRelation<'a>> {
+    let av = vector_between(a.start, a.end);
+    let bv = vector_between(b.start, b.end);
+    let al = av.x.hypot(av.y);
+    let bl = bv.x.hypot(bv.y);
+    if al <= EPSILON || bl <= EPSILON {
+        return None;
+    }
+    let au = Point {
+        x: av.x / al,
+        y: av.y / al,
+    };
+    let bu = Point {
+        x: bv.x / bl,
+        y: bv.y / bl,
+    };
+    let ao = extension_anchor(a);
+    let bo = extension_anchor(b);
+    let delta = vector_between(ao, bo);
+    let amin = if a.extension && a.start_distance < 0.0 {
+        -al
+    } else {
+        0.0
+    };
+    let bmin = if b.extension && b.start_distance < 0.0 {
+        -bl
+    } else {
+        0.0
+    };
+    let amax = amin + al;
+    let bmax = bmin + bl;
+    let denominator = cross(au, bu);
+    let item = |at: f64, bt: f64| {
+        let ta = at.clamp(amin, amax);
+        let tb = bt.clamp(bmin, bmax);
+        let point = along(ao, au, ta);
+        EdgeStraightRelation::Point(LineIntersection {
+            x: point.x,
+            y: point.y,
+            line1_distance: a.start_distance
+                + (a.end_distance - a.start_distance) * (ta - amin) / al,
+            line2_distance: b.start_distance
+                + (b.end_distance - b.start_distance) * (tb - bmin) / bl,
+        })
+    };
+    let on_support = |point: Point, origin: Point, unit: Point| {
+        cross(vector_between(origin, point), unit).abs() <= EPSILON
+    };
+    if denominator.abs() <= EPSILON
+        && on_support(b.start, ao, au)
+        && on_support(b.end, ao, au)
+        && on_support(a.start, bo, bu)
+        && on_support(a.end, bo, bu)
+    {
+        let b0 = dot(vector_between(ao, b.start), au);
+        let b1 = dot(vector_between(ao, b.end), au);
+        let lo = amin.max(b0.min(b1));
+        let hi = amax.min(b0.max(b1));
+        if hi < lo - EPSILON {
+            return None;
+        }
+        if hi <= lo + EPSILON {
+            let at = (lo + hi) / 2.0;
+            return Some(item(at, dot(vector_between(bo, along(ao, au, at)), bu)));
+        }
+        return Some(EdgeStraightRelation::Overlap(EdgeOverlap {
+            start: along(ao, au, lo),
+            end: along(ao, au, hi),
+            first: a,
+            second: b,
+        }));
+    }
+    if denominator == 0.0 {
+        return None;
+    }
+    let at = cross(delta, bu) / denominator;
+    let bt = cross(delta, au) / denominator;
+    if at < amin - EPSILON || at > amax + EPSILON || bt < bmin - EPSILON || bt > bmax + EPSILON {
+        return None;
+    }
+    Some(item(at, bt))
+}
+
+fn on_edge_overlap(point: Point, interval: &EdgeOverlap) -> bool {
+    let v = vector_between(interval.start, interval.end);
+    let length = v.x.hypot(v.y);
+    if length <= EPSILON {
+        return distance(point, interval.start) <= EPSILON;
+    }
+    let unit = Point {
+        x: v.x / length,
+        y: v.y / length,
+    };
+    let offset = vector_between(interval.start, point);
+    let station = dot(offset, unit);
+    cross(offset, unit).abs() <= DEDUPE_EPSILON
+        && station >= -DEDUPE_EPSILON
+        && station <= length + DEDUPE_EPSILON
+}
+
+fn connected_edge_overlaps(a: &EdgeOverlap, b: &EdgeOverlap) -> bool {
+    let Some(au) = normalize_vector(vector_between(a.start, a.end)) else {
+        return false;
+    };
+    let Some(bu) = normalize_vector(vector_between(b.start, b.end)) else {
+        return false;
+    };
+    cross(au, bu).abs() <= EPSILON
+        && (on_edge_overlap(a.start, b)
+            || on_edge_overlap(a.end, b)
+            || on_edge_overlap(b.start, a)
+            || on_edge_overlap(b.end, a))
+}
+
+/// Suppress only a connected tangent-overlap component seeded by a unique
+/// finite contact at an extension endpoint. Unrelated overlaps remain errors.
+fn admitted_edge_overlaps(finite: &[LineIntersection], overlaps: &[EdgeOverlap]) -> bool {
+    if overlaps.is_empty() {
+        return true;
+    }
+    if finite.len() != 1 {
+        return false;
+    }
+    let contact = Point {
+        x: finite[0].x,
+        y: finite[0].y,
+    };
+    let mut accepted: Vec<bool> = overlaps
+        .iter()
+        .map(|interval| {
+            let a = interval.first;
+            let b = interval.second;
+            a.extension != b.extension
+                && on_edge_overlap(contact, interval)
+                && distance(contact, extension_anchor(if a.extension { a } else { b }))
+                    <= DEDUPE_EPSILON
+        })
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (index, interval) in overlaps.iter().enumerate() {
+            if !accepted[index]
+                && overlaps.iter().enumerate().any(|(other, candidate)| {
+                    accepted[other] && connected_edge_overlaps(interval, candidate)
+                })
+            {
+                accepted[index] = true;
+                changed = true;
+            }
+        }
+    }
+    accepted.into_iter().all(|value| value)
+}
+
 fn same_point(a: &LineIntersection, b: &LineIntersection) -> bool {
     (a.x - b.x).hypot(a.y - b.y) <= DEDUPE_EPSILON
 }
@@ -1479,6 +1675,22 @@ pub(crate) fn find_line_intersections(
     line2: &Value,
     use_extensions: bool,
 ) -> Option<LineIntersectionResult> {
+    find_intersections(line1, line2, use_extensions, false)
+}
+
+pub(crate) fn find_edge_intersections(
+    line1: &Value,
+    line2: &Value,
+) -> Option<LineIntersectionResult> {
+    find_intersections(line1, line2, true, true)
+}
+
+fn find_intersections(
+    line1: &Value,
+    line2: &Value,
+    use_extensions: bool,
+    edge_endpoint_contact: bool,
+) -> Option<LineIntersectionResult> {
     let base_segments1 = path_segments_for_line(line1)?;
     let base_segments2 = path_segments_for_line(line2)?;
     let mut segments1 = base_segments1.clone();
@@ -1489,8 +1701,45 @@ pub(crate) fn find_line_intersections(
     }
 
     let mut intersections = Vec::<LineIntersection>::new();
+    let mut finite = Vec::<LineIntersection>::new();
+    let mut extended = Vec::<LineIntersection>::new();
+    let mut overlaps = Vec::<EdgeOverlap>::new();
+    let overlap_error = |intersections| {
+        Some(LineIntersectionResult{intersections,error:Some("参照線同士が重なっているため、交点を一意に決められません。重ならない線を指定してください。".to_owned())})
+    };
+    let add = |target: &mut Vec<LineIntersection>, item: LineIntersection| {
+        if !target.iter().any(|existing| same_point(existing, &item)) {
+            target.push(item);
+        }
+    };
     for segment1 in &segments1 {
         for segment2 in &segments2 {
+            let extension = segment1.extension || segment2.extension;
+            let target = if edge_endpoint_contact {
+                if extension {
+                    &mut extended
+                } else {
+                    &mut finite
+                }
+            } else {
+                &mut intersections
+            };
+            if edge_endpoint_contact
+                && matches!(segment1.primitive, SegmentPrimitive::Line)
+                && matches!(segment2.primitive, SegmentPrimitive::Line)
+            {
+                match edge_straight_relation(segment1, segment2) {
+                    Some(EdgeStraightRelation::Overlap(interval)) => {
+                        if !extension {
+                            return overlap_error(intersections);
+                        }
+                        overlaps.push(interval);
+                    }
+                    Some(EdgeStraightRelation::Point(item)) => add(target, item),
+                    None => {}
+                }
+                continue;
+            }
             let Some(intersection) = segment_intersection(segment1, segment2) else {
                 continue;
             };
@@ -1513,15 +1762,31 @@ pub(crate) fn find_line_intersections(
                 line1_distance: intersection.line1_distance,
                 line2_distance: intersection.line2_distance,
             };
-            if !intersections
-                .iter()
-                .any(|existing| same_point(existing, &item))
-            {
-                intersections.push(item);
-            }
+            add(target, item);
         }
     }
 
+    if edge_endpoint_contact {
+        if !admitted_edge_overlaps(&finite, &overlaps) {
+            return overlap_error(intersections);
+        }
+        for item in finite {
+            add(&mut intersections, item);
+        }
+        for item in extended {
+            if !overlaps.iter().any(|interval| {
+                on_edge_overlap(
+                    Point {
+                        x: item.x,
+                        y: item.y,
+                    },
+                    interval,
+                )
+            }) {
+                add(&mut intersections, item);
+            }
+        }
+    }
     intersections.sort_by(|a, b| {
         a.line1_distance
             .total_cmp(&b.line1_distance)

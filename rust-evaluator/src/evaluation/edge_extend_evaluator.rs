@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use super::endpoint_move::{is_supported_line_geometry, move_endpoint, EndpointMoveResult};
 use super::errors::{dependency_error, geometry_error};
-use super::line_intersections::find_line_intersections;
+use super::line_intersections::find_edge_intersections;
 use super::numeric_expression::evaluate_numeric_or_push;
 use super::point_anchor::{anchor_reference_element_id, point_anchor_or_error};
 use super::types::{
@@ -154,7 +154,7 @@ pub(crate) fn evaluate_edge_with_commit(
         return false;
     }
 
-    let Some(intersection_result) = find_line_intersections(&line1, &line2, true) else {
+    let Some(intersection_result) = find_edge_intersections(&line1, &line2) else {
         state
             .errors
             .push(dependency_error(state, element, &endpoint1.line_id));

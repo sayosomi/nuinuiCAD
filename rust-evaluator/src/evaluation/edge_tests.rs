@@ -617,3 +617,48 @@ fn edge_reports_geometry_errors() {
     });
     assert!(invalid_index.errors[0].message.contains("0以上の整数"));
 }
+
+fn issue2923_offset_line(a: (f64, f64), b: (f64, f64), delta: (f64, f64)) -> serde_json::Value {
+    let start = json!({"x":a.0+delta.0,"y":a.1+delta.1});
+    let end = json!({"x":b.0+delta.0,"y":b.1+delta.1});
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    json!({"kind":"offsetLine","start":start,"end":end,"length":length,"closed":false,
+        "segments":[{"kind":"line","start":start,"end":end,"length":length}]})
+}
+
+#[test]
+fn issue2923_edge_tangent_extensions_keep_a_single_finite_contact_after_translation() {
+    for delta in [
+        (0.0, 0.0),
+        (116.25155969772146, -20.0),
+        (116.35155969772146, -19.9),
+        (-199.45, 217.89),
+    ] {
+        let first = issue2923_offset_line((0.0, 0.0), (3.0, 4.0), delta);
+        let second = issue2923_offset_line((0.0, 0.0), (-3.0, -4.0), delta);
+        for (a, b) in [(&first, &second), (&second, &first)] {
+            let result = super::line_intersections::find_edge_intersections(a, b).unwrap();
+            assert!(result.error.is_none(), "{delta:?} {:?}", result.error);
+            assert_eq!(result.intersections.len(), 1);
+            let contact = result.intersections[0];
+            assert!((contact.x - delta.0).abs() < 1e-8);
+            assert!((contact.y - delta.1).abs() < 1e-8);
+            assert!(contact.line1_distance.abs() < 1e-8);
+            assert!(contact.line2_distance.abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
+fn issue2923_edge_rejects_true_overlap_and_extension_only_overlap() {
+    let first = issue2923_offset_line((0.0, 0.0), (3.0, 4.0), (0.0, 0.0));
+    for (a, b) in [((1.5, 2.0), (4.5, 6.0)), ((6.0, 8.0), (9.0, 12.0))] {
+        let second = issue2923_offset_line(a, b, (0.0, 0.0));
+        assert!(
+            super::line_intersections::find_edge_intersections(&first, &second)
+                .unwrap()
+                .error
+                .is_some()
+        );
+    }
+}

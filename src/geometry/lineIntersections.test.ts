@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ComputedArcLine, ComputedBezierCurve, ComputedJoinedPath, ComputedLine, ComputedOffsetLine, ComputedPoint, ComputedPolyline } from "../types/geometry";
-import { findLineIntersections, isSelfIntersectingClosedPath } from "./lineIntersections";
+import { findEdgeIntersections, findLineIntersections, isSelfIntersectingClosedPath } from "./lineIntersections";
 
 const point = (x: number, y: number): ComputedPoint => ({
   kind: "point",
@@ -700,5 +700,33 @@ describe("closed path self-intersection", () => {
 
   it("does not infer a closed fill from endpoint coincidence", () => {
     expect(isSelfIntersectingClosedPath(polyline([[0, 0], [10, 0], [0, 0]], false))).toBe(false);
+  });
+});
+
+describe("#2923 edge endpoint-contact and tangent extension classification",()=>{
+  const offset=(coordinates:Array<[number,number]>,dx:number,dy:number):ComputedOffsetLine=>{
+    const line=polyline(coordinates.map(([x,y])=>[x+dx,y+dy]),false);
+    return {kind:"offsetLine",elementId:"offset",name:"offset",baseLineIds:[],start:line.start,end:line.end,
+      segments:line.segments,closed:false,length:line.length,startTangentAngleDeg:null,endTangentAngleDeg:null};
+  };
+  it.each([[0,0],[116.25155969772146,-20],[116.35155969772146,-19.9],[-199.45,217.89]])("single finite contact at local origin after translation (%s,%s)",(dx,dy)=>{
+    const first=offset([[0,0],[3,4]],dx,dy);
+    const second=offset([[0,0],[-3,-4]],dx,dy);
+    for(const [a,b] of [[first,second],[second,first]]){
+      const result=findEdgeIntersections(a,b);
+      expect(result.error).toBeUndefined();
+      expect(result.intersections).toHaveLength(1);
+      expect(result.intersections[0]!.x-dx).toBeCloseTo(0,8);
+      expect(result.intersections[0]!.y-dy).toBeCloseTo(0,8);
+      expect(result.intersections[0]!.line1Distance).toBeCloseTo(0,8);
+      expect(result.intersections[0]!.line2Distance).toBeCloseTo(0,8);
+    }
+  });
+  it("does not cure true finite overlap or extension-only collinear overlap",()=>{
+    const a=offset([[0,0],[3,4]],0,0);
+    for(const coordinates of [[[1.5,2],[4.5,6]],[[6,8],[9,12]]] as Array<Array<[number,number]>>){
+      const b=offset(coordinates,0,0);
+      expect(findEdgeIntersections(a,b).error).toContain("重なって");
+    }
   });
 });

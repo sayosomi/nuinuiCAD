@@ -942,6 +942,91 @@ const refineIntersection = (
   return intersection;
 };
 
+type EdgeOverlap = { start: Point; end: Point; first: IntersectionSegment; second: IntersectionSegment };
+type EdgeStraightRelation = { kind: "point"; intersection: LineIntersection } | { kind: "overlap"; interval: EdgeOverlap } | null;
+
+const dot = (a: Point, b: Point) => a.x*b.x+a.y*b.y;
+const along = (origin: Point, unit: Point, amount: number): Point =>
+  ({x:origin.x+unit.x*amount,y:origin.y+unit.y*amount});
+const extensionAnchor = (segment: IntersectionSegment): Point =>
+  segment.extension && segment.startDistance < 0 ? segment.end : segment.start;
+
+/** Edge's straight portions use local length-unit coordinates, not the
+ * raw cross product of the million-unit artificial extension and a segment.
+ * Preserve interval provenance so a true overlap cannot become a root. */
+const edgeStraightRelation = (a: IntersectionSegment,b: IntersectionSegment): EdgeStraightRelation => {
+  const av=vectorBetween(a.start,a.end),bv=vectorBetween(b.start,b.end);
+  const al=Math.hypot(av.x,av.y),bl=Math.hypot(bv.x,bv.y);
+  if(al<=EPSILON||bl<=EPSILON)return null;
+  const au={x:av.x/al,y:av.y/al},bu={x:bv.x/bl,y:bv.y/bl};
+  const ao=extensionAnchor(a),bo=extensionAnchor(b),delta=vectorBetween(ao,bo);
+  const amin=a.extension&&a.startDistance<0?-al:0,bmin=b.extension&&b.startDistance<0?-bl:0;
+  const amax=amin+al,bmax=bmin+bl;
+  const denominator=cross(au,bu);
+  const item=(at:number,bt:number):EdgeStraightRelation=>{
+    const ta=Math.min(amax,Math.max(amin,at)),tb=Math.min(bmax,Math.max(bmin,bt));
+    const point=along(ao,au,ta);
+    return {kind:"point",intersection:{...point,
+      line1Distance:a.startDistance+(a.endDistance-a.startDistance)*(ta-amin)/al,
+      line2Distance:b.startDistance+(b.endDistance-b.startDistance)*(tb-bmin)/bl}};
+  };
+  const onSupport=(point:Point,origin:Point,unit:Point)=>Math.abs(cross(vectorBetween(origin,point),unit))<=EPSILON;
+  if(Math.abs(denominator)<=EPSILON&&onSupport(b.start,ao,au)&&onSupport(b.end,ao,au)&&
+      onSupport(a.start,bo,bu)&&onSupport(a.end,bo,bu)){
+    const b0=dot(vectorBetween(ao,b.start),au),b1=dot(vectorBetween(ao,b.end),au);
+    const lo=Math.max(amin,Math.min(b0,b1)),hi=Math.min(amax,Math.max(b0,b1));
+    if(hi<lo-EPSILON)return null;
+    if(hi<=lo+EPSILON){
+      const at=(lo+hi)/2;
+      return item(at,dot(vectorBetween(bo,along(ao,au,at)),bu));
+    }
+    return {kind:"overlap",interval:{start:along(ao,au,lo),end:along(ao,au,hi),first:a,second:b}};
+  }
+  if(denominator===0)return null;
+  const at=cross(delta,bu)/denominator,bt=cross(delta,au)/denominator;
+  if(at<amin-EPSILON||at>amax+EPSILON||bt<bmin-EPSILON||bt>bmax+EPSILON)return null;
+  return item(at,bt);
+};
+
+const onEdgeOverlap = (point: Point,interval: EdgeOverlap):boolean=>{
+  const v=vectorBetween(interval.start,interval.end),length=Math.hypot(v.x,v.y);
+  if(length<=EPSILON)return distance(point,interval.start)<=EPSILON;
+  const unit={x:v.x/length,y:v.y/length},offset=vectorBetween(interval.start,point);
+  const station=dot(offset,unit);
+  return Math.abs(cross(offset,unit))<=DEDUPE_EPSILON&&station>=-DEDUPE_EPSILON&&station<=length+DEDUPE_EPSILON;
+};
+
+const connectedEdgeOverlaps=(a:EdgeOverlap,b:EdgeOverlap):boolean=>{
+  const au=normalizeVector(vectorBetween(a.start,a.end)),bu=normalizeVector(vectorBetween(b.start,b.end));
+  return !!au&&!!bu&&Math.abs(cross(au,bu))<=EPSILON&&
+    (onEdgeOverlap(a.start,b)||onEdgeOverlap(a.end,b)||onEdgeOverlap(b.start,a)||onEdgeOverlap(b.end,a));
+};
+
+/** Suppression requires a uniquely proven finite contact and precisely the
+ * tangent-overlap component seeded at that contact. Unrelated overlaps,
+ * including extension-only overlaps without finite contact, remain errors. */
+const admittedEdgeOverlaps=(finite:readonly LineIntersection[],overlaps:readonly EdgeOverlap[]):boolean=>{
+  if(!overlaps.length)return true;
+  if(finite.length!==1)return false;
+  const contact=finite[0]!;
+  const accepted=new Set(overlaps.filter(interval=>{
+    const {first,second}=interval;
+    if(first.extension===second.extension)return false;
+    const anchor=extensionAnchor(first.extension?first:second);
+    return onEdgeOverlap(contact,interval)&&distance(contact,anchor)<=DEDUPE_EPSILON;
+  }));
+  let changed=true;
+  while(changed){
+    changed=false;
+    for(const interval of overlaps){
+      if(!accepted.has(interval)&&[...accepted].some(other=>connectedEdgeOverlaps(interval,other))){
+        accepted.add(interval);changed=true;
+      }
+    }
+  }
+  return accepted.size===overlaps.length;
+};
+
 const samePoint = (a: LineIntersection, b: LineIntersection) =>
   Math.hypot(a.x - b.x, a.y - b.y) <= DEDUPE_EPSILON;
 
@@ -1010,7 +1095,7 @@ const closedSegmentsIntersect = (segments: IntersectionSegment[]): boolean => {
 export const findLineIntersections = (
   line1: LineLikeGeometryInput,
   line2: LineLikeGeometryInput,
-  options: { useExtensions: boolean }
+  options: { useExtensions: boolean; edgeEndpointContact?: boolean }
 ): LineIntersectionResult => {
   const baseSegments1 = pathSegmentsForLine(line1);
   const baseSegments2 = pathSegmentsForLine(line2);
@@ -1021,9 +1106,26 @@ export const findLineIntersections = (
     ? [...baseSegments2, ...extensionSegments(baseSegments2, line2)]
     : baseSegments2;
   const intersections: LineIntersection[] = [];
+  const finite:LineIntersection[]=[];
+  const extended:LineIntersection[]=[];
+  const overlaps:EdgeOverlap[]=[];
+  const overlapError=():LineIntersectionResult=>({intersections,error:"参照線同士が重なっているため、交点を一意に決められません。重ならない線を指定してください。"});
+  const add=(list:LineIntersection[],item:LineIntersection)=>{
+    if(!list.some(existing=>samePoint(existing,item)))list.push(item);
+  };
 
   for (const segment1 of segments1) {
     for (const segment2 of segments2) {
+      const extension=segment1.extension||segment2.extension;
+      const target=options.edgeEndpointContact?(extension?extended:finite):intersections;
+      if(options.edgeEndpointContact&&segment1.primitive.kind==="line"&&segment2.primitive.kind==="line"){
+        const relation=edgeStraightRelation(segment1,segment2);
+        if(relation?.kind==="overlap"){
+          if(!extension)return overlapError();
+          overlaps.push(relation.interval);
+        }else if(relation?.kind==="point")add(target,relation.intersection);
+        continue;
+      }
       const roughIntersection = segmentIntersection(segment1, segment2);
       if (!roughIntersection) continue;
       const intersection = refineIntersection(segment1, segment2, roughIntersection);
@@ -1040,12 +1142,15 @@ export const findLineIntersections = (
         line1Distance: intersection.line1Distance,
         line2Distance: intersection.line2Distance
       };
-      if (!intersections.some((existing) => samePoint(existing, item))) {
-        intersections.push(item);
-      }
+      add(target,item);
     }
   }
 
+  if(options.edgeEndpointContact){
+    if(!admittedEdgeOverlaps(finite,overlaps))return overlapError();
+    for(const item of finite)add(intersections,item);
+    for(const item of extended)if(!overlaps.some(interval=>onEdgeOverlap(item,interval)))add(intersections,item);
+  }
   intersections.sort(
     (a, b) =>
       a.line1Distance - b.line1Distance ||
@@ -1056,3 +1161,8 @@ export const findLineIntersections = (
 
   return { intersections };
 };
+
+/** Endpoint-mutating edge has a finite-contact contract distinct from
+ * intersection and cornerRadius. They retain their current semantics. */
+export const findEdgeIntersections=(a:LineLikeGeometryInput,b:LineLikeGeometryInput):LineIntersectionResult=>
+  findLineIntersections(a,b,{useExtensions:true,edgeEndpointContact:true});
