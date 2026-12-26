@@ -7625,7 +7625,7 @@ const compileDslDocumentCore = (
     ...dependencyCycleDiagnostics(typedDependencyGraph?.cycles??[])
   ].map(withDiagnosticPresentation);
   // Same missing-attribute-value carve-out as the earlier fatal gate above.
-  if (diagnosticGraphRoot || finalDiagnostics.some((item) => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE && !item.isolatedExtractPart)) {
+  if (finalDiagnostics.some((item) => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE && !item.isolatedExtractPart)) {
     return {
       document: null,
       ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
@@ -7659,7 +7659,7 @@ const compileDslDocumentCore = (
       ...(typedDependencyGraph ? { typedDependencyGraph } : {}),
       ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {}),
       ...(sourceSemanticCompilation && !moduleSemanticCompilation ? { sourceSemanticAnalysis: sourceSemanticCompilation } : {}),
-      ...(diagnosticGraphRoot ? {moduleSemanticAnalysis:diagnosticGraphRoot.moduleSemanticAnalysis,moduleRuntimeContext:bindingGraphContext} : moduleSemanticCompilation ? { moduleSemanticAnalysis: moduleSemanticCompilation } : {}),
+      ...(moduleSemanticCompilation ? { moduleSemanticAnalysis: moduleSemanticCompilation } : {}),
       // Retain the exact graph for qualified saved diagnostics and for
       // selector completion. This does not publish a compiled document.
       ...(moduleRuntimeContext?.valid && finalDiagnostics.some(item =>
