@@ -70,6 +70,9 @@ import {
   createDocumentLinearScalarBindingResolver,
   createDocumentScalarBindingResolver,
   geometryCollectionLengthForNode,
+  geometryCollectionMatchSelection,
+  selectedGeometryCollectionBindings,
+  withGeometryCollectionMatchBindings,
   resolveGeometryCollectionMemberForNode,
   resolveDocumentGeometryProperty,
   resolveDependentStylePaint,
@@ -1279,7 +1282,7 @@ export const evaluateElements = (
       try { return resolve(target, index, sourceOrder, lookupBinding); }
       catch (error) {
         if (error instanceof GeometryMaterializationDemand) {
-          throw new GeometryMaterializationDemand(error.target, error.sourceOrder, lookupBinding);
+          throw new GeometryMaterializationDemand(error.target, error.sourceOrder, error.lookupBinding ?? lookupBinding);
         }
         throw error;
       }
@@ -1379,7 +1382,7 @@ export const evaluateElements = (
     lookupBinding?: (bindingId: BindingId) => ScalarEvaluation
   ): Extract<GeometryInputTarget, { kind: "geometryValue" }> => {
     const previousFrameLookup = activeGeometryValueBindingLookup;
-    activeGeometryValueBindingLookup = lookupBinding ?? previousFrameLookup;
+    activeGeometryValueBindingLookup = withGeometryCollectionMatchBindings(lookupBinding ?? previousFrameLookup ?? geometryValueBindingLookup(), selectedGeometryCollectionBindings(target));
     try {
       const entry: import("@nuinuicad/nui-language").GeometryValueProgramEntry = {
         sourceStatementId: target.occurrence.sourceStatementId,
@@ -1469,7 +1472,7 @@ export const evaluateElements = (
           ? materializeCollectionNode(sourceNode, new Set([...seen, node.collectionValueId]))
           : null;
       }
-      if (node.kind === "geometryValueMap") {
+      {
         const collectionResolvers = {
           resolveSourceCollectionNode: (valueId: string) => geometryCollectionNodesByValueId.get(valueId),
           materializeGeometryValueMap: (target: Extract<GeometryInputTarget, { kind: "geometryValueMap" }>) => {
@@ -1494,29 +1497,6 @@ export const evaluateElements = (
         }
         return members;
       }
-      if (node.kind === "if") {
-        const environment = scalarEnvironmentFor(node.sourceOrder);
-        const condition = evaluateTypedExpression(node.condition, environment);
-        if (condition.status !== "ok" || condition.value.kind !== "boolean") return null;
-        return materializeCollectionNode(condition.value.value ? node.thenBranch : node.elseBranch, seen);
-      }
-      if (node.kind === "coalesce") {
-        const left = materializeCollectionNode(node.leftBranch, seen);
-        if (left) return left;
-        if (collectionRangeIssue !== undefined) return null;
-        const leftLength = geometryCollectionLengthForNode(node.leftBranch, scalarEnvironmentFor,
-          valueId => geometryCollectionNodesByValueId.get(valueId), seen, code => { collectionRangeIssue = code; });
-        if (collectionRangeIssue !== undefined || leftLength !== undefined) return null;
-        return materializeCollectionNode(node.rightBranch, seen);
-      }
-      const scrutinee = evaluateTypedExpression(node.scrutinee, scalarEnvironmentFor(node.sourceOrder));
-      if (scrutinee.status !== "ok") return null;
-      const label = scrutinee.type.kind === "optional"
-        ? scrutinee.value.kind === "none" ? "none" : "some"
-        : scrutinee.value.kind === "choice" ? scrutinee.value.value : undefined;
-      if (label === undefined) return null;
-      const arm = node.arms.find((candidate) => candidate.label === label);
-      return arm ? materializeCollectionNode(arm.value, seen) : null;
     };
     const materialize = (target: GeometryInputTarget, parameterKey?: string): GeometryInputTarget | null => {
       if (target.kind === "capturedUnavailable") {
@@ -1537,7 +1517,7 @@ export const evaluateElements = (
           // consuming statement with that iteration's binding snapshot.
           computedGeometryValues.delete(key);
           const previousLookup = activeGeometryValueBindingLookup;
-          activeGeometryValueBindingLookup = lookupBinding;
+          activeGeometryValueBindingLookup = withGeometryCollectionMatchBindings(lookupBinding, selectedGeometryCollectionBindings(target));
           try { evaluateGeometryValueEntry(entry, sourceOrder, true); }
           finally { activeGeometryValueBindingLookup = previousLookup; }
         }
@@ -3310,6 +3290,11 @@ export const evaluateElements = (
                 }
               }
             );
+            if (target?.kind === "geometryValue" && selectedGeometryCollectionBindings(target)?.size) {
+              const selected = geometryInputMaterializer(null, sourceOrder, lookupBinding).materialize(target);
+              return selected?.kind === "geometryValue" && computedGeometryValues.has(geometryValueOccurrenceKey(selected.occurrence))
+                ? selected : undefined;
+            }
             if (target?.kind !== "geometryValueMap") return target;
             const materialized = materializeGeometryValueMapTarget(target, sourceOrder, false, lookupBinding);
             return computedGeometryValues.has(geometryValueOccurrenceKey(materialized.occurrence))
@@ -3569,6 +3554,7 @@ export const evaluateElements = (
         lookupBinding: (bindingId: BindingId) => ScalarEvaluation,
         seen: ReadonlySet<string> = new Set()
       ): typeof target | undefined => {
+        lookupBinding = withGeometryCollectionMatchBindings(lookupBinding,selectedGeometryCollectionBindings(target));
         if (target.kind === "drawable") {
           const exact = activeForGroupElementIdMap.get(target.elementId);
           if (exact) return { ...target, elementId: exact };
@@ -3688,13 +3674,9 @@ export const evaluateElements = (
           return captureGeometryCollectionNode(condition.value.value ? node.thenBranch : node.elseBranch, nodes, runtimeGeneration, lookupBinding, seen);
         }
         if (node.kind === "match") {
-          const scrutinee = evaluateTypedExpression(node.scrutinee, { lookupBinding });
-          if (scrutinee.status !== "ok") return undefined;
-          const label = scrutinee.type.kind === "optional"
-            ? scrutinee.value.kind === "none" ? "none" : "some"
-            : scrutinee.value.kind === "choice" ? scrutinee.value.value : undefined;
-          const arm = node.arms.find(candidate => candidate.label === label);
-          return arm ? captureGeometryCollectionNode(arm.value, nodes, runtimeGeneration, lookupBinding, seen) : undefined;
+          const selected = geometryCollectionMatchSelection(node,evaluateTypedExpression(node.scrutinee,{lookupBinding}));
+          return selected ? captureGeometryCollectionNode(selected.arm.value,nodes,runtimeGeneration,
+            withGeometryCollectionMatchBindings(lookupBinding,selected.bindings),seen) : undefined;
         }
         if (node.kind === "coalesce") {
           const leftBranch = captureGeometryCollectionNode(node.leftBranch, nodes, runtimeGeneration, lookupBinding, seen);

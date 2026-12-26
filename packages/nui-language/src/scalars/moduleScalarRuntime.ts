@@ -5694,8 +5694,10 @@ export const compileModuleScalarRuntime = ({
         const arms: { label: string; valueId: string; binderId?: string }[] = [];
         for (const arm of value.arms) {
           const armValueId = `${valueId}:arm:${arm.label}`;
-          appendConditional(arm.value, armValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition, capturedMatchBinderIds);
-          arms.push({ label: arm.label, valueId: armValueId, binderId: optionalMatchProjectionBinderId(value.span, arm) });
+          const binderId = optionalMatchProjectionBinderId(value.span, arm);
+          const armCaptures = binderId ? new Map([...capturedMatchBinderIds, [binderId, moduleCollectionBinderIdFor(context.path, binderId)]]) : capturedMatchBinderIds;
+          appendConditional(arm.value, armValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition, armCaptures);
+          arms.push({ label: arm.label, valueId: armValueId, binderId });
         }
         if (!value.scrutinee) return;
         const loweredScrutinee = lowerExpression(
@@ -6217,8 +6219,10 @@ export const compileModuleScalarRuntime = ({
       if (value.kind === "match") {
         const arms = value.arms.map((arm) => {
           const armValueId = `${valueId}:arm:${arm.label}`;
-          appendRootConditional(arm.value, armValueId, sourceOrder, capturedMatchBinderIds);
-          return { label: arm.label, valueId: armValueId, binderId: optionalMatchProjectionBinderId(value.span, arm) };
+          const binderId = optionalMatchProjectionBinderId(value.span, arm);
+          const armCaptures = binderId ? new Map([...capturedMatchBinderIds, [binderId, binderId]]) : capturedMatchBinderIds;
+          appendRootConditional(arm.value, armValueId, sourceOrder, armCaptures);
+          return { label: arm.label, valueId: armValueId, binderId };
         });
         if (!value.scrutinee) return;
         const scrutinee = lowerExpression(
@@ -8306,7 +8310,8 @@ export const compileModuleScalarRuntime = ({
   }
 
   const lowerCollectionNode = (
-    node: RuntimeGeometryCollectionNode
+    node: RuntimeGeometryCollectionNode,
+    captures: ReadonlyMap<BindingId, BindingId> = new Map()
   ): GeometryInputCollectionNode | null => {
     if (node.kind === "none") return { kind: "none" };
     if (node.kind === "carryReference") return {
@@ -8345,7 +8350,7 @@ export const compileModuleScalarRuntime = ({
         backingTarget: null
       };
       const executionPosition = executionPositionForValue(node.instancePath, node.executionPosition);
-      const program = lowerGeometryValueExpression(programValue, node.body, context, executionPosition);
+      const program = lowerGeometryValueExpression(programValue, node.body, context, executionPosition, captures);
       if (!program) return null;
       return {
         kind: "geometryValueMap",
@@ -8366,12 +8371,12 @@ export const compileModuleScalarRuntime = ({
     }
     if (node.kind === "if") {
       const sourceContext = node.sourcePath.length > 0 ? contextsByKey.get(pathKey(node.sourcePath)) : undefined;
-      const thenBranch = lowerCollectionNode(node.thenBranch);
-      const elseBranch = lowerCollectionNode(node.elseBranch);
+      const thenBranch = lowerCollectionNode(node.thenBranch, captures);
+      const elseBranch = lowerCollectionNode(node.elseBranch, captures);
       return thenBranch && elseBranch
         ? {
             kind: "if",
-            condition: lowerCollectionScalar(node.condition, sourceContext),
+            condition: lowerCollectionScalar(node.condition, sourceContext, captures),
             sourceOrder: executionPositionForValue(node.sourcePath, node.sourceOrder),
             thenBranch,
             elseBranch
@@ -8379,26 +8384,31 @@ export const compileModuleScalarRuntime = ({
         : null;
     }
     if (node.kind === "coalesce") {
-      const leftBranch = lowerCollectionNode(node.leftBranch);
-      const rightBranch = lowerCollectionNode(node.rightBranch);
+      const leftBranch = lowerCollectionNode(node.leftBranch, captures);
+      const rightBranch = lowerCollectionNode(node.rightBranch, captures);
       return leftBranch && rightBranch
         ? { kind: "coalesce", leftBranch, rightBranch }
         : null;
     }
     const sourceContext = node.sourcePath.length > 0 ? contextsByKey.get(pathKey(node.sourcePath)) : undefined;
+    const lowerScrutinee = lowerCollectionScalar(node.scrutinee, sourceContext, captures);
+    const binderType = optionalCollectionMatchBinderType(lowerScrutinee);
     const arms = node.arms.map((arm) => {
-      const value = lowerCollectionNode(arm.value);
-      return value ? { label: arm.label, value } : null;
+      const binderId = arm.binderId && binderType?.kind === "scalar"
+        ? sourceContext ? moduleCollectionBinderIdFor(sourceContext.path, arm.binderId) : arm.binderId : undefined;
+      const armCaptures = binderId && arm.binderId ? new Map([...captures, [arm.binderId, binderId]]) : captures;
+      const value = lowerCollectionNode(arm.value, armCaptures);
+      return value ? { label: arm.label, ...(binderId ? { binderId } : {}), value } : null;
     });
     return arms.every((arm) => arm !== null)
       ? {
           kind: "match",
           scrutinee: remapTypedExpressionCollectionValueIds(
-            optionalCollectionMatchPresenceProjection(lowerCollectionScalar(node.scrutinee, sourceContext)),
+            optionalCollectionMatchPresenceProjection(lowerScrutinee),
             (id) => collectionValueIdFor(id, sourceContext ?? null)
           ),
           sourceOrder: executionPositionForValue(node.sourcePath, node.sourceOrder),
-          arms: arms as { label: string; value: GeometryInputCollectionNode }[]
+          arms: arms as { label: string; binderId?: string; value: GeometryInputCollectionNode }[]
         }
       : null;
   };
@@ -9292,6 +9302,8 @@ export const compileModuleScalarRuntime = ({
     captures: ReadonlyMap<BindingId, BindingId> = new Map()
   ): GeometryValueProgramNode | undefined => {
     const path = context?.path ?? [];
+    const collectionCaptures = value.inlineCollectionCapturedBindings?.map(id => [id, context ? moduleCollectionBinderIdFor(path, id) : id] as const) ?? [];
+    if (collectionCaptures.length) captures = new Map([...captures, ...collectionCaptures]);
     const executionPosition = runtimeEventPositionForValue(path, value.statementIndex);
     if (value.valueExpression) {
       const inlineCaptures=value.inlineMatchCapturedBindings?.map(id=>[id,value.inlineMatchCaptureGeometryOwner
@@ -9569,7 +9581,8 @@ export const compileModuleScalarRuntime = ({
       occurrence: { sourceStatementId: value.statementId, instancePath: [...path] },
       sourceExecutionPosition: executionPosition,
       executionPosition,
-      construction
+      construction,
+      ...(collectionCaptures.length ? {lazy:true as const} : {})
     });
     return construction;
   };

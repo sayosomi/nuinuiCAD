@@ -55,7 +55,7 @@ export type RuntimeGeometryCollectionNode =
       executionPosition: number;
     }
   | { kind: "if"; condition: ModuleScalarExpressionSemantic; sourceOrder: number; sourcePath: readonly string[]; thenBranch: RuntimeGeometryCollectionNode; elseBranch: RuntimeGeometryCollectionNode }
-  | { kind: "match"; scrutinee: ModuleScalarExpressionSemantic; sourceOrder: number; sourcePath: readonly string[]; arms: readonly { label: string; value: RuntimeGeometryCollectionNode }[] }
+  | { kind: "match"; scrutinee: ModuleScalarExpressionSemantic; sourceOrder: number; sourcePath: readonly string[]; arms: readonly { label: string; binderId?: string; value: RuntimeGeometryCollectionNode }[] }
   | { kind: "coalesce"; leftBranch: RuntimeGeometryCollectionNode; rightBranch: RuntimeGeometryCollectionNode };
 
 export type GeometryValueMapPendingTarget = {

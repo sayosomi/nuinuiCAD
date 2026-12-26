@@ -2006,6 +2006,14 @@ fn geometry_type_name(geometry_type: &super::super::types::GeometryInterfaceType
     .to_owned()
 }
 
+pub(crate) fn capture_selected_geometry_collection_target(
+    target: &GeometryInputTarget,
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+) -> Option<GeometryInputTarget> {
+    capture_geometry_collection_target(target, state, resolver, &mut HashSet::new())
+}
+
 fn capture_geometry_collection_target(
     target: &GeometryInputTarget,
     state: &EvaluationState,
@@ -2148,7 +2156,7 @@ fn capture_geometry_collection_target(
     if !index.is_finite() || index < 0.0 || index.fract() != 0.0 {
         return None;
     }
-    let selected =
+    let (selected, bindings) =
         crate::evaluation::line_geometry_input::resolve_geometry_collection_endpoint_member(
             state,
             resolver,
@@ -2157,7 +2165,11 @@ fn capture_geometry_collection_target(
             None,
         )
         .ok()?;
-    let captured = capture_geometry_collection_target(&selected, state, resolver, seen);
+    let captured = crate::evaluation::scalar_expression_runtime::with_collection_lexical_bindings(
+        state,
+        &bindings,
+        || capture_geometry_collection_target(&selected, state, resolver, seen),
+    );
     seen.remove(occurrence);
     captured
 }
@@ -2342,25 +2354,33 @@ fn capture_geometry_collection_node(
             scrutinee,
             source_order,
             arms,
+            scalar_binder_id,
         } => {
-            let label =
-                crate::evaluation::line_geometry_input::geometry_collection_match_arm_label(
+            let (label, bindings) =
+                crate::evaluation::line_geometry_input::geometry_collection_match_selection(
                     evaluate_document_typed_expression(
                         scrutinee,
                         resolver,
                         state,
                         Some(*source_order),
                     ),
+                    scalar_binder_id.as_deref(),
                 )
                 .ok()?;
             let (_, branch) = arms.iter().find(|(candidate, _)| candidate == &label)?;
-            capture_geometry_collection_node(
-                branch,
-                nodes,
-                runtime_generation,
-                seen_value_ids,
+            crate::evaluation::scalar_expression_runtime::with_collection_lexical_bindings(
                 state,
-                resolver,
+                &bindings,
+                || {
+                    capture_geometry_collection_node(
+                        branch,
+                        nodes,
+                        runtime_generation,
+                        seen_value_ids,
+                        state,
+                        resolver,
+                    )
+                },
             )
         }
         GeometryInputCollectionNode::Coalesce {

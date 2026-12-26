@@ -1,0 +1,86 @@
+import {afterAll,beforeAll,describe,expect,inject,it} from "vitest";
+import {fixtureFromSource,optionsFor,createRustStdioParityClient} from "./evaluationParitySupport";
+import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
+import {compileDslDocument,createModuleRuntimeContext} from "@nuinuicad/nui-language";
+import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost} from "@nuinuicad/nui-language/workspace";
+import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
+import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
+const source=(scope:"Root"|"Example"|"Module",lines:readonly string[])=>["nui 1",...(scope==="Root"?lines:[scope==="Example"?"example {":"module Scan(){",...lines,"}",...(scope==="Module"?["instance One=Scan()"]:[])])].join("\n");
+describe("#3160 geometry collection lexical match frame",()=>{
+ let rust:ReturnType<typeof createRustStdioParityClient>;
+ beforeAll(()=>{const bin=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof bin!=="string")throw Error("missing rust");rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:bin});},120000);
+ afterAll(()=>rust?.dispose());
+ for(const scope of ["Root","Example","Module"] as const){
+  for(const variant of ["direct","map","length","nested"] as const)it(scope+" "+variant,async()=>{
+   const local=variant==="nested"
+     ?"const local:point[]=match selector {none=>[(5,2),(8,3)] some N=>if(N>0){[(N+3,2)]}else{[(99,2),(100,2)]}}"
+     :"const local:point[]=match selector {none=>[(5,2),(8,3)] some N=>[(N+3,2)]}";
+   const f=fixtureFromSource(source(scope,["const N:number=90","for i in range(min:0,max:1,step:1){","const selector:number?=if(i==0){1}",local,
+      ...(variant==="map"?["const mapped:point[]=for p in local {coordinate(x:p#x+1,y:p#y)}"]:[]),
+      variant==="length"?"point Marker=coordinate(x:local.length,y:2)":`point Marker=coordinate(x:${variant==="map"?"mapped":"local"}[0]#x,y:2)`,"}"]),true,true),opts=optionsFor(f);
+   const expected=variant==="map"?[[5,2],[6,2]]:variant==="length"?[[1,2],[2,2]]:[[4,2],[5,2]];
+   for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+    expect(payload.errors).toEqual([]);
+    expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual(expected);
+   }
+  });
+ }
+ for(const scope of ["Root","Example","Module"] as const) {
+  for(const [label,lines,expected] of [
+   ["minimal",["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2)]}","point Marker=coordinate(x:L[0]#x,y:2)"],[[4,2]]],
+   ["nested shadow",["const A:number?=2","const B:number?=7","const N:number=90","const L:point[]=match A {none=>[(0,2)] some N=>if(N>0){match B {none=>[(N,2)] some N=>[(N,2)]}}else{[(1/0,2)]}}","point Marker=coordinate(x:L[0]#x,y:2)"],[[7,2]]],
+   ["two local names",["const A:number?=2","const B:number?=7","const L:point[]=match A {none=>[(0,2)] some N=>match B {none=>[(0,2)] some M=>[(N+M,2)]}}","point Marker=coordinate(x:L[0]#x,y:2)"],[[9,2]]],
+   ["none excludes failed some",["const K:number?=none","const L:point[]=match K {none=>[(5,2)] some N=>[(N/0,2)]}","point Marker=coordinate(x:L[0]#x,y:2)"],[[5,2]]],
+   ["two maps",["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2)]}","const M:point[]=for p in L {coordinate(x:p#x+1,y:p#y)}","const O:point[]=for p in M {coordinate(x:p#x+2,y:p#y)}","point Marker=coordinate(x:O[0]#x,y:2)"],[[7,2]]],
+   ["statement for",["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2),(N+4,2)]}","for p in L {","point Marker=coordinate(x:p#x,y:2)","}"],[[4,2],[5,2]]],
+   ["carry",["const seed:point[]=[(99,0)]","for i in range(min:0,max:1,step:1) carry a:point[]=seed carry b:point[]=seed {","const K:number?=i+1","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2)]}","point Marker=coordinate(x:L[0]#x,y:2)","next a=L","next b=a","}","line Final=segment(start:a[0],end:b[0])"],[[4,2],[5,2]]],
+  ] as const)it(scope+" "+label,async()=>{
+    const f=fixtureFromSource(source(scope,lines),true,true),opts=optionsFor(f);
+    for(const [i,payload] of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)].entries()){
+      expect.soft(payload.errors,i?"Rust":"TS").toEqual([]);
+      expect.soft(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[]),i?"Rust":"TS").toEqual(expected);
+      if(label==="carry")expect.soft(payload.computedGeometry.find(g=>g.kind==="line"&&g.name==="Final"),i?"Rust":"TS").toMatchObject({start:{x:5,y:2},end:{x:4,y:2}});
+    }
+  });
+  it(scope+" lexical binder does not escape or accept wrong types",()=>{
+    expect(()=>fixtureFromSource(source(scope,["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(N,2)]}","point Marker=coordinate(x:N,y:2)"]),true,true)).toThrow();
+    expect(()=>fixtureFromSource(source(scope,["const K:string?=\"x\"","const L:point[]=match K {none=>[(5,2)] some N=>[(N,2)]}","point Marker=coordinate(x:L[0]#x,y:2)"]),true,true)).toThrow();
+  });
+ }
+ it("saved Module optional parameter and distinct instance lexical scopes",async()=>{
+  const library=["nui 1","export module Scan(K:number?){","const N:number=90","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2)]}","point Marker=coordinate(x:L[0]#x,y:2)","}"].join("\n");
+  const rootText=["nui 1",'import "./provider.nui" as lib',"instance One=lib::Scan(K:1)","instance Two=lib::Scan(K:7)","instance Three=lib::Scan(K:none)"].join("\n");
+  const root={kind:"root-current" as const,sourceRevision:1,normalizedSource:rootText,documentId:documentIdFromHost("file:///3160/root.nui")};
+  const graph=await buildMultiDocumentImportGraph({root,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async(_importer,request)=>request==="./provider.nui"?{status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///3160/provider.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("3160-provider"),normalizedSource:library}}:{status:"failed",reason:"missing"}}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  expect(context.valid).toBe(true);
+  const compiled=compileDslDocument(rootText,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:1,moduleRuntimeContext:context,namespaceTransition:true,stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("expected valid source");
+  const elements=compiled.document.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+    expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual([[4,2],[10,2],[5,2]]);
+  }
+ });
+
+ it("Rust rejects malformed collection match binder metadata",async()=>{
+  const f=fixtureFromSource(source("Root",["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2)]}","point Marker=coordinate(x:L[0]#x,y:2)"]),true,true),opts=optionsFor(f);
+  const nodes=opts.geometryCollectionNodesByValueId!;
+  const row=[...nodes].find(([,node])=>node.kind==="match");
+  expect(row).toBeDefined();
+  const [id,node]=row!;
+  if(node.kind!=="match")throw Error("expected match");
+  const binder=node.arms.find(arm=>arm.label==="some")?.binderId;expect(binder).toBeTruthy();
+  const invalid=[
+    {...node,arms:node.arms.map(arm=>arm.label==="none"?{...arm,binderId:binder}:arm)},
+    {...node,arms:node.arms.map(arm=>arm.label==="some"?{...arm,binderId:""}:arm)},
+    {...node,scrutinee:{kind:"numberLiteral",value:1,type:{kind:"number"},span:{start:0,end:1}}}
+  ];
+  for(const candidate of invalid){
+    const mutated=new Map(nodes);mutated.set(id,candidate as typeof node);
+    await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:mutated})).rejects.toThrow(/geometry.*(?:binderId|collection)|binderId/i);
+  }
+ });
+
+});

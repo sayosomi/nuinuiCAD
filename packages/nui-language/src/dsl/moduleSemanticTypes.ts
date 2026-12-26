@@ -974,6 +974,8 @@ export type ModuleGeometryValueSemantic = {
   inlinePointOffset?: true;
   /** A typed, non-drawable coordinate supplied as a collection member. */
   inlineCollectionCoordinate?: true;
+  /** Local scalar match bindings captured by a selected collection member. */
+  inlineCollectionCapturedBindings?: readonly string[];
   /** A compiler-owned optional expression read by a match, never a drawable. */
   inlineMatchScrutinee?: true;
   inlineMatchCapturedBindings?:readonly string[];

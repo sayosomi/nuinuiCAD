@@ -511,28 +511,24 @@ fn geometry_collection_length_for_node(
             scrutinee,
             source_order,
             arms,
+            scalar_binder_id,
         } => {
             let evaluation =
                 evaluate_document_typed_expression(scrutinee, resolver, state, Some(*source_order));
-            let label = match evaluation {
-                ScalarEvaluation::Ok {
-                    r#type: ScalarType::Choice { .. },
-                    value: ScalarValue::Choice { value, .. },
-                } => value,
-                ScalarEvaluation::Ok {
-                    r#type: ScalarType::Optional { .. },
-                    value: ScalarValue::None,
-                } => "none".to_owned(),
-                ScalarEvaluation::Ok {
-                    r#type: ScalarType::Optional { .. },
-                    ..
-                } => "some".to_owned(),
-                _ => return GeometryCollectionLengthLookup::Unavailable,
+            let Ok((label, bindings)) =
+                super::line_geometry_input::geometry_collection_match_selection(
+                    evaluation,
+                    scalar_binder_id.as_deref(),
+                )
+            else {
+                return GeometryCollectionLengthLookup::Unavailable;
             };
             arms.iter()
                 .find(|(arm_label, _)| arm_label == &label)
                 .map(|(_, branch)| {
-                    geometry_collection_length_for_node(branch, resolver, state, seen)
+                    with_collection_lexical_bindings(state, &bindings, || {
+                        geometry_collection_length_for_node(branch, resolver, state, seen)
+                    })
                 })
                 .unwrap_or(GeometryCollectionLengthLookup::Unavailable)
         }
@@ -621,7 +617,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
     {
         return Err(GeometryBuiltinRuntimeError::CollectionIndexInvalid);
     }
-    let member = resolve_geometry_collection_endpoint_member(
+    let (member, selected_match_bindings) = resolve_geometry_collection_endpoint_member(
         state,
         resolver,
         collection_value_id,
@@ -680,7 +676,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
                             .map_err(GeometryBuiltinRuntimeError::EvaluationIssue)?,
                     ),
                     source_order: current_source_order.unwrap_or(*target_source_order),
-                    captured_bindings: Vec::new(),
+                    captured_bindings: selected_match_bindings.clone(),
                 },
             ));
         }
@@ -701,7 +697,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
                             .map_err(GeometryBuiltinRuntimeError::EvaluationIssue)?,
                     ),
                     source_order: current_source_order.unwrap_or(*target_source_order),
-                    captured_bindings: Vec::new(),
+                    captured_bindings: selected_match_bindings.clone(),
                 },
             ));
         }
@@ -1609,7 +1605,12 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         self.resolver.defer_geometry_materialization(demand);
     }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
-        if let Some(value) = self.state.geometry_match_scalar_bindings.get(binding_id) {
+        if let Some(value) = self
+            .state
+            .geometry_match_scalar_bindings
+            .borrow()
+            .get(binding_id)
+        {
             return value.clone();
         }
         self.state.actual_reads.read("binding", binding_id);
@@ -1892,28 +1893,56 @@ pub(crate) fn evaluate_document_typed_expression_in_frame(
     )
 }
 
+// One scoped binding store for scalar geometry arms, selected collection arms,
+// and deferred materialization. Both read-only selection and mutable evaluation
+// restore the same previous frame, including nested shadowing.
+fn install_lexical_geometry_bindings(
+    state: &EvaluationState,
+    bindings: impl IntoIterator<Item = (String, ScalarEvaluation)>,
+) -> Vec<(String, Option<ScalarEvaluation>)> {
+    let mut values = state.geometry_match_scalar_bindings.borrow_mut();
+    bindings
+        .into_iter()
+        .map(|(id, value)| {
+            let old = values.insert(id.clone(), value);
+            (id, old)
+        })
+        .collect()
+}
+
+fn restore_lexical_geometry_bindings(
+    state: &EvaluationState,
+    previous: Vec<(String, Option<ScalarEvaluation>)>,
+) {
+    let mut values = state.geometry_match_scalar_bindings.borrow_mut();
+    for (id, old) in previous.into_iter().rev() {
+        if let Some(value) = old {
+            values.insert(id, value);
+        } else {
+            values.remove(&id);
+        }
+    }
+}
+
+pub(crate) fn with_collection_lexical_bindings<T>(
+    state: &EvaluationState,
+    bindings: &[(String, ScalarEvaluation)],
+    run: impl FnOnce() -> T,
+) -> T {
+    let previous = install_lexical_geometry_bindings(state, bindings.iter().cloned());
+    let result = run();
+    restore_lexical_geometry_bindings(state, previous);
+    result
+}
+
 pub(crate) fn with_lexical_geometry_bindings<T>(
     state: &mut EvaluationState,
     bindings: impl IntoIterator<Item = (String, ScalarEvaluation)>,
     run: impl FnOnce(&mut EvaluationState) -> T,
 ) -> T {
-    let previous = bindings
-        .into_iter()
-        .map(|(id, value)| {
-            let old = state
-                .geometry_match_scalar_bindings
-                .insert(id.clone(), value);
-            (id, old)
-        })
-        .collect::<Vec<_>>();
+    let previous = install_lexical_geometry_bindings(state, bindings);
     let result = run(state);
-    for (id, value) in previous.into_iter().rev() {
-        if let Some(value) = value {
-            state.geometry_match_scalar_bindings.insert(id, value);
-        } else {
-            state.geometry_match_scalar_bindings.remove(&id);
-        }
-    }
+    restore_lexical_geometry_bindings(state, previous);
     result
 }
 

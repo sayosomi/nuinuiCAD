@@ -953,7 +953,7 @@ export const buildModuleGeometryArrayRuntime = ({
       const arms = semantic.value.arms.map((arm) => {
         const lowered = lowerSemantic({ ...semantic, value: arm.value }, currentPath, visited, `${cacheKeySuffix}:arm:${arm.label}`);
         const value = lowered ? collectionNodeForValue(lowered) : null;
-        return value ? { label: arm.label, value } : null;
+        return value ? { label: arm.label, ...(arm.binderId ? { binderId: arm.binderId } : {}), value } : null;
       });
       if (arms.some((arm) => arm === null)) {
         sourceValueCache.set(key, null);
@@ -967,7 +967,7 @@ export const buildModuleGeometryArrayRuntime = ({
           scrutinee: semantic.value.scrutinee,
           sourceOrder: semantic.statementIndex,
           sourcePath: [...currentPath],
-          arms: arms as { label: string; value: RuntimeGeometryCollectionNode }[]
+          arms: arms as { label: string; binderId?: string; value: RuntimeGeometryCollectionNode }[]
         }
       };
       sourceValueCache.set(key, value);

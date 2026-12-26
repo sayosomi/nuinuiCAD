@@ -38,6 +38,7 @@ pub(crate) enum GeometryInputCollectionNode {
         scrutinee: Arc<TypedScalarExpression>,
         source_order: f64,
         arms: Vec<(String, GeometryInputCollectionNode)>,
+        scalar_binder_id: Option<String>,
     },
     Coalesce {
         left_branch: Box<GeometryInputCollectionNode>,
@@ -506,7 +507,8 @@ pub(crate) struct EvaluationState {
         HashMap<String, OptionalGeometryIterationSource>,
     pub(crate) geometry_value_binders: HashMap<String, GeometryInputTarget>,
     /// Lexical scalar values in the selected geometry-value expression arm.
-    pub(crate) geometry_match_scalar_bindings: HashMap<String, super::scalars::ScalarEvaluation>,
+    pub(crate) geometry_match_scalar_bindings:
+        std::cell::RefCell<HashMap<String, super::scalars::ScalarEvaluation>>,
     /// Only explicit none in a live optional geometry iteration frame.
     pub(crate) explicit_none_geometry_binders: HashSet<String>,
     pub(crate) generated_input_values:

@@ -38,7 +38,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-pub(crate) use for_group_scheduler::ForGroupExecutionStatement;
+pub(crate) use for_group_scheduler::{
+    capture_selected_geometry_collection_target, ForGroupExecutionStatement,
+};
 
 const BINDING_UNAVAILABLE: &str = "evaluation-binding-unavailable";
 const RUNTIME_VALUE_TYPE_MISMATCH: &str = "evaluation-runtime-value-type-mismatch";

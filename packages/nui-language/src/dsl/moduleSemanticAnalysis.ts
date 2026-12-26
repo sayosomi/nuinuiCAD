@@ -6026,7 +6026,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ownerIndex: number | null,
     source: string,
     span: DslSpan,
-    analyze: (raw: string, span: DslSpan) => ModuleScalarExpressionSemantic | null
+    analyze: (raw: string, span: DslSpan) => ModuleScalarExpressionSemantic | null,
+    localBindings: readonly CollectionControlFlowBinding[] = []
   ): void {
     const xSpan = coordinateComponent(source, span, "x");
     const ySpan = coordinateComponent(source, span, "y");
@@ -6038,9 +6039,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const x = analyze(source.slice(xSpan.start, xSpan.end), xSpan);
     const y = analyze(source.slice(ySpan.start, ySpan.end), ySpan);
     if (!x || !y) return;
+    const localIds = new Set(localBindings.flatMap(binding => binding.bindingId && binding.type ? [binding.bindingId] : []));
+    const captures = [...new Set([x, y].flatMap(expression => expression.references.flatMap(reference =>
+      reference.target?.kind === "valueForBinder" && localIds.has(reference.target.binderId) ? [reference.target.binderId] : [])))];
     inlineGeometryOperandValues.set(statementId, {
       statementId, statementIndex, name: "(collection coordinate)", declaredInterfaceType: "point",
       declaredValueType: { kind: "point" }, inlineCollectionCoordinate: true,
+      ...(captures.length ? { inlineCollectionCapturedBindings: captures } : {}),
       ownerModuleDefinitionStatementId: ownerIndex === null ? null : statementIdAt(stableStatementIdByIndex, ownerIndex),
       ownerModuleDefinitionStatementIndex: ownerIndex, exported: false, initializer: null,
       construction: { kind: "coordinate", span, x, y }, valueExpression: null, backingTarget: null
@@ -10049,7 +10054,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       for (const member of value.members) {
         if (!member.target || typeof member.target !== "object" || !("kind" in member.target) || member.target.kind !== "coordinate") continue;
         registerCollectionCoordinate(statementIndex, ownerIndex, source, member.sourceSpan,
-          (raw, span) => analyzeScalar(raw, span, { kind: "number" }, localBindings));
+          (raw, span) => analyzeScalar(raw, span, { kind: "number" }, localBindings), localBindings);
       }
     }
     if (value.kind === "literal" && "valueType" in value && value.members.some(member =>

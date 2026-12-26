@@ -95,6 +95,7 @@ pub(crate) use for_group_execution_core::{
 pub(crate) use geometry_builtin_runtime::{
     resolve_geometry_builtin_target, GeometryBuiltinRuntimeError, GeometryBuiltinRuntimeTarget,
 };
+pub(crate) use mutation::capture_selected_geometry_collection_target;
 pub(crate) use mutation::{
     DependencyBindingSchedule, ForGroupExecutionStatement, GeometryValueReleaseContext,
     ScalarMutationResolver,
