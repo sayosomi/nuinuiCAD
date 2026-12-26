@@ -5904,7 +5904,7 @@ export const activate = (
               }
               const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
               const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId, stagedAuthoredMembers: authoredRoles };
-              const candidate = privateModule || templateId ? null : generated
+              const candidate = (privateModule && (forBatch || !exactModuleCopyOwner)) || templateId ? null : generated
                 ? result.generatedEligibility && referencePickCandidateForSelectedGeneratedOccurrence({
                     ...selectionInput, eligibleOccurrences: result.generatedEligibility
                   })
@@ -5917,12 +5917,13 @@ export const activate = (
                 occurrence.occurrencePath.length === generated.occurrencePath.length &&
                 occurrence.occurrencePath.every((step, i) => step.iterationIndex === generated.occurrencePath[i]?.iterationIndex &&
                   step.templateForGroupId === generated.occurrencePath[i]?.templateForGroupId));
-              if (candidate && occurrenceMatches && candidate.identity.sourceDocumentId === identity.graph.sourceDocumentId &&
+              if (candidate && (!privateModule || candidate.savedGeneratedPublicCopy) && occurrenceMatches && candidate.identity.sourceDocumentId === identity.graph.sourceDocumentId &&
                 (candidate.identity.sourceStatementId === identity.graph.sourceStatementId ||
                   (identity.graph.sourceStatementId === undefined && candidate.identity.instancePath.length === 0 &&
                     identity.graph.sourceDocumentId === identity.graph.rootDocumentId)) &&
                 JSON.stringify(candidate.identity.instancePath) === JSON.stringify(identity.graph.instancePath)) {
                 leaves = [...canvasReferenceCopyLeavesForCandidate(candidate, authoredRoles), ...leaves];
+                if(candidate.savedGeneratedPublicCopy&&leaves.length)privateModule=false;
               }
             }
           }
