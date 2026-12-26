@@ -1552,3 +1552,16 @@ it.each([
   expect(compiled.diagnostics.some(row=>row.message.includes("namespace/container"))).toBe(true);
   expect(compiled.diagnostics.some(row=>row.code==="dependency-cycle"&&row.message.includes("Alpha")&&row.message.includes("Beta"))).toBe(true);
 });
+
+it.each([
+  'const R:settings::Options=settings::Options(value:"wrong")',
+  'const R:settings::Options=settings::Options(value:9)\n  point Bad=coordinate(x: R.missing,y:0)'
+])("#2982 retains genuine Record constructor and member errors: %s",async declaration=>{
+  const source=diagnosticGraph2982("Guide::P","Top").replace("const Opt: settings::Options = settings::Options()",declaration);
+  const root=rootSource("2982-root",source,53);
+  const lib=savedSource("2982-lib","v1","nui 1\nexport record Options(value:number=7)\n");
+  const {compiled}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(row=>row.message.includes("namespace/container"))).toBe(true);
+  expect(compiled.diagnostics.some(row=>row.code===(declaration.includes("wrong")?"module-scalar-type-mismatch":"module-record-field-unknown"))).toBe(true);
+});
