@@ -39,6 +39,7 @@ import type { BindingReferenceSite } from "./bindingResolution";
 import { propertyBindingOccurrenceKey } from "./propertyBindingCompiler";
 import { namespaceResolutionDiagnostic, unresolvedReferenceMessage } from "./typedDeclarationAnalysis";
 import { parseScalarExpression } from "./expressionParser";
+import { authoredOptionalMatchBindings,type AuthoredOptionalMatchBinding } from "./optionalMatchBinder";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { typecheckScalarExpression } from "./expressionTypecheck";
 import { authoredGeometryIterationPropertyResolver, resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
@@ -76,6 +77,8 @@ export type CompiledNumericBinding = {
   expression: string;
   references: readonly CompiledNumericBindingReference[];
   typedExpression?: TypedScalarExpression;
+  /** Authored logical spans, independent of the evaluator-local expression offsets. */
+  sourceOptionalMatchBindings?: { statementIndex:number; bindings:readonly AuthoredOptionalMatchBinding[] };
   /** The typed occurrence reads an authored input scalar slot; the legacy
    * numeric spelling must not add a final-geometry edge. */
   hasTypedNumericInputSlot?: true;
@@ -1009,7 +1012,12 @@ export const compileNumericBindings = ({
       if (candidate.transformationIdentity && references.length === 0 &&
           !(stagedRootScalarReferenceRoles && typedExpression &&
             (recipeMeasurementDependencies.length > 0 || candidate.source.includes("#")))) continue;
+      const shift=(span:DslSpan):DslSpan=>({start:span.start+candidate.valueSpan.start,end:span.end+candidate.valueSpan.start});
+      const sourceMatchBindings=typedExpression?authoredOptionalMatchBindings(typedExpression).map(site=>({
+        ...site,declarationSpan:shift(site.declarationSpan),bodySpan:shift(site.bodySpan),referenceSpans:site.referenceSpans.map(shift)
+      })):[];
       const binding: CompiledNumericBinding = {
+        ...(sourceMatchBindings.length?{sourceOptionalMatchBindings:{statementIndex:candidate.statementIndex,bindings:sourceMatchBindings}}:{}),
         parameterKey: candidate.parameterKey,
         expression: candidate.expression,
         references,
