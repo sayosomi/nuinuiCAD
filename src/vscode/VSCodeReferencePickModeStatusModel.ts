@@ -2,6 +2,7 @@ import { dslDocumentValueSpansAt } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import type { PickModeStatusModel } from "../components/PickModeStatus";
+import { referencePickDraftRows } from "../model/referencePickSession";
 import {
   referencePickReferenceKey,
   referencePickAuthoredText
@@ -109,9 +110,9 @@ export const referencePickModeStatusModelFor = ({
   const references = draftReferences.map((reference) => referencePickAuthoredText(reference, undefined, session.stagedAuthoredMembers));
   const orderedDraft = session.draft.multiplicity === "multiple" && session.target?.role !== "numericPropertyBase"
     ? {
-        entries: draftReferences.map((reference) => ({
-          key: referencePickReferenceKey(reference),
-          label: referencePickAuthoredText(reference, undefined, session.stagedAuthoredMembers)
+        entries: referencePickDraftRows(session.draft).map(row=>({
+          key: row.rowKey,
+          label: row.authoredText??referencePickAuthoredText(row.reference,undefined,session.stagedAuthoredMembers)
         })),
         count: draftReferences.length,
         onMove: onMoveDraftEntry,
@@ -120,7 +121,7 @@ export const referencePickModeStatusModelFor = ({
     : undefined;
   const selected = referencePickSelectedText(session);
   const confirmed = referencePickDraftIsConfirmed(session);
-  const explicitInsert = Boolean(session.target && selected && !confirmed && onInsert);
+  const explicitInsert = Boolean(session.target && !session.orderedOccurrences && selected && !confirmed && onInsert);
   const targetBound = Boolean(session.target);
   const selectedReference = numericDraft?.reference ?? draftReferences[0];
   const option = selectedReference && session.candidates.flatMap(c => c.options).find(o =>

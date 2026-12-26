@@ -1,10 +1,11 @@
+import { referencePickOccurrenceSelections } from "../model/referencePickOrderedOccurrences";
 import { occupiedImmutableGeometryValueReceipt, draftImmutableGeometryValuePublicationMatches, occupiedPureConstructionPublicationMatches, type StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
 import { measurementCompletedAuthoringCandidates, measurementDraftAuthoringCandidates, measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
+import { candidateReferenceForSeed, retainedReferenceForSeed } from "./referencePickSeedIdentity";
 import { hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
@@ -12,6 +13,7 @@ import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sam
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   isUnassignedScalarGeometryName,
+  orderedConstructionReferenceSelectionCount,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
   completedStagePointSlotForTarget, pureConstructionDraftSourceAt, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope, numericVacancyDraftSourceAt, staticModuleOccurrencesFor, completedModuleScalarArgumentPickSource,
@@ -34,6 +36,7 @@ import {
   confirmReferencePickSession,
   confirmedReferencePickNumericResult,
   confirmedReferencePickResult,
+  referencePickDraftProjectionIsCurrent,
   moveReferencePickDraft,
   removeReferencePickDraft,
   selectReferencePickDraft,
@@ -52,6 +55,7 @@ import {
   referencePickAuthoredReferenceKey,
   referencePickAuthoredText,
   referencePickSeedReferences,
+  orderedReferencePickList,
   referencePickNumericPropertyDraftFor,
   referencePickTargetMatchesProof,
   isCanonicalReferencePickReference,
@@ -122,6 +126,8 @@ export type VscodeReferencePickCanvasSession = {
   candidates: readonly ReferencePickCandidate[];
   browseCandidates?: readonly ReferencePickCandidate[];
   retainedImmutableReferences?: readonly CanonicalGeometrySourceReference[];
+  /** Full-current closed ordinary list with a row-by-row seed proof. */
+  orderedOccurrences?: { min:number; max?:number };
   draft: ReferencePickSession;
   mode?: "target-bound" | "browse";
   stagedAuthoredMembers?: true;
@@ -141,6 +147,7 @@ export type VscodeReferencePickCanvasSessionLike = {
   candidates: readonly ReferencePickCandidate[];
   browseCandidates?: readonly ReferencePickCandidate[];
   retainedImmutableReferences?: readonly CanonicalGeometrySourceReference[];
+  orderedOccurrences?: { min:number; max?:number };
   draft: ReferencePickSession;
   mode?: "target-bound" | "browse" | "retarget";
   stagedAuthoredMembers?: true;
@@ -539,6 +546,7 @@ const startBrowseSession = (request: VscodeReferencePickStartRequest, canvas: Vs
 };
 
 export const referencePickSelectedText = (session: VscodeReferencePickCanvasSessionLike): string | null => {
+  if (!referencePickDraftProjectionIsCurrent(session.draft)) return null;
   const numeric = session.draft.numericProperty?.draft;
   const reference = numeric?.reference ?? (session.draft.draftReferences.length === 1 ? session.draft.draftReferences[0] : undefined);
   if (!reference || !isCanonicalReferencePickReference(reference)) return null;
@@ -548,9 +556,11 @@ export const referencePickSelectedText = (session: VscodeReferencePickCanvasSess
 };
 
 export const referencePickDraftIsConfirmed = (session: VscodeReferencePickCanvasSessionLike): boolean => {
+  if (!referencePickDraftProjectionIsCurrent(session.draft)) return false;
   const numeric = session.draft.numericProperty?.draft;
   const references = numeric ? [numeric.reference] : session.draft.draftReferences;
-  return references.length > 0 && references.every(ref => session.candidates.some(c => c.options.some(o =>
+  const count=session.orderedOccurrences;
+  return references.length > 0 && (!count||(references.length>=count.min&&(count.max===undefined||references.length<=count.max))) && references.every(ref => session.candidates.some(c => c.options.some(o =>
     referencePickReferenceKey(o.reference) === referencePickReferenceKey(ref) &&
     (!o.authority || o.authority.status === "confirmed") &&
     (numeric ? o.kind === "numericProperty" && o.properties.includes(numeric.property) : o.kind !== "numericProperty")
@@ -931,11 +941,10 @@ export const startVscodeReferencePickCanvasSession = ({
   const canonicalizeSeeds = (seeds: readonly CanonicalGeometrySourceReference[]) =>
     seeds.map((seed) => candidateReferenceForSeed(seed, authorizedCandidateReferences, candidateCompiled, candidateTarget));
   const canonicalAuthoredSeeds = authoredSeeds ? canonicalizeSeeds(authoredSeeds) : null;
-  // The current multi-pick draft is key-based (one entry per reference).
-  // A repeated authored occurrence cannot be silently collapsed by that UI.
-  if(candidateTarget.multiplicity==="multiple"&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
-    authoredSeeds&&new Set(authoredSeeds.map(referencePickReferenceKey)).size!==authoredSeeds.length)
-    return {session:null,result:rejected("rejected")};
+  const orderedList=request.targetProof?orderedReferencePickList(request.targetProof,authoredRoles):null;
+  const orderedOccurrenceEligible=!!(orderedList&&orderedList.entries.length>0&&
+    authoredSeeds?.length===orderedList.entries.length&&!authoringDraft&&!candidateSnapshot&&
+    evaluationIsCurrent&&candidateCompiled===compiled&&isLastGoodDslDocument(compiled));
   const transformationTarget = candidateTarget.syntax === "transformationTarget";
   // Validate authored prefixes even when the host supplies an explicit draft.
   // An invalid or unavailable prefix must never turn into an empty selection.
@@ -963,7 +972,7 @@ export const startVscodeReferencePickCanvasSession = ({
   const retainedImmutableReferences:CanonicalGeometrySourceReference[]=[];
   const exactListSeeds=!!(!authoringDraft&&!candidateSnapshot&&evaluationIsCurrent&&candidateCompiled===compiled&&
     isLastGoodDslDocument(compiled)&&candidateTarget.multiplicity==="multiple"&&explicit?.length&&
-    explicit.length===authoredSeeds?.length&&new Set(explicit.map(referencePickReferenceKey)).size===explicit.length&&
+    explicit.length===authoredSeeds?.length&&(orderedOccurrenceEligible||new Set(explicit.map(referencePickReferenceKey)).size===explicit.length)&&
     explicit.every((ref,i)=>isCanonicalReferencePickReference(ref)&&referencePickAuthoredReferenceKey(ref)===referencePickAuthoredReferenceKey(authoredSeeds[i]!))&&
     canonicalExplicitSeeds?.some(seed=>seed===null));
   let listValueReceipts=false;
@@ -996,13 +1005,21 @@ export const startVscodeReferencePickCanvasSession = ({
   ) {
     return { session: null, result: rejected("rejected") };
   }
-  const seedReferences = oldValueWithoutDrawable ? [] : listValueReceipts?canonicalExplicitSeeds!.map((seed,i)=>seed??explicit![i]!) : request.initialDraftReferences !== undefined
+  const seedReferences = oldValueWithoutDrawable ? [] : listValueReceipts?canonicalExplicitSeeds!.map((seed,i)=>seed??retainedReferenceForSeed(explicit![i]!,retainedImmutableReferences,candidateCompiled,candidateTarget)??explicit![i]!) : request.initialDraftReferences !== undefined
     ? canonicalExplicitSeeds as CanonicalGeometrySourceReference[]
     : transformationTarget || candidateTarget.multiplicity === "multiple"
       ? canonicalAuthoredSeeds?.filter((reference): reference is CanonicalGeometrySourceReference => reference !== null) ?? []
       : [];
-  if(candidateTarget.multiplicity==="multiple"&&occupiedConstructionPickSource(compiled,target)?.slotKind==="pure"&&
-    new Set(seedReferences.map(referencePickReferenceKey)).size!==seedReferences.length)
+  const orderedOccurrences=!!(orderedOccurrenceEligible&&canonicalAuthoredSeeds&&
+    new Set(seedReferences.map(referencePickReferenceKey)).size!==seedReferences.length&&
+    seedReferences.length===orderedList!.entries.length&&canonicalAuthoredSeeds.every((canonical,index)=>
+      canonical?referencePickReferenceKey(canonical)===referencePickReferenceKey(seedReferences[index]!):
+      listValueReceipts&&referencePickReferenceKey(retainedReferenceForSeed(authoredSeeds![index]!,retainedImmutableReferences,candidateCompiled,candidateTarget)??authoredSeeds![index]!)===referencePickReferenceKey(seedReferences[index]!)));
+  // Duplicates must have exact original ordinal authority, never collapse a
+  // pinned/partial/malformed list into a unique semantic set.
+  if(candidateTarget.multiplicity==="multiple"&&!orderedOccurrences&&(
+    new Set(seedReferences.map(referencePickReferenceKey)).size!==seedReferences.length||
+    authoredSeeds&&new Set(authoredSeeds.map(referencePickReferenceKey)).size!==authoredSeeds.length))
     return {session:null,result:rejected("rejected")};
   const initialNumericDraft = request.initialNumericPropertyDraft;
   const matchingNumericCandidate = initialNumericDraft
@@ -1038,6 +1055,7 @@ export const startVscodeReferencePickCanvasSession = ({
     multiplicity: candidateTarget.multiplicity,
     selectionCount: candidateTarget.selectionCount,
     seedReferences,
+    ...(orderedOccurrences?{preserveSeedOccurrences:true,seedSpellings:orderedList!.entries.map(entry=>orderedList!.text.slice(entry.from,entry.to))}:{}),
     ...(candidateTarget.numericProperty ? { numericProperty: candidateTarget.numericProperty } : {})
   });
   const seededDraft = initialNumericDraft && matchingNumericCandidate
@@ -1065,6 +1083,7 @@ export const startVscodeReferencePickCanvasSession = ({
     candidates,
     browseCandidates: presentedCandidates,
     ...(retainedImmutableReferences.length?{retainedImmutableReferences}:{}),
+    ...(orderedOccurrences?{orderedOccurrences:orderedConstructionReferenceSelectionCount(candidateCompiled,candidateTarget)}:{}),
     draft: seededDraft
   };
   const result: VscodeReferencePickStartedResult = {
@@ -1174,7 +1193,8 @@ export const confirmVscodeReferencePickCanvasSession = (
   return {
     session: updated,
     result: references
-      ? { ...resultBase(updated), status: "confirmed", resultKind: "geometry", references }
+      ? { ...resultBase(updated), status: "confirmed", resultKind: "geometry", references,
+          ...(session.orderedOccurrences?{occurrences:referencePickOccurrenceSelections(draft.occurrenceDraft)}:{}) }
       : numericProperty
         ? {
             ...resultBase(updated),

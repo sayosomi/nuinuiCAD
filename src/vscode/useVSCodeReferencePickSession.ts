@@ -8,7 +8,7 @@ import { referencePickGraphFreshness, type VscodeReferencePickGraphContext } fro
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
-import { referencePickDraftKey, startReferencePickSession } from "../model/referencePickSession";
+import { filterReferencePickDraftRows, referencePickDraftKey, referencePickDraftProjectionIsCurrent, referencePickDraftRows, startReferencePickSession } from "../model/referencePickSession";
 import type { ReferencePickHover, ReferencePickSession } from "../model/referencePickSession";
 import { referencePickNumericSubgeometryKey, type ReferencePickCandidate } from "../model/referencePickCandidates";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
@@ -98,7 +98,7 @@ const visibleDraftForCandidates = (
     ));
 
   const retainedKeys = new Set(draft.multiplicity === "multiple" ? retained?.map(referencePickDraftKey) : []);
-  const draftReferences = draft.draftReferences.filter(reference =>
+  const filteredDraft = filterReferencePickDraftRows(draft,reference =>
     retainedKeys.has(referencePickDraftKey(reference)) || referenceIsVisible(reference));
   const hover = draft.hover && hoverIsVisible(draft.hover) ? draft.hover : null;
   let numericProperty = draft.numericProperty;
@@ -128,9 +128,8 @@ const visibleDraftForCandidates = (
     }
   }
 
-  const draftChanged = draftReferences.length !== draft.draftReferences.length ||
-    hover !== draft.hover || numericProperty !== draft.numericProperty;
-  return draftChanged ? { ...draft, draftReferences, hover, numericProperty } : draft;
+  const draftChanged = filteredDraft !== draft || hover !== draft.hover || numericProperty !== draft.numericProperty;
+  return draftChanged ? { ...filteredDraft, hover, numericProperty } : draft;
 };
 
 const visibleSessionForCanvasLayers = <TSession extends VscodeReferencePickCanvasSession>(
@@ -383,6 +382,11 @@ export const useVSCodeReferencePickSession = ({
     }
     if (message.graphSnapshot) {
       const prepared = message.graphSnapshot;
+      if(!referencePickDraftProjectionIsCurrent(prepared.session.draft)){
+        pendingStartRequestRef.current=null;
+        postStale(message);
+        return;
+      }
       if(prepared.localCompletedFrame){
         try{
           const frame=prepared.localCompletedFrame;
@@ -582,7 +586,7 @@ export const useVSCodeReferencePickSession = ({
     const next = selectVscodeReferencePickCanvasDraft(safe, selection);
     if (selection) {
       const key = referencePickDraftKey(selection.reference);
-      if (paintedFillIsCurrent && next.draft.draftReferences.some(reference => referencePickDraftKey(reference) === key)) {
+      if (paintedFillIsCurrent && referencePickDraftRows(next.draft).some(row => row.sourceOrdinal===null && referencePickDraftKey(row.reference)===key)) {
         fillDraftProofs.current.set(key, paintedFillIsCurrent);
       } else fillDraftProofs.current.delete(key);
     }
@@ -623,9 +627,10 @@ export const useVSCodeReferencePickSession = ({
 
   const discardExpiredFillDraft = useCallback((current: VscodeReferencePickCanvasSession) => {
     let next = current;
-    for (const reference of current.draft.draftReferences) {
-      const key = referencePickDraftKey(reference);
-      if (fillDraftProofs.current.get(key)?.() === false) next = removeVscodeReferencePickCanvasDraft(next, key);
+    for (const row of referencePickDraftRows(current.draft)) {
+      const key = referencePickDraftKey(row.reference);
+      if (row.sourceOrdinal===null && fillDraftProofs.current.get(key)?.() === false)
+        next = removeVscodeReferencePickCanvasDraft(next, row.rowKey);
     }
     if (next === current) return false;
     replaceSession(next);
@@ -634,7 +639,7 @@ export const useVSCodeReferencePickSession = ({
 
   const explicit = useCallback((status: "copy" | "explicit-edit") => {
     const current = sessionRef.current;
-    if (!current || !api || discardExpiredFillDraft(current)) return;
+    if (!current || !api || (status==="explicit-edit"&&current.orderedOccurrences) || discardExpiredFillDraft(current)) return;
     const visible = visibleSessionForCanvasLayers(current, pickLayerPresentationRef.current);
     if (!referencePickSelectedText(visible)) return;
     const numeric = visible.draft.numericProperty?.draft;
@@ -657,7 +662,7 @@ export const useVSCodeReferencePickSession = ({
     }
     if (discardExpiredFillDraft(current)) return;
     const visible = visibleSessionForCanvasLayers(current, pickLayerPresentationRef.current);
-    if (!current.target || !referencePickDraftIsConfirmed(visible)) { explicit("explicit-edit"); return; }
+    if (!current.target || !referencePickDraftIsConfirmed(visible)) { if(!current.orderedOccurrences)explicit("explicit-edit"); return; }
     const confirmed = confirmVscodeReferencePickCanvasSession(visible);
     if (!confirmed.result) {
       replaceSession(confirmed.session);

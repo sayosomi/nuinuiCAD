@@ -5,6 +5,7 @@ import { isNumericComputedGeometryProperty } from "../../src/geometry/numericExp
 import { isComputedGeometryPublicationShape } from "../../src/geometry/evaluationPayload";
 import { referencePickCandidateReferences } from "../../src/vscode/referencePickCanvasSession";
 import { referencePickReferenceKey, type CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
+import { referencePickDraftProjectionIsCurrent } from "../../src/model/referencePickSession";
 import { referencePickGraphFreshness } from "../../src/vscode/referencePickGraphSnapshot";
 
 type FixtureMock=ReturnType<typeof vi.fn>;
@@ -79,7 +80,8 @@ const coherentSessionStructure=(graph:Graph):boolean=>{
   const {session,result}=graph;
   const draft=session.draft, provenance=session.snapshot, receipt=result.snapshot;
   if(!record(draft)||draft.status!=="active"||!validInterface(draft.expectedGeometryInterface)||
-      !arrayOf(draft.draftReferences,reference)||(draft.hover!==null&&!hover(draft.hover))||
+      !arrayOf(draft.draftReferences,reference)||!referencePickDraftProjectionIsCurrent(draft)||
+      (draft.hover!==null&&!hover(draft.hover))||
       !provenance||!receipt||provenance.sourceRevision!==receipt.sourceRevision||
       provenance.graphRevision!==receipt.graphRevision||provenance.matchesCurrentSource!==receipt.matchesCurrentSource||
       typeof provenance.matchesCurrentSource!=="boolean"||provenance.origin!==receipt.origin||
@@ -94,6 +96,10 @@ const coherentSessionStructure=(graph:Graph):boolean=>{
   if(target.selectionCount===undefined?draft.selectionCount!==undefined:
       !record(draft.selectionCount)||!Number.isSafeInteger(draft.selectionCount.min)||draft.selectionCount.min<0||
       (draft.selectionCount.max!==undefined&&(!Number.isSafeInteger(draft.selectionCount.max)||draft.selectionCount.max<draft.selectionCount.min)))return false;
+  const occurrenceCount=session.orderedOccurrences;
+  if(occurrenceCount!==undefined&&(!record(occurrenceCount)||session.mode==="browse"||
+      target.multiplicity!=="multiple"||!Number.isSafeInteger(occurrenceCount.min)||occurrenceCount.min<1||
+      (occurrenceCount.max!==undefined&&(!Number.isSafeInteger(occurrenceCount.max)||occurrenceCount.max<occurrenceCount.min))))return false;
   const numeric=draft.numericProperty;
   if(target.numericProperty){
     if(!record(numeric)||!record(numeric.target)||numeric.target.kind!==target.numericProperty.kind||

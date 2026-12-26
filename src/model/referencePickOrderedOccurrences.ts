@@ -15,6 +15,8 @@ export type ReferencePickOccurrenceSelection = {
 export type ReferencePickOccurrenceRow = ReferencePickOccurrenceSelection & {
   /** Session-local presentation identity, never accepted as source authority. */
   rowKey: string;
+  /** Exact original spelling for row presentation, not authorization. */
+  authoredText?: string;
 };
 
 export type ReferencePickOccurrenceDraft = {
@@ -24,7 +26,8 @@ export type ReferencePickOccurrenceDraft = {
 
 export const seedReferencePickOccurrenceDraft = (
   references: readonly CanonicalGeometrySourceReference[],
-  preserveOccurrences: boolean
+  preserveOccurrences: boolean,
+  originalSpellings?: readonly string[]
 ): ReferencePickOccurrenceDraft => {
   const seen = new Set<string>();
   const rows: ReferencePickOccurrenceRow[] = [];
@@ -32,7 +35,8 @@ export const seedReferencePickOccurrenceDraft = (
     const key = referencePickReferenceKey(reference);
     if (!preserveOccurrences && seen.has(key)) return;
     seen.add(key);
-    rows.push({ rowKey: `seed:${sourceOrdinal}`, reference, sourceOrdinal });
+    const authoredText = originalSpellings?.length === references.length ? originalSpellings[sourceOrdinal] : undefined;
+    rows.push({ rowKey: `seed:${sourceOrdinal}`, reference, sourceOrdinal, ...(authoredText ? {authoredText} : {}) });
   });
   return { rows, nextNewRow: 0 };
 };

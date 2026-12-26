@@ -1,6 +1,6 @@
 import { numericVacancyMarkerMatches } from "./dslNumericVacancySource";
 import { constructionArgumentSource, ordinaryConstructionArgumentState } from "./dslConstructionArgumentSource";
-import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget } from "./dslPureConstructionReferenceSource";
+import { occupiedPureConstructionPickSource, pureConstructionDraftSourceAt, pureConstructionSlotForTarget, pureConstructionReferenceSourceFor } from "./dslPureConstructionReferenceSource";
 import { completedStageHeaderSourceForTarget } from "./dslStageReferenceSource";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { completedGeneratedReferenceSourceAt, generatedMemberCensus } from "./dslGeneratedReferenceSource";
@@ -227,6 +227,31 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
   });
   return matches.length === 1 ? { ...matches[0]!, statementId:anchor.statementId, type:statement.type, scope, scopeId:anchor.scopeId,
     geometryInterface:target.expectedGeometryInterface } : null;
+};
+
+/** Cardinality belongs to the typed construction input, not to the
+ * number of distinct Canvas hits. Only whole-list occurrence editing uses
+ * this conservative authored minimum. Dynamic flags are not evaluated here. */
+export const orderedConstructionReferenceSelectionCount = (
+  compiled:CompiledDslDocument,target:DslReferencePickTarget
+): {min:number;max?:number} => {
+  const baseline=target.selectionCount??{min:1};
+  if(target.multiplicity!=="multiple"||target.syntax==="transformationTarget")return baseline;
+  const statement=compiled.statements[target.sourceAnchor.statementIndex];
+  const pure=occupiedPureConstructionPickSource(compiled,target);
+  const drawable=occupiedStructuredPickSource(compiled,target);
+  if(!statement)return baseline;
+  const pureOwner=pure&&statement.kind==="typedDeclaration"?pureConstructionReferenceSourceFor(compiled,target.sourceAnchor.statementIndex):null;
+  const spec=statement.kind==="element"&&drawable
+    ?constructionFor(statement.category,statement.construction):pureOwner?.spec;
+  const argument=spec?.args.find(arg=>arg.arg===(pure?.label??drawable?.label));
+  const minimum=argument?.orderedListMinimum;
+  if(!minimum)return baseline;
+  const flag=minimum.whenTrue?.argument;
+  const knownTrue=!!flag&&(statement.kind==="element"
+    ?statement.attrs.find(attr=>attr.key===flag)?.value.trim()==="true"
+    :pureOwner?.argumentValues.get(flag)==="true");
+  return {...baseline,min:Math.max(baseline.min,knownTrue?minimum.whenTrue!.minimum:minimum.open)};
 };
 
 const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{

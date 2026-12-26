@@ -12,6 +12,7 @@ import {
 } from "@nuinuicad/nui-language";
 import type { ModuleGeometryInterfaceType } from "@nuinuicad/nui-language";
 import { isAuthoredDirectPointKey, referencePickReferenceKey, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import type { ReferencePickOccurrenceSelection } from "../model/referencePickOrderedOccurrences";
 import {
   isNumericComputedGeometryProperty,
   sourceNumericGeometryPropertyFromSelectors,
@@ -106,6 +107,9 @@ export type VscodeReferencePickConfirmedResult =
       status: "confirmed";
       resultKind: "geometry";
       references: readonly CanonicalGeometrySourceReference[];
+      /** Present for a proved closed ordinary list. Existing row ordinals
+       * are revalidated by the Host against the exact original target. */
+      occurrences?: readonly ReferencePickOccurrenceSelection[];
     })
   | (VscodeReferencePickResultBase & {
       status: "confirmed";
@@ -374,18 +378,21 @@ export const referencePickLiteralListSpellings=(text:string,authoredRoles?:true)
   return entries?.length?entries.map(entry=>text.slice(entry.from,entry.to)):null;
 };
 
-/** Physical token offsets for the closed, ordinary multiline array. The shared
+/** Physical token offsets for a closed ordinary ordered array. The shared
  * lexer masks comments without shifting the offsets used to preserve them. */
-export const multilineReferencePickList = (proof: VscodeReferencePickTargetProof, authoredRoles?: true) => {
+export const orderedReferencePickList = (proof: VscodeReferencePickTargetProof, authoredRoles?: true) => {
   const text = proof.oldText;
   if (proof.syntax === "transformationTarget" || proof.multiplicity !== "multiple" ||
-      !text.startsWith("[") || !text.endsWith("]") || !text.includes("\n")) return null;
+      !text.startsWith("[") || !text.endsWith("]")) return null;
   const lexical = scanDslSource(text);
   if (lexical.unterminatedBlockComment) return null;
   const code = lexical.lines.map(line => line.code).join("\n");
   const entries = parseReferenceListEntries(code, false, authoredRoles);
   return entries ? { text, code, entries, hasComments: lexical.lines.some(line => line.comments.length > 0) } : null;
 };
+
+export const multilineReferencePickList=(proof:VscodeReferencePickTargetProof,authoredRoles?:true)=>
+  proof.oldText.includes("\n")?orderedReferencePickList(proof,authoredRoles):null;
 
 export const referencePickSeedReferences = (
   proof: VscodeReferencePickTargetProof | null,
@@ -395,9 +402,8 @@ export const referencePickSeedReferences = (
   const text = proof.oldText.trim();
   if (text === "") return [];
   if (text.startsWith("[") && (proof.multiplicity === "multiple" || proof.syntax === "transformationTarget")) {
-    const references = proof.multiplicity === "multiple" && proof.syntax !== "transformationTarget" &&
-      proof.oldText.includes("\n") && text.endsWith("]")
-      ? multilineReferencePickList(proof, authoredRoles)?.entries.map(entry => entry.reference) ?? null
+    const references = proof.multiplicity === "multiple" && proof.syntax !== "transformationTarget" && text.endsWith("]")
+      ? orderedReferencePickList(proof, authoredRoles)?.entries.map(entry => entry.reference) ?? null
       : parseReferenceListEntries(proof.oldText, true, authoredRoles)?.map(entry => entry.reference) ?? null;
     // Single-target authoring can also arrive from an incomplete list. Keep
     // its sole valid prefix, but never truncate an ambiguous multi-item seed.

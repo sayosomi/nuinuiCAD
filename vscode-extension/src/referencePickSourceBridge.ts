@@ -389,6 +389,7 @@ export const createVscodeReferencePickSourceBridge = ({
       normalizedSourceOffset: current.request.normalizedSourceOffset,
       targetProof: current.request.targetProof,
       references: result.resultKind === "geometry" ? result.references : [],
+      ...(result.resultKind==="geometry"&&result.occurrences!==undefined?{occurrences:result.occurrences}:{}),
       allowedCandidateReferences: current.allowedCandidateReferences,
       retainedImmutableReferences: current.retainedImmutableReferences,
       ...(validateGraphDraftEdit ? { requiresGraphDraftValidation: true } : {}),

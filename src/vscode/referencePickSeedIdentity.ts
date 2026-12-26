@@ -41,3 +41,24 @@ export const candidateReferenceForSeed = (
   });
   return matches.length === 1 ? matches[0]! : null;
 };
+
+/** Immutable members are retained by per-ordinal runtime receipt, never
+ * offered as new Canvas candidates. Canonicalize equivalent spellings only
+ * inside this already-proved retained set, keeping original Source spelling
+ * on each row. */
+export const retainedReferenceForSeed = (
+  seed:CanonicalGeometrySourceReference,
+  retained:readonly CanonicalGeometrySourceReference[],
+  compiled:CompiledDslDocument,
+  target:DslReferencePickTarget
+):CanonicalGeometrySourceReference|null=>{
+  const exact=retained.find(ref=>referencePickAuthoredReferenceKey(ref)===referencePickAuthoredReferenceKey(seed));
+  if(!exact)return null;
+  const identity=referencePickSourceIdentityAtTarget(compiled,target,seed);
+  if(!identity)return exact;
+  return retained.find(ref=>{
+    if(!sameReferenceOccurrenceAndPoint(ref,seed))return false;
+    const other=referencePickSourceIdentityAtTarget(compiled,target,ref);
+    return other!==null&&sameReferencePickSourceIdentity(identity,other);
+  })??exact;
+};

@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { LEGACY_CANVAS_THEME } from "../components/canvasTheme";
+import { seedReferencePickOccurrenceDraft } from "../model/referencePickOrderedOccurrences";
+import type { ReferencePickSession } from "../model/referencePickSession";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
@@ -37,7 +39,9 @@ const target = queryDslReferencePickTarget({
 
 if (!target) throw new Error("status fixture did not produce a Reference Pick target");
 
-const sessionFor = (overrides: Partial<VscodeReferencePickCanvasSession> = {}) => ({
+type SessionOverrides=Omit<Partial<VscodeReferencePickCanvasSession>,"draft">&{draft?:Omit<ReferencePickSession,"occurrenceDraft">};
+const sessionFor = (overrides: SessionOverrides = {}) => {
+  const session = ({
   request: {
     requestId: 1,
     documentUri: "file:///status.nui",
@@ -56,7 +60,9 @@ const sessionFor = (overrides: Partial<VscodeReferencePickCanvasSession> = {}) =
     status: "active"
   },
   ...overrides
-} as unknown as VscodeReferencePickCanvasSession);
+  });
+  return {...session,draft:{...session.draft,occurrenceDraft:seedReferencePickOccurrenceDraft(session.draft.draftReferences,true)}} as unknown as VscodeReferencePickCanvasSession;
+};
 
 describe("VSCodeReferencePickModeStatus", () => {
   it("projects the exact-current Cross / line1 target and canonical draft into the shared shell", () => {
@@ -157,9 +163,23 @@ describe("VSCodeReferencePickModeStatus", () => {
     expect(screen.queryByLabelText("現在の選択")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "ACを上へ移動" }));
     fireEvent.click(screen.getByRole("button", { name: "ABを削除" }));
-    expect(onMoveDraftEntry).toHaveBeenCalledWith('["AC",null]', 0);
-    expect(onRemoveDraftEntry).toHaveBeenCalledWith('["AB",null]');
+    expect(onMoveDraftEntry).toHaveBeenCalledWith("seed:1", 0);
+    expect(onRemoveDraftEntry).toHaveBeenCalledWith("seed:0");
     view.unmount();
+  });
+
+  it("#3005 distinguishes duplicate rows even when their labels are identical",()=>{
+    const onRemoveDraftEntry=vi.fn();
+    const session=sessionFor({
+      target:{...target,multiplicity:"multiple"},
+      draft:{...sessionFor().draft,multiplicity:"multiple",draftReferences:[{base:"AB"},{base:"AC"},{base:"AB"}]}
+    });
+    render(<VSCodeReferencePickModeStatus session={session}
+      context={{source:{normalizedSource:source,sourceRevision},compiled}} onFinish={vi.fn()} onRemoveDraftEntry={onRemoveDraftEntry}/>);
+    fireEvent.click(screen.getByRole("button",{name:"3番 ABを削除"}));
+    expect(onRemoveDraftEntry).toHaveBeenCalledWith("seed:2");
+    fireEvent.click(screen.getByRole("button",{name:"1番 ABを削除"}));
+    expect(onRemoveDraftEntry).toHaveBeenCalledWith("seed:0");
   });
 
   it("shows a complete canonical numeric-property expression", () => {
@@ -274,7 +294,7 @@ it("Browse status exposes disabled actions before selection, canonical text afte
   expect(screen.getByRole('button', { name: 'Sourceへ挿入…' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '参照をコピー' })).toBeDisabled();
   expect(screen.getByText(/表示中のCanvasは現在のSourceとは異なります/)).toBeInTheDocument();
-  const selected = { ...session, candidates: [{ elementId: 'A', actualGeometryInterface: 'line' as const, options: [{ kind: 'geometry' as const, reference: { base: 'AB' }, label: 'display' }] }], draft: { ...session.draft, draftReferences: [{ base: 'AB' }] } };
+  const selected = { ...session, candidates: [{ elementId: 'A', actualGeometryInterface: 'line' as const, options: [{ kind: 'geometry' as const, reference: { base: 'AB' }, label: 'display' }] }], draft: { ...session.draft, draftReferences: [{ base: 'AB' }], occurrenceDraft:seedReferencePickOccurrenceDraft([{base:"AB"}],true) } };
   view.rerender(<VSCodeReferencePickModeStatus session={selected} context={context} onFinish={vi.fn()} onInsert={onInsert} onCopy={onCopy} onCancel={onCancel} />);
   expect(screen.getByText('現在の選択: AB')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Sourceへ挿入…' }));
