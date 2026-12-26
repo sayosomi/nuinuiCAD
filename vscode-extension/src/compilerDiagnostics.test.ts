@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AutomationDocument } from "@nuinuicad/nui-language/document";
-import { analyzeDslLintDiagnostics, type DslDiagnostic } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, createNuiDiagnosticSourceProjection, type DslDiagnostic } from "@nuinuicad/nui-language";
 import {
   compilerDiagnosticsForState,
   toCompilerDiagnostic
@@ -260,4 +260,52 @@ describe("VS Code compiler diagnostics adapter", () => {
     ]);
   });
 
+});
+
+
+describe("#2994 shared diagnostic position projection",()=>{
+  it("round-trips explicitly located UTF-16 spans, CRLF and multiple lines without clamping",()=>{
+    // Normalized source: A + two UTF-16 units of emoji + two Japanese
+    // characters + newline + BB + newline. Positions are hand-authored.
+    const projection=createNuiDiagnosticSourceProjection("A😀日本\r\nBB\r\n");
+    const cases=[
+      [{from:3,to:5},{start:{line:0,character:3},end:{line:0,character:5}}],
+      [{from:5,to:8},{start:{line:0,character:5},end:{line:1,character:2}}],
+      [{from:9,to:9},{start:{line:2,character:0},end:{line:2,character:0}}]
+    ] as const;
+    for(const [span,range] of cases){
+      expect(projection.fromOffsets(span)).toEqual(range);
+      expect(projection.toOffsets(range)).toEqual(span);
+    }
+  });
+
+  it("refuses bad main or related offset/range, with valid legacy EOF position retained",()=>{
+    const projection=createNuiDiagnosticSourceProjection("😀日\n");
+    for(const span of [{from:-1,to:3},{from:3,to:2},{from:0,to:5},{from:0.5,to:1},{from:NaN,to:1}])
+      expect(projection.fromOffsets(span)).toBeNull();
+    for(const range of [
+      {start:{line:0,character:4},end:{line:0,character:4}},
+      {start:{line:1,character:0},end:{line:0,character:3}},
+      {start:{line:2,character:0},end:{line:2,character:0}},
+      {start:{line:0,character:1.5},end:{line:0,character:2}}
+    ])expect(projection.toOffsets(range)).toBeNull();
+    expect(projection.toDiagnostic(diagnostic({line:1,column:4}))).toMatchObject({
+      range:{start:{line:0,character:3},end:{line:0,character:3}}
+    });
+  });
+
+  it("retains exact multi-segment and related policy instead of inventing legacy locations",()=>{
+    const projection=createNuiDiagnosticSourceProjection("x😀\r\n日本");
+    const physicalSpan={sourceRevision:5,segments:[{from:99,to:100},{from:4,to:6}]};
+    const main=projection.toDiagnostic(diagnostic({exactSpanOnly:true,physicalSpan,relatedInformation:[
+      {message:"bad",physicalSpan:{sourceRevision:5,segments:[{from:-1,to:1}]}},
+      {message:"valid",physicalSpan:{sourceRevision:5,segments:[{from:1,to:3}]}}
+    ]}));
+    expect(main).toMatchObject({
+      range:{start:{line:1,character:0},end:{line:1,character:2}},
+      relatedInformation:[{message:"valid",range:{start:{line:0,character:1},end:{line:0,character:3}}}]
+    });
+    expect(main?.relatedInformation).toHaveLength(1);
+    expect(projection.toDiagnostic(diagnostic({exactSpanOnly:true,line:1,column:1,physicalSpan:{sourceRevision:5,segments:[{from:99,to:100}]}}))).toBeNull();
+  });
 });

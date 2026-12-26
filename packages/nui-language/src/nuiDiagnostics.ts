@@ -111,12 +111,11 @@ const rangeForLegacyPosition = (
   return start && end ? { start, end } : null;
 };
 
-export const toNuiDiagnostic = (
-  sourceText: string,
+const projectNuiDiagnostic = (
+  normalizedSource: string,
+  index: LineIndex,
   diagnostic: DslDiagnostic
 ): NuiDiagnostic | null => {
-  const normalizedSource = normalizedSourceFor(sourceText);
-  const index = lineIndexFor(normalizedSource);
   const segments = diagnostic.physicalSpan?.segments ?? [];
   let range: NuiDiagnosticRange | null = null;
 
@@ -155,13 +154,48 @@ export const toNuiDiagnostic = (
   };
 };
 
+/** One normalized source index for local and document-qualified diagnostic
+ * projections. Callers must separately prove the document identity/revision. */
+export const createNuiDiagnosticSourceProjection = (sourceText: string) => {
+  const source = normalizedSourceFor(sourceText);
+  const index = lineIndexFor(source);
+  const offsetAt = (position: NuiDiagnosticPosition): number | null => {
+    if (!Number.isInteger(position.line) || !Number.isInteger(position.character) ||
+        position.line < 0 || position.character < 0) return null;
+    const start = index.starts[position.line];
+    const end = index.ends[position.line];
+    if (start === undefined || end === undefined || position.character > end - start) return null;
+    return start + position.character;
+  };
+  return {
+    fromOffsets: (span: { from: number; to: number }): NuiDiagnosticRange | null =>
+      rangeForSegment(index, source, span),
+    toOffsets: (range: NuiDiagnosticRange): { from: number; to: number } | null => {
+      const from = offsetAt(range.start);
+      const to = offsetAt(range.end);
+      return from === null || to === null || to < from ? null : { from, to };
+    },
+    toDiagnostic: (diagnostic: DslDiagnostic): NuiDiagnostic | null =>
+      projectNuiDiagnostic(source, index, diagnostic)
+  };
+};
+
+export const toNuiDiagnostic = (
+  sourceText: string,
+  diagnostic: DslDiagnostic
+): NuiDiagnostic | null => createNuiDiagnosticSourceProjection(sourceText).toDiagnostic(diagnostic);
+
 export const nuiDiagnosticsFor = (
   sourceText: string,
   diagnostics: readonly DslDiagnostic[],
   bindingIssueDiagnostics: readonly DslDiagnostic[]
-): NuiDiagnostic[] => [...diagnostics, ...bindingIssueDiagnostics]
-  .map((diagnostic) => toNuiDiagnostic(sourceText, diagnostic))
-  .filter((diagnostic): diagnostic is NuiDiagnostic => diagnostic !== null);
+): NuiDiagnostic[] => {
+  if (diagnostics.length === 0 && bindingIssueDiagnostics.length === 0) return [];
+  const projection = createNuiDiagnosticSourceProjection(sourceText);
+  return [...diagnostics, ...bindingIssueDiagnostics]
+    .map(projection.toDiagnostic)
+    .filter((diagnostic): diagnostic is NuiDiagnostic => diagnostic !== null);
+};
 
 export const nuiDiagnosticsForState = (
   sourceText: string,

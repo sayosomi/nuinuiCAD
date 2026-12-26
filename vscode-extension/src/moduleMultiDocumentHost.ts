@@ -22,8 +22,7 @@ import {
   sourceIdentityOf,
   type DocumentId,
   type DocumentQualifiedSourceLocation,
-  type DocumentSourceIdentity,
-  type DocumentTextRange
+  type DocumentSourceIdentity
 } from "@nuinuicad/nui-language/workspace";
 import {
   VscodeMultiDocumentHost,
@@ -34,11 +33,11 @@ import {
   type VscodeMultiDocumentRenameProofFactory,
   type VscodeMultiDocumentSemanticRootCompiler
 } from "./multiDocumentHost";
+import { createNuiDiagnosticSourceProjection } from "@nuinuicad/nui-language";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import {
   compilerDiagnosticsFor,
-  type CompilerDiagnostic,
-  type CompilerDiagnosticRange
+  type CompilerDiagnostic
 } from "./compilerDiagnostics";
 
 const sameStatementIds = (
@@ -229,39 +228,15 @@ const completionModuleRootCompile = (stagedRootScalarReferenceRoles?: true): Vsc
   };
 };
 
-const offsetAt = (
-  source: string,
-  position: { line: number; character: number }
-): number | null => {
-  if (!Number.isInteger(position.line) || !Number.isInteger(position.character) ||
-      position.line < 0 || position.character < 0) return null;
-  let offset = 0;
-  for (let line = 0; line < position.line; line += 1) {
-    const newline = source.indexOf("\n", offset);
-    if (newline === -1) return null;
-    offset = newline + 1;
-  }
-  const lineEnd = source.indexOf("\n", offset);
-  const end = lineEnd === -1 ? source.length : lineEnd;
-  return offset + position.character <= end ? offset + position.character : null;
-};
-
-const rangeForCompilerDiagnostic = (
-  source: string,
-  range: CompilerDiagnosticRange
-): DocumentTextRange | null => {
-  const from = offsetAt(source, range.start);
-  const to = offsetAt(source, range.end);
-  return from === null || to === null || to < from ? null : { from, to };
-};
+type DiagnosticSourceProjection = ReturnType<typeof createNuiDiagnosticSourceProjection>;
 
 const relatedInformationForCompilerDiagnostic = (
-  source: string,
+  projection: DiagnosticSourceProjection,
   sourceIdentity: DocumentSourceIdentity,
   diagnostic: CompilerDiagnostic
 ): readonly { message: string; location: DocumentQualifiedSourceLocation; presentation?: CompilerDiagnostic["presentation"] }[] =>
   (diagnostic.relatedInformation ?? []).flatMap((related) => {
-    const range = rangeForCompilerDiagnostic(source, related.range);
+    const range = projection.toOffsets(related.range);
     return range ? [{
       message: related.message,
       location: qualifySourceLocation(sourceIdentity, range),
@@ -270,13 +245,13 @@ const relatedInformationForCompilerDiagnostic = (
   });
 
 const projectCompilerDiagnostic = (
-  source: string,
+  projection: DiagnosticSourceProjection,
   sourceIdentity: DocumentSourceIdentity,
   diagnostic: CompilerDiagnostic
 ): VscodeMultiDocumentDiagnostic | null => {
-  const range = rangeForCompilerDiagnostic(source, diagnostic.range);
+  const range = projection.toOffsets(diagnostic.range);
   if (!range) return null;
-  const relatedInformation = relatedInformationForCompilerDiagnostic(source, sourceIdentity, diagnostic);
+  const relatedInformation = relatedInformationForCompilerDiagnostic(projection, sourceIdentity, diagnostic);
   return {
     severity: diagnostic.severity,
     message: diagnostic.message,
@@ -289,12 +264,12 @@ const projectCompilerDiagnostic = (
 };
 
 const projectDslDiagnostic = (
-  source: string,
+  projection: DiagnosticSourceProjection,
   sourceIdentity: DocumentSourceIdentity,
   diagnostic: import("@nuinuicad/nui-language").DslDiagnostic
 ): VscodeMultiDocumentDiagnostic | null => {
-  const projected = compilerDiagnosticsFor(source, [diagnostic], [])[0];
-  return projected ? projectCompilerDiagnostic(source, sourceIdentity, projected) : null;
+  const projected = projection.toDiagnostic(diagnostic);
+  return projected ? projectCompilerDiagnostic(projection, sourceIdentity, projected) : null;
 };
 
 const diagnosticKey = (diagnostic: VscodeMultiDocumentDiagnostic): string => JSON.stringify([
@@ -315,6 +290,14 @@ export const projectVscodeModuleDiagnostics = (
   stagedRootScalarReferenceRoles?: true
 ): ReturnType<VscodeMultiDocumentDiagnosticsProjector> => {
   const diagnostics: VscodeMultiDocumentDiagnostic[] = [];
+  const projections = new Map<string, DiagnosticSourceProjection>();
+  const projectionFor = (source: string): DiagnosticSourceProjection => {
+    const cached = projections.get(source);
+    if (cached) return cached;
+    const projection = createNuiDiagnosticSourceProjection(source);
+    projections.set(source, projection);
+    return projection;
+  };
   const add = (diagnostic: VscodeMultiDocumentDiagnostic | null): void => {
     if (diagnostic) diagnostics.push(diagnostic);
   };
@@ -345,7 +328,7 @@ export const projectVscodeModuleDiagnostics = (
   for (const node of graph.nodes.values()) {
     const sourceIdentity = sourceIdentityOf(node.artifact.source);
     for (const diagnostic of node.sourceDiagnostics) {
-      add(projectDslDiagnostic(node.artifact.source.normalizedSource, sourceIdentity, diagnostic));
+      add(projectDslDiagnostic(projectionFor(node.artifact.source.normalizedSource), sourceIdentity, diagnostic));
     }
     for (const diagnostic of node.publicApiDiagnostics) {
       addQualified(
@@ -508,7 +491,7 @@ export const projectVscodeModuleDiagnostics = (
         : diagnostic),
       diagnosticCompiled.bindingIssueDiagnostics ?? []
     );
-    for (const diagnostic of base) add(projectCompilerDiagnostic(graph.rootSource.normalizedSource, sourceIdentity, diagnostic));
+    for (const diagnostic of base) add(projectCompilerDiagnostic(projectionFor(graph.rootSource.normalizedSource), sourceIdentity, diagnostic));
     if (diagnosticCompiled.moduleRuntimeContext?.graph === graph) {
       for (const diagnostic of diagnosticCompiled.diagnostics) {
         const location = diagnostic.location;
