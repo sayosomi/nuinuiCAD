@@ -114,7 +114,7 @@ import {
   recordValueCollectionIdFor,
   recordValueCollectionIdentityFor,
   indexedRecordValueCollectionIdFor,
-  recordFieldContentsCollectionIdentityFor,
+  recordFieldContentsCollectionIdentityFor, mappedRecordMemberValueIdFor, indexedRecordFieldContentsCollectionValueIdFor, recordFieldContentsIdForOrdinal,
   recordFieldCollectionValueIdFor,
   recordFieldContentsCollectionValueIdFor
 } from "./recordScalarLowering";
@@ -313,27 +313,6 @@ const pathKey = (path: readonly string[]) => encodeIdentityTuple(["instance", ..
 export const moduleCollectionValueIdFor = (path: readonly string[], valueId: string) =>
   `module-collection:${encodeIdentityTuple([...path, valueId])}`;
 
-const mappedRecordMemberValueIdFor = (collectionValueId: string, index: number): string =>
-  recordValueCollectionIdFor([collectionValueId, String(index)], collectionValueId);
-const indexedRecordFieldContentsCollectionValueIdFor = (
-  collectionValueId: string,
-  index: number,
-  fieldPath: readonly RecordFieldIdentity[]
-) => recordFieldContentsCollectionValueIdFor(
-  mappedRecordMemberValueIdFor(collectionValueId, index),
-  fieldPath
-);
-const recordFieldContentsIdForOrdinal = (
-  record: Extract<ModuleRecordSourceTarget, { kind: "recordCollectionIndex" }>,
-  index: number,
-  fieldPath: readonly RecordFieldIdentity[],
-  scopedValueId: (valueId: string) => string
-): string => {
-  const listedRecord = record.members?.[index];
-  return listedRecord
-    ? recordFieldContentsCollectionValueIdFor(scopedValueId(recordValueCollectionIdFor([], listedRecord.statementId)), fieldPath)
-    : indexedRecordFieldContentsCollectionValueIdFor(scopedValueId(record.collectionValueId), index, fieldPath);
-};
 const fieldIndexSelectionLength = (
   record: Extract<ModuleRecordSourceTarget, { kind: "recordCollectionIndex" }>,
   lookup?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "collectionValueLength" | "collectionParameterLength" | "deferredModuleCollectionExportLength" }>) => number | undefined

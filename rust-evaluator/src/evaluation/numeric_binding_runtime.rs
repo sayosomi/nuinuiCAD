@@ -775,7 +775,14 @@ fn validate_typed_expression_runtime_targets(
                     pending.push((index, local_binding_ids));
                 }
             }
-            TypedScalarExpression::CollectionIndex { index, .. } => {
+            TypedScalarExpression::CollectionIndex {
+                index,
+                collection_selection,
+                ..
+            } => {
+                if let Some((selector, _)) = collection_selection {
+                    pending.push((selector, local_binding_ids.clone()));
+                }
                 pending.push((index, local_binding_ids));
             }
             TypedScalarExpression::Unary { operand, .. }
