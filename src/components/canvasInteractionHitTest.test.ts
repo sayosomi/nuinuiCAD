@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   hitTestBezierHandle,
   hitTestBezierHandles,
+  hitTestBezierHandleReceipts,
+  hitTestPointPickReceipts,
   hitTestPointPickCandidates,
   squaredScreenDistance
 } from "./canvasInteractionHitTest";
@@ -59,4 +61,19 @@ it("#2401 retains the distinct identities of coincident handles on the same curv
   const far = { id: "curve:end", control: { x: 72, y: 90 } };
   expect(hitTestBezierHandles({ x: 20, y: 15 }, [start, incoming, far], 6)).toEqual([incoming, start]);
   expect(hitTestBezierHandle({ x: 20, y: 15 }, [start, incoming, far], 6)).toBe(incoming);
+});
+
+it("#2951 retains precise point/handle roles, squared distance and reverse presentation order in one visit", () => {
+  const nearer = { id:"curve:start", control:{x:0,y:0} };
+  const farther = { id:"curve:knot:incoming", control:{x:3,y:4} };
+  const outside = { id:"curve:end", control:{x:0,y:5.01} };
+  expect(hitTestBezierHandleReceipts({x:0,y:0},[nearer,farther,outside],5)).toEqual([
+    {target:farther,distanceSquaredPx:25,order:0},{target:nearer,distanceSquaredPx:0,order:1}
+  ]);
+  expect(hitTestBezierHandle({x:0,y:0},[nearer,farther,outside],5)).toBe(farther);
+  const a={id:"arc:center",screen:{x:3,y:4}}, b={id:"curve:intermediate",screen:{x:3,y:4}};
+  expect(hitTestPointPickReceipts({x:0,y:0},[a,b],5)).toEqual([
+    {target:b,distanceSquaredPx:25,order:0},{target:a,distanceSquaredPx:25,order:1}
+  ]);
+  expect(hitTestPointPickCandidates({x:0,y:0},[a,b],5)).toEqual([b,a]);
 });

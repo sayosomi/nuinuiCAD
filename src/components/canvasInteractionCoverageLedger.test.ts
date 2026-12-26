@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
 import { runtimeElementPublicationContracts, isDerivedPointKeyForGeometryCategory, isKnownDerivedPointKey, type PointAnchorGeometryCategory } from "@nuinuicad/nui-language";
 import { CANVAS_AUXILIARY_HIT_ORDER, type CanvasIdentityKind } from "./canvasDrawOrder";
-import { hitTestCanvasGeometryAll, type CanvasGeometryHitCandidate } from "./DrawingCanvasHitTest";
+import { hitTestCanvasGeometryAll, type CanvasGeometryHitCandidate, type CanvasGeometryHitPart, type CanvasGeometryHitReceipt, type LineMeasurementHitReceipt } from "./DrawingCanvasHitTest";
 import type { CadElement, ComputedGeometry, ComputedGeometryValue, ComputedLine, ComputedPoint, PointAnchor } from "../types/geometry";
 import type { GeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import type { CanvasSelectionMode } from "../commands/selectionCommands";
@@ -29,6 +29,11 @@ type Cell = {
 };
 type Row = Record<Operation, Cell>;
 const witnesses = {
+  hitFacts: ["src/components/DrawingCanvasHitTest.test.ts", "keeps the winning identity, part, measured distance and rank independently of screen distance"],
+  strokeFacts: ["src/components/DrawingCanvasHitTest.test.ts", "preserves real projected stroke identities for arc, Bezier, offset, join and polyline"],
+  intermediateFacts: ["src/model/referencePickCandidates.test.ts", "actual authored Curve start and its second knot are coincident"],
+  radiusFacts: ["src/components/canvasInteractionHitTest.test.ts", "retains precise point/handle roles, squared distance and reverse presentation order in one visit"],
+  containmentFacts: ["src/components/DrawingCanvasHitTest.test.ts", "distinguishes actual text/image containment and the particular mirror path hit"],
   hit: ["src/components/DrawingCanvasHitTest.test.ts", "returns frontmost categories first, later items first, and deduplicates by element id"],
   text: ["src/components/DrawingCanvasHitTest.test.ts", "hits the rotated text block, not its axis-aligned bounding box"],
   polyline: ["src/components/DrawingCanvasHitTest.test.ts", "selects the whole polyline when any non-zero segment is hit"],
@@ -91,12 +96,12 @@ const body = (reason:string, pick:Cell, hitWitness?:keyof typeof witnesses):Row 
 const pathPick=()=>verify(6,"Body and supported property/endpoint choices remain distinct; eligibility is separate.","geometryPick");
 const presentationPick=na("Text/image presentation is not an ordinary typed point/line/path Pick candidate.");
 const computedRows = {
-  point:body("Point marker screen-radius hit.",verify(6,"Direct and derived point options have their own anchors.","pointPick"),"hit"),
-  line:body("Finite stroke hit and paint rank.",pathPick(),"hit"),
-  arcLine:body("Rendered arc samples and paint rank.",pathPick()),
+  point:body("Point marker screen-radius hit.",verify(6,"Direct and derived point options have their own anchors.","pointPick"),"hitFacts"),
+  line:body("Finite stroke hit and paint rank.",pathPick(),"hitFacts"),
+  arcLine:body("Rendered arc samples and paint rank.",pathPick(),"strokeFacts"),
   bezierCurve:body("Rendered curve samples and paint rank; handles are separate.",pathPick(),"curve"),
-  offsetLine:body("Rendered path segments and paint rank.",pathPick()),
-  joinedPath:body("Rendered joined segments and paint rank.",pathPick()),
+  offsetLine:body("Rendered path segments and paint rank.",pathPick(),"strokeFacts"),
+  joinedPath:body("Rendered joined segments and paint rank.",pathPick(),"strokeFacts"),
   polyline:body("Any non-zero segment hits the one drawable.",pathPick(),"polyline"),
   text:body("Rotated logical text bounds.",presentationPick,"text"),
   image:body("Rendered image quadrilateral.",presentationPick,"image")
@@ -123,7 +128,7 @@ const extraRows={
   container:directOnly("Containers do not introduce their own pointer-hit geometry."),
   mutation:noTarget("A mutation is not a separately selectable drawable."),
   mirrorPreview:{
-    hit:verify(2,"Navigation-only mirror preview path identity; not an ordinary authored line.","mirror"),
+    hit:verify(2,"Navigation-only mirror preview path identity; not an ordinary authored line.","containmentFacts"),
     selection:verify(3,"Navigation selection cannot start an ordinary geometry drag.","mirror"),
     modifierSelection:pending(3,"Preserve navigation selection restrictions; verify modified input separately."),
     overlap:verify(4,"Mirror navigation has its own identity.","mirrorOverlap"),
@@ -156,14 +161,14 @@ const extraRows={
   },
   derivedIntermediate:{
     ...noTarget("A Bézier intermediate point is a derived slot, not an ordinary authored point body."),
-    hit:pending(2,"Use the existing exact intermediate point identity and screen anchor."),
+    hit:verify(2,"Keep the authored intermediate point and coincident start as distinct exact anchors.","intermediateFacts"),
     overlap:pending(4,"Preserve distinct intermediate and endpoint points at the same position."),
     pick:pending(6,"Only typed, resolved intermediate point slots qualify; their own IDs must not be collapsed."),
     reveal:pending(7,"A proved intermediate reference reveals its exact owning curve.")
   },
   bezierHandle:{
     ...noTarget("A Bézier control grip is not a separate ordinary geometry."),
-    hit:verify(2,"Grip distance and exact role; do not use curve/body hit alone.","handles"),
+    hit:verify(2,"Grip distance and exact role; do not use curve/body hit alone.","radiusFacts"),
     selection:verify(3,"An existing editable handle may start its own drag.","handles"),
     modifierSelection:pending(3,"A handle selects its owning curve with the existing selection mode; verify modified clicks."),
     overlap:verify(4,"Keep distinct intermediate and coincident control roles.","handles"),
@@ -225,6 +230,14 @@ const immutableGeometryKinds={
 const hitFields={
   elementId:"Current runtime identity",kind:"Hit kind, not operation eligibility",name:"Display name, not identity"
 } satisfies Record<keyof CanvasGeometryHitCandidate,string>;
+const geometryHitPartKinds={
+  pointMarker:"Measured point radius",stroke:"Measured projected stroke",mirrorPreview:"Exact navigation preview path",
+  fillInterior:"Painted containment",textBounds:"Logical rotated text containment",imageBounds:"Transformed image containment"
+} satisfies Record<CanvasGeometryHitPart["kind"],string>;
+const geometryHitReceiptFields={
+  ...hitFields,part:"Factual hit part and metric",order:"Established winning hit sequence",paintRank:"Optional actual paint rank"
+} satisfies Record<keyof CanvasGeometryHitReceipt,string>;
+const measurementParts={stroke:"Length",start:"Start angle",end:"End angle"} satisfies Record<LineMeasurementHitReceipt["part"],string>;
 const generatedFields={
   generatedElementId:"Runtime occurrence",templateElementId:"Authoring template",elementType:"Template type",
   occurrencePath:"Exact nested iteration route",ordinal:"Canonical occurrence index",frame:"Evaluation lifetime",
@@ -289,6 +302,9 @@ describe("#2951 Stage 1 Canvas target coverage ledger",()=>{
       for(const kind of contract.allowedKinds)expect(computedRows[kind]).toBeDefined();
     }
     assertKeys("auxiliary and presentation role",extraRows,extraTargetNames);
+    expect(Object.values(geometryHitPartKinds).every(Boolean)).toBe(true);
+    expect(Object.values(geometryHitReceiptFields).every(Boolean)).toBe(true);
+    expect(Object.values(measurementParts).every(Boolean)).toBe(true);
     validate({...computedRows,...extraRows});
     for(const [category,keys] of Object.entries(derivedKeyCategories)){
       for(const key of derivedKeys)expect(isDerivedPointKeyForGeometryCategory(category as PointAnchorGeometryCategory,key))
