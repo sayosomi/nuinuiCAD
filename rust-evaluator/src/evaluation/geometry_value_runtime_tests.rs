@@ -1030,6 +1030,7 @@ fn point_references_project_drawable_geometry_values_and_selected_stages() {
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        retired_geometry_value_errors: Vec::new(),
         inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     };
@@ -1322,6 +1323,7 @@ fn geometry_references_project_selected_drawable_stages_and_immutable_aliases() 
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        retired_geometry_value_errors: Vec::new(),
         inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     };
@@ -1692,6 +1694,7 @@ fn geometry_references_project_exact_identity_free_values_from_drawables_and_val
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        retired_geometry_value_errors: Vec::new(),
         inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     };

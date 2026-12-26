@@ -180,6 +180,7 @@ fn split_consumes_selected_stage_and_publishes_near_side_to_drawable_owner() {
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        retired_geometry_value_errors: Vec::new(),
         inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     };
