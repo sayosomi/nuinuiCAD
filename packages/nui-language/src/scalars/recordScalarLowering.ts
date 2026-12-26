@@ -702,7 +702,7 @@ export const planRecordScalarLowering = ({
       : null;
     // Optional record members own lazy singleton descriptors. Seeding their
     // fields as root declarations evaluates unselected collection branches.
-    if (inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) continue;
+    if (value.inlineCollectionMember?.conditional || inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) continue;
     // A named array owns scalar catalog slot zero. An array-valued record
     // field has no such binding; its inline members start at the next real slot.
     if (inlineCollection && !seedOrderByStatement.has(value.statementIndex)) seedOrderByStatement.set(value.statementIndex, 1);
