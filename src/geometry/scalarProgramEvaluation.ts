@@ -86,7 +86,7 @@ export type ScalarBindingResolver = {
     type: import("@nuinuicad/nui-language").ScalarExpressionType,
     sourceOrder: number
   ) => ScalarEvaluation;
-  resolveGeometryCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined;
+  resolveGeometryCollectionLength?: (collectionValueId: string, sourceOrder: number, frameLookup?: (bindingId: BindingId) => ScalarEvaluation, onRangeSourceError?: (issueCode: string) => void) => number | undefined;
   finalize: (demanded?:(bindingId:BindingId)=>boolean) => ScalarProgramEvaluation;
 };
 
@@ -883,13 +883,14 @@ export const createDocumentScalarBindingResolver = (
   inspection?: ScalarInspectionCapture
 ): ScalarBindingResolver => {
   const resolveGeometryCollectionLength = geometry
-    ? (collectionValueId: string): number | undefined => {
+    ? (collectionValueId: string, _sourceOrder: number, frameLookup?: (bindingId: BindingId) => ScalarEvaluation, onRangeSourceError?: (issueCode: string) => void): number | undefined => {
         const node = geometry.geometryCollectionNodesByValueId?.get(collectionValueId);
         if (!node || !evaluator) return undefined;
         return geometryCollectionLengthForNode(
           node,
-          environmentFor,
-          (valueId) => geometry.geometryCollectionNodesByValueId?.get(valueId)
+          order => ({ ...environmentFor(order), ...(frameLookup ? { lookupBinding: frameLookup } : {}) }),
+          valueId => geometry.geometryCollectionNodesByValueId?.get(valueId),
+          undefined, onRangeSourceError
         );
       }
     : undefined;
@@ -986,19 +987,14 @@ export const createDocumentLinearScalarBindingResolver = (
   inspection?: ScalarInspectionCapture
 ): LinearScalarBindingResolver => {
   const resolveGeometryCollectionLength = geometry
-    ? (collectionValueId: string): number | undefined => {
+    ? (collectionValueId: string, _sourceOrder: number, frameLookup?: (bindingId: BindingId) => ScalarEvaluation, onRangeSourceError?: (issueCode: string) => void): number | undefined => {
         const node = geometry.geometryCollectionNodesByValueId?.get(collectionValueId);
         if (!node || !evaluator) return undefined;
-        const environmentFor = (currentSourceOrder: number): ScalarEvaluationEnvironment => ({
-          lookupBinding: evaluator.resolveCurrent,
-          lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry, reference, currentSourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
-          lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry, target, currentSourceOrder, evaluateOccurrenceIndex),
-          ...collectionResolver?.environmentFor(currentSourceOrder)
-        });
         return geometryCollectionLengthForNode(
           node,
-          environmentFor,
-          (valueId) => geometry.geometryCollectionNodesByValueId?.get(valueId)
+          order => ({ ...environmentFor(order), ...(frameLookup ? { lookupBinding: frameLookup } : {}) }),
+          valueId => geometry.geometryCollectionNodesByValueId?.get(valueId),
+          undefined, onRangeSourceError
         );
       }
     : undefined;

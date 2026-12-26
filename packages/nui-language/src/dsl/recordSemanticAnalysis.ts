@@ -233,7 +233,7 @@ export type RecordSemanticAnalysisInput = {
   stableStatementIdByIndex: ReadonlyMap<number, string>;
   resolveDeclaration: (statementIndex: number, name: string) => SourceLexicalLookupWithExternal;
   resolveIterationRecordSource?: (statementIndex: number, name: string) =>
-    | { kind: "record"; statementId: string; sourceStatementIndex: number; valueType: DslValueType }
+    | { kind: "record"; statementId: string; sourceStatementIndex: number; sourceTypeSpan?: DslSpan | null; valueType: DslValueType }
     | { kind: "notRecord" }
     | null;
   resolveAuthoredInstanceStatementIndex?: (statementIndex: number, receiver: string) => number | null;
@@ -673,9 +673,9 @@ const analyzeRecordValueLeaf = ({
     if (iteration?.kind === "record") {
       const nominal = nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(iteration.valueType));
       const source = statements[iteration.sourceStatementIndex];
-      const nominalRef = nominal && source?.kind === "typedDeclaration" ? resolveRecordType(
+      const nominalRef = nominal && source ? resolveRecordType(
         input, definitionsByStatementIndex, source, iteration.sourceStatementIndex, nominal,
-        source.payloadSpans.type ?? span, diagnostics
+        iteration.sourceTypeSpan ?? span, diagnostics
       ) : null;
       const targetTypeIdentity = nominalRef?.typeIdentity ?? null;
       if (isDslOptionalValueType(iteration.valueType) && !isDslOptionalValueType(statement.valueType)) {
