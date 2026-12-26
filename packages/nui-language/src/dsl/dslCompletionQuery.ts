@@ -334,7 +334,10 @@ const currentModuleDefinitionParametersAt = (
   if (!exact || !namespace || statementIndex < 0) return undefined;
 
   const statement = compiled.statements[statementIndex];
-  const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+  // In an unfinished call there may be no executable StatementMap. The
+  // exact lexical declaration still identifies its graph-bound instance.
+  const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex) ??
+    namespace.allDeclarations.find(row=>row.statementIndex===statementIndex&&row.kind==="moduleInstance")?.statementId;
   const instance = statement?.kind === "moduleInstance" && statementId
     ? compiled.moduleSemanticAnalysis?.instancesByStatementId.get(statementId)
     : undefined;
