@@ -8,6 +8,25 @@ import { retainedStaticGeometryWitnessChoices } from "./dslMeasurementDraftSourc
 import { directConstructionGeometryArgument } from "./dslGeometryReferenceRole";
 import { constructionArgumentSource,ordinaryConstructionArgumentState } from "./dslConstructionArgumentSource";
 
+/** Translate only unchanged authored character segments out of the private
+ * witness. Failed overlap, provenance, or content checks never produce a
+ * guessed physical position. The same projection is used for related spans. */
+export const projectDiagnosticWitnessSpan = (
+  span:DslPhysicalSpan|undefined,source:string,witness:string,sourceRevision:number,witnessRevision:number,
+  replacements:readonly {from:number;to:number;delta:number}[]
+):DslPhysicalSpan|null=>{
+  if(!span||span.sourceRevision!==witnessRevision||!span.segments.length)return null;
+  const segments=[];
+  for(const segment of span.segments){
+    if(segment.from>=segment.to||replacements.some(edit=>segment.from<edit.to&&segment.to>edit.from))return null;
+    const shift=replacements.filter(edit=>edit.to<=segment.from).reduce((sum,edit)=>sum+edit.delta,0);
+    const from=segment.from-shift,to=segment.to-shift;
+    if(from<0||to>source.length||source.slice(from,to)!==witness.slice(segment.from,segment.to))return null;
+    segments.push({from,to});
+  }
+  return {sourceRevision,segments};
+};
+
 /** Type-check occupied source that the unfinished receiver prevents the
  * ordinary binding compiler from visiting. A private numeric type witness
  * has no authority over the original dependency graph or any candidate.
@@ -69,18 +88,8 @@ export const numericVacancySourceDiagnostics=(
   });
   const result=compileSourceSemanticDiagnosticWitness(witness,before,ids);
   if(!result)return null;
-  const inverse=(span:DslPhysicalSpan|undefined):DslPhysicalSpan|null=>{
-    if(!span||span.sourceRevision!==result.sourceRevision||!span.segments.length)return null;
-    const segments=[];
-    for(const segment of span.segments){
-      if(segment.from>=segment.to||replacements.some(edit=>segment.from<edit.to&&segment.to>edit.from))return null;
-      const shift=replacements.filter(edit=>edit.to<=segment.from).reduce((sum,edit)=>sum+edit.delta,0);
-      const from=segment.from-shift,to=segment.to-shift;
-      if(from<0||to>source.length||source.slice(from,to)!==witness.slice(segment.from,segment.to))return null;
-      segments.push({from,to});
-    }
-    return {sourceRevision:authored.sourceRevision,segments};
-  };
+  const inverse=(span:DslPhysicalSpan|undefined)=>projectDiagnosticWitnessSpan(
+    span,source,witness,authored.sourceRevision,result.sourceRevision,replacements);
   const diagnostics:DslDiagnostic[]=[];
   for(const issue of result.diagnostics){
     if(issue.location&&issue.location.source.kind!=="root-current")return null;
