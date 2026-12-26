@@ -682,6 +682,7 @@ const resolveAndTypecheck = ({
             ...(occurrenceIndex ? { occurrenceIndex } : {}),
             ...(receiver.occurrenceIndexSpan ? { occurrenceIndexSpan: receiver.occurrenceIndexSpan } : {}),
             ...(receiver.occurrenceRange ? { occurrenceRange: receiver.occurrenceRange } : {}),
+            ...(receiver.authoredCollectionMember ? { authoredCollectionMember: receiver.authoredCollectionMember } : {}),
             collectionMatchBinders: [...collectionMatchBinders.values()], ...matchScope()
           });
         }

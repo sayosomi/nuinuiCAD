@@ -195,9 +195,12 @@ export const projectAuthoredRecordFieldCollectionIndex = (
   node: ScalarReferenceAccessNode
 ): ScalarRecordFieldCollectionIndexNode | null => {
   if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
-  const outer = node.postfix[0];
-  const inner = node.postfix.at(-1);
-  const fields = node.postfix.slice(1, -1);
+  const leading = node.postfix[0];
+  const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+  const selectors = member ? node.postfix.slice(1) : node.postfix;
+  const outer = selectors[0];
+  const inner = selectors.at(-1);
+  const fields = selectors.slice(1, -1);
   if (outer?.kind !== "index" || inner?.kind !== "index" || fields.length === 0 ||
       !fields.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
         part.kind === "member" && !part.optional)) return null;
@@ -205,7 +208,9 @@ export const projectAuthoredRecordFieldCollectionIndex = (
   const end = fields.at(-1)!.nameRange.end;
   return { kind: "recordFieldCollectionIndex", span: node.span, index: inner.index, indexRange: inner.range,
     receiver: { kind: "geometryProperty", span: { start: node.span.start, end },
-      elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+      elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,
+      elementNameSpan: member ? { start: node.receiver.nameSpan.start, end: member.nameRange.end } : node.receiver.nameSpan,
+      ...(member ? { authoredCollectionMember: { receiver: { name: node.receiver.name, nameSpan: node.receiver.nameSpan }, member: { name: member.name, nameRange: member.nameRange } } } : {}),
       property: fields.map(field => field.name).join("."), propertySpan: { start, end }, occurrenceIndex: outer.index,
       occurrenceIndexSpan: outer.index.span, occurrenceRange: outer.range } };
 };

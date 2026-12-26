@@ -111,6 +111,7 @@ import {
   collectionLengthForValueId,
   collectionValueSemanticForStatement,
   geometryArrayDeferredModuleExportId,
+  parseGeometryArrayDeferredModuleExportId,
   moduleParameterByName
 } from "./geometryArraySemanticAnalysis";
 import type { GenericArraySourceTarget, GenericArrayValueSemantic, GeometryArraySourceTarget } from "./geometryArraySemanticAnalysis";
@@ -6182,12 +6183,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     );
     if (collectionMatchBinder) return resolveCollectionMatchBinderProperty(collectionMatchBinder, reference);
     const authoredCollection = reference.authoredCollectionMember;
-    const authoredIndexedExport = (() => {
-      if (!authoredCollection) return null;
-      const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, authoredCollection.receiver, authoredCollection.member);
-      const exported = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
-      return exported?.kind === "collection" ? exported : null;
-    })();
+    const authoredIndexedQualified = authoredCollection
+      ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex, authoredCollection.receiver, authoredCollection.member)
+      : null;
+    const authoredIndexedCandidate = authoredIndexedQualified?.kind === "deferred" ? qualifiedCollectionExportFor(authoredIndexedQualified) : null;
+    const authoredIndexedExport = authoredIndexedCandidate?.kind === "collection" ? authoredIndexedCandidate : null;
     // A member-shaped index can also be a Record field. A speculative
     // public-instance probe must leave that receiver to the authored resolver.
     if (authoredCollection && !authoredIndexedExport) return { target: null, type: null, resolution: "invalid" };
@@ -6439,7 +6439,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // property fallback gets a chance to report a misleading element error.
     if (reference.occurrenceIndex && collectionAnalysis) {
       const collectionPath = parseDslReferenceToken(reference.elementName);
-      const qualified = authoredCollectionExport ?? (collectionPath.segments.length > 1 &&
+      const qualified = authoredCollectionExport ?? (authoredIndexedQualified?.kind === "deferred" ? authoredIndexedQualified : null) ?? (collectionPath.segments.length > 1 &&
         !hasOrdinaryAbsoluteCollection(lookupIndex, ownerIndex, collectionPath)
         ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan)
         : null);
@@ -10055,6 +10055,26 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     localBindings: readonly CollectionControlFlowBinding[] = [],
     conditionalMember = false
   ): void {
+    if (value.kind === "alias" && "valueType" in value) {
+      const deferred = parseGeometryArrayDeferredModuleExportId(value.targetValueId);
+      if (deferred) {
+        const authored = parseDslAuthoredGeometryOperandReference(source.slice(value.sourceSpan.start, value.sourceSpan.end));
+        const member = authored?.postfix?.[0];
+        if (authored && authored.postfix?.length === 1 && member?.kind === "member") {
+          const offset = value.sourceSpan.start;
+          const qualified = resolveAuthoredInstanceExport(statementIndex, ownerIndex,
+            { name: authored.pathText, nameSpan: { start: offset + authored.pathRange.start, end: offset + authored.pathRange.end } },
+            { name: member.name, nameRange: { start: offset + member.nameRange.start, end: offset + member.nameRange.end } });
+          const selected = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
+          if (qualified?.kind === "deferred" && selected?.kind === "collection" &&
+              qualified.instance.statementId === deferred.instanceStatementId && qualified.exportName === deferred.exportName &&
+              !isDslValueTypeAssignable(selected.valueType, value.valueType)) {
+            addDiagnostic(issue("array-assignability-mismatch", value.sourceSpan, "公開 collection と宣言の型が一致しません。"));
+          }
+        }
+      }
+      return;
+    }
     if (value.kind === "map" && "type" in value) {
       collectionMapLexicalBindings.set(value,localBindings);
       return;

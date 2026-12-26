@@ -5430,33 +5430,21 @@ export const compileModuleScalarRuntime = ({
             ? executionOrderForValue(context.path, Math.max(0, selectorSourceBoundary + 1))
             : executionPositionForValue([], Math.max(0, selectorSourceBoundary));
           const appendSelectedContents = (index: number): string => {
-            const listedRecord = recordCollection.members?.[index];
-            const selectedRecord = listedRecord ?? (!isMappedRecordArray
-              ? recordTargetForCollectionMember(recordCollection.collectionValueId, index, context)
-              : null);
             const expectedValueId = recordFieldContentsIdForOrdinal(recordCollection, index, fieldPath,
               valueId => collectionValueIdFor(valueId, context));
 
             if (isMappedRecordArray && mappedValue?.kind === "map" && mappedBody) {
               appendMappedRecordFieldContents(mappedValue, mappedBody, fieldPath, index, context);
-            } else if (selectedRecord) {
-              const selectedContentsValueId = appendCanonicalRecordFieldContentsForTarget(
-                selectedRecord,
-                fieldPath,
-                context,
-                contextAnalysis,
-                selectedRecord?.kind === "recordValue"
-                  ? selectedRecord.statementIndex
-                  : selectorSourceOrder
-              );
-              if (selectedContentsValueId && expectedValueId !== selectedContentsValueId && !registeredRecordFieldContentsIds.has(expectedValueId)) {
-                registeredRecordFieldContentsIds.add(expectedValueId);
-                moduleCollectionValues.push({ valueId: expectedValueId, kind: "alias", targetValueId: selectedContentsValueId });
-              }
             } else if (!registeredRecordFieldContentsIds.has(expectedValueId)) {
+              // Resolve the whole collection and the selected field together.
+              // Its canonical source resolver preserves the actual saved
+              // instance context through an exported collection or alias.
+              // Selecting a bare record target first loses that context.
               const sourceContents = appendRecordCollectionMemberFieldContents(recordCollection.collectionValueId, index, fieldPath, context, contextAnalysis, selectorSourceOrder);
-              registeredRecordFieldContentsIds.add(expectedValueId);
-              moduleCollectionValues.push(sourceContents ? { valueId: expectedValueId, kind: "alias", targetValueId: sourceContents } : { valueId: expectedValueId, kind: "none" });
+              if (sourceContents !== expectedValueId) {
+                registeredRecordFieldContentsIds.add(expectedValueId);
+                moduleCollectionValues.push(sourceContents ? { valueId: expectedValueId, kind: "alias", targetValueId: sourceContents } : { valueId: expectedValueId, kind: "none" });
+              }
             }
             return expectedValueId;
           };
