@@ -17,9 +17,10 @@ import { applyLineSplices } from "./textPatch";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { moduleSemanticStableFingerprint } from "./moduleSemanticRenameAnalysis";
 import type { ModuleScalarExpressionSemantic, ModuleGeometryReferenceSemantic } from "../dsl/moduleSemanticTypes";
-import { isDslGeometryValueType } from "../dsl/dslValueTypes";
+import { dslRequiredValueTypeOf, isDslGeometryValueType } from "../dsl/dslValueTypes";
 import type { DslArraySemanticValue, GeometryArraySemanticValue } from "../dsl/geometryArraySemantics";
-import { createDslSemanticOccurrenceIndex } from "../dsl/dslSemanticOccurrenceIndex";
+import { createDslSemanticOccurrenceIndex, semanticIdentityForModuleTarget } from "../dsl/dslSemanticOccurrenceIndex";
+import { moduleCollectionSourceTarget } from "../dsl/moduleSemanticEditor";
 import { physicalToLogicalOffset } from "../dsl/logicalStatementSourceMap";
 
 export type { TypedRenameAnalysis, TypedRenameAnalysisRejected, TypedRenameSpan } from "../scalars/typedRenameAnalysis";
@@ -168,7 +169,7 @@ export const analyzeTypedBindingRenameInDocument = ({
 const shorthandTypedRenameSpan = (
   statementIndex: number,
   argument: DslModuleArgument,
-  reference: ModuleScalarExpressionSemantic["references"][number],
+  reference: Pick<ModuleScalarExpressionSemantic["references"][number],"nameSpan">,
   newName: string
 ): TypedRenameSpan | null => {
   if (!isModuleShorthandArgument(argument) ||
@@ -249,6 +250,16 @@ const moduleBindingOccurrences = (
         : undefined;
       if (binding.value?.kind === "scalar") addExpression(instance.statementIndex, binding.value.expression, argument);
       else if (binding.value?.kind === "geometry") addGeometry(instance.statementIndex, binding.value.reference);
+      else if (binding.value?.kind === "collection" && argument && isModuleShorthandArgument(argument)) {
+        const target=moduleCollectionSourceTarget(compiled,binding.value.targetValueId);
+        const identity=target&&semanticIdentityForModuleTarget(compiled,target);
+        if(identity?.kind==="typed"&&identity.bindingId===bindingId){
+          const shorthand=shorthandTypedRenameSpan(instance.statementIndex,argument,{nameSpan:binding.value.span},newName);
+          if(!shorthand){unpatchableReference=true;continue;}
+          shorthandCompositeSpans.push({statementIndex:instance.statementIndex,span:shorthand.span});
+          result.push(shorthand);
+        }
+      }
     }
   }
   for (const [statementId, sites] of analysis.rootGeometryReferencesByStatementId) {
@@ -259,7 +270,7 @@ const moduleBindingOccurrences = (
   for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
     const statementIndex = compiled.statementMap?.statementIndexByStatementId?.get(statementId);
     const statement = statementIndex === undefined ? undefined : compiled.statements[statementIndex];
-    if (statementIndex === undefined || statement?.kind !== "typedDeclaration" || !isDslGeometryValueType(statement.valueType)) continue;
+    if (statementIndex === undefined || statement?.kind !== "typedDeclaration" || !isDslGeometryValueType(dslRequiredValueTypeOf(statement.valueType))) continue;
     addExpression(statementIndex, site.expression);
   }
   const addCollectionControlFlow = (
