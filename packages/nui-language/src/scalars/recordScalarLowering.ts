@@ -1325,7 +1325,10 @@ export const prepareRecordScalarExpressionFromCatalog = ({
           }
         }
         if (projected) classify(projected, boundNames);
-        else if (authoredRecordMembers?.size) {
+        else {
+          // Every authored index is a scalar expression even when the
+          // receiver is a generated drawable, not a Record. Resolve its
+          // exact input/field bindings before the common rewrite.
           for (const part of node.postfix) if (part.kind === "index") classify(part.index, boundNames);
         }
         return;
