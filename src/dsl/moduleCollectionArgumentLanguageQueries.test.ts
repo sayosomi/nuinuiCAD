@@ -104,8 +104,7 @@ instance B=Outer(items:[13])`;
     expect(errors(snapshot(changed))).toEqual([]);
   });
 
-  it.each(["point","line","path"].flatMap(type=>["none","geometry"].flatMap(value=>[false,true].map(namespace=>({type,value,namespace})))))
-  ("tracks the authored optional $type value in literal collection arguments ($value, namespace=$namespace)",({type,value,namespace})=>{
+  it.each(["point","line","path"].flatMap(type=>["none","geometry"].flatMap(value=>[false,true].map(namespace=>({type,value,namespace})))))("tracks the authored optional $type value in literal collection arguments ($value, namespace=$namespace)",({type,value,namespace})=>{
     const primitive=type==="point"?"point P=coordinate(x:13,y:0)":"line P=segment(start:(0,0),end:(13,0))";
     const source=[
       "nui 1",primitive,
