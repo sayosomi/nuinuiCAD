@@ -2483,6 +2483,9 @@ export const buildTypedDependencyGraph = ({
       return;
     }
     const phase=createPhase(index);
+    // Static members and whole-value reads cross the same completed loop
+    // fence as dynamic dispatches. They must survive controller reordering.
+    addReadiness();
     add({...common,to:phase.access},namespace);
   };
   const addScalarCollectionRead=(from:TypedDependencyEndpoint,read:ScalarCollectionRead,guards:readonly TypedDependencyActivationGuard[],namespace?:string)=>{
@@ -3107,24 +3110,32 @@ export const buildTypedDependencyGraph = ({
       moduleForGroupExecutionStatementByOwnerStatementId.get(plan.ownerStatementId)?.runtimeElementId;
     if (!ownerElementId) continue;
     const from = elementEndpoint(elementsById, ownerElementId, elementStatementIndex.get(ownerElementId) ?? 0);
-    for (const carry of rootForGroupElementIdByStatementId.has(plan.ownerStatementId) ? plan.geometryCollectionCarries ?? [] : []) {
-      for (const source of [carry.initializer, carry.next]) {
-        const node = source.kind === "node" ? source.node : geometryCollectionNodesByValueId?.get(source.valueId);
-        // Snapshotting a collection captures identities, not selected geometry.
-        // Initializer and next snapshots may capture external eager values.
-        // Only an unconditional eager value needs release here. Conditional and
-        // lazy leaves keep their existing consumer-owned activation boundary.
-        if (node) for (const dependency of geometryInputTargetsInCollectionNode(node, undefined, geometryCollectionNodesByValueId,
-          (mapped, guards) => addGeometryRangeBounds(from, mapped, guards, `${plan.ownerStatementId}:${carry.bindingId}:range-source`)
-        )) {
-          for (const [index, guard] of dependency.guards.entries()) {
-            if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, dependency.guards.slice(0, index), `${plan.ownerStatementId}:${carry.bindingId}:selector`);
+    for (const carry of plan.geometryCollectionCarries ?? []) {
+      const call=moduleBindingOwnerById?.get(carry.bindingId);
+      moduleConservativeSchedulingOwner=call;
+      // Keep ordinary scheduling conservative without expanding sparse Module
+      // demand: actual selected member edges remain owned by the phase visitor.
+      try {
+        for (const source of [carry.initializer, carry.next]) {
+          const node = source.kind === "node" ? source.node : geometryCollectionNodesByValueId?.get(source.valueId);
+          // Snapshotting a collection captures identities, not selected geometry.
+          // Initializer and next snapshots may capture external eager values.
+          // Only an unconditional eager value needs release here. Conditional and
+          // lazy leaves keep their existing consumer-owned activation boundary.
+          if (node) for (const dependency of geometryInputTargetsInCollectionNode(node, undefined, geometryCollectionNodesByValueId,
+            (mapped, guards) => addGeometryRangeBounds(from, mapped, guards, `${plan.ownerStatementId}:${carry.bindingId}:range-source`)
+          )) {
+            for (const [index, guard] of dependency.guards.entries()) {
+              if (guard.controllerExpression) addScalarProgramDependencies(from, guard.controllerExpression, dependency.guards.slice(0, index), `${plan.ownerStatementId}:${carry.bindingId}:selector`);
+            }
+            const target = dependency.target;
+            if (dependency.guards.length || target.kind !== "geometryValue") continue;
+            if (geometryValueProgram?.some(entry => geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(target.occurrence) && entry.lazy)) continue;
+            addGeometryInputTargetDependency(from, target, [], `${plan.ownerStatementId}:${carry.bindingId}:${source === carry.initializer ? "initializer" : "next"}`);
           }
-          const target = dependency.target;
-          if (dependency.guards.length || target.kind !== "geometryValue") continue;
-          if (geometryValueProgram?.some(entry => geometryValueOccurrenceKey(entry.occurrence) === geometryValueOccurrenceKey(target.occurrence) && entry.lazy)) continue;
-          addGeometryInputTargetDependency(from, target, [], `${plan.ownerStatementId}:${carry.bindingId}:${source === carry.initializer ? "initializer" : "next"}`);
         }
+      } finally {
+        moduleConservativeSchedulingOwner=undefined;
       }
     }
     for (const carry of plan.geometryCarries ?? []) {

@@ -10,6 +10,14 @@ describe("#3160 geometry collection lexical match frame",()=>{
  let rust:ReturnType<typeof createRustStdioParityClient>;
  beforeAll(()=>{const bin=inject("rustStdioParityBinaryPath" as never) as unknown;if(typeof bin!=="string")throw Error("missing rust");rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:bin});},120000);
  afterAll(()=>rust?.dispose());
+ for(const marker of ["1","M.length","M[0]#x","R[0]#x"])it("prior collection read "+marker,async()=>{
+  const f=fixtureFromSource(source("Module",["const K:number?=12","const R:point[]=match K {none=>[(1,2)] some V=>[(V+9,5)]}","const M:point[]=for p in R {coordinate(x:p#x+40,y:p#y)}",`point Marker=coordinate(x:${marker},y:1)`,"for i in range(min:0,max:0,step:1) carry a:point[]=R {","next a=M","}","line Final=segment(start:a[0],end:(99,0))"]),true,true),opts=optionsFor(f);
+  const ts=evaluateElementsReferencePayload(f.elements,opts),rs=await rust.evaluate(f.elements,opts);
+  for(const result of [ts,rs]){
+   expect.soft(result.errors).toEqual([]);
+   expect.soft(result.computedGeometry.find(g=>g.kind==="line"&&g.name==="Final")).toMatchObject({start:{x:61,y:5}});
+  }
+ });
  for(const scope of ["Root","Example","Module"] as const){
   for(const variant of ["direct","map","length","nested"] as const)it(scope+" "+variant,async()=>{
    const local=variant==="nested"
@@ -70,6 +78,31 @@ describe("#3160 geometry collection lexical match frame",()=>{
   const elements=compiled.document.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
   for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
     expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual([[4,2],[10,2],[5,2]]);
+  }
+ });
+
+ it("saved Module carry initializer and next preserve selected match after a prior nested map read",async()=>{
+  const library=["nui 1","export module Scan(K:number?){",
+   "const R:point[]=match K {none=>[(1,2)] some V=>[(V+9,5)]}",
+   "const M:point[]=for p in R {coordinate(x:p#x+40,y:p#y)}",
+   "const N:point[]=for p in M {coordinate(x:p#x+1,y:p#y)}",
+   "point Marker=coordinate(x:N[0]#x,y:1)",
+   "for i in range(min:0,max:0,step:1) carry a:point[]=R carry b:point[]=N {",
+   "next a=N","next b=b","}",
+   "line Final=segment(start:a[0],end:(b[0]#x+1,b[0]#y))","}"].join("\n");
+  const rootText=["nui 1",'import "./provider.nui" as lib',"instance One=lib::Scan(K:1)","instance Two=lib::Scan(K:7)","instance Three=lib::Scan(K:none)"].join("\n");
+  const root={kind:"root-current" as const,sourceRevision:1,normalizedSource:rootText,documentId:documentIdFromHost("file:///3160/carry/root.nui")};
+  const graph=await buildMultiDocumentImportGraph({root,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async(_importer,request)=>request==="./provider.nui"?{status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///3160/carry/provider.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("3160-carry-provider"),normalizedSource:library}}:{status:"failed",reason:"missing"}}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  expect(context.valid).toBe(true);
+  const compiled=compileDslDocument(rootText,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:1,moduleRuntimeContext:context,namespaceTransition:true,stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("expected valid source");
+  const elements=compiled.document.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+    expect(payload.errors).toEqual([]);
+    expect(payload.computedGeometry.flatMap(g=>g.kind==="line"&&g.name==="Final"?[[g.start.x,g.start.y,g.end.x,g.end.y]]:[])).toEqual([[51,5,52,5],[57,5,58,5],[42,2,43,2]]);
   }
  });
 
