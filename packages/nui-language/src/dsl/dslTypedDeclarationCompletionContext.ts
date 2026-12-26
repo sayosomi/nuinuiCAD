@@ -27,7 +27,10 @@ export type RecordDeclarationInitializerCompletionContext = {
   from: number;
   to: number;
   initializerFrom: number;
+  initializerEnd: number;
   recordTypeName: string;
+  slot: "whole" | "label" | "fieldValue";
+  constructorSpelling?: string;
   fieldLabel: boolean;
   providedFieldNames: readonly string[];
 };
@@ -208,6 +211,7 @@ export const recordDeclarationInitializerCompletionContextAt = (
       from: span.start,
       to: pos,
       initializerFrom: span.start,
+      initializerEnd:span.end,slot:"whole",
       recordTypeName,
       fieldLabel: false,
       providedFieldNames: []
@@ -217,5 +221,5 @@ export const recordDeclarationInitializerCompletionContextAt = (
   const label=recordConstructorLabelContextAt(logicalText,span.start+open,span.end,pos);
   if(!label)return null;
   return {kind:"recordInitializer",from:label.fieldLabel?label.from:pos,to:pos,
-    initializerFrom:span.start,recordTypeName,fieldLabel:label.fieldLabel,providedFieldNames:label.providedFieldNames};
+    initializerFrom:span.start,initializerEnd:span.end,recordTypeName,slot:label.fieldLabel?"label":"fieldValue",constructorSpelling:prefix.slice(0,open).trim(),fieldLabel:label.fieldLabel,providedFieldNames:label.providedFieldNames};
 };

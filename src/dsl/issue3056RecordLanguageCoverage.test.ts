@@ -157,3 +157,12 @@ it.each([false,true])("#3056 filters supplied constructor labels on both sides (
  const state=await compile(raw,graph);expect(state.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
  for(const marker of ["instance I=Read(s:Seam(","const B:Seam=Seam("]){const result=query(state,marker);expect(labels(result),JSON.stringify(result)).toEqual(["wide"]);}
 });
+
+it.each([false,true])("#3056 typed Record initializers share exact slot and nominal proof in root/Module (graph=%s)",async graph=>{
+ const raw=["nui 1","record Seam(wide:number,extra:number)","record Other(different:number)","const B:Seam=Seam(wide:1,extra:2)","module Read() {","const V:Seam=Seam(wide:1,extra:2)","export {V}","}","instance I=Read()"].join("\n");
+ const valid=await compile(raw,graph);expect(valid.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+ for(const name of ["B","V"]){const marker=`const ${name}:Seam=Seam(`;const result=query(valid,marker);expect(labels(result),JSON.stringify(result)).toEqual(["wide"]);
+  const field=query(valid,marker+"wide:");expect(field?.candidates.filter(c=>c.kind==="recordConstructor"||c.kind==="record")??[]).toEqual([]);
+  const wrong=raw.replace(marker+"wide:1,extra:2)",`const ${name}:Seam=Other(different:1)`),invalid=await compile(wrong,graph);const candidate=query(invalid,`const ${name}:Seam=Other(`);expect(candidate?.candidates.filter(c=>c.kind==="argumentName")??[]).toEqual([]);
+ }
+});

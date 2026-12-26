@@ -10,7 +10,7 @@ import { isNumericComputedGeometryProperty } from "../geometry/numericGeometryPr
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { recordLanguageDefinitionByIdentity,recordLanguageDefinitionForDeclaration,recordLanguageFields } from "./recordLanguageAuthority";
+import { recordLanguageDefinitionByIdentity,recordLanguageDefinitionForDeclaration,recordLanguageDefinitionForSpelling,recordLanguageFields } from "./recordLanguageAuthority";
 import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { bezierKnotFields } from "./dslBezierKnots";
@@ -1277,7 +1277,10 @@ const sourceRecordInitializerCandidates = (
   if (typeLookup.kind !== "resolved" || typeLookup.declaration.kind !== "recordDefinition") return [];
   const definition = recordLanguageDefinitionForDeclaration(compiled,typeLookup.declaration);
   if (!definition) return [];
-  if (context.fieldLabel) {
+  if(context.slot==="fieldValue")return [];
+  if (context.slot==="label") {
+    const first=(name:string)=>{const lookup=resolveSourceLexicalDeclaration(namespace,statementIndex,name);return lookup.kind==="resolved"?lookup.declaration:null;};
+    if(!context.constructorSpelling||recordLanguageDefinitionForSpelling(compiled,context.constructorSpelling,first)?.statementId!==definition.statementId)return [];
     return recordLanguageFields(definition,"constructor",new Set(context.providedFieldNames))
       .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}` }));
   }
@@ -1972,6 +1975,7 @@ const queryCandidates = (
   if (context.kind === "recordInitializer") {
     if (input.lineText.slice(context.from, input.localPosition).trimStart().startsWith("@")) return [];
     const binderCandidate = geometryValueForBinderCandidate(compiled, position, statementIndex);
+    if(context.slot==="fieldValue")return binderCandidate?[binderCandidate]:[];
     const sourceCandidates = [
       ...sourceRecordInitializerCandidates(context, compiled, statementIndex, input),
       ...(binderCandidate ? [binderCandidate] : [])
@@ -1988,7 +1992,7 @@ const queryCandidates = (
       liveStatementText: input.lineText,
       statementIndex,
       expectedRecordTypeIdentity: typeIdentity,
-      argumentValueSpan: { start: context.initializerFrom, end: context.to }
+      argumentValueSpan: { start: context.initializerFrom, end: context.initializerEnd }
     }).map(moduleCandidate);
     return moduleCandidates.length > 0 ? moduleCandidates : sourceCandidates;
   }
@@ -2565,7 +2569,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const text=stagedAuthoredReferenceRoles&&kind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
       return {...candidate,label:text,sourceText:text};
     }));
-    const expectedRecordIdentity=context.kind==="recordInitializer"&&!context.fieldLabel
+    const expectedRecordIdentity=context.kind==="recordInitializer"&&context.slot==="whole"
       ?sourceRecordTypeIdentity(compiled,statementIndex,context.recordTypeName)
       :context.kind==="moduleArgumentValue"?moduleArgumentRecordTypeIdentity:null;
     if(expectedRecordIdentity)rooted.push(...sourceRecordValueCandidates(compiled,statementIndex,expectedRecordIdentity,true));
