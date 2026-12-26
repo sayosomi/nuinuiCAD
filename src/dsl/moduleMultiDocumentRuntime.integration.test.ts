@@ -5633,3 +5633,51 @@ it("#2910 nested namespace receivers select the exact public point collection sl
     expect([...result.computedGeometry.values()].find(row=>row.name==="Read")).toMatchObject({x:3,y:8});
   }finally{await rust.dispose();}
 },60000);
+
+it("#3105 preserves typed coordinate array members across saved Module and nested caller occurrences",async()=>{
+  const relay=savedSource("3105-relay","rev-a",[
+    "nui 1",
+    "export module Relay(input:point[]) {",
+    "const local:point[]=input",
+    "export {out:local}",
+    "}"
+  ].join("\n"));
+  const caller=savedSource("3105-caller","rev-b",[
+    "nui 1",'import "./relay.nui" as relay',
+    "export module Host(n:number) {",
+    "instance A=relay::Relay(input:[(n,n*2),(n+4,n*3)])",
+    "point Sample=coordinate(x:A.out[1]#x,y:A.out[0]#y)",
+    "export {Sample}",
+    "}"
+  ].join("\n"));
+  const source=[
+    "nui 1",'import "./host.nui" as host','import "./relay.nui" as relay',
+    "const n:number=97",
+    "instance One=host::Host(n:13)",
+    "instance Two=host::Host(n:7)",
+    "const instance Direct=relay::Relay(input:[(n,n+2)])",
+    "point Marker=coordinate(x:One.Sample#x,y:Two.Sample#y)",
+    "point DirectMarker=coordinate(x:Direct.out[0]#x,y:Direct.out[0]#y)"
+  ].join("\n");
+  const root=rootSource("3105-root",source);
+  const {compiled}=await compileImported(root,new Map([
+    [root.documentId+"|./host.nui",caller],
+    [root.documentId+"|./relay.nui",relay],
+    [caller.documentId+"|./relay.nui",relay]
+  ]),undefined,undefined,true);
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical saved Module graph");
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+    const ts=evaluateElements(compiled.document.elements,options);
+    const native=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,options));
+    for(const result of [ts,native]){
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors??[]).toEqual([]);
+      expect([...result.computedGeometry.values()].find(g=>g.name==="Marker")).toMatchObject({kind:"point",x:17,y:14});
+      expect([...result.computedGeometry.values()].find(g=>g.name==="DirectMarker")).toMatchObject({kind:"point",x:97,y:99});
+      expect([...result.computedGeometry.values()].filter(g=>g.name==="Sample")).toHaveLength(2);
+    }
+  }finally{await rust.dispose();}
+},60000);
