@@ -4,6 +4,7 @@ import {
   scanDslNesting
 } from "./dslArgScanner";
 import { dslCallCompletionContextAt } from "./dslCallCompletionContext";
+import type { DslConstructionSpec } from "./dslConstructions";
 import { dslCompletionContextAt } from "./dslCompletionContext";
 import {
   createLogicalStatementSourceMap,
@@ -39,6 +40,8 @@ export type DslCallAuthoringArgument = {
 
 export type DslCallAuthoringContext = {
   kind: "construction" | "module" | "builtin" | "namedParts";
+  /** Canonical definition selected by the same authored call classifier. */
+  constructionSpec?: DslConstructionSpec;
   callee: {
     name: string;
     span: DslCallAuthoringRange;
@@ -195,29 +198,30 @@ const callEnvelopesFor = (logicalText: string): LogicalCallEnvelope[] => {
     .filter((candidate): candidate is LogicalCallEnvelope => candidate !== null);
 };
 
-const kindForStrictCall = (
+type CallClassification = {kind:DslCallAuthoringContext["kind"];constructionSpec?:DslConstructionSpec};
+
+const classificationForStrictCall = (
   logicalText: string,
   call: LogicalCallEnvelope
-): DslCallAuthoringContext["kind"] | null => {
-  if (call.name === "transformCopy" && /^\s*transformCopy\s+/.test(logicalText)) return "namedParts";
-  if (getBuiltinFunctionDefinition(call.name)) return "builtin";
+): CallClassification | null => {
+  if (call.name === "transformCopy" && /^\s*transformCopy\s+/.test(logicalText)) return {kind:"namedParts"};
+  if (getBuiltinFunctionDefinition(call.name)) return {kind:"builtin"};
 
   const moduleContext = dslModuleCompletionContextAt(logicalText, call.open + 1);
   if (
     moduleContext?.kind === "moduleCallee" ||
     moduleContext?.kind === "moduleArgumentLabel" ||
     moduleContext?.kind === "moduleArgumentValue"
-  ) return "module";
+  ) return {kind:"module"};
 
-  return dslCallCompletionContextAt(logicalText, call.open + 1)?.kind === "argument"
-    ? "construction"
-    : null;
+  const construction = dslCallCompletionContextAt(logicalText, call.open + 1);
+  return construction?.kind === "argument" ? {kind:"construction",constructionSpec:construction.spec} : null;
 };
 
 type StrictCallCache = {
   calls: readonly LogicalCallEnvelope[];
   logicalSourceSegments: readonly DslCallAuthoringSourceSegment[];
-  kinds: WeakMap<LogicalCallEnvelope, DslCallAuthoringContext["kind"] | null>;
+  kinds: WeakMap<LogicalCallEnvelope, CallClassification | null>;
   argumentCommas: WeakMap<LogicalCallEnvelope, readonly number[]>;
   usedArgumentNames: WeakMap<LogicalCallEnvelope, ReadonlySet<string>>;
 };
@@ -272,16 +276,16 @@ const strictCallCacheFor = (
   return created;
 };
 
-const kindForCachedCall = (
+const classificationForCachedCall = (
   cache: StrictCallCache,
   logicalText: string,
   call: LogicalCallEnvelope
-): DslCallAuthoringContext["kind"] | null => {
+): CallClassification | null => {
   const existing = cache.kinds.get(call);
   if (existing !== undefined) return existing;
-  const kind = kindForStrictCall(logicalText, call);
-  cache.kinds.set(call, kind);
-  return kind;
+  const classification = classificationForStrictCall(logicalText, call);
+  cache.kinds.set(call, classification);
+  return classification;
 };
 
 const projectLogicalRange = (
@@ -364,8 +368,9 @@ const strictCallAuthoringContextAt = (
     candidate.open < logicalPosition && (candidate.close === null || logicalPosition <= candidate.close)
   );
   if (!call) return null;
-  const kind = kindForCachedCall(strictCallCache, statement.logicalText, call);
-  if (!kind) return null;
+  const classification = classificationForCachedCall(strictCallCache, statement.logicalText, call);
+  if (!classification) return null;
+  const {kind,constructionSpec}=classification;
 
   const callEnd = call.close ?? statement.logicalText.length;
   let argumentCommas = strictCallCache.argumentCommas.get(call);
@@ -406,6 +411,7 @@ const strictCallAuthoringContextAt = (
 
   return {
     kind,
+    ...(constructionSpec?{constructionSpec}:{}),
     callee: {
       name: call.name,
       span: physicalCallee,
@@ -661,6 +667,7 @@ export const dslCallAuthoringContextAt = (
 
   return {
     kind,
+    ...(kind==="construction"&&strictContext.kind==="argument"?{constructionSpec:strictContext.spec}:{}),
     callee: {
       name: kind === "namedParts" ? "transformCopy" : calleeName,
       span: calleePhysical,
