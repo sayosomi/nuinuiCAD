@@ -1657,10 +1657,14 @@ const compileDslDocumentCore = (
   const hasMaterializationStatements = parsed.statements.some(
     (statement) => statement.kind === "element" && statement.construction === "from"
   );
-  const hasGeometryCarryStatements = parsed.statements.some(
-    (statement) => statement.kind === "element" && statement.type === "forGroup" &&
-      statement.forCarries?.some((carry) => isDslGeometryValueType(dslRequiredValueTypeOf(carry.valueType)))
-  );
+  const isGeometryCarryStatement = (statement: DslStatement) =>
+    statement.kind === "element" && statement.type === "forGroup" &&
+      statement.forCarries?.some((carry) => {
+        const valueType = dslRequiredValueTypeOf(carry.valueType);
+        return isDslGeometryValueType(valueType) ||
+          (isDslArrayValueType(valueType) && isDslGeometryValueType(valueType.elementType));
+      });
+  const hasGeometryCarryStatements = parsed.statements.some(isGeometryCarryStatement);
   const hasRecordValueControlFlowStatements = parsed.statements.some(
     (statement) => statement.kind === "typedDeclaration" && nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(statement.valueType)) !== null &&
       /^(?:if\s*\(|match\b)/.test(statement.initializer.trim())
@@ -1945,12 +1949,16 @@ const compileDslDocumentCore = (
   // Parsed annotations keep their authored name; consumers use the canonical
   // lexical/public-catalog lookup until the semantic owner has attached an ID.
   // Once an ID exists, never fall back to a same-named definition.
-  const recordDefinitionForValueType = (type: import("./dslValueTypes").DslRecordTypeReference, statementIndex = 0) => {
-    const records = sourceLexicalNamespace?.recordSemanticAnalysis;
-    if (!records || !sourceLexicalNamespace) return undefined;
+  const recordDefinitionForValueType = (
+    type: import("./dslValueTypes").DslRecordTypeReference, statementIndex = 0,
+    document?: import("./moduleRuntimeContext").ModuleRuntimeDocument
+  ) => {
+    const namespace = document?.sourceLexicalNamespace ?? sourceLexicalNamespace;
+    const records = namespace?.recordSemanticAnalysis;
+    if (!records || !namespace) return undefined;
     if (type.identity !== undefined) return records.definitionsByStatementId.get(type.identity);
-    const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, parseDslReferenceToken(type.name), {
-      ...(moduleRuntimeContext ? { externalNamespaceResolver: createGraphExternalNamespaceResolver(moduleRuntimeContext.graph, moduleRuntimeContext.rootDocumentId) } : {})
+    const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(type.name), {
+      ...(moduleRuntimeContext ? { externalNamespaceResolver: createGraphExternalNamespaceResolver(moduleRuntimeContext.graph, document?.documentId ?? moduleRuntimeContext.rootDocumentId) } : {})
     });
     if (lookup.kind === "resolved" && lookup.declaration.kind === "recordDefinition") return records.definitionsByStatementIndex.get(lookup.declaration.statementIndex);
     if (lookup.kind === "external") {
@@ -2084,8 +2092,8 @@ const compileDslDocumentCore = (
 
   const carryCollectionIdForDeclaration = (declaration: ImmutableCarryCompilation["declarations"][number]) =>
     immutableCarryCollectionValueId(declaration.bindingId);
-  const carryCollectionDeclarationForPath = (statementIndex: number, path: readonly string[]) =>
-    immutableCarryCompilation?.declarations.find((candidate) =>
+  const carryCollectionDeclarationForPath = (statementIndex: number, path: readonly string[], carryCompilation = immutableCarryCompilation) =>
+    carryCompilation?.declarations.find((candidate) =>
       candidate.ownerStatementIndex === statementIndex &&
       candidate.fieldPath?.join(".") === path.join(".") &&
       isDslArrayValueType(dslRequiredValueTypeOf(candidate.valueType))
@@ -2300,23 +2308,61 @@ const compileDslDocumentCore = (
     source: import("../scalars/bindingVersions").ImmutableGeometryCollectionSource;
     valueType: DslArrayValueType;
   };
+  // The parameter and ordinary declaration must compete in the same
+  // lexical scope walk. A parameter shadows file-root declarations, while
+  // a nearer namespace/carry declaration shadows the parameter.
+  const carryCollectionLexicalSource = (
+    namespace: import("./sourceLexicalNamespaceIndex").SourceLexicalNamespaceIndex,
+    statements: readonly DslStatement[],
+    statementIds: ReadonlyMap<number, string>,
+    statementIndex: number,
+    path: ReturnType<typeof parseDslReferenceToken>,
+    allowModuleParameter: boolean
+  ) => {
+    const parameter = allowModuleParameter && !path.absolute && path.segments.length === 1
+      ? moduleParameterByName(statements, statementIds, statementIndex, path.segments[0]!) : null;
+    const lookup = parameter
+      ? resolveModuleLexicalDeclaration({
+          sourceNamespace: namespace, stableStatementIdByIndex: statementIds,
+          parameterOverlays: [{
+            bodyScopeId: `module:${parameter.definitionStatementId}`, value: parameter.parameter,
+            parameters: [{ index: parameter.parameterIndex, name: parameter.parameter.name, value: parameter.parameter }]
+          }]
+        }, statementIndex, path.segments[0]!)
+      : resolveSourceLexicalPath(namespace, statementIndex, path);
+    return { parameter, lookup };
+  };
   const geometryCollectionSourceForRaw = (
     raw: string,
     statementIndex: number,
     seen = new Set<string>(),
-    expectedType?: DslArrayValueType
+    expectedType?: DslArrayValueType,
+    document?: import("./moduleRuntimeContext").ModuleRuntimeDocument,
+    carryCompilation = immutableCarryCompilation
   ): GeometryCollectionCarrySourceResolution | null => {
+    const namespace = document?.sourceLexicalNamespace ?? sourceLexicalNamespace;
+    if (!namespace) return null;
     const parsedReference = parseDslSourceReference(raw.trim());
     if (parsedReference.kind === "valid" && parsedReference.reference.occurrenceIndex === null) {
       const path = parsedReference.reference.path;
       const propertyPath = parsedReference.reference.property?.split(".").filter(Boolean) ?? [];
-      const lookup = resolveSourceLexicalPath(sourceLexicalNamespace!, statementIndex, path);
+      const statementIds = document?.statementIdByStatementIndex ?? stableStatementIdByIndex;
+      if (!statementIds) return null;
+      const { parameter, lookup } = carryCollectionLexicalSource(
+        namespace, document?.statements ?? parsed.statements, statementIds, statementIndex, path, true
+      );
+      if (lookup.kind === "parameter") {
+        const parameterType = parameter?.parameter.valueType;
+        return parameter && propertyPath.length === 0 && isDslArrayValueType(parameterType) && isDslGeometryValueType(parameterType.elementType)
+          ? { source: { kind: "value", valueId: `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}` }, valueType: parameterType }
+          : null;
+      }
       if (lookup.kind === "resolved" && lookup.declaration.kind === "carry") {
         const carry = lookup.declaration.statement.kind === "element"
           ? lookup.declaration.statement.forCarries?.find((candidate) => candidate.name === lookup.declaration.name)
           : undefined;
         const valueType = dslRequiredValueTypeOf(carry?.valueType);
-        const field = carryCollectionDeclarationForPath(lookup.declaration.statementIndex, [...path.segments.slice(1), ...propertyPath]);
+        const field = carryCollectionDeclarationForPath(lookup.declaration.statementIndex, [...path.segments.slice(1), ...propertyPath], carryCompilation);
         const fieldType = dslRequiredValueTypeOf(field?.valueType);
         if (field && fieldType && isDslArrayValueType(fieldType) && isDslGeometryValueType(fieldType.elementType)) {
           return { source: { kind: "value", valueId: carryCollectionIdForDeclaration(field) }, valueType: fieldType };
@@ -2326,7 +2372,7 @@ const compileDslDocumentCore = (
         }
       }
       if (lookup.kind === "invalidTraversal" && lookup.declaration.kind === "carry") {
-        const field = carryCollectionDeclarationForPath(lookup.declaration.statementIndex, [...path.segments.slice(1), ...propertyPath]);
+        const field = carryCollectionDeclarationForPath(lookup.declaration.statementIndex, [...path.segments.slice(1), ...propertyPath], carryCompilation);
         const fieldType = dslRequiredValueTypeOf(field?.valueType);
         if (field && fieldType && isDslArrayValueType(fieldType) && isDslGeometryValueType(fieldType.elementType)) {
           return { source: { kind: "value", valueId: carryCollectionIdForDeclaration(field) }, valueType: fieldType };
@@ -2336,7 +2382,7 @@ const compileDslDocumentCore = (
         const sourceStatement = lookup.declaration.statement as Extract<DslStatement, { kind: "typedDeclaration" }>;
         const recordType = dslRequiredValueTypeOf(sourceStatement.valueType);
         if (recordType?.kind === "record") {
-          const recordDefinition = recordDefinitionForValueType(recordType, lookup.declaration.statementIndex);
+          const recordDefinition = recordDefinitionForValueType(recordType, lookup.declaration.statementIndex, document);
           if (recordDefinition) {
             let currentDefinition = recordDefinition;
             let currentRaw = sourceStatement.initializer;
@@ -2349,18 +2395,18 @@ const compileDslDocumentCore = (
               currentSpan = field.valueSpan;
               const fieldType = field.expectedType;
               if (index === fieldPath.length - 1 && isDslArrayValueType(fieldType) && isDslGeometryValueType(fieldType.elementType)) {
-                return geometryCollectionSourceForRaw(currentRaw, lookup.declaration.statementIndex, new Set([...seen, path.segments.join(".")]), expectedType);
+                return geometryCollectionSourceForRaw(currentRaw, lookup.declaration.statementIndex, new Set([...seen, path.segments.join(".")]), expectedType, document, carryCompilation);
               }
               const nested = dslRequiredValueTypeOf(fieldType);
               if (!nested || nested.kind !== "record") break;
-              currentDefinition = sourceLexicalNamespace!.recordSemanticAnalysis?.definitionsByStatementId.get(nested.identity ?? "") ?? currentDefinition;
+              currentDefinition = namespace.recordSemanticAnalysis?.definitionsByStatementId.get(nested.identity ?? "") ?? currentDefinition;
             }
           }
         }
       }
       if (lookup.kind === "resolved" && (lookup.declaration.kind === "typedDeclaration" || lookup.declaration.kind === "recordValue")) {
-        const semantic = sourceLexicalNamespace!.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) ??
-          sourceLexicalNamespace!.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId);
+        const semantic = namespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) ??
+          namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId);
         const semanticValueType = semantic ? ("valueType" in semantic ? semantic.valueType : semantic.declaredValueType) : null;
         const semanticRequiredType = semanticValueType ? dslRequiredValueTypeOf(semanticValueType) : null;
         if (semantic && semanticRequiredType?.kind === "array" && isDslGeometryValueType(semanticRequiredType.elementType)) {
@@ -2374,7 +2420,7 @@ const compileDslDocumentCore = (
         const sourceStatement = lookup.declaration.statement as Extract<DslStatement, { kind: "typedDeclaration" }>;
         const recordType = dslRequiredValueTypeOf(sourceStatement.valueType);
         if (recordType?.kind === "record" && (path.segments.length > 1 || propertyPath.length > 0)) {
-          const recordDefinition = recordDefinitionForValueType(recordType, lookup.declaration.statementIndex);
+          const recordDefinition = recordDefinitionForValueType(recordType, lookup.declaration.statementIndex, document);
           if (recordDefinition) {
             let currentDefinition = recordDefinition;
             let currentRaw = sourceStatement.initializer;
@@ -2388,20 +2434,20 @@ const compileDslDocumentCore = (
               const fieldType = field.expectedType;
               if (index === fieldPath.length - 1) {
                 if (isDslArrayValueType(fieldType) && isDslGeometryValueType(fieldType.elementType)) {
-                  return geometryCollectionSourceForRaw(currentRaw, lookup.declaration.statementIndex, new Set([...seen, path.segments.join(".")]), expectedType);
+                  return geometryCollectionSourceForRaw(currentRaw, lookup.declaration.statementIndex, new Set([...seen, path.segments.join(".")]), expectedType, document, carryCompilation);
                 }
                 break;
               }
               const nested = dslRequiredValueTypeOf(fieldType);
               if (!nested || nested.kind !== "record") break;
-              currentDefinition = sourceLexicalNamespace!.recordSemanticAnalysis?.definitionsByStatementId.get(nested.identity ?? "") ?? currentDefinition;
+              currentDefinition = namespace.recordSemanticAnalysis?.definitionsByStatementId.get(nested.identity ?? "") ?? currentDefinition;
             }
           }
         }
       }
       if (lookup.kind === "resolved") {
-        const semantic = sourceLexicalNamespace!.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) ??
-          sourceLexicalNamespace!.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId);
+        const semantic = namespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId) ??
+          namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId);
         const semanticValueType = semantic ? ("valueType" in semantic ? semantic.valueType : semantic.declaredValueType) : null;
         const semanticRequiredType = semanticValueType ? dslRequiredValueTypeOf(semanticValueType) : null;
         if (semantic && semanticRequiredType?.kind === "array" && isDslGeometryValueType(semanticRequiredType.elementType)) {
@@ -2409,6 +2455,9 @@ const compileDslDocumentCore = (
         }
       }
     }
+    // The legacy inline source produces root runtime element identities.
+    // Never apply those identities to a different defining document.
+    if (document) return null;
     const parsedArray = parseGeometryArrayExpression(raw.trim(), undefined, options.stagedRootScalarReferenceRoles);
     if (parsedArray.expression?.kind !== "literal") return null;
     const geometryElementTypeFor = (
@@ -2419,7 +2468,7 @@ const compileDslDocumentCore = (
     const targets: Array<{ target: GeometryCollectionLiteralTarget; elementType: import("./dslValueTypes").DslGeometryValueType } | null> = parsedArray.expression.members.map((member) => {
       const reference = parseDslSourceReference(member.text);
       if (reference.kind !== "valid" || reference.reference.occurrenceIndex !== null) return null;
-      const lookup = resolveSourceLexicalPath(sourceLexicalNamespace!, statementIndex, reference.reference.path);
+      const lookup = resolveSourceLexicalPath(namespace, statementIndex, reference.reference.path);
       if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry") {
         const elementId = compiled.elementIdsByStatementIndex?.get(lookup.declaration.statementIndex);
         const geometryStatement = lookup.declaration.statement as Extract<DslStatement, { kind: "element" }>;
@@ -4077,25 +4126,9 @@ const compileDslDocumentCore = (
       const parsedReference = parseDslSourceReference(raw.trim());
       if (parsedReference.kind !== "valid" || parsedReference.reference.occurrenceIndex !== null) return null;
       const path = parsedReference.reference.path;
-      const moduleParameter = options.allowModuleParameter && !path.absolute && path.segments.length === 1
-        ? moduleParameterByName(parsed.statements, stableStatementIdByIndex!, statementIndex, path.segments[0]!)
-        : null;
-      const moduleLookup = moduleParameter
-        ? resolveModuleLexicalDeclaration({
-            sourceNamespace: sourceLexicalNamespace!,
-            stableStatementIdByIndex: stableStatementIdByIndex!,
-            parameterOverlays: [{
-              bodyScopeId: `module:${moduleParameter.definitionStatementId}`,
-              value: moduleParameter.parameter,
-              parameters: [{
-                index: moduleParameter.parameterIndex,
-                name: moduleParameter.parameter.name,
-                value: moduleParameter.parameter
-              }]
-            }]
-          }, statementIndex, path.segments[0]!)
-        : null;
-      const lookup = moduleLookup ?? resolveSourceLexicalPath(sourceLexicalNamespace!, statementIndex, path);
+      const { parameter: moduleParameter, lookup } = carryCollectionLexicalSource(
+        sourceLexicalNamespace!, parsed.statements, stableStatementIdByIndex!, statementIndex, path, options.allowModuleParameter === true
+      );
       const declaration = lookup.kind === "resolved"
         ? lookup.declaration
         : lookup.kind === "undefined" && path.segments.length === 1
@@ -6000,12 +6033,16 @@ const compileDslDocumentCore = (
         carryName: declaration.name
       }];
     });
-    const moduleGeometryCollectionCarryInputs = immutableCarryCompilation?.declarations.flatMap((declaration) => {
+    const geometryCollectionCarryInputsForDocument = (
+      carryCompilation: ImmutableCarryCompilation | undefined,
+      statementIds: ReadonlyMap<number, string>,
+      document?: import("./moduleRuntimeContext").ModuleRuntimeDocument
+    ) => carryCompilation?.declarations.flatMap((declaration) => {
       if (declaration.fieldPath) return [];
       const valueType = dslRequiredValueTypeOf(declaration.valueType);
       if (!valueType || !isDslArrayValueType(valueType) || !isDslGeometryValueType(valueType.elementType)) return [];
-      const ownerStatementId = stableStatementIdByIndex.get(declaration.ownerStatementIndex);
-      const next = immutableCarryCompilation.nexts.find((candidate) =>
+      const ownerStatementId = statementIds.get(declaration.ownerStatementIndex);
+      const next = carryCompilation.nexts.find((candidate) =>
         candidate.ownerStatementIndex === declaration.ownerStatementIndex &&
         candidate.carryName === declaration.name &&
         !candidate.fieldPath
@@ -6015,9 +6052,9 @@ const compileDslDocumentCore = (
         declaration.initializer,
         declaration.ownerStatementIndex,
         new Set(),
-        valueType
+        valueType, document, carryCompilation
       );
-      const nextSource = geometryCollectionSourceForRaw(next.expression, next.statementIndex, new Set(), valueType);
+      const nextSource = geometryCollectionSourceForRaw(next.expression, next.statementIndex, new Set(), valueType, document, carryCompilation);
       if (!initializer || !nextSource || !isDslValueTypeAssignable(initializer.valueType, valueType) || !isDslValueTypeAssignable(nextSource.valueType, valueType)) return [];
       return [{
         bindingId: declaration.bindingId,
@@ -6028,9 +6065,21 @@ const compileDslDocumentCore = (
         nextSourceOrder: next.statementIndex,
         ownerStatementId,
         ownerStatementIndex: declaration.ownerStatementIndex,
-        carryName: declaration.name
+        carryName: declaration.name,
+        ownerDocumentId: document?.documentId ?? moduleRuntimeContext?.rootDocumentId
       }];
     }) ?? [];
+    const moduleGeometryCollectionCarryInputs = [
+      ...geometryCollectionCarryInputsForDocument(immutableCarryCompilation, stableStatementIdByIndex),
+      ...[...moduleRuntimeContext?.documentsById.values() ?? []].flatMap(document => {
+        if (document.documentId === moduleRuntimeContext?.rootDocumentId || !document.statements.some(isGeometryCarryStatement)) return [];
+        const carries = compileImmutableCarries({
+          statements: document.statements, stableStatementIdByIndex: document.statementIdByStatementIndex,
+          sourceNamespace: document.sourceLexicalNamespace
+        });
+        return geometryCollectionCarryInputsForDocument(carries, document.statementIdByStatementIndex, document);
+      })
+    ];
     moduleScalarCompilation = compileModuleScalarRuntime({
       statements: parsed.statements,
       stableStatementIdByIndex,
