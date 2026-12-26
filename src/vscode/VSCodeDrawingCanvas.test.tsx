@@ -3809,6 +3809,108 @@ describe("Canvas drag frame continuity", () => {
     expect(patch).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false,true].flatMap(markers=>["short","long","pending-long","pending-short","pending-release-short","pending-release-alt","pending-release-shift","pending-buttons","pending-leave","pending-viewport-return","pending-binding-return","cancel","blur","viewport","viewport-return","stale-return","selection-return","binding","binding-return","escape","lost","readonly"].map(action=>({markers,action}))))(
+    "#2912 real saved Module coincident point click $markers $action",async({markers,action})=>{
+      useRealCanvas();
+      const source=["nui 1",'import "./module_test_lib.nui" as lib',"point Base = coordinate(x: 10, y: 20)","const Flag:number=7",
+        "instance S = lib::Sample(base: Base)"].join("\n");
+      const librarySource=["nui 1","export module Sample(base:point) {","point PrintOrigin = from(source:base)",
+        "export {origin:PrintOrigin}","}"].join("\n");
+      const fixture=await buildIssue1651ImportedModuleCanvasEditFixture(true,undefined,{source,librarySource});
+      const {RustEvaluationProcess}=await import("../node/rustEvaluationProcess");
+      const {evaluateElementsWithRust}=await import("../geometry/evaluationEngine");
+      const native=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+      const evaluate=async(f:typeof fixture)=>evaluateElementsWithRust(f.compiled.document.elements,buildEvaluationOptions({
+        compiledDocument:f.compiled,evaluationLimitIndex:undefined
+      }),async input=>await native.request(input) as never);
+      try{
+        const evaluation=await evaluate(fixture),graph=fixture.runtimePresentation;
+        const root=graph.elements.find(element=>element.name==="Base")!,imported=graph.elements.find(element=>element.name==="PrintOrigin")!;
+        expect(evaluation.errors).toEqual([]);
+        for(const id of [root.id,imported.id])expect(evaluation.computedGeometry.get(id)).toMatchObject({kind:"point",x:10,y:20});
+        useCadDocumentStore.getState().replaceTextDocument(source,{currentFilePath:null,dirtySinceSave:false});
+        useCadUiStore.setState({showCanvasDraggableTargets:markers,canvasViewport:DEFAULT_CANVAS_VIEWPORT});
+        const canvasFocusRef=createRef<HTMLDivElement>(),post=vi.fn();
+        const props={evaluation,evaluationState:makeEvaluationState(evaluation,graph.graphRevision,{status:"ready"}),
+          canvasFocusRef,postCanonicalSourceText:post,currentReferencePickAuthorityFor:()=>null,
+          hostRootDocumentId:graph.rootDocumentId,multiDocumentRuntimePresentation:graph};
+        const view=render(<VSCodeDrawingCanvas {...props} evaluationState={action.startsWith("pending-")?{...props.evaluationState,isStale:true}:props.evaluationState}/>);
+        const viewport=preparePointerCapture(canvasFocusRef.current!);
+        const rows=()=>[...viewport.querySelectorAll<HTMLButtonElement>('.canvas-overlap-candidate-menu [role="option"]')];
+        const down=(id:number)=>fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:260,clientY:180,pointerId:id});
+        const up=(id:number,x=260,y=180)=>fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:x,clientY:y,pointerId:id});
+        down(1);
+        // A read-only front point is a click-only gesture; no menu, selection or Source write yet.
+        expect(rows()).toHaveLength(0);
+        expect(useCadUiStore.getState().selectedElementId).toBeNull();
+        expect(post).not.toHaveBeenCalled();
+        if(action==="long"||action==="pending-long"){
+          fireEvent.pointerMove(viewport,{buttons:1,clientX:280,clientY:180,pointerId:1});
+          fireEvent.pointerMove(viewport,{buttons:1,clientX:260,clientY:180,pointerId:1});
+          if(action==="pending-long")view.rerender(<VSCodeDrawingCanvas {...props}/>);
+          up(1);
+        }else if(action==="pending-release-alt"||action==="pending-release-shift"){
+          fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:260,clientY:180,pointerId:1,
+            altKey:action==="pending-release-alt",shiftKey:action==="pending-release-shift"});
+          view.rerender(<VSCodeDrawingCanvas {...props}/>);
+        }else if(action==="pending-buttons"||action==="pending-leave"){
+          if(action==="pending-buttons")fireEvent.pointerMove(viewport,{buttons:0,clientX:260,clientY:180,pointerId:1});
+          else fireEvent.pointerLeave(viewport,{pointerId:1});
+          view.rerender(<VSCodeDrawingCanvas {...props}/>);up(1);
+        }else if(action==="cancel"){fireEvent.pointerCancel(viewport,{pointerId:1});up(1);}
+        else if(action==="blur"){fireEvent.blur(window);up(1);}
+        else if(action==="viewport"||action==="viewport-return"||action==="pending-viewport-return"){
+          act(()=>useCadUiStore.setState({canvasViewport:{...DEFAULT_CANVAS_VIEWPORT,panX:5}}));
+          if(action.endsWith("viewport-return"))act(()=>useCadUiStore.setState({canvasViewport:DEFAULT_CANVAS_VIEWPORT}));
+          if(action==="pending-viewport-return")view.rerender(<VSCodeDrawingCanvas {...props}/>);
+          up(1);
+        }else if(action==="stale-return"){
+          view.rerender(<VSCodeDrawingCanvas {...props} evaluationState={{...props.evaluationState,isStale:true}}/>);
+          view.rerender(<VSCodeDrawingCanvas {...props}/>);up(1);
+        }else if(action==="selection-return"){
+          const {selectCanvasElement,clearCanvasSelection}=await import("../commands/selectionCommands");
+          act(()=>{expect(selectCanvasElement(root.id,"replace",false,graph.elements)).toBe(true);});
+          expect(useCadUiStore.getState().selectedElementId).toBe(root.id);
+          act(()=>clearCanvasSelection(false));up(1);
+        }else if(action==="binding"||action==="binding-return"||action==="pending-binding-return"){
+          act(()=>useCadUiStore.getState().setSelectedBindingId("binding:Flag"));
+          expect(useCadUiStore.getState().selectionSubject).toEqual({kind:"binding",bindingId:"binding:Flag"});
+          if(action.endsWith("binding-return"))act(()=>useCadUiStore.getState().setSelectedElementId(null));
+          if(action==="pending-binding-return")view.rerender(<VSCodeDrawingCanvas {...props}/>);
+          up(1);
+        }else if(action==="escape"){fireEvent.keyDown(viewport,{key:"Escape"});up(1);}
+        else if(action==="lost"){fireEvent.lostPointerCapture(viewport,{pointerId:1});up(1);}
+        else{
+          if(action==="pending-release-short"){up(1);view.rerender(<VSCodeDrawingCanvas {...props}/>);}
+          else {if(action==="pending-short")view.rerender(<VSCodeDrawingCanvas {...props}/>);up(1);}
+          expect(rows().map(row=>row.id)).toEqual(["canvas-overlap-candidate-"+imported.id,"canvas-overlap-candidate-"+root.id]);
+          fireEvent.click(rows()[action==="readonly"?0:1]!);
+          expect(rows()).toHaveLength(0);
+          expect(post).not.toHaveBeenCalled();
+          if(action==="short"||action==="pending-short"||action==="pending-release-short"){
+            down(2);
+            fireEvent.pointerMove(viewport,{buttons:1,clientX:270,clientY:184,pointerId:2});up(2,270,184);
+            const changed=source.replace("x: 10, y: 20","x: 20, y: 16");
+            expect(post).toHaveBeenCalledTimes(1);
+            expect(post.mock.calls[0]?.[0]).toBe(changed);
+            const next=await buildIssue1651ImportedModuleCanvasEditFixture(true,undefined,{source:changed,librarySource});
+            const updated=await evaluate(next);
+            expect(updated.errors).toEqual([]);
+            for(const name of ["Base","PrintOrigin"]){
+              const id=next.runtimePresentation.elements.find(element=>element.name===name)!.id;
+              expect(updated.computedGeometry.get(id)).toMatchObject({kind:"point",x:20,y:16});
+            }
+            act(()=>useCadDocumentStore.getState().undo());
+            expect(useCadDocumentStore.getState().sourceText).toBe(source);
+            return;
+          }
+          down(2);fireEvent.pointerMove(viewport,{buttons:1,clientX:270,clientY:184,pointerId:2});up(2,270,184);
+        }
+        expect(rows()).toHaveLength(0);expect(post).not.toHaveBeenCalled();
+        expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      }finally{native.dispose();}
+    },60000);
+
   it("#2401 displays only existing slot witnesses in a current partial Bezier frame", () => {
     useRealCanvas();
     const source = dragSource + [

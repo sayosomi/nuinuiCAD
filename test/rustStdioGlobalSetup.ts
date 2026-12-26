@@ -81,6 +81,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "vscode-extension/src/activityGateTransitionHost.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/namespaceCanvasHost.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionMutation.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/extensionReadonlyOverlap.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/referencePickCommandFeature.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/showEvaluationResultCommandFeature.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts"),

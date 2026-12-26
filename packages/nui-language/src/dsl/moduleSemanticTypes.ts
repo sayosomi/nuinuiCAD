@@ -1187,6 +1187,9 @@ export type ModuleSourceExportEntry = DslModuleExportEntry & {
   targetStatementIndex: number;
   /** Branch authority for the exact authored Group/point path in this slot. */
   conditionalPoint?: ConditionalPointExportReceipt;
+  /** Required own input bound directly to this public slot; the actual
+   * typed parameter binding remains the sole value authority. */
+  directParameter?: ModuleParameterSlot;
   /** Canonical ordinary read at the RHS, not the public slot identity. */
   geometryOperand?: ModuleGeometryReferenceSemantic;
 };

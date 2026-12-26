@@ -1,3 +1,4 @@
+import { directParameterForExport } from "./moduleDirectParameterExport";
 import { isModuleNumericConstructionInputSlotId } from "./dslConstructionInputMetadata";
 import { addModuleGeometryValueExpressionOccurrences } from "./moduleGeometryValueReferenceTraversal";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
@@ -273,7 +274,7 @@ export const moduleExportShorthandSlotAt = (
     for (const slot of definition.sourceExportEntries ?? []) {
       const name = slot.namePhysicalSpan;
       const backing = slot.targetSegmentPhysicalSpans?.[0];
-      if (!slot.shorthand || slot.declarationStatementIds.length !== 1 ||
+      if (!slot.shorthand || (slot.declarationStatementIds.length !== 1 && !directParameterForExport(definition,slot)) ||
           name?.sourceRevision !== sourceRevision || backing?.sourceRevision !== sourceRevision ||
           name.segments.length !== 1 || backing.segments.length !== 1 ||
           name.segments[0]?.from !== from || name.segments[0].to !== to ||
@@ -606,6 +607,10 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
         } else {
           addGeometryReference(compiled, slot.blockStatementIndex, slot.geometryOperand, add, addSourceTarget);
         }
+        continue;
+      }
+      if(slot.directParameter&&directParameterForExport(definition,slot)){
+        addPhysical(slot.targetSegmentPhysicalSpans?.[0],{kind:"moduleParameter",slot:slot.directParameter});
         continue;
       }
       for (const [i, targetId] of slot.declarationStatementIds.entries()) {

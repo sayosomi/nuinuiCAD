@@ -25,7 +25,10 @@ Drawables retain their effective Layer and Style; see [Styles](modifiers.md).
 
 For `instance bang = Bang()`, write `place bang(at: (10, 20))`.
 Use `place bang(origin: bang.base, at: (10, 20))` to align its supported
-public point. A geometry set declaration such as `group Pieces = Face::*`
+public point. A directly published required point input also works when it
+resolves to the exact ordinary named caller point for that instance. A literal,
+immutable value, derived point, or unproved input is not a layout origin.
+A geometry set declaration such as `group Pieces = Face::*`
 can be placed with an independently resolved origin point:
 `place Pieces(origin: Face::Base, at: (10, 20))`. The origin need not be
 a member of the selected geometry set and does not add geometry to output.
