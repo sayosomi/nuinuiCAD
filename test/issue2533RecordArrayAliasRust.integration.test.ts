@@ -50,26 +50,18 @@ describe("#2533 direct numeric fields of aliases in required Record arrays", () 
     }
     expect(native.forGroupGeneratedRows).toEqual(ts.forGroupGeneratedRows);
     if (module && members === "Alias, B") {
-      const callers = input.bindingVersions?.moduleRequiredRecordCallerAuthority ?? [];
-      const occurrences = input.bindingVersions?.moduleRecordIterationAuthority ?? [];
-      expect(callers).toHaveLength(2);
-      const authored = callers.find(caller => caller.sourceValueId.startsWith("statement:typedDeclaration:"));
-      const projected = callers.find(caller => caller.sourceValueId.startsWith("record-iteration-fields:"));
-      expect(authored).toBeDefined();
-      expect(projected).toBeDefined();
-      expect(occurrences.map(occurrence => occurrence.callerSourceValueId))
-        .toEqual([authored?.sourceValueId, authored?.sourceValueId]);
-      for (const view of [authored, projected]) {
-        const reordered = structuredClone(input);
-        reordered.bindingVersions!.moduleRequiredRecordCallerAuthority = callers.map(caller =>
-          caller.sourceValueId === view?.sourceValueId
-            ? { ...caller, memberStatementIds: [...caller.memberStatementIds].reverse() }
-            : caller);
-        await expect(rust.evaluateInput(reordered)).rejects.toThrow(/record projection disagrees with its call-site authority/i);
-      }
+      const frames=input.elements.flatMap(element=>element.type==="forGroup"&&element.recordIterationFrame?[element.recordIterationFrame]:[]);
+      expect(frames).toHaveLength(2);
+      expect(frames[0]?.literalValueId).toBe(frames[1]?.literalValueId);
+      expect(frames[0]?.binderValueId).not.toBe(frames[1]?.binderValueId);
+      const reordered=structuredClone(input);
+      const source=reordered.bindingVersions?.collectionValues?.find(node=>node.valueId===frames[0]?.literalValueId);
+      if(source?.kind!=="literal")throw Error("missing authored source");
+      source.members.reverse();
+      await expect(rust.evaluateInput(reordered)).rejects.toThrow(/compiled owner or members/i);
     }
   });
-  it("does not resolve a longer alias chain as a single direct member", async () => {
+  it("resolves a longer alias chain via the canonical Record value", async () => {
     const f = fixtureFromSource([
       "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)",
       "const Alias: Pair = A", "const SecondAlias: Pair = Alias",
@@ -80,9 +72,9 @@ describe("#2533 direct numeric fields of aliases in required Record arrays", () 
     const options = optionsFor(f);
     for (const payload of [evaluateElementsReferencePayload(f.elements, options),
       await rust.evaluateInput(buildRustEvaluationInput(f.elements, options))]) {
-      expect(payload.computedGeometry).toEqual([]);
-      expect(payload.errors).toHaveLength(1);
-      expect(payload.errors[0]?.missingDependencyId).toMatch(/^record-field-binding:/);
+      expect(payload.computedGeometry.filter(point=>point.kind==="point").map(point=>point.x)).toEqual([7]);
+      expect(payload.errors).toHaveLength(0);
+
     }
   });
   it("keeps ordered carry unchanged alongside ordinary and Module consumers of the same literal", async () => {
@@ -104,13 +96,12 @@ describe("#2533 direct numeric fields of aliases in required Record arrays", () 
     const ordered = loops.find(loop => loop.carries?.length)?.iterationSourceValueId;
     const ordinary = loops.find(loop => !loop.carries?.length)?.iterationSourceValueId;
     expect(ordered).toEqual(expect.stringMatching(/^statement:typedDeclaration:/));
-    expect(ordinary).toEqual(expect.stringMatching(/^record-iteration-fields:/));
-    expect(new Set(wire.bindingVersions?.moduleRequiredRecordCallerAuthority?.map(caller => caller.sourceValueId)))
-      .toEqual(new Set([ordered, ordinary]));
+    expect(ordinary).toBe(ordered);
+    expect(new Set(wire.elements.flatMap(loop=>loop.type==="forGroup"&&loop.recordIterationFrame?[loop.recordIterationFrame.literalValueId]:[]))).toEqual(new Set([ordered]));
     for (const payload of [evaluateElementsReferencePayload(f.elements, options), await rust.evaluateInput(wire)]) {
       const points = payload.computedGeometry.filter(point => point.kind === "point");
-      expect(points.map(({ x, y }) => [x, y])).toEqual([[7, 90], [23, 90], [23, 42], [7, 11], [23, 11]]);
-      expect(payload.errors.map(error => error.elementName)).toEqual(["[item=0] Ordered", "[item=1] Ordered"]);
+      expect(points.map(({ x, y }) => [x, y])).toEqual([[7, 90], [23, 90], [7,0], [23,7], [23, 42], [7, 11], [23, 11]]);
+      expect(payload.errors).toEqual([]);
     }
   });
   it("keeps a proven Module parameter with independent carry, array export, and forwarding", async () => {
@@ -156,20 +147,20 @@ describe("#2533 direct numeric fields of aliases in required Record arrays", () 
     const ordered = loops.filter(loop => loop.carries?.length);
     expect(ordinary).toHaveLength(2);
     expect(ordered).toHaveLength(2);
-    expect(ordinary.every(loop => loop.iterationSourceValueId?.startsWith("record-iteration-fields:"))).toBe(true);
+    expect(ordinary.every(loop => loop.iterationSourceValueId?.startsWith("module-collection:"))).toBe(true);
     expect(ordered.every(loop => loop.iterationSourceValueId?.startsWith("module-collection:"))).toBe(true);
     for (const payload of [evaluateElementsReferencePayload(f.elements, options), await rust.evaluateInput(wire)]) {
-      expect(payload.errors.map(error => error.elementName)).toEqual(readField ? ["[entry=0] Ordered", "[entry=0] Ordered"] : []);
-      // A real ordered field failure retains the existing Module atomicity.
+      expect(payload.errors).toEqual([]);
+      // Each ordered frame independently reads the same nominal collection.
       expect(payload.computedGeometry.filter(point => point.kind === "point").map(({x, y}) => [x, y]))
-        .toEqual(readField ? [] : [[7, 1], [23, 1], [2, 11], [7, 2], [23, 2], [2, 12]]);
+        .toEqual(readField ? [[7,1],[23,1],[7,0],[23,1],[2,11],[7,2],[23,2],[7,0],[23,1],[2,12]] : [[7, 1], [23, 1], [2, 11], [7, 2], [23, 2], [2, 12]]);
     }
     if (readField) {
       const tampered = structuredClone(wire);
       const target = tampered.elements.find(element => element.id === ordered[0]?.id);
       if (target?.type !== "forGroup") throw new Error("missing ordered sibling");
-      target.iterationSourceValueId = ordinary[0]?.iterationSourceValueId;
-      await expect(rust.evaluateInput(tampered)).rejects.toThrow(/record projection disagrees with its call-site authority/i);
+      target.iterationSourceValueId = ordinary[1]?.iterationSourceValueId;
+      await expect(rust.evaluateInput(tampered)).rejects.toThrow(/compiled owner or members/i);
     }
   });
 });

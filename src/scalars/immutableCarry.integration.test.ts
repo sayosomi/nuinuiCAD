@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { emptyDocument, moduleRecordCollectionBinderFieldIdForPath, resolveBindingReferenceForTests, resolveReferencesAtSites, visibleBindingsAt } from "@nuinuicad/nui-language";
+import { emptyDocument, moduleRecordCollectionBinderFieldIdForPath, recordValueCollectionIdFor, resolveBindingReferenceForTests, resolveReferencesAtSites, visibleBindingsAt } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
@@ -1289,14 +1289,27 @@ describe("immutable statement-for carries", () => {
       ownerStatementId: loopId, iterationBindingId: binderId
     })]);
     const collection = packet.collectionValues?.find(value => value.valueId === arrayId);
+    const authored = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(arrayId)?.value;
+    expect(authored?.kind).toBe("literal");
+    if (authored?.kind !== "literal") throw new Error("missing authored collection");
+    const targetValueIds = authored.members.map(member => {
+      if (member.target.kind !== "recordValue") throw new Error("missing authored record owner");
+      return recordValueCollectionIdFor([], member.target.statementId);
+    });
+    expect(targetValueIds).toHaveLength(input === "" ? 0 : input.split(",").length);
+    expect(new Set(targetValueIds).size).toBe(targetValueIds.length);
     expect(collection).toMatchObject({
       kind: "literal",
-      members: (input === "" ? [] : input.split(",")).map(() => ({
-        kind: "record", typeIdentity: pairId, fields: [{
-          recordStatementId: innerId, fieldIndex: 0, fieldPath, type: { kind: "number" }
-        }]
-      }))
+      members: targetValueIds.map(targetValueId => ({ kind: "recordReference", typeIdentity: pairId, targetValueId }))
     });
+    for (const targetValueId of targetValueIds) {
+      expect(packet.collectionValues?.find(value => value.valueId === targetValueId)).toMatchObject({
+        kind: "literal",
+        members: [{ kind: "record", typeIdentity: pairId, fields: [{
+          recordStatementId: innerId, fieldIndex: 0, fieldPath, type: { kind: "number" }
+        }] }]
+      });
+    }
     expect(packet.immutableForGroups).toMatchObject([{
       ownerStatementId: loopId,
       carries: [{

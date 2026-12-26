@@ -1107,6 +1107,8 @@ export type ResolvedModuleCollectionExport = ResolvedModuleExportBase & {
 export type ResolvedModuleExport = ResolvedModuleGeometryExport | ResolvedModuleScalarExport | ResolvedModuleRecordExport | ResolvedModuleCollectionExport;
 
 export type ModuleRecordValueSemantic = {
+  /** Lexical binders captured by an authored inline collection constructor. */
+  collectionCapturedBindingIds?: readonly string[];
   value: RecordValueSemantic;
   identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
   target: ModuleRecordSourceTarget | null;
