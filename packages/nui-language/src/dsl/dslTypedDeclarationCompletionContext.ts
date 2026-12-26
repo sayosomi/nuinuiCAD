@@ -217,6 +217,7 @@ export const recordDeclarationInitializerCompletionContextAt = (
   if (!statement || !recordTypeName) return null;
   const span = initializerSpanIncludingEmpty(logicalText, statement.payloadSpans.initializer);
   if(!span)return null;
+  const initializerFrom=span.start;
   while(span.start>0&&/\s/.test(logicalText[span.start-1]??""))span.start--;
   if(pos<span.start||pos>span.end)return null;
 
@@ -229,7 +230,7 @@ export const recordDeclarationInitializerCompletionContextAt = (
       from: edit?.from??span.start,
       to: edit?.to??pos,
       ...(edit?{editWhitespace:{leading:edit.leading,trailing:edit.trailing}}:{}),
-      initializerFrom: span.start,
+      initializerFrom,
       initializerEnd:span.end,slot:"whole",
       recordTypeName,
       fieldLabel: false,
@@ -240,5 +241,5 @@ export const recordDeclarationInitializerCompletionContextAt = (
   const label=recordConstructorLabelContextAt(logicalText,span.start+open,span.end,pos);
   if(!label)return null;
   return {kind:"recordInitializer",from:label.fieldLabel?label.from:pos,to:label.fieldLabel?label.to:pos,existingColon:label.existingColon,editWhitespace:{leading:label.leading,trailing:label.trailing},
-    initializerFrom:span.start,initializerEnd:span.end,recordTypeName,slot:label.fieldLabel?"label":"fieldValue",constructorSpelling:prefix.slice(0,open).trim(),fieldLabel:label.fieldLabel,providedFieldNames:label.providedFieldNames};
+    initializerFrom,initializerEnd:span.end,recordTypeName,slot:label.fieldLabel?"label":"fieldValue",constructorSpelling:prefix.slice(0,open).trim(),fieldLabel:label.fieldLabel,providedFieldNames:label.providedFieldNames};
 };
