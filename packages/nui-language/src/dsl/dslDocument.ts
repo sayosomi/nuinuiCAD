@@ -2582,6 +2582,14 @@ const compileDslDocumentCore = (
     };
   };
   if (earlyFatalDiagnostics.length > 0 && !canDeferIndependentFatal) return rejectPreflight();
+  // The exact graph has already diagnosed authored names, types, and
+  // exported members. No runtime materialization is authorized, so lowering
+  // numeric consumers against an empty runtime binding table would invent
+  // unresolved inputs. Retain independent structural/compiler diagnostics
+  // and the authoritative semantic diagnostics instead. The private draft
+  // binding pass still needs its existing dependency-only proof; it cannot
+  // be published as an ordinary compiled document.
+  if(diagnosticGraphRoot&&!unassignedGraphBindingOnly)return rejectPreflight();
 
   const rootGeometryValuePropertyResolver = sourceLexicalNamespace
     ? ({ statementIndex, node, provisionalQualifiedPoint = false }: {

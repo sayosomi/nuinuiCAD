@@ -8129,10 +8129,27 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   // useful if that compiler has no admitted receiver in an authoring projection.
   // Do not make the sidecar an additional completed-document diagnostic owner.
   const rootScalarSourceReferenceDiagnostics = new Map<StatementIdentity, DslDiagnostic[]>();
-  const retainRootScalarSourceReferences=(statementIndex:number,added:readonly LocalDiagnostic[])=>{
+  const rootScalarSourceCheckedDiagnostics = new Map<StatementIdentity,DslDiagnostic[]>();
+  const retainRootScalarSourceReferences=(statementIndex:number,added:readonly LocalDiagnostic[],expression:ModuleScalarExpressionSemantic|null)=>{
     const statement=statements[statementIndex];
     const statementId=stableStatementIdByIndex.get(statementIndex);
     if(!statement||!statementId)return;
+    // The checked expression either failed in syntax before binding or has
+    // complete authored resolution for every recorded operand. These
+    // diagnosis-only facts do not depend on a materialized runtime binding.
+    const completeSourceProof=expression===null||
+      (expression.references.every(reference=>reference.resolution==="resolved")&&
+       expression.geometryProperties.every(reference=>reference.resolution==="resolved")&&
+       (expression.optionalMembers??[]).every(reference=>reference.resolution==="resolved")&&
+       expression.geometryBuiltinArguments.every(argument=>argument.reference.resolution==="resolved"));
+    if(completeSourceProof){
+      const checked=added.flatMap(diagnostic=>{
+        const projected=toDiagnostic(spans,statement,diagnostic);
+        return projected.physicalSpan?.segments.length?[{...projected,statementIndex}]:[];
+      });
+      if(checked.length)rootScalarSourceCheckedDiagnostics.set(statementId,
+        [...rootScalarSourceCheckedDiagnostics.get(statementId)??[],...checked]);
+    }
     const exact=added.filter(diagnostic=>{
       if(diagnostic.code==="module-undefined-reference"||diagnostic.code==="module-undefined-geometry-reference"||
         diagnostic.code==="module-ambiguous-reference"||diagnostic.code==="module-ambiguous-geometry-reference"||
@@ -8766,7 +8783,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               : expression?.references.some(reference => reference.collectionValueId !== undefined)
                 ? added.filter(diagnostic => diagnostic.code !== "module-undefined-reference")
                 : added.filter(diagnostic => diagnostic.code === "module-instance-member-requires-dot");
-          retainRootScalarSourceReferences(statementIndex,added.filter(diagnostic=>!retained.includes(diagnostic)));
+          retainRootScalarSourceReferences(statementIndex,added.filter(diagnostic=>!retained.includes(diagnostic)),expression);
           if (retained.length > 0) diagnostics.push(...retained);
           if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
         }
@@ -9447,7 +9464,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           (diagnostic.code === "module-private-member" && expression?.references.some(reference =>
             reference.authoredCollectionIndexSpan && reference.resolution === "invalid" &&
             diagnostic.span.start >= reference.nameSpan.start && diagnostic.span.end === reference.nameSpan.end)));
-      retainRootScalarSourceReferences(statementIndex,added.filter(diagnostic=>!retained.includes(diagnostic)));
+      retainRootScalarSourceReferences(statementIndex,added.filter(diagnostic=>!retained.includes(diagnostic)),expression);
       if (retained.length > 0) diagnostics.push(...retained);
       if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
     }
@@ -10679,6 +10696,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
     ...(rootScalarSourceReferenceDiagnostics.size?{rootScalarSourceReferenceDiagnostics}:{}),
+    ...(rootScalarSourceCheckedDiagnostics.size?{rootScalarSourceCheckedDiagnostics}:{}),
     ...(stylePaintSites.length ? { stylePaintSites } : {}),
     ...(rootOptionalTextHolesByStatementId.size ? { rootOptionalTextHolesByStatementId } : {}),
     rootGeometryReferencesByStatementId,

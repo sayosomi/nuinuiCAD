@@ -82,6 +82,33 @@ export const sourceDiagnosticGraphRootDiagnostics = (context:ModuleRuntimeContex
       exactSpanOnly:true,...(current&&root.source.kind==="root-current"?{physicalSpan:{sourceRevision:root.source.sourceRevision,segments:[range]}}:{}),
       ...(item.presentation?{presentation:item.presentation}:{})});
   }
+  // The binding and numeric compiler ordinarily publishes these exact
+  // source diagnostics. That path cannot be admitted for this invalid
+  // graph, so use the source-only receipts from the same analysis.
+  for(const [documentId] of context.graph.nodes){
+    const exact=sourceOperationGraphDocument(context,documentId);
+    if(exact.status!=="ready")continue;
+    const doc=exact.document,source=doc.source;
+    const sourceRevision=source.kind==="root-current"?source.sourceRevision:0;
+    const matches=(a:DslDiagnostic,b:DslDiagnostic)=>a.code===b.code&&a.message===b.message&&
+      JSON.stringify(a.physicalSpan?.segments)===JSON.stringify(b.physicalSpan?.segments)&&
+      (a.location&&b.location?sameDocumentSourceIdentity(a.location.source,b.location.source)&&equalRange(a.location.range,b.location.range):!a.location&&!b.location);
+    for(const receipts of [doc.moduleSemanticAnalysis.rootScalarSourceReferenceDiagnostics,doc.moduleSemanticAnalysis.rootScalarSourceCheckedDiagnostics]){
+      for(const [id,rows] of receipts??[]){
+        for(const row of rows){
+          const span=row.physicalSpan,index=row.statementIndex;
+          if(index===undefined||doc.statementIdByStatementIndex.get(index)!==id||span?.sourceRevision!==sourceRevision||
+            span.segments.length!==1)continue;
+          const range=span.segments[0]!;
+          if(range.from<0||range.to<=range.from||range.to>source.normalizedSource.length||
+            !doc.statements[index]||!ownsRange({normalizedSource:source.normalizedSource,sourceRevision},doc.statements[index]!,range))continue;
+          const projected=doc===root?row:{...row,physicalSpan:undefined,relatedInformation:undefined,exactSpanOnly:true as const,
+            location:{source:doc.sourceIdentity,range}};
+          if(!diagnostics.some(existing=>matches(existing,projected)))diagnostics.push(projected);
+        }
+      }
+    }
+  }
   return diagnostics;
 };
 

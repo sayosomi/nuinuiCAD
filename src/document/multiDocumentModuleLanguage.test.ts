@@ -1501,3 +1501,41 @@ it("#2982 refuses to borrow old root bytes, revision, or statement identities",a
     expect(result.diagnostics.some(row=>row.code==="record-type-undefined"||row.code==="record-constructor-undefined")).toBe(true);
   }
 });
+
+it.each([false,true])("#2982 does not lower valid saved Module numeric consumers without runtime admission (bad saved=%s)",async badSaved=>{
+  const moduleText=["module M() {","  point Top=coordinate(x:0,y:0)","  point Bottom=coordinate(x:0,y:10)","  namespace Guide {",
+    "    point P=between(start: Top,end: Bottom,ratio:0.7)","  }","  namespace Colored {","    line Guide=polar(start: Top,angle:0,length:10)",
+    "    point Mark=between(start: Top,end: Guide::P,ratio:1)","  }","}"];
+  const rootText=["nui 1",'import "./lib.nui" as lib',...(badSaved?[]:moduleText),
+    "instance X=lib::Maker(n:9)","const R:lib::Box=X.Data",
+    "point A=coordinate(x: X.Amount,y: X.Data.x)","point B=coordinate(x: X.Values[0],y: X.Values.length)",""].join("\n");
+  const libraryText=["nui 1","export record Box(x:number)","export module Maker(n:number) {",
+    "  const Hidden:number="+(badSaved?"missing+1":"n+1"),"  const PrivateBox:Box=Box(x:n)","  const PrivateList:number[]=[n,n+1]",
+    "  export {Amount:Hidden,Data:PrivateBox,Values:PrivateList}","}",""].join("\n");
+  const root=rootSource("2982-root",rootText,48),lib=savedSource("2982-lib","v1",libraryText);
+  const {compiled,graph,analysis}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+  expect(graph.valid).toBe(true);
+  expect(analysis.valid).toBe(false);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.filter(row=>row.severity==="error").map(row=>row.code)).toEqual(badSaved?
+    ["module-semantic-invalid"]:["module-geometry-type-mismatch"]);
+  if(badSaved)expect(compiled.diagnostics[0]?.location?.source).toMatchObject({documentId:lib.documentId,kind:"dependency-saved",savedSourceFingerprint:lib.savedSourceFingerprint});
+  const goodRoot=rootSource("2982-root",rootText.replace("end: Guide::P","end: ::Guide::P"),49);
+  const goodLib=savedSource("2982-lib","v2",libraryText.replace("missing+1","n+1"));
+  const fixed=await buildRoot(goodRoot,new Map([["2982-root|./lib.nui",goodLib]]),undefined,undefined,true);
+  expect(fixed.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  expect(fixed.compiled.document).not.toBeNull();
+});
+
+it("#2982 preserves an independent genuine scalar error without running invalid Module execution",async()=>{
+  const source=diagnosticGraph2982("Guide::P","Top").replace("example {","const Bad:number=missing+1\nconst Wrong:number=\"abc\"\nexample {");
+  const root=rootSource("2982-root",source,50);
+  const lib=savedSource("2982-lib","v1","nui 1\nexport record Options(value:number=7)\n");
+  const {compiled,analysis}=await buildRoot(root,new Map([["2982-root|./lib.nui",lib]]),undefined,undefined,true);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(row=>row.message.includes("namespace/container"))).toBe(true);
+  expect([...analysis.analysesByDocument.get(root.documentId)?.rootScalarSourceReferenceDiagnostics?.values()??[]].flat().some(row=>row.message.includes("missing"))).toBe(true);
+  expect(compiled.diagnostics.some(row=>row.severity==="error"&&row.message.includes("missing"))).toBe(true);
+  expect(compiled.diagnostics.some(row=>row.code==="module-scalar-type-mismatch")).toBe(true);
+  expect(compiled.diagnostics.some(row=>row.code==="record-type-undefined"||row.code==="record-constructor-undefined")).toBe(false);
+});
