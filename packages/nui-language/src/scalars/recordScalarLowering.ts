@@ -531,7 +531,7 @@ const recordControlFlowShellsFor = (
 };
 
 export const scalarRecordFieldPaths = (
-    analysis: RecordSemanticAnalysis,
+    analysis: RecordSemanticAnalysis | null | undefined,
     definition: RecordDefinitionSemantic,
     prefix: readonly RecordFieldIdentity[] = []
   ): { field: Extract<typeof definition.fields[number], { type: unknown }>; path: readonly RecordFieldIdentity[]; type: ScalarExpressionType }[] => readableRecordFields(definition).flatMap((field) => {
@@ -540,7 +540,7 @@ export const scalarRecordFieldPaths = (
     if (scalar) return [{ field, path, type: scalar }];
     const recordType = dslRequiredValueTypeOf(field.type);
     if (!isDslRecordValueType(recordType)) return [];
-    const nested = analysis.definitionsByStatementId.get(recordType.identity ?? "");
+    const nested = analysis?.definitionsByStatementId.get(recordType.identity ?? "");
     return nested ? scalarRecordFieldPaths(analysis, nested, path).map(entry => ({ ...entry,
       type: isDslOptionalValueType(field.type) && entry.type.kind !== "optional"
         ? { kind: "optional" as const, valueType: entry.type } : entry.type
@@ -1811,8 +1811,10 @@ export const moduleRecordFieldExpressionFor = (
   }
   if (expression.kind === "reference" || expression.kind === "collectionIndex") {
     const reference = expression.reference;
+    const sourceFieldPath = [...(reference.fieldProjection?.fields.map(field => field.identity) ?? []), ...fieldPath];
     if (!reference.target) return null;
-    if (reference.target.kind === "recordCollectionIndex" && !reference.target.members) {
+    if (reference.target.kind === "recordCollectionIndex" &&
+        (!reference.target.members || reference.target.index.ast.kind !== "numberLiteral")) {
       const collectionValueId = `record-field-collection:${JSON.stringify(
         fieldPath.length === 1
           ? [reference.target.collectionValueId, field.identity.recordStatementId, field.identity.fieldIndex]
@@ -1851,7 +1853,7 @@ export const moduleRecordFieldExpressionFor = (
       fieldName: field.name,
       valueType: field.type,
       type: field.type,
-      ...(fieldPath.length > 1 ? { fieldPath } : {})
+      ...(sourceFieldPath.length > 1 ? { fieldPath: sourceFieldPath } : {})
     };
     return {
       ast: {

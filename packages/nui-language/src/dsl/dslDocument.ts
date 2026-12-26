@@ -3232,19 +3232,22 @@ const compileDslDocumentCore = (
         );
         if (
           lookup.kind !== "resolved" ||
-          lookup.declaration.kind !== "typedDeclaration" ||
+          (lookup.declaration.kind !== "typedDeclaration" && lookup.declaration.kind !== "recordValue") ||
           lookup.declaration.statement.kind !== "typedDeclaration"
         ) return null;
         const collection = sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementIndex.get(
           lookup.declaration.statementIndex
         );
-        let valueType: import("./dslValueTypes").DslValueType | null = collection?.valueType.elementType ?? null;
+        let valueType: import("./dslValueTypes").DslValueType | null = node.receiver.occurrenceIndex
+          ? collection?.valueType.elementType ?? null
+          : sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId)?.declaredValueType
+            ?? lookup.declaration.statement.valueType;
         let field: import("./recordSemanticAnalysis").RecordFieldSemantic | undefined;
         const propertyPath = node.receiver.property.split(".");
         for (const [index, part] of propertyPath.entries()) {
           if (!isDslRecordValueType(valueType)) return null;
           const definition: import("./recordSemanticAnalysis").RecordDefinitionSemantic | undefined =
-            sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId.get(valueType.identity ?? "");
+            recordDefinitionForValueType(valueType,lookup.declaration.statementIndex);
           field = definition?.fields.find((candidate) => candidate.name === part);
           if (!field) return null;
           valueType = field.type;

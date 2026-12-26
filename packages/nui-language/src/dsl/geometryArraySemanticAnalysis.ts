@@ -1627,7 +1627,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         return null;
       },
       resolveArrayReference,
-      resolveValueFor: (valueFor) => {
+      resolveValueFor: (valueFor, localBindings) => {
         const binderId = conditionalMapPaths.has(valueFor)
           ? `value-for-binder:branch:${encodeIdentityTuple([statementId, ...conditionalMapPaths.get(valueFor)!])}`
           : `value-for-binder:${statementId}`;
@@ -1658,6 +1658,19 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         }
         let sourceValueId = authored?.selected?.valueId ?? null;
         let sourceValueType = authored?.selected ? genericValuesByStatementIndex.get(authored.selected.exported)?.valueType ?? null : null;
+        // A match arm's binder shadows the enclosing declaration, even if
+        // its value is not a collection. Reuse the typed reference resolver.
+        if (!sourcePath.absolute && sourcePath.segments.length === 1 &&
+            localBindings?.some(binding => binding.name === sourcePath.segments[0])) {
+          const resolved = resolveArrayReference(valueFor.sourceText, valueFor.sourceSpan, localBindings);
+          if (resolved.kind !== "resolved" || !isDslArrayValueType(resolved.valueType)) {
+            return { kind: "invalid", diagnostic: resolved.kind === "invalid" ? resolved.diagnostic : {
+              code: "array-value-for-source-invalid", message: "value-for source には collection binder が必要です。", span: valueFor.sourceSpan
+            } };
+          }
+          sourceValueId = resolved.targetValueId;
+          sourceValueType = resolved.valueType;
+        }
         if (recordSource && isDslArrayValueType(recordSource.valueType)) {
           sourceValueType = recordSource.valueType;
           sourceValueId = recordSource.targetValueId;

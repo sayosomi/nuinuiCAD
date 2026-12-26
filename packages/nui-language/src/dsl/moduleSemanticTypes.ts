@@ -602,6 +602,8 @@ export type ModuleRecordReferenceSemantic = {
   span: DslSpan;
   typeIdentity: RecordTypeIdentity | null;
   target: ModuleRecordSourceTarget | null;
+  /** Nominal member projection on the resolved receiver, not a new declaration. */
+  fieldProjection?: { receiverSpan: DslSpan; fields: readonly { identity: RecordFieldIdentity; span: DslSpan }[] };
   constructor: {
     name: string;
     nameSpan: DslSpan;
@@ -1114,9 +1116,11 @@ export type ModuleRecordValueSemantic = {
   target: ModuleRecordSourceTarget | null;
   fields: readonly ModuleRecordConstructorFieldSemantic[];
   valueExpression: ModuleRecordValueExpressionSemantic | null;
-  /** One scalar expression per declared field for dynamic record values. */
+  /** Scalar projections retain their complete nominal path; direct fields
+   * also carry their authored constructor value for editing. */
   fieldExpressions: readonly {
     field: RecordFieldIdentity;
+    fieldPath?: readonly RecordFieldIdentity[];
     expression: ModuleScalarExpressionSemantic | null;
     valueExpression?: ModuleRecordFieldValueExpressionSemantic | null;
   }[];
