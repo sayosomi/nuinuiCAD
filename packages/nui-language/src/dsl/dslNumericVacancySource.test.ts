@@ -39,12 +39,12 @@ it("withholds the exact copy head, generated members and downstream reader",asyn
 });
 
 it.each([
- ["point Reader=coordinate(x:,y:Missing)","Missing", "Reader"],
- ["point Reader=coordinate(x:,y:Missing#x)","Missing#x","Reader"],
- ["point Reader=coordinate(x:,y:A#garbage)","garbage","Reader"],
- ["point Reader=coordinate(x:,y:Rail#x)","x","Reader"],
- ["const N:number=\nconst M:number=N+Missing","Missing","M"]
-])("retains the independent authored scalar error for %s",async(line,error,owner)=>{
+ ["point Reader=coordinate(x:,y:Missing)","Missing", "Reader","numeric-binding-unresolved"],
+ ["point Reader=coordinate(x:,y:Missing#x)","Missing#x","Reader","module-geometry-property-reference"],
+ ["point Reader=coordinate(x:,y:A#garbage)","garbage","Reader","module-unknown-geometry-property"],
+ ["point Reader=coordinate(x:,y:Rail#x)","x","Reader","module-unknown-geometry-property"],
+ ["const N:number=\nconst M:number=N+Missing","Missing","M","undefined-binding"]
+])("retains the independent authored scalar error for %s",async(line,error,owner,code)=>{
  const normalizedSource=["nui 1","point A=coordinate(x:5,y:7)","point B=coordinate(x:2,y:1)","line Rail=segment(start:A,end:B)",line,"point Trial=coordinate(x:,y:3)"].join("\n");
  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:documentIdFromHost("file:///numeric-vacancy/root.nui"),sourceRevision:25,normalizedSource},loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})},declarationContributors:[moduleDeclarationContributor]});
  const parsed=graph.nodes.get(graph.rootDocumentId)!.artifact.parsed;
@@ -53,7 +53,12 @@ it.each([
  const index=compiled.statements.findIndex(row=>row.name===owner);
  expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(x=>x.name)).toEqual(["A","B","Rail"]);
  const diagnostics=compiled.diagnostics.filter(item=>item.statementIndex===index&&item.physicalSpan?.segments.some(span=>span.from<span.to&&error.includes(normalizedSource.slice(span.from,span.to))));
- expect(diagnostics).toEqual([expect.objectContaining({severity:"error",statementIndex:index})]);
+ expect(diagnostics).toEqual([expect.objectContaining({severity:"error",statementIndex:index,code})]);
+ if(code==="module-unknown-geometry-property")expect(diagnostics[0]?.presentation).toMatchObject({
+   key:"diagnostic.module-unknown-geometry-property",parameters:{property:error}
+ });
+ const segment=diagnostics[0]?.physicalSpan?.segments[0];
+ expect(segment&&normalizedSource.slice(segment.from,segment.to)).toBe(error);
  expect(compiled.unassignedReferenceDraft?.withheldSourceDiagnostics).toContainEqual(diagnostics[0]);
 });
 it.each([

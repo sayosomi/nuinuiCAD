@@ -1,3 +1,4 @@
+import { mergeWitnessReferenceDiagnostic } from "./dslDiagnosticFactIdentity";
 import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import { isNumericExpression,makeNumericExpression } from "../geometry/numericExpressions";
 import { numericVacancySourceDiagnostics } from "./dslNumericVacancyDiagnostics";
@@ -640,9 +641,7 @@ export const projectGraphUnassignedReferenceDraft = (
     for(const [id,diagnostics] of root.moduleSemanticAnalysis.rootScalarSourceReferenceDiagnostics??[]){
       if(!excluded.has(id))continue;
       for(const diagnostic of diagnostics){
-        const diagnosed=withheldSourceDiagnostics.some(existing=>existing.statementIndex===diagnostic.statementIndex&&
-          existing.physicalSpan?.segments.some(a=>diagnostic.physicalSpan?.segments.some(b=>a.from<b.to&&b.from<a.to)));
-        if(!markerDiagnostic(diagnostic)&&!diagnosed)withheldSourceDiagnostics.push(diagnostic);
+        if(!markerDiagnostic(diagnostic))mergeWitnessReferenceDiagnostic(withheldSourceDiagnostics,diagnostic,authored.sourceRevision);
       }
     }
   }

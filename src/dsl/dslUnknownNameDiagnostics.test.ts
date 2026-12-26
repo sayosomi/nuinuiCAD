@@ -110,3 +110,15 @@ describe("#3063 unknown-name facts stay attached to their original token", () =>
     expect(exactText(source, rows[0]!)).toBe("wrong");
   });
 });
+
+it("#3063 normalizes LF and CRLF without moving diagnostic tokens around Unicode",()=>{
+  const normalized=["nui 1","// 日本語😀","point A=coordinate(","  xx:0, y:1)", ""].join("\n");
+  const from=normalized.indexOf("xx");
+  for(const source of [normalized,normalized.replace(/\n/g,"\r\n")]){
+    const compiled=compileDslDocument(source,{sourceRevision:39});
+    const diagnostics=compiled.diagnostics.filter(row=>row.code==="unknown-construction-argument");
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.physicalSpan).toEqual({sourceRevision:39,segments:[{from,to:from+2}]});
+    expect(compiled.spans.sourceMap.source).toBe(normalized);
+  }
+});

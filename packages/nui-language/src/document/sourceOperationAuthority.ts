@@ -78,9 +78,14 @@ export const sourceDiagnosticGraphRootDiagnostics = (context:ModuleRuntimeContex
     const current=exact.document===root;
     if(current&&item.authoredDiagnostic&&diagnostics.includes(item.authoredDiagnostic))continue;
     const prefix=source.slice(0,range.from),line=prefix.split("\n").length,column=range.from-prefix.lastIndexOf("\n");
+    // Graph receipts preserve source-owned type facts. Do not transfer a
+    // dependency's local physical ranges, binding IDs or navigation target.
+    const authored = item.authoredDiagnostic;
     const projected:DslDiagnostic={severity:"error",code:item.code,message:item.message,line,column,location:item.location,
       exactSpanOnly:true,...(current&&root.source.kind==="root-current"?{physicalSpan:{sourceRevision:root.source.sourceRevision,segments:[range]}}:{}),
-      ...(item.presentation?{presentation:item.presentation}:{})};
+      ...(item.presentation?{presentation:item.presentation}:{}),
+      ...(authored?.expectedType?{expectedType:authored.expectedType}:{}),
+      ...(authored?.actualType?{actualType:authored.actualType}:{})};
     if(!diagnostics.some(existing=>sameAuthoredDiagnosticFact(existing,projected)))diagnostics.push(projected);
   }
   // The binding and numeric compiler ordinarily publishes these exact

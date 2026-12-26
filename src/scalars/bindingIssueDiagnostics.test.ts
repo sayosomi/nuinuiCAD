@@ -148,3 +148,30 @@ it("#3063 exhaustively connects the analyzer's closed issue codes to diagnostic 
   }
   expect([...covered].sort()).toEqual([...Object.keys(cases)].sort());
 });
+
+it("#3063 cycle fallback uses a proved reference or no marker, never a fabricated declaration",()=>{
+  const source=["nui 1","const x:number=y","const y:number=x"].join("\n");
+  const fixture=typedDeclarationAnalysisFor(source);
+  const original=fixture.bindingAnalysis;
+  // Exercise the analyzer/adapter contract for a synthetic owner which has
+  // no declaration token. Keep the real authored reference span available
+  // for one cycle edge, explicitly unavailable for the other.
+  const bindings=original.catalog.bindings.map(binding=>({...binding,nameSpan:null}));
+  const bindingsById=new Map(bindings.map(binding=>[binding.id,binding] as const));
+  const catalog={...original.catalog,bindings,bindingsById};
+  const refs=[...original.graph.edgesByFromBindingId.values()].flatMap(edges=>edges.map(edge=>edge.reference));
+  expect(refs).toHaveLength(2);
+  const noSpanId=refs[1]!.fromBindingId;
+  const analysis=analyzeBindings({catalog,initializerReferences:refs.map(reference=>
+    reference.fromBindingId===noSpanId?{...reference,span:null}:reference)});
+  const rows=bindingIssuesToDiagnostics(analysis,fixture.statements,fixture.spans);
+  expect(rows.map(row=>row.code)).toEqual(["binding-cycle","binding-cycle"]);
+  const unavailable=rows.find(row=>row.bindingId===noSpanId)!;
+  expect(unavailable.physicalSpan).toBeUndefined();
+  expect(unavailable.navigationTarget).toBeUndefined();
+  expect(unavailable.exactSpanOnly).toBe(true);
+  const available=rows.find(row=>row.bindingId!==noSpanId)!;
+  const range=available.physicalSpan?.segments[0];
+  expect(range&&source.slice(range.from,range.to)).toBe(refs[0]!.name);
+  expect(available.navigationTarget).toEqual({kind:"sourceSpan",physicalSpan:available.physicalSpan});
+});

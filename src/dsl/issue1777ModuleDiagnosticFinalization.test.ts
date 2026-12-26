@@ -713,6 +713,7 @@ it.each([[false,false],[true,false],[false,true],[true,true]] as const)(
       expect(saved[0]?.location.range).toEqual({from:pos,to:pos+4});
       expect(saved[0]?.authoredDiagnostic).toMatchObject({severity:"error", expectedType:{kind:"number"},actualType:{kind:"boolean"}});
       expect(savedCompiled[0]?.location).toEqual(saved[0]?.location);
+      expect(savedCompiled[0]).toMatchObject({severity:"error", expectedType:{kind:"number"},actualType:{kind:"boolean"}});
       expect(savedCompiled[0]?.physicalSpan).toBeUndefined();
     }
     expect(compiled.document===null).toBe(rootBad||dependencyBad);

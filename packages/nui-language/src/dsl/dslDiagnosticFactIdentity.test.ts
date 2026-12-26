@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { documentIdFromHost, savedSourceFingerprintFromHost } from "../document/multiDocumentPrimitives";
-import { sameAuthoredDiagnosticFact } from "./dslDiagnosticFactIdentity";
+import { mergeWitnessReferenceDiagnostic, sameAuthoredDiagnosticFact } from "./dslDiagnosticFactIdentity";
 import type { DslDiagnostic } from "./dslTypes";
 
 const fact: DslDiagnostic = {
@@ -38,4 +38,31 @@ describe("#3063 exact diagnostic generation receipt equality",()=>{
     expect(sameAuthoredDiagnosticFact(left,saved("file:///one.nui","other"))).toBe(false);
     expect(sameAuthoredDiagnosticFact(left,fact)).toBe(false);
   });
+});
+
+it("#3063 never suppresses a distinct overlapping witness cause",()=>{
+  const span={sourceRevision:4,segments:[{from:15,to:19}]};
+  const generic:DslDiagnostic={severity:"error",line:3,column:2,statementIndex:2,code:"numeric-binding-unresolved",message:"geometry reference",
+    physicalSpan:span,presentation:{key:"diagnostic.numeric-binding-unresolved",parameters:{referenceKind:"authored-geometry-reference"}}};
+  const detail:DslDiagnostic={...generic,code:"module-unknown-geometry-property",message:"unknown property",
+    presentation:{key:"diagnostic.module-unknown-geometry-property",parameters:{property:"bad"}}};
+  const verified=[generic];
+  mergeWitnessReferenceDiagnostic(verified,detail,4);expect(verified).toEqual([detail]);
+  const fullReceiver={...detail,code:"module-geometry-property-reference",physicalSpan:{sourceRevision:4,segments:[{from:12,to:19}]}};
+  const receiver=[generic];mergeWitnessReferenceDiagnostic(receiver,fullReceiver,4);expect(receiver).toEqual([fullReceiver]);
+  for(const unproven of [
+    {...generic,presentation:{key:"diagnostic.numeric-binding-unresolved"}},
+    {...generic,statementIndex:5}, {...generic,physicalSpan:{sourceRevision:5,segments:[{from:15,to:19}]}},
+    {...generic,physicalSpan:{sourceRevision:4,segments:[{from:13,to:17}]}},
+    {...generic,code:"scalar-type-mismatch",expectedType:{kind:"number"} as const}
+  ]){
+    const both=[unproven];mergeWitnessReferenceDiagnostic(both,detail,4);expect(both).toEqual([unproven,detail]);
+  }
+  const ambiguous=[generic,{...generic,message:"another compiler receipt"}];
+  mergeWitnessReferenceDiagnostic(ambiguous,detail,4);expect(ambiguous).toHaveLength(3);
+  const scalar={...generic,code:"numeric-binding-unresolved",presentation:{key:"diagnostic.numeric-binding-unresolved",parameters:{name:"Missing"}}};
+  const sourceScalar={...detail,code:"module-undefined-reference",presentation:{key:"diagnostic.module-undefined-reference",parameters:{name:"Missing"}}};
+  const retained=[scalar];mergeWitnessReferenceDiagnostic(retained,sourceScalar,4);expect(retained).toEqual([scalar]);
+  const differing=[scalar];mergeWitnessReferenceDiagnostic(differing,{...sourceScalar,presentation:{key:"diagnostic.module-undefined-reference",parameters:{name:"Other"}}},4);
+  expect(differing).toHaveLength(2);
 });

@@ -33,3 +33,33 @@ export const sameAuthoredDiagnosticFact = (left: DslDiagnostic, right: DslDiagno
       right.relatedInformation?.map(row=>[row.message,row.physicalSpan,presentationKey(row.presentation)])) &&
     sameValue(left.isolatedExtractPart,right.isolatedExtractPart);
 };
+
+/** Reconcile a source resolver receipt with the private numeric type witness.
+ * Only explicit equivalent causes on a proved authored token coalesce.
+ * Independent errors may overlap and still must survive. */
+export const mergeWitnessReferenceDiagnostic = (
+  retained: DslDiagnostic[], diagnostic:DslDiagnostic, sourceRevision:number
+):void=>{
+  if(retained.some(existing=>sameAuthoredDiagnosticFact(existing,diagnostic)))return;
+  const piece=diagnostic.physicalSpan?.segments.length===1?diagnostic.physicalSpan.segments[0]:null;
+  const equivalents=retained.flatMap((existing,index)=>{
+    const previous=existing.physicalSpan?.segments.length===1?existing.physicalSpan.segments[0]:null;
+    if(!piece||!previous||existing.statementIndex!==diagnostic.statementIndex||
+       existing.physicalSpan?.sourceRevision!==sourceRevision||diagnostic.physicalSpan?.sourceRevision!==sourceRevision||
+       !validRange(piece)||!validRange(previous)||existing.location||diagnostic.location)return [];
+    const sameToken=piece.from===previous.from&&piece.to===previous.to;
+    if(diagnostic.code==="module-undefined-reference"&&sameToken&&
+       (existing.code==="numeric-binding-unresolved"||existing.code==="undefined-binding")&&
+       typeof diagnostic.presentation?.parameters?.name==="string"&&
+       diagnostic.presentation.parameters.name===(existing.presentation?.parameters?.referencedName??existing.presentation?.parameters?.name))
+      return [{index,detail:false}];
+    if(existing.code==="numeric-binding-unresolved"&&existing.presentation?.parameters?.referenceKind==="authored-geometry-reference"&&
+       (diagnostic.code==="module-unknown-geometry-property"&&sameToken||
+        diagnostic.code==="module-geometry-property-reference"&&piece.from<=previous.from&&previous.to<=piece.to))
+      return [{index,detail:true}];
+    return [];
+  });
+  if(equivalents.length===1){
+    if(equivalents[0]!.detail)retained[equivalents[0]!.index]=diagnostic;
+  }else retained.push(diagnostic);
+};
