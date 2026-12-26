@@ -111,51 +111,82 @@ export const instanceCompletionLine = (code: string): string => {
 };
 
 
-/** A still-open interpolation cannot capture an independent statement.
- * The next physical line may instead be whitespace within a typed expression.
- * A bare close is especially ambiguous: it can close the hole or its
- * containing DSL block. Search only until a credible independent declaration
- * or the quoted literal's own closing delimiter establishes ownership. */
+/** Recognize a positive independent statement header, not just a leading
+ * keyword. All authored declaration forms share the name + assignment/type/
+ * call/block delimiters; a scalar operand can itself have a keyword name.
+ * Statement-specific bare forms use the parser-owned keyword vocabulary. */
+const independentTemplateRecoveryHeader = (line: string, opensOnNextLine: () => boolean): boolean => {
+  const candidate = line.trim();
+  const match = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(candidate);
+  if (!match) return false;
+  const keyword = match[1]!;
+  if (!dslStatementKeywordSpellings.some(value => value === keyword)) return false;
+  const suffix = candidate.slice(keyword.length);
+  const rest = suffix.trimStart();
+  const k = dslStatementKeywords;
+  if (keyword === k.version) return /^\s+\d+(?:\s|$)/.test(suffix);
+  if (keyword === k.conditional) return rest.startsWith("(");
+  if (keyword === k.for) return /^[^\s]+\s+in\s+/.test(rest) || rest.startsWith("(");
+  if (keyword === k.import) return /^\s+["']/.test(suffix);
+  if (keyword === k.export) return rest.startsWith("{") || independentTemplateRecoveryHeader(rest, opensOnNextLine) || /^\s+@?[^\s]+::/.test(suffix);
+  if (keyword === k.example) return rest.startsWith("{") || (!rest && opensOnNextLine());
+  if (keyword === k.constDeclaration && /^instance\s+/.test(rest)) {
+    return independentTemplateRecoveryHeader(rest, opensOnNextLine);
+  }
+  // Bare endpoint/edit calls are distinct from a scalar indexed value.
+  if (/^\[.*\]\s*\(/.test(rest)) return true;
+  if (!/^\s/.test(suffix)) return false;
+  const name = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'#=()[\]{},;:@+*/%^<>!&|?-]+)/.exec(rest);
+  if (!name) return false;
+  const afterName = rest.slice(name[0].length).trimStart().replace(/^\[[^\]]*\]\s*/, "");
+  if (/^(?:=(?!=)|:(?!:)|\(|\{)/.test(afterName)) return true;
+  if (afterName && !afterName.startsWith("//") && !afterName.startsWith("/*")) return false;
+  return keyword === k.layer || ([k.namespace,k.module,k.record,k.style,k.layout] as readonly string[]).includes(keyword) && opensOnNextLine();
+};
+
+const outerLiteralClosesOnLine = (fragment: string, outerQuote: string): boolean => {
+  let quotes = 0;
+  let firstQuote = -1;
+  for (let index = 0; index < fragment.length; index += 1) {
+    if (fragment[index] === "\\") { index += 1; continue; }
+    if (fragment[index] === outerQuote) {
+      if (firstQuote < 0) firstQuote = index;
+      quotes += 1;
+    }
+  }
+  return quotes % 2 === 1 && firstQuote >= 0 && /^\s*(?:[,)]|$)/.test(fragment.slice(firstQuote + 1));
+};
+const structureWithoutTrailingComment = (line: string) =>
+  line.trim().replace(/\s*(?:\/\/.*|\/\*.*?\*\/\s*)$/, "").trim();
+const followingOpensBlock = (lines: Iterable<string>): boolean => {
+  for (const fragment of lines) {
+    const code = structureWithoutTrailingComment(fragment);
+    if (code) return code === "{";
+  }
+  return false;
+};
+
+/** A still-open interpolation may not capture an independent statement.
+ * A bare close can close the template or its containing DSL block. Look ahead
+ * through literal/blank lines only until an independently recognizable header
+ * or the outer literal's closing delimiter establishes ownership. */
 export const isTemplateHoleRecoveryBoundary = (
   line: string, followingLines: () => Iterable<string>, outerQuote: string
 ): boolean => {
   const trimmed = line.trim();
-  const named = (value: string): boolean => {
-    const candidate = value.trim();
-    // Conditional headers need no space after the keyword and may place the
-    // block brace on the next line or have a trailing comment.
-    if (/^(?:if|for)\s*\(/.test(candidate)) return true;
-    const match = /^([A-Za-z_][A-Za-z0-9_]*)[ \t]+([^\s])/.exec(candidate);
-    // A keyword-shaped scalar with spaced access/operator syntax is an
-    // expression operand, not a new declaration.
-    return !!match && !/[+*/%<>=!&|?.#:[\]()-]/.test(match[2]!) &&
-      dslStatementKeywordSpellings.some(keyword => keyword === match[1]);
-  };
-  if (trimmed === "}") {
-    for (const fragment of followingLines()) {
-      // A plain literal line may start with any keyword or be blank. Its
-      // unmatched outer closing quote is evidence it belongs to the label.
-      let quotes = 0;
-      let firstQuote = -1;
-      for (let index = 0; index < fragment.length; index += 1) {
-        if (fragment[index] === "\\") { index += 1; continue; }
-        if (fragment[index] === outerQuote) {
-          if (firstQuote < 0) firstQuote = index;
-          quotes += 1;
-        }
-      }
-      if (quotes % 2 === 1 && firstQuote >= 0 &&
-          /^\s*(?:[,)]|$)/.test(fragment.slice(firstQuote + 1))) return false;
-      const code = fragment.trim();
-      if (!code || code.startsWith("//") || code.startsWith("/*")) continue;
+  const structural = structureWithoutTrailingComment(trimmed);
+  if (structural === "}" && !outerLiteralClosesOnLine(trimmed, outerQuote)) {
+    const after = Array.from(followingLines());
+    for (let index = 0; index < after.length; index += 1) {
+      const fragment = after[index]!;
+      if (outerLiteralClosesOnLine(fragment, outerQuote)) return false;
+      const code = structureWithoutTrailingComment(fragment);
+      if (!code) continue;
       if (/^[{}]$/.test(code) || /^}\s*else\b/.test(code)) return true;
-      // Keyword-like body text with no declaration punctuation (e.g.
-      // "text literal") is not a strong enough boundary after a possible
-      // template close. A real declaration header is.
-      if (named(code) && (/[=({:[\]]/.test(code) || /^(?:nui|layer)\s+\S+\s*$/.test(code))) return true;
+      if (independentTemplateRecoveryHeader(code, () => followingOpensBlock(after.slice(index + 1)))) return true;
     }
     return true;
   }
-  if (trimmed === "{" || /^}\s*else\b/.test(trimmed)) return true;
-  return named(trimmed);
+  if (structural === "{" || /^}\s*else\b/.test(structural)) return true;
+  return independentTemplateRecoveryHeader(trimmed, () => followingOpensBlock(followingLines()));
 };

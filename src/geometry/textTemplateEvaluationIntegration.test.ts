@@ -769,8 +769,8 @@ it.each([false,true].flatMap(module=>[
 });
 
 it("#2924 multiple quoted fragments, empty continuation lines and keyword-like scalar name",()=>{
-  const source=["nui 1","const line:number[]= [7]","const Width:number=6",
-    'text T=label(text:"first ${',"line [0] +","","Width",'} " +',
+  const source=["nui 1","const line:number[]= [7]","const point:number=7","const Width:number=6",
+    'text T=label(text:"first ${',"line [0] +","","max(","point ,","Width",")",'} " +',
     '"second ${Width +',"  1",'}\\n",anchor:(0,0),size:3)'].join("\n");
   const parsed=parseDslSnapshot({normalizedSource:source,sourceRevision:0},true);
   const compiled=compileDslDocument(source,{preparsed:parsed,stagedRootScalarReferenceRoles:true,
@@ -780,6 +780,6 @@ it("#2924 multiple quoted fragments, empty continuation lines and keyword-like s
   const options=buildEvaluationOptions({compiledDocument:{...compiled,document:compiled.document,statementMap:compiled.statementMap,majorVersion:compiled.majorVersion},evaluationLimitIndex:undefined});
   for(const result of [evaluateElements(compiled.document.elements,options),evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document.elements,options))]){
     expect(result.errors).toEqual([]);
-    expect([...result.computedGeometry.values()].filter(row=>row.kind==="text")).toMatchObject([{text:"first 13 second 7\n"}]);
+    expect([...result.computedGeometry.values()].filter(row=>row.kind==="text")).toMatchObject([{text:"first 14 second 7\n"}]);
   }
 });

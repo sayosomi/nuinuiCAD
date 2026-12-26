@@ -1326,8 +1326,8 @@ it("#2924 unclosed multiline hole cannot swallow a later named declaration",()=>
   expect(compiled.statements.some(row=>row.name==="Later")).toBe(true);
 });
 
-it("#2924 malformed interpolation does not consume its namespace closer",()=>{
-  const source=["nui 1","namespace G {",'text Bad=label(text:"${',"  1 +","}","","point Outside=coordinate(x:1,y:2)"].join("\n");
+it.each(["}","} // namespace end","} /* namespace end */"])("#2924 malformed interpolation does not consume its namespace closer %s",closer=>{
+  const source=["nui 1","namespace G {",'text Bad=label(text:"${',"  1 +",closer,"","point Outside=coordinate(x:1,y:2)"].join("\n");
   const compiled=compileDslDocument(source);
   expect(compiled.diagnostics.some(row=>row.code==="unterminated-interpolation")).toBe(true);
   expect(compiled.statements.some(row=>row.kind==="blockEnd")).toBe(true);

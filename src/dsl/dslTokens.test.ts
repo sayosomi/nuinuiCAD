@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { dslStatementKeywords, isTemplateHoleRecoveryBoundary } from "../../packages/nui-language/src/dsl/dslStatementKeywords";
 import { quoteDslString, scanDslSource, splitDslTerms, unquoteDslString } from "@nuinuicad/nui-language";
 
 describe("DSL string escaping", () => {
@@ -120,4 +121,19 @@ describe("nui comment lexical foundation", () => {
     expect(scanDslSource("point A = coordinate(x: 0, y: 0)\n  /* not closed").unterminatedBlockComment)
       .toEqual({ line: 2, column: 3 });
   });
+});
+
+it("#2924 lexical recovery does not misread keyword-shaped scalar operand punctuation as a declaration",()=>{
+  for(const keyword of Object.values(dslStatementKeywords)){
+    for(const tail of [" ,"," [0]"," +"," -"," #length"," == 3"," : 3", "?.x"]){
+      expect(isTemplateHoleRecoveryBoundary(keyword+tail,()=>[], '"'),keyword+tail).toBe(false);
+    }
+  }
+});
+
+it.each(["point Later=coordinate(x:1,y:2)","const X: number = 7","line '名前' = segment(start:A,end:B)",
+  "namespace G {","module M(x:number) {","if(true) { // comment","for x in range(1,2) {","example {",
+  "edge [A#start,B#end](index:0)","export { Out:A }",'import "./lib.nui" as lib',"layer Mark"])
+("#2924 lexical recovery recognizes a positive independent statement header %s",line=>{
+  expect(isTemplateHoleRecoveryBoundary(line,()=>[], '"')).toBe(true);
 });
