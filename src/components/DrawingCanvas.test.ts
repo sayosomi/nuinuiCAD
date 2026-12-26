@@ -819,6 +819,7 @@ describe("DrawingCanvas rendering", () => {
         multiplicity: "single",
         hover: null,
         draftReferences: [],
+        occurrenceDraft: { rows: [], nextNewRow: 0 },
         numericProperty: null,
         status: "active"
       }
