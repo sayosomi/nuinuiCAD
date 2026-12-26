@@ -2174,6 +2174,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const addCollectionSource = (sourceSpan: DslSpan, targetValueId: string) => {
       if (!readValueMatchSite(targetValueId,sourceSpan)) addResolvedCollectionSource(compiled,add,statementIndex,sourceSpan,targetValueId);
     };
+    if (value.kind === "map" && value.sourceValueId) {
+      // The map source belongs to the surrounding match arm, not the
+      // map's own binder. Join its exact resolved identity to that arm.
+      readValueMatchSite(value.sourceValueId, value.sourceSpan);
+    }
     if (value.kind === "map" && "type" in value && (value.rangeBounds || activeValueMatchSites.size)) {
       if (value.rangeBounds) for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
       if (value.body) {

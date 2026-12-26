@@ -10000,40 +10000,37 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return;
     }
     if (value.kind === "match") {
-      const analyzedScrutinee = analyzeScalar(
-        source.slice(value.scrutineeSpan.start, value.scrutineeSpan.end),
-        value.scrutineeSpan,
-        null,
-        localBindings
-      );
-      if (analyzedScrutinee?.ast.kind === "reference") {
-        const optionalCollectionMatch = resolveOptionalCollectionMatch(statementIndex, ownerIndex, {
-          name: analyzedScrutinee.ast.name,
-          span: analyzedScrutinee.ast.span
-        });
-        if (optionalCollectionMatch) {
-          const referenceSpanStart = analyzedScrutinee.ast.span.start;
-          value.scrutinee = {
-            ...analyzedScrutinee,
-            type: optionalCollectionMatch.match.type,
-            references: analyzedScrutinee.references.map((reference) => reference.span.start === referenceSpanStart
-              ? {
-                  ...reference,
-                  target: optionalCollectionMatch.reference.target,
-                  resolution: "resolved",
-                  collectionValueId: optionalCollectionMatch.match.collectionValueId,
-                  collectionLength: optionalCollectionMatch.match.collectionLength,
-                  targetSourceOrder: optionalCollectionMatch.match.targetSourceOrder,
-                  collectionElementType: optionalCollectionMatch.reference.type,
-                  optionalCollectionMatch: optionalCollectionMatch.match
-                }
-              : reference)
-          };
-        } else {
-          value.scrutinee = analyzedScrutinee;
-        }
+      // A whole optional collection is not a scalar read. Resolve its
+      // typed scrutinee before invoking scalar analysis, which otherwise
+      // emits a missing scalar-binding diagnostic in document workspaces.
+      const parsed = parseScalarExpression(source, value.scrutineeSpan, {
+        rolePostfix: input.stagedRootScalarReferenceRoles
+      });
+      const ast = parsed.ast;
+      const optionalCollectionMatch = parsed.diagnostics.length === 0 && ast?.kind === "reference" &&
+        !localBindings.some(binding => binding.name === ast.name)
+        ? resolveOptionalCollectionMatch(statementIndex, ownerIndex, { name: ast.name, span: ast.span })
+        : null;
+      if (ast?.kind === "reference" && optionalCollectionMatch) {
+        value.scrutinee = {
+          ast, type: optionalCollectionMatch.match.type,
+          references: [{
+            name: ast.name, span: ast.span, nameSpan: ast.nameSpan,
+            target: optionalCollectionMatch.reference.target,
+            resolution: optionalCollectionMatch.reference.resolution,
+            collectionValueId: optionalCollectionMatch.match.collectionValueId,
+            collectionLength: optionalCollectionMatch.match.collectionLength,
+            targetSourceOrder: optionalCollectionMatch.match.targetSourceOrder,
+            collectionElementType: optionalCollectionMatch.reference.type,
+            optionalCollectionMatch: optionalCollectionMatch.match
+          }],
+          geometryProperties: [], geometryBuiltinArguments: []
+        };
       } else {
-        value.scrutinee = analyzedScrutinee ?? undefined;
+        value.scrutinee = analyzeScalar(
+          source.slice(value.scrutineeSpan.start, value.scrutineeSpan.end),
+          value.scrutineeSpan, null, localBindings
+        ) ?? undefined;
       }
       if (value.scrutinee) {
         const addMatchDiagnostic = (diagnostic: { code: string; span: DslSpan; message: string; presentation?: DslDiagnosticPresentation }) => addDiagnostic(issue(
