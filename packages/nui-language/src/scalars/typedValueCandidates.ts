@@ -20,8 +20,10 @@ import { BUILTIN_FUNCTION_DEFINITIONS, type BuiltinFunctionName } from "./builti
 import type { ScalarExpressionToken } from "./expressionTokenizer";
 import type { ScalarSpan } from "./literalScanner";
 import { isScalarCompletionBindingAssignable, isScalarExpressionTypeAssignable, isScalarTypeAssignable } from "./scalarAssignability";
-import { scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
-import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "./scalarExpressionPositionClassifier";
+import { dslRequiredValueTypeOf, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
+import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext, type ScalarCoalesceOperand } from "./scalarExpressionPositionClassifier";
+import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
+import { typecheckScalarExpression } from "./expressionTypecheck";
 import { isChoiceScalarType, type ScalarExpressionType, type ScalarType } from "./types";
 
 export type ScalarValueCandidate = { readonly label: string };
@@ -177,6 +179,28 @@ export const scalarFunctionCandidates = (expectedType: ScalarExpressionType): re
       : [];
   });
 
+/** Typecheck the already-owned right subtree once, using the same lexical
+ * binding authority as candidates. No geometry evaluation or candidate-wise
+ * document recompilation. The existing optional left supplies choice/schema
+ * context when the right side alone does not determine it. */
+export const coalesceExpectedBindingType = (
+  operand:ScalarCoalesceOperand,
+  resolve:(name:string)=>ScalarExpressionType|null
+):ScalarExpressionType|null => {
+  const previous=operand.leftName?resolve(operand.leftName):null;
+  const previousRequired=previous?.kind==="optional"?scalarTypeOfDslValueType(previous.valueType):null;
+  const refs=collectScalarExpressionReferences(operand.right,{authoredReceiversAreBoundSeparately:true})
+    .map(ref=>({kind:"resolvedType" as const,bindingId:null,type:resolve(ref.name)}));
+  const check=(expectedType:ScalarType|null)=>{
+    try{
+      const result=typecheckScalarExpression(operand.right,{expectedType,references:refs});
+      return result.diagnostics.length===0?scalarTypeOfDslValueType(dslRequiredValueTypeOf(result.type)):null;
+    }catch{return null;}
+  };
+  const required=check(null)??(previousRequired?check(previousRequired):null);
+  return required?{kind:"optional",valueType:required}:previous?.kind==="optional"?previous:null;
+};
+
 export type ScalarExpressionCandidatesDeps = {
   catalog: BindingCatalog;
   entriesById: BindingAnalysis["entriesById"];
@@ -235,14 +259,20 @@ export const scalarExpressionCandidates = (
 
   {
     const accepts = (type: ScalarType | null): boolean => type !== null && isScalarTypeAssignable(type, expectedType);
-    const expressionExpectedType = context.requiresOptionalBinding ? {kind:"optional" as const,valueType:expectedType} : deps.expectedBindingType ?? expectedType;
+    const visible=context.coalesceOperand?(deps.liveVisibleBindings??(deps.site?visibleBindingsAt(deps.catalog,deps.site):[])):undefined;
+    const expressionExpectedType = context.coalesceOperand ? coalesceExpectedBindingType(context.coalesceOperand,name=>{
+      const binding=visible?.find(row=>row.name===name);
+      return binding&&deps.entriesById.get(binding.id)?.status.kind!=="invalid"&&
+        !(deps.site&&binding.statementIndex===deps.site.statementIndex&&binding.effectiveScopeId===deps.site.scopeId)
+        ?scalarExpressionTypeOfDslValueType(binding.declaredType)??declaredOrImplicitType(binding):null;
+    }) : deps.expectedBindingType ?? expectedType;
     for (const reference of typedBindingReferenceCandidates({
       catalog: deps.catalog,
       entriesById: deps.entriesById,
       site: deps.site,
-      liveVisibleBindings: deps.liveVisibleBindings,
+      liveVisibleBindings: visible??deps.liveVisibleBindings,
       accepts,
-      acceptsExpressionType: type => isScalarCompletionBindingAssignable(type, expressionExpectedType, context.requiresOptionalBinding)
+      acceptsExpressionType: type => (!context.coalesceOperand||expressionExpectedType!==null)&&isScalarCompletionBindingAssignable(type, expressionExpectedType, context.requiresOptionalBinding)
     })) {
       candidates.push({ kind: "reference", name: reference.name, bindingId: reference.bindingId });
     }

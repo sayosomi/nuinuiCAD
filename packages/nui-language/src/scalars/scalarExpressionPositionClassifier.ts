@@ -298,16 +298,25 @@ export const isWholeScalarReferenceOperand = (text: string, span: ScalarSpan, po
     suffix.tokens.every(token=>token.kind==="rightParen");
 };
 
-/** The existing coalesce operator requires an optional left operand.
- * Traverse the compiler's real expression tree, including nested arguments. */
-export const isScalarReferenceCoalesceLeft = (text: string, span: ScalarSpan, position: number): boolean => {
-  if(!text.slice(span.start,span.end).includes("??"))return false;
+/** Canonical coalesce ancestry, including a nested call or comparison.
+ * The consuming typed candidate query determines the *right operand's*
+ * scalar type using its own lexical authority rather than the outer result. */
+export type ScalarCoalesceOperand = {right:ScalarExpressionAst;leftName?:string};
+const scalarReferenceCoalesceOperandAt = (text: string, span: ScalarSpan, position: number): ScalarCoalesceOperand|null => {
+  if(!text.slice(span.start,span.end).includes("??"))return null;
   const {ast}=parseScalarExpression(text,span,{rolePostfix:true});
-  if(!ast)return false;
-  const visit=(node:ScalarExpressionAst):boolean=>{
-    if(position<node.span.start||position>node.span.end)return false;
-    if(node.kind==="binary"&&node.operator==="??"&&containsResultReferenceAt(node.left,position))return true;
-    return scalarExpressionChildren(node).some(visit);
+  if(!ast)return null;
+  const visit=(node:ScalarExpressionAst):ScalarCoalesceOperand|null=>{
+    if(position<node.span.start||position>node.span.end)return null;
+    if(node.kind==="binary"&&node.operator==="??"&&containsResultReferenceAt(node.left,position)){
+      let left=node.left;
+      while(left.kind==="group")left=left.expression;
+      return {right:node.right,...(left.kind==="reference"?{leftName:left.name}:{})};
+    }
+    for(const child of scalarExpressionChildren(node)){
+      const result=visit(child);if(result)return result;
+    }
+    return null;
   };
   return visit(ast);
 };
@@ -328,6 +337,7 @@ export type ScalarExpressionCompletionContext =
       literalOnly: boolean;
       expectedType: ScalarType | null;
       requiresOptionalBinding?: true;
+      coalesceOperand?: ScalarCoalesceOperand;
       /** The builtin signature expects a geometry endpoint reference at this positional argument. */
       expectedGeometryEndpoint?: true;
       expectedGeometryType?: "point" | "line" | "path";
@@ -384,13 +394,14 @@ export const scalarExpressionCompletionContextAt = (
   const expected=classification.precedingToken
     ? builtinArgumentCompletionExpectationAt(tokens,classification.precedingToken,rootType)
     : {expectedType:rootType};
+  const coalesceOperand=scalarReferenceCoalesceOperandAt(text,span,pos);
   const wholeResult=expected.expectedType===null&&rootType&&wordMatch?.kind==="reference"&&isWholeScalarReferenceOperand(text,span,pos);
   return {
     kind: "operand",
     from: wordMatch ? wordMatch.from : pos,
     to: pos,
     literalOnly: wordMatch?.kind === "choiceLiteral",
-    ...(rootType && isScalarReferenceCoalesceLeft(text,span,pos) ? {requiresOptionalBinding:true as const} : {}),
+    ...(coalesceOperand ? {requiresOptionalBinding:true as const,coalesceOperand} : {}),
     ...expected,
     ...(wholeResult&&expected.expectedType===null&&!expected.expectedGeometryType&&!expected.expectedGeometryEndpoint&&!expected.expectedNamedReference?{expectedType:rootType}:{})
   };

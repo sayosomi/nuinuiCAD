@@ -64,7 +64,7 @@ it("#3058 registered scalar completion rejects held stale graph, edit and docume
 
 it("#3058 registered optional scalar insertion preserves exact token and nested required argument compatibility",async()=>{
  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3058-optional-")),path=join(folder,"root.nui");
- const raw=["nui 1","const Maybe:number?=none","const Other:number=2","const Target:number?=Other","module M(width:number?) {","const Local:number=2",'text T=label(text:"${round(Local)}",anchor:none,size:1)',"}","instance I=M(width:round(Other))","instance J=M(width:(Maybe))"].join("\r\n");
+ const raw=["nui 1","const Maybe:number?=none","const MaybeText:string?=none","const Other:number=2","const Target:number?=Other","const Compare:boolean=(Maybe??Other)>0","module M(width:number?) {","const Local:number=2",'text T=label(text:"${round(Local)}",anchor:none,size:1)',"}","instance I=M(width:round(Other))","instance J=M(width:(Maybe))"].join("\r\n");
  await writeFile(path,raw);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
  try{
   const native=doc as unknown as vscode.TextDocument,provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
@@ -81,6 +81,8 @@ it("#3058 registered optional scalar insertion preserves exact token and nested 
   expect(argItem).toBeDefined();expect(argRows.map(row=>row.label)).not.toContain("Maybe");
   const argRange=argItem.range as vscode.Range;expect(doc.offsetAt(argRange.start)).toBe(argStart);expect(doc.offsetAt(argRange.end)).toBe(argStart+5);
   expect(raw.slice(0,argStart)+String(argItem.insertText)+raw.slice(argStart+5)).toBe(raw);
+  const compareStart=raw.indexOf("Maybe",raw.indexOf("const Compare:"));
+  const compareRows=await complete(compareStart+2);expect(compareRows.map(row=>row.label)).toContain("Maybe");expect(compareRows.map(row=>row.label)).not.toContain("MaybeText");expect(compareRows.map(row=>row.label)).not.toContain("Other");
   const groupedStart=raw.indexOf("Maybe",raw.indexOf("instance J="));
   const groupedRows=await complete(groupedStart+2),groupedItem=groupedRows.find(row=>row.label==="Maybe")!;
   expect(groupedItem).toBeDefined();const groupedRange=groupedItem.range as vscode.Range;

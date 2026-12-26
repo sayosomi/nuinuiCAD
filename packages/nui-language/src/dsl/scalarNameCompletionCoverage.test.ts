@@ -31,7 +31,7 @@ const astRoles={
  numberLiteral:"literal",stringLiteral:"literal",booleanLiteral:"literal",noneLiteral:"literal",unresolvedChoiceLiteral:"choice literal",
  reference:["directOptional","required","optionalModuleArgument"],
  group:["groupedOptional","groupedCoalesce","groupedModuleArgument","groupedModuleBody"],
- binary:["arithmetic","coalesce"],call:["nestedCoalesce","nestedRequired","nestedModuleArgument","nestedGroupedTemplate"],
+ binary:["arithmetic","coalesce","numericCompareCoalesce","stringCompareCoalesce","lexicalRhsCoalesce","templateDirectCoalesce","wrongTypedLeft","partialCoalesce"],call:["nestedCoalesce","nestedRequired","nestedModuleArgument","nestedGroupedTemplate"],
  unary:"operator operand covered by expression classifier",referenceAccess:"member role owned separately",collectionIndex:"collection selector owned separately",
  geometryProperty:"geometry property owned separately",recordFieldCollectionIndex:"record selector owned separately",optionalMember:"member role owned separately",
  pointOffset:"geometry calculation owner",valueIf:["conditionalValue"],valueMatch:["matchedValue"]
@@ -42,7 +42,13 @@ const operandCases={
  groupedOptional:{text:"const Result:number?=(Ma|ybe)",allow:["Maybe"],deny:[],insert:"Maybe"},
  groupedCoalesce:{text:"const Result:number=(Ma|ybe??0)",allow:["Maybe"],deny:["Count"],insert:"Maybe"},
  arithmetic:{text:"const Result:number?=Co|unt+1",allow:["Count"],deny:["Maybe"],insert:"Count"},
- coalesce:{text:"const Result:number=Ma|ybe??0",allow:["Maybe"],deny:["Count"],insert:"Maybe"},
+ coalesce:{text:"const Result:number=Ma|ybe??0",allow:["Maybe"],deny:["Count","MaybeText"],insert:"Maybe"},
+ numericCompareCoalesce:{text:"const Result:boolean=(Ma|ybe??0)>0",allow:["Maybe"],deny:["MaybeText","Count","Flag"],insert:"Maybe"},
+ stringCompareCoalesce:{text:'const Result:boolean=(MaybeT|ext??"x")=="hi"',allow:["MaybeText"],deny:["Maybe","Caption","Flag"],insert:"MaybeText"},
+ lexicalRhsCoalesce:{text:"const Result:boolean=(Ma|ybe??Count)>0",allow:["Maybe"],deny:["MaybeText","Count","Flag"],insert:"Maybe"},
+ wrongTypedLeft:{text:"const Result:boolean=(MaybeT|ext??Count)>0",allow:["Maybe"],deny:["MaybeText","Count"],insert:"Maybe",expected:"const Result:boolean=(Maybe??Count)>0"},
+ partialCoalesce:{text:"const Result:boolean=(Ma|??Count)>0",allow:["Maybe"],deny:["MaybeText","Count"],insert:"Maybe",expected:"const Result:boolean=(Maybe??Count)>0"},
+ templateDirectCoalesce:{text:'text T=label(text:"${(Ma|ybe??0)}",anchor:none,size:1)',allow:["Maybe"],deny:["MaybeText","Count","Caption"],insert:"Maybe"},
  nestedCoalesce:{text:"const Result:number=round(Ma|ybe??0)",allow:["Maybe"],deny:["Count"],insert:"Maybe"},
  nestedRequired:{text:'module M(width:number?) {\n const Input:number=2\n text T=label(text:"${round(In|put)}",anchor:none,size:1)\n}',allow:["Input"],deny:["width"],insert:"Input"},
  optionalModuleArgument:{text:"module M(width:number?) {\n}\ninstance I=M(width:Ma|ybe)",allow:["Maybe"],deny:[],insert:"Maybe"},
@@ -72,7 +78,7 @@ it("#3058 canonical scalar types, contexts and nested operands have executable w
   const names=query(fixture.text)?.candidates.filter(row=>row.kind==="binding").map(row=>row.label);
   for(const name of fixture.allow)expect(names,kind).toContain(name);
   for(const name of fixture.deny)expect(names,kind).not.toContain(name);
-  expect(insertAndCheck(fixture.text,fixture.insert),kind).toBe(queryInput(fixture.text).raw);
+  expect(insertAndCheck(fixture.text,fixture.insert),kind).toBe("expected" in fixture?common+"\n"+fixture.expected:queryInput(fixture.text).raw);
  }
  expect(query("const Result:number=Count |")?.candidates.filter(row=>row.kind==="binding")??[]).toEqual([]);
 });

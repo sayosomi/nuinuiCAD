@@ -93,7 +93,7 @@ import {
 } from "../scalars/typedValueCandidates";
 import { formatBuiltinFunctionSignatures, getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
-import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
+import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext, type ScalarCoalesceOperand } from "../scalars/scalarExpressionPositionClassifier";
 import type { ScalarExpressionType, ScalarType } from "../scalars/types";
 import {
   numericGeometryPropertiesForStaticTarget,
@@ -1573,7 +1573,8 @@ const moduleBodyReferenceCandidates = (
   expectedType: ScalarType | null,
   expectedGeometryInterfaceType?: "point" | "line" | "path",
   expectedScalarExpressionType?: ScalarExpressionType,
-  requiresOptionalBinding?: true
+  requiresOptionalBinding?: true,
+  coalesceOperand?: ScalarCoalesceOperand
 ) => {
   if (!compiled || !semantic || !exact || !compiled.moduleSemanticAnalysis) return [];
   return moduleCompletionCandidates({
@@ -1585,7 +1586,7 @@ const moduleBodyReferenceCandidates = (
     liveStatementText: input.lineText,
     expectedScalarType: expectedType,
     ...(expectedScalarExpressionType ? {expectedScalarExpressionType} : {}),
-    ...(requiresOptionalBinding ? {requiresOptionalBinding} : {}),
+    ...(requiresOptionalBinding ? {requiresOptionalBinding,coalesceOperand} : {}),
     ...(expectedGeometryInterfaceType ? { expectedGeometryInterfaceType } : {}),
     ...(statementIndex >= 0 ? { statementIndex } : {}),
   }).map(moduleCandidate);
@@ -2518,12 +2519,12 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       : positionContext?[positionContext]:[];
     const moduleOperandRequests=moduleOperandContexts.length||context.kind==="templateHole"
       ? moduleOperandContexts.flatMap(site=>site.kind==="operand"&&!site.expectedGeometryType&&!site.expectedGeometryEndpoint
-        ?[{expectedType:site.expectedType,literalOnly:site.literalOnly,requiresOptionalBinding:site.requiresOptionalBinding}]:[])
-      :[{expectedType:expected,literalOnly:false,requiresOptionalBinding:undefined}];
+        ?[{expectedType:site.expectedType,literalOnly:site.literalOnly,requiresOptionalBinding:site.requiresOptionalBinding,coalesceOperand:site.coalesceOperand}]:[])
+      :[{expectedType:expected,literalOnly:false,requiresOptionalBinding:undefined,coalesceOperand:undefined}];
     candidates=uniqueCandidates([
       ...candidates,
-      ...moduleOperandRequests.flatMap(({expectedType,literalOnly,requiresOptionalBinding})=>
-        moduleBodyReferenceCandidates(input,position,semantic,compiled,exact,statementIndex,expectedType,undefined,requiresOptionalBinding&&expectedType ? {kind:"optional",valueType:expectedType} : context.kind === "typedInitializer" && context.optionalInitializerStart ? {kind:"optional",valueType:context.declaredType} : undefined,requiresOptionalBinding)
+      ...moduleOperandRequests.flatMap(({expectedType,literalOnly,requiresOptionalBinding,coalesceOperand})=>
+        moduleBodyReferenceCandidates(input,position,semantic,compiled,exact,statementIndex,expectedType,undefined,requiresOptionalBinding&&expectedType ? {kind:"optional",valueType:expectedType} : context.kind === "typedInitializer" && context.optionalInitializerStart ? {kind:"optional",valueType:context.declaredType} : undefined,requiresOptionalBinding,coalesceOperand)
           .filter(candidate=>!literalOnly||candidate.kind==="literal")
       )
     ]);
