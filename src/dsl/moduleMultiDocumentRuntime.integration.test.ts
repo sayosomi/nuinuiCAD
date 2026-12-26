@@ -4212,8 +4212,11 @@ it("#2320 carries authored endpoint recipes through a saved Module graph without
   });
   expect(previous.semantics.diagnostics).toContainEqual(invalid);
   expect(previous.compiled.diagnostics).toContainEqual(expect.objectContaining({
-    severity: "error", code: "module-unresolved-callee"
+    severity: "error", code: "module-semantic-invalid",
+    location: expect.objectContaining({source:expect.objectContaining({documentId:library.documentId,savedSourceFingerprint:legacyLibrary.savedSourceFingerprint})})
   }));
+  expect(previous.compiled.diagnostics.some(row=>row.code==="module-unresolved-callee")).toBe(false);
+  expect(previous.compiled.document).toBeNull();
   expect(cache.get(library.documentId, legacyLibrary.savedSourceFingerprint, true)?.source)
     .toEqual(legacyLibrary);
   const { graph, compiled } = await compileImported(root, dependencies, cache, undefined, true);
@@ -5742,4 +5745,50 @@ it.each([false,true])("#3034 nested earlier scalar defaults and ordinary geometr
     };
     expect(read(native)).toEqual(read(reference));
   }finally{rust.dispose();}
+});
+
+it.each([
+  ["Guide::P","<?>","Guide",null],["Guide::P","Top","Guide",null],
+  ["::Guide::P","<?>","Guide",5],["Guide::P","<?>","Different",5],["::Guide::P","Top","Guide",6]
+] as const)("#2982 actual Rust and TS preserve the independent geometry (%s/%s/%s)",async(reference,start,name,expected)=>{
+  const text=["nui 1","module M() {","  point Top=coordinate(x:0,y:0)","  point Bottom=coordinate(x:0,y:10)",
+    "  namespace Guide {","    point P=between(start: Top,end: Bottom,ratio:0.7)","  }","  namespace Colored {",
+    `    line ${name}=polar(start: ${start},angle:0,length:10)`,`    point Mark=between(start: Top,end: ${reference},ratio:1)`,"  }","}",
+    "example {",'  import "./lib.nui" as settings',"  const Opt:settings::Options=settings::Options()","  instance I=M()","}",""].join("\n");
+  const root=rootSource("file:///2982/main.nui",text),lib=savedSource("file:///2982/lib.nui","v1","nui 1\nexport record Options(value:number=7)\n");
+  const {compiled}=await compileImported(root,new Map([[root.documentId+"|./lib.nui",lib]]),undefined,undefined,true);
+  expect(compiled.diagnostics.some(row=>row.code==="record-type-undefined"||row.code==="record-constructor-undefined")).toBe(false);
+  if(expected===null){
+    expect(compiled.document).toBeNull();expect(compiled.unassignedReferenceDraft).toBeUndefined();
+    expect(compileFormalOutputFor(compiled).document).toBeNull();
+    return;
+  }
+  const executable=start==="<?>"?compiled.unassignedReferenceDraft?.compiled:compiled;
+  expect(executable?.document?.elements).toHaveLength(expected);
+  if(start==="<?>"){
+    expect(compiled.document).toBeNull();
+    expect(compileFormalOutputFor(compiled).document).toBeNull();
+    const position=text.indexOf("<?>");
+    const target=queryDslReferencePickTarget({source:root,position,semantic:{sourceRevision:root.sourceRevision,compiled}});
+    expect(target).toMatchObject({expectedGeometryInterface:"point",range:{from:position,to:position+3}});
+    const proof=target&&referencePickTargetProofFor(text,target);
+    expect(proof).toBeDefined();
+    const evaluation=evaluateCompiled(executable!);
+    const started=startVscodeReferencePickCanvasSession({
+      request:{type:"referencePickStartRequest",mode:"target-bound",requestId:2982,documentUri:String(root.documentId),documentVersion:1,normalizedSourceOffset:position,targetProof:proof!},
+      authoritativeDocumentUri:String(root.documentId),authoritativeDocumentVersion:1,source:root,compiled,evaluation,
+      evaluationIsCurrent:false,candidateSnapshot:{source:root,compiled:executable!,evaluation},requireCandidates:true
+    });
+    expect(started.result.status).toBe("started");
+    if(started.result.status==="started")expect(started.result.candidateReferences).toContainEqual({base:"Top"});
+  }
+  for(const result of [evaluateCompiled(executable!),evaluateCompiledWithRust(executable!)]){
+    expect(result.errors).toEqual([]);
+    const names=[...result.computedGeometry.values()].map(row=>row.name);
+    expect(names).toContain("Mark");
+    expect(names).toContain("P");
+    expect(names).toContain("Top");
+    expect(names).toContain("Bottom");
+    expect(names.includes(name)).toBe(start!=="<?>");
+  }
 });

@@ -61,7 +61,7 @@ import {
 } from "../scalars/bindingVersions";
 import { compileTextTemplates, type TextTemplateAst } from "../scalars/textTemplate";
 import { projectLocalNameOfCall } from "./dslReferenceNameSemantics";
-import { buildTypedDependencyGraph, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
+import { buildTypedDependencyGraph, typedDependencyEndpointId, type TypedDependencyGraph } from "../scalars/typedDependencyGraph";
 import { compileImmutableCarries, type ImmutableCarryCompilation } from "../scalars/immutableCarryCompiler";
 import { captureGeometryCarryProgram, isLoopLocalGeometryValue } from "./geometryCarryProgramCapture";
 import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdentity";
@@ -95,6 +95,8 @@ import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
 import { isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
+import { sourceDiagnosticGraphRootDiagnostics, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
+import { sameDocumentSourceSnapshot } from "../document/multiDocumentPrimitives";
 import type { ModuleMaterialization } from "./moduleMaterialization";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import { geometryAliasForSourceElement, geometryValueOccurrenceForRecordField, propertyForAlias } from "./moduleGeometryRuntimeLowering";
@@ -1836,18 +1838,28 @@ const compileDslDocumentCore = (
     parsed.statements.every(
       (statement, statementIndex) => !sourceNamespaceRequiresIdentity(statement) || stableStatementIdByIndex.has(statementIndex)
     );
-  // The private graph-draft binding pass can recover exact saved Record
-  // types from the authored graph even before its markers are filled.
-  // Runtime materialization below still requires a valid execution context.
+  // A structurally valid source graph owns its declarations even when a
+  // Module body does not typecheck. Borrow only the exact root and analysis
+  // pair; materialization/authoring authority remains a separate gate.
   const bindingGraphContext = options.moduleRuntimeContext;
-  const graphRoot = bindingGraphContext && (bindingGraphContext.valid || bindingGraphContext.isolatedRootTransformCopyDiagnostic ||
-      unassignedGraphBindingOnly && bindingGraphContext.graph.valid &&
-      bindingGraphContext.analysis.graph === bindingGraphContext.graph)
-    ? bindingGraphContext.documentFor(bindingGraphContext.rootDocumentId) : undefined;
-  const graphNamespace = graphRoot?.source.kind === "root-current" &&
-    graphRoot.source.normalizedSource === normalized && graphRoot.source.sourceRevision === parsed.sourceRevision &&
+  const graphRootProof = bindingGraphContext && bindingGraphContext.graph.valid &&
+    bindingGraphContext.analysis.graph === bindingGraphContext.graph &&
+    bindingGraphContext.rootDocumentId === bindingGraphContext.graph.rootDocumentId &&
+    bindingGraphContext.documentsById.size === bindingGraphContext.graph.nodes.size
+      ? sourceOperationGraphDocument(bindingGraphContext,bindingGraphContext.rootDocumentId) : undefined;
+  const graphRoot = graphRootProof?.status === "ready" ? graphRootProof.document : undefined;
+  const graphNamespace = graphRoot?.source.kind === "root-current" && bindingGraphContext &&
+    sameDocumentSourceSnapshot(graphRoot.source,bindingGraphContext.graph.rootSource) &&
+    graphRoot.source.normalizedSource === normalized && parsed.sourceMap.source===normalized && graphRoot.source.sourceRevision === parsed.sourceRevision &&
+    graphRoot.statements.length === parsed.statements.length &&
     stableStatementIdByIndex && [...graphRoot.statementIdByStatementIndex].every(([index, id]) => stableStatementIdByIndex.get(index) === id)
       ? graphRoot.sourceLexicalNamespace : undefined;
+  // Keep exact authored diagnostics separate from the materialization
+  // context. The graph may still prove a saved Module, Record, or namespace
+  // while a different expression in this root fails typechecking.
+  const diagnosticGraphRoot = graphNamespace && bindingGraphContext && !bindingGraphContext.valid &&
+    !bindingGraphContext.isolatedRootTransformCopyDiagnostic ? graphRoot : undefined;
+  const diagnosticGraphRootDiagnostics = diagnosticGraphRoot&&bindingGraphContext ? sourceDiagnosticGraphRootDiagnostics(bindingGraphContext,diagnosticGraphRoot) : undefined;
   const initialBaseSourceLexicalNamespace = sourceNamespaceHasCompleteIdentity
     ? graphNamespace ?? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
         namespaceTransition: parsed.namespaceTransition,
@@ -2549,7 +2561,7 @@ const compileDslDocumentCore = (
   const canDeferIndependentFatal = earlyFatalDiagnostics.length > 0 &&
     earlyFatalDiagnostics.every((item) => projectedIndependentDiagnostics?.has(item) === true) &&
     canFinalizeModuleDiagnostics;
-  const rejectPreflight = (): CompiledDslDocument => {
+  const rejectPreflight = (independentDiagnostics: readonly DslDiagnostic[]=[]): CompiledDslDocument => {
     return {
       document: null,
       ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
@@ -2558,15 +2570,16 @@ const compileDslDocumentCore = (
       statementMap: versionValidation.majorVersion === 1 && parsed.statements.some((statement) => statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "example")
         ? currentSourceStatementMap() : null,
       sourceLines,
-      diagnostics: hasModuleStatements && earlyFatalDiagnostics.length
+      diagnostics: [...(hasModuleStatements && earlyFatalDiagnostics.length
         ? baseDiagnostics.filter(item => item.code !== "output-public-layer-reference-unavailable" &&
           item.code !== "style-public-color-reference-unavailable")
-        : baseDiagnostics,
+        : baseDiagnostics), ...(diagnosticGraphRootDiagnostics??[]), ...independentDiagnostics],
       spans,
       sourceElementsByStatementIndex: sourceElementsFor(compiled),
       ...(compiled.transformationRecipes ? { transformationRecipes: compiled.transformationRecipes } : {}),
       ...(compiled.runtimeTransformationRecipes ? { runtimeTransformationRecipes: compiled.runtimeTransformationRecipes } : {}),
-      ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {})
+      ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {}),
+      ...(diagnosticGraphRoot ? {moduleSemanticAnalysis:diagnosticGraphRoot.moduleSemanticAnalysis,moduleRuntimeContext:bindingGraphContext} : {})
     };
   };
   if (earlyFatalDiagnostics.length > 0 && !canDeferIndependentFatal) return rejectPreflight();
@@ -6123,7 +6136,7 @@ const compileDslDocumentCore = (
     ...(immutableCarryCompilation?.diagnostics ?? []),
     ...scalarAnalysisCompilation.diagnostics,
     ...(moduleScalarCompilation?.diagnostics ?? []),
-    ...(moduleSemanticCompilation?.diagnostics ?? (hasBezierKnots ? sourceSemanticCompilation?.diagnostics : sourceSemanticCompilation?.diagnostics.filter(item => structuredDraftOwnerLines.has(item.line))) ?? [])
+    ...(diagnosticGraphRootDiagnostics ?? moduleSemanticCompilation?.diagnostics ?? (hasBezierKnots ? sourceSemanticCompilation?.diagnostics : sourceSemanticCompilation?.diagnostics.filter(item => structuredDraftOwnerLines.has(item.line))) ?? [])
   ].concat(!moduleSemanticCompilation && !hasBezierKnots
     ? sourceSemanticCompilation?.diagnostics.filter(item => item.code === EXAMPLE_OCCURRENCE_INACCESSIBLE || item.code === "module-body-root-outside-module") ?? []
     : []).map(withDiagnosticPresentation);
@@ -7613,6 +7626,37 @@ const compileDslDocumentCore = (
       geometryValueOccurrenceKey(entry.occurrence)
     ) ?? entry.executionPosition
   }));
+  const dependencyCycleDiagnostics=(cycles:NonNullable<typeof typedDependencyGraph>["cycles"]):DslDiagnostic[]=>cycles.map(cycle=>{
+      const statementIndex = cycle.statementIndices[0] ?? 0;
+      const statement = parsed.statements[statementIndex];
+      return withDiagnosticPresentation({
+        severity: "error" as const,
+        line: statement?.line ?? 1,
+        column: 1,
+        code: "dependency-cycle",
+        message: `依存関係 cycle: ${cycle.names.join(" -> ")}`,
+        presentation: { key: "diagnostic.dependency-cycle", parameters: { names: cycle.names.join(" -> ") } }
+      });
+    });
+  if(diagnosticGraphRoot&&!unassignedGraphBindingOnly){
+    // Lowering cannot publish unresolved runtime-input errors when no exact
+    // Module execution is admitted. The existing typed dependency graph
+    // nevertheless proves independent cycles among current authored root
+    // bindings/drawables; retain those positive structural diagnostics.
+    const endpoints=new Map((typedDependencyGraph?.edges??[]).flatMap(edge=>[
+      [typedDependencyEndpointId(edge.from),edge.from] as const,
+      [typedDependencyEndpointId(edge.to),edge.to] as const
+    ]));
+    const exactCycles=(typedDependencyGraph?.cycles??[]).filter(cycle=>cycle.endpointIds.every(id=>{
+      const endpoint=endpoints.get(id);
+      if(!endpoint||endpoint.kind==="missing"||endpoint.kind==="module-occurrence")return false;
+      const index=endpoint.statementIndex;
+      return diagnosticGraphRoot.statementIdByStatementIndex.get(index)!==undefined&&
+        diagnosticGraphRoot.statementIdByStatementIndex.get(index)===stableStatementIdByIndex?.get(index)&&
+        parsed.statements[index]!==undefined&&includeStatement(parsed.statements[index]!,index);
+    }));
+    return rejectPreflight(dependencyCycleDiagnostics(exactCycles));
+  }
   const finalDiagnostics = [
     ...(applyProjection?.diagnostics??[]),
     ...extractHeadMarkers.map(({ slot, statementIndex, line }) => ({
@@ -7627,21 +7671,10 @@ const compileDslDocumentCore = (
     ...(textTemplateCompilation ? textTemplateCompilation.diagnostics : []),
     ...(propertyReferenceSyntaxCompilation ? propertyReferenceSyntaxCompilation.diagnostics : [])
     ,...carryCollectionDiagnostics,
-    ...(typedDependencyGraph?.cycles ?? []).map((cycle) => {
-      const statementIndex = cycle.statementIndices[0] ?? 0;
-      const statement = parsed.statements[statementIndex];
-      return withDiagnosticPresentation({
-        severity: "error" as const,
-        line: statement?.line ?? 1,
-        column: 1,
-        code: "dependency-cycle",
-        message: `依存関係 cycle: ${cycle.names.join(" -> ")}`,
-        presentation: { key: "diagnostic.dependency-cycle", parameters: { names: cycle.names.join(" -> ") } }
-      });
-    })
+    ...dependencyCycleDiagnostics(typedDependencyGraph?.cycles??[])
   ].map(withDiagnosticPresentation);
   // Same missing-attribute-value carve-out as the earlier fatal gate above.
-  if (finalDiagnostics.some((item) => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE && !item.isolatedExtractPart)) {
+  if (diagnosticGraphRoot || finalDiagnostics.some((item) => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE && !item.isolatedExtractPart)) {
     return {
       document: null,
       ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
@@ -7675,7 +7708,7 @@ const compileDslDocumentCore = (
       ...(typedDependencyGraph ? { typedDependencyGraph } : {}),
       ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {}),
       ...(sourceSemanticCompilation && !moduleSemanticCompilation ? { sourceSemanticAnalysis: sourceSemanticCompilation } : {}),
-      ...(moduleSemanticCompilation ? { moduleSemanticAnalysis: moduleSemanticCompilation } : {}),
+      ...(diagnosticGraphRoot ? {moduleSemanticAnalysis:diagnosticGraphRoot.moduleSemanticAnalysis,moduleRuntimeContext:bindingGraphContext} : moduleSemanticCompilation ? { moduleSemanticAnalysis: moduleSemanticCompilation } : {}),
       // Retain the exact graph for qualified saved diagnostics and for
       // selector completion. This does not publish a compiled document.
       ...(moduleRuntimeContext?.valid && finalDiagnostics.some(item =>

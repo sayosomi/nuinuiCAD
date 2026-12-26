@@ -652,6 +652,25 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   );
   const diagnostics: DslDiagnostic[] = [];
   const localDiagnosticsByStatement = new Map<number, LocalDiagnostic[]>();
+  const rootScalarSourceCheckedDiagnostics = new Map<StatementIdentity,DslDiagnostic[]>();
+  const retainCheckedRootScalarDiagnostics=(statementIndex:number,raw:string,span:DslSpan,expression:ModuleScalarExpressionSemantic|null,local:readonly LocalDiagnostic[])=>{
+    const statement=statements[statementIndex],id=stableStatementIdByIndex.get(statementIndex);
+    if(!statement||!id||input.logicalTextByStatementIndex?.get(statementIndex)?.slice(span.start,span.end)!==raw)return;
+    // Complete authored operand typing and exact resolver-owned faults are
+    // diagnostic facts even when ordinary lowering must later be withheld.
+    const complete=expression===null||
+      (expression.references.every(reference=>reference.resolution==="resolved")&&
+       expression.geometryProperties.every(reference=>reference.resolution==="resolved")&&
+       (expression.optionalMembers??[]).every(reference=>reference.resolution==="resolved")&&
+       expression.geometryBuiltinArguments.every(argument=>argument.reference.resolution==="resolved"));
+    const checked=local.flatMap(diagnostic=>{
+      if(!complete&&!diagnostic.authoredSourceProof)return [];
+      const projected=toDiagnostic(spans,statement,diagnostic);
+      return projected.physicalSpan?.segments.length?[{...projected,statementIndex}]:[];
+    });
+    if(checked.length)rootScalarSourceCheckedDiagnostics.set(id,
+      [...rootScalarSourceCheckedDiagnostics.get(id)??[],...checked]);
+  };
   let suppressLocalDiagnostics = false;
   // The legacy inline geometry collection runtime owns its diagnostics.
   // Collect only the diagnostics of a source-only reference proof locally;
@@ -2261,6 +2280,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   const node = { ...ordinary, elementName: base, elementNameSpan: baseSpan,
                     property, propertySpan: { start: second.nameRange.start, end: ordinary.propertySpan.end } };
                   const target = recordFieldTargetFor(record, node);
+                  if(!target&&!recordMemberFor(record,property))return {node,resolution:{target:null,type:null,resolution:"invalid",
+                    diagnostic:issue("module-record-field-unknown",node.propertySpan,
+                      `record「${record.definition.name}」に field「${property}」はありません。`,
+                      {authoredSourceProof:true,presentation:{key:"diagnostic.module-record-field-unknown",parameters:{record:record.definition.name,field:property}}})}};
                   if (!target?.type || !isOrdinaryRecordRead(target)) return null;
                   return { node, resolution: { target, type: target.type, resolution: "resolved", authoredOrdinaryMember: true } };
                 }
@@ -2565,6 +2588,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const scalarMismatchRelatedSources = expectedTypeRelatedSources.length
       ? expectedTypeRelatedSources
       : declarationTypeRelatedSources;
+    if(ownerIndex===null&&!sourceCollectionProofDiagnostics)retainCheckedRootScalarDiagnostics(statementIndex,raw,span,semantic,local);
     for (const diagnostic of local) {
       addLocal(
         statementIndex,
@@ -6210,7 +6234,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               return { target: null, type: null, resolution: "invalid", diagnostic: issue(
                 "module-record-field-unknown", reference.propertySpan,
                 `record「${definition.name}」に field「${reference.property}」はありません。`,
-                { presentation: { key: "diagnostic.module-record-field-unknown", parameters: { record: definition.name, field: reference.property } } }
+                { authoredSourceProof:true,presentation: { key: "diagnostic.module-record-field-unknown", parameters: { record: definition.name, field: reference.property } } }
               ) };
             }
             if (definition && member) {
@@ -6254,7 +6278,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "module-record-field-unknown",
             reference.propertySpan,
             `record「${record.definition.name}」に field「${reference.property}」はありません。`,
-            { presentation: { key: "diagnostic.module-record-field-unknown", parameters: { record: record.definition.name, field: reference.property } } }
+            { authoredSourceProof:true,presentation: { key: "diagnostic.module-record-field-unknown", parameters: { record: record.definition.name, field: reference.property } } }
           )
         };
       }
@@ -10765,6 +10789,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
     ...(rootScalarSourceReferenceDiagnostics.size?{rootScalarSourceReferenceDiagnostics}:{}),
+    ...(rootScalarSourceCheckedDiagnostics.size?{rootScalarSourceCheckedDiagnostics}:{}),
     ...(stylePaintSites.length ? { stylePaintSites } : {}),
     ...(rootOptionalTextHolesByStatementId.size ? { rootOptionalTextHolesByStatementId } : {}),
     rootGeometryReferencesByStatementId,
