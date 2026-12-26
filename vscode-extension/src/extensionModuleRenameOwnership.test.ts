@@ -746,3 +746,12 @@ it("#3123 registered saved Module optional match binder retains provider ownersh
     occurrence("lib.nui",lib,"Item#x","Item","Selected")];
   await rename({"root.nui":root,"lib.nui":lib},edits,edits,"Start",{requestedName:"Selected",selected:edits});
 },30000);
+
+it.each(["root","module","example"] as const)("#3123 registered direct construction match binders (%s)",async scope=>{
+  const body=["point Start=coordinate(x:0,y:99)","const Original:point?=coordinate(x:5,y:99)",
+    "point Result=coordinate(x:match (Original) {none=>0 some Item=>distance(Start,Item)+Item#x},y:100)"];
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[
+    scope==="module"?"module Pattern() {":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+  const edits=[occurrence("root.nui",root,"some Item","Item","Selected"),occurrence("root.nui",root,"Start,Item","Item","Selected"),occurrence("root.nui",root,"Item#x","Item","Selected")];
+  await rename({"root.nui":root,"lib.nui":library},edits,edits,"Start",{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);

@@ -8138,7 +8138,7 @@ export const compileModuleScalarRuntime = ({
         target.elementInterfaceType === "point" && parseGeometryArrayDeferredModuleExportId(target.collectionValueId) !== null);
       const existingOverlay = indexedExportedPoint || constructionMeasurement || site.expression.optionalMembers?.length ||
         site.expression.geometryProperties.some(property => property.authoredModuleMember || property.authoredOrdinaryMember) ||
-        site.expression.references.some(reference => reference.authoredMember || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
+        site.expression.references.some(reference => reference.authoredMember || reference.optionalGeometryMatch || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
         site.expression.geometryProperties.some(property => property.target?.kind === "recordField");
       if (!site.parameterKey || (!mixedModuleProperty && !existingOverlay)) continue;
       const optionalIterationOwnerId = element.parentGroupId;

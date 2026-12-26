@@ -534,9 +534,11 @@ const optionalCollectionMatchResolutionsForAst = (
   const resolutions = new Map<number, ScalarExpressionResolvedOptionalMatch>();
   const visit = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): void => {
     if (node.kind === "valueMatch") {
-      if (node.scrutinee.kind === "reference" && !boundNames.has(node.scrutinee.name)) {
-        const resolution = resolver?.({ statementIndex, node: node.scrutinee });
-        if (resolution) resolutions.set(node.scrutinee.span.start, resolution);
+      let scrutinee = node.scrutinee;
+      while(scrutinee.kind==="group")scrutinee=scrutinee.expression;
+      if (scrutinee.kind === "reference" && !boundNames.has(scrutinee.name)) {
+        const resolution = resolver?.({ statementIndex, node: scrutinee });
+        if (resolution) resolutions.set(scrutinee.span.start, resolution);
       }
       visit(node.scrutinee, boundNames);
       node.arms.forEach((arm) => visit(
@@ -589,8 +591,10 @@ const collectionMatchBindersByNodeStartForAst = (
     }
     if (node.kind === "valueMatch") {
       visit(node.scrutinee, binders);
-      const collectionMatch = node.scrutinee.kind === "reference"
-        ? optionalCollectionMatchResolutions.get(node.scrutinee.span.start)
+      let scrutinee=node.scrutinee;
+      while(scrutinee.kind==="group")scrutinee=scrutinee.expression;
+      const collectionMatch = scrutinee.kind === "reference"
+        ? optionalCollectionMatchResolutions.get(scrutinee.span.start)
         : undefined;
       for (const arm of node.arms) {
         const binder = collectionMatch?.kind === "resolvedOptionalCollectionMatch" && arm.label === "some" && arm.binder

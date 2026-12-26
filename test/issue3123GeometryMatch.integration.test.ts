@@ -179,4 +179,30 @@ describe("#3123 geometry-value match lexical bindings",()=>{
   });
  }
 
+ for(const scope of ["Root","Example","Module"]) for(const [expr,expected] of [
+  ["match Input {none=>0 some Item=>match Original {none=>Item some Item=>Item#x}}",5],
+  ["match Input {none=>0 some Outer=>match Original {none=>0 some Inner=>Inner#x}}",5],
+  ["match (Original) {none=>0 some Item=>Item#x}",5],
+  ["match ((Original)) {none=>0 some Item=>distance(Start,Item)}",5]
+ ] as const)it(`${scope}: scalar nested or grouped geometry match ${expr}`,async()=>{
+  const f=fixtureFromSource(wrap(scope,["point Start=coordinate(x:0,y:99)","const Input:number?=2","const Original:point?=coordinate(x:5,y:99)",
+    `const Chosen:number=${expr}`,"point Result=coordinate(x:Chosen,y:100)"]),true,true),opts=optionsFor(f);
+  const result=evaluateElementsReferencePayload(f.elements,opts);
+  for(const p of [result,await rust.evaluate(f.elements,opts)]){
+    expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+  }
+ });
+
+ for(const scope of ["Root","Example","Module"])for(const [original,expr,expected] of [
+    ["coordinate(x:5,y:99)","match Original {none=>0 some Item=>Item#x}",5],
+    ["none","match Original {none=>3 some Item=>Item#x}",3],
+    ["coordinate(x:5,y:99)","match (Original) {none=>0 some Item=>distance(Start,Item)}",5]
+  ] as const)it(`${scope}: directly authored geometry match in coordinate argument ${expr} / ${original}`,async()=>{
+  const f=fixtureFromSource(wrap(scope,["point Start=coordinate(x:0,y:99)",`const Original:point?=${original}`,`point Result=coordinate(x:${expr},y:100)`]),true,true),opts=optionsFor(f);
+  const result=evaluateElementsReferencePayload(f.elements,opts);
+  for(const p of [result,await rust.evaluate(f.elements,opts)]){
+    expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===100?[row.x]:[])).toEqual([expected]);
+  }
+ });
+
 });

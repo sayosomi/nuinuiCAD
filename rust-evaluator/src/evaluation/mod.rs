@@ -5921,12 +5921,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         )
                     });
                 }
-                if !linear_mutation_ordering_active && scalar_mutation_resolver.is_none() {
-                    // A selected branch can make earlier immutable geometry
-                    // ready. Re-enter the same release/activation loop before
-                    // observing the dependent drawable under the new order.
-                    continue 'elements;
-                }
+                // A selected branch can make earlier immutable geometry or
+                // scalar bindings ready. Re-enter the same release/activation
+                // loop before observing the dependent drawable under the new
+                // order. The ordered resolver retains its advanced versions.
+                continue 'elements;
             }
         }
         if let Some(demand) = module_demand_execution.as_ref() {

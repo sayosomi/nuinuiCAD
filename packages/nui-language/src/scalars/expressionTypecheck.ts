@@ -59,7 +59,9 @@ const BOOLEAN_TYPE: Extract<ScalarType, { kind: "boolean" }> = { kind: "boolean"
 export const optionalCollectionMatchPresenceProjection = (
   expression: TypedScalarExpression
 ): TypedScalarExpression => {
-  if (expression.kind !== "reference") return expression;
+  const original = expression;
+  while (expression.kind === "group") expression = expression.expression;
+  if (expression.kind !== "reference") return original;
   if (expression.optionalGeometryMatch !== undefined) {
     if (expression.optionalGeometryMatchExplicitNone) return { kind:"noneLiteral",span:expression.span,type:{kind:"optional",valueType:BOOLEAN_TYPE} };
     return { kind: "optionalMember", span: expression.span, receiverSpan: expression.span,
@@ -68,7 +70,7 @@ export const optionalCollectionMatchPresenceProjection = (
       target: expression.optionalGeometryMatch ? {kind:"geometryPresence",target:expression.optionalGeometryMatch} : null,
       type: {kind:"optional",valueType:BOOLEAN_TYPE} };
   }
-  if (!expression.optionalCollectionMatch) return expression;
+  if (!expression.optionalCollectionMatch) return original;
   const match = expression.optionalCollectionMatch;
   return {
     kind: "optionalMember",
@@ -904,8 +906,10 @@ const checkNode = (
         addDiagnostic: (diagnostic) => addDiagnostic(state, diagnostic)
       });
 
-      const collectionMatch = checkedScrutinee.kind === "reference" ? checkedScrutinee.optionalCollectionMatch : undefined;
-      const geometryMatch = checkedScrutinee.kind === "reference" && checkedScrutinee.optionalGeometryMatch !== undefined;
+      let referenceScrutinee = checkedScrutinee;
+      while (referenceScrutinee.kind === "group") referenceScrutinee = referenceScrutinee.expression;
+      const collectionMatch = referenceScrutinee.kind === "reference" ? referenceScrutinee.optionalCollectionMatch : undefined;
+      const geometryMatch = referenceScrutinee.kind === "reference" && referenceScrutinee.optionalGeometryMatch !== undefined;
       const scrutinee = optionalCollectionMatchPresenceProjection(checkedScrutinee);
 
       const armResults = node.arms.map((arm) => {

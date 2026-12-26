@@ -803,9 +803,17 @@ fn validate_typed_expression_runtime_targets(
                 let scrutinee_type = declared_scalar_expression_type(scrutinee);
                 pending.push((scrutinee, local_binding_ids.clone()));
                 for arm in arms {
-                    let has_binder_metadata = arm.binder_id.is_some() && arm.binder_type.is_some();
-                    if arm.binder_id.is_some() != arm.binder_type.is_some()
-                        || arm.binder.is_some() != has_binder_metadata
+                    let geometry_binder = arm.binder_id.is_some() && arm.binder_type.is_none()
+                        && matches!(scrutinee_type.as_ref(),
+                            Some(ScalarType::Optional{value_type}) if matches!(value_type.as_ref(),ScalarType::Boolean))
+                        && matches!(scrutinee.as_ref(),
+                            TypedScalarExpression::OptionalMember {target:Some(super::scalars::ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence {..}),..}
+                            | TypedScalarExpression::NoneLiteral {..});
+                    let has_binder_metadata =
+                        arm.binder_id.is_some() && (arm.binder_type.is_some() || geometry_binder);
+                    if arm.binder.is_some() != has_binder_metadata
+                        || (arm.binder_type.is_some() && arm.binder_id.is_none())
+                        || (arm.binder_id.is_some() && !has_binder_metadata)
                     {
                         return Err(payload_error(
                             "numeric binding typedExpression value-match binder metadata is incomplete",
@@ -813,16 +821,15 @@ fn validate_typed_expression_runtime_targets(
                     }
 
                     let mut arm_binding_ids = local_binding_ids.clone();
-                    if let (Some(binder_id), Some(binder_type)) =
-                        (arm.binder_id.as_deref(), arm.binder_type.as_ref())
-                    {
+                    if let Some(binder_id) = arm.binder_id.as_deref() {
                         if binder_id.is_empty()
                             || arm.label != "some"
                             || matches!(arm.binder.as_deref(), None | Some(""))
-                            || !matches!(
-                                scrutinee_type.as_ref(),
-                                Some(ScalarType::Optional { value_type }) if value_type.as_ref() == binder_type
-                            )
+                            || (!geometry_binder
+                                && !matches!(
+                                    (scrutinee_type.as_ref(),arm.binder_type.as_ref()),
+                                    (Some(ScalarType::Optional { value_type }),Some(binder_type)) if value_type.as_ref() == binder_type
+                                ))
                         {
                             return Err(payload_error(
                                 "numeric binding typedExpression value-match binder metadata does not match its optional some arm",
@@ -835,7 +842,9 @@ fn validate_typed_expression_runtime_targets(
                                 "numeric binding typedExpression value-match binderId must be unique and local",
                             ));
                         }
-                        arm_binding_ids.push(binder_id);
+                        if !geometry_binder {
+                            arm_binding_ids.push(binder_id);
+                        }
                     }
                     pending.push((&arm.expression, arm_binding_ids));
                 }
