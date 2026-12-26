@@ -96,6 +96,7 @@ export type BindingVersionGraph = {
    * contract, not a version timeline and is deliberately separate from the
    * retired let/set mutation model. */
   immutableForGroups?: ReadonlyMap<string, ImmutableForGroupPlan>;
+  recordIterationSourceAuthority?:readonly import("./recordIterationFrame").RecordIterationSourceAuthority[];
   /** Compiler-resolved caller edges for direct required Record field reads in Module loops. */
   moduleLocalOptionalRecordIterations?: readonly ModuleLocalOptionalRecordIteration[];
   rootOptionalRecordIterations?: readonly RootOptionalRecordIteration[];
@@ -152,6 +153,10 @@ export type RootOptionalRecordIteration = Omit<ModuleLocalOptionalRecordIteratio
   aliasScopeId: string;
   explicitNoneOrdinals: readonly number[];
 };
+
+/** The selected nominal Record belongs to the loop binder, not a particular local alias. */
+export const recordIterationBinderValueIdFor = (iterationBindingId: string) =>
+  `record-iteration-binder:${encodeIdentityTuple([iterationBindingId])}`;
 
 export const rootIterationRecordAliasValueId = (ownerId: string, aliasStatementId: string) =>
   `root-iteration-record-alias:${encodeIdentityTuple([ownerId, aliasStatementId])}`;

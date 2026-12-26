@@ -12,8 +12,8 @@ use super::super::scalar_expression_runtime::{
 use super::bindings::ScalarDocumentBindingResolver;
 use super::bindings::{
     evaluate_collection_range, index_collection_range, record_field_path_matches,
-    result_for_declared_type, result_for_scalar_type, scalar_evaluation_json,
-    select_collection_match_arm, ScalarRecordMapBinderContext,
+    record_type_identity_matches, result_for_declared_type, result_for_scalar_type,
+    scalar_evaluation_json, select_collection_match_arm, ScalarRecordMapBinderContext,
 };
 use super::expression_evaluator::{evaluate_typed_expression, ScalarEvaluationEnvironment};
 use super::inspection::{InspectionFrame, InspectionSelector};
@@ -1613,6 +1613,30 @@ impl<'a> ScalarMutationResolver<'a> {
                 )
             }
             ValidatedScalarProgramCollectionValue::Literal(members) => {
+                if let Some(ValidatedScalarProgramCollectionMember::RecordReference {
+                    type_identity,
+                    target_value_id,
+                    ..
+                }) = members.get(index as usize)
+                {
+                    if !record_type_identity_matches(type_identity, field) {
+                        return ScalarEvaluation::Error {
+                            r#type: field.r#type.clone(),
+                            issue_code: RUNTIME_VALUE_TYPE_MISMATCH.to_owned(),
+                            binding_id: None,
+                            context: None,
+                        };
+                    }
+                    return self.resolve_record_field_with_bindings(
+                        target_value_id,
+                        0.0,
+                        field,
+                        state,
+                        seen,
+                        local_bindings,
+                        collection_carry_snapshots,
+                    );
+                }
                 let Some(ValidatedScalarProgramCollectionMember::Record { fields, .. }) =
                     members.get(index as usize)
                 else {
@@ -2235,7 +2259,8 @@ impl<'a> ScalarMutationResolver<'a> {
                     .cloned()
                     .unwrap_or_else(|| self.resolve(binding_id, state))
             }
-            ValidatedScalarProgramCollectionMember::Record { .. } => {
+            ValidatedScalarProgramCollectionMember::Record { .. }
+            | ValidatedScalarProgramCollectionMember::RecordReference { .. } => {
                 return ScalarEvaluation::Error {
                     r#type: element_type.clone(),
                     issue_code: "evaluation-collection-index-unavailable".to_owned(),

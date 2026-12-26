@@ -94,10 +94,12 @@ fn whole_record_iteration_aliases_are_available_only_during_their_own_frame() {
     let first = ValidatedWholeRecordIteration {
         alias_value_id: "first".into(),
         member_value_ids: vec!["some-a".into(), "explicit-none".into()],
+        consumer_value_ids: Vec::new(),
     };
     let second = ValidatedWholeRecordIteration {
         alias_value_id: "second".into(),
         member_value_ids: vec!["some-b".into(), "other-none".into()],
+        consumer_value_ids: Vec::new(),
     };
     let lookup = |resolver: &ScalarMutationResolver<'_>, id: &str| {
         resolver
