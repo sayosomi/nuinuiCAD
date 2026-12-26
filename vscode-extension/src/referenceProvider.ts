@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import type { NuiLanguageSession } from "@nuinuicad/nui-language";
 import { activeVscodeMultiDocumentHost, type ReferenceSearchPartial } from "./multiDocumentHost";
 import { resolveLocale } from "./localization";
+import { nativeShowQuickPick } from "./nativeQuickInput";
 import {
   normalizedOffsetFromRaw,
   vscodeRangeForNormalized
@@ -38,7 +39,7 @@ const showPartialReferenceNotice = (partial: ReferenceSearchPartial, displayLang
   }
   const action = japanese ? "未解析ファイル一覧" : "Unchecked files";
   void Promise.resolve(vscode.window.showWarningMessage(message, action)).then(selected => {
-    if (selected === action) void vscode.window.showQuickPick(descriptions, { placeHolder: action });
+    if (selected === action) void nativeShowQuickPick(descriptions, { placeHolder: action });
   });
 };
 
