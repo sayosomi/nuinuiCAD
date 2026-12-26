@@ -1,4 +1,8 @@
 import type { LockedBezierDrawing } from "../vscode/lockedBezierStartLengthClient";
+import {
+  canvasOverlapCandidateAt, canvasOverlapOptionDomId, canvasOverlapRowIdentity, canvasOverlapRowsAreUnambiguous,
+  sameOrderedCanvasOverlapCandidates, type CanvasOverlapRowIdentity
+} from "./canvasOverlapIdentity";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { useLocalLabelFont } from "./useLocalLabelFont";
 import { labelReceiptForNumericProjection, labelReceiptForText } from "../geometry/labelFontPresentation";
@@ -270,10 +274,6 @@ const sameCanvasClickPresentation = (left: CanvasClickPresentation, right: Canva
   left.evaluation === right.evaluation && left.visibleElementIds === right.visibleElementIds &&
   left.selectionEligibleElementIds === right.selectionEligibleElementIds && left.showCanvasFills === right.showCanvasFills &&
   sameCanvasClickViewport(left,right);
-
-const sameOrderedClickCandidates = (left:readonly CanvasIdentityCandidate[],right:readonly CanvasIdentityCandidate[]):boolean =>
-  left.length===right.length&&left.every((candidate,index)=>candidate.elementId===right[index]?.elementId&&
-    candidate.kind===right[index]?.kind&&candidate.bezierHandle?.id===right[index]?.bezierHandle?.id);
 
 type CanvasClickSelectionGesture = {
   intent: PendingCanvasPointerIntent;
@@ -2355,10 +2355,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       (draggablePointIds?.has(candidate.elementId) || canGripHiddenExplicitPoint(candidate.elementId))),
   [canGripHiddenExplicitPoint, canvasReadOnlyIds, draggablePointIds, elements]);
 
-  const confirmOverlapCandidate = useCallback((index: number, menuIdentity: number) => {
+  const confirmOverlapCandidate = useCallback((index: number, menuIdentity: number, rowIdentity: CanvasOverlapRowIdentity) => {
     const session = overlapCandidateSessionRef.current;
     if (!session || session.menuIdentity !== menuIdentity || !Number.isInteger(index) || index < 0 || index >= session.candidates.length) return;
-    const candidate = session.candidates[index];
+    const candidate = canvasOverlapCandidateAt(session.candidates, index, rowIdentity);
     if (!candidate || !overlapAuthorityIsCurrent(session) || !overlapGeneratedProofsAreCurrent(session) ||
         (candidate.bezierHandle && !draggableHandleIds?.has(candidate.bezierHandle.id)) ||
         (!selectionEligibleElementIds.has(candidate.elementId) && !session.generatedVisibilityTokens?.has(candidate.elementId))) {
@@ -2448,7 +2448,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     selectionMode: CanvasSelectionMode,
     selectionBefore?: SelectionSnapshot
   ) => {
-    if (canvasModalMode || candidates.length < 2) return false;
+    if (canvasModalMode || candidates.length < 2 || !canvasOverlapRowsAreUnambiguous(candidates)) return false;
     const first = candidates[0];
     if (!first) return false;
     const before = selectionBefore ?? hostAdapter.getCanvasSelectionSnapshot();
@@ -3141,7 +3141,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const pendingReadonlyOrigin=deferredBlank?.readonlyOverlapOrigin;
     if(pendingReadonlyOrigin?.candidates&&(!pendingReadonlyOverlapOriginIsCurrent(pendingReadonlyOrigin)||
       screen.x!==pendingReadonlyOrigin.anchor.x||screen.y!==pendingReadonlyOrigin.anchor.y||
-      !sameOrderedClickCandidates(identityCandidates,pendingReadonlyOrigin.candidates)))return;
+      !sameOrderedCanvasOverlapCandidates(identityCandidates,pendingReadonlyOrigin.candidates)))return;
 
     if (frontmostCandidate && !intent.pointerReleased && showCanvasFills &&
         !hitFrame.hasNonFillHit) {
@@ -3909,7 +3909,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           const current = overlapCandidateSessionRef.current;
           const active = current?.candidates[current.activeIndex];
           const menu = focusedOverlapRow.closest(".canvas-overlap-candidate-menu--ordinary");
-          const row = active && focusedOverlapRow.ownerDocument.getElementById(`canvas-overlap-candidate-${active.bezierHandle?.id ?? active.elementId}`);
+          const row = active && focusedOverlapRow.ownerDocument.getElementById(canvasOverlapOptionDomId(canvasOverlapRowIdentity(active)));
           if (row && menu?.contains(row)) row.focus({ preventScroll: true });
         }
         return;
@@ -3917,7 +3917,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (event.key === "Enter" || event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        if (event.key === "Enter") confirmOverlapCandidate(overlapSession.activeIndex, overlapSession.menuIdentity);
+        const active = overlapSession.candidates[overlapSession.activeIndex];
+        if (event.key === "Enter" && active) confirmOverlapCandidate(overlapSession.activeIndex, overlapSession.menuIdentity,
+          canvasOverlapRowIdentity(active));
         else cancelOverlapSession();
         event.currentTarget.focus();
         return;
@@ -4324,7 +4326,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         if (!readonlyOverlapFrameIsCurrent(click) || screen.x !== click.anchor.x || screen.y !== click.anchor.y) return;
         const hits = hitCandidatesAt(screen, click.includeGenerated, true, true);
         const candidates = identityCandidatesForHits(hits, click.includeGenerated);
-        if (hits[0]?.elementId !== click.elementId || !sameOrderedClickCandidates(candidates,click.candidates) ||
+        if (hits[0]?.elementId !== click.elementId || !sameOrderedCanvasOverlapCandidates(candidates,click.candidates) ||
             !hasEditableOverlapPoint(candidates, click.elementId)) return;
         openOverlapSession(screen, candidates, click.selectionMode, click.selectionBefore);
         return;
@@ -4636,8 +4638,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             onApplyMeasurementCandidate={applyMeasurementCandidate}
             onApplyPointPickCandidate={applyPointPickCandidate}
             onApplyLinePickCandidate={applyLinePickCandidate}
-            onActivateOverlapCandidate={(index) => {
-              if (overlapCandidateSession) confirmOverlapCandidate(index, overlapCandidateSession.menuIdentity);
+            onActivateOverlapCandidate={(index, rowIdentity) => {
+              if (overlapCandidateSession) confirmOverlapCandidate(index, overlapCandidateSession.menuIdentity, rowIdentity);
             }}
             onFocusCanvas={() => canvasFocusRef.current?.focus()}
             presentation={hostAdapter.presentation}

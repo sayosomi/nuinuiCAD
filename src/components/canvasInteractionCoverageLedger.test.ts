@@ -51,6 +51,8 @@ const witnesses = {
   hiddenReveal: ["src/vscode/canvasRevealHiddenLayers.test.ts", "finds one sufficient owner and input combination without un-hiding anything"],
   fill: ["src/components/canvasFillPresentation.test.ts", "keeps ordinary interior hit opt-in, projected, deduplicated and ordered"],
   overlap: ["src/components/DrawingCanvas.test.ts", "distinguishes coincident same-name points without changing overlap selection"],
+  overlapRowProof: ["src/components/canvasOverlapIdentity.test.ts", "binds a row to its runtime owner and precise handle role, not its label, path or index"],
+  overlapHandle: ["src/components/CanvasCandidateMenus.test.tsx", "emits the exact handle identity for same-owner overlap rows"],
   modifier: ["src/components/DrawingCanvas.test.ts", "keeps Shift overlap previews additive and based on the saved session baseline"],
   membership: ["src/commands/selectionCommands.canvasSession.test.ts", "plans ordinary and generated pointer membership from an explicit presentation without changing selection"],
   fillFrame: ["src/components/DrawingCanvasHitTest.test.ts", "derives the non-fill hit fact from the same frame before identity deduplication"],
@@ -90,7 +92,7 @@ const body = (reason:string, pick:Cell, hitWitness?:keyof typeof witnesses):Row 
   hit:hitWitness?verify(2,reason,hitWitness):pending(2,reason+" — no dedicated same-kind hit witness recorded yet."),
   selection:verify(3,"Ordinary identity, only if current and selectable.","samePosition"),
   modifierSelection:verify(3,"Apply the selection mode to the original selected identity with presentation-scoped membership.","membership"),
-  overlap:verify(4,"A distinct runtime ID gets its own row; keep actual hit order.","overlap"),
+  overlap:verify(4,"A distinct runtime ID gets its own row and confirmation identity; keep actual hit order.","overlapRowProof"),
   hover:verify(5,"Use the present named hit identity without committing selection; unnamed hits are intentionally omitted.","hover"),
   pick,
   reveal:verify(7,"Use resolved identity and visibility; no pointer hit required.","reveal")
@@ -248,6 +250,10 @@ const generatedFields={
 const existingOperationOwners=[
   {file:"src/components/DrawingCanvas.tsx",tokens:["hitTestCanvasGeometryFrame","hitFrameAt","hitCandidatesAt","identityCandidatesForHits","selectionModeFor","openOverlapSession"],
     role:"Normal, modifier, overlap and Hover share factual geometry projection; fill-only gesture tests reuse the same frame."},
+  {file:"src/components/DrawingCanvas.tsx",tokens:["canvasOverlapCandidateAt","sameOrderedCanvasOverlapCandidates","canvasOverlapOptionDomId"],
+    role:"Visible ordinary row identity is checked against the same session on confirmation; keyboard focus and ordering share its semantic key."},
+  {file:"src/components/CanvasCandidateMenus.tsx",tokens:["canvasOverlapRowIdentity","canvasOverlapRowId"],
+    role:"Owner labels describe but do not authorize the same exact row."},
   {file:"src/commands/selectionCommands.ts",tokens:["canvasSelectionForTarget","updateOrderedSelectionMembers","previewCanvasSelection","selectCanvasElement"],
     role:"Pointer and overlap apply the same explicit membership plan; generated and ordinary primary policy remains distinct."},
   {file:"src/commands/canvasRectangleSelectionCommands.ts",tokens:["updateOrderedSelectionMembers","canvasRectangleSelectionForMembers"],
