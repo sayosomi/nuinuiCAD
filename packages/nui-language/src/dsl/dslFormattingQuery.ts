@@ -1,4 +1,4 @@
-import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
+import { scanLabelTextTemplate, templateLineBreaksWithinHoles } from "../scalars/textTemplateScan";
 import { scanCallArgs, scanDslNesting, type DslNestingDelimiter } from "./dslArgScanner";
 import {
   createLogicalStatementSourceMap,
@@ -266,7 +266,7 @@ const isSafeStatement = (
   invalidContinuationLines: ReadonlySet<number>
 ): boolean => {
   if (statement.structural) return true;
-  if (statement.physicalNewlineInString) return false;
+  if (statement.physicalNewlineInString || statement.unterminatedTemplateHole) return false;
   if (Array.from({ length: statement.range.endLine - statement.range.startLine + 1 }, (_, index) =>
     invalidContinuationLines.has(statement.range.startLine + index)
   ).some(Boolean)) return false;
@@ -275,15 +275,19 @@ const isSafeStatement = (
   if (logicalNesting.unmatchedOpeners.length > 0 || logicalNesting.unmatchedClosers.length > 0) return false;
   // The raw formatter must not turn an incomplete label operand into an
   // apparently finished list of arguments. Preserve it until the user repairs it.
+  let validHoleBreaks=!statement.templateHoleLineBreaks?.length;
   if (/^text\b/.test(statement.logicalText)) {
     const call = logicalNesting.matchedDelimiters.find(pair => /^.*\blabel\s*$/.test(statement.logicalText.slice(0, pair.open.index)));
     if (call) {
       const text = scanCallArgs(statement.logicalText, { start: call.open.index + 1, end: call.close.index })
         .args.find(arg => arg.key === "text");
-      if (text && scanLabelTextTemplate(statement.logicalText, text.valueSpan)?.kind === "error") return false;
+      const template=text?scanLabelTextTemplate(statement.logicalText,text.valueSpan):null;
+      if(template?.kind==="error")return false;
+      if(text&&statement.templateHoleLineBreaks?.length)validHoleBreaks=templateLineBreaksWithinHoles(template,statement.templateHoleLineBreaks.map(row=>row.logicalOffset));
     }
   }
 
+  if(!validHoleBreaks)return false;
   const lines = scanDslSource(statementText).lines;
   if (lines.some(line => line.unterminatedQuote)) return false;
   const code = lines.map((line) => line.code).join("\n");
@@ -297,36 +301,23 @@ const isSafeStatement = (
   return true;
 };
 
-const bracesOnLine = (code: string): { opens: number; closes: number } => {
-  let opens = 0;
-  let closes = 0;
-  let quote: string | null = null;
-  for (let index = 0; index < code.length; index += 1) {
-    const character = code[index]!;
-    if (quote) {
-      if (character === quote) {
-        let backslashes = 0;
-        for (let previous = index - 1; previous >= 0 && code[previous] === "\\"; previous -= 1) backslashes += 1;
-        if (backslashes % 2 === 0) quote = null;
-      }
-      continue;
-    }
-    if (character === "\"" || character === "'") {
-      quote = character;
-      continue;
-    }
-    if (character === "{") opens += 1;
-    else if (character === "}") closes += 1;
+/** The nesting scanner is authoritative for braces across physical lines,
+ * including a closing interpolation brace in a continued quoted template. */
+const braceCountsForLines = (lines:readonly DslLexedLine[])=>{
+  const code=lines.map(line=>line.code).join("\n"),starts=lineStartsFor(code);
+  const counts=lines.map(()=>({opens:0,closes:0}));
+  for(const position of scanDslNesting(code).unquotedBracePositions){
+    const line=counts[lineIndexAt(starts,position)]!;
+    if(code[position]==="{")line.opens+=1;else line.closes+=1;
   }
-  return { opens, closes };
+  return counts;
 };
 
 const blockDepthBeforeLines = (lines: readonly DslLexedLine[]): number[] => {
   const depths: number[] = [];
   let depth = 0;
-  for (const line of lines) {
+  for (const {opens,closes} of braceCountsForLines(lines)) {
     depths.push(depth);
-    const { opens, closes } = bracesOnLine(line.code);
     depth = Math.max(0, depth + opens - closes);
   }
   return depths;
@@ -342,6 +333,7 @@ const formatStatementIndentation = (
   const starts = lineStartsFor(source);
   const code = lines.map((line) => line.code).join("\n");
   const pairs = delimiterPairsFor(code, starts);
+  const unquotedBraces=new Set(scanDslNesting(code).unquotedBracePositions);
   const pairAtOpen = new Map(pairs.map((pair) => [pair.open, pair]));
   const pairAtClose = new Map(pairs.map((pair) => [pair.close, pair]));
   const indentUnit = options.insertSpaces ? " ".repeat(Math.max(1, Math.floor(options.tabSize) || 2)) : "\t";
@@ -362,7 +354,7 @@ const formatStatementIndentation = (
     let consumedCloser = false;
     while (cursor >= 0 && cursor < lineCode.length) {
       const character = lineCode[cursor]!;
-      if (character === ")" || character === "]") {
+      if ((character === ")" || character === "]") && pairAtClose.has(globalOffset+cursor)) {
         const active = lookaheadDelimiters.at(-1);
         if (!active || matchingCloser(active.delimiter) !== character) break;
         lookaheadDelimiters.pop();
@@ -372,7 +364,7 @@ const formatStatementIndentation = (
         while (cursor < lineCode.length && /\s/.test(lineCode[cursor]!)) cursor += 1;
         continue;
       }
-      if (character === "}") {
+      if (character === "}" && unquotedBraces.has(globalOffset+cursor)) {
         const blockIndent = lookaheadBraces.pop();
         indent = blockIndent ?? Math.max(0, lookaheadBraces.length);
         consumedCloser = true;
@@ -407,20 +399,11 @@ const formatStatementIndentation = (
       }
     }
 
-    let quote: string | null = null;
     let opens = 0;
     let closes = 0;
     for (let column = 0; column < lineCode.length; column += 1) {
-      const character = lineCode[column]!;
-      if (quote) {
-        if (character === quote) {
-          let backslashes = 0;
-          for (let previous = column - 1; previous >= 0 && lineCode[previous] === "\\"; previous -= 1) backslashes += 1;
-          if (backslashes % 2 === 0) quote = null;
-        }
-      } else if (character === "\"" || character === "'") quote = character;
-      else if (character === "{") opens += 1;
-      else if (character === "}") closes += 1;
+      if(!unquotedBraces.has(globalOffset+column))continue;
+      if(lineCode[column]==="{")opens+=1;else closes+=1;
     }
     for (let index = 0; index < closes; index += 1) braceIndents.pop();
     for (let index = 0; index < opens; index += 1) braceIndents.push(indent);
@@ -444,10 +427,7 @@ const applyStatementFormatting = (
   const canonicalCode = canonicalLines.map((line) => line.code).join("\n");
   const canonicalStarts = lineStartsFor(canonical);
   const canonicalPairs = delimiterPairsFor(canonicalCode, canonicalStarts);
-  const containsBlock = canonicalLines.some((line) => {
-    const braces = bracesOnLine(line.code);
-    return braces.opens > 0 || braces.closes > 0;
-  });
+  const containsBlock=scanDslNesting(canonicalCode).unquotedBracePositions.length>0;
   const continuationLines = new Set<number>();
   if (!containsBlock) {
     for (let lineIndex = 1; lineIndex < canonicalLines.length; lineIndex += 1) {
@@ -477,18 +457,20 @@ const recoveryBoundaryIn = (
   let braceDepth = 0;
   const firstLine = statement.range.startLine - 1;
   const lastLine = statement.range.endLine - 1;
+  const braceCounts=braceCountsForLines(lines);
   for (let lineIndex = firstLine; lineIndex <= lastLine; lineIndex += 1) {
     const line = lines[lineIndex];
     if (!line) continue;
     const code = line.codeText.trim();
     if (
       lineIndex > firstLine &&
+      !line.startsInTemplateHole &&
       braceDepth === 0 &&
       code.length > 0 &&
       !isNamedArgumentFragment(code) &&
       isUnsafeDslContinuationFragment(code)
     ) return lineIndex;
-    const braces = bracesOnLine(line.code);
+    const braces = braceCounts[lineIndex]!;
     braceDepth = Math.max(0, braceDepth + braces.opens - braces.closes);
   }
   return null;
@@ -511,7 +493,9 @@ const shiftedLogicalStatement = (
     from: segment.from + offset,
     to: segment.to + offset
   })),
-  continuationLines: statement.continuationLines.map((line) => line + lineOffset)
+  continuationLines: statement.continuationLines.map((line) => line + lineOffset),
+  ...(statement.templateHoleLineBreaks?{templateHoleLineBreaks:statement.templateHoleLineBreaks.map(row=>({...row,line:row.line+lineOffset,offset:row.offset+offset}))}:{}),
+  ...(statement.unterminatedTemplateHole?{unterminatedTemplateHole:{line:statement.unterminatedTemplateHole.line+lineOffset,offset:statement.unterminatedTemplateHole.offset+offset}}:{})
 });
 
 /**

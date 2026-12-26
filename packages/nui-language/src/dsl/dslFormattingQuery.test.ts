@@ -855,3 +855,18 @@ it("#2835 preserves conditional public marker, slot and backing identity when fo
   const marker = after?.optionalMarkerPhysicalSpan?.segments[0];
   expect(marker && formatted.slice(marker.from, marker.to)).toBe("?");
 });
+
+it("#2924 formatting preserves multiline hole evaluation and the following namespace",()=>{
+  const source=["nui 1","const A:number=7","const B:number=6","namespace G {",
+    'text T=label(text:"Result ${',"A +","  B",'} ${A}\\n",anchor:(0,0),size:3)',
+    "point Inside=coordinate(x:1,y:1)","}", "point Outside=coordinate(x:0,y:0)"].join("\n");
+  const before=compileAndEvaluate(source);
+  const formatted=applyEdits(source,format(source));
+  const after=compileAndEvaluate(formatted);
+  const texts=(evaluation:typeof before.evaluation)=>[...evaluation.computedGeometry.values()].flatMap(row=>row.kind==="text"?[row.text]:[]);
+  expect(texts(before.evaluation)).toEqual(["Result 13 7\n"]);
+  expect(texts(after.evaluation)).toEqual(texts(before.evaluation));
+  expect(format(formatted)).toEqual([]);
+  expect(formatted).toMatch(/^ {2}point Inside/m);
+  expect(formatted).toMatch(/^point Outside/m);
+});

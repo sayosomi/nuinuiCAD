@@ -1,4 +1,4 @@
-import { isDslSymbolicOperatorChar, unquoteDslString } from "./dslTokens";
+import { isDslSymbolicOperatorChar, unquoteDslString } from "./dslLexicalPrimitives";
 
 /** Completion's incomplete qualified token; use the whole receiver path,
  * not a suffix after its penultimate separator. The final member may be
