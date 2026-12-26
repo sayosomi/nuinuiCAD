@@ -10300,3 +10300,58 @@ afterAll(()=>{
 });
 
 });
+
+it("#2982 native Source diagnostics preserve a healthy saved Record during unrelated namespace failure",async()=>{
+  const folder=await mkdtemp(join(tmpdir(),"issue-2982-source-"));
+  const path=join(folder,"main.nui"),library=join(folder,"lib.nui");
+  const textFor=(reference:string,start:string)=>[
+    "nui 1","module M() {","  point Top=coordinate(x:0,y:0)","  point Bottom=coordinate(x:0,y:10)",
+    "  namespace Guide {","    point P=between(start: Top,end: Bottom,ratio:0.7)","  }","  namespace Colored {",
+    `    line Guide=polar(start: ${start},angle:0,length:10)`,`    point Mark=between(start: Top,end: ${reference},ratio:1)`,"  }","}",
+    "example {",'  import "./lib.nui" as settings',"  const Opt:settings::Options=settings::Options()","  instance I=M()","}",""
+  ].join("\n");
+  await writeFile(library,"nui 1\nexport record Options(value:number=7)\n");
+  const document=documentFor(path,`file://${path}`,textFor("Guide::P","<?>"));
+  const registry=createOpenDocumentAnalysisRegistry({stagedRootScalarReferenceRoles:true});
+  const host=createVscodeModuleMultiDocumentHost(registry,true);
+  mocks.multiDocumentHost={
+    diagnosticsStateFor:trackMock(vi.fn((candidate:TestDocument)=>host.diagnosticsStateFor(candidate as unknown as vscode.TextDocument))),
+    onDiagnosticsChanged:trackMock(vi.fn())
+  };
+  let context:ReturnType<typeof contextFor>|undefined;
+  const current=async()=>{
+    let state:ReturnType<typeof host.diagnosticsStateFor>|undefined;
+    await vi.waitFor(()=>{
+      state=host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+      expect(state.status).toBe("current");
+      if(state.status==="current")expect(state.documentVersion).toBe(document.version);
+    });
+    if(state?.status!=="current"||state.owner!=="multi-document")throw Error("Missing native graph diagnostics");
+    for(const listener of mocks.multiDocumentDiagnosticsListeners)listener(document.uri.toString());
+    return state;
+  };
+  const diagnostics=()=>((mocks.diagnosticCollections.find(collection=>collection.name==="nuinuiCAD")?.entries.get(document.uri.toString())??[]) as vscode.Diagnostic[]);
+  const edit=async(next:string)=>{document.setSourceText(next);document.version++;document.isDirty=true;emitDocumentChange(document);return current();};
+  const invalid=async()=>{
+    await current();
+    const rows=diagnostics();
+    expect(rows.some(row=>String(row.code).includes("record-type-undefined")||String(row.code).includes("record-constructor-undefined"))).toBe(false);
+    const cause=rows.find(row=>row.severity===0&&document.getText().split("\n")[row.range.start.line]?.includes("point Mark"));
+    expect(cause).toBeDefined();
+  };
+  try{
+    context=setup(false,null,[document],undefined,()=>{registry.start();host.start();},
+      (context,focus)=>{context.subscriptions.push(registry);activate(context,focus,registry);});
+    await invalid();
+    await edit(textFor("Guide::P","Top"));await invalid();
+    const draft=await edit(textFor("::Guide::P","<?>"));
+    expect(draft.snapshot.compiled?.unassignedReferenceDraft).toBeDefined();
+    expect(diagnostics().some(row=>String(row.code).includes("record-type-undefined")||String(row.code).includes("record-constructor-undefined"))).toBe(false);
+    const valid=await edit(textFor("::Guide::P","Top"));
+    expect(valid.snapshot.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+    expect(diagnostics().filter(row=>row.severity===0)).toEqual([]);
+  }finally{
+    for(const subscription of context?.subscriptions??[])subscription.dispose();
+    host.dispose();await rm(folder,{recursive:true,force:true});
+  }
+});

@@ -80,6 +80,8 @@ export type ModuleScalarLocalDiagnostic = {
   presentation?: DslDiagnosticPresentation;
   expectedType?: ScalarType;
   actualType?: ScalarType;
+  /** Resolver proved the authored owner before rejecting this use. */
+  authoredSourceProof?: true;
 };
 
 export type ModuleScalarReferenceResolution = {

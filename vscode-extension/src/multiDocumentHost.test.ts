@@ -10602,3 +10602,69 @@ it.each(["unreadable-recovery-late","missing-dependency-recovery-late","import-p
     expect(mocks.showWarningMessage).not.toHaveBeenCalled();
   } finally {vi.mocked(vscode.workspace.fs.readFile).mockImplementation(original);host.dispose();}
 });
+
+it("#2982 current graph diagnostics retain a healthy saved Record across edit, reopen and dependency save",async()=>{
+  const rootPath="/workspace/issue-2982-main.nui",libraryPath="/workspace/issue-2982-lib.nui";
+  const lib="nui 1\nexport record Options(value: number = 7)\n";
+  const sourceFor=(reference:string,start:string)=>[
+    "nui 1","module M() {","  point Top=coordinate(x:0,y:0)","  point Bottom=coordinate(x:0,y:10)",
+    "  namespace Guide {","    point P=between(start: Top,end: Bottom,ratio:0.7)","  }","  namespace Colored {",
+    `    line Guide=polar(start: ${start},angle:0,length:10)`,`    point Mark=between(start: Top,end: ${reference},ratio:1)`,"  }","}",
+    "example {",'  import "./issue-2982-lib.nui" as settings',"  const Opt:settings::Options=settings::Options()","  instance I=M()","}",""
+  ].join("\n");
+  let source=sourceFor("Guide::P","<?>");
+  const makeDocument=()=>({...documentFor(rootPath,source),getText:()=>source,
+    offsetAt:(position:vscode.Position)=>normalizedOffsetAt(source,position),positionAt:(offset:number)=>normalizedPositionAt(source,offset)});
+  let document=makeDocument();
+  mocks.files.set(libraryPath,encoder.encode(lib));mocks.textDocuments=[document];
+  const host=createVscodeModuleMultiDocumentHost(undefined,true);host.start();
+  const uri=document.uri.toString();
+  const current=async()=>{
+    let state:ReturnType<typeof host.diagnosticsStateFor>|undefined;
+    await vi.waitFor(()=>{
+      state=host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+      expect(state.status).toBe("current");
+      if(state.status==="current")expect(state.documentVersion).toBe(document.version);
+    });
+    if(state?.status!=="current"||state.owner!=="multi-document")throw Error("Missing verified graph publication");
+    return state.snapshot;
+  };
+  const checkError=async()=>{
+    const state=await current();
+    expect(state.diagnostics.filter(row=>row.severity==="error").map(row=>row.code)).not.toContain("record-type-undefined");
+    expect(state.diagnostics.map(row=>row.code)).not.toContain("record-constructor-undefined");
+    const cause=state.diagnostics.find(row=>row.message.includes("namespace/container"));
+    expect(cause).toBeDefined();
+    const token=source.indexOf("Guide::P");
+    expect(cause!.location.range.from).toBeLessThanOrEqual(token);
+    expect(cause!.location.range.to).toBeGreaterThanOrEqual(token+"Guide::P".length);
+    expect(state.compiled?.document??null).toBeNull();
+    expect(latestCurrentPublicationFor(uri)?.canvasRuntime).toBeFalsy();
+  };
+  const edit=async(next:string)=>{
+    source=next;document.version++;document.isDirty=true;
+    for(const listener of mocks.changeListeners)listener({document,contentChanges:[{}]});
+    return current();
+  };
+  try{
+    await checkError();
+    await edit(sourceFor("Guide::P","Top"));await checkError();
+    document.isDirty=false;for(const listener of mocks.saveListeners)listener(document);
+    await checkError();
+    mocks.textDocuments=[];for(const listener of mocks.closeListeners)listener(document);
+    document=makeDocument();mocks.textDocuments=[document];for(const listener of mocks.openListeners)listener(document);
+    await checkError();
+    const before=latestCurrentPublicationFor(uri)!;
+    mocks.files.set(libraryPath,encoder.encode(lib+"// changed saved revision\n"));
+    mocks.watcherChangeListeners[0]?.(vscode.Uri.file(libraryPath));
+    await vi.waitFor(()=>expect(latestCurrentPublicationFor(uri)?.graph.revision).toBeGreaterThan(before.graph.revision));
+    await checkError();
+    const draft=await edit(sourceFor("::Guide::P","<?>"));
+    expect(draft.diagnostics.map(row=>row.code)).not.toContain("record-type-undefined");
+    expect(draft.compiled?.unassignedReferenceDraft).toBeDefined();
+    expect(latestCurrentPublicationFor(uri)?.canvasRuntime).toBeTruthy();
+    const fixed=await edit(sourceFor("::Guide::P","Top"));
+    expect(fixed.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+    expect(latestCurrentPublicationFor(uri)?.canvasRuntime).toBeTruthy();
+  }finally{host.dispose();}
+});
