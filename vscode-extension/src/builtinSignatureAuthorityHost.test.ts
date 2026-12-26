@@ -4,7 +4,7 @@ import { mkdtemp,rm,writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { disposable,documentFor,editorFor,emitDocumentChange,mocks,setupAuthoredNativeGraph } from "./extensionTestFixture";
+import { disposable,documentFor,editorFor,emitDocumentChange,emitDocumentClose,emitDocumentOpen,emitActiveEditorChange,mocks,setupAuthoredNativeGraph } from "./extensionTestFixture";
 import { activeVscodeMultiDocumentHost } from "./multiDocumentHost";
 
 it("#2996 registered language providers honor exact builtin call, applied completion, cancellation and replaced source",async()=>{
@@ -85,8 +85,61 @@ it("#2996 registered language providers honor exact builtin call, applied comple
     expect(hoverResult?.range).toMatchObject({start:doc.positionAt(from),end:doc.positionAt(from+6)});
     expect(await hover?.provideHover(native,doc.positionAt(from+1) as vscode.Position,cancelled)).toBeUndefined();
     expect(doc.getText()).toBe(other);
+    const secondFile=join(folder,"second.nui"), secondText="nui 1\nconst Value:number=round(1, ";
+    await writeFile(secondFile,secondText);
+    const second=documentFor(secondFile,`file://${secondFile}`,secondText);second.languageId="nui";
+    // Close the old document incarnation while its language request is in
+    // flight, activate a genuinely different document and query its call.
+    change(next);
+    let switchRelease!:()=>void;
+    const switchWait=new Promise<void>(resolve=>{switchRelease=resolve;});
+    const switchedSignature=vi.spyOn(host,"languageSemanticSnapshotFor").mockImplementationOnce(async document=>{
+      const snapshot=await original(document);await switchWait;return snapshot;
+    });
+    const switchedCompletion=vi.spyOn(host,"completionSemanticSnapshotFor").mockImplementationOnce(async document=>{
+      const snapshot=await originalCompletion(document);await switchWait;return snapshot;
+    });
+    const priorHelp=help(),priorItems=complete();
+    Object.defineProperty(doc,"isClosed",{configurable:true,value:true});
+    mocks.textDocuments=[second];emitDocumentClose(doc);emitDocumentOpen(second);
+    const secondEditor=editorFor(second);mocks.activeTextEditor=secondEditor;emitActiveEditorChange(secondEditor);
+    switchRelease();
+    expect(await priorHelp).toBeUndefined();expect(await priorItems).toEqual([]);
+    switchedSignature.mockRestore();switchedCompletion.mockRestore();
+    expect(await signature.provideSignatureHelp(second as unknown as vscode.TextDocument,
+      second.positionAt(secondText.length) as vscode.Position,token,undefined as never)).toMatchObject({activeSignature:1,activeParameter:1});
+    // Re-open the original URI with different text and a separate object;
+    // the old session/revision is not a license to publish old help.
+    const reopenedText="nui 1\nconst Value:number=spreadAngle(length: ";
+    await writeFile(file,reopenedText);
+    const reopened=documentFor(file,`file://${file}`,reopenedText);reopened.languageId="nui";
+    mocks.textDocuments=[second,reopened];emitDocumentOpen(reopened);
+    const active=editorFor(reopened);mocks.activeTextEditor=active;emitActiveEditorChange(active);
+    const reopenedHelp=await signature.provideSignatureHelp(reopened as unknown as vscode.TextDocument,
+      reopened.positionAt(reopenedText.length) as vscode.Position,token,undefined as never);
+    expect(reopenedHelp?.signatures[0]?.label).toContain("spreadAngle");
+    expect(reopenedHelp?.activeParameter).toBe(0);
+    expect(reopened.getText()).toBe(reopenedText);
   }finally{
     for(const subscription of context.subscriptions)subscription.dispose();
     await rm(folder,{recursive:true,force:true});
   }
+});
+
+it("#2996 a same-text snapshot from another URI or version does not prove query ownership",async()=>{
+  const {sourceLanguageQueryAuthority}=await import("./sourceLanguageQueryAuthority");
+  const {createNuiLanguageSession}=await import("@nuinuicad/nui-language");
+  const raw="nui 1\nconst V:number=round(";
+  const doc=documentFor("/tmp/owned-2996.nui","file:///tmp/owned-2996.nui",raw);
+  const session=createNuiLanguageSession(raw);
+  const revision=session.getSourceRevision();
+  const authority=sourceLanguageQueryAuthority(doc as unknown as vscode.TextDocument,session,raw,{normalizedSource:raw,sourceRevision:revision});
+  const receipt={sourceDocumentUri:doc.uri.toString(),sourceText:raw,sourceRevision:revision,documentVersion:doc.version};
+  expect(authority.matches(receipt)).toBe(true);
+  expect(authority.matches({...receipt,sourceDocumentUri:"file:///tmp/other-2996.nui"})).toBe(false);
+  expect(authority.matches({...receipt,documentVersion:doc.version+1})).toBe(false);
+  expect(authority.matches({...receipt,sourceRevision:revision+1})).toBe(false);
+  expect(authority.isCurrent()).toBe(true);
+  doc.version++;
+  expect(authority.isCurrent()).toBe(false);
 });

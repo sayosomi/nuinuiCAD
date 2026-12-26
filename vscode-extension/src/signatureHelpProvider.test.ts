@@ -58,6 +58,7 @@ import {
 
 type TestDocument = {
   fileName: string;
+  version: number;
   uri: { scheme: string; toString: () => string };
   getText: () => string;
 };
@@ -68,6 +69,7 @@ const documentFor = (
   scheme = "file"
 ): TestDocument => ({
   fileName,
+  version: 1,
   uri: { scheme, toString: () => `${scheme}://${fileName}` },
   getText: () => source
 });
@@ -126,7 +128,7 @@ const importedModuleSnapshotFor = async (source: string, librarySource: string) 
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
     moduleRuntimeContext: context
   });
-  return { sourceRevision: 1, sourceText: source, compiled };
+  return { documentVersion:1,sourceDocumentUri:"file:///tmp/pattern.nui",sourceRevision: 1, sourceText: source, compiled };
 };
 
 afterEach(() => {

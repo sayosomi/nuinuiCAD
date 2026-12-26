@@ -8,11 +8,13 @@ export const sourceLanguageQueryAuthority = (
   document:vscode.TextDocument, session:NuiLanguageSession, rawSource:string,
   source:SourceSnapshot, token?:vscode.CancellationToken
 ) => {
-  const version=document.version;
+  const version=document.version, uri=document.uri.toString();
   const isCurrent=()=>!token?.isCancellationRequested&&!document.isClosed&&
-    document.version===version&&document.getText()===rawSource&&
+    document.version===version&&document.uri.toString()===uri&&document.getText()===rawSource&&
     session.getSourceRevision()===source.sourceRevision&&session.getSource()===rawSource;
-  const matches=(snapshot:{sourceText:string;sourceRevision:SourceSnapshot["sourceRevision"]}|null|undefined)=>
-    !!snapshot&&snapshot.sourceText===source.normalizedSource&&snapshot.sourceRevision===source.sourceRevision;
+  const matches=(snapshot:{sourceDocumentUri:string;documentVersion?:number;sourceText:string;sourceRevision:SourceSnapshot["sourceRevision"]}|null|undefined)=>
+    !!snapshot&&snapshot.sourceDocumentUri===uri&&
+    (snapshot.documentVersion===undefined||snapshot.documentVersion===version)&&
+    snapshot.sourceText===source.normalizedSource&&snapshot.sourceRevision===source.sourceRevision;
   return {isCurrent,matches};
 };
