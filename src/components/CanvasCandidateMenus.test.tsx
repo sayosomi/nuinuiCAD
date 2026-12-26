@@ -121,7 +121,7 @@ describe("#1834 ordinary overlap group paths", () => {
     expect(options[5]).toHaveTextContent("(unnamed)");
     expect(list).toHaveAttribute("aria-activedescendant", "canvas-overlap-candidate-nested");
     fireEvent.click(options[3]!);
-    expect(props.onActivateOverlapCandidate).toHaveBeenCalledExactlyOnceWith(3);
+    expect(props.onActivateOverlapCandidate).toHaveBeenCalledExactlyOnceWith(3,{elementId:"in-second",kind:"point",handle:null});
   });
 
   it("places only the ordinary overlap list above the drawing layer in its own viewport", () => {
@@ -164,7 +164,7 @@ describe("#1834 ordinary overlap group paths", () => {
       fireEvent.pointerDown(options[0]!);
       fireEvent.click(options[0]!);
       expect(props.onFocusCanvas).toHaveBeenCalled();
-      expect(props.onActivateOverlapCandidate).toHaveBeenCalledExactlyOnceWith(0);
+      expect(props.onActivateOverlapCandidate).toHaveBeenCalledExactlyOnceWith(0,{elementId:"top-a",kind:"point",handle:null});
 
       rerender(<CanvasCandidateMenus {...props} overlapCandidateSession={null}
         pointPickCandidateMenu={pointPickCandidateMenu} overlapPopupViewport={leftViewport} />);
@@ -175,6 +175,25 @@ describe("#1834 ordinary overlap group paths", () => {
       leftViewport.remove();
       otherViewport.remove();
     }
+  });
+
+  it("#2951 emits the exact handle identity for same-owner overlap rows",()=>{
+    const props=menuProps([group("outer","Outer"),point("other","outer")],[{id:"curve",kind:"line"},{id:"curve",kind:"line"},{id:"other"}]);
+    const candidates=props.overlapCandidateSession!.candidates;
+    const start={id:"curve:start",curveId:"curve",role:"start" as const,anchor:{x:0,y:0},control:{x:5,y:5}};
+    const end={id:"curve:end",curveId:"curve",role:"end" as const,anchor:{x:10,y:10},control:{x:5,y:5}};
+    props.overlapCandidateSession!.candidates=[
+      {...candidates[0]!,kind:"bezierCurve",bezierHandle:start,ownerPath:"Outer"},
+      {...candidates[1]!,kind:"bezierCurve",bezierHandle:end,ownerPath:"Outer"},
+      candidates[2]!
+    ];
+    render(<CanvasCandidateMenus {...props}/>);
+    const rows=within(screen.getByRole("listbox")).getAllByRole("option");
+    expect(rows.map(row=>row.id)).toEqual(["canvas-overlap-candidate-curve:start","canvas-overlap-candidate-curve:end","canvas-overlap-candidate-other"]);
+    fireEvent.click(rows[1]!);
+    expect(props.onActivateOverlapCandidate).toHaveBeenCalledExactlyOnceWith(1,{
+      elementId:"curve",kind:"bezierCurve",handle:{id:"curve:end",curveId:"curve",role:"end",intermediatePointId:null}
+    });
   });
 
   it("remeasures a longer group path while preserving the active row", () => {
