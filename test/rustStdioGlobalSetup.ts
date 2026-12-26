@@ -104,6 +104,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3125OwnInputGeneratedIndex.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3120RecordFieldArrayIndex.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3109ConditionalGeometryMap.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3160GeometryCollectionMatchFrame.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3110GeometryCarryLength.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3166RecordIterationScope.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3149ConditionalRecordFieldContents.integration.test.ts"),

@@ -24,7 +24,7 @@ import type { ModuleGeometryValueExpressionSemantic } from "./moduleSemanticType
 import type { ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import type { RecordFieldIdentity } from "./recordSemanticAnalysis";
 import type { DslRecordTypeReference } from "./dslValueTypes";
-import { optionalMatchBinderId } from "../scalars/optionalMatchBinder";
+import { collectionOptionalMatchBinderId } from "../scalars/optionalMatchBinder";
 
 export type GeometryArraySemanticDiagnostic = {
   code: string;
@@ -234,6 +234,23 @@ export type DslArrayCoalesceValue<TTarget> = {
 
 export type DslArraySemanticValue<TTarget> = DslArrayLiteralValue<TTarget> | DslArrayNoneValue | DslArrayAliasValue | DslArrayMappedValue | DslArrayConditionalValue<TTarget> | DslArrayCoalesceValue<TTarget>;
 
+/** Enumerate the map producers within a collection's typed control-flow tree.
+ * Shared by semantic analysis and editor operations; nested branch binders
+ * must not depend on whether a collection begins with a map. */
+export function collectionMappedValuesOf<TTarget>(value: GeometryArraySemanticValue<TTarget> | null): GeometryArrayMappedValue[];
+export function collectionMappedValuesOf<TTarget>(value: DslArraySemanticValue<TTarget> | null): DslArrayMappedValue[];
+export function collectionMappedValuesOf(value: GeometryArraySemanticValue<unknown> | DslArraySemanticValue<unknown> | null): (GeometryArrayMappedValue | DslArrayMappedValue)[];
+export function collectionMappedValuesOf(value: GeometryArraySemanticValue<unknown> | DslArraySemanticValue<unknown> | null): (GeometryArrayMappedValue | DslArrayMappedValue)[] {
+  if (!value) return [];
+  switch (value.kind) {
+    case "map": return [value];
+    case "if": return [...collectionMappedValuesOf(value.thenValue), ...collectionMappedValuesOf(value.elseValue)];
+    case "match": return value.arms.flatMap(arm => collectionMappedValuesOf(arm.value));
+    case "coalesce": return [...collectionMappedValuesOf(value.left), ...collectionMappedValuesOf(value.right)];
+    default: return [];
+  }
+}
+
 export type GeometryArrayMemberResolution<TTarget> =
   | { kind: "resolved"; value: GeometryArrayResolvedMember<TTarget> }
   | { kind: "invalid"; diagnostic: GeometryArraySemanticDiagnostic };
@@ -257,6 +274,8 @@ export type GeometryArrayCollectionMatchBinder = {
 };
 
 export type ResolveGeometryArrayExpressionInput<TTarget> = {
+  bindingOwnerId: string;
+  branchPath?:readonly string[];
   expectedType: GeometryArrayType;
   expectedValueType?: DslValueType;
   requireOptional?: boolean;
@@ -273,7 +292,7 @@ export type ResolveGeometryArrayExpressionInput<TTarget> = {
     localBindings?: readonly GeometryArrayCollectionMatchBinder[]
   ) => { collectionValueId: string; valueType: DslArrayValueType } | null;
   localBindings?: readonly GeometryArrayCollectionMatchBinder[];
-  resolveValueFor?: (expression: Extract<GeometryArrayExpression, { kind: "valueFor" }>) =>
+  resolveValueFor?: (expression: Extract<GeometryArrayExpression, { kind: "valueFor" }>, branchPath:readonly string[]) =>
     | { kind: "resolved"; value: GeometryArrayMappedValue }
     | { kind: "invalid"; diagnostic: GeometryArraySemanticDiagnostic };
 };
@@ -294,6 +313,7 @@ export type DslArrayReferenceResolution =
   | { kind: "invalid"; diagnostic: GeometryArraySemanticDiagnostic };
 
 export type ResolveDslArrayExpressionInput<TTarget> = {
+  bindingOwnerId: string;
   expectedType: DslArrayValueType;
   expectedValueType?: DslValueType;
   requireOptional?: boolean;
@@ -401,7 +421,7 @@ export const resolveDslArrayExpression = <TTarget>(
     ) ?? null;
     for (const arm of input.expression.arms) {
       const binderId = arm.label === "some" && arm.binder
-        ? optionalMatchBinderId(input.expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
+        ? collectionOptionalMatchBinderId(input.bindingOwnerId, input.expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
         : undefined;
       const result = resolveDslArrayExpression({
         ...input,
@@ -545,12 +565,14 @@ export const resolveGeometryArrayExpression = <TTarget>(
     const leftResult = resolveGeometryArrayExpression({
       ...input,
       expression: input.expression.left,
+      branchPath:[...input.branchPath??[],"left"],
       expectedValueType: { kind: "optional", valueType: expectedRequiredValueType },
       requireOptional: true
     });
     const rightResult = resolveGeometryArrayExpression({
       ...input,
       expression: input.expression.right,
+      branchPath:[...input.branchPath??[],"right"],
       expectedValueType: expectedRequiredValueType,
       requireOptional: false
     });
@@ -561,9 +583,9 @@ export const resolveGeometryArrayExpression = <TTarget>(
       : { value: null, valueType: null, diagnostics: branchDiagnostics };
   }
   if (input.expression.kind === "if") {
-    const thenResult = resolveGeometryArrayExpression({ ...input, expression: input.expression.thenBranch });
+    const thenResult = resolveGeometryArrayExpression({ ...input, expression: input.expression.thenBranch,branchPath:[...input.branchPath??[],"then"] });
     const elseResult = input.expression.elseBranch
-      ? resolveGeometryArrayExpression({ ...input, expression: input.expression.elseBranch })
+      ? resolveGeometryArrayExpression({ ...input, expression: input.expression.elseBranch,branchPath:[...input.branchPath??[],"else"] })
       : isDslOptionalValueType(expectedValueType)
         ? { value: { kind: "none", type: input.expectedType } as GeometryArrayNoneValue, valueType: expectedValueType, diagnostics: [] }
         : { value: null, valueType: null, diagnostics: [{ code: "value-if-missing-else", message: "else を省略できる value-if の結果型は optional geometry array である必要があります。", span: input.expression.span }] };
@@ -591,13 +613,14 @@ export const resolveGeometryArrayExpression = <TTarget>(
       input.expression.scrutineeSpan,
       input.localBindings
     ) ?? null;
-    for (const arm of input.expression.arms) {
-      const binderId = collectionMatch && arm.label === "some" && arm.binder
-        ? optionalMatchBinderId(input.expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
+    for (const [armIndex,arm] of input.expression.arms.entries()) {
+      const binderId = arm.label === "some" && arm.binder
+        ? collectionOptionalMatchBinderId(input.bindingOwnerId, input.expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
         : undefined;
       const result = resolveGeometryArrayExpression({
         ...input,
         expression: arm.expression,
+        branchPath:[...input.branchPath??[],"arm",String(armIndex)],
         ...(binderId && arm.binder && collectionMatch
           ? { localBindings: [
               ...(input.localBindings ?? []),
@@ -620,7 +643,7 @@ export const resolveGeometryArrayExpression = <TTarget>(
       : { value: null, valueType: null, diagnostics };
   }
   if (input.expression.kind === "valueFor") {
-    const resolution = input.resolveValueFor?.(input.expression);
+    const resolution = input.resolveValueFor?.(input.expression,input.branchPath??[]);
     if (!resolution) {
       return {
         value: null,

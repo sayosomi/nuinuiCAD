@@ -70,10 +70,15 @@ afterAll(async () => {
   }
   if (resourceError) throw resourceError;
 }, 10_000);
-async function request(wire: EvaluateDocumentInput) {
+async function request(wire: EvaluateDocumentInput):Promise<EvaluationPayload>;
+async function request(wire: EvaluateDocumentInput, rejectInvalidCarry: true):Promise<EvaluationPayload|null>;
+async function request(wire: EvaluateDocumentInput, rejectInvalidCarry = false) {
   if (resourceError) throw resourceError;
   counts.production++; let timer: ReturnType<typeof setTimeout> | undefined;
-  return await Promise.race([rust.request(wire), new Promise<never>((_, reject) => { timer = setTimeout(() => { rust.dispose(); reject(new Error("Rust request exceeded 20 seconds")); }, 20_000); })]).catch(error => { resourceError = error instanceof Error ? error : new Error(String(error)); throw error; }).finally(() => clearTimeout(timer)) as EvaluationPayload;
+  return await Promise.race([rust.request(wire), new Promise<never>((_, reject) => { timer = setTimeout(() => { rust.dispose(); reject(new Error("Rust request exceeded 20 seconds")); }, 20_000); })]).catch(error => {
+    if(rejectInvalidCarry && error instanceof Error && error.message==="geometry-input-targets-invalid: geometry collection carry source disagrees with collection owner")return null;
+    resourceError = error instanceof Error ? error : new Error(String(error)); throw error;
+  }).finally(() => clearTimeout(timer)) as EvaluationPayload|null;
 }
 for (const c of primaries.filter(candidate => !ids || ids.includes(candidate.id))) it(c.id, async () => {
   if (resourceError) throw resourceError;
@@ -104,14 +109,17 @@ for (const c of primaries.filter(candidate => !ids || ids.includes(candidate.id)
     const negativePrepared = prepareRustEvaluation(elements, negativeOptions);
     expect(negativePrepared.rustEligible).toBe(true);
     counts.reference++;
-    const negativeReference = evaluateElementsReferencePayload(elements, negativeOptions), negativeActual = await request(negativePrepared.input);
+    const negativeReference = evaluateElementsReferencePayload(elements, negativeOptions), negativeActual = await request(negativePrepared.input,true);
     const owner = c.hypothesis === "H2" ? "Two::Mark" : `${c.module ? "Live::" : ""}Result0`;
     const selected = (p:EvaluationPayload) => geometryProof(compiled,p).find(g=>g.owner===owner && !g.at)?.shape;
     capture("first-loss sensitivity", () => {
       for (const [runtime, clean, mutated] of [["TS", reference, negativeReference], ["Rust", actual, negativeActual]] as const) {
-        evaluationPayloadToResult(mutated);
         const expectedShape = selected(clean);
         expect(expectedShape, `${runtime} clean output for ${owner}`).toBeDefined();
+        // Native may now reject the deliberately forged owner before it can
+        // produce incorrect geometry. Both outcomes retain sensitivity.
+        if(mutated===null){expect(runtime).toBe("Rust");continue;}
+        evaluationPayloadToResult(mutated);
         expect(json(selected(mutated)), `${runtime} first-loss contrast for ${owner}`).not.toBe(json(expectedShape));
       }
     });

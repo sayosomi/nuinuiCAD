@@ -869,7 +869,8 @@ impl<'a> ScalarBindingResolver<'a> {
                 },
             )
             .map(|_| Some(true)),
-            ValidatedScalarProgramCollectionValue::Alias(target) => {
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
                 self.resolve_collection_presence_with_bindings(target, state, seen, local_bindings)
             }
             ValidatedScalarProgramCollectionValue::Map {
@@ -1079,7 +1080,10 @@ impl<'a> ScalarBindingResolver<'a> {
                 continue;
             }
             match &value.value {
-                ValidatedScalarProgramCollectionValue::Alias(target) => current = target,
+                ValidatedScalarProgramCollectionValue::Alias(target)
+                | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
+                    current = target
+                }
                 ValidatedScalarProgramCollectionValue::None => {
                     return unavailable_binding(current);
                 }
@@ -1329,7 +1333,10 @@ impl<'a> ScalarBindingResolver<'a> {
                         context: None,
                     };
                 }
-                ValidatedScalarProgramCollectionValue::Alias(target) => current = target,
+                ValidatedScalarProgramCollectionValue::Alias(target)
+                | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
+                    current = target
+                }
                 ValidatedScalarProgramCollectionValue::Literal(members) => {
                     break members.get(index as usize)
                 }
@@ -1657,7 +1664,8 @@ impl<'a> ScalarBindingResolver<'a> {
                 },
             )
             .map(|values| Some(values.len() as f64)),
-            ValidatedScalarProgramCollectionValue::Alias(target) => {
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
                 self.resolve_collection_length_with_bindings(target, state, seen, local_bindings)
             }
             ValidatedScalarProgramCollectionValue::Map {
@@ -2125,6 +2133,14 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
             if let Some(value) = self.local_binding {
                 return value.clone();
             }
+        }
+        if let Some(value) = self
+            .state
+            .geometry_match_scalar_bindings
+            .borrow()
+            .get(binding_id)
+        {
+            return value.clone();
         }
         self.state.actual_reads.read("binding", binding_id);
         self.resolver.resolve(binding_id, self.state)

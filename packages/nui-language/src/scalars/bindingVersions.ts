@@ -248,6 +248,10 @@ export type ImmutableGeometryCarryTargetPlan =
       }[];
     };
 
+/** Stable scalar-cardinality authority for each immutable geometry carry edge. */
+export const geometryCollectionCarrySourceIdFor = (collectionValueId:string, phase:"initializer"|"next") =>
+  `geometry-carry-source:${encodeIdentityTuple([collectionValueId,phase])}`;
+
 export type ImmutableGeometryCollectionSource =
   | { kind: "node"; node: GeometryInputCollectionNode }
   | { kind: "value"; valueId: string };

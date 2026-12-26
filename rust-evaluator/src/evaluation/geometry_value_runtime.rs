@@ -68,7 +68,7 @@ impl ScalarDocumentBindingResolver for EmptyBindingResolver {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum GeometryValuePoint {
     Coordinate {
@@ -78,7 +78,7 @@ pub(crate) enum GeometryValuePoint {
     Target(GeometryValueProgramTarget),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryValueProgramTarget {
     Resolved(Box<super::scalars::ScalarExpressionResolvedGeometryTarget>),
     CollectionIndex {
@@ -101,13 +101,13 @@ impl GeometryValueProgramTarget {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryValuePlacement {
     Distance(Box<TypedScalarExpression>),
     Ratio(Box<TypedScalarExpression>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct GeometryValueBezierIntermediate {
     pub(crate) point: Box<GeometryValuePoint>,
     pub(crate) angle_deg: Box<TypedScalarExpression>,
@@ -115,7 +115,7 @@ pub(crate) struct GeometryValueBezierIntermediate {
     pub(crate) outgoing_length: Box<TypedScalarExpression>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct GeometryValueMatchArm {
     pub(crate) label: String,
     pub(crate) binder_id: Option<String>,
@@ -123,14 +123,14 @@ pub(crate) struct GeometryValueMatchArm {
     pub(crate) expression: Box<GeometryValueConstruction>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryValueExtractBound {
     Start,
     End,
     Point(GeometryValuePoint),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryValueConstruction {
     None,
     Reference {
@@ -2829,6 +2829,11 @@ fn with_geometry_value_match_arm<T>(
         };
     let (label, binding) = selected?;
     let arm = arms.iter().find(|arm| arm.label == label)?;
+    let scalar_binding = if let Some(id) = &arm.binder_id {
+        Some((id.clone(), binding?))
+    } else {
+        None
+    };
     let geometry_previous = if let Some(id) = &arm.geometry_binder_id {
         let TypedScalarExpression::OptionalMember {
             target:
@@ -2878,15 +2883,11 @@ fn with_geometry_value_match_arm<T>(
     } else {
         None
     };
-    let previous = if let Some(id) = &arm.binder_id {
-        let value = binding?;
-        state
-            .geometry_match_scalar_bindings
-            .insert(id.clone(), value)
-    } else {
-        None
-    };
-    let result = run(arm, state);
+    let result = super::scalar_expression_runtime::with_lexical_geometry_bindings(
+        state,
+        scalar_binding,
+        |state| run(arm, state),
+    );
     if let (Some(id), Some((previous, was_none))) = (&arm.geometry_binder_id, geometry_previous) {
         if let Some(previous) = previous {
             state.geometry_value_binders.insert(id.clone(), previous);
@@ -2895,15 +2896,6 @@ fn with_geometry_value_match_arm<T>(
         }
         if was_none {
             state.explicit_none_geometry_binders.insert(id.clone());
-        }
-    }
-    if let Some(id) = &arm.binder_id {
-        if let Some(previous) = previous {
-            state
-                .geometry_match_scalar_bindings
-                .insert(id.clone(), previous);
-        } else {
-            state.geometry_match_scalar_bindings.remove(id);
         }
     }
     result

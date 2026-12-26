@@ -38,7 +38,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-pub(crate) use for_group_scheduler::ForGroupExecutionStatement;
+pub(crate) use for_group_scheduler::{
+    capture_selected_geometry_collection_target, ForGroupExecutionStatement,
+};
 
 const BINDING_UNAVAILABLE: &str = "evaluation-binding-unavailable";
 const RUNTIME_VALUE_TYPE_MISMATCH: &str = "evaluation-runtime-value-type-mismatch";
@@ -105,6 +107,7 @@ pub(crate) struct GeometryValueReleaseContext<'a> {
     pub(crate) dependency_execution_position: Option<f64>,
     pub(crate) release_allowed: &'a [bool],
     pub(crate) source_position_fence: bool,
+    pub(crate) carry_release_occurrences: &'a HashSet<super::super::types::GeometryValueOccurrence>,
     pub(crate) prerequisites_ready:
         &'a dyn Fn(&GeometryValueProgramEntry, &EvaluationState, &[bool]) -> bool,
     pub(crate) evaluated: &'a mut [bool],
@@ -451,7 +454,10 @@ impl<'a> ScalarMutationResolver<'a> {
                     .get(index)
                     .copied()
                     .unwrap_or(true)
-                || release_position > geometry_execution_position
+                // Ordered statements use the authored source clock, not a
+                // topological rank shifted by a later carry reader. The
+                // actual prerequisites and scalar controllers remain gated.
+                || (release_position > geometry_execution_position && !(geometry_values.source_position_fence && !entry.lazy && geometry_values.carry_release_occurrences.contains(&entry.occurrence)))
                 || (geometry_values.source_position_fence
                     && entry.source_execution_position > source_order as f64)
                 || !(geometry_values.prerequisites_ready)(entry, state, geometry_values.evaluated)
@@ -947,7 +953,10 @@ impl<'a> ScalarMutationResolver<'a> {
                 return false;
             };
             match &value.value {
-                ValidatedScalarProgramCollectionValue::Alias(target) => current = target.clone(),
+                ValidatedScalarProgramCollectionValue::Alias(target)
+                | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
+                    current = target.clone()
+                }
                 ValidatedScalarProgramCollectionValue::RecordField {
                     source_value_id, ..
                 } => current = source_value_id.clone(),
@@ -1407,7 +1416,8 @@ impl<'a> ScalarMutationResolver<'a> {
             };
         };
         match &value.value {
-            ValidatedScalarProgramCollectionValue::Alias(target) => self
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => self
                 .resolve_record_field_with_bindings(
                     target,
                     index,
@@ -1714,7 +1724,8 @@ impl<'a> ScalarMutationResolver<'a> {
                 },
             )
             .map(|_| Some(true)),
-            ValidatedScalarProgramCollectionValue::Alias(target) => self
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => self
                 .resolve_collection_presence_with_bindings(
                     target,
                     state,
@@ -1956,7 +1967,10 @@ impl<'a> ScalarMutationResolver<'a> {
                         context: None,
                     };
                 }
-                ValidatedScalarProgramCollectionValue::Alias(target) => current = target.clone(),
+                ValidatedScalarProgramCollectionValue::Alias(target)
+                | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
+                    current = target.clone()
+                }
                 ValidatedScalarProgramCollectionValue::Literal(members) => {
                     break members.get(index as usize)
                 }
@@ -2315,7 +2329,8 @@ impl<'a> ScalarMutationResolver<'a> {
         }
         let result = match &value.value {
             ValidatedScalarProgramCollectionValue::None => Ok(None),
-            ValidatedScalarProgramCollectionValue::Alias(target) => self
+            ValidatedScalarProgramCollectionValue::Alias(target)
+            | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => self
                 .resolve_collection_length_with_bindings(
                     target,
                     state,
@@ -2533,6 +2548,14 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
             if let Some(value) = self.local_binding {
                 return value.clone();
             }
+        }
+        if let Some(value) = self
+            .state
+            .geometry_match_scalar_bindings
+            .borrow()
+            .get(binding_id)
+        {
+            return value.clone();
         }
         self.resolver.resolve(binding_id, self.state)
     }

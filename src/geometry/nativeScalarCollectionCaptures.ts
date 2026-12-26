@@ -19,7 +19,7 @@ export const nativeScalarCollectionCaptures=(input:EvaluateDocumentInput,receipt
   const frameSnapshots=new Map<string,ReadonlyMap<string,ScalarProgramCollectionSnapshot>>();
   let activeFacts:ReadonlyMap<string,ScalarEvaluation>=new Map();
   const collectionResolver=createScalarProgramCollectionResolver({collectionValues:[...collectionValuesById.values()]},id=>activeFacts.get(id)??environment.lookupBinding(id),
-    environment.lookupGeometryProperty,environment.lookupGeometryTarget,environment.lookupCollectionLength,
+    environment.lookupGeometryProperty,environment.lookupGeometryTarget,environment.lookupCollectionLength?(id)=>environment.lookupCollectionLength!(id):undefined,
     (id,order,captured)=>resolveCollectionCarrySnapshot(id,order,captured??snapshots,new Map(),captured));
   const factsFor=(invocationId:number,ordinal:number)=>{
     const invocation=ledger.byId.get(invocationId);
