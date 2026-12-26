@@ -419,6 +419,7 @@ fn empty_state() -> EvaluationState {
         transformation_dependency_plans: None,
         geometry_input_targets: HashMap::new(),
         geometry_collection_nodes: HashMap::new(),
+        geometry_frame_map_sources: None,
         optional_geometry_iteration_sources: Default::default(),
         explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_match_scalar_bindings: HashMap::new(),

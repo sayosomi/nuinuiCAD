@@ -1,3 +1,4 @@
+import { optionalMatchProjectionBinderId } from "../scalars/optionalMatchBinder";
 import { projectGeometryCollectionAliases } from "./geometryCollectionAliasProjection";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
@@ -3785,13 +3786,14 @@ const compileDslDocumentCore = (
             values.push({ valueId: arm.binderId, kind: "alias", targetValueId: collectionMatchSourceValueId });
             registeredOptionalCollectionBinderIds.add(arm.binderId);
           }
+          const projectionBinderId = optionalMatchProjectionBinderId(collectionValue.span, arm);
           return {
             label: arm.label,
             valueId: armValueId,
             ...(arm.label === "some" && arm.binderId && collectionMatchSourceValueId
               ? { collectionBinderId: arm.binderId }
-              : arm.label === "some" && arm.binderId && binderType
-                ? { binderId: arm.binderId, binderType }
+              : arm.label === "some" && projectionBinderId && binderType
+                ? { binderId: projectionBinderId, binderType }
                 : {})
           };
         });
@@ -4549,10 +4551,11 @@ const compileDslDocumentCore = (
     statement.kind === "modifierProperty" && modifierStylePaintRead(statement.property.key, statement.property.value) !== null);
   // A whole geometry range may be consumed without any indexed reference,
   // other Module declaration, or scalar statement to activate this route.
-  const hasGeometryRangeMap = sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.some(
-    entry => entry.value?.kind === "map" && entry.value.rangeSource !== undefined
+  const hasDeferredGeometryMap = sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.some(
+    entry => entry.value?.kind === "map" && (entry.value.rangeSource !== undefined ||
+      isLoopLocalGeometryValue({sourceStatementIndex:entry.statementIndex},parsed.statements))
   );
-  const moduleSemanticCompilation = hasGeometryRangeMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  const moduleSemanticCompilation = hasDeferredGeometryMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -4828,7 +4831,7 @@ const compileDslDocumentCore = (
       hasRootGeometryRuntimeOccurrences ||
       hasRootElementModuleGeometryPropertyOccurrences ||
       hasRootCollectionLengthOccurrences ||
-      hasRootCollectionIndexOccurrences ||
+      hasRootCollectionIndexOccurrences || hasDeferredGeometryMap ||
       hasRootOptionalMemberOccurrences ||
       moduleSemanticCompilation.rootRecordValuesByStatementId.size > 0 ||
       hasCollectionControlFlowStatements ||
@@ -6106,7 +6109,7 @@ const compileDslDocumentCore = (
       (entry) => entry.binding.typedExpression !== undefined
     );
     const hasModuleTypedConditionalGroupConditions = moduleScalarCompilation.materializedConditionalGroupConditions.length > 0;
-    if (documentScalarAnalysis || hasGeometryRangeMap || hasModuleScalarBindings || hasModuleTypedNumericBindings || hasModuleTypedConditionalGroupConditions) {
+    if (documentScalarAnalysis || hasDeferredGeometryMap || hasModuleScalarBindings || hasModuleTypedNumericBindings || hasModuleTypedConditionalGroupConditions) {
       scalarAnalysis = documentScalarAnalysis
         ? { ...documentScalarAnalysis, bindingAnalysis: moduleScalarCompilation.bindingAnalysis }
         : {

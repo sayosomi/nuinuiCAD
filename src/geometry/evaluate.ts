@@ -451,10 +451,32 @@ export const evaluateElements = (
     ids.add(version.bindingId);
     frameInputIdsByOwner.set(owner.ownerStatementId, ids);
   }
+  const frameMapSourcesByOwner=new Map<string,Set<string>>();
+  const sourceKey=(occurrence:import("@nuinuicad/nui-language").GeometryValueOccurrence)=>
+    JSON.stringify([occurrence.sourceStatementId,occurrence.instancePath]);
+  const collectFrameMapSources=(node:import("../types/geometry").GeometryInputCollectionNode):void=>{
+    if(node.kind==="geometryValueMap"){
+      for(const owner of node.frameOwnerIds??[]){
+        const sources=frameMapSourcesByOwner.get(owner)??new Set<string>();
+        sources.add(sourceKey({sourceStatementId:node.sourceStatementId,instancePath:node.instancePath}));
+        frameMapSourcesByOwner.set(owner,sources);
+      }
+      if(node.source.kind==="node")collectFrameMapSources(node.source.node);
+    }else if(node.kind==="if"){collectFrameMapSources(node.thenBranch);collectFrameMapSources(node.elseBranch);}
+    else if(node.kind==="match")node.arms.forEach(arm=>collectFrameMapSources(arm.value));
+    else if(node.kind==="coalesce"){collectFrameMapSources(node.leftBranch);collectFrameMapSources(node.rightBranch);}
+  };
+  geometryCollectionNodesByValueId.forEach(collectFrameMapSources);
   const resetLazyGeometryFrame = (ownerStatementId: string, publishCompletedFrameErrors: boolean) => {
-    for (const entry of geometryValueProgram) {
-      if (!entry.frameOwnerIds?.includes(ownerStatementId)) continue;
-      const key = geometryValueOccurrenceKey(entry.occurrence);
+    const occurrences=geometryValueProgram.filter(entry=>entry.frameOwnerIds?.includes(ownerStatementId)).map(entry=>entry.occurrence);
+    const mapSources=frameMapSourcesByOwner.get(ownerStatementId);
+    if(mapSources){
+      const owns=(occurrence:import("@nuinuicad/nui-language").GeometryValueOccurrence)=>occurrence.mappedMemberIndex!==undefined&&
+        occurrence.runtimeGeneration===undefined&&mapSources.has(sourceKey(occurrence));
+      for(const row of computedGeometryValues.values())if(owns(row.occurrence))occurrences.push(row.occurrence);
+      for(const row of geometryValueErrors)if(owns(row.occurrence))occurrences.push(row.occurrence);
+    }
+    for (const key of new Set(occurrences.map(geometryValueOccurrenceKey))) {
       computedGeometryValues.delete(key);
       attemptedGeometryValueOccurrences.delete(key);
       explicitNoneGeometryValues.delete(key);
@@ -1263,6 +1285,21 @@ export const evaluateElements = (
       }
     };
   };
+  const collectionLengthForFrame = (lookupBinding: (bindingId: BindingId) => ScalarEvaluation) => {
+    const resolve = scalarBindingResolver?.resolveGeometryCollectionLength;
+    return resolve ? (id: string, order: number) => resolve(id, order, lookupBinding) : undefined;
+  };
+  const collectionLengthEvaluationForFrame = (
+    id: string, order: number, lookupBinding: (bindingId: BindingId) => ScalarEvaluation
+  ): number | Extract<ScalarEvaluation, { status: "error" }> | undefined => {
+    if (!geometryCollectionNodesByValueId.has(id)) {
+      return scalarBindingResolver?.resolveCollectionLengthEvaluation?.(id, order);
+    }
+    let issueCode: string | undefined;
+    const result = scalarBindingResolver?.resolveGeometryCollectionLength?.(
+      id, order, lookupBinding, code => { issueCode = code; });
+    return issueCode === undefined ? result : { status: "error", type: { kind: "number" }, issueCode };
+  };
   const collectionLookupsForEvaluation = (sourceOrder: number, lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])) => ({
       ...(scalarBindingResolver?.resolveGeometryCollectionEndpoint ? {
         lookupGeometryCollectionEndpoint: (target: Extract<import("@nuinuicad/nui-language").ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>, index: number) =>
@@ -1277,11 +1314,12 @@ export const evaluateElements = (
           scalarBindingResolver.resolveCollectionIndex!(collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder)
       } : {}),
       ...(scalarBindingResolver?.resolveCollectionLength ? {
-        lookupCollectionLength: (collectionValueId: string) => scalarBindingResolver.resolveCollectionLength!(collectionValueId, sourceOrder)
+        lookupCollectionLength: (collectionValueId: string) => geometryCollectionNodesByValueId.has(collectionValueId)
+          ? collectionLengthForFrame(lookupBinding)?.(collectionValueId,sourceOrder)
+          : scalarBindingResolver.resolveCollectionLength!(collectionValueId, sourceOrder)
       } : {}),
       ...(scalarBindingResolver?.resolveCollectionLengthEvaluation ? {
-        lookupCollectionLengthEvaluation: (collectionValueId: string) =>
-          scalarBindingResolver.resolveCollectionLengthEvaluation!(collectionValueId, sourceOrder)
+        lookupCollectionLengthEvaluation: (collectionValueId: string) => collectionLengthEvaluationForFrame(collectionValueId, sourceOrder, lookupBinding)
       } : {})
   });
   const evaluateOccurrenceIndexForEvaluation = (
@@ -1317,10 +1355,10 @@ export const evaluateElements = (
       if (!source) return unavailable();
       const rest = { ...reference, geometryValueBinderId: undefined };
       if (source.kind === "drawable") {
-        return resolveDocumentGeometryProperty(geometryRuntime, { ...rest, elementId: source.elementId, geometryValueOccurrence: undefined }, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), undefined, collectionEndpointForFrame(lookupBinding));
+        return resolveDocumentGeometryProperty(geometryRuntime, { ...rest, elementId: source.elementId, geometryValueOccurrence: undefined }, sourceOrder, collectionLengthForFrame(lookupBinding), (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), undefined, collectionEndpointForFrame(lookupBinding));
       }
       if (source.kind === "geometryValue") {
-        return resolveDocumentGeometryProperty(geometryRuntime, { ...rest, elementId: null, geometryValueOccurrence: source.occurrence }, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), undefined, collectionEndpointForFrame(lookupBinding));
+        return resolveDocumentGeometryProperty(geometryRuntime, { ...rest, elementId: null, geometryValueOccurrence: source.occurrence }, sourceOrder, collectionLengthForFrame(lookupBinding), (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), undefined, collectionEndpointForFrame(lookupBinding));
       }
       const referenceType = reference.type;
       if (source.kind === "coordinate" && referenceType?.kind === "number" && (reference.property === "x" || reference.property === "y")) {
@@ -1331,7 +1369,7 @@ export const evaluateElements = (
       }
       return unavailable();
     }
-    return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, scalarBindingResolver?.resolveGeometryCollectionLength, (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), activeForGroupElementIdMap, collectionEndpointForFrame(lookupBinding));
+    return resolveDocumentGeometryProperty(geometryRuntime, reference, sourceOrder, collectionLengthForFrame(lookupBinding), (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding), activeForGroupElementIdMap, collectionEndpointForFrame(lookupBinding));
   };
 
   const materializeGeometryValueMapTarget = (
