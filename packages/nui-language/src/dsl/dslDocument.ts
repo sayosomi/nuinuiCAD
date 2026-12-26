@@ -2308,6 +2308,30 @@ const compileDslDocumentCore = (
     source: import("../scalars/bindingVersions").ImmutableGeometryCollectionSource;
     valueType: DslArrayValueType;
   };
+  // The parameter and ordinary declaration must compete in the same
+  // lexical scope walk. A parameter shadows file-root declarations, while
+  // a nearer namespace/carry declaration shadows the parameter.
+  const carryCollectionLexicalSource = (
+    namespace: import("./sourceLexicalNamespaceIndex").SourceLexicalNamespaceIndex,
+    statements: readonly DslStatement[],
+    statementIds: ReadonlyMap<number, string>,
+    statementIndex: number,
+    path: ReturnType<typeof parseDslReferenceToken>,
+    allowModuleParameter: boolean
+  ) => {
+    const parameter = allowModuleParameter && !path.absolute && path.segments.length === 1
+      ? moduleParameterByName(statements, statementIds, statementIndex, path.segments[0]!) : null;
+    const lookup = parameter
+      ? resolveModuleLexicalDeclaration({
+          sourceNamespace: namespace, stableStatementIdByIndex: statementIds,
+          parameterOverlays: [{
+            bodyScopeId: `module:${parameter.definitionStatementId}`, value: parameter.parameter,
+            parameters: [{ index: parameter.parameterIndex, name: parameter.parameter.name, value: parameter.parameter }]
+          }]
+        }, statementIndex, path.segments[0]!)
+      : resolveSourceLexicalPath(namespace, statementIndex, path);
+    return { parameter, lookup };
+  };
   const geometryCollectionSourceForRaw = (
     raw: string,
     statementIndex: number,
@@ -2322,16 +2346,16 @@ const compileDslDocumentCore = (
     if (parsedReference.kind === "valid" && parsedReference.reference.occurrenceIndex === null) {
       const path = parsedReference.reference.path;
       const propertyPath = parsedReference.reference.property?.split(".").filter(Boolean) ?? [];
-      const lookup = resolveSourceLexicalPath(namespace, statementIndex, path);
-      if (lookup.kind === "undefined" && !path.absolute && path.segments.length === 1 && propertyPath.length === 0) {
-        const statementIds = document?.statementIdByStatementIndex ?? stableStatementIdByIndex;
-        const parameter = statementIds ? moduleParameterByName(
-          document?.statements ?? parsed.statements, statementIds, statementIndex, path.segments[0]!
-        ) : null;
-        const parameterType = dslRequiredValueTypeOf(parameter?.parameter.valueType);
-        if (parameter && isDslArrayValueType(parameterType) && isDslGeometryValueType(parameterType.elementType)) {
-          return { source: { kind: "value", valueId: `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}` }, valueType: parameterType };
-        }
+      const statementIds = document?.statementIdByStatementIndex ?? stableStatementIdByIndex;
+      if (!statementIds) return null;
+      const { parameter, lookup } = carryCollectionLexicalSource(
+        namespace, document?.statements ?? parsed.statements, statementIds, statementIndex, path, true
+      );
+      if (lookup.kind === "parameter") {
+        const parameterType = parameter?.parameter.valueType;
+        return parameter && propertyPath.length === 0 && isDslArrayValueType(parameterType) && isDslGeometryValueType(parameterType.elementType)
+          ? { source: { kind: "value", valueId: `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}` }, valueType: parameterType }
+          : null;
       }
       if (lookup.kind === "resolved" && lookup.declaration.kind === "carry") {
         const carry = lookup.declaration.statement.kind === "element"
@@ -4115,25 +4139,9 @@ const compileDslDocumentCore = (
       const parsedReference = parseDslSourceReference(raw.trim());
       if (parsedReference.kind !== "valid" || parsedReference.reference.occurrenceIndex !== null) return null;
       const path = parsedReference.reference.path;
-      const moduleParameter = options.allowModuleParameter && !path.absolute && path.segments.length === 1
-        ? moduleParameterByName(parsed.statements, stableStatementIdByIndex!, statementIndex, path.segments[0]!)
-        : null;
-      const moduleLookup = moduleParameter
-        ? resolveModuleLexicalDeclaration({
-            sourceNamespace: sourceLexicalNamespace!,
-            stableStatementIdByIndex: stableStatementIdByIndex!,
-            parameterOverlays: [{
-              bodyScopeId: `module:${moduleParameter.definitionStatementId}`,
-              value: moduleParameter.parameter,
-              parameters: [{
-                index: moduleParameter.parameterIndex,
-                name: moduleParameter.parameter.name,
-                value: moduleParameter.parameter
-              }]
-            }]
-          }, statementIndex, path.segments[0]!)
-        : null;
-      const lookup = moduleLookup ?? resolveSourceLexicalPath(sourceLexicalNamespace!, statementIndex, path);
+      const { parameter: moduleParameter, lookup } = carryCollectionLexicalSource(
+        sourceLexicalNamespace!, parsed.statements, stableStatementIdByIndex!, statementIndex, path, options.allowModuleParameter === true
+      );
       const declaration = lookup.kind === "resolved"
         ? lookup.declaration
         : lookup.kind === "undefined" && path.segments.length === 1
