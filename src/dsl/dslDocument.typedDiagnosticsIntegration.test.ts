@@ -82,3 +82,16 @@ describe("compileDslDocument: BindingIssue diagnostics stay non-gating", () => {
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "scalar-type-mismatch")).toBe(true);
   });
 });
+
+it("#3063 retains the binding failure reason and authored occurrence in computed record validation",()=>{
+  const source=["nui 1","// 日本語😀","record Seam(wide:number) {",
+    "  const notch:number = Missing + Missing","}"].join("\n");
+  const compiled=compile(source);
+  const rows=compiled.diagnostics.filter(row=>row.code==="undefined-binding");
+  const expected=[...source.matchAll(/Missing/g)].map(match=>({from:match.index!,to:match.index!+7}));
+  expect(rows.map(row=>row.physicalSpan?.segments[0])).toEqual(expected);
+  for(const row of rows){
+    expect(row).toMatchObject({severity:"error",presentation:{key:"diagnostic.undefined-binding",parameters:{referencedName:"Missing"}}});
+    expect(row.navigationTarget).toEqual({kind:"sourceSpan",physicalSpan:row.physicalSpan});
+  }
+});

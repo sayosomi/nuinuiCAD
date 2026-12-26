@@ -16,7 +16,7 @@ import type { RecordValueSemantic } from "../dsl/recordSemanticAnalysis";
 import { isElementDslStatement } from "../dsl/dslParser";
 import { parameterKeyForArg } from "../dsl/dslConstructions";
 import { analyzeBindings, type BindingAnalysis, type InitializerReference } from "./bindingAnalysis";
-import { formatBindingIssue } from "./bindingDiagnostics";
+import { bindingIssueDiagnosticAt } from "./bindingIssueDiagnostics";
 import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type BindingId, type BindingSeed, type SourceNamespaceBindingResolver } from "./bindingCatalog";
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
@@ -1489,9 +1489,7 @@ export const analyzeTypedDeclarations = ({
       if (!computedValidationBindingIds.has(issue.bindingId) && binding?.initializerLocalBinder !== "valueFor") continue;
       const statement = binding && diagnosticStatementFor(binding);
       if (!statement) continue;
-      const formatted = formatBindingIssue(validation, issue);
-      diagnostics.push(compileDiagnostic(spans, statement, issue.span ?? statement.nameSpan ?? statement.keywordSpan,
-        issue.code, formatted.message));
+      diagnostics.push(bindingIssueDiagnosticAt(validation, issue, statement, spans));
     }
   }
   const typedInitializerByBindingId = new Map<BindingId, TypedScalarExpression>();

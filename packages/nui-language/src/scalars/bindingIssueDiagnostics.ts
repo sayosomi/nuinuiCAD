@@ -12,59 +12,53 @@
 // failure).
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "../dsl/dslDiagnosticSpan";
 import type { DslDiagnostic, DslStatement } from "../dsl/dslTypes";
-import type { BindingAnalysis } from "./bindingAnalysis";
+import type { BindingAnalysis, BindingIssue } from "./bindingAnalysis";
 import { formatBindingIssue } from "./bindingDiagnostics";
+
+/** Adapt the same resolved failure for both non-gating runtime bindings and
+ * validation-only source owners. The caller determines which diagnostic
+ * stream owns the result; this does not change compilation eligibility. */
+export const bindingIssueDiagnosticAt = (
+  bindingAnalysis: BindingAnalysis, issue: BindingIssue,
+  statement: DslStatement | undefined, spans: DiagnosticSpanContext
+): DslDiagnostic => {
+  const formatted = formatBindingIssue(bindingAnalysis, issue);
+  const binding = bindingAnalysis.catalog.bindingsById.get(issue.bindingId);
+  const physicalSpan = statement && issue.span ? exactPhysicalSpan(spans, statement, issue.span) : null;
+  // A cycle may fall back to an actual reference span when the declaration
+  // has none. Reference-origin issues always navigate to their own marker.
+  const pointsAtOwnDeclaration = issue.origin.kind === "declaration" &&
+    issue.span !== null && binding?.nameSpan === issue.span;
+  const navigationTarget = pointsAtOwnDeclaration
+    ? ({ kind: "binding" as const, bindingId: issue.bindingId })
+    : physicalSpan
+      ? ({ kind: "sourceSpan" as const, physicalSpan })
+      : undefined;
+  const name = binding?.name ?? issue.bindingId;
+  const parameters: Readonly<Record<string, string>> = issue.code === "binding-cycle"
+    ? { name, cycle: issue.relatedBindingIds.map((id) => bindingAnalysis.catalog.bindingsById.get(id)?.name ?? id).join(" → ") }
+    : { name, referencedName: issue.origin.kind === "reference" ? issue.origin.reference.name : name };
+  return {
+    severity: "error",
+    line: statement?.line ?? 1,
+    column: (issue.span?.start ?? 0) + 1,
+    code: issue.code,
+    message: formatted.message,
+    presentation: { key: `diagnostic.${issue.code}`, parameters },
+    exactSpanOnly: true,
+    ...(physicalSpan ? { physicalSpan } : {}),
+    bindingId: issue.bindingId,
+    ...(navigationTarget ? { navigationTarget } : {})
+  };
+};
 
 export const bindingIssuesToDiagnostics = (
   bindingAnalysis: BindingAnalysis,
   statements: readonly DslStatement[],
   spans: DiagnosticSpanContext
 ): readonly DslDiagnostic[] =>
-  // bindingAnalysis.issues is already deterministically ordered (bindingRank,
-  // then ISSUE_PRIORITY, then occurrenceIndex - see bindingAnalysis.ts's own
-  // module comment); never re-sorted here.
-  bindingAnalysis.issues.map((issue) => {
-    const formatted = formatBindingIssue(bindingAnalysis, issue);
+  // The normal binding analyzer has already established deterministic order.
+  bindingAnalysis.issues.map(issue => {
     const binding = bindingAnalysis.catalog.bindingsById.get(issue.bindingId);
-    const statement = binding ? statements[binding.statementIndex] : undefined;
-    const physicalSpan = statement && issue.span ? exactPhysicalSpan(spans, statement, issue.span) : null;
-    // Task 48 correction: `issue.span` is only ever the exact same object
-    // reference as `binding.nameSpan` for issues that genuinely mark the
-    // binding's own declaration (duplicate-binding declaration-origin,
-    // binding-cycle when a nameSpan was available) - see bindingAnalysis.ts's
-    // `span: binding.nameSpan` / `span: binding?.nameSpan ?? fallbackSpan`
-    // assignments. Every other issue's span is a reference occurrence
-    // (self-initialization/undefined-binding/forward-binding-reference/
-    // duplicate-binding reference-origin, && binding-cycle's own
-    // edge-reference fallback) - jumping to the binding's declaration there
-    // would land somewhere the marker itself does not point at, so those get
-    // the diagnostic's own resolved span instead, never a declaration fallback.
-    const pointsAtOwnDeclaration = issue.span !== null && binding?.nameSpan === issue.span;
-    const navigationTarget = pointsAtOwnDeclaration
-      ? ({ kind: "binding" as const, bindingId: issue.bindingId })
-      : physicalSpan
-        ? ({ kind: "sourceSpan" as const, physicalSpan })
-        : undefined;
-    return {
-      severity: "error",
-      line: statement?.line ?? 1,
-      column: (issue.span?.start ?? 0) + 1,
-      code: issue.code,
-      message: formatted.message,
-      presentation: {
-        key: `diagnostic.${issue.code}`,
-        parameters: (() : Readonly<Record<string, string | number | boolean>> => {
-          const bindingName = binding ? binding.name : issue.bindingId;
-          if (issue.code === "binding-cycle") {
-            return { name: bindingName, cycle: issue.relatedBindingIds.map((id) => bindingAnalysis.catalog.bindingsById.get(id)?.name ?? id).join(" → ") };
-          }
-          const referencedName = issue.origin.kind === "reference" ? issue.origin.reference.name : bindingName;
-          return { name: bindingName, referencedName };
-        })()
-      },
-      exactSpanOnly: true,
-      ...(physicalSpan ? { physicalSpan } : {}),
-      bindingId: issue.bindingId,
-      ...(navigationTarget ? { navigationTarget } : {})
-    };
+    return bindingIssueDiagnosticAt(bindingAnalysis, issue, binding ? statements[binding.statementIndex] : undefined, spans);
   });
