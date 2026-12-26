@@ -57,6 +57,8 @@ const witnesses = {
   membership: ["src/commands/selectionCommands.canvasSession.test.ts", "plans ordinary and generated pointer membership from an explicit presentation without changing selection"],
   fillFrame: ["src/components/DrawingCanvasHitTest.test.ts", "derives the non-fill hit fact from the same frame before identity deduplication"],
   hover: ["src/components/DrawingCanvas.test.ts", "shows a passive front-to-back popup for multiple named hover hits"],
+  hoverFrame: ["src/components/DrawingCanvas.test.ts", "retires old hover requests without consuming a newer evaluation's pointer"],
+  hoverPresentation: ["src/components/DrawingCanvas.test.ts", "invalidates a painted hover when layers, viewport or mode change"],
   pointPick: ["src/model/referencePickHitTest.test.ts", "preserves direct and derived point references at the same coordinate"],
   geometryPick: ["src/model/referencePickHitTest.test.ts", "preserves Canvas geometry-hit ranking while removing non-candidates"],
   numericPick: ["src/model/referencePickHitTest.test.ts", "keeps coincident numeric semantic points distinct"],
@@ -93,7 +95,7 @@ const body = (reason:string, pick:Cell, hitWitness?:keyof typeof witnesses):Row 
   selection:verify(3,"Ordinary identity, only if current and selectable.","samePosition"),
   modifierSelection:verify(3,"Apply the selection mode to the original selected identity with presentation-scoped membership.","membership"),
   overlap:verify(4,"A distinct runtime ID gets its own row and confirmation identity; keep actual hit order.","overlapRowProof"),
-  hover:verify(5,"Use the present named hit identity without committing selection; unnamed hits are intentionally omitted.","hover"),
+  hover:verify(5,"Use the present named hit identity without committing selection; old frame callbacks cannot consume the current pointer.","hoverFrame"),
   pick,
   reveal:verify(7,"Use resolved identity and visibility; no pointer hit required.","reveal")
 });
@@ -145,7 +147,7 @@ const extraRows={
     selection:verify(3,"Short click can select; same-frame non-fill evidence keeps the existing rectangle gesture.","fillFrame"),
     modifierSelection:verify(3,"Apply only after confirming the fill click.","fill"),
     overlap:verify(4,"Keep actual fill hit ordering and deduplicate the same drawable.","fill"),
-    hover:verify(5,"Visibility/paint changes retire the fill identity.","hover"),
+    hover:verify(5,"Visibility/paint and viewport changes retire both the pending and painted identity.","hoverPresentation"),
     pick:verify(6,"Only eligible typed geometry from the actual fill hit set.","fillPick"),
     reveal:na("Fill pixels are not a separate resolved Source identity.")
   },
@@ -250,6 +252,8 @@ const generatedFields={
 const existingOperationOwners=[
   {file:"src/components/DrawingCanvas.tsx",tokens:["hitTestCanvasGeometryFrame","hitFrameAt","hitCandidatesAt","identityCandidatesForHits","selectionModeFor","openOverlapSession"],
     role:"Normal, modifier, overlap and Hover share factual geometry projection; fill-only gesture tests reuse the same frame."},
+  {file:"src/components/DrawingCanvas.tsx",tokens:["hoverAuthority","committedHoverAuthorityRef","retireHoverRequest","scheduleHoverAt"],
+    role:"One committed factual frame owns the hover request, and layout retirement prevents a stale callback or label."},
   {file:"src/components/DrawingCanvas.tsx",tokens:["canvasOverlapCandidateAt","sameOrderedCanvasOverlapCandidates","canvasOverlapOptionDomId"],
     role:"Visible ordinary row identity is checked against the same session on confirmation; keyboard focus and ordering share its semantic key."},
   {file:"src/components/CanvasCandidateMenus.tsx",tokens:["canvasOverlapRowIdentity","canvasOverlapRowId"],

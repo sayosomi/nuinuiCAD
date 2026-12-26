@@ -1916,6 +1916,87 @@ describe("DrawingCanvas rendering", () => {
     );
   });
 
+  it("#2951 retires old hover requests without consuming a newer evaluation's pointer",()=>{
+    const original:CadElement[]=[
+      {id:"old",name:"Old",type:"freePoint",activity:"visible",x:0,y:0},
+      {id:"new",name:"New",type:"freePoint",activity:"visible",x:100,y:0}
+    ];
+    const updated:CadElement[]=original.map(element=>element.id==="old"?{...element,x:100}:{...element,x:0});
+    const before=evaluateElements(original),after=evaluateElements(updated);
+    const canvasFocusRef=createRef<HTMLDivElement>();
+    const host=createFakeCanvasHostAdapter({elements:original,canonicalElements:original,selectedElementId:null,
+      selectedElementIds:[],showCanvasPointNames:false});
+    const view=render(createElement(DrawingCanvas,{evaluation:before,canvasFocusRef,hostAdapter:host}));
+    const viewport=view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const callbacks=new Map<number,FrameRequestCallback>();let serial=0;
+    const raf=vi.spyOn(window,"requestAnimationFrame").mockImplementation(callback=>{
+      callbacks.set(++serial,callback);return serial;
+    });
+    const cancel=vi.spyOn(window,"cancelAnimationFrame").mockImplementation(()=>{});
+    const move=()=>{
+      fireEvent.pointerMove(viewport,{buttons:0,clientX:250,clientY:200,pointerId:1});
+      const id=serial;expect(callbacks.has(id)).toBe(true);return id;
+    };
+    const flush=(id:number)=>act(()=>callbacks.get(id)!(performance.now()));
+    const hovered=(id:string)=>view.container.querySelector(`[data-element-identity="${id}"].overlay-element-identity-hovered`);
+    try{
+      const first=move();flush(first);expect(hovered("old")).toBeInTheDocument();
+      const retired=move();
+      view.rerender(createElement(DrawingCanvas,{evaluation:after,canvasFocusRef,hostAdapter:{
+        ...host,elements:updated,canonicalElements:updated,compiledDocumentRevision:1
+      }}));
+      expect(cancel).toHaveBeenCalledWith(retired);expect(hovered("old")).toBeNull();
+      const fresh=move();expect(fresh).not.toBe(retired);
+      flush(retired); // deliberately simulate a callback already dispatched before cancellation
+      expect(hovered("old")).toBeNull();expect(hovered("new")).toBeNull();
+      flush(fresh);expect(hovered("new")).toBeInTheDocument();
+      expect(host.selectElement).not.toHaveBeenCalled();expect(host.previewCanvasSelection).not.toHaveBeenCalled();
+      const pending=move();
+      fireEvent.pointerLeave(viewport,{pointerId:1});flush(pending);
+      expect(hovered("new")).toBeNull();
+    }finally{view.unmount();raf.mockRestore();cancel.mockRestore();}
+  });
+
+  it("#2951 invalidates a painted hover when layers, viewport or mode change",()=>{
+    const compiled=compileFreshCanonicalText(["nui 1","layer Draft","point A in Draft = coordinate(x:0,y:0)",
+      "point B=coordinate(x:0,y:0)"].join("\n"));
+    if(!compiled.doc.document) throw Error("expected layer fixture");
+    const elements=compiled.doc.document.elements;
+    const evaluation=evaluateElements(elements,buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}));
+    const layer=projectCanvasLayerPresentation({compiledDocument:compiled.doc,elements,evaluation});
+    const draft=layer.layers.find(row=>row.name==="Draft")!;
+    const a=elements.find(element=>element.name==="A")!.id,b=elements.find(element=>element.name==="B")!.id;
+    const canvasFocusRef=createRef<HTMLDivElement>();
+    const host=createFakeCanvasHostAdapter({elements,canonicalElements:elements,compiledDocument:compiled.currentCompiled,
+      selectedElementId:null,selectedElementIds:[],showCanvasPointNames:false,canvasLayerPresentation:layer});
+    const view=render(createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:host}));
+    const viewport=view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const callbacks=new Map<number,FrameRequestCallback>();let serial=0;
+    const raf=vi.spyOn(window,"requestAnimationFrame").mockImplementation(callback=>{callbacks.set(++serial,callback);return serial;});
+    const cancel=vi.spyOn(window,"cancelAnimationFrame").mockImplementation(()=>{});
+    const move=(x=250,y=200)=>{
+      fireEvent.pointerMove(viewport,{buttons:0,clientX:x,clientY:y,pointerId:1});
+      const id=serial;return ()=>act(()=>callbacks.get(id)!(performance.now()));
+    };
+    const hovered=(id:string)=>view.container.querySelector(`[data-element-identity="${id}"].overlay-element-identity-hovered`);
+    const popup=()=>view.container.querySelector(".canvas-hover-identity-candidate-menu");
+    try{
+      move()();expect(popup()).toBeInTheDocument();
+      const hiddenHost={...host,canvasLayerPresentation:{...layer,hiddenLayerIds:new Set([draft.id])}};
+      view.rerender(createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:hiddenHost}));
+      expect(popup()).toBeNull();expect(hovered(a)).toBeNull();
+      move()();expect(hovered(b)).toBeInTheDocument();expect(popup()).toBeNull();
+      const movedHost={...hiddenHost,canvasViewport:{panX:20,panY:0,zoom:2}};
+      view.rerender(createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:movedHost}));
+      expect(hovered(b)).toBeNull();
+      const pending=move(270,200);
+      const modalHost={...movedHost,canvasReferenceCopyPopupOpen:true};
+      view.rerender(createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:modalHost}));
+      pending();expect(hovered(b)).toBeNull();expect(popup()).toBeNull();
+      expect(host.selectElement).not.toHaveBeenCalled();
+    }finally{view.unmount();raf.mockRestore();cancel.mockRestore();}
+  });
+
   it("suppresses hover identity while point picking is active", async () => {
     const { container, viewport } = renderWithHostAdapter({
       activePointPickTarget: { elementId: "line-ab", parameterKey: "startPoint" }

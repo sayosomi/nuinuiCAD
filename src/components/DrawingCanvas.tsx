@@ -738,8 +738,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     viewportSize: null
   });
   const cancelOverlapSessionRef = useRef<() => boolean>(() => false);
-  const hoverFrameRef = useRef<number | null>(null);
+  const hoverFrameRef = useRef<{cancel:()=>void} | null>(null);
   const hoverPointerRef = useRef<ScreenPoint | null>(null);
+  const committedHoverAuthorityRef = useRef<object | null>(null);
   const overlapWheelDeltaRef = useRef(0);
   const {
     elements,
@@ -2204,10 +2205,16 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   const selectionModeFor = (intent: PendingCanvasPointerIntent) => clickSelectionModeForModifiers(intent.modifiers);
 
-  const clearHoveredElement = useCallback(() => {
+  const retireHoverRequest = useCallback(() => {
     hoverPointerRef.current = null;
-    setHoverIdentityState(null);
+    const pending = hoverFrameRef.current;
+    hoverFrameRef.current = null;
+    pending?.cancel();
   }, []);
+  const clearHoveredElement = useCallback(() => {
+    retireHoverRequest();
+    setHoverIdentityState(null);
+  }, [retireHoverRequest]);
 
   const markReactPointerEvent = (event: ReactPointerEvent): void => {
     reactHandledPointerEvents.add(event.nativeEvent ?? event as unknown as Event);
@@ -2566,47 +2573,69 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)
   );
 
+  // This is the identity of the committed factual hit/owner projection,
+  // not a second hover-specific geometry model. A new presentation retires
+  // both the pending request and the painted highlight before the next paint.
+  const hoverAuthority = useMemo(() => ({
+    hitFrameAt, identityCandidatesForHits, hoverSuppressed, evaluation,
+    compiledDocumentRevision, scope: hostAdapter.selectionSessionScope,
+    visibleElementIds, selectionEligibleElementIds,
+    panX: canvasViewport.panX, panY: canvasViewport.panY, zoom: canvasViewport.zoom,
+    width: viewportSize.width, height: viewportSize.height
+  }), [
+    hitFrameAt, identityCandidatesForHits, hoverSuppressed, evaluation,
+    compiledDocumentRevision, hostAdapter.selectionSessionScope,
+    visibleElementIds, selectionEligibleElementIds,
+    canvasViewport.panX, canvasViewport.panY, canvasViewport.zoom,
+    viewportSize.width, viewportSize.height
+  ]);
+  useLayoutEffect(() => {
+    committedHoverAuthorityRef.current = hoverAuthority;
+    clearHoveredElement();
+    return () => {
+      if (committedHoverAuthorityRef.current === hoverAuthority) {
+        committedHoverAuthorityRef.current = null;
+        retireHoverRequest();
+      }
+    };
+  }, [hoverAuthority, clearHoveredElement, retireHoverRequest]);
+
   const scheduleHoverAt = useCallback((screen: ScreenPoint) => {
-    if (hoverSuppressed) {
+    if (hoverSuppressed || committedHoverAuthorityRef.current !== hoverAuthority) {
       clearHoveredElement();
       return;
     }
     hoverPointerRef.current = screen;
     if (hoverFrameRef.current !== null) return;
-    const frame = (callback: FrameRequestCallback) =>
-      typeof window.requestAnimationFrame === "function"
-        ? window.requestAnimationFrame(callback)
-        : window.setTimeout(() => callback(Date.now()), 0);
-    hoverFrameRef.current = frame(() => {
+    const request = { cancel: () => {} };
+    hoverFrameRef.current = request;
+    const resolveCurrentFrame = () => {
+      // A canceled callback must not clear or consume a newer frame's
+      // pointer. Commit only against the authority that scheduled it.
+      if (hoverFrameRef.current !== request ||
+          committedHoverAuthorityRef.current !== hoverAuthority) return;
       hoverFrameRef.current = null;
-      if (hoverSuppressed) {
-        clearHoveredElement();
-        return;
-      }
       const pointer = hoverPointerRef.current;
       if (!pointer) return;
       const namedCandidates: CanvasIdentityCandidate[] = [];
       const seen = new Set<ElementId>();
       for (const candidate of identityCandidatesForHits(hitCandidatesAt(pointer, true, true, true), true)) {
-        if (seen.has(candidate.elementId)) continue;
-        if (!candidate?.name) continue;
+        if (seen.has(candidate.elementId) || !candidate.name) continue;
         seen.add(candidate.elementId);
         namedCandidates.push(candidate);
       }
       setHoverIdentityState(namedCandidates.length > 0
         ? { pointer, candidates: namedCandidates }
         : null);
-    });
-  }, [clearHoveredElement, hitCandidatesAt, hoverSuppressed, identityCandidatesForHits]);
-
-  useEffect(() => {
-    if (!hoverSuppressed) return;
-    if (hoverFrameRef.current !== null && typeof window.cancelAnimationFrame === "function") {
-      window.cancelAnimationFrame(hoverFrameRef.current);
-      hoverFrameRef.current = null;
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      const id = window.requestAnimationFrame(resolveCurrentFrame);
+      request.cancel = () => window.cancelAnimationFrame?.(id);
+    } else {
+      const id = window.setTimeout(resolveCurrentFrame, 0);
+      request.cancel = () => window.clearTimeout(id);
     }
-    clearHoveredElement();
-  }, [clearHoveredElement, hoverSuppressed]);
+  }, [clearHoveredElement, hitCandidatesAt, hoverAuthority, hoverSuppressed, identityCandidatesForHits]);
 
   useEffect(() => {
     if (!evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return;
@@ -2638,7 +2667,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const click = clickSelectionGesture.current;
     if (click?.kind === "readonlyPointOverlap" &&
         !sameCanvasClickPresentation(click.presentation, canvasInvalidationInputsRef.current)) cancelReadonlyOverlapClick();
-    if (fillChanged) clearHoveredElement();
     const session = overlapCandidateSessionRef.current;
     if (!session || (!hasChanged && overlapAuthorityIsCurrent(session) && overlapGeneratedProofsAreCurrent(session))) return;
     cancelOverlapSession();
@@ -2652,7 +2680,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     visibleElementIds,
     viewportSize,
     showCanvasFills,
-    clearHoveredElement,
     cancelReadonlyOverlapClick
   ]);
 
@@ -3491,10 +3518,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     spaceHeldRef.current = false;
     clearPendingSpacePickApply();
     panDragRef.current = null;
-    if (hoverFrameRef.current !== null && typeof window.cancelAnimationFrame === "function") {
-      window.cancelAnimationFrame(hoverFrameRef.current);
-    }
-    hoverFrameRef.current = null;
   }, [cancelRectangleSelection, clearPendingSpacePickApply, captureLedger, retireClickSelectionGesture]);
 
   const stopPanningSession = useCallback((pointerId?: number, captureTarget?: HTMLDivElement) => {
