@@ -114,10 +114,20 @@ fn children_for_node(
     node_index_by_identity: &HashMap<usize, usize>,
 ) -> Vec<Value> {
     match node {
-        TypedScalarExpression::CollectionIndex { index, .. } => {
-            reached_child(node_index_by_identity, "index", index, None)
+        TypedScalarExpression::CollectionIndex {
+            index,
+            collection_selection,
+            ..
+        } => {
+            let mut children: Vec<Value> = collection_selection
+                .as_ref()
+                .and_then(|(selector, _)| {
+                    reached_child(node_index_by_identity, "collectionSelector", selector, None)
+                })
                 .into_iter()
-                .collect()
+                .collect();
+            children.extend(reached_child(node_index_by_identity, "index", index, None));
+            children
         }
         TypedScalarExpression::Unary { operand, .. } => {
             reached_child(node_index_by_identity, "operand", operand, None)

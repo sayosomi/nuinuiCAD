@@ -1862,7 +1862,16 @@ fn collect_references<'a>(
                         r#type: r#type.as_ref(),
                         projection_only,
                     }),
-                    TypedScalarExpression::CollectionIndex { index, .. } => work.push(visit(index)),
+                    TypedScalarExpression::CollectionIndex {
+                        index,
+                        collection_selection,
+                        ..
+                    } => {
+                        work.push(visit(index));
+                        if let Some((selector, _)) = collection_selection {
+                            work.push(visit(selector));
+                        }
+                    }
                     TypedScalarExpression::GeometryProperty {
                         for_group_index,
                         geometry_collection_property_argument,

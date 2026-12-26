@@ -520,6 +520,8 @@ export type ModuleScalarReference = {
   blockedAuthoredMember?: { statementId: string; reason: "private" | "incompatible" };
   /** Exact identifier token, excluding `@`, from the scalar AST. */
   authoredCollectionIndexSpan?: DslSpan;
+  /** Exact two-selector operand: a nominal-record array member followed by its array field index. */
+  recordFieldCollectionIndexSpan?: DslSpan;
   nameSpan: DslSpan;
   span: DslSpan;
   target: ModuleSourceTarget | null;

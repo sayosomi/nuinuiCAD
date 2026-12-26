@@ -432,6 +432,7 @@ pub(crate) enum TypedScalarExpression {
         collection_value_id: Option<String>,
         collection_length: Option<f64>,
         target_source_order: Option<f64>,
+        collection_selection: Option<(Box<TypedScalarExpression>, Vec<String>)>,
         index: Box<TypedScalarExpression>,
         r#type: Option<ScalarType>,
     },
@@ -628,8 +629,19 @@ fn detach_children(node: &mut TypedScalarExpression) -> Vec<TypedScalarExpressio
         | TypedScalarExpression::Reference { .. }
         | TypedScalarExpression::GeometryProperty { .. }
         | TypedScalarExpression::OptionalMember { .. } => Vec::new(),
-        TypedScalarExpression::CollectionIndex { index, .. } => {
-            vec![std::mem::replace(index.as_mut(), childless_placeholder())]
+        TypedScalarExpression::CollectionIndex {
+            index,
+            collection_selection,
+            ..
+        } => {
+            let mut children = vec![std::mem::replace(index.as_mut(), childless_placeholder())];
+            if let Some((selector, _)) = collection_selection {
+                children.push(std::mem::replace(
+                    selector.as_mut(),
+                    childless_placeholder(),
+                ));
+            }
+            children
         }
     }
 }

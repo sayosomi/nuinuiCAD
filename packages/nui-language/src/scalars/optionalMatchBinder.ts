@@ -40,7 +40,7 @@ export const authoredOptionalMatchBindings = (
     }
     switch(node.kind){
       case "reference":read(node.bindingId,node.name,node.nameSpan);break;
-      case "collectionIndex":read(node.collectionValueId,node.name,node.nameSpan);visit(node.index);break;
+      case "collectionIndex":read(node.collectionValueId,node.name,node.nameSpan);if(node.collectionSelection)visit(node.collectionSelection.index);visit(node.index);break;
       case "geometryProperty":
         read(node.collectionValueId,node.elementName,node.elementNameSpan);
         if(node.forGroupOccurrenceIndex)visit(node.forGroupOccurrenceIndex);

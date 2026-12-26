@@ -83,7 +83,7 @@ const typedChildren = (
         visit(arm.expression, arm.binder && arm.binderId ? { name: arm.binder, parent: binder } : binder);
       }
       break;
-    case "collectionIndex": visit(node.index, binder); break;
+    case "collectionIndex": if (node.collectionSelection) visit(node.collectionSelection.index, binder); visit(node.index, binder); break;
   }
 };
 

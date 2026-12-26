@@ -113,6 +113,7 @@ enum WorkItem<'a> {
         collection_value_id: Option<String>,
         collection_length: Option<f64>,
         target_source_order: Option<f64>,
+        selection_ids: Option<Vec<String>>,
         r#type: Option<ScalarType>,
     },
     BuildGeometryPropertyArgument {
@@ -156,10 +157,12 @@ type CollectionIndexShape<'a> = (
     Option<f64>,
     Option<ScalarType>,
     &'a Value,
+    Option<(&'a Value, Vec<String>)>,
 );
 
 fn decode_collection_index_shape<'a>(
     object: &'a serde_json::Map<String, Value>,
+    remaining_nodes: &mut usize,
 ) -> Result<CollectionIndexShape<'a>, ScalarPayloadIssue> {
     super::json_helpers::reject_unexpected_fields(
         object,
@@ -171,6 +174,7 @@ fn decode_collection_index_shape<'a>(
             "collectionValueId",
             "collectionLength",
             "targetSourceOrder",
+            "collectionSelection",
             "index",
             "type",
         ],
@@ -233,6 +237,58 @@ fn decode_collection_index_shape<'a>(
     let r#type =
         decode_nullable_scalar_type(require_field(object, "type", "collection index node")?)?;
     let index = require_field(object, "index", "collection index node")?;
+    let collection_selection = if let Some(value) = object.get("collectionSelection") {
+        let selection = value.as_object().ok_or_else(|| {
+            issue(
+                Code::InvalidFieldType,
+                "collection selection must be an object",
+            )
+        })?;
+        super::json_helpers::reject_unexpected_fields(
+            selection,
+            &["index", "candidateValueIds"],
+            "collection selection",
+        )?;
+        if collection_value_id.is_some() {
+            return Err(issue(
+                Code::InvalidFieldType,
+                "collection selection cannot also name a direct collection",
+            ));
+        }
+        let ids = require_field(selection, "candidateValueIds", "collection selection")?
+            .as_array()
+            .filter(|ids| ids.len() <= MAX_TYPED_EXPRESSION_NODE_COUNT)
+            .ok_or_else(|| {
+                issue(
+                    Code::InvalidFieldType,
+                    "collection selection candidateValueIds must be a bounded array",
+                )
+            })?;
+        if ids.len() > *remaining_nodes {
+            return Err(issue(Code::NodeCountExceeded, format!("typed expression exceeds the {MAX_TYPED_EXPRESSION_NODE_COUNT}-node and collection selector work limit")));
+        }
+        *remaining_nodes -= ids.len();
+        let mut candidates = Vec::with_capacity(ids.len());
+        for id in ids {
+            candidates.push(
+                id.as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| {
+                        issue(
+                            Code::InvalidFieldType,
+                            "collection selection candidate id must be nonempty",
+                        )
+                    })?
+                    .to_owned(),
+            );
+        }
+        Some((
+            require_field(selection, "index", "collection selection")?,
+            candidates,
+        ))
+    } else {
+        None
+    };
     Ok((
         span,
         name_span,
@@ -242,6 +298,7 @@ fn decode_collection_index_shape<'a>(
         target_source_order,
         r#type,
         index,
+        collection_selection,
     ))
 }
 
@@ -309,7 +366,12 @@ fn visit_node<'a>(
                 target_source_order,
                 r#type,
                 index,
-            ) = decode_collection_index_shape(object)?;
+                collection_selection,
+            ) = decode_collection_index_shape(object, remaining_nodes)?;
+            let (selector, selection_ids) = match collection_selection {
+                Some((selector, ids)) => (Some(selector), Some(ids)),
+                None => (None, None),
+            };
             work.push(WorkItem::BuildCollectionIndex {
                 span,
                 name_span,
@@ -317,12 +379,19 @@ fn visit_node<'a>(
                 collection_value_id,
                 collection_length,
                 target_source_order,
+                selection_ids,
                 r#type,
             });
             work.push(WorkItem::Visit {
                 json: index,
                 expression_depth: expression_depth + 1,
             });
+            if let Some(selector) = selector {
+                work.push(WorkItem::Visit {
+                    json: selector,
+                    expression_depth: expression_depth + 1,
+                });
+            }
         }
         "geometryProperty" => {
             let decoded = decode_geometry_property(object)?;
@@ -533,9 +602,20 @@ pub(crate) fn validate_typed_expression_payload(
                 collection_value_id,
                 collection_length,
                 target_source_order,
+                selection_ids,
                 r#type,
             } => {
                 let index = output.pop().expect("collection index expression must already be decoded (post-order build invariant)");
+                let collection_selection = selection_ids.map(|ids| {
+                    (
+                        Box::new(
+                            output
+                                .pop()
+                                .expect("collection selection index must already be decoded"),
+                        ),
+                        ids,
+                    )
+                });
                 output.push(TypedScalarExpression::CollectionIndex {
                     span,
                     name_span,
@@ -543,6 +623,7 @@ pub(crate) fn validate_typed_expression_payload(
                     collection_value_id,
                     collection_length,
                     target_source_order,
+                    collection_selection,
                     index: Box::new(index),
                     r#type,
                 });

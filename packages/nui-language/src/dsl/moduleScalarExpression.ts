@@ -724,6 +724,7 @@ const resolveAndTypecheck = ({
           name: baseName,
           nameSpan,
           span: baseSpan,
+          recordFieldCollectionIndexSpan: node.span,
           target: collectionResolution.target,
           resolution: collectionResolution.resolution,
           collectionValueId: collectionResolution.collectionValueId,
