@@ -172,3 +172,37 @@ it("#3035 preserves a shadowed outer carry when moving its reader namespace",asy
   expect(planMoveElementReferenceProof({...source,sourceRevision:source.sourceRevision+1},compiled,target,dest.id,reason=>staleReasons.push(reason))).toBeNull();
   expect(staleReasons).toEqual(["stale"]);
 });
+
+it.each([false,true])("#3035 geometry and collection carry receiver spelling (Module=%s)",async module=>{
+  const body=["namespace Origin {","  const Seed:point=coordinate(x:3,y:4)","  const Empty:number[]=[]",
+    "  for i in Empty carry Pos:point=Seed carry Items:number[]=[8] {","    next Pos=Pos","    next Items=Items","  }",
+    "  const X:number=Pos#x","  const Y:number=Items[0]","  const Alias:number[]=Items","  point Result=coordinate(x: X,y: Y)","}"];
+  const raw=["nui 1",...(module?["module Pattern() {",...body.map(row=>"  "+row),"}","instance One=Pattern()"]:body),""].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  for(const [name,at] of [["Pos",raw.indexOf("Pos#x")],["Items",raw.indexOf("Items[0]")],["Items",raw.lastIndexOf("Items")]] as const){
+    const expected=(module?"":"::")+"Origin::"+name;
+    const edit=queryDslReferenceSpellingEdits(source,compiled,at+1).expand;
+    expect.soft(edit?.newText).toBe(expected);
+    if(!edit)continue;
+    const changed=raw.slice(0,edit.from)+edit.newText+raw.slice(edit.to);
+    const next=await compileModule(changed);
+    expect(queryDslReferenceSpellingEdits(next.source,next.compiled,at+expected.length-1).shorten?.newText).toBe(name);
+    expect(await values(next.compiled)).toEqual([[[3,8]],[[3,8]]]);
+  }
+});
+
+it.each([false,true])("#3035 collection alias qualification refuses a shadowing carry (Module=%s)",async module=>{
+  const body=["namespace Origin {","  const Empty:number[]=[]","  for i in Empty carry Items:number[]=[8] {","    next Items=Items","  }","}",
+    "namespace Dest {","  const Empty:number[]=[]","  for j in Empty carry Items:number[]=[99] {","    next Items=Items","  }",
+    "  const Alias:number[]="+(module?"Origin::Items":"::Origin::Items"),"  const Y:number=Alias[0]","  point Result=coordinate(x: 0,y: Y)","}"];
+  const raw=["nui 1",...(module?["module Pattern() {",...body.map(row=>"  "+row),"}","instance One=Pattern()"]:body),""].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const at=raw.lastIndexOf("Items");
+  const edit=queryDslReferenceSpellingEdits(source,compiled,at+1).shorten;
+  expect(edit?.newText).not.toBe("Items");
+  if(edit){
+    const next=await compileModule(raw.slice(0,edit.from)+edit.newText+raw.slice(edit.to));
+    expect(await values(next.compiled)).toEqual([[[0,8]],[[0,8]]]);
+  }
+  expect(await values(compiled)).toEqual([[[0,8]],[[0,8]]]);
+});
