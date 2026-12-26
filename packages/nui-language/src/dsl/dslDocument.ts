@@ -1236,10 +1236,11 @@ const compileDslDocumentInternal = (
   source: string,
   options: CompileDslDocumentOptions,
   unassignedGraphBindingOnly = false,
-  preferLegacyDocumentMeasurement = false
+  preferLegacyDocumentMeasurement = false,
+  privateDiagnosticBindingProjection = false
 ): CompiledDslDocument => {
   options = { ...options, namespaceTransition:true };
-  const compiled = compileDslDocumentCore(source, options, unassignedGraphBindingOnly, preferLegacyDocumentMeasurement);
+  const compiled = compileDslDocumentCore(source, options, unassignedGraphBindingOnly, preferLegacyDocumentMeasurement, privateDiagnosticBindingProjection);
   return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
 };
 
@@ -1247,7 +1248,8 @@ const compileDslDocumentCore = (
   source: string,
   options: CompileDslDocumentOptions,
   unassignedGraphBindingOnly: boolean,
-  preferLegacyDocumentMeasurement: boolean
+  preferLegacyDocumentMeasurement: boolean,
+  privateDiagnosticBindingProjection: boolean
 ): CompiledDslDocument => {
   options = { ...options, stagedRootScalarReferenceRoles: true,
     ...(options.moduleRuntimeContext?.graph.rootPurpose==="formal-output"?{sourcePurpose:"formal-output" as const}:{}) };
@@ -1577,12 +1579,12 @@ const compileDslDocumentCore = (
   }
   const incomplete = unassignedReferenceBindingInput(authored);
   if (incomplete) {
-    // A structured vacancy may require a second private binding projection.
-    // Do not promote that projection to the public diagnostic-only graph
-    // gate: its typed dependency evidence is needed to prove the draft.
-    const analysis = unassignedGraphBindingOnly
-      ? compileDslDocumentInternal(normalized, { ...options, preparsed: incomplete.parsed }, true, preferLegacyDocumentMeasurement)
-      : compileDslDocument(normalized, { ...options, preparsed: incomplete.parsed });
+    // The incomplete Source binding pass retains the normal analysis routes,
+    // including valid graph materialization. Only the diagnostic publication
+    // purpose is inherited: a private dependency witness is not the public
+    // diagnostic-only compilation of the authored document.
+    const analysis = compileDslDocumentInternal(normalized,{...options,preparsed:incomplete.parsed},false,false,
+      unassignedGraphBindingOnly||privateDiagnosticBindingProjection);
     const draft = projectUnassignedReferenceDraft(authored, analysis, incomplete.seeds, options,
       (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
     return {
@@ -1861,7 +1863,7 @@ const compileDslDocumentCore = (
   // Keep exact authored diagnostics separate from the materialization
   // context. The graph may still prove a saved Module, Record, or namespace
   // while a different expression in this root fails typechecking.
-  const diagnosticGraphRoot = !unassignedGraphBindingOnly && graphNamespace && bindingGraphContext && !bindingGraphContext.valid &&
+  const diagnosticGraphRoot = !unassignedGraphBindingOnly && !privateDiagnosticBindingProjection && graphNamespace && bindingGraphContext && !bindingGraphContext.valid &&
     !bindingGraphContext.isolatedRootTransformCopyDiagnostic ? graphRoot : undefined;
   const diagnosticGraphRootDiagnostics = diagnosticGraphRoot&&bindingGraphContext ? sourceDiagnosticGraphRootDiagnostics(bindingGraphContext,diagnosticGraphRoot) : undefined;
   const initialBaseSourceLexicalNamespace = sourceNamespaceHasCompleteIdentity
