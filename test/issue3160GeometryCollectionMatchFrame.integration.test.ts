@@ -27,6 +27,14 @@ describe("#3160 geometry collection lexical match frame",()=>{
  }
  for(const scope of ["Root","Example","Module"] as const) {
   for(const [label,lines,expected] of [
+   ["independent same-offset declarations",["const A:number?=2","const B:number?=7","const L:point[]=match A {none=>[(0,0)] some N=>[(N,1)]}","const M:point[]=match B {none=>[(0,0)] some N=>[(N,1)]}","point Marker=coordinate(x:L[0]#x,y:M[0]#x)"],[[2,7]]],
+   ["unused some binder with outer scalar",["const K:number?=7","const Z:number=90","const L:point[]=match K {none=>[(0,0)] some N=>[(Z,1)]}","point Marker=coordinate(x:L[0]#x,y:2)"],[[90,2]]],
+   ["none with outer scalar",["const K:number?=none","const Z:number=90","const L:point[]=match K {none=>[(Z,0)] some N=>[(N,1)]}","point Marker=coordinate(x:L[0]#x,y:2)"],[[90,2]]],
+   ["range maps in both branches across iterations",["for i in range(min:0,max:1,step:1){","const K:number?=if(i==0){2}","const L:point[]=match K {none=>for j in range(min:0,max:0,step:1){coordinate(x:j+9,y:1)} some N=>for j in range(min:0,max:N,step:1){coordinate(x:j+N,y:1)}}","point Marker=coordinate(x:L[0]#x,y:L.length)","}"],[[2,3],[9,1]]],
+   ["range match map carry",["const seed:point[]=[(99,0)]","for i in range(min:0,max:1,step:1) carry a:point[]=seed carry b:point[]=seed {","const K:number?=i+1","const L:point[]=match K {none=>[(0,0)] some N=>for j in range(min:0,max:N,step:1){coordinate(x:j+N,y:1)}}","point Marker=coordinate(x:L[0]#x,y:L.length)","next a=L","next b=a","}","line Final=segment(start:a[0],end:b[0])"],[[1,2],[2,3]]],
+   ["range map inside arm",["const K:number?=2","const L:point[]=match K {none=>[(0,0)] some N=>for j in range(min:0,max:N,step:1){coordinate(x:j+N,y:1)}}","point Marker=coordinate(x:L[0]#x,y:L.length)"],[[2,3]]],
+   ["map inside selected arm",["const K:number?=7","const P:point[]=[(2,1)]","const L:point[]=match K {none=>[(0,0)] some N=>for p in P {coordinate(x:p#x+N,y:N)}}","point Marker=coordinate(x:L[0]#x,y:2)"],[[9,2]]],
+   ["map inside arm with separately selected source",["const J:number?=2","const K:number?=7","const P:point[]=match J {none=>[(0,0)] some N=>[(N,1)]}","const L:point[]=match K {none=>[(0,0)] some N=>for p in P {coordinate(x:p#x+N,y:N)}}","point Marker=coordinate(x:L[0]#x,y:2)"],[[9,2]]],
    ["minimal",["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2)]}","point Marker=coordinate(x:L[0]#x,y:2)"],[[4,2]]],
    ["nested shadow",["const A:number?=2","const B:number?=7","const N:number=90","const L:point[]=match A {none=>[(0,2)] some N=>if(N>0){match B {none=>[(N,2)] some N=>[(N,2)]}}else{[(1/0,2)]}}","point Marker=coordinate(x:L[0]#x,y:2)"],[[7,2]]],
    ["two local names",["const A:number?=2","const B:number?=7","const L:point[]=match A {none=>[(0,2)] some N=>match B {none=>[(0,2)] some M=>[(N+M,2)]}}","point Marker=coordinate(x:L[0]#x,y:2)"],[[9,2]]],
@@ -40,6 +48,7 @@ describe("#3160 geometry collection lexical match frame",()=>{
       expect.soft(payload.errors,i?"Rust":"TS").toEqual([]);
       expect.soft(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[]),i?"Rust":"TS").toEqual(expected);
       if(label==="carry")expect.soft(payload.computedGeometry.find(g=>g.kind==="line"&&g.name==="Final"),i?"Rust":"TS").toMatchObject({start:{x:5,y:2},end:{x:4,y:2}});
+      if(label==="range match map carry")expect.soft(payload.computedGeometry.find(g=>g.kind==="line"&&g.name==="Final"),i?"Rust":"TS").toMatchObject({start:{x:2,y:1},end:{x:1,y:1}});
     }
   });
   it(scope+" lexical binder does not escape or accept wrong types",()=>{
@@ -75,11 +84,32 @@ describe("#3160 geometry collection lexical match frame",()=>{
   const invalid=[
     {...node,arms:node.arms.map(arm=>arm.label==="none"?{...arm,binderId:binder}:arm)},
     {...node,arms:node.arms.map(arm=>arm.label==="some"?{...arm,binderId:""}:arm)},
-    {...node,scrutinee:{kind:"numberLiteral",value:1,type:{kind:"number"},span:{start:0,end:1}}}
+    {...node,scrutinee:{kind:"numberLiteral",value:1,type:{kind:"number"},span:{start:0,end:1}}},
+    {...node,arms:node.arms.map(arm=>arm.label==="some"?{...arm,binderId:"bogus"}:arm)},
+    {...node,arms:node.arms.map(arm=>arm.label==="some"?{...arm,binderId:"   "}:arm)},
+    {...node,arms:node.arms.map(arm=>arm.label==="some"?{label:arm.label,value:arm.value}:arm)},
+    {...node,matchValueId:"bogus"},
   ];
   for(const candidate of invalid){
     const mutated=new Map(nodes);mutated.set(id,candidate as typeof node);
-    await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:mutated})).rejects.toThrow(/geometry.*(?:binderId|collection)|binderId/i);
+    await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:mutated})).rejects.toThrow(/geometry.*(?:binderId|collection)|binderId|matchValueId/i);
+  }
+ });
+
+ it("Rust rejects replacement with another valid match owner, even with unused binders",async()=>{
+  const f=fixtureFromSource(source("Root",["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(4,2)]}","const M:point[]=match K {none=>[(8,2)] some N=>[(7,2)]}","point Marker=coordinate(x:L[0]#x,y:M[0]#x)"]),true,true),opts=optionsFor(f);
+  const nodes=opts.geometryCollectionNodesByValueId!;
+  const matches=[...nodes].filter(([,node])=>node.kind==="match");
+  expect(matches).toHaveLength(2);
+  const [id,node]=matches[0]!,[,other]=matches[1]!;
+  if(node.kind!=="match"||other.kind!=="match")throw Error("expected match");
+  const changed=new Map(nodes);
+  changed.set(id,{...other});
+  await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:changed})).rejects.toThrow(/matchValueId.*owner/i);
+  for(const binderId of ["bogus",undefined]){
+    const altered=new Map(nodes);
+    altered.set(id,{...node,arms:node.arms.map(arm=>arm.label==="some"?{...arm,binderId}:arm)});
+    await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:altered})).rejects.toThrow(/binderId/i);
   }
  });
 

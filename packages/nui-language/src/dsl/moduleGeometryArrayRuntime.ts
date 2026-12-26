@@ -876,10 +876,10 @@ export const buildModuleGeometryArrayRuntime = ({
       // Static alias lowering cannot represent a map nested inside a map.
       const hasMappedSource = sourceAliases?.some((alias) => alias.kind === "mappedValue") === true;
       const frameLocal = isLoopLocalGeometryValue({sourceStatementIndex:semantic.statementIndex},sourceForPath(currentPath).statements);
-      if (mappedValue.rangeSource || !sourceAliases || hasMappedSource || frameLocal) {
+      if (cacheKeySuffix || mappedValue.rangeSource || !sourceAliases || hasMappedSource || frameLocal) {
         if (
           mappedValue.body &&
-          (mappedValue.rangeBounds || mappedValue.sourceIsImmutableCarry || hasMappedSource || sourceValue?.collection !== undefined || (frameLocal && sourceValue !== null))
+          (mappedValue.rangeBounds || mappedValue.sourceIsImmutableCarry || hasMappedSource || sourceValue?.collection !== undefined || ((frameLocal || cacheKeySuffix) && sourceValue !== null))
         ) {
           const value = {
             type: semantic.type,
@@ -888,7 +888,8 @@ export const buildModuleGeometryArrayRuntime = ({
               kind: "geometryValueMap" as const,
               sourceValueId: mappedValue.sourceValueId,
               ...(mappedValue.rangeBounds ? { scalarSource: true as const } : {}),
-              sourceStatementId: semantic.statementId,
+              sourceStatementId: cacheKeySuffix ? `${semantic.statementId}:map${cacheKeySuffix}` : semantic.statementId,
+              ...(cacheKeySuffix?{authoredSourceStatementId:semantic.statementId}:{}),
               instancePath: [...currentPath],
               binderId: mappedValue.binderId,
               geometryType: mappedValue.resultElementType,
@@ -964,6 +965,8 @@ export const buildModuleGeometryArrayRuntime = ({
         members: [],
         collection: {
           kind: "match" as const,
+          sourceStatementId: semantic.statementId,
+          branchPath: cacheKeySuffix,
           scrutinee: semantic.value.scrutinee,
           sourceOrder: semantic.statementIndex,
           sourcePath: [...currentPath],

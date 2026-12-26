@@ -271,6 +271,29 @@ fn resolve_geometry_collection_endpoint_node_member(
     captures: &mut Vec<(String, ScalarEvaluation)>,
 ) -> Result<GeometryInputTarget, String> {
     match node {
+        GeometryInputCollectionNode::CapturedMatch { bindings, branch } => {
+            let old_len = captures.len();
+            captures.extend(bindings.iter().cloned());
+            let selected = super::scalar_expression_runtime::with_collection_lexical_bindings(
+                state,
+                bindings,
+                || {
+                    resolve_geometry_collection_endpoint_node_member(
+                        branch,
+                        index,
+                        resolver,
+                        state,
+                        _current_source_order,
+                        seen_value_ids,
+                        captures,
+                    )
+                },
+            );
+            if selected.is_err() {
+                captures.truncate(old_len);
+            }
+            selected
+        }
         GeometryInputCollectionNode::None => {
             Err("evaluation-collection-index-unavailable".to_owned())
         }
@@ -460,6 +483,7 @@ fn resolve_geometry_collection_endpoint_node_member(
             source_order,
             arms,
             scalar_binder_id,
+            ..
         } => {
             let (label, bindings) = geometry_collection_match_selection(
                 evaluate_document_typed_expression(scrutinee, resolver, state, Some(*source_order)),
@@ -525,6 +549,45 @@ fn resolve_geometry_collection_endpoint_node_member(
     }
 }
 
+fn resolve_selected_collection_member_in_scope(
+    branch: &GeometryInputCollectionNode,
+    index: usize,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    current_source_order: Option<f64>,
+    seen_value_ids: &mut HashSet<String>,
+    bindings: Vec<(String, ScalarEvaluation)>,
+) -> Result<GeometryInputTarget, String> {
+    let has_bindings = !bindings.is_empty();
+    super::scalar_expression_runtime::with_lexical_geometry_bindings(state, bindings, |state| {
+        let target = resolve_geometry_collection_node_member(
+            branch,
+            index,
+            resolver,
+            state,
+            current_source_order,
+            seen_value_ids,
+        )?;
+        if !has_bindings {
+            return Ok(target);
+        }
+        if matches!(target, GeometryInputTarget::GeometryValueMap { .. }) {
+            let mut members =
+                materialize_target(&target, Some(resolver), state, current_source_order, false)?;
+            if members.len() != 1 {
+                return Err("evaluation-collection-index-invalid".to_owned());
+            }
+            return Ok(members.remove(0));
+        }
+        // The selected coordinate may read lexical bindings unavailable after this arm.
+        // Freeze through the same frame capture as carry, not a second constructor path.
+        Ok(
+            super::scalars::capture_selected_geometry_collection_target(&target, state, resolver)
+                .unwrap_or(target),
+        )
+    })
+}
+
 fn resolve_geometry_collection_node_member(
     node: &GeometryInputCollectionNode,
     index: usize,
@@ -534,6 +597,17 @@ fn resolve_geometry_collection_node_member(
     seen_value_ids: &mut HashSet<String>,
 ) -> Result<GeometryInputTarget, String> {
     match node {
+        GeometryInputCollectionNode::CapturedMatch { bindings, branch } => {
+            resolve_selected_collection_member_in_scope(
+                branch,
+                index,
+                resolver,
+                state,
+                current_source_order,
+                seen_value_ids,
+                bindings.clone(),
+            )
+        }
         GeometryInputCollectionNode::None => {
             Err("evaluation-collection-index-unavailable".to_owned())
         }
@@ -743,6 +817,7 @@ fn resolve_geometry_collection_node_member(
             source_order,
             arms,
             scalar_binder_id,
+            ..
         } => {
             let (label, bindings) = geometry_collection_match_selection(
                 evaluate_document_typed_expression(scrutinee, resolver, state, Some(*source_order)),
@@ -752,42 +827,14 @@ fn resolve_geometry_collection_node_member(
                 .iter()
                 .find(|(candidate, _)| candidate == &label)
                 .ok_or_else(|| "evaluation-runtime-value-type-mismatch".to_owned())?;
-            let has_bindings = !bindings.is_empty();
-            super::scalar_expression_runtime::with_lexical_geometry_bindings(
+            resolve_selected_collection_member_in_scope(
+                branch,
+                index,
+                resolver,
                 state,
+                current_source_order,
+                seen_value_ids,
                 bindings,
-                |state| {
-                    let target = resolve_geometry_collection_node_member(
-                        branch,
-                        index,
-                        resolver,
-                        state,
-                        current_source_order,
-                        seen_value_ids,
-                    )?;
-                    if !has_bindings {
-                        return Ok(target);
-                    }
-                    if matches!(target, GeometryInputTarget::GeometryValueMap { .. }) {
-                        let mut members = materialize_target(
-                            &target,
-                            Some(resolver),
-                            state,
-                            current_source_order,
-                            false,
-                        )?;
-                        if members.len() != 1 {
-                            return Err("evaluation-collection-index-invalid".to_owned());
-                        }
-                        return Ok(members.remove(0));
-                    }
-                    // The selected coordinate may read lexical bindings unavailable after this arm.
-                    // Freeze through the same frame capture as carry, not a second constructor path.
-                    Ok(super::scalars::capture_selected_geometry_collection_target(
-                        &target, state, resolver,
-                    )
-                    .unwrap_or(target))
-                },
             )
         }
         GeometryInputCollectionNode::Coalesce {
@@ -1209,7 +1256,7 @@ pub(crate) fn decode_collection_node(
         "match" => {
             reject_unexpected_fields(
                 object,
-                &["kind", "scrutinee", "sourceOrder", "arms"],
+                &["kind", "scrutinee", "sourceOrder", "arms", "matchValueId"],
                 context,
             )?;
             let scrutinee = super::scalars::validate_typed_expression_payload(
@@ -1261,7 +1308,9 @@ pub(crate) fn decode_collection_node(
                         "{context}.sourceOrder must be a non-negative number"
                     ))
                 })?;
+            let match_value_id = non_empty_string(object, "matchValueId", context)?;
             Ok(GeometryInputCollectionNode::Match {
+                match_value_id,
                 scrutinee: std::sync::Arc::new(scrutinee),
                 source_order,
                 arms,
@@ -1808,6 +1857,21 @@ fn materialize_collection_node_with_seen(
     seen_value_ids: &mut HashSet<String>,
 ) -> Result<Vec<GeometryInputTarget>, String> {
     match node {
+        GeometryInputCollectionNode::CapturedMatch { bindings, branch } => {
+            super::scalar_expression_runtime::with_lexical_geometry_bindings(
+                state,
+                bindings.clone(),
+                |state| {
+                    materialize_collection_node_with_seen(
+                        branch,
+                        resolver,
+                        state,
+                        current_source_order,
+                        seen_value_ids,
+                    )
+                },
+            )
+        }
         GeometryInputCollectionNode::None => {
             Err("evaluation-collection-index-unavailable".to_owned())
         }
@@ -1898,6 +1962,7 @@ fn materialize_collection_node_with_seen(
             source_order,
             arms,
             scalar_binder_id,
+            ..
         } => {
             let Some(resolver) = resolver else {
                 return Err("evaluation-binding-unavailable".to_owned());

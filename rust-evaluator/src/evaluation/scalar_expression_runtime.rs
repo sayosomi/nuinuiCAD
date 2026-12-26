@@ -451,6 +451,11 @@ fn geometry_collection_length_for_node(
     seen: &mut HashSet<String>,
 ) -> GeometryCollectionLengthLookup {
     match node {
+        GeometryInputCollectionNode::CapturedMatch { bindings, branch } => {
+            with_collection_lexical_bindings(state, bindings, || {
+                geometry_collection_length_for_node(branch, resolver, state, seen)
+            })
+        }
         GeometryInputCollectionNode::None => GeometryCollectionLengthLookup::Absent,
         GeometryInputCollectionNode::Leaf { targets } => {
             GeometryCollectionLengthLookup::Present(targets.len() as f64)
@@ -512,6 +517,7 @@ fn geometry_collection_length_for_node(
             source_order,
             arms,
             scalar_binder_id,
+            ..
         } => {
             let evaluation =
                 evaluate_document_typed_expression(scrutinee, resolver, state, Some(*source_order));

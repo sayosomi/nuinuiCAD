@@ -125,7 +125,7 @@ import type { GenericArrayValueSemantic, GeometryArraySemanticAnalysis } from ".
 import { immutableCarryCollectionValueId } from "./immutableCarryIdentity";
 import { scanScalarSourceLiteral } from "./literalScanner";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import { optionalMatchBinderId, optionalMatchProjectionBinderId } from "./optionalMatchBinder";
+import { optionalMatchBinderId, optionalMatchProjectionBinderId, isOptionalMatchBinderId } from "./optionalMatchBinder";
 import { eagerDirectPathDistanceRecipeDependencies, geometryPropertiesIn } from "./typedDependencyGraph";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
 import { resolveSourceLexicalPath, sourceDeclaredValueTypeForDeclaration, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
@@ -4227,7 +4227,7 @@ export const compileModuleScalarRuntime = ({
       if (sourceBindingId.startsWith("module-binding:")) return valueId;
       return `${immutableCarryCollectionValueId(moduleCarryBindingIdFor(context.path, sourceBindingId))}${suffix}`;
     }
-    if (/^optional-match-binder:\d+:\d+:\d+$/.test(valueId)) {
+    if (isOptionalMatchBinderId(valueId)) {
       return context ? moduleCollectionBinderIdFor(context.path, valueId) : valueId;
     }
     const recordValueIdentity = recordValueCollectionIdentityFor(valueId);
@@ -6300,7 +6300,8 @@ export const compileModuleScalarRuntime = ({
     const geometryCardinalityValue = (
       value: import("../dsl/geometryArraySemantics").GeometryArraySemanticValue<import("../dsl/geometryArraySemanticAnalysis").GeometryArraySourceTarget>,
       context: InstanceContext | null,
-      statementIndex: number
+      statementIndex: number,
+      captures:ReadonlyMap<BindingId,BindingId>=new Map()
     ): import("../dsl/geometryArraySemantics").DslArraySemanticValue<import("../dsl/geometryArraySemanticAnalysis").GenericArraySourceTarget> => {
       const valueType = { kind: "array" as const, elementType: { kind: value.type.elementType } };
       if (value.kind === "literal") return { kind: "literal", valueType, members: value.members.map(member => ({ ...member, elementType: valueType.elementType })) };
@@ -6314,18 +6315,22 @@ export const compileModuleScalarRuntime = ({
           if (!moduleCollectionValues.some(entry => entry.valueId === valueId)) {
             moduleCollectionValues.push({
               kind: "range", valueId,
-              min: lowerCollectionScalar(bounds.min, context ?? undefined),
-              max: lowerCollectionScalar(bounds.max, context ?? undefined),
-              step: lowerCollectionScalar(bounds.step, context ?? undefined),
+              min: lowerCollectionScalar(bounds.min, context ?? undefined,captures),
+              max: lowerCollectionScalar(bounds.max, context ?? undefined,captures),
+              step: lowerCollectionScalar(bounds.step, context ?? undefined,captures),
               sourceOrder: executionPositionForValue(context?.path ?? [], statementIndex)
             });
           }
         }
         return { kind: "alias", valueType, targetValueId: sourceValueId, sourceSpan: value.sourceSpan };
       }
-      if (value.kind === "if") return { ...value, valueType, thenValue: geometryCardinalityValue(value.thenValue, context, statementIndex), elseValue: geometryCardinalityValue(value.elseValue, context, statementIndex) };
-      if (value.kind === "match") return { ...value, valueType, arms: value.arms.map(arm => ({ ...arm, value: geometryCardinalityValue(arm.value, context, statementIndex) })) };
-      if (value.kind === "coalesce") return { ...value, valueType, left: geometryCardinalityValue(value.left, context, statementIndex), right: geometryCardinalityValue(value.right, context, statementIndex) };
+      if (value.kind === "if") return { ...value, valueType, thenValue: geometryCardinalityValue(value.thenValue, context, statementIndex,captures), elseValue: geometryCardinalityValue(value.elseValue, context, statementIndex,captures) };
+      if (value.kind === "match") return { ...value, valueType, arms: value.arms.map(arm => {
+        const id=arm.binderId;
+        const armCaptures=id?new Map([...captures,[id,context?moduleCollectionBinderIdFor(context.path,id):id]]):captures;
+        return {...arm,value:geometryCardinalityValue(arm.value,context,statementIndex,armCaptures)};
+      }) };
+      if (value.kind === "coalesce") return { ...value, valueType, left: geometryCardinalityValue(value.left, context, statementIndex,captures), right: geometryCardinalityValue(value.right, context, statementIndex,captures) };
       return { ...value, valueType };
     };
     const registeredGeometryCardinalityIds = new Set(moduleCollectionValues.map(value => value.valueId));
@@ -8281,6 +8286,7 @@ export const compileModuleScalarRuntime = ({
   const moduleCollectionValues = buildModuleCollectionValues();
 
   const lazyGeometryValuePrograms = new Map<string, GeometryValueProgramNode>();
+  const authoredMapSourceIds=new Map<string,string>();
   function lowerCollectionScalar(
     expression: ModuleScalarExpressionSemantic,
     context: InstanceContext | undefined,
@@ -8333,6 +8339,7 @@ export const compileModuleScalarRuntime = ({
         : null;
     }
     if (node.kind === "geometryValueMap") {
+      if(node.authoredSourceStatementId)authoredMapSourceIds.set(geometryValueOccurrenceKey({sourceStatementId:node.sourceStatementId,instancePath:node.instancePath}),node.authoredSourceStatementId);
       const context = node.instancePath.length > 0
         ? contextsByKey.get(pathKey(node.instancePath))
         : undefined;
@@ -8403,6 +8410,7 @@ export const compileModuleScalarRuntime = ({
     return arms.every((arm) => arm !== null)
       ? {
           kind: "match",
+          matchValueId: `${collectionValueIdFor(node.sourceStatementId, sourceContext ?? null)}${node.branchPath}`,
           scrutinee: remapTypedExpressionCollectionValueIds(
             optionalCollectionMatchPresenceProjection(lowerScrutinee),
             (id) => collectionValueIdFor(id, sourceContext ?? null)
@@ -9582,7 +9590,7 @@ export const compileModuleScalarRuntime = ({
       sourceExecutionPosition: executionPosition,
       executionPosition,
       construction,
-      ...(collectionCaptures.length ? {lazy:true as const} : {})
+      ...(collectionCaptures.length || value.inlineCollectionConditionalMember ? {lazy:true as const} : {})
     });
     return construction;
   };
@@ -9842,6 +9850,7 @@ export const compileModuleScalarRuntime = ({
       };
     }
     const replaceCollectionNode = (node: GeometryInputCollectionNode): GeometryInputCollectionNode => {
+      if (node.kind === "capturedMatch") throw new Error("Runtime collection scope cannot be emitted by compiler");
       if (node.kind === "none") return node;
       if (node.kind === "carryReference") return node;
       if (node.kind === "leaf") return { kind: "leaf", targets: node.targets.map(replaceLazyGeometryMapPrograms) as Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" }>[] };
@@ -10778,7 +10787,8 @@ export const compileModuleScalarRuntime = ({
       const context=contextsByKey.get(pathKey(node.instancePath));
       const definitionDocument=moduleRuntimeContext?.documentFor(context?.definitionDocumentId);
       const sourceIds=definitionDocument?.statementIdByStatementIndex??stableStatementIdByIndex;
-      const index=sourceIndexFor(sourceIds,node.sourceStatementId);
+      const authoredId=authoredMapSourceIds.get(geometryValueOccurrenceKey({sourceStatementId:node.sourceStatementId,instancePath:node.instancePath}))??node.sourceStatementId;
+      const index=sourceIndexFor(sourceIds,authoredId);
       const frameOwnerIds=index===undefined?[]:geometryFrameOwnersFor(index,node.instancePath)?.ownerChain
         .filter(owner=>owner.kind==="forGroup").map(owner=>owner.ownerStatementId)??[];
       return {...node,...(node.source.kind==="node"?{source:{...node.source,node:attachCollectionFrameOwners(node.source.node)}}:{}),

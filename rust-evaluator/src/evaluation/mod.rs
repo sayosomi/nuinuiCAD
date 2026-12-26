@@ -47,6 +47,7 @@ mod for_group_generic_runtime_tests;
 #[cfg(test)]
 mod for_group_tests;
 mod generated_legacy_range_inspection;
+mod geometry_collection_authority;
 mod geometry_value_kernels;
 mod geometry_value_runtime;
 #[cfg(test)]
@@ -1138,6 +1139,21 @@ fn evaluate_document_with_schedule_capture(
     )?;
     let geometry_input_targets =
         decode_geometry_input_targets(input.geometry_input_targets.as_ref())?;
+    geometry_collection_authority::validate_geometry_collection_match_authority(
+        &geometry_collection_nodes,
+        &geometry_input_targets,
+        &geometry_value_program,
+        binding_versions.as_ref(),
+        binding_versions
+            .as_ref()
+            .map(|p| p.collection_values.as_slice())
+            .or_else(|| {
+                scalar_program
+                    .as_ref()
+                    .map(|p| p.collection_values.as_slice())
+            })
+            .unwrap_or(&[]),
+    )?;
     let module_parameter_occurrence_targets = decode_module_parameter_occurrence_targets(&input)?;
     let conditional_dependency_graph = decode_conditional_dependency_graph(
         input

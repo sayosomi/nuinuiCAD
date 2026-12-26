@@ -2536,6 +2536,14 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
                 return value.clone();
             }
         }
+        if let Some(value) = self
+            .state
+            .geometry_match_scalar_bindings
+            .borrow()
+            .get(binding_id)
+        {
+            return value.clone();
+        }
         self.resolver.resolve(binding_id, self.state)
     }
     fn lookup_geometry_property(

@@ -2183,6 +2183,7 @@ fn capture_geometry_collection_node(
     resolver: &dyn ScalarDocumentBindingResolver,
 ) -> Option<GeometryInputCollectionNode> {
     match node {
+        GeometryInputCollectionNode::CapturedMatch { .. } => clone_geometry_collection_node(node),
         GeometryInputCollectionNode::Leaf { targets } => Some(GeometryInputCollectionNode::Leaf {
             targets: targets
                 .iter()
@@ -2355,6 +2356,7 @@ fn capture_geometry_collection_node(
             source_order,
             arms,
             scalar_binder_id,
+            ..
         } => {
             let (label, bindings) =
                 crate::evaluation::line_geometry_input::geometry_collection_match_selection(
@@ -2368,20 +2370,29 @@ fn capture_geometry_collection_node(
                 )
                 .ok()?;
             let (_, branch) = arms.iter().find(|(candidate, _)| candidate == &label)?;
-            crate::evaluation::scalar_expression_runtime::with_collection_lexical_bindings(
-                state,
-                &bindings,
-                || {
-                    capture_geometry_collection_node(
-                        branch,
-                        nodes,
-                        runtime_generation,
-                        seen_value_ids,
-                        state,
-                        resolver,
-                    )
-                },
-            )
+            let captured =
+                crate::evaluation::scalar_expression_runtime::with_collection_lexical_bindings(
+                    state,
+                    &bindings,
+                    || {
+                        capture_geometry_collection_node(
+                            branch,
+                            nodes,
+                            runtime_generation,
+                            seen_value_ids,
+                            state,
+                            resolver,
+                        )
+                    },
+                )?;
+            Some(if bindings.is_empty() {
+                captured
+            } else {
+                GeometryInputCollectionNode::CapturedMatch {
+                    bindings,
+                    branch: Box::new(captured),
+                }
+            })
         }
         GeometryInputCollectionNode::Coalesce {
             left_branch,
@@ -2416,6 +2427,12 @@ fn clone_geometry_collection_node(
     node: &GeometryInputCollectionNode,
 ) -> Option<GeometryInputCollectionNode> {
     match node {
+        GeometryInputCollectionNode::CapturedMatch { bindings, branch } => {
+            Some(GeometryInputCollectionNode::CapturedMatch {
+                bindings: bindings.clone(),
+                branch: Box::new(clone_geometry_collection_node(branch)?),
+            })
+        }
         GeometryInputCollectionNode::None => Some(GeometryInputCollectionNode::None),
         GeometryInputCollectionNode::Leaf { targets } => Some(GeometryInputCollectionNode::Leaf {
             targets: targets
@@ -2835,6 +2852,13 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
                 self.environment
                     .read(binding_id)
                     .map(scalar_evaluation_for_loop_read)
+            })
+            .or_else(|| {
+                self.state
+                    .geometry_match_scalar_bindings
+                    .borrow()
+                    .get(binding_id)
+                    .cloned()
             })
             .unwrap_or_else(|| self.resolver.resolve(binding_id, self.state))
     }

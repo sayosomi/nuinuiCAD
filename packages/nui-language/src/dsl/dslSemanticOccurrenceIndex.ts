@@ -2170,8 +2170,8 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const addCollectionSource = (sourceSpan: DslSpan, targetValueId: string) => {
       if (!readValueMatchSite(targetValueId,sourceSpan)) addResolvedCollectionSource(compiled,add,statementIndex,sourceSpan,targetValueId);
     };
-    if (value.kind === "map" && "type" in value && value.rangeBounds) {
-      for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
+    if (value.kind === "map" && "type" in value && (value.rangeBounds || activeValueMatchSites.size)) {
+      if (value.rangeBounds) for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
       if (value.body) {
         addModuleGeometryValueExpressionOccurrences(value.body,
           reference => addGeometry(statementIndex, reference), addScalar);

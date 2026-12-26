@@ -289,6 +289,7 @@ fn geometry_collection_node_assignable(
             geometry_collection_node_assignable(then_branch, expected)
                 && geometry_collection_node_assignable(else_branch, expected)
         }
+        GeometryInputCollectionNode::CapturedMatch { .. } => false,
         GeometryInputCollectionNode::Match { arms, .. } => arms
             .iter()
             .all(|(_, arm)| geometry_collection_node_assignable(arm, expected)),

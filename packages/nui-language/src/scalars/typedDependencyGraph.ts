@@ -1091,6 +1091,7 @@ const geometryInputTargetsInCollectionNode = (
       for(const path of paths.present)visitMap?.(current,path);
       return paths;
     }
+    if (current.kind === "capturedMatch") throw new Error("Runtime collection scope cannot enter compiler dependency graph");
     if (current.kind === "if") {
       visitController?.(current.condition,guards);
       const selection = current.condition.kind === "booleanLiteral" ? current.condition.value : undefined;

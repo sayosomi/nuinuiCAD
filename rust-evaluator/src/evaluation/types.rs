@@ -39,6 +39,12 @@ pub(crate) enum GeometryInputCollectionNode {
         source_order: f64,
         arms: Vec<(String, GeometryInputCollectionNode)>,
         scalar_binder_id: Option<String>,
+        match_value_id: String,
+    },
+    /// Evaluator-only committed lexical scope. The wire decoder cannot create it.
+    CapturedMatch {
+        bindings: Vec<(String, super::scalars::ScalarEvaluation)>,
+        branch: Box<GeometryInputCollectionNode>,
     },
     Coalesce {
         left_branch: Box<GeometryInputCollectionNode>,

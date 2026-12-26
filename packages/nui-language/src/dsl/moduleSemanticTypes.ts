@@ -976,6 +976,7 @@ export type ModuleGeometryValueSemantic = {
   inlineCollectionCoordinate?: true;
   /** Local scalar match bindings captured by a selected collection member. */
   inlineCollectionCapturedBindings?: readonly string[];
+  inlineCollectionConditionalMember?: true;
   /** A compiler-owned optional expression read by a match, never a drawable. */
   inlineMatchScrutinee?: true;
   inlineMatchCapturedBindings?:readonly string[];

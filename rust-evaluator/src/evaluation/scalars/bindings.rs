@@ -2126,6 +2126,14 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
                 return value.clone();
             }
         }
+        if let Some(value) = self
+            .state
+            .geometry_match_scalar_bindings
+            .borrow()
+            .get(binding_id)
+        {
+            return value.clone();
+        }
         self.state.actual_reads.read("binding", binding_id);
         self.resolver.resolve(binding_id, self.state)
     }

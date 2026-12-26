@@ -659,6 +659,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     const expression = offsetExpression(parsed.expression, initializerSpan.start);
 
     const resolved = resolveGeometryArrayExpression<GeometryArraySourceTarget>({
+      bindingOwnerId: statementId,
       expectedType: type,
       expectedValueType: semantic.declaredValueType,
       expression,
@@ -1170,9 +1171,9 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         }
         return { kind: "resolved", targetValueId: target.statementId, type: target.type, valueType: target.declaredValueType };
       },
-      resolveValueFor: (valueFor) => {
+      resolveValueFor: (valueFor,branchPath) => {
         if (valueFor.rangeSource) {
-          const binderId = `geometry-value-for-binder:${semantic.statementId}`;
+          const binderId = `geometry-value-for-binder:${semantic.statementId}${branchPath.length?":nested:"+encodeIdentityTuple(branchPath):""}`;
           return { kind: "resolved", value: {
             kind: "map",
             type: semantic.type,
@@ -1252,7 +1253,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           ...(lookup?.kind === "resolved" && lookup.declaration.kind === "carry" ? { sourceIsImmutableCarry: true } : {}),
           sourceElementType: sourceType.elementType,
           resultElementType: type.elementType,
-          binderId: `geometry-value-for-binder:${semantic.statementId}`,
+          binderId: `geometry-value-for-binder:${semantic.statementId}${branchPath.length?":nested:"+encodeIdentityTuple(branchPath):""}`,
           binder: valueFor.binder,
           binderSpan: valueFor.binderSpan,
           sourceSpan: valueFor.sourceSpan,
@@ -1407,6 +1408,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
   const resolveTypedArrayLiteralAt: GeometryArraySemanticAnalysis["resolveTypedArrayLiteralAt"] = ({
     statementIndex, statementId, expectedType, expectedValueType, literal, expressionOffset, allowPointCoordinates
   }) => resolveDslArrayExpression<GenericArraySourceTarget>({
+    bindingOwnerId: statementId,
     expectedType,
     expectedValueType,
     expression: offsetExpression(literal, expressionOffset),
@@ -1583,6 +1585,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         return { kind: "resolved", targetValueId: target.statementId, valueType: target.declaredValueType };
       };
     return resolveDslArrayExpression<GenericArraySourceTarget>({
+      bindingOwnerId: statementId,
       expectedType: enrichedExpectedType,
       expectedValueType: isDslOptionalValueType(expectedValueType)
         ? { kind: "optional", valueType: enrichedExpectedType } : enrichedExpectedType,

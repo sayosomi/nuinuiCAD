@@ -807,3 +807,13 @@ it.each(["inner","outer"] as const)("#3160 registered saved Module collection co
   const edits=selected==="inner"?inner:outer;
   await rename(texts,edits,edits,undefined,{requestedName:selected==="inner"?"Selected":"Outside",selected:edits});
 },30000);
+
+it.each(["root","module","example"] as const)("#3160 registered map inside match retains both binder occurrences (%s)",async scope=>{
+  const body=["const N:number=90","const Selector:number?=7","const P:point[]=[(2,1)]",
+    "const L:point[]=match Selector {none=>[(N+5,2)] some N=>for p in P {coordinate(x:p#x+N,y:N)}}",
+    "point Marker=coordinate(x:L[0]#x,y:2)"];
+  const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()","instance Two=Pattern()"]:[])])].join("\n");
+  const texts={"root.nui":root,"lib.nui":library};
+  const inner=[occurrence("root.nui",root,"some N","N","Selected"),occurrence("root.nui",root,"p#x+N","N","Selected"),occurrence("root.nui",root,"y:N","N","Selected")];
+  await rename(texts,inner,inner,undefined,{requestedName:"Selected",selected:inner,undoRedo:true});
+},30000);

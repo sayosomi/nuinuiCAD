@@ -100,10 +100,14 @@ pub(crate) use mutation::{
     DependencyBindingSchedule, ForGroupExecutionStatement, GeometryValueReleaseContext,
     ScalarMutationResolver,
 };
-pub(crate) use mutation_payload::{validate_binding_versions_payload, ValidatedBindingVersions};
+pub(crate) use mutation_payload::{
+    validate_binding_versions_payload, ValidatedBindingVersions,
+    ValidatedImmutableGeometryCarryTargetPlan, ValidatedImmutableGeometryCollectionSource,
+};
 pub(crate) use program_payload::{
     validate_scalar_program_for_inspection, validate_scalar_program_payload,
-    ValidatedScalarProgram, ValidatedScalarProgramStatement,
+    ValidatedScalarProgram, ValidatedScalarProgramCollection,
+    ValidatedScalarProgramCollectionValue, ValidatedScalarProgramStatement,
 };
 pub(crate) use property_binding_payload::{
     declared_type as declared_scalar_expression_type, validate_property_bindings_payload,

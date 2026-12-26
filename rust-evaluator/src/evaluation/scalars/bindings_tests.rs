@@ -621,6 +621,7 @@ fn geometry_collection_match_selects_optional_some_and_none_arms() {
             value_id.to_owned(),
             std::sync::Arc::new(GeometryInputCollectionNode::Match {
                 scalar_binder_id: None,
+                match_value_id: "test-match".to_owned(),
                 scrutinee: std::sync::Arc::new(scrutinee),
                 source_order: 1.0,
                 arms: vec![
@@ -686,6 +687,7 @@ fn geometry_collection_optional_match_selects_indexed_some_and_none_members() {
             value_id.to_owned(),
             std::sync::Arc::new(GeometryInputCollectionNode::Match {
                 scalar_binder_id: None,
+                match_value_id: "test-match".to_owned(),
                 scrutinee: std::sync::Arc::new(optional_collection_length(scrutinee)),
                 source_order: 1.0,
                 arms: vec![
