@@ -490,7 +490,7 @@ export const stage34ConstructionReaderRows:readonly MoveReaderRole[]=moveReaderL
   if(namespaceIndexRoles.some(role=>row.id===role))
     dispositions.namespace["inside-to-inside"]=provedConstruction("internal-indexes-namespace","Actual nested namespace qualifier and carried point property used as record and generated geometry indices; identities preserved.");
   if(singleSelfInputIndexRoles.some(role=>row.id===role))
-    dispositions.single["inside-to-inside"]=provedConstruction("single-self-input-index","Actual independent indexed Record/geometry reads of the drawing's own authored input are preserved. The narrower invalid local match binder forms remain independently refused (#2983).");
+    dispositions.single["inside-to-inside"]=provedConstruction("single-self-input-index","Actual independently indexed Record/geometry reads preserve self-input and local match binder identity. Undefined index operands remain independently refused.");
   if(internalMatchScrutineeRoles.some(role=>row.id===role))for(const kind of moveKinds)
     dispositions[kind]["inside-to-inside"]=provedConstruction("internal-match-scrutinee-"+kind,"Optional match scrutinee directly reads the moved drawing's own or carried authored input via sourceName.");
   if(internalExtraNamespaceRoles.some(role=>row.id===role))
