@@ -244,3 +244,45 @@ it("#3055 rooted array candidates preserve member type and whole-array mode",()=
   expect(labels).not.toContain(rejected);
  }
 });
+
+it("#3055 direct Module argument completion uses the exact typed root owner",()=>{
+ const prefix=["nui 1","point Same=coordinate(x:9,y:0)","point B=coordinate(x:0,y:0)","line Rail=segment(start:Same,end:B)","curve Curve=bezier(start:Same,end:B,startLength:2,endLength:2)","module Use(p:point,l:line,n:number) {","}","namespace Inside {","point Same=coordinate(x:1,y:0)","line Rail=segment(start:(1,0),end:(2,0))"].join("\n");
+ for(const [statement,token,selected,unwanted] of [
+  ["instance U=Use(p: ::Sa,l:Rail,n:0)","::Sa","::Same","::Rail"],
+  ["instance U=Use(p:Same,l: ::Ra,n:0)","::Ra","::Rail","::Curve"]
+ ] as const){
+  const raw=prefix+"\n"+statement+"\n}",state=compile(raw),offset=raw.lastIndexOf(token)+token.length;
+  const result=queryDslCompletion({...state,position:offset,stagedAuthoredReferenceRoles:true});
+  const candidate=result?.candidates.find(row=>row.sourceText===selected||row.label===selected);
+  expect(candidate,JSON.stringify(result)).toBeDefined();
+  expect(result?.candidates.map(row=>row.sourceText??row.label)).not.toContain(unwanted);
+  const insertion=dslCompletionInsertionTextFor(candidate!,result!.category,result!.replacementRange,raw);
+  const edited=raw.slice(0,result!.replacementRange.from)+insertion+raw.slice(result!.replacementRange.to);
+  expect(edited).toEqual(raw.replace(token,selected));
+  const completed=compile(edited,8),name=selected.slice(2),definition=prefix.indexOf(" "+name+"=")+1,at=edited.lastIndexOf(selected)+2;
+  expect(completed.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  expect(queryDslDefinition({...completed,position:at+1})?.declarationRange).toEqual({from:definition,to:definition+name.length});
+ }
+ const raw=prefix+"\ninstance U=Use(p:Same,l:Rail,n: ::)\n}",state=compile(raw);
+ const result=queryDslCompletion({...state,position:raw.lastIndexOf("::")+2,stagedAuthoredReferenceRoles:true});
+ expect(result?.candidates.map(row=>row.sourceText??row.label)??[]).not.toContain("::Same");
+});
+
+it.each(["Ra","::Ra","::Rail#st"])("#3055 array endpoint completion inserts canonical authored selector (%s)",token=>{
+ const raw=["nui 1","line Rail=segment(start:(0,0),end:(10,0))","namespace Inner {","line Rail=segment(start:(30,0),end:(40,0))",`const Result:point[]=[${token}]`,"}"].join("\n");
+ const state=compile(raw),offset=raw.lastIndexOf(token)+token.length;
+ const selected=token.startsWith("::")?"::Rail#start":"Rail#start";
+ const result=queryDslCompletion({...state,position:offset,stagedAuthoredReferenceRoles:true});
+ const candidate=result?.candidates.find(row=>row.label===selected||row.sourceText===selected||row.label==="start");
+ expect(candidate,JSON.stringify(result)).toBeDefined();
+ const insertion=dslCompletionInsertionTextFor(candidate!,result!.category,result!.replacementRange,raw);
+ const edited=raw.slice(0,result!.replacementRange.from)+insertion+raw.slice(result!.replacementRange.to);
+ expect(edited).toBe(raw.replace(`[${token}]`,`[${selected}]`));
+ const completed=compile(edited,8),definition=selected.startsWith("::")?raw.indexOf("line Rail")+5:raw.lastIndexOf("line Rail")+5;
+ expect(completed.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ // This existing endpoint-array role is not currently a Source F12 target;
+ // verify the checked array member instead, including exact endpoint selector.
+ const sourceIndex=completed.compiled.statements.findIndex(row=>row.namePhysicalSpan?.segments[0]?.from===definition);
+ const memberValue=completed.compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find(row=>row.name==="Result")?.value;
+ expect(memberValue).toMatchObject({kind:"literal",members:[{target:{kind:"geometry",statementIndex:sourceIndex,pointKey:"start"}}]});
+});

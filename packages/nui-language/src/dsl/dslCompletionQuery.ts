@@ -1999,8 +1999,14 @@ const queryCandidates = (
   if (context.kind === "geometryArrayValue") {
     if (input.lineText.slice(context.from, input.localPosition).trimStart().startsWith("@")) return [];
     const moduleCandidates = moduleCandidatesAt(context, input, position, semantic, compiled, exact, statementIndex, recovery);
+    const authored=compiled?.stagedRootScalarReferenceRoles??(compiled?.moduleSemanticAnalysis??compiled?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+    const geometryCandidates=authored&&context.mode==="member"&&context.expectedType.elementType==="point"
+      ? moduleCandidates.map(candidate=>{
+        const label=candidate.label.replace(/\.(start|end)$/, "#$1");
+        return label===candidate.label?candidate:{...candidate,label,sourceText:label};
+      }):moduleCandidates;
     const binderCandidate = geometryValueForBinderCandidate(compiled, position, statementIndex);
-    return binderCandidate ? [...moduleCandidates, binderCandidate] : moduleCandidates;
+    return binderCandidate ? [...geometryCandidates, binderCandidate] : geometryCandidates;
   }
   if (context.kind === "elementParameter") {
     if (!compiled || !exact) return [];
@@ -2441,6 +2447,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const statementIndex = strictStatementIndex >= 0
     ? strictStatementIndex
     : statementIndexForAuthoring(compiled, authoring ?? undefined, exact);
+  let moduleArgumentGeometryInterface: "point"|"line"|"path"|null = null;
   if (compiled && exact && (context.kind === "moduleArgumentValue" || context.kind === "moduleQualifiedMember") &&
       context.argumentIndex !== undefined) {
     const { lineText, localPosition } = input;
@@ -2452,7 +2459,9 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       const argument = scanCallArgs(lineText, { start: open + 1, end }).args[context.argumentIndex];
       if (argument?.key) {
         const parameters = currentModuleDefinitionParametersAt(compiled, input, statementIndex, exact);
-        if (parameters?.find(parameter => parameter.name === argument.key)?.type?.kind === "point") {
+        const parameterKind=parameters?.find(parameter => parameter.name === argument.key)?.type?.kind;
+        if(parameterKind==="point"||parameterKind==="line"||parameterKind==="path")moduleArgumentGeometryInterface=parameterKind;
+        if (parameterKind === "point") {
           context = pointOffsetNumericCompletionAt(lineText, localPosition, argument.valueSpan) ?? context;
         }
       }
@@ -2539,11 +2548,14 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     const geometryKindForInterface=(type:"point"|"line"|"path"):DslGeometryReferenceKind=>type==="line"?"strictLine":type;
     const geometryKind=context.kind==="parameter"?dslGeometryReferenceKindForParameter(context.parameter)
       :context.kind==="geometryValueInitializer"?geometryKindForInterface(context.declaredType)
-      :context.kind==="geometryArrayValue"&&context.mode==="member"?geometryKindForInterface(context.expectedType.elementType):null;
-    const rooted:DslCompletionCandidate[]=geometryKind?sourceGeometryDeclarations(compiled,statementIndex,geometryKind,true).map(candidate=>{
-      const text=stagedAuthoredReferenceRoles&&geometryKind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
+      :context.kind==="geometryArrayValue"&&context.mode==="member"?geometryKindForInterface(context.expectedType.elementType)
+      :context.kind==="moduleArgumentValue"&&moduleArgumentGeometryInterface?geometryKindForInterface(moduleArgumentGeometryInterface):null;
+    const geometryKinds:DslGeometryReferenceKind[]=geometryKind?[geometryKind]:[];
+    if(context.kind==="geometryArrayValue"&&context.mode==="member"&&context.expectedType.elementType==="point")geometryKinds.push("lineEndpointReference");
+    const rooted:DslCompletionCandidate[]=geometryKinds.flatMap(kind=>sourceGeometryDeclarations(compiled,statementIndex,kind,true).map(candidate=>{
+      const text=stagedAuthoredReferenceRoles&&kind==="lineEndpointReference"?candidate.label.replace(/\.(start|end)$/,"#$1"):candidate.label;
       return {...candidate,label:text,sourceText:text};
-    }):[];
+    }));
     for(const candidate of candidates){
       if(!root||!candidate.identity)continue;
       const sourceText=candidate.sourceText??candidate.label;
