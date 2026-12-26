@@ -69,7 +69,7 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import {
   buildMultiDocumentSemanticOccurrenceIndex,
-  analyzeMultiDocumentLintDiagnostics,
+  provenUnusedMultiDocumentImports,
   isMultiDocumentPublicIdentity,
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
@@ -3960,18 +3960,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     // proof: some nominal types and constructors retain Core-local identities.
     // Use the existing exact authored import-usage analysis to prove fallback
     // is safe, not the absence of cross-document navigation occurrences.
-    const unused = analyzeMultiDocumentLintDiagnostics({ graph, occurrenceIndex: index });
     const requiresGraph = rootNode.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance") ||
       index.occurrences.some(occurrence =>
         occurrence.kind === "reference" &&
         occurrence.location.source.documentId === documentId &&
         occurrence.identity.documentId !== documentId
-      ) || rootNode.artifact.imports.some(directive => !unused.some(diagnostic =>
-        diagnostic.code === "unused-import" &&
-        diagnostic.location.source.documentId === documentId &&
-        diagnostic.location.range.from === directive.aliasLocation.range.from &&
-        diagnostic.location.range.to === directive.aliasLocation.range.to
-      ));
+      ) || (() => {
+        const unused = new Set(provenUnusedMultiDocumentImports({ graph, occurrenceIndex: index }));
+        return rootNode.artifact.imports.some(directive => !unused.has(directive));
+      })();
     this.renameGraphRequirements.set(index, requiresGraph);
     return requiresGraph;
   }
