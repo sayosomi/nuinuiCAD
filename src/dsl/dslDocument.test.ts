@@ -1352,8 +1352,7 @@ it.each([[["if(true) {"]],[["if(true) { // comment"]],[["if (true) { /* comment 
 });
 
 
-it.each(["if(true) {","point Fake=coordinate(x:1,y:2)","layer Fake","} // still literal"])
-("#2924 quarantines declaration-shaped forbidden literal lines %s",body=>{
+it.each(["if(true) {","point Fake=coordinate(x:1,y:2)","layer Fake","} // still literal"])("#2924 quarantines declaration-shaped forbidden literal lines %s",body=>{
   const source=["nui 1",'text T=label(text:"${'," 3","}",body,'tail",anchor:(0,0),size:3)',"point Later=coordinate(x:1,y:2)"].join("\n");
   const compiled=compileDslDocument(source);
   expect(compiled.diagnostics.map(row=>row.code)).toContain("physical-newline-in-string");
