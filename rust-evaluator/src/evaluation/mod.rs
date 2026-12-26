@@ -4176,6 +4176,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         computed_geometry_values: HashMap::new(),
         explicit_none_geometry_values: Default::default(),
         geometry_input_targets,
+        geometry_frame_map_sources: None,
         geometry_collection_nodes: geometry_collection_nodes
             .into_iter()
             .map(|(value_id, node)| (value_id, std::sync::Arc::new(node)))

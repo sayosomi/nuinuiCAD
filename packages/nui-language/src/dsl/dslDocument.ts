@@ -4549,10 +4549,11 @@ const compileDslDocumentCore = (
     statement.kind === "modifierProperty" && modifierStylePaintRead(statement.property.key, statement.property.value) !== null);
   // A whole geometry range may be consumed without any indexed reference,
   // other Module declaration, or scalar statement to activate this route.
-  const hasGeometryRangeMap = sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.some(
-    entry => entry.value?.kind === "map" && entry.value.rangeSource !== undefined
+  const hasDeferredGeometryMap = sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.some(
+    entry => entry.value?.kind === "map" && (entry.value.rangeSource !== undefined ||
+      isLoopLocalGeometryValue({sourceStatementIndex:entry.statementIndex},parsed.statements))
   );
-  const moduleSemanticCompilation = hasGeometryRangeMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  const moduleSemanticCompilation = hasDeferredGeometryMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -4777,7 +4778,7 @@ const compileDslDocumentCore = (
       hasRootGeometryRuntimeOccurrences ||
       hasRootElementModuleGeometryPropertyOccurrences ||
       hasRootCollectionLengthOccurrences ||
-      hasRootCollectionIndexOccurrences ||
+      hasRootCollectionIndexOccurrences || hasDeferredGeometryMap ||
       hasRootOptionalMemberOccurrences ||
       moduleSemanticCompilation.rootRecordValuesByStatementId.size > 0 ||
       hasCollectionControlFlowStatements ||
@@ -6030,7 +6031,7 @@ const compileDslDocumentCore = (
       (entry) => entry.binding.typedExpression !== undefined
     );
     const hasModuleTypedConditionalGroupConditions = moduleScalarCompilation.materializedConditionalGroupConditions.length > 0;
-    if (documentScalarAnalysis || hasGeometryRangeMap || hasModuleScalarBindings || hasModuleTypedNumericBindings || hasModuleTypedConditionalGroupConditions) {
+    if (documentScalarAnalysis || hasDeferredGeometryMap || hasModuleScalarBindings || hasModuleTypedNumericBindings || hasModuleTypedConditionalGroupConditions) {
       scalarAnalysis = documentScalarAnalysis
         ? { ...documentScalarAnalysis, bindingAnalysis: moduleScalarCompilation.bindingAnalysis }
         : {

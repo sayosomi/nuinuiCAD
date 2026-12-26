@@ -10517,6 +10517,41 @@ export const compileModuleScalarRuntime = ({
     if (owner !== undefined && !moduleBindingOwnerById.has(binding.id)) moduleBindingOwnerById.set(binding.id, owner);
   }
 
+  const geometryFrameOwnersFor = (sourceStatementIndex:number, instancePath:readonly string[]) => {
+    const context=contextsByKey.get(pathKey(instancePath));
+    const declarationDocument=moduleRuntimeContext?.documentFor(context?.definitionDocumentId);
+    const scopeIndex=declarationDocument?.sourceLexicalNamespace.scopeIndex??sourceScopeIndex;
+    const sourceScopeId=scopeIndex?.scopeOfStatement.get(sourceStatementIndex);
+    return sourceScopeId
+      ? context ? controlForContextScope(context,sourceScopeId) : sourceControls.get(sourceScopeId)
+      : undefined;
+  };
+  const indicesBySourceIds = new Map<ReadonlyMap<number, string>, ReadonlyMap<string, number>>();
+  const sourceIndexFor = (sourceIds: ReadonlyMap<number, string>, id: string) => {
+    let index = indicesBySourceIds.get(sourceIds);
+    if (!index) {
+      index = new Map([...sourceIds].map(([statementIndex, statementId]) => [statementId, statementIndex]));
+      indicesBySourceIds.set(sourceIds, index);
+    }
+    return index.get(id);
+  };
+  const attachCollectionFrameOwners = (node:GeometryInputCollectionNode):GeometryInputCollectionNode => {
+    if(node.kind==="geometryValueMap"){
+      const context=contextsByKey.get(pathKey(node.instancePath));
+      const definitionDocument=moduleRuntimeContext?.documentFor(context?.definitionDocumentId);
+      const sourceIds=definitionDocument?.statementIdByStatementIndex??stableStatementIdByIndex;
+      const index=sourceIndexFor(sourceIds,node.sourceStatementId);
+      const frameOwnerIds=index===undefined?[]:geometryFrameOwnersFor(index,node.instancePath)?.ownerChain
+        .filter(owner=>owner.kind==="forGroup").map(owner=>owner.ownerStatementId)??[];
+      return {...node,...(node.source.kind==="node"?{source:{...node.source,node:attachCollectionFrameOwners(node.source.node)}}:{}),
+        ...(frameOwnerIds.length?{frameOwnerIds}:{})};
+    }
+    if(node.kind==="if")return {...node,thenBranch:attachCollectionFrameOwners(node.thenBranch),elseBranch:attachCollectionFrameOwners(node.elseBranch)};
+    if(node.kind==="match")return {...node,arms:node.arms.map(arm=>({...arm,value:attachCollectionFrameOwners(arm.value)}))};
+    if(node.kind==="coalesce")return {...node,leftBranch:attachCollectionFrameOwners(node.leftBranch),rightBranch:attachCollectionFrameOwners(node.rightBranch)};
+    return node;
+  };
+  for(const [id,node] of geometryCollectionNodesByValueId)geometryCollectionNodesByValueId.set(id,attachCollectionFrameOwners(node));
   return {
     diagnostics,
     bindingAnalysis: combinedAnalysis,
@@ -10543,11 +10578,7 @@ export const compileModuleScalarRuntime = ({
     geometryValueProgram: geometryValueProgram.map(entry => {
       let context = contextsByKey.get(pathKey(entry.occurrence.instancePath));
       const declarationStatements = moduleRuntimeContext?.documentFor(context?.definitionDocumentId)?.statements ?? statements;
-      const definitionScopeIndex = moduleRuntimeContext?.documentFor(context?.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
-      const sourceScopeId = definitionScopeIndex?.scopeOfStatement.get(entry.sourceStatementIndex);
-      const control = sourceScopeId
-        ? context ? controlForContextScope(context, sourceScopeId) : sourceControls.get(sourceScopeId)
-        : undefined;
+      const control=geometryFrameOwnersFor(entry.sourceStatementIndex,entry.occurrence.instancePath);
       const frameOwnerIds = control?.ownerChain.filter(owner => owner.kind === "forGroup").map(owner => owner.ownerStatementId) ?? [];
       // A conditional scope's immutable geometry values must only be
       // demanded by active consumers. This applies to aliases and authored

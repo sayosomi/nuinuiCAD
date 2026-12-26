@@ -562,6 +562,11 @@ impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
         state: &EvaluationState,
         seen: &mut HashSet<String>,
     ) -> Option<f64> {
+        if let Some(node) = state.geometry_collection_nodes.get(collection_value_id) {
+            return super::scalar_expression_runtime::lookup_geometry_collection_node_length(
+                node, self, state,
+            );
+        }
         self.base
             .resolve_collection_length(collection_value_id, state, seen)
     }
@@ -572,6 +577,15 @@ impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
         state: &EvaluationState,
         seen: &mut HashSet<String>,
     ) -> Result<Option<f64>, ScalarEvaluation> {
+        if let Some(node) = state.geometry_collection_nodes.get(collection_value_id) {
+            return super::scalar_expression_runtime::lookup_geometry_collection_node_length_result(node,self,state)
+                .map_err(|issue_code| ScalarEvaluation::Error {
+                    r#type:ScalarType::Number,
+                    issue_code,
+                    binding_id:None,
+                context:None,
+                });
+        }
         self.base
             .resolve_collection_length_evaluation(collection_value_id, state, seen)
     }
@@ -1072,6 +1086,7 @@ mod tests {
             transformation_dependency_plans: None,
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            geometry_frame_map_sources: None,
             optional_geometry_iteration_sources: Default::default(),
             explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_value_binders: HashMap::new(),

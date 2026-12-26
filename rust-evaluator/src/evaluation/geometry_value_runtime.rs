@@ -2371,7 +2371,7 @@ pub(crate) fn refresh_lazy_geometry_frame(
 ) {
     // Compiler-projected control owners identify frame templates.
     // Refresh the existing canonical slots; root values stay cached.
-    let occurrences = state
+    let mut occurrences = state
         .lazy_geometry_value_programs
         .iter()
         .filter_map(|(occurrence, entry)| {
@@ -2382,7 +2382,97 @@ pub(crate) fn refresh_lazy_geometry_frame(
                 .then_some(occurrence.clone())
         })
         .collect::<Vec<_>>();
-    for occurrence in occurrences {
+    // The same owner boundary retires ordinary map members. Captured carry
+    // generations are immutable snapshots and must survive this refresh.
+    fn collect_sources(
+        node: &super::types::GeometryInputCollectionNode,
+        sources: &mut super::types::GeometryFrameMapSources,
+    ) {
+        use super::types::{
+            GeometryInputCollectionNode as Node, GeometryInputCollectionSource as Source,
+        };
+        match node {
+            Node::GeometryValueMap {
+                source,
+                source_statement_id,
+                instance_path,
+                frame_owner_ids,
+                ..
+            } => {
+                for owner in frame_owner_ids {
+                    sources
+                        .entry(owner.clone())
+                        .or_default()
+                        .entry(source_statement_id.clone())
+                        .or_default()
+                        .insert(instance_path.clone());
+                }
+                if let Source::Node(inner) = source {
+                    collect_sources(inner, sources);
+                }
+            }
+            Node::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                collect_sources(then_branch, sources);
+                collect_sources(else_branch, sources);
+            }
+            Node::Match { arms, .. } => {
+                for (_, arm) in arms {
+                    collect_sources(arm, sources);
+                }
+            }
+            Node::Coalesce {
+                left_branch,
+                right_branch,
+            } => {
+                collect_sources(left_branch, sources);
+                collect_sources(right_branch, sources);
+            }
+            _ => {}
+        }
+    }
+    // The compiler's authored frame ownership does not change during
+    // evaluation; carry snapshots have distinct generations and never need
+    // to expand this index. Build it once, not once per iteration.
+    let all_sources = state.geometry_frame_map_sources.get_or_insert_with(|| {
+        let mut sources = super::types::GeometryFrameMapSources::new();
+        for node in state.geometry_collection_nodes.values() {
+            collect_sources(node, &mut sources);
+        }
+        sources
+    });
+    if let Some(sources) = all_sources.get(owner_id) {
+        let owns = |occurrence: &crate::evaluation::types::GeometryValueOccurrence| {
+            occurrence.mapped_member_index.is_some()
+                && occurrence.runtime_generation.is_none()
+                && sources
+                    .get(&occurrence.source_statement_id)
+                    .is_some_and(|paths| paths.contains(&occurrence.instance_path))
+        };
+        occurrences.extend(
+            state
+                .computed_geometry_values
+                .keys()
+                .filter(|occurrence| owns(occurrence))
+                .cloned(),
+        );
+        occurrences.extend(
+            state
+                .geometry_value_errors
+                .iter()
+                .map(|error| &error.occurrence)
+                .filter(|occurrence| owns(occurrence))
+                .cloned(),
+        );
+    }
+    let mut unique = std::collections::HashSet::new();
+    for occurrence in occurrences
+        .into_iter()
+        .filter(|occurrence| unique.insert(occurrence.clone()))
+    {
         if let Some(journal) = state.schedule_journal.as_mut() {
             let ty = state
                 .lazy_geometry_value_programs

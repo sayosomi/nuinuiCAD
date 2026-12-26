@@ -335,6 +335,7 @@ fn resolve_geometry_collection_endpoint_node_member(
             program,
             execution_position,
             runtime_generation,
+            ..
         } => {
             let source_node = match source {
                 super::types::GeometryInputCollectionSource::Scalar {
@@ -592,6 +593,7 @@ fn resolve_geometry_collection_node_member(
             program,
             execution_position,
             runtime_generation,
+            ..
         } => {
             let mut source_target = if let super::types::GeometryInputCollectionSource::Scalar {
                 value_id,
@@ -999,6 +1001,7 @@ pub(crate) fn decode_collection_node(
                     "program",
                     "executionPosition",
                     "runtimeGeneration",
+                    "frameOwnerIds",
                 ],
                 context,
             )?;
@@ -1048,6 +1051,30 @@ pub(crate) fn decode_collection_node(
                         .map_err(|_| invalid(format!("{context}.runtimeGeneration is too large")))
                 })
                 .transpose()?;
+            let frame_owner_ids = object
+                .get("frameOwnerIds")
+                .map(|owners| {
+                    owners
+                        .as_array()
+                        .ok_or_else(|| {
+                            invalid(format!("{context}.frameOwnerIds must be an array"))
+                        })?
+                        .iter()
+                        .map(|owner| {
+                            owner
+                                .as_str()
+                                .filter(|id| !id.is_empty())
+                                .map(ToOwned::to_owned)
+                                .ok_or_else(|| {
+                                    invalid(format!(
+                                        "{context}.frameOwnerIds must contain non-empty strings"
+                                    ))
+                                })
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?
+                .unwrap_or_default();
             let program = super::geometry_value_runtime::decode_geometry_value_node(
                 object
                     .get("program")
@@ -1064,6 +1091,7 @@ pub(crate) fn decode_collection_node(
                 program: std::sync::Arc::new(program),
                 execution_position,
                 runtime_generation,
+                frame_owner_ids,
             })
         }
         "if" => {

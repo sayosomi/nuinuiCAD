@@ -26,6 +26,7 @@ pub(crate) enum GeometryInputCollectionNode {
         program: Arc<super::geometry_value_runtime::GeometryValueConstruction>,
         execution_position: f64,
         runtime_generation: Option<usize>,
+        frame_owner_ids: Vec<String>,
     },
     If {
         condition: Arc<TypedScalarExpression>,
@@ -472,6 +473,8 @@ pub(crate) enum Token {
     RightParen,
 }
 
+pub(crate) type GeometryFrameMapSources = HashMap<String, HashMap<String, HashSet<Vec<String>>>>;
+
 pub(crate) struct EvaluationState {
     pub(crate) actual_reads: super::module_demand::ActualReads,
     pub(crate) local_loop_inspection: Option<super::local_loop_inspection::LocalLoopInspection>,
@@ -498,6 +501,7 @@ pub(crate) struct EvaluationState {
     pub(crate) geometry_input_targets:
         HashMap<ElementId, HashMap<String, Vec<GeometryInputTarget>>>,
     pub(crate) geometry_collection_nodes: HashMap<String, Arc<GeometryInputCollectionNode>>,
+    pub(crate) geometry_frame_map_sources: Option<GeometryFrameMapSources>,
     pub(crate) optional_geometry_iteration_sources:
         HashMap<String, OptionalGeometryIterationSource>,
     pub(crate) geometry_value_binders: HashMap<String, GeometryInputTarget>,

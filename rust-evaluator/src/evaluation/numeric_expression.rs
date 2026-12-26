@@ -1366,6 +1366,7 @@ mod tests {
             lazy_geometry_value_programs: HashMap::new(),
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            geometry_frame_map_sources: None,
             optional_geometry_iteration_sources: Default::default(),
             explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_value_binders: HashMap::new(),
