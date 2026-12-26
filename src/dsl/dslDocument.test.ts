@@ -1385,8 +1385,7 @@ it.each([
 });
 
 
-it.each([['tail" + "suffix",anchor:(0,0),size:3)'],['tail" +','"suffix",anchor:(0,0),size:3)']].map(tail=>({tail})))
-("#2924 quarantines a forbidden literal body inside a concatenation",({tail})=>{
+it.each([['tail" + "suffix",anchor:(0,0),size:3)'],['tail" +','"suffix",anchor:(0,0),size:3)']].map(tail=>({tail})))("#2924 quarantines a forbidden literal body inside a concatenation",({tail})=>{
   const source=["nui 1",'text T=label(text:"${'," 3","}","point Fake=coordinate(x:1,y:2)",...tail,"point Later=coordinate(x:1,y:2)"].join("\n");
   const compiled=compileDslDocument(source);
   expect(compiled.diagnostics.map(row=>row.code)).toEqual(["physical-newline-in-string"]);
