@@ -1,9 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
-import { parseDslSnapshot } from "../../packages/nui-language/src/dsl/dslParser";
-import { parseDslConstructionInvocation } from "../../packages/nui-language/src/dsl/dslCallParser";
-import { parseDslScalarType } from "../../packages/nui-language/src/dsl/dslTypeParser";
+import { parseDslSnapshot, parseDslConstructionInvocation, parseDslScalarType } from "@nuinuicad/nui-language";
 
 type Receipt = {code?:string;presentation?:{key:string;parameters?:Readonly<Record<string,unknown>>};span:{from:number;to:number}};
 const parse=(source:string,code:string):Receipt[]=>parseDslSnapshot({normalizedSource:source,sourceRevision:17}).diagnostics
