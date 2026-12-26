@@ -4,7 +4,7 @@ import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInputSite, isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
-import { readableRecordFields } from "./recordSemanticAnalysis";
+import { recordLanguageDefinitionByIdentity,recordLanguageFields } from "./recordLanguageAuthority";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets, isModuleLookupVisibleWithinBody, type ModuleLexicalLookup } from "./moduleLexicalResolution";
@@ -133,8 +133,7 @@ const parameterGeometryKind = moduleRuntimeGeometryKindOf;
 const scalarTypeOf = (type: DslModuleParameterType | null | undefined): ScalarType | null =>
   type && ["number", "string", "boolean", "choice"].includes(type.kind) ? type as ScalarType : null;
 
-const recordTypeDefinition = (compiled: CompiledDslDocument, identity: string | null | undefined) =>
-  identity ? compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.get(identity) ?? null : null;
+const recordTypeDefinition = recordLanguageDefinitionByIdentity;
 
 const recordValueCandidates = (
   compiled: CompiledDslDocument,
@@ -209,8 +208,7 @@ const recordConstructorFieldCandidates = (
   const provided = new Set(constructorFieldNames(prefix, open + 1, prefix.length));
   const current = prefix.slice(prefix.lastIndexOf(",") + 1);
   if (current.includes(":")) return [];
-  return definition.fields
-    .filter((field) => !provided.has(field.name))
+  return recordLanguageFields(definition,"constructor",provided)
     .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}` }));
 };
 
@@ -259,7 +257,7 @@ export const moduleRecordFieldCompletions = (
       ? compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(resolved.lookup.declaration.statementId)?.typeIdentity ?? null
       : null;
   const definition = recordTypeDefinition(compiled, typeIdentity);
-  return (definition ? readableRecordFields(definition) : []).map((field) => ({
+  return (definition ? recordLanguageFields(definition,"read") : []).map((field) => ({
     kind: "property" as const,
     label: field.name,
     identity: `${field.identity.recordStatementId}:${field.fieldIndex}`
@@ -337,7 +335,7 @@ export const moduleAuthoredOrdinaryExportMemberCandidates = (
   const exported = definition?.exports.find(entry => entry.name === member);
   if (!definition || !exported) return [];
   if (exported.kind === "record" && isDslOptionalValueType(exported.valueType) === optional) {
-    return readableRecordFields(exported.definition).map(field => ({
+    return recordLanguageFields(exported.definition,"read").map(field => ({
       kind: "property", label: field.name,
       identity: `${exportIdentityForCandidate(compiled, definition, exported)}:${field.fieldIndex}`
     }));
@@ -572,7 +570,7 @@ export const moduleQualifiedRecordFieldCompletions = (
   if (!definition) return [];
   const exported = definition.exports.find((entry) => entry.kind === "record" && entry.name === exportName);
   return exported?.kind === "record"
-    ? readableRecordFields(exported.definition).map((field) => ({
+    ? recordLanguageFields(exported.definition,"read").map((field) => ({
         kind: "property" as const,
         label: field.name,
         identity: `${exportIdentityForCandidate(compiled, definition, exported)}:${field.fieldIndex}`

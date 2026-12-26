@@ -10,7 +10,7 @@ import { isNumericComputedGeometryProperty } from "../geometry/numericGeometryPr
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { readableRecordFields } from "./recordSemanticAnalysis";
+import { recordLanguageDefinitionByIdentity,recordLanguageDefinitionForDeclaration,recordLanguageFields } from "./recordLanguageAuthority";
 import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { bezierKnotFields } from "./dslBezierKnots";
@@ -1192,12 +1192,12 @@ const sourceRecordPropertyCandidates = (
   const selfDefinition = selfOwner?.computedFields?.some(({ source }) =>
     source.payloadPhysicalSpans?.initializer?.segments.some(segment => position >= segment.from && position <= segment.to)
   ) ? selfOwner : undefined;
-  const lookup = selfDefinition ? null : resolveSourceLexicalDeclaration(namespace, statementIndex, elementToken);
+  const lookup = selfDefinition ? null : resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(elementToken));
   const value = lookup?.kind === "resolved" && lookup.declaration.kind === "recordValue"
     ? records.valuesByStatementId.get(lookup.declaration.statementId) : undefined;
   if (optional !== undefined && (selfDefinition ? optional : !value || isDslOptionalValueType(value.declaredValueType) !== optional)) return [];
-  const definition = selfDefinition ?? (value?.typeIdentity ? records.definitionsByStatementId.get(value.typeIdentity) : null);
-  return definition ? readableRecordFields(definition).map((field) => ({
+  const definition = selfDefinition ?? recordLanguageDefinitionByIdentity(compiled,value?.typeIdentity);
+  return definition ? recordLanguageFields(definition,"read").map((field) => ({
     kind: "property" as const,
     label: field.name,
     identity: `${definition.statementId}:${field.fieldIndex}`
@@ -1218,11 +1218,13 @@ const sourceRecordTypeCandidates = (
       const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
       return lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId;
     })
-    .filter((declaration) => records.definitionsByStatementId.has(declaration.statementId))
-    .flatMap((declaration) => [
-      { kind: "type" as const, label: declaration.name, identity: declaration.statementId },
-      ...(allowArrays ? [{ kind: "type" as const, label: `${declaration.name}[]`, identity: `${declaration.statementId}:array` }] : [])
-    ]);
+    .flatMap(declaration=>{
+      const definition=recordLanguageDefinitionForDeclaration(compiled,declaration);
+      return definition?[
+        {kind:"type" as const,label:declaration.name,identity:definition.statementId},
+        ...(allowArrays?[{kind:"type" as const,label:`${declaration.name}[]`,identity:`${definition.statementId}:array`}]:[])
+      ]:[];
+    });
 };
 
 const sourceRecordTypeIdentity = (
@@ -1234,9 +1236,7 @@ const sourceRecordTypeIdentity = (
   const records = namespace?.recordSemanticAnalysis;
   if (!namespace || !records || statementIndex < 0 || !typeName) return null;
   const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, typeName);
-  return lookup.kind === "resolved" && lookup.declaration.kind === "recordDefinition" && records.definitionsByStatementId.has(lookup.declaration.statementId)
-    ? lookup.declaration.statementId
-    : null;
+  return lookup.kind === "resolved"?recordLanguageDefinitionForDeclaration(compiled,lookup.declaration)?.statementId??null:null;
 };
 
 const sourceRecordValueCandidates = (
@@ -1269,11 +1269,10 @@ const sourceRecordInitializerCandidates = (
   if (!records) return [];
   const typeLookup = resolveSourceLexicalDeclaration(namespace, statementIndex, context.recordTypeName);
   if (typeLookup.kind !== "resolved" || typeLookup.declaration.kind !== "recordDefinition") return [];
-  const definition = records.definitionsByStatementId.get(typeLookup.declaration.statementId);
+  const definition = recordLanguageDefinitionForDeclaration(compiled,typeLookup.declaration);
   if (!definition) return [];
   if (context.fieldLabel) {
-    return definition.fields
-      .filter((field) => !context.providedFieldNames.includes(field.name))
+    return recordLanguageFields(definition,"constructor",new Set(context.providedFieldNames))
       .map((field) => ({ kind: "argumentName" as const, label: field.name, identity: `${definition.statementId}:${field.fieldIndex}` }));
   }
   const values = sourceRecordValueCandidates(compiled, statementIndex, definition.statementId);
@@ -1972,12 +1971,7 @@ const queryCandidates = (
       ...(binderCandidate ? [binderCandidate] : [])
     ];
     if (!compiled || !exact || statementIndex < 0 || !isInsideModuleSemanticStatement(compiled, position)) return sourceCandidates;
-    const lookup = compiled.sourceLexicalNamespace
-      ? resolveSourceLexicalDeclaration(compiled.sourceLexicalNamespace, statementIndex, context.recordTypeName)
-      : null;
-    const typeIdentity = lookup?.kind === "resolved" && lookup.declaration.kind === "recordDefinition"
-      ? lookup.declaration.statementId
-      : null;
+    const typeIdentity=sourceRecordTypeIdentity(compiled,statementIndex,context.recordTypeName);
     if (!typeIdentity) return sourceCandidates;
     const moduleCandidates = moduleCompletionCandidates({
       compiled,
@@ -2093,8 +2087,8 @@ const queryCandidates = (
             ? records?.moduleParameters.find(parameter => parameter.definitionStatementId === lookup.definition.value.statementId &&
                 parameter.parameterIndex === lookup.parameter.index)?.typeIdentity
             : records?.valuesByStatementId.get(lookup.declaration.statementId)?.typeIdentity;
-          const definition = typeIdentity ? records?.definitionsByStatementId.get(typeIdentity) : undefined;
-          const fields = definition ? readableRecordFields(definition).filter(field => field.name === memberName) : [];
+          const definition = recordLanguageDefinitionByIdentity(compiled,typeIdentity);
+          const fields = definition ? recordLanguageFields(definition,"read").filter(field => field.name === memberName) : [];
           if (fields.length !== 1) return [];
           const field = fields[0]!;
           // The Record guard lifts its field once. A required Record supplies
