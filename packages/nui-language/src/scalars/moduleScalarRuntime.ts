@@ -2990,10 +2990,11 @@ export const compileModuleScalarRuntime = ({
   ): ModuleRecordFieldValueExpressionSemantic | null => {
     if (expression.kind === "reference" && valueType && isDslArrayValueType(valueType)) {
       const target = expression.reference.target;
+      const sourceFieldPath = [...(expression.reference.fieldProjection?.fields.map(field => field.identity) ?? []), ...fieldPath];
       const sourceId = target?.kind === "recordValue" ? target.statementId : target?.kind === "recordValueForBinder" ? target.binderId : null;
       if (sourceId) return { kind: "collection", valueType, value: {
         kind: "alias", valueType, sourceSpan: expression.span,
-        targetValueId: recordFieldContentsCollectionValueIdFor(recordValueCollectionIdFor([], sourceId), fieldPath)
+        targetValueId: recordFieldContentsCollectionValueIdFor(recordValueCollectionIdFor([], sourceId), sourceFieldPath)
       } };
     }
     if (expression.kind === "none" && geometryType) return { kind: "geometry", expression: { kind: "none", span: expression.span } };
@@ -3002,7 +3003,7 @@ export const compileModuleScalarRuntime = ({
       return { kind: "geometry", expression: { kind: "reference", span: expression.span, reference: {
         source: expression.reference.source, span: expression.span, expectedGeometryKind: geometryType === "point" ? "point" : "line",
         role: geometryType === "point" ? "pointReference" : "lineReference", coordinate: null, resolution: "resolved",
-        target: { kind: "recordFieldValue", record: expression.reference.target, field, fieldName: "", fieldPath,
+        target: { kind: "recordFieldValue", record: expression.reference.target, field, fieldName: "", fieldPath: [...(expression.reference.fieldProjection?.fields.map(field => field.identity) ?? []), ...fieldPath],
           valueType: { kind: geometryType } }
       } } };
     }
@@ -3147,7 +3148,7 @@ export const compileModuleScalarRuntime = ({
         const body = context
           ? context.definition.mappedRecordCollectionBodies?.find((candidate) => candidate.binderId === genericValue.binderId)
           : moduleSemanticAnalysis.mappedRecordCollectionBodies.find((candidate) => candidate.binderId === genericValue.binderId);
-        if (body?.expression.kind === "reference" && body.expression.reference.target?.kind === "recordValueForBinder") {
+        if (body?.expression.kind === "reference" && body.expression.reference.target?.kind === "recordValueForBinder" && !body.expression.reference.fieldProjection) {
           return recordTargetForCollectionMember(genericValue.sourceValueId, index, context, nextSeen);
         }
       }
@@ -6458,7 +6459,7 @@ export const compileModuleScalarRuntime = ({
       // Root scalar collections are already owned by documentScalarProgram;
       // only nominal-record collections need the module runtime projection.
       if (value.value.kind === "none") continue;
-      if (value.value.kind === "if" || value.value.kind === "match") {
+      if (value.value.kind === "if" || value.value.kind === "match" || value.value.kind==="coalesce") {
         if (value.valueType.elementType.kind === "record") {
           appendRootConditional(value.value, valueId, value.statementIndex);
         }
