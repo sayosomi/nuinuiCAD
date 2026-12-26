@@ -1,5 +1,5 @@
 import type { CompiledDslDocument } from "./dslDocument";
-import type { DslReferencePath } from "./dslReferenceTokens";
+import { parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
@@ -9,7 +9,8 @@ import { scopeChain } from "../scalars/lexicalScopeIndex";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { indexedForGroupTemplateNamedScope, resolvedIndexedForGroupTemplatePath } from "./moduleSemanticAnalysis";
 import { generatedMemberCensus } from "./dslGeneratedReferenceSource";
-import { sourceNamedScopePath, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, sourceNamedScopePath, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { collectionLengthForValueId } from "./geometryArraySemanticAnalysis";
 
 /** Only an actual scalar integer literal is an occurrence selector. The same
  * proof is used for typed reads and compiler-retained transformation headers. */
@@ -67,10 +68,10 @@ const staticModuleValue=(compiled:CompiledDslDocument,definition:ModuleDefinitio
   return ast?.kind==="booleanLiteral"?ast.value:literalRangeBound(ast);
 };
 
-/** Exact authored control ancestry, independent of whether a valid numeric
- * controller's cardinality is statically known. A caller-only dynamic
- * controller cannot change a completed provider's occurrence census. A
- * known inactive branch is still excluded; collection/carry stay out of scope. */
+/** Exact authored control ancestry is not an occurrence census. Any
+ * compiler-resolved caller control may consume a completed provider.
+ * Only provider-exclusive static numeric loops may contribute rows; never
+ * enumerate collection/carry providers or infer a binder target here. */
 export const copyControlOwner=(compiled:CompiledDslDocument,index:number)=>{
   const ns=compiled.sourceLexicalNamespace,map=compiled.statementMap;
   const start=ns?.scopeIndex.scopeOfStatement.get(index);
@@ -86,6 +87,7 @@ export const copyControlOwner=(compiled:CompiledDslDocument,index:number)=>{
   const loopCounts:(number|null)[]=[];
   let unknownCondition=false;
   let inactive=false;
+  let staticProviderControls=true;
   for(const scope of chain.slice(0,boundaryIndex)){
     if(!scope)return null;
     if(scope.kind==="namespace"||scope.kind==="group")continue;
@@ -126,10 +128,28 @@ export const copyControlOwner=(compiled:CompiledDslDocument,index:number)=>{
       if(value!==(scope.kind==="then"))inactive=true;
       continue;
     }
-    if(scope.kind!=="forGroup"||header.type!=="forGroup"||header.category!=="for"||
-      header.forSource!==undefined||header.forCarries?.length)return null;
+    if(scope.kind!=="forGroup"||header.type!=="forGroup"||header.category!=="for")return null;
+    const iteration=ns.scopeIndex.forGroupIterationSlots.get(scope.id);
+    if(!iteration||iteration.scopeId!==scope.id||iteration.statementIndex!==headerIndex||!iteration.valueType||
+      compiled.diagnostics.some(diagnostic=>diagnostic.severity==="error"&&diagnostic.statementIndex===headerIndex))return null;
     loopIndices.unshift(headerIndex);
-    if(!definition&&(sourceElement?.type!=="forGroup"||sourceElement.iterationSource!==undefined||sourceElement.carries?.length))return null;
+    if(!definition&&(sourceElement?.type!=="forGroup"||sourceElement.iterationSource!==header.forSource||
+      (sourceElement.carries?.length??0)!==(header.forCarries?.length??0)))return null;
+    if(header.forCarries?.length)staticProviderControls=false;
+    if(header.forSource!==undefined){
+      // Valid typed collection control proves the caller ancestry, not a
+      // numerical provider schedule. Its count is immaterial for an already
+      // completed independent provider.
+      staticProviderControls=false;
+      const source=parseDslSourceReference(header.forSource);
+      const lookup=source.kind==="valid"?resolveSourceLexicalPath(ns,headerIndex,source.reference.path):null;
+      const valueId=sourceElement?.type==="forGroup"?sourceElement.iterationSourceValueId:undefined;
+      const collectionId=valueId??(lookup?.kind==="resolved"?lookup.declaration.statementId:undefined);
+      if(collectionId&&ns.geometryArraySemanticAnalysis&&collectionLengthForValueId(ns.geometryArraySemanticAnalysis,collectionId)===0)
+        inactive=true;
+      loopCounts.unshift(null);
+      continue;
+    }
     const bounds=(["min","max","step"] as const).map(key=>{
       const matches=header.attrs.filter(attr=>attr.key===key);
       if(matches.length!==1)return undefined;
@@ -159,13 +179,13 @@ export const copyControlOwner=(compiled:CompiledDslDocument,index:number)=>{
     loopCounts.unshift(schedule.values.length);
     if(!schedule.values.length)inactive=true;
   }
-  return {boundary,loopIndices,loopCounts,unknownCondition,inactive};
+  return {boundary,loopIndices,loopCounts,unknownCondition,inactive,staticProviderControls};
 };
 
 /** Only a provider with fully static control/cardinality has an occurrence
  * census. Nested ranges multiply; an unknown provider is never enumerated. */
 const staticCopyControlCensus=(owner:NonNullable<ReturnType<typeof copyControlOwner>>)=>{
-  if(owner.inactive||owner.unknownCondition||!owner.loopCounts.every((count):count is number=>count!==null))return null;
+  if(!owner.staticProviderControls||owner.inactive||owner.unknownCondition||!owner.loopCounts.every((count):count is number=>count!==null))return null;
   const count=owner.loopCounts.reduce((total,size)=>total*size,1);
   return Number.isSafeInteger(count)?{...owner,count,loopCounts:owner.loopCounts}:null;
 };
