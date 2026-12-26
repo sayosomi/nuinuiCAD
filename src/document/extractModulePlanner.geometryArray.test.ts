@@ -4,7 +4,7 @@ import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { planExtractModule } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { applyLineSplices, reconcileStatements } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, isLastGoodDslDocument, reconcileStatements } from "@nuinuicad/nui-language/document";
 
 const REVISION = 75;
 
@@ -205,6 +205,7 @@ describe("#3114 Extract exact qualified geometry collection instance identity",(
   expect(wrapper?.statementId).not.toBe(id);
   expect(moved?.callee?.definitionStatementId).toBe(compiled.moduleSemanticAnalysis?.instances.find(instance=>instance.name==="Source")?.callee?.definitionStatementId);
   const evaluate=(doc:CompiledDslDocument)=>{
+    if(!isLastGoodDslDocument(doc))throw Error("expected last-good compiled document");
     const result=evaluateElements(doc.document!.elements,buildEvaluationOptions({compiledDocument:doc,evaluationLimitIndex:undefined}));
     expect(result.errors).toEqual([]);
     return [...result.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Echo");
