@@ -59,7 +59,8 @@ export type ScalarBindingResolver = {
   resolveGeometryCollectionEndpoint?: (
     target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
     index: number,
-    sourceOrder: number
+    sourceOrder: number,
+    frameLookup?: ScalarEvaluationEnvironment["lookupBinding"]
   ) => GeometryCollectionEndpointLookupResult;
   resolveCollectionIndex?: (
     collectionValueId: string,
@@ -126,7 +127,8 @@ export type DocumentGeometryRuntime = {
   ) => ScalarEvaluation;
   geometryValueErrors?: readonly import("./evaluationTypes").GeometryValueEvaluationError[];
   serviceGeometryDemand?: GeometryMaterializationService;
-  attemptedGeometryMapOccurrences?: ReadonlySet<GeometryValueOccurrenceKey>;
+  attemptedGeometryValueOccurrences?: ReadonlySet<GeometryValueOccurrenceKey>;
+  lazyGeometryValueOccurrences?: ReadonlyMap<GeometryValueOccurrenceKey, unknown>;
   computedGeometry: ReadonlyMap<ElementId, ComputedGeometry>;
   baseTransformationGeometry?: ReadonlyMap<ElementId, ComputedGeometry>;
   transformationStageGeometry?: ReadonlyMap<string, ComputedGeometry>;
@@ -728,7 +730,7 @@ const resolveDocumentGeometryCollectionEndpoint = (
     resolveSourceCollectionNode: (valueId) => geometry.geometryCollectionNodesByValueId?.get(valueId),
     materializeGeometryValueMap: (mapped) => {
       const key = geometryValueOccurrenceKey(mapped.occurrence);
-      if (!geometry.computedGeometryValues?.has(key) && !geometry.attemptedGeometryMapOccurrences?.has(key) &&
+      if (!geometry.computedGeometryValues?.has(key) && !geometry.attemptedGeometryValueOccurrences?.has(key) &&
           !geometry.geometryValueErrors?.some(error => geometryValueOccurrenceKey(error.occurrence) === key)) {
         throw new GeometryMaterializationDemand(mapped, sourceOrder);
       }
@@ -748,6 +750,15 @@ const resolveDocumentGeometryCollectionEndpoint = (
   const selected = resolveGeometryCollectionMemberForNode(node, index, environmentFor, collectionRuntime);
   const member = selected?.kind === "geometryValueMap" ? collectionRuntime.materializeGeometryValueMap!(selected) : selected;
   if (!member) return { kind: "error", issueCode: rangeSourceIssue ?? "evaluation-collection-index-unavailable" };
+  if (member.kind === "geometryValue") {
+    const key = geometryValueOccurrenceKey(member.occurrence);
+    if (geometry.lazyGeometryValueOccurrences?.has(key) &&
+        !geometry.computedGeometryValues?.has(key) &&
+        !geometry.attemptedGeometryValueOccurrences?.has(key) &&
+        !geometry.geometryValueErrors?.some(error => geometryValueOccurrenceKey(error.occurrence) === key)) {
+      throw new GeometryMaterializationDemand(member, sourceOrder);
+    }
+  }
   if (member.kind === "coordinate") {
     return target.geometryType === "point" && typeof member.anchor.x === "number" && typeof member.anchor.y === "number"
       ? { kind:"value", geometry:{ kind:"point", x:member.anchor.x, y:member.anchor.y } }
@@ -882,12 +893,9 @@ export const createDocumentScalarBindingResolver = (
         return resolveDocumentGeometryTarget(geometry, target, sourceOrder, evaluateOccurrenceIndex);
       }
     : undefined;
-  const resolveGeometryCollectionEndpoint: (
-    target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
-    index: number,
-    sourceOrder: number
-  ) => GeometryCollectionEndpointLookupResult = (target, index, sourceOrder) => geometry
-    ? resolveDocumentGeometryCollectionEndpoint(geometry, target, index, environmentFor, sourceOrder)
+  const resolveGeometryCollectionEndpoint: NonNullable<ScalarBindingResolver["resolveGeometryCollectionEndpoint"]> = (target, index, sourceOrder, frameLookup) => geometry
+    ? resolveDocumentGeometryCollectionEndpoint(geometry, target, index,
+        order => ({ ...environmentFor(order), ...(frameLookup ? { lookupBinding: frameLookup } : {}) }), sourceOrder)
     : { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
   const resolveGeometryProperty = geometry
     ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number, observer?: OccurrenceIndexObserver): ScalarEvaluation =>
@@ -1005,12 +1013,9 @@ export const createDocumentLinearScalarBindingResolver = (
       ...collectionResolver?.environmentFor(sourceOrder)
     };
   }
-  const resolveGeometryCollectionEndpoint = (
-    target: Extract<ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>,
-    index: number,
-    sourceOrder: number
-  ): GeometryCollectionEndpointLookupResult => geometry
-    ? resolveDocumentGeometryCollectionEndpoint(geometry, target, index, environmentFor, sourceOrder)
+  const resolveGeometryCollectionEndpoint: NonNullable<ScalarBindingResolver["resolveGeometryCollectionEndpoint"]> = (target, index, sourceOrder, frameLookup) => geometry
+    ? resolveDocumentGeometryCollectionEndpoint(geometry, target, index,
+        order => ({ ...environmentFor(order), ...(frameLookup ? { lookupBinding: frameLookup } : {}) }), sourceOrder)
     : { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
   const resolveGeometryProperty = geometry
     ? (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number, observer?: OccurrenceIndexObserver): ScalarEvaluation =>

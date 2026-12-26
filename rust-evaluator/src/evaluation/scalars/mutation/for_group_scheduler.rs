@@ -1328,53 +1328,11 @@ impl ScalarMutationResolver<'_> {
                     }
                     environment.install_readonly_record_fields(fields.into_iter().collect())?;
                 }
-                // Compiler-projected control owners identify frame templates.
-                // Refresh the existing canonical slots; root values stay cached.
-                let occurrences = state
-                    .lazy_geometry_value_programs
-                    .iter()
-                    .filter_map(|(occurrence, entry)| {
-                        entry
-                            .get("frameOwnerIds")
-                            .and_then(Value::as_array)
-                            .is_some_and(|owners| {
-                                owners
-                                    .iter()
-                                    .any(|id| id.as_str() == Some(&owner.owner_statement_id))
-                            })
-                            .then_some(occurrence.clone())
-                    })
-                    .collect::<Vec<_>>();
-                for occurrence in occurrences {
-                    if let Some(journal) = state.schedule_journal.as_mut() {
-                        let ty = state
-                            .lazy_geometry_value_programs
-                            .get(&occurrence)
-                            .and_then(|entry| entry.get("declaredInterfaceType"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        let status = if state.computed_geometry_values.contains_key(&occurrence) {
-                            "value"
-                        } else if state.explicit_none_geometry_values.contains(&occurrence) {
-                            "none"
-                        } else if state
-                            .geometry_value_errors
-                            .iter()
-                            .any(|error| error.occurrence == occurrence)
-                        {
-                            "error"
-                        } else {
-                            "unavailable"
-                        };
-                        journal.geometry_value(&occurrence, ty, "retired", &[], status);
-                    }
-                    state.computed_geometry_values.remove(&occurrence);
-                    state.explicit_none_geometry_values.remove(&occurrence);
-                    state
-                        .geometry_value_errors
-                        .retain(|error| error.occurrence != occurrence);
-                    self.geometry_requests.refresh_frame_occurrence(&occurrence);
-                }
+                crate::evaluation::geometry_value_runtime::refresh_lazy_geometry_frame(
+                    state,
+                    &owner.owner_statement_id,
+                    |occurrence| self.geometry_requests.refresh_frame_occurrence(occurrence),
+                );
                 version_index = 0;
                 executed.clear();
                 self.reset_loop_conditional_results();
@@ -2087,6 +2045,27 @@ fn capture_geometry_collection_target(
         return clone_geometry_input_target(target);
     };
     let construction = entry.get("construction")?;
+    if construction.get("kind").and_then(Value::as_str) == Some("coordinate") {
+        // The current producer frame owns the canonical scalar bindings;
+        // freeze its numeric coordinate before retiring that frame.
+        let evaluate = |component: &str| {
+            let expression = crate::evaluation::scalars::validate_typed_expression_payload(
+                construction.get(component)?,
+            )
+            .ok()?;
+            let ScalarEvaluation::Ok {
+                value: ScalarValue::Number(value),
+                ..
+            } = evaluate_document_typed_expression(&expression, resolver, state, None)
+            else {
+                return None;
+            };
+            value.is_finite().then_some(value)
+        };
+        return Some(GeometryInputTarget::Coordinate {
+            anchor: serde_json::json!({"mode":"coordinate", "x":evaluate("x")?, "y":evaluate("y")?}),
+        });
+    }
     if construction.get("kind").and_then(Value::as_str) == Some("reference")
         && construction.pointer("/target/kind").and_then(Value::as_str)
             == Some("forGroupOccurrence")
@@ -2353,24 +2332,28 @@ fn capture_geometry_collection_node(
         GeometryInputCollectionNode::Coalesce {
             left_branch,
             right_branch,
-        } => Some(GeometryInputCollectionNode::Coalesce {
-            left_branch: Box::new(capture_geometry_collection_node(
+        } => {
+            let left = capture_geometry_collection_node(
                 left_branch,
                 nodes,
                 runtime_generation,
                 seen_value_ids,
                 state,
                 resolver,
-            )?),
-            right_branch: Box::new(capture_geometry_collection_node(
-                right_branch,
-                nodes,
-                runtime_generation,
-                seen_value_ids,
-                state,
-                resolver,
-            )?),
-        }),
+            )?;
+            if matches!(left, GeometryInputCollectionNode::None) {
+                capture_geometry_collection_node(
+                    right_branch,
+                    nodes,
+                    runtime_generation,
+                    seen_value_ids,
+                    state,
+                    resolver,
+                )
+            } else {
+                Some(left)
+            }
+        }
         _ => clone_geometry_collection_node(node),
     }
 }
@@ -2776,6 +2759,7 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
             endpoint,
             index,
             Some(self.source_order as f64),
+            None,
         )
     }
 

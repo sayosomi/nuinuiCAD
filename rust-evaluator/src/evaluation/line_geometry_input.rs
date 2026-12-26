@@ -2119,6 +2119,7 @@ fn materialize_target(
                 source.as_ref(),
                 GeometryInputTarget::ForGroupOccurrence { .. }
                     | GeometryInputTarget::GeometryValueMap { .. }
+                    | GeometryInputTarget::GeometryValue { .. }
             ) {
                 let mut targets =
                     materialize_target(source, Some(resolver), state, current_source_order, false)?;

@@ -82,6 +82,11 @@ const cases = [
     expected: [14, 5]
   },
   {
+    label: "mapped point collection reads the typed literal member",
+    body: "const val:number=13\nconst items:point[]=[(val,2)]\nconst mapped:point[]=for p in items { coordinate(x:p#x+1,y:p#y) }\npoint Marker=coordinate(x:mapped[0]#x,y:mapped[0]#y)",
+    expected: [14, 2]
+  },
+  {
     label: "ordinary inline polyline coordinate expressions",
     body: "const val:number=13\nline Edge=polyline(points:[(val,2),(val+5,2)],closed:false)\npoint Marker=offset(from:Edge#start,dx:1,dy:3)",
     expected: [14, 5]
@@ -147,5 +152,97 @@ it("reports a selected invalid coordinate rather than silently reading the other
   for(const result of [evaluateElementsReference(c.document.elements,o),evaluationPayloadToResult(await rust.evaluate(c.document.elements,o))]){
     expect(result.errors.length+(result.geometryValueErrors?.length??0)).toBeGreaterThan(0);
     expect([...result.computedGeometry.values()].some(g=>g.name==="Marker")).toBe(false);
+  }
+});
+
+it.each([
+  ["expression", "(i+4,2)"],
+  ["literal control", "(4,2)"],
+  ["named point control", "P"]
+])("uses local point collection in the current iteration: %s",async(label,member)=>{
+  const source=["nui 1","for i in range(min:0,max:1,step:1) {",
+    ...(label==="named point control"?["point P=coordinate(x:i+4,y:2)"]:[]),
+    "const local:point[]=["+member+"]",
+    "point Marker=coordinate(x:local[0]#x,y:local[0]#y)","}"].join("\n");
+  const c=compileFreshCanonicalText(source,true).currentCompiled;
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("Missing canonical document");
+  const o=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined});
+  for(const [engine,result] of [["TS",evaluateElementsReference(c.document.elements,o)],["Rust",evaluationPayloadToResult(await rust.evaluate(c.document.elements,o))]] as const){
+    expect(result.errors,engine).toEqual([]);
+    expect(result.geometryValueErrors??[],engine).toEqual([]);
+    const markers=[...result.computedGeometry.values()].flatMap(g=>g.kind==="point"&&g.name.endsWith("Marker")?[[g.x,g.y]]:[]);
+    expect(markers,engine).toEqual([[4,2],[label==="literal control"?4:5,2]]);
+  }
+});
+
+it.each([["expression","(i+4,2)",5],["literal control","(4,2)",4]] as const)("captures a collection at the carry producer frame: %s",async(_label,member,expected)=>{
+  const source=["nui 1","const initial:point[]=[(1,2)]",
+    "for i in range(min:0,max:1,step:1) carry items:point[]=initial {",
+    "const local:point[]=["+member+"]","next items=local","}",
+    "const final:point=items[0]","point Marker=from(source:final)"].join("\n");
+  const c=compileFreshCanonicalText(source,true).currentCompiled;
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("Missing canonical document");
+  const o=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined});
+  for(const result of [evaluateElementsReference(c.document.elements,o),evaluationPayloadToResult(await rust.evaluate(c.document.elements,o))]){
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors??[]).toEqual([]);
+    expect([...result.computedGeometry.values()].find(g=>g.name==="Marker")).toMatchObject({kind:"point",x:expected,y:2});
+  }
+});
+
+it("captures only the selected optional coordinate collection branch",async()=>{
+  const source=[
+    "nui 1","const initial:point[]=[(1,2)]","const zero:number=0",
+    "for i in range(min:0,max:1,step:1) carry items:point[]=initial {",
+    "const present:point[]?=[(i+4,2)]",
+    "const local:point[]=present ?? [(i/zero,3)]",
+    "next items=local","}",
+    "const final:point=items[0]","point Marker=from(source:final)"
+  ].join("\n");
+  const c=compileFreshCanonicalText(source,true).currentCompiled;
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("Missing canonical document");
+  const o=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined});
+  for(const [engine,result] of [["TS",evaluateElementsReference(c.document.elements,o)],["Rust",evaluationPayloadToResult(await rust.evaluate(c.document.elements,o))]] as const){
+    expect(result.errors,engine).toEqual([]);
+    expect(result.geometryValueErrors??[],engine).toEqual([]);
+    expect([...result.computedGeometry.values()].find(g=>g.name==="Marker"),engine).toMatchObject({kind:"point",x:5,y:2});
+  }
+});
+
+it.each([
+  ["property", "point Marker=coordinate(x:mapped[0]#x,y:mapped[0]#y)"],
+  ["point operand", "point Marker=offset(from:mapped[0],dx:0,dy:0)"]
+])("materializes only the selected loop-local input to a mapped point collection: %s",async(_label,marker)=>{
+  const local="const local:point[]=[(i+4,2)]";
+  const source=["nui 1","for i in range(min:0,max:1,step:1) {",
+    local,
+    "const mapped:point[]=for p in local { coordinate(x:p#x+1,y:p#y) }",
+    marker,"}"].join("\n");
+  const c=compileFreshCanonicalText(source,true).currentCompiled;
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("Missing canonical document");
+  const o=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined});
+  for(const [engine,result] of [["TS",evaluateElementsReference(c.document.elements,o)],["Rust",evaluationPayloadToResult(await rust.evaluate(c.document.elements,o))]] as const){
+    expect(result.errors,engine).toEqual([]);
+    expect(result.geometryValueErrors??[],engine).toEqual([]);
+    expect([...result.computedGeometry.values()].flatMap(g=>g.kind==="point"&&g.name.endsWith("Marker")?[[g.x,g.y]]:[]),engine).toEqual([[5,2],[6,2]]);
+  }
+});
+
+it("resolves a conditional coordinate collection using the current iteration binding",async()=>{
+  const source=["nui 1","for i in range(min:0,max:1,step:1) {",
+    "const local:point[]=if (i==0) {[(i+4,2)]} else {[(i+4,2),(i+8,3)]}",
+    "point Marker=coordinate(x:local[0]#x,y:local[0]#y)","}"].join("\n");
+  const c=compileFreshCanonicalText(source,true).currentCompiled;
+  expect(c.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(c))throw Error("Missing canonical document");
+  const o=buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined});
+  for(const [engine,result] of [["TS",evaluateElementsReference(c.document.elements,o)],["Rust",evaluationPayloadToResult(await rust.evaluate(c.document.elements,o))]] as const){
+    expect(result.errors,engine).toEqual([]);
+    expect(result.geometryValueErrors??[],engine).toEqual([]);
+    expect([...result.computedGeometry.values()].flatMap(g=>g.kind==="point"&&g.name.endsWith("Marker")?[[g.x,g.y]]:[]),engine).toEqual([[4,2],[5,2]]);
   }
 });

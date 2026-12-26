@@ -494,6 +494,14 @@ impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
             .take_geometry_materialization_demand()
     }
 
+    fn refresh_geometry_materialization_occurrence(
+        &self,
+        occurrence: &crate::evaluation::types::GeometryValueOccurrence,
+    ) {
+        self.declaration_resolver()
+            .refresh_geometry_materialization_occurrence(occurrence);
+    }
+
     fn resolve_optional_collection_member(
         &self,
         target: &super::scalars::ScalarExpressionResolvedOptionalMemberTarget,
