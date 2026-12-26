@@ -629,6 +629,8 @@ const resolveAndTypecheck = ({
               targetSourceOrder: binder.targetSourceOrder,
               type: elementType
             });
+          } else {
+            diagnostics.push(localIssue("module-collection-index-type", node.nameSpan, "match の局所束縛は collection 添字として使用できません。"));
           }
           return { ...node, index: resolve(node.index, boundNames, collectionMatchBinders) };
         }

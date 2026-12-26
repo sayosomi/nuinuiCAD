@@ -109,4 +109,22 @@ describe("#3155 Record match constructor lexical frame",()=>{
     const prefix=["const N:number=90","const K:string[]?=[\"bad\"]","const Items:Pack[]=[Pack(xs:[2,3],value:3)]"];
     expect(()=>fixtureFromSource(source(scope,[...prefix,"const Choice:Pack[]=match K {none=>Items some N=>[Pack(xs:N,value:N)]}","point Result=coordinate(x:Choice[0].value,y:0)"]),true,true)).toThrow(/failed to compile/);
   });
+  for(const scope of ["root","example","module"] as const)it(`scalar shadow must not capture outer collection ${scope}`,()=>{
+   expect(()=>fixtureFromSource(source(scope,["const N:number[]=[90,91]","const J:number?=11","const Items:Pack[]=[Pack(xs:[2,3],value:3)]","const Choice:Pack[]=match J {none=>Items some N=>[Pack(xs:[1,2],value:N[0])]}","point Result=coordinate(x:Choice[0].value,y:Choice[0].xs[1])"]),true,true)).toThrow(/module-collection-index-type/);
+  });
+  for(const scope of ["root","example","module"] as const)it(`nested collection and scalar binder coexist in projected field ${scope}`,async()=>{
+   const f=fixtureFromSource(source(scope,["const K:number[]?=[7,8]","const J:number?=11","const Items:Pack[]=[Pack(xs:[2,3],value:3)]","const Choice:Pack[]=match K {none=>Items some N=>match J {none=>Items some M=>[Pack(xs:[M,N[1]],value:M+N[0])]}}","point Result=coordinate(x:Choice[0].value,y:Choice[0].xs[1])"]),true,true),opts=optionsFor(f);
+   const ts=evaluateElementsReferencePayload(f.elements,opts);
+   const native=await rust.evaluate(f.elements,opts);
+   for(const payload of [ts,native]){
+    expect(payload.errors).toEqual([]);
+    expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="Result")).toMatchObject({x:18,y:8});
+   }
+  });
+  for(const scope of ["root","example","module"] as const)it(`inner scalar shadow blocks indexing and collection length ${scope}`,()=>{
+   const prefix=["const K:number[]?=[7,8]","const J:number?=11","const Items:Pack[]=[Pack(xs:[2,3],value:3)]"];
+   for(const expression of ["N[0]","N.length"]){
+    expect(()=>fixtureFromSource(source(scope,[...prefix,`const Choice:Pack[]=match K {none=>Items some N=>match J {none=>Items some N=>[Pack(xs:[1,2],value:${expression})]}}`,"point Result=coordinate(x:Choice[0].value,y:0)"]),true,true)).toThrow(/failed to compile/);
+   }
+  });
 });

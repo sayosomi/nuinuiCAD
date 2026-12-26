@@ -2167,8 +2167,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const local: LocalDiagnostic[] = [];
     const isMappedBinder = (name: string, span: DslSpan) => {
       if (geometryMatchBindingForPath(statementIndex, name)) return true;
-      if (!authoredValueForBinder) return false;
       const path = parseDslReferenceToken(name);
+      if (!path.absolute && lexicalBindings.some(binding => binding.name === path.segments[0])) return true;
+      if (!authoredValueForBinder) return false;
       if (path.absolute || path.segments[0] !== authoredValueForBinder.name) return false;
       authoredValueForBinder.onRejectedMember(span);
       return true;
@@ -2184,11 +2185,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           ? { ...resolution, diagnostic: { ...resolution.diagnostic, span: reference.span } }
           : resolution;
       },
-      resolveCollectionIndex: (reference) => resolveCollectionIndex(
-        lookupIndex,
-        ownerIndex,
-        reference
-      ),
+      resolveCollectionIndex: (reference) => {
+        const path = parseDslReferenceToken(reference.name);
+        const local = !path.absolute && path.segments.length === 1
+          ? [...lexicalBindings].reverse().find(binding => binding.name === path.segments[0]) : undefined;
+        if (local) {
+          return { target: null, type: null, resolution: "invalid",
+            collectionValueId: null, collectionLength: null, targetSourceOrder: null,
+            diagnostic: issue("module-collection-index-type", reference.span, "match の局所束縛は collection 添字として使用できません。") };
+        }
+        return resolveCollectionIndex(lookupIndex, ownerIndex, reference);
+      },
       resolveOptionalCollectionMatch: (reference) => resolveOptionalCollectionMatch(
         lookupIndex,
         ownerIndex,
