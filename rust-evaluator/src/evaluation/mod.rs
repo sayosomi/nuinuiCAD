@@ -608,17 +608,21 @@ fn scoped_string_iteration_binding_ids<'a>(
             ) {
                 return false;
             }
-            let ordered_owner = binding_versions.and_then(|versions|
-                versions.for_group_owners_by_element_id.get(owner_id));
+            let ordered_owner = binding_versions
+                .and_then(|versions| versions.for_group_owners_by_element_id.get(owner_id));
             let owns_binding = match ordered_owner {
                 Some(ordered) if ordered.module_execution_owner => owner_id
                     .strip_prefix("module-runtime:10:moduleBody")
-                    .is_some_and(|tuple| ordered.owner_statement_id == format!("module-owner:{tuple}")
-                        && ordered.iteration_binding_id == format!("module-iteration:{tuple}")
-                        && ordered.iteration_binding_id == binding_id),
-                Some(ordered) => ordered.owner_statement_id == owner_id
-                    && ordered.iteration_binding_id == format!("binding:iteration:{owner_id}")
-                    && ordered.iteration_binding_id == binding_id,
+                    .is_some_and(|tuple| {
+                        ordered.owner_statement_id == format!("module-owner:{tuple}")
+                            && ordered.iteration_binding_id == format!("module-iteration:{tuple}")
+                            && ordered.iteration_binding_id == binding_id
+                    }),
+                Some(ordered) => {
+                    ordered.owner_statement_id == owner_id
+                        && ordered.iteration_binding_id == format!("binding:iteration:{owner_id}")
+                        && ordered.iteration_binding_id == binding_id
+                }
                 None => binding_id == format!("binding:iteration:{owner_id}"),
             };
             if element_type(owner) == Some("forGroup") && owns_binding {
