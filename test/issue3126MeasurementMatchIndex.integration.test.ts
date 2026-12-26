@@ -1,0 +1,71 @@
+import { dirname,join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll,beforeAll,describe,expect,it } from "vitest";
+import {compileDslDocument,createModuleRuntimeContext} from "@nuinuicad/nui-language";
+import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost} from "@nuinuicad/nui-language/workspace";
+import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { createRustStdioParityClient,fixtureFromSource,optionsFor } from "./evaluationParitySupport";
+const repoRoot=join(dirname(fileURLToPath(import.meta.url)),"..");
+const body=(value:string,index:string)=>[
+ `const B:number?=${value}`,
+ "point Base=coordinate(x:0,y:0)",
+ "for i in range(min:0,max:4,step:1){",
+ " point Mark=coordinate(x:i,y:0)",
+ "}",
+ `point Result=coordinate(x:distance(Base,Mark[${index}]),y:20)`
+];
+describe("#3126 measurement geometry argument uses typed optional match index",()=>{
+ let rust:ReturnType<typeof createRustStdioParityClient>;
+ beforeAll(()=>{rust=createRustStdioParityClient(repoRoot)},120000);
+ afterAll(()=>rust?.dispose());
+ for(const module of [false,true])for(const [value,index,expected] of [
+  ["2","match B {none=>0 some Inner=>1}",1],
+  ["none","match B {none=>0 some Inner=>1}",0],
+  ["2","match B {none=>0 some Inner=>Inner}",2],
+  ["2","if (true) { 1 } else { 0 }",1],
+  ["2","match B {none=>0 some Inner=>Inner+(match B {none=>0 some Inner=>1})}",3],
+  ["2","match B {none=>0 some Inner=>(match B {none=>0 some Inner=>Inner})}",2]
+ ] as const)it(`Module=${module}, ${value}, ${index}`,async()=>{
+  const source=["nui 1",...(module?["module M() {",...body(value,index),"}","instance I=M()"]:body(value,index))].join("\n");
+  const fixture=fixtureFromSource(source,true,true),opts=optionsFor(fixture);
+  expect(fixture.compiled!.doc.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const ts=evaluateElementsReferencePayload(fixture.elements,opts),rs=await rust.evaluate(fixture.elements,opts);
+  for(const payload of [ts,rs]){
+   expect(payload.errors).toEqual([]);
+   expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y===20?[[row.x,row.y]]:[])).toEqual([[expected,20]]);
+  }
+ },60000);
+ it("Example uses the same generated measurement and direct attribute control",async()=>{
+  const index="match B {none=>0 some Inner=>Inner}";
+  const source=["nui 1","example {",...body("2",index),`point Direct=coordinate(x:Mark[${index}]#x,y:21)`,"}"].join("\n");
+  const fixture=fixtureFromSource(source,true,true),opts=optionsFor(fixture);
+  for(const payload of [evaluateElementsReferencePayload(fixture.elements,opts),await rust.evaluate(fixture.elements,opts)]){
+   expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y>=20?[[row.x,row.y]]:[])).toEqual([[2,20],[2,21]]);
+  }
+ },60000);
+ it("saved Module and separate instances evaluate their own matched index",async()=>{
+  const definition=["nui 1","export module M(B:number?,Y:number) {",...body("2","match B {none=>0 some Inner=>Inner}").slice(1).map(row=>row.replace("y:20","y:Y")),"}"].join("\n");
+  const source=["nui 1",'import "./lib.nui" as lib',"instance A=lib::M(B:2,Y:20)","instance B=lib::M(B:none,Y:21)"].join("\n");
+  const root={kind:"root-current" as const,sourceRevision:1,normalizedSource:source,documentId:documentIdFromHost("file:///3126/root.nui")};
+  const graph=await buildMultiDocumentImportGraph({root,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async(_importer,request)=>request==="./lib.nui"?{status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///3126/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("3126-lib"),normalizedSource:definition}}:{status:"failed",reason:"missing"}}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact,context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  expect(context.valid).toBe(true);const compiled=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,moduleRuntimeContext:context,namespaceTransition:true,stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);expect(compiled.document).toBeTruthy();
+  const elements=compiled.document!.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document!.evaluationLimitIndex});
+  for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+   expect(payload.errors).toEqual([]);expect(payload.computedGeometry.flatMap(row=>row.kind==="point"&&row.y>=20?[[row.x,row.y]]:[])).toEqual([[2,20],[0,21]]);
+  }
+ },60000);
+ for(const module of [false,true])for(const index of ["match B {none=>0 some Inner=>true}","match B {none=>0 some Inner=>1.5}","match B {none=>0 some Inner=>99}","match B {none=>0 some Inner=>-1}"])it(`reject invalid index (module=${module}): ${index}`,async()=>{
+  const source=["nui 1",...(module?["module M() {",...body("2",index),"}","instance I=M()"]:body("2",index))].join("\n");
+  let fixture:ReturnType<typeof fixtureFromSource>;
+  try{fixture=fixtureFromSource(source,true,true)}catch(error){expect(String(error)).toContain("failed to compile");return;}
+  const opts=optionsFor(fixture);
+  for(const payload of [evaluateElementsReferencePayload(fixture.elements,opts),await rust.evaluate(fixture.elements,opts)]){
+   expect(payload.errors.length).toBeGreaterThan(0);expect(payload.computedGeometry.filter(row=>row.kind==="point"&&row.y===20)).toEqual([]);
+  }
+ },60000);
+
+});

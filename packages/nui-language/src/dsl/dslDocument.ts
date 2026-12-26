@@ -4510,6 +4510,8 @@ const compileDslDocumentCore = (
     [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some((sites) =>
       sites.some((site) => site.expression.geometryProperties.some((property) =>
         property.target?.kind === "forGroupOccurrenceProperty" && property.target.index !== null
+      ) || site.expression.geometryBuiltinArguments.some(argument=>
+        argument.reference.target?.kind==="forGroupOccurrence"&&argument.reference.target.index!==null
       ))
     )
   ));

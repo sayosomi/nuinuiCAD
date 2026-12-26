@@ -1904,7 +1904,25 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         }
       }
     }
-    for (const argument of expression?.geometryBuiltinArguments ?? []) addGeometry(statementIndex, argument.reference);
+    for (const argument of expression?.geometryBuiltinArguments ?? []) {
+      addGeometry(statementIndex,argument.reference);
+      const target=argument.reference.target;
+      // The checked occurrence selector owns its scalar reference spans
+      // independently of the drawable receiver. Reuse its canonical
+      // binding receipts even when a root/Example or materialized Module
+      // numeric binding has no independent lexical occurrence for it.
+      if((target?.kind==="forGroupOccurrence"||target?.kind==="collectionIndex")&&target.index){
+        const index=target.index;
+        for(const reference of index.references){
+          if(reference.resolution!=="resolved"||reference.target?.kind==="valueForBinder")continue;
+          if(reference.target?.kind==="recordField")addRecordFieldReference(statementIndex,{nameSpan:reference.nameSpan,target:reference.target});
+          else {addCollectionIndexBase(statementIndex,reference);addRootScalarReference(statementIndex,reference);}
+        }
+        for(const reference of index.geometryProperties)addGeometry(statementIndex,reference);
+        for(const reference of index.optionalMembers??[])addOptionalMember(statementIndex,reference);
+        addSpecialScalarOccurrences(statementIndex,index);
+      }
+    }
     for (const reference of expression?.staticNames ?? []) {
       const target = reference.target;
       if (target.kind === "public") {
