@@ -15,6 +15,13 @@ const lengthProgram = (member: string, direct = true, emptyLoop = false) => [
   ...(direct ? [] : ["const len:number=items.length"]),
   `point Marker=coordinate(x:${direct ? "items.length" : "len"},y:0)`
 ];
+const parameterCarryBody=(sourceKind:"init"|"next"|"both",direct:boolean)=>[
+  "const initial:point[]=[(99,0)]",
+  `for i in range(min:0,max:0,step:1) carry items:point[]=${sourceKind==="next"?"initial":"xs"} {`,
+  `next items=${sourceKind==="init"?"items":"xs"}`,"}",
+  ...(direct?[]:["const Count:number=items.length"]),
+  `point Marker=coordinate(x:${direct?"items.length":"Count"},y:0)`
+];
 describe("#3110 geometry collection carry length from canonical snapshot", () => {
   let rust: ReturnType<typeof createRustStdioParityClient>;
   beforeAll(() => {
@@ -54,9 +61,21 @@ describe("#3110 geometry collection carry length from canonical snapshot", () =>
       }
     });
   }
-  it("saved Module instances use distinct final collection lengths",async()=>{
-    const library=["nui 1","export module Scan(flag:boolean){",...lengthProgram("if(flag){[(4,2)]}else{[(5,2),(8,3)]}"),"}"].join("\n");
-    const rootText=["nui 1",'import "./provider.nui" as lib',"instance A=lib::Scan(flag:true)","instance B=lib::Scan(flag:false)"].join("\n");
+  for(const parameterKind of ["init","next","both"] as const)for(const direct of [true,false])it(`local Module parameter as ${parameterKind}, direct=${direct}`,async()=>{
+    const fixture=fixtureFromSource(["nui 1","module Scan(xs:point[]){",...parameterCarryBody(parameterKind,direct),"}",
+      "const first:point[]=[(1,2)]","const second:point[]=[(3,4),(5,6)]",
+      "instance A=Scan(xs:first)","instance B=Scan(xs:second)"].join("\n"),true,true),opts=optionsFor(fixture);
+    for(const payload of [evaluateElementsReferencePayload(fixture.elements,opts),await rust.evaluate(fixture.elements,opts)]){
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual([[1,0],[2,0]]);
+    }
+  });
+  for(const sourceKind of ["local","init","next","both"] as const)for(const direct of [true,false])it(`saved Module instances use distinct final collection lengths (${sourceKind}, direct=${direct})`,async()=>{
+    const body=sourceKind==="local"?lengthProgram("if(flag){[(4,2)]}else{[(5,2),(8,3)]}",direct):parameterCarryBody(sourceKind,direct);
+    const library=["nui 1",sourceKind==="local"?"export module Scan(flag:boolean){":"export module Scan(xs:point[]){",...body,"}"].join("\n");
+    const rootText=["nui 1",'import "./provider.nui" as lib',...(sourceKind==="local"?["instance A=lib::Scan(flag:true)","instance B=lib::Scan(flag:false)"]:[
+      "const first:point[]=[(1,2)]","const second:point[]=[(3,4),(5,6)]","instance A=lib::Scan(xs:first)","instance B=lib::Scan(xs:second)"
+    ])].join("\n");
     const root={kind:"root-current" as const,sourceRevision:1,normalizedSource:rootText,documentId:documentIdFromHost("file:///3110/root.nui")};
     const graph=await buildMultiDocumentImportGraph({root,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
       loader:{loadSavedDependency:async(_importer,request)=>request==="./provider.nui"?{status:"loaded",snapshot:{kind:"dependency-saved",documentId:documentIdFromHost("file:///3110/provider.nui"),
