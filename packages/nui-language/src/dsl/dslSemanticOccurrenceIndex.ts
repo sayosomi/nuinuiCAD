@@ -2642,11 +2642,13 @@ const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccur
           if (member && member.kind === "member" && !member.optional) {
             const pointId = compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(
               statementIndex, parsed.reference.path, member.name);
-            const origin = pointId && compiled.moduleMaterialization?.originByRuntimeElementId.get(pointId);
-            if (origin) addPhysicalOccurrence(add, compiled, statementIndex, {
+            const origin = pointId ? compiled.moduleMaterialization?.originByRuntimeElementId.get(pointId) : undefined;
+            const input=compiled.moduleGeometryRuntime?.resolveRootPointInputExport?.(statementIndex,parsed.reference.path,member.name);
+            const exportedStatementId=input?.exportedStatementId??origin?.sourceStatementId;
+            if (exportedStatementId) addPhysicalOccurrence(add, compiled, statementIndex, {
               start: valueSpan.start + member.nameRange.start, end: valueSpan.start + member.nameRange.end
             }, typedPublicSlotIdentity(compiled, {
-              instanceStatementId: statementId, exportName: member.name, exportedStatementId: origin.sourceStatementId
+              instanceStatementId: statementId, exportName: member.name, exportedStatementId
             }, "geometry"), "reference");
           }
           continue;

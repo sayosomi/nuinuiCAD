@@ -184,6 +184,11 @@ them and cannot be stored, forwarded, or made optional.
 Module body declarations are private unless listed in its single optional
 `export { PublicName: internal::Name }` block. Entries can publish a named drawable
 or an eligible named const, including geometry, scalar, Record, and collection values.
+A required single `point`, `line`, or `path` input can be published directly
+under its own name or an explicit alias: `export { print_origin: base }`.
+The slot retains the original typed input of each instance, creates no drawable,
+and cannot be used to mutate the caller's geometry. Literal and immutable point
+inputs remain readable as values.
 An internal reference may traverse namespaces in the same Module with `::`.
 For a simple unqualified name, `export { Edge }` is shorthand for
 `export { Edge: Edge }`. Explicit and shorthand entries can be mixed;

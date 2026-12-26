@@ -1,3 +1,4 @@
+import { directGeometryParameterForExport } from "./moduleDirectParameterExport";
 import { referenceAnchor } from "../model/pointAnchors";
 import type { CadElement, ElementId, GeometryInputCollectionNode, GeometryInputTarget, GeometryValueOccurrence, PointAnchor } from "../types/geometry";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
@@ -112,6 +113,11 @@ export type ModuleGeometryRuntimeCompilation = {
     stagePath?: readonly string[];
     generated?: { loopId: ElementId; indexPath: readonly string[]; templateOwnerPath: readonly string[] };
   } | undefined;
+  /** Exact named caller-point origin via a directly published required input.
+   * Read-only authority; never grants ownership to the receiving instance. */
+  resolveRootPointInputExport?: (statementIndex:number,receiver:DslReferencePath,memberName:string)=>{
+    pointId:ElementId;instanceId:ElementId;exportedStatementId:string;
+  }|null;
   /** Exact root authored member lookup for ordinary drawable exports. */
   resolveRootAuthoredDrawableMember?: (statementIndex: number, receiver: DslReferencePath, memberName: string) => ElementId | null;
   resolvePropertyTarget: (
@@ -352,6 +358,78 @@ export const buildModuleGeometryRuntime = ({
         actualPath?.length !== path.length || !path.every((part, i) => part === actualPath[i])) return null;
     const identity = entry.exported.exportedIdentity;
     return !identity || origin.sourceDocumentId === identity.documentId ? id : null;
+  };
+
+  // Layout uses an input as an evaluation dependency only. Keep this proof
+  // separate from drawable-member lookup, which must never grant ownership
+  // of a caller's point to the Module or its public export.
+  const resolveRootPointInputExport: NonNullable<ModuleGeometryRuntimeCompilation["resolveRootPointInputExport"]> = (
+    statementIndex, receiver, memberName
+  ) => {
+    if (!sourceNamespace || !statements[statementIndex] || moduleOwnerIndexOf(statements, statementIndex) !== null ||
+        (moduleRuntimeContext && !moduleRuntimeContext.valid)) return null;
+    const ordinaryRootScope = (index: number) => {
+      let parent = statements[index]?.enclosing;
+      while (parent) {
+        const group = statements[parent.statementIndex];
+        if (parent.branch !== "then" || group?.kind !== "namespace") return false;
+        parent = group.enclosing;
+      }
+      return true;
+    };
+    const source = resolveSourceLexicalPath(sourceNamespace, statementIndex, receiver, { authoredRolePath: true });
+    if (source.kind !== "resolved" || source.declaration.kind !== "moduleInstance" ||
+        source.declaration.statementIndex >= statementIndex) return null;
+    const instance = moduleSemanticAnalysis.instancesByStatementId.get(source.declaration.statementId);
+    if (!instance?.callee || instance.calleeResolution !== "resolved" || instance.statementIndex !== source.declaration.statementIndex ||
+        instance.callerModuleDefinitionStatementId !== null || !ordinaryRootScope(instance.statementIndex) ||
+        source.declaration.statement.kind !== "moduleInstance" || source.declaration.statement.calculationOnly) return null;
+    const path = moduleRuntimeContext ? moduleRuntimeContext.runtimePathForInstance([], instance) : [instance.statementId];
+    const context = contextsByPath.get(pathKey(path));
+    const entry = exportsByPath.get(pathKey(path))?.get(memberName);
+    const exported = entry?.exported;
+    const slot = exported?.sourceSlot;
+    if (context?.instance !== instance || exported?.interfaceType !== "point" || !slot ||
+        entry?.alias.kind !== "point" || entry.alias.anchor.mode !== "reference" ||
+        entry.alias.stagePath?.some(part => part !== "final") ||
+        entry.alias.anchor.stagePath?.some(part => part !== "final")) return null;
+    const parameter = directGeometryParameterForExport(context.definition, slot);
+    if (!parameter || parameter.valueType?.kind !== "point" || exported.backingTarget?.kind !== "parameter" || exported.backingTarget.parameterIndex !== parameter.parameterIndex ||
+        exported.backingTarget.definitionStatementId !== context.definitionStatementId) return null;
+    if (moduleRuntimeContext && (instance.identity?.documentId !== moduleRuntimeContext.rootDocumentId ||
+        instance.callee.definitionIdentity?.documentId !== context.definitionDocumentId ||
+        instance.callee.definitionIdentity?.localIdentity !== context.definitionStatementId ||
+        exported.exportedIdentity?.documentId !== context.definitionDocumentId ||
+        exported.exportedIdentity?.localIdentity !== exported.exportedStatementId)) return null;
+
+    const binding = instance.parameterBindings.find(candidate => candidate.parameterIndex === parameter.parameterIndex);
+    const input = binding?.value?.kind === "geometry" ? binding.value.reference : undefined;
+    const target = input?.target;
+    if (binding?.state !== "supplied" || input?.resolution !== "resolved" ||
+        target?.kind !== "sourceGeometry" || target.geometryKind !== "point" || target.pointKey ||
+        target.stagePath?.some(part => part !== "final") ||
+        (moduleRuntimeContext && target.identity?.documentId !== moduleRuntimeContext.rootDocumentId)) return null;
+    const at = target.statementIndex;
+    const author = statements[at];
+    const id = moduleMaterialization.elementIdBySourceStatementIndex.get(at);
+    const declaration = sourceNamespace.allDeclarations.find(item => item.statementIndex === at &&
+      item.statementId === target.statementId && item.kind === "geometry");
+    if (author?.kind !== "element" || author.category !== "point" || author.extractPart || !author.nameSpan ||
+        !ordinaryRootScope(at) || declaration?.statement !== author ||
+        stableStatementIdByIndex.get(at) !== target.statementId ||
+        !id || id !== entry.alias.anchor.pointId || moduleMaterialization.originByRuntimeElementId.has(id)) return null;
+    const calls = moduleMaterialization.executionStatements.filter(row => {
+      const origin = row.origin;
+      const actualPath = origin?.runtimeInstancePath ?? origin?.instancePath;
+      return origin?.kind === "moduleInstance" && origin.sourceStatementId === instance.statementId &&
+        row.sourceStatementIndex === instance.statementIndex && origin.moduleDefinitionStatementId === context.definitionStatementId &&
+        (!moduleRuntimeContext || origin.sourceDocumentId === moduleRuntimeContext.rootDocumentId &&
+          origin.moduleDefinitionDocumentId === context.definitionDocumentId) &&
+        actualPath?.length === path.length && path.every((part, index) => part === actualPath[index]);
+    });
+    return calls.length === 1
+      ? { pointId: id, instanceId: calls[0]!.runtimeElementId, exportedStatementId: exported.exportedStatementId }
+      : null;
   };
 
   const geometryArrayRuntime = geometryArrays = buildModuleGeometryArrayRuntime({
@@ -916,6 +994,7 @@ export const buildModuleGeometryRuntime = ({
         generated: { loopId, indexPath: entry.alias.indexPath, templateOwnerPath: entry.alias.templateOwnerPath }
       };
     },
+    resolveRootPointInputExport,
     resolveRootAuthoredDrawableMember,
     resolvePropertyTarget,
     resolveImmutableGeometryTarget:(request,instancePath,elementsById)=>{

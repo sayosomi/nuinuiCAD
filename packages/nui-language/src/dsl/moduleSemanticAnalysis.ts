@@ -1,3 +1,4 @@
+import { directExportParameterName, directParameterExportSlot, isDirectGeometryExportParameter } from "./moduleDirectParameterExport";
 import { geometryValueSupportsDerivedPoint, numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { modifierConstReference, modifierStylePaintRead, modifierOptionalPaintCoalesce } from "./dslModifierAuthoring";
@@ -850,7 +851,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const blocks = definition.bodyStatementIndexes.flatMap(index => {
       const statement = statements[index];
       return statement?.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definition.statementIndex
-        ? [{ index, entries: statement.entries }] : [];
+        ? [{ index, entries: statement.entries.map(entry=>{
+            const name=directExportParameterName(entry);
+            if(!name||entry.referenceOperand)return entry;
+            const resolved=resolveModuleLexicalDeclaration(index,definition.statementIndex,name);
+            return resolved.kind==="parameter"&&resolved.definition.statementId===definition.statementId&&
+              isDirectGeometryExportParameter(resolved.parameter.parameter)?{...entry,referenceOperand:name}:entry;
+          }) }] : [];
     });
     if (blocks.length) exportBlocks.set(definition.statementIndex, blocks);
     hasOperandExport ||= blocks.some(block => block.entries.some(entry => entry.referenceOperand && !entry.unassignedDraftExcluded));
@@ -8261,7 +8268,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // its typed lowering retain the actual interface rather than the probe.
     const backingTarget = target.kind === "forGroupOccurrence" || target.kind === "collectionIndex" || target.kind === "deferredModuleExport"
       ? { ...target, expectedInterfaceType: interfaceType } : target;
+    const direct=target.kind==="parameter"&&directExportParameterName(entry)===entry.referenceOperand&&target.definitionStatementId===definition.statementId&&
+      !target.pointKey&&!target.stagePath?.some(part=>part!=="final")
+      ?definition.parameters.find(parameter=>parameter.parameterIndex===target.parameterIndex&&parameter.name===entry.referenceOperand&&isDirectGeometryExportParameter(parameter)):undefined;
     const sourceSlot = { ...entry, blockStatementId: blockId, blockStatementIndex: blockIndex, entryIndex,
+      ...(direct?{directParameter:directParameterExportSlot(direct)}:{}),
       declarationStatementIds: [], targetStatementId: backingId, targetStatementIndex: backingIndex,
       geometryOperand: { ...reference, target: backingTarget } };
     const slotId = `module-export-operand:${JSON.stringify([blockId, entryIndex])}`;
