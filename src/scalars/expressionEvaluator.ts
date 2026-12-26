@@ -138,6 +138,20 @@ const distancePointToInfiniteLine = (point: GeometryPointLike, line: GeometryLin
   return Math.abs(dx * (line.start.y - point.y) - (line.start.x - point.x) * dy) / length;
 };
 
+/** A geometry owner receives a resolved ordinal, not a second evaluation
+ * in a different frame. Keep the original selector's lazy evaluation and
+ * observation with its current expression scope. */
+function* resolveLexicalSelector(
+  index: TypedScalarExpression, environment: ScalarEvaluationEnvironment
+): Generator<ScalarEvaluationDemand, { index: TypedScalarExpression } | { error: Extract<ScalarEvaluation, { status: "error" }> }, void> {
+  if (!environment.lexicalScalarFrame || index.kind === "numberLiteral") return { index };
+  const selected = yield* evaluateTypedExpressionSteps(index, environment);
+  if (selected.status === "error") return { error: selected };
+  if (selected.value.kind !== "number" || !Number.isInteger(selected.value.value) || selected.value.value < 0)
+    return { error: { status:"error", type:{kind:"number"}, issueCode:"evaluation-collection-index-invalid" } };
+  return { index: { kind:"numberLiteral", span:index.span, value:selected.value.value, type:{kind:"number"} } };
+}
+
 function* geometryArgument(
   argument: TypedBuiltinArgument,
   expectedGeometryType: "point" | "line" | "path",
@@ -157,6 +171,11 @@ function* geometryArgument(
     if (selected.kind === "error") return { status:"error", type:{kind:"number"}, issueCode:selected.issueCode };
     if (selected.kind === "value") geometry = selected.geometry;
     else target = selected.target;
+  }
+  if (target.kind === "forGroupOccurrence" && target.index) {
+    const selected = yield* resolveLexicalSelector(target.index, environment);
+    if ("error" in selected) return selected.error;
+    if (selected.index !== target.index) target = { ...target, index:selected.index };
   }
   geometry ??= yield* readBindingDependency(() => environment.lookupGeometryTarget!(target));
   if (geometry?.kind === "unavailable" && geometry.reason === "uncomputed") return undefined;
@@ -297,14 +316,11 @@ function* evaluateGeometryProperty(
   let selected = node;
   // The document callback owns the selected occurrence, not its lexical
   // index. Resolve that operand before crossing a local-frame boundary.
-  const localIndex = environment.lexicalScalarFrame && node.forGroupOccurrenceTemplateElementId
-    ? node.forGroupOccurrenceIndex : null;
-  if (localIndex && localIndex.kind !== "numberLiteral") {
-    const index = yield* evaluateTypedExpressionSteps(localIndex, environment);
-    if (index.status === "error") return propagateError(node.type, index);
-    if (index.value.kind !== "number" || !Number.isInteger(index.value.value) || index.value.value < 0)
-      return { status: "error", type: node.type, issueCode: "evaluation-collection-index-invalid" };
-    selected = { ...node, forGroupOccurrenceIndex: { kind: "numberLiteral", span: localIndex.span, value: index.value.value, type: { kind: "number" } } };
+  const localIndex = node.forGroupOccurrenceTemplateElementId ? node.forGroupOccurrenceIndex : null;
+  if (localIndex) {
+    const result = yield* resolveLexicalSelector(localIndex, environment);
+    if ("error" in result) return propagateError(node.type,result.error);
+    if (result.index !== localIndex) selected = { ...node, forGroupOccurrenceIndex: result.index };
   }
   const result = yield* readBindingDependency(() => environment.lookupGeometryProperty!(selected));
   if (result.status === "error") return result;
@@ -531,6 +547,11 @@ function* evaluateGeometryBuiltin(
         if (selected.kind === "error") return { status: "error", type, issueCode: selected.issueCode };
         if (selected.kind === "value") return { status:"error", type, issueCode:"evaluation-geometry-builtin-unavailable" };
         target = selected.target;
+      }
+      if (target.kind === "forGroupOccurrence" && target.index) {
+        const selected = yield* resolveLexicalSelector(target.index, environment);
+        if ("error" in selected) return propagateError(type,selected.error);
+        if (selected.index !== target.index) target = { ...target,index:selected.index };
       }
       const geometry = yield* readBindingDependency(() => environment.lookupGeometryTarget?.(target));
       if (geometry?.kind === "unavailable" && geometry.reason === "uncomputed") {

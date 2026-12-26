@@ -184,3 +184,68 @@ it.each([true,false])("#2983 optional geometry collection runtime length and laz
   const query=await fixture(raw);expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
   expect(await evaluated(query.semantic.compiled)).toEqual([[[present?5:7,0]],[[present?5:7,0]]]);
 });
+
+it.each([false,true])("#2983 nested projected index resolves both enclosing match binders (Module=%s)", async module=>{
+ const body=["const A:number?=1","const B:number?=2","for i in range(min:0,max:4,step:1){","  point Mark=coordinate(x:i,y:0)","}","point Result=coordinate(x:match A {none=>0 some Item=>Mark[match B {none=>Item some Inner=>Inner+Item}]#x},y:0)"];
+ const raw=["nui 1",...(module?["module Pattern() {",...body.map(row=>"  "+row),"}","instance One=Pattern()"]:body),""].join("\n");
+ const query=await fixture(raw);expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ for(const name of ["Item","Inner"]){
+   const [declaration,...uses]=[...raw.matchAll(new RegExp("\\b"+name+"\\b","g"))].map(row=>({from:row.index!,to:row.index!+name.length}));
+   expect(queryDslReferences({...query,position:declaration!.from+1})).toMatchObject({declarationRange:declaration,referenceRanges:uses});
+   for(const use of uses)expect(queryDslDefinition({...query,position:use.from+1})?.declarationRange).toEqual(declaration);
+   expect(planDslRenameEditsResult(query,declaration!.from+1,"Selected"+name).status).toBe("ok");
+ }
+ expect(await evaluated(query.semantic.compiled)).toEqual([[[3,0]],[[3,0]]]);
+});
+
+it.each([false,true])("#2983 geometry builtin selected index inherits match scope (Module=%s)",async module=>{
+ const body=["const Input:number?=1","point Base=coordinate(x:0,y:0)","for i in range(min:0,max:3,step:1){","  point Mark=coordinate(x:i+10,y:0)","}","point Result=coordinate(x:match Input {none=>0 some Item=>distance(Base,Mark[Item])},y:0)"];
+ const raw=["nui 1",...(module?["module Pattern() {",...body.map(row=>"  "+row),"}","instance One=Pattern()"]:body),""].join("\n");
+ const query=await fixture(raw);expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ const [declaration,use]=[...raw.matchAll(/\bItem\b/g)].map(row=>({from:row.index!,to:row.index!+4}));
+ expect(queryDslDefinition({...query,position:use!.from+1})?.declarationRange).toEqual(declaration);
+ expect(queryDslReferences({...query,position:declaration!.from+1})).toMatchObject({declarationRange:declaration,referenceRanges:[use]});
+ expect(planDslRenameEditsResult(query,declaration!.from+1,"Selected").status).toBe("ok");
+ expect(await evaluated(query.semantic.compiled)).toEqual([[[11,0]],[[11,0]]]);
+});
+
+it.each([false,true])("#2983 invalid nonoptional match retains diagnostic and cannot navigate to outer name (Module=%s)",async module=>{
+ const body=["const A:number=1","const Item:number=9","point Result=coordinate(x:match A {none=>0 some Item=>Item+1},y:Item)"];
+ const raw=["nui 1",...(module?["module Pattern() {",...body.map(row=>"  "+row),"}","instance One=Pattern()"]:body),""].join("\n");
+ const query=await fixture(raw);
+ expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).not.toHaveLength(0);
+ const invalid=raw.indexOf("Item+1");
+ expect(queryDslDefinition({...query,position:invalid+1})).toBeNull();
+ expect(planDslRenameEditsResult(query,invalid+1,"Selected").status).toBe("rejected");
+});
+
+it.each([false,true])("#2983 nested collection literal includes the outer binder in either arm (Module=%s)",async module=>{
+ const body=["const A:number?=1","const B:number?=none","const Item:number=99","const Choice:number[]=match A {none=>[0] some Item=>match B {none=>[Item] some Index=>[Item+Index]}}","point Result=coordinate(x:Choice[0],y:Item)"];
+ const raw=["nui 1",...(module?["module Pattern() {",...body.map(row=>"  "+row),"}","instance One=Pattern()"]:body),""].join("\n");
+ const query=await fixture(raw);expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ const [outer,declaration,...rest]=[...raw.matchAll(/\bItem\b/g)].map(row=>({from:row.index!,to:row.index!+4}));
+ const uses=rest.slice(0,2),outside=rest[2]!;
+ for(const use of uses)expect(queryDslDefinition({...query,position:use.from+1})?.declarationRange).toEqual(declaration);
+ expect(queryDslDefinition({...query,position:outside.from+1})?.declarationRange).toEqual(outer);
+ expect(queryDslReferences({...query,position:declaration!.from+1})).toMatchObject({declarationRange:declaration,referenceRanges:uses});
+ const rename=planDslRenameEditsResult(query,declaration!.from+1,"Selected");expect(rename.status).toBe("ok");
+ if(rename.status==="ok"){
+   expect(rename.plan.edits).toEqual([declaration!,...uses].map(range=>({...range,newText:"Selected",expectedText:"Item"})));
+   const edited=[...rename.plan.edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),raw);
+   expect(await evaluated((await fixture(edited)).semantic.compiled)).toEqual([[[1,99]],[[1,99]]]);
+ }
+ expect(await evaluated(query.semantic.compiled)).toEqual([[[1,99]],[[1,99]]]);
+});
+
+it.each([false,true])("#2983 self construction input alongside local binder (Module=%s)",async module=>{
+ const body=["const A:number?=1","for i in range(min:0,max:3,step:1){","  point Mark=coordinate(x:0,y:i+10)","}","point Result=coordinate(x:0,y:match A {none=>0 some Item=>Mark[Result#input#x+Item]#y})"];
+ const raw=["nui 1",...(module?["module Pattern() {",...body.map(row=>"  "+row),"}","instance One=Pattern()"]:body),""].join("\n");
+ const query=await fixture(raw);expect(query.semantic.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ const [declaration,use]=[...raw.matchAll(/\bItem\b/g)].map(row=>({from:row.index!,to:row.index!+4}));
+ expect(queryDslDefinition({...query,position:use!.from+1})?.declarationRange).toEqual(declaration);
+ expect(queryDslReferences({...query,position:declaration!.from+1})).toMatchObject({declarationRange:declaration,referenceRanges:[use]});
+ expect(planDslRenameEditsResult(query,declaration!.from+1,"Selected").status).toBe("ok");
+ // #3125: Root self-input selector execution has a binder-independent failure on
+ // unchanged main; Module is the valid runtime control here.
+ if(module)expect(await evaluated(query.semantic.compiled)).toEqual([[[0,11]],[[0,11]]]);
+});

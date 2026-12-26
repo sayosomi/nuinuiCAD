@@ -2075,6 +2075,10 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
     if (value.kind === "literal") {
       for (const member of value.members) {
+        // A bare scalar member may already have a typed local slot. It is
+        // not a document collection declaration or a new runtime expression.
+        if (member.target.kind === "scalarBinding" &&
+            readValueMatchSite(member.target.bindingId,member.sourceSpan)) continue;
         // Scalar expressions in a collection member retain their canonical
         // producer's bound subexpressions, not a synthetic member identity.
         if ("expression" in member && member.expression) {

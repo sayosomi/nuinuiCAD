@@ -3146,7 +3146,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       constructionNumber ? reference => resolveGeometry(statementIndex, ownerIndex,
         reference.name,
         reference.span, reference.expectedGeometryType,
-        { expectedInterfaceType: reference.expectedGeometryType,
+        { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
           role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }) : undefined
     );
   };
@@ -3177,6 +3177,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expected: ModuleGeometryInterfaceType,
     options: {
       expectedInterfaceType?: ModuleGeometryInterfaceType;
+      scalarMatchBinders?: readonly CollectionControlFlowBinding[];
       allowCoordinate?: boolean;
       role?: ModuleGeometryReferenceRole;
       scalarResolver?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
@@ -3190,6 +3191,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       requirePresentTypedSource?: true;
     } = {}
   ): ModuleGeometryReferenceSemantic => {
+    if (options.scalarMatchBinders?.length) {
+      const localBindings = options.scalarMatchBinders;
+      const priorScalar = options.scalarResolver;
+      const priorGeometryProperty = options.geometryPropertyResolver;
+      options = {
+        ...options,
+        scalarResolver: candidate => collectionControlFlowBindingFor(statementIndex, localBindings, candidate) ??
+          priorScalar?.(candidate) ?? resolveIndexedScalar(statementIndex, ownerIndex, [], candidate),
+        geometryPropertyResolver: candidate => (priorGeometryProperty ?? (reference =>
+          resolveGeometryProperty(statementIndex, ownerIndex, reference)))({
+          ...candidate, scalarMatchBinders: [...localBindings, ...(candidate.scalarMatchBinders ?? [])]
+        })
+      };
+    }
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const statement = statements[statementIndex];
     const requiresTypedPresentEndpoint = options.requirePresentTypedSource === true ||
@@ -5907,10 +5922,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         const selected = resolveGeometry(statementIndex, ownerIndex, indexedSource, indexedSpan, pointOccurrence ? "point" : "line", {
           expectedInterfaceType: pointOccurrence ? "point" : "path",
           role: pointOccurrence ? "pointReference" : "lineReference",
-          scalarResolver: candidate => resolveIndexedScalar(statementIndex, ownerIndex, reference.scalarMatchBinders ?? [], candidate),
-          geometryPropertyResolver: candidate => resolveGeometryProperty(statementIndex, ownerIndex, {
-            ...candidate, scalarMatchBinders: [...(reference.scalarMatchBinders ?? []), ...(candidate.scalarMatchBinders ?? [])]
-          })
+          scalarMatchBinders: reference.scalarMatchBinders
         });
         if (selected.target?.kind === "collectionIndex" && selected.resolution === "resolved") {
           const pointPath = indexedEndpointAxis;
@@ -7482,7 +7494,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             reference.span,
             reference.expectedGeometryType,
             {
-              expectedInterfaceType: reference.expectedGeometryType,
+              expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
               role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
             }
           ),
@@ -8331,7 +8343,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           undefined,
           (reference) => resolveGeometryProperty(statementIndex, null, reference),
           (reference) => resolveGeometry(statementIndex, null, reference.name, reference.span, reference.expectedGeometryType,
-            { expectedInterfaceType: reference.expectedGeometryType })));
+            { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders })));
       if (member.scalarSites.length) rootElementScalarExpressionsByStatementId.set(statementId, member.scalarSites);
       geometryValuesByStatementIndex.set(statementIndex, member.value);
       rootGeometryReferencesByStatementId.set(statementId, member.sites);
@@ -8397,7 +8409,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 reference.name,
                 reference.span,
                 reference.expectedGeometryType,
-                { expectedInterfaceType: reference.expectedGeometryType, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
+                { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
               )
             ),
             resolveReference: (raw, span, expressionOptions) => resolveGeometry(
@@ -8682,7 +8694,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           { kind: "number" }, reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
           undefined, reference => resolveGeometryProperty(statementIndex, null, reference),
           reference => resolveGeometry(statementIndex, null, reference.name, reference.span, reference.expectedGeometryType,
-            { expectedInterfaceType: reference.expectedGeometryType, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }),
+            { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }),
           [], priorParent);
         if (expression?.type?.kind === "number") priorParent.set(arg.key, expression);
       }
@@ -8743,7 +8755,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             reference.name,
             reference.span,
             reference.expectedGeometryType,
-            { expectedInterfaceType: reference.expectedGeometryType, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
+            { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
           ),
           [], localKnot?.earlier
         );
@@ -9182,7 +9194,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               reference.span,
               reference.expectedGeometryType,
               {
-                expectedInterfaceType: reference.expectedGeometryType,
+                expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
                 role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference",
                 expectedValueType: parameter.valueType ?? undefined
               }
@@ -9257,7 +9269,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                         : resolveBodyScalar(statementIndex, ownerIndex, reference),
                       undefined, reference => resolveGeometryProperty(statementIndex, ownerIndex, reference),
                       reference => resolveGeometry(statementIndex, ownerIndex, reference.name, reference.span, reference.expectedGeometryType, {
-                        expectedInterfaceType: reference.expectedGeometryType,
+                        expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
                         role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
                       })));
                 }
@@ -9437,7 +9449,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         reference.name,
         reference.span,
         reference.expectedGeometryType,
-        { expectedInterfaceType: reference.expectedGeometryType, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
+        { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
       )
     );
     // Root typed declaration diagnostics remain owned by the ordinary scalar
@@ -9668,7 +9680,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         reference.name,
         reference.span,
         reference.expectedGeometryType,
-        { expectedInterfaceType: reference.expectedGeometryType, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
+        { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
       )
     );
     // The ordinary scalar analyzer owns root value-for diagnostics. This
@@ -9828,7 +9840,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ownerIndex === null ? undefined : reference => resolveGeometry(
         statementIndex, ownerIndex, reference.name, reference.span,
         reference.expectedGeometryType, {
-          expectedInterfaceType: reference.expectedGeometryType,
+          expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
           role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
         }
       ), ownerIndex === null ? [] : undefined
@@ -9923,7 +9935,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         undefined,
         (reference) => resolveGeometryProperty(statementIndex, null, reference),
         (reference) => resolveGeometry(statementIndex, null, reference.name, reference.span, reference.expectedGeometryType, {
-          expectedInterfaceType: reference.expectedGeometryType,
+          expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
           role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
         }),
         undefined
@@ -10012,7 +10024,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           undefined,
           (reference) => resolveGeometryProperty(value.statementIndex, null, reference),
           (reference) => resolveGeometry(value.statementIndex, null, reference.name, reference.span, reference.expectedGeometryType, {
-            expectedInterfaceType: reference.expectedGeometryType,
+            expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
             role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
           })
         ),
@@ -10078,7 +10090,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         reference.span,
         reference.expectedGeometryType,
         {
-          expectedInterfaceType: reference.expectedGeometryType,
+          expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
           role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
         }
       ),
@@ -10106,7 +10118,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         undefined,
         (reference) => resolveGeometryProperty(statementIndex, definition.statementIndex, reference),
         (reference) => resolveGeometry(statementIndex, definition.statementIndex, reference.name, reference.span, reference.expectedGeometryType, {
-          expectedInterfaceType: reference.expectedGeometryType,
+          expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
           role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
         }),
         undefined
@@ -10220,7 +10232,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           reference.span,
           reference.expectedGeometryType,
           {
-            expectedInterfaceType: reference.expectedGeometryType,
+            expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
             role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
           }
         ),
@@ -10301,7 +10313,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               undefined,
               (reference) => resolveGeometryProperty(value.statementIndex, definition.statementIndex, reference),
               (reference) => resolveGeometry(value.statementIndex, definition.statementIndex, reference.name, reference.span, reference.expectedGeometryType, {
-                expectedInterfaceType: reference.expectedGeometryType,
+                expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders,
                 role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
               })
             ),

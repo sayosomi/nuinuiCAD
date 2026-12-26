@@ -132,6 +132,7 @@ export type ModuleGeometryBuiltinReferenceInput = {
   span: DslSpan;
   expectedGeometryType: ModuleGeometryInterfaceType;
   endpointKey?: "start" | "end";
+  scalarMatchBinders?: readonly ModuleScalarMatchBinder[];
 };
 
 export type ModuleGeometryBuiltinReferenceResolver = (
@@ -807,6 +808,7 @@ const resolveAndTypecheck = ({
               const reference = resolveGeometryBuiltin({
                 builtinName: definition.name,
                 argumentIndex: canonicalArgumentIndex,
+                ...matchScope(),
                 name: sourceArgument.kind === "reference"
                   ? sourceArgument.name
                   : endpointBaseName ?? sourceText?.slice(sourceArgument.span.start, sourceArgument.span.end) ?? (sourceArgument.kind === "collectionIndex" ? sourceArgument.name : `${sourceArgument.elementName}.${sourceArgument.property}`),
