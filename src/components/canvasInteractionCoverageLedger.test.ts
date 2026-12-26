@@ -31,7 +31,7 @@ type Row = Record<Operation, Cell>;
 const witnesses = {
   hitFacts: ["src/components/DrawingCanvasHitTest.test.ts", "keeps the winning identity, part, measured distance and rank independently of screen distance"],
   strokeFacts: ["src/components/DrawingCanvasHitTest.test.ts", "preserves real projected stroke identities for arc, Bezier, offset, join and polyline"],
-  intermediateFacts: ["src/model/referencePickCandidates.test.ts", "actual authored Curve start and its second knot are coincident"],
+  intermediateFacts: ["src/model/referencePickCandidates.test.ts", "#2951 keeps coincident authored Bezier start and intermediate option identities distinct"],
   radiusFacts: ["src/components/canvasInteractionHitTest.test.ts", "retains precise point/handle roles, squared distance and reverse presentation order in one visit"],
   containmentFacts: ["src/components/DrawingCanvasHitTest.test.ts", "distinguishes actual text/image containment and the particular mirror path hit"],
   hit: ["src/components/DrawingCanvasHitTest.test.ts", "returns frontmost categories first, later items first, and deduplicates by element id"],
@@ -106,7 +106,7 @@ const body = (reason:string, pick:Cell, hitWitness:keyof typeof witnesses):Row =
   overlap:verify(4,"A distinct runtime ID gets its own row and confirmation identity; keep actual hit order.","overlapRowProof"),
   hover:verify(5,"Use the present named hit identity without committing selection; old frame callbacks cannot consume the current pointer.","hoverFrame"),
   pick,
-  reveal:verify(7,"Use resolved identity and visibility; no pointer hit required.","reveal")
+  reveal:verify(7,"Use resolved identity and visibility; no pointer hit required.","revealApplied")
 });
 const pathPick=()=>verify(6,"Body and supported property/endpoint choices remain distinct; eligibility is separate.","geometryPick");
 const presentationPick=na("Text/image presentation is not an ordinary typed point/line/path Pick candidate.");
