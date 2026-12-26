@@ -104,6 +104,43 @@ instance B=Outer(items:[13])`;
     expect(errors(snapshot(changed))).toEqual([]);
   });
 
+  it.each(["point","line","path"].flatMap(type=>["none","geometry"].flatMap(value=>[false,true].map(namespace=>({type,value,namespace})))))
+  ("tracks the authored optional $type value in literal collection arguments ($value, namespace=$namespace)",({type,value,namespace})=>{
+    const primitive=type==="point"?"point P=coordinate(x:13,y:0)":"line P=segment(start:(0,0),end:(13,0))";
+    const source=[
+      "nui 1",primitive,
+      "module Relay(input:"+type+"?[]) {",
+      " const Alias:"+type+"?[]=input",
+      " export {out:Alias}","}",
+      ...(namespace?["namespace N {"]:[]),
+      "const v:"+type+"?="+(value==="none"?"none":"P"),
+      ...(namespace?["}"]:[]),
+      "instance A=Relay(input:["+(namespace?"::N::":"")+"v])",
+      "instance B=Relay(input:["+(namespace?"::N::":"")+"v])",
+      "point Marker=coordinate(x:A.out.length,y:B.out.length)"
+    ].join("\n");
+    const state=snapshot(source);
+    expect(errors(state)).toEqual([]);
+    const declaration=range(source.indexOf("const v")+6,"v");
+    const members=[...source.matchAll(/v\]/g)].map(match=>range(match.index,"v"));
+    expect(members).toHaveLength(2);
+    for(const member of members)expect.soft(queryDslDefinition({...state,position:member.from})).toMatchObject({
+      declarationRange:declaration,referenceRange:member
+    });
+    expect.soft(queryDslReferences({...state,position:declaration.from})).toMatchObject({
+      declarationRange:declaration,referenceRanges:members
+    });
+    for(const offset of [declaration.from,members[0]!.from]){
+      const rename=planDslRenameEditsResult(state,offset,"renamed");
+      expect.soft(rename.status).toBe("ok");
+      if(rename.status==="ok"){
+        const changed=apply(source,rename.plan.edits);
+        expect(changed).toBe(source.replace("const v:","const renamed:").replaceAll("v]","renamed]"));
+        expect(errors(snapshot(changed))).toEqual([]);
+      }
+    }
+  });
+
   it("indexes literal scalar and geometry member references without creating a declaration for literals",()=>{
     const source=`nui 1
 module Relay(numbers:number[],points:point[]) {

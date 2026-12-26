@@ -2170,7 +2170,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       }
       addCollectionIndexBase(statementIndex, reference);
       const statement = compiled.statements[statementIndex];
-      if (statement?.kind === "typedDeclaration" && isDslGeometryValueType(statement.valueType)) {
+      if (statement?.kind === "typedDeclaration" && isDslGeometryValueType(dslRequiredValueTypeOf(statement.valueType))) {
         addRootScalarReference(statementIndex, reference);
       }
     }
@@ -2371,7 +2371,7 @@ const addRootDeclarations = (compiled: CompiledDslDocument, add: AddOccurrence) 
   if (!namespace) return;
   const isRootGeometryValue = (declaration: SourceLexicalDeclaration) => {
     const statement = compiled.statements[declaration.statementIndex];
-    return declaration.kind === "typedDeclaration" && statement?.kind === "typedDeclaration" && isDslGeometryValueType(statement.valueType);
+    return declaration.kind === "typedDeclaration" && statement?.kind === "typedDeclaration" && isDslGeometryValueType(dslRequiredValueTypeOf(statement.valueType));
   };
   for (const declaration of namespace.allDeclarations) {
     if (

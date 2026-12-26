@@ -26,7 +26,7 @@ import type { StatementIdentity } from "../document/statementIdentity";
 import type { DocumentId, DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
 import type { BindingId } from "../scalars/bindingCatalog";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
-import { isDslGeometryValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 
 /** Source identity used by editor operations. It deliberately contains no
  * runtime element id && no name-derived registry key. */
@@ -700,7 +700,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     if (
       declaration.kind !== "typedDeclaration" ||
       statement?.kind !== "typedDeclaration" ||
-      !isDslGeometryValueType(statement.valueType) ||
+      !isDslGeometryValueType(dslRequiredValueTypeOf(statement.valueType)) ||
       isModuleBodyStatementId(analysis, declaration.statementId)
     ) continue;
     addPhysical(nameSpanFor(compiled, declaration.statementIndex), {
@@ -805,7 +805,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     const statementIndex = indexById.get(statementId);
     if (statementIndex === undefined) continue;
     const statement = compiled.statements[statementIndex];
-    const isRootGeometryValue = statement?.kind === "typedDeclaration" && isDslGeometryValueType(statement.valueType);
+    const isRootGeometryValue = statement?.kind === "typedDeclaration" && isDslGeometryValueType(dslRequiredValueTypeOf(statement.valueType));
     for (const reference of site.expression.references) {
       if (reference.target?.kind === "recordField") continue;
       if (reference.target?.kind === "deferredModuleScalarExport") {
