@@ -1,3 +1,5 @@
+import { registerReleasingTestCleanup } from "./registeredTestCleanup";
+export { registerReleasingTestCleanup } from "./registeredTestCleanup";
 // Shared registered Extension Host fixtures. Each test file owns an isolated
 // Vitest worker lifetime; fixture state, native mocks and teardown stay here.
 import { resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
@@ -11,7 +13,7 @@ import { act, render, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import * as vscode from "vscode";
 import { readFile } from "node:fs/promises";
-import { afterEach, aroundEach, expect, onTestFinished, vi, type Mock } from "vitest";
+import { afterEach, aroundEach, expect, vi, type Mock } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost, type DependencySavedSourceSnapshot, type RootCurrentSourceSnapshot } from "@nuinuicad/nui-language/workspace";
 import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
@@ -1175,19 +1177,6 @@ const extractModuleHostFor = () => {
   const host = extractModuleHosts.hosts.at(-1);
   if (!host) throw new Error("missing Extract Module host");
   return host;
-};
-
-/** Vitest retains a test's registered finish callbacks for the file lifetime.
- * Keep only an empty holder after normal settlement or timeout, never the
- * document, graph, native frame, or listener captured by the cleanup itself. */
-export const registerReleasingTestCleanup=(action:()=>void)=>{
-  const holder:{pending?:()=>void}={pending:action};
-  onTestFinished(()=>{
-    const pending=holder.pending;
-    holder.pending=undefined;
-    pending?.();
-  });
-  return ()=>{holder.pending=undefined;};
 };
 
 /** Wait for the registered Host's actual exact-version diagnostics

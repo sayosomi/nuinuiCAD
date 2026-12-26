@@ -65,6 +65,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
   const setupNative = async <R>(raw: string, key: string, value: string, action: (input: {
     run: NonNullable<ReturnType<typeof commandHandlerFor>>;
     replies: () => ExtensionToVscodeMessage[];
+    runAndWaitForPickStart:()=>Promise<Extract<ExtensionToVscodeMessage,{type:"referencePickStartRequest"}>>;
     proof: { from: number; to: number };
     doc: TestDocument; editor: TestEditor;
     emit: (data: unknown) => Promise<void>;
@@ -143,7 +144,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust, root,
+      return await action({ run, replies,runAndWaitForPickStart:()=>runAndWaitForRegisteredPickStart(canvas,run), proof: { from, to }, doc, editor, emit, patches, host, rust, root,
         undo: async () => vscode.commands.executeCommand("undo"),
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
@@ -171,18 +172,17 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
     {key:"to", operation:"extend A#end(to: <?>)", desired:{base:"Later"}, role:"geometry"}
   ])("registered owns exact $key cells of $operation", async ({key,operation,desired,role})=>{
     const source=body(operation);
-    await setupNative(source,key,"<?>",async({run,doc,host,proof,replies,patches})=>{
+    await setupNative(source,key,"<?>",async({runAndWaitForPickStart,doc,host,proof,replies,patches})=>{
       const semantic=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
-      await run();
       // Future S2b1 must publish typed target-bound authority, not browse.
-      const req = replies().findLast(x=>x.type==="referencePickStartRequest");
-      const start=await vi.waitFor(()=> {
-        const next=replies().findLast(x=>x.type==="referencePickStartRequest");
+      const start=await runAndWaitForPickStart().then(next=> {
+        const req = replies().findLast(x=>x.type==="referencePickStartRequest");
+        expect(req).toBe(next);
         if (!next || next.type!=="referencePickStartRequest" || next.mode!=="target-bound" ||
           next.targetProof?.range.from!==proof.from || !semantic)
           throw new Error("MISSING EXACT REGISTERED STAGE PICK: "+JSON.stringify({key,proof,hasCurrentDraft:!!semantic,request:req, events:replies().map(x=>x.type), errors:mocks.showErrorMessage.mock.calls, warnings:mocks.showWarningMessage.mock.calls}));
         return next;
-      },{timeout:800});
+      });
       expect(start.targetProof).toMatchObject({ range: proof, oldText: "<?>", role, multiplicity: "single" });
       expect(start.graphSnapshot?.result.candidateReferences).toContainEqual(desired);
       expect(patches).toEqual([]);
@@ -194,7 +194,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
     { order: ["to", "header"] as const }
   ])("fills one selected slot in either order, with honest Canvas and Undo: $order", async ({ order }) => {
     const initial = body("extend <?>(to: <?>)");
-    await setupNative(initial, order[0], "<?>", async ({ run, replies, doc, editor, emit, patches, host, rust, acknowledge, undo }) => {
+    await setupNative(initial, order[0], "<?>", async ({ runAndWaitForPickStart, doc, editor, emit, patches, host, rust, acknowledge, undo }) => {
       let text = initial;
       let previousRequestId: number | undefined;
       let beforeFinal = initial;
@@ -222,9 +222,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
           expect(names).not.toContain("B");
         }
         await acknowledge();
-        await run();
-        const request = await vi.waitFor(() => {
-          const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+        const request = await runAndWaitForPickStart().then(message=>{
           if (!message?.graphSnapshot || message.requestId === previousRequestId) throw new Error("No exact current native Pick");
           return message;
         });
@@ -279,10 +277,8 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
 
   it("refuses a current final point whose canonical Rust effect would fail", async () => {
     const invalid = body("extend A#end(to: <?>)").replace("x:28,y:0", "x:28,y:4");
-    await setupNative(invalid, "to", "<?>", async ({ run, replies, doc, emit, patches, rust }) => {
-      await run();
-      const request = await vi.waitFor(() => {
-        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+    await setupNative(invalid, "to", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches, rust }) => {
+      const request = await runAndWaitForPickStart().then(message=>{
         if (!message?.graphSnapshot) throw new Error("No current candidate for off-line point");
         return message;
       });
@@ -305,10 +301,8 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
 
   it.each(["cancel", "stale source", "different URI"])("does not apply a private header receipt after %s", async (boundary) => {
     const source = body("extend <?>(to: Later)");
-    await setupNative(source, "header", "<?>", async ({ run, replies, doc, emit, patches }) => {
-      await run();
-      const started = await vi.waitFor(() => {
-        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+    await setupNative(source, "header", "<?>", async ({ runAndWaitForPickStart, doc, emit, patches }) => {
+      const started = await runAndWaitForPickStart().then(message=>{
         if (!message?.graphSnapshot?.stageHeaderFrame) throw new Error("No genuine private header receipt");
         return message.graphSnapshot.result;
       });
@@ -332,12 +326,10 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
 
   it("mounts the real private header Pick frame only for the matching graph", async () => {
     const text = body("extend <?>(to: Later)");
-    await setupNative(text, "header", "<?>", async ({ run, replies, doc, host, proof, patches }) => {
+    await setupNative(text, "header", "<?>", async ({ runAndWaitForPickStart, doc, host, proof, patches }) => {
       const semantic = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
       if (!semantic) throw new Error("Missing current Source program");
-      await run();
-      const request = await vi.waitFor(() => {
-        const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
+      const request = await runAndWaitForPickStart().then(message=>{
         if (!message?.graphSnapshot?.stageHeaderFrame) throw new Error("No private stage from registered command");
         return message;
       });
@@ -382,7 +374,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       .replace("start:(0,0),end:(10,0)", "start:(-60,0),end:(10,0)")
       .replace("point After = offset(from:A#end,dx:0,dy:0)", after)
       .replace("point AfterB = offset(from:B#end,dx:0,dy:0)", "point DirectAfter = offset(from:A#end,dx:0,dy:0)");
-    await setupNative(source, "to", "<?>", async ({run, replies, host, doc, rust, proof, emit, patches}) => {
+    await setupNative(source, "to", "<?>", async ({runAndWaitForPickStart, host, doc, rust, proof, emit, patches}) => {
       const [{canvasPresentationEligibleElementIds, currentCanvasFitDrawingBounds}, {referencePickCandidates}] = await Promise.all([
         import("../../src/geometry/canvasDrawingBounds"), import("../../src/model/referencePickCandidates")
       ]);
@@ -410,9 +402,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
         expect(find("Before")).toMatchObject({kind:"point",x:17,y:0});
         expect(find("After")).toMatchObject({kind:"point",x:18,y:0});
       }
-      await run();
-      const started = await vi.waitFor(() => {
-        const request = replies().findLast(message => message.type === "referencePickStartRequest");
+      const started = await runAndWaitForPickStart().then(request=>{
         if (!request?.graphSnapshot) throw new Error("Missing exact registered point authority");
         return request.graphSnapshot.result;
       });
@@ -445,11 +435,9 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       await writeFile(saved,source);
       let editedDocument: TestDocument | undefined;
       let reopened = "";
-      await setupNative(source,"header","<?>",async({run,replies,doc,emit,patches})=>{
+      await setupNative(source,"header","<?>",async({runAndWaitForPickStart,doc,emit,patches})=>{
         editedDocument=doc;
-        await run();
-        const started = await vi.waitFor(()=>{
-          const message = replies().findLast(item=>item.type==="referencePickStartRequest");
+        const started = await runAndWaitForPickStart().then(message=>{
           if(!message?.graphSnapshot) throw new Error("Missing first saved editor Pick");
           return message.graphSnapshot.result;
         });
@@ -463,13 +451,11 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
         expect(reopened.match(/<\?>/g)).toHaveLength(1);
         await writeFile(saved,reopened);
       },saved);
-      await setupNative(reopened,"to","<?>",async({run,replies,doc,emit,proof,patches,host,rust})=>{
+      await setupNative(reopened,"to","<?>",async({runAndWaitForPickStart,doc,emit,proof,patches,host,rust})=>{
         expect(doc).not.toBe(editedDocument);
         expect(doc.uri.toString()).toBe(editedDocument!.uri.toString());
         expect(doc.getText()).toBe(reopened);
-        await run();
-        const started=await vi.waitFor(()=>{
-          const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const started=await runAndWaitForPickStart().then(message=>{
           if(!message?.graphSnapshot) throw new Error("Fresh reopened editor has no exact Pick");
           return message.graphSnapshot.result;
         });
@@ -535,10 +521,9 @@ it("#2607 registered Module endpoint Pick omits the extract that depends on its 
     const native = doc as unknown as vscode.TextDocument;
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", owner: "multi-document" }));
     await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
-    await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-    const request = await vi.waitFor(() => {
+    const request = await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(publication=>{
       const messages = canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
-      const start = messages.findLast(message => message.type === "referencePickStartRequest");
+      const start = messages.findLast(message => message.type === "referencePickStartRequest"); expect(start).toBe(publication);
       if (!start || start.mode !== "target-bound") throw new Error("Missing registered point Pick");
       return start;
     });
@@ -684,9 +669,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const raw=["nui 1","module M() {","namespace Work {","point Zero = coordinate(x: -15,y: 0)","point Shift = coordinate(x: 15,y: 4)",
       "point Other = coordinate(x: 30,y: 12)",...(overlap?["point Twin = coordinate(x: 15,y: 4)"]:[]),
       "line Guide = segment(start:(40,30),end:(50,30))","line A = segment(start:(0,0),end:(10,0))","move A(from: Zero, to: <?>)","}","namespace Sibling {","point Shift = coordinate(x: 100,y: 4)","line A=segment(start:(0,20),end:(10,20))","}","}","example {","instance Demo = M()","}"].join("\n");
-    await setupNative(raw,"concrete-edge","<?>",async({run,replies,host,doc,proof,patches,rust,emit})=>{
-      await run();
-      const req=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m?.graphSnapshot || m.mode!=="target-bound")throw Error("missing registered stage");return m;});
+    await setupNative(raw,"concrete-edge","<?>",async({runAndWaitForPickStart,host,doc,proof,patches,rust,emit})=>{
+      const req=await runAndWaitForPickStart().then(m=>{if(!m?.graphSnapshot || m.mode!=="target-bound")throw Error("missing registered stage");return m;});
       const g=req.graphSnapshot!;
       const sem=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
       if(!sem?.compiled.unassignedReferenceDraft)throw Error("missing current draft");
@@ -782,10 +766,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
   },20000);
   it("#2901 candidate line Cross with current A seed and hover C",async()=>{
     const raw=["nui 1","line A = segment(start:(0,0),end:(10,0))","line B = segment(start:(5,-5),end:(5,25))","line C = segment(start:(0,20),end:(10,20))","point Cross = intersection(line1: A, line2: B)"].join("\n");
-    await setupNative(raw,"concrete-edge","A,",async({run,replies,host,doc,patches,rust,editor})=>{
+    await setupNative(raw,"concrete-edge","A,",async({runAndWaitForPickStart,host,doc,patches,rust,editor})=>{
       const from=raw.lastIndexOf("A,");const to=from+1; const anchor=doc.positionAt(from),active=doc.positionAt(to);
       Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
-      await run();const req=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m||m.mode!=="target-bound")throw Error("missing registered line");return m;});
+      const req=await runAndWaitForPickStart().then(m=>{if(!m||m.mode!=="target-bound")throw Error("missing registered line");return m;});
       expect(req.graphSnapshot?.localCompletedFrame).toBeDefined(); // Host proof with independent local Canvas identities.
       expect(req.targetProof).toMatchObject({range:{from,to},oldText:"A",multiplicity:"single"});
       const sem=await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
@@ -849,7 +833,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       "point Prior = from(source:A#end)",row.operation,"point During = from(source:A#end)",
       "reverse A()","point After = from(source:A#start)","point Keep = coordinate(x:99,y:8)","point Later = coordinate(x:100,y:15)"].join("\n");
     const from=raw.lastIndexOf(row.operation)+row.operation.indexOf(row.key+": "+row.old)+row.key.length+2,to=from+row.old.length;
-    await setupNative(raw,"concrete-edge",row.old,async({host,doc,editor,run,replies,patches,emit,rust,undo,pickListenerCount,waitForPickRetirement})=>{
+    await setupNative(raw,"concrete-edge",row.old,async({host,doc,editor,runAndWaitForPickStart,patches,emit,rust,undo,pickListenerCount,waitForPickRetirement})=>{
       const cursor=doc.positionAt(from+1);Object.assign(editor.selection,{anchor:cursor,active:cursor,start:cursor,end:cursor,isEmpty:true});editor.selections=[editor.selection];
       const native=doc as unknown as vscode.TextDocument;
       const semantic=await host.languageSemanticSnapshotFor(native);
@@ -861,8 +845,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
           .toMatchObject({range:{from,to},role:"geometry",expectedGeometryInterface:"point",multiplicity:"single"});
       }
       const idle=pickListenerCount();
-      await run();
-      const request=await vi.waitFor(()=>{const m=replies().findLast(m=>m.type==="referencePickStartRequest");
+      const request=await runAndWaitForPickStart().then(m=>{
         if(!m?.graphSnapshot||m.mode!=="target-bound")throw Error("missing actual completed-stage request");return m;});
       const frame=request.graphSnapshot!;
       expect(frame.localCompletedFrame).toBeDefined();
@@ -1001,7 +984,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     let savedPending: string | undefined;
     try{
       await writeFile(root,raw); await writeFile(library,savedLibrary);
-      await setupNative(raw,"concrete-edge",token,async({run,replies,host,doc,editor,patches,rust,emit,undo,redo,acknowledge,pickListenerCount,waitForPickRetirement})=>{
+      await setupNative(raw,"concrete-edge",token,async({run, runAndWaitForPickStart,replies,host,doc,editor,patches,rust,emit,undo,redo,acknowledge,pickListenerCount,waitForPickRetirement})=>{
         const anchor=doc.positionAt(caret); Object.assign(editor.selection,{anchor,active:anchor,start:anchor,end:anchor,isEmpty:true});editor.selections=[editor.selection];
         const native=doc as unknown as vscode.TextDocument;
         const isDraft=mode!=="complete"&&mode!=="header";
@@ -1051,8 +1034,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
           }
         }
         const idle=pickListenerCount();
-        await run();
-        const request=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m||m.mode!=="target-bound")throw Error("no bound request");return m;});
+        const request=await runAndWaitForPickStart().then(m=>{if(!m||m.mode!=="target-bound")throw Error("no bound request");return m;});
         if(mode==="header"){expect(request.targetProof?.syntax).toBe("transformationTarget");expect(patches).toEqual([]);return;}
         if(mode==="complete"){
           expect(request.targetProof).toMatchObject({range:{from,to},oldText:row.old,expectedGeometryInterface:"point",multiplicity:"single"});
@@ -1174,8 +1156,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         if(row.op==="mirrorMove"&&row.fixed==="axis1")savedPending=pendingText;
         const beginHole=async(previous=request.requestId)=>{
           const cursor=doc.positionAt(holeFrom+1);Object.assign(editor.selection,{anchor:cursor,active:cursor,start:cursor,end:cursor,isEmpty:true});editor.selections=[editor.selection];
-          await run();
-          return vi.waitFor(()=>{const q=replies().findLast(x=>x.type==="referencePickStartRequest");if(!q?.graphSnapshot||q.requestId===previous||q.targetProof?.oldText!=="<?>")throw Error("no remaining hole");return q.graphSnapshot.result;});
+          return runAndWaitForPickStart().then(q=>{if(!q?.graphSnapshot||q.requestId===previous||q.targetProof?.oldText!=="<?>")throw Error("no remaining hole");return q.graphSnapshot.result;});
         };
         let last=await beginHole();
         if(row.op==="mirrorMove"){
@@ -1207,14 +1188,12 @@ describe("#2570 S2b2 registered mutation contract", () => {
       if(savedPending){
         const saved= savedPending;
         await writeFile(root,saved);
-        await setupNative(saved,"concrete-edge","<?>",async ({run,replies,doc,host,proof,emit,patches})=>{
+        await setupNative(saved,"concrete-edge","<?>",async ({runAndWaitForPickStart,doc,host,proof,emit,patches})=>{
           expect(doc.getText()).toBe(saved);
           const native=doc as unknown as vscode.TextDocument;
           const current=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
           expect(current?.compiled.unassignedReferenceDraft?.moduleStagePoint?.operation.kind).toBe(row.op);
-          await run();
-          const request=await vi.waitFor(()=>{
-            const item=replies().findLast(m=>m.type==="referencePickStartRequest");
+          const request=await runAndWaitForPickStart().then(item=>{
             if(!item?.graphSnapshot||item.targetProof?.oldText!=="<?>")throw Error("missing reopened hole");
             return item.graphSnapshot.result;
           });
@@ -1236,12 +1215,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
       try {
         await writeFile(root, raw);
         await writeFile(library, saved);
-        await setupNative(raw, "occupied-line2", "Alt", async ({run, replies, patches, proof, doc, host, rust, emit, undo}) => {
+        await setupNative(raw, "occupied-line2", "Alt", async ({runAndWaitForPickStart, patches, proof, doc, host, rust, emit, undo}) => {
           const nativeDoc = doc as unknown as vscode.TextDocument;
           const verify = trackMock(vi.spyOn(host, "verifySavedPickGraph"));
-          await run();
-          const started = await vi.waitFor(() => {
-            const message = replies().findLast(item => item.type === "referencePickStartRequest");
+          const started = await runAndWaitForPickStart().then(message=>{
             if (!message?.graphSnapshot) throw Error("Expected exact occupied Pick");
             expect(message.targetProof).toMatchObject({range: proof, oldText: "Alt"});
             return message.graphSnapshot.result;
@@ -1280,10 +1257,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     {decl:"const Old:path=segment(start:(0,2),end:(10,2))",alt:"line Alt=segment(start:(0,7),end:(10,7))",reader:"point Out=intersection(line1: ::Old,line2: Cross)",x:5,y:7}
   ])("#2997 S2 root $decl uses the same old-value receipt",async row=>{
     const raw=["nui 1",row.decl,row.alt,"line Cross=segment(start:(5,0),end:(5,10))",row.reader].join("\n");
-    await setupNative(raw,"concrete-edge","::Old",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,"concrete-edge","::Old",async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing direct root Pick");
         return req.graphSnapshot;
       });
@@ -1429,7 +1404,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const old=key==="line1"?"H":"V",alt=key==="line1"?"HA":"VA";
       try{
         await writeFile(root,raw);if(saved)await writeFile(library,"nui 1\nexport module Anchor() {\npoint Marker=coordinate(x:123,y:456)\n}");
-        await setupNative(raw,(site==="key"?"pure-key:":"pure:")+key,old,async({run,replies,proof,doc,editor,host,rust,patches,emit,undo,redo})=>{
+        await setupNative(raw,(site==="key"?"pure-key:":"pure:")+key,old,async({runAndWaitForPickStart,proof,doc,editor,host,rust,patches,emit,undo,redo})=>{
           const actualCaret=doc.offsetAt(editor.selection.active);
           if(site==="key"){
             expect(actualCaret).toBe(raw.lastIndexOf(key+": "+old)+1);
@@ -1447,9 +1422,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
             const points=evaluation.computedGeometry.filter(row=>row.name==="Out");
             expect(points.map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual(scope==="module"?[[expectedX,expectedY],[expectedX,expectedY+20]]:[[expectedX,expectedY]]);
           };
-          await oracle(raw,5,0);await run();
-          const request=await vi.waitFor(()=>{
-            const found=replies().findLast(item=>item.type==="referencePickStartRequest");
+          await oracle(raw,5,0);
+          const request=await runAndWaitForPickStart().then(found=>{
             if(!found?.graphSnapshot)throw Error("Missing exact #2732 Pick");return found;
           });
           expect(request.mode).toBe("target-bound");expect(request.targetProof?.range).toEqual(proof);
@@ -1470,13 +1444,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
       "const P:point=intersection(line1: A,line2: "+hole+")","point Out=from(source:P)","}"];
     const raw=["nui 1",...(scope==="module"?["module M() {",...body,"}","example {","instance One=M()","instance Two=M()","}"]:
       scope==="example"?["example {",...body,"}"]:body)].join("\n");
-    await setupNative(raw,"occupied-line2",hole,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+    await setupNative(raw,"occupied-line2",hole,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
       const native=doc as unknown as vscode.TextDocument;
       const draft=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
       expect(draft?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing pure draft Pick");
         expect(req.targetProof?.range).toEqual(proof);
         return req.graphSnapshot;
@@ -1506,10 +1478,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const body=["namespace Box {","const Old:point=coordinate(x:2,y:5)","point Other=coordinate(x:7,y:5)",
       "const Result:point=offset(from: Old,dx:1,dy:2)","point Out=from(source:Result)","}"];
     const raw=["nui 1",...(scope==="module"?["module M() {",...body,"}","example {","instance One=M()","instance Two=M()","}"]:body)].join("\n");
-    await setupNative(raw,"pure:from","Old",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,"pure:from","Old",async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing exact immutable-input + pure-owner receipt");
         return req.graphSnapshot;
       });
@@ -1538,13 +1508,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const body=["const Old:point=coordinate(x:2,y:5)","point Other=coordinate(x:7,y:5)",
       "const Result:point=between(start: Old,end: <?>,ratio:0.5)","point Out=from(source:Result)"];
     const raw=["nui 1",...(scope==="module"?["module M() {",...body,"}","example {","instance One=M()","instance Two=M()","}"]:body)].join("\n");
-    await setupNative(raw,"pure:start","Old",async({run,replies,proof,doc,host,patches,emit,undo,redo})=>{
+    await setupNative(raw,"pure:start","Old",async({runAndWaitForPickStart,proof,doc,host,patches,emit,undo,redo})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
       expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing exact retained drawless value");
         return req.graphSnapshot;
       });
@@ -1568,13 +1536,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
       "const First:point=between(start: <?>,end: B,ratio:0.5)","point FirstOut=from(source:First)",
       "const Second:point=between(start: A,end: ,ratio:0.5)","point SecondOut=from(source:Second)"].join("\n");
-    await setupNative(raw,"pure:start","<?>",async({run,replies,proof,doc,host,patches,emit,undo,redo,rust})=>{
+    await setupNative(raw,"pure:start","<?>",async({runAndWaitForPickStart,proof,doc,host,patches,emit,undo,redo,rust})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
       expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(4);
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing first independent pure draft");
         return req.graphSnapshot;
       });
@@ -1601,13 +1567,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
   it.each(["start","end"] as const)("#2997 S3 completing one of two pure holes keeps the exact unpublished closure (%s)",async key=>{
     const raw=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:5,y:0)",
       "const Result:point=between(start: <?>,end: <?>,ratio:0.5)","point Out=from(source:Result)"].join("\n");
-    await setupNative(raw,"pure:"+key,"<?>",async({run,replies,proof,doc,host,patches,emit,undo,redo})=>{
+    await setupNative(raw,"pure:"+key,"<?>",async({runAndWaitForPickStart,proof,doc,host,patches,emit,undo,redo})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
       expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing exact multi-hole pure draft");
         return req.graphSnapshot;
       });
@@ -1637,11 +1601,9 @@ describe("#2570 S2b2 registered mutation contract", () => {
       "example {","instance One=M(dy:0)","instance Two=M(dy:20)","}"].join("\n");
     try{
       await writeFile(root,raw);await writeFile(library,saved);
-      await setupNative(raw,"occupied-line2","B",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
+      await setupNative(raw,"occupied-line2","B",async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
         const idle=pickListenerCount();
-        await run();
-        const graph=await vi.waitFor(()=>{
-          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const graph=await runAndWaitForPickStart().then(req=>{
           if(!req?.graphSnapshot)throw Error("Missing exact saved pure owner receipt");
           return req.graphSnapshot;
         });
@@ -1731,10 +1693,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const raw=["nui 1","point P=coordinate(x:0,y:0)","point PA=coordinate(x:1,y:0)","point R=coordinate(x:20,y:10)",
       "const Old:point=coordinate(x:10,y:0)","const Fake:point=coordinate(x:15,y:2)",
       "const Result:path=polyline(points: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
-    await setupNative(raw,"pure:points",old,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,"pure:points",old,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing exact mixed-list receipt");
         return req.graphSnapshot;
       });
@@ -1769,10 +1729,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       "line Edge=segment(start:P,end:Q)","line Cross=segment(start:Q,end:R)",
       "const Result:path="+row.formula,"path Out=from(source:Result)","}"];
     const raw=["nui 1",...(row.scope==="module"?["module M() {",...body,"}","example {","instance One=M()","instance Two=M()","}"]:["example {",...body,"}"])].join("\n");
-    await setupNative(raw,row.key==="member"?"concrete-edge":"pure:"+row.key,row.input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,row.key==="member"?"concrete-edge":"pure:"+row.key,row.input,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing structured draft in "+row.scope);
         expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
       });
@@ -1804,10 +1762,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const input=mode==="mixed-list"?"[P, Old, Q]":"Old";
     try{
       await writeFile(root,raw);await writeFile(library,"nui 1\nexport module Guide() {\npoint X=coordinate(x:90,y:90)\n}\n");
-      await setupNative(raw,mode==="mixed-list"?"pure:points":"pure:point",input,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-        await run();
-        const graph=await vi.waitFor(()=>{
-          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+      await setupNative(raw,mode==="mixed-list"?"pure:points":"pure:point",input,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+        const graph=await runAndWaitForPickStart().then(req=>{
           if(!req?.graphSnapshot)throw Error("Missing saved structured immutable receipt");
           return req.graphSnapshot;
         });
@@ -1838,10 +1794,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const body=["point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:20,y:10)",
       "const Old:point[]=[P,Q,R]","const Result:path=polyline(points: Old,closed:false)","path Out=from(source:Result)"];
     const raw=["nui 1",...(scope==="module"?["module M() {","namespace Box {",...body,"}","}","example {","instance One=M()","instance Two=M()","}"]:body)].join("\n");
-    await setupNative(raw,"pure:points","Old",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,"pure:points","Old",async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing exact collection proof");
         return req.graphSnapshot;
       });
@@ -1869,13 +1823,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
   ])("#2997 S4 two structured holes $key keep other members and their ordinals",async row=>{
     const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:8)",
       "const Result:path="+row.formula,"path Out=from(source:Result)"].join("\n");
-    await setupNative(raw,"concrete-edge","<?>",async({run,replies,proof,doc,host,patches,emit,undo,redo})=>{
+    await setupNative(raw,"concrete-edge","<?>",async({runAndWaitForPickStart,proof,doc,host,patches,emit,undo,redo})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
       expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing exact structured member");
         expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
       });
@@ -1898,13 +1850,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
   ])("#2997 S4 occupied immutable structured sibling $key uses exact ordinal",async row=>{
     const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:10,y:8)",
       "const Old:point=coordinate(x:5,y:5)","const Result:path="+row.formula,"path Out=from(source:Result)"].join("\n");
-    await setupNative(raw,"concrete-edge","::Old",async({run,replies,proof,doc,host,patches,emit,undo,redo})=>{
+    await setupNative(raw,"concrete-edge","::Old",async({runAndWaitForPickStart,proof,doc,host,patches,emit,undo,redo})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.from);
       expect(before?.compiled.unassignedReferenceDraft?.excludedStatementIds.size).toBe(2);
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing exact occupied structured member");
         expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
       });
@@ -1928,10 +1878,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const raw=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:20,y:0)","point R=coordinate(x:20,y:10)",
       "line Edge=segment(start:P,end:Q)","line EdgeA=segment(start:P,end:Q)","line Cross=segment(start:Q,end:R)","line CrossA=segment(start:Q,end:R)",
       "const Result:path=join(paths: "+old+",closed:false)","path Out=from(source:Result)"].join("\n");
-    await setupNative(raw,"pure:paths",old,async({run,replies,proof,doc,host,patches,emit,undo,redo,rust})=>{
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,"pure:paths",old,async({runAndWaitForPickStart,proof,doc,host,patches,emit,undo,redo,rust})=>{
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing exact multiline pure list");
         expect(req.targetProof?.range).toEqual(proof);return req.graphSnapshot;
       });
@@ -2001,10 +1949,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       "line B=segment(start:(5,dy-5),end:(5,dy+5))","line Alt=segment(start:(7,dy-5),end:(7,dy+5))",
       "const P:point=intersection(line1: A,line2: B)","point Out=from(source:P)","line Dependent=segment(start:Out,end:(9,dy+1))",
       "}","}","example {","instance One=M(dy:0)","instance Two=M(dy:20)","}"].join("\n");
-    await setupNative(raw,"occupied-line2","B",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-      await run();
-      const graph=await vi.waitFor(()=>{
-        const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,"occupied-line2","B",async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      const graph=await runAndWaitForPickStart().then(req=>{
         if(!req?.graphSnapshot)throw Error("Missing pure occupied Pick");
         return req.graphSnapshot;
       });
@@ -2042,7 +1988,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         "example {","instance Top=M(dy:0)","instance Bottom=M(dy:20)","}"].join("\n");
       try{
         await writeFile(root,raw);await writeFile(library,"nui 1\nexport module Guide() {\npoint Marker=coordinate(x:100,y:100)\n}");
-        await setupNative(raw,"pure:"+key,"Old",async({doc,host,rust,run,replies,proof,patches,emit,undo,redo})=>{
+        await setupNative(raw,"pure:"+key,"Old",async({doc,host,rust,runAndWaitForPickStart,proof,patches,emit,undo,redo})=>{
           const native=doc as unknown as vscode.TextDocument;
           const oracle=async(text:string,x:number,y:number)=>{
             const compiled=await vi.waitFor(async()=>{
@@ -2062,9 +2008,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
             }
             expect(frame.computedGeometry.filter(row=>row.name==="Result").map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual([[x,y],[x,y+20]]);
           };
-          await oracle(raw,5,0);await run();
-          const graph=await vi.waitFor(()=>{
-            const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+          await oracle(raw,5,0);
+          const graph=await runAndWaitForPickStart().then(req=>{
             if(!req?.graphSnapshot)throw Error("Missing proved drawless old path");return req.graphSnapshot;
           });
           expect(graph.session.draft.draftReferences).toEqual([]);
@@ -2089,7 +2034,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     const saved="nui 1\nexport module Guide() {\npoint X=coordinate(x:90,y:90)\n}\n";
     try{
       await writeFile(root,raw);await writeFile(library,saved);
-      await setupNative(raw,"occupied-line2","Bvalue",async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
+      await setupNative(raw,"occupied-line2","Bvalue",async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
         const native=doc as unknown as vscode.TextDocument;
         const evaluateCurrent=async(expected:string,x:number)=>{
           const compiled=await vi.waitFor(async()=>{
@@ -2106,9 +2051,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
           return compiled;
         };
         const original=await evaluateCurrent(raw,5);
-        await run();
-        const request=await vi.waitFor(()=>{
-          const found=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const request=await runAndWaitForPickStart().then(found=>{
           if(!found?.graphSnapshot)throw Error("No actual graph Pick for immutable old operand");
           return found;
         });
@@ -2174,7 +2117,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     try{
       await writeFile(root,raw);await writeFile(library,saved);
       if(crossFile)await writeFile(join(folder,"leaf.nui"),["nui 1",...leaf].join("\n"));
-      await setupNative(raw,"concrete-edge",old,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
+      await setupNative(raw,"concrete-edge",old,async({run,runAndWaitForPickStart,replies,proof,doc,host,rust,patches,emit,undo,redo,pickListenerCount,waitForPickRetirement})=>{
         const native=doc as unknown as vscode.TextDocument;
         const evaluateCurrent=async(expected:string,y:number)=>{
           const compiled=await vi.waitFor(async()=>{
@@ -2197,13 +2140,12 @@ describe("#2570 S2b2 registered mutation contract", () => {
           return {...frame,transformationStageGeometry:mode==="missing-stage"?[]:frame.transformationStageGeometry?.map(row=>
             row.geometry.name==="Top"&&row.geometry.kind==="joinedPath"?{...row,geometry:{...row.geometry,length:row.geometry.length+1}}:row)};
         };
-        await run();
         if(mode==="missing-stage"||mode==="forged-stage"||mode==="actual-stage-mismatch"){
+          await run();
           await vi.waitFor(()=>expect(mocks.showErrorMessage).toHaveBeenCalled());
           expect(replies().some(item=>item.type==="referencePickStartRequest")).toBe(false);expect(patches).toEqual([]);return;
         }
-        const graph=await vi.waitFor(()=>{
-          const request=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const graph=await runAndWaitForPickStart().then(request=>{
           if(!request?.graphSnapshot)throw Error("Missing exact published path Pick");
           return request.graphSnapshot;
         });
@@ -2234,9 +2176,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
         "module Outer() {","instance M=Middle()","export { P: M.P }","}"];
       const body=["instance A=Outer()","point Seed=coordinate(x:1,y:1)","const Result:point=offset(from: "+hole+",dx:1,dy:2)","point Out=from(source:Result)"];
       const raw=["nui 1",...provider,...(scope==="root"?body:["module Wrapped() {",...body,"}","example {","instance One=Wrapped()","instance Two=Wrapped()","}"])].join("\n");
-      await setupNative(raw,"pure:from",hole,async({run,replies,proof,doc,host,rust,patches,emit,undo,redo})=>{
-        await run();const graph=await vi.waitFor(()=>{
-          const req=replies().findLast(item=>item.type==="referencePickStartRequest");
+      await setupNative(raw,"pure:from",hole,async({runAndWaitForPickStart,proof,doc,host,rust,patches,emit,undo,redo})=>{
+        const graph=await runAndWaitForPickStart().then(req=>{
           if(!req?.graphSnapshot)throw Error("Missing bound pure point projection");return req.graphSnapshot;
         });
         const selected=graph.result.candidateReferences.find(row=>row.authoredMember?.receiver==="A"&&row.authoredMember.name==="P");
@@ -2282,7 +2223,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       await writeFile(library, savedLibrary);
       const full = raw.replace("<?>", fill);
       await writeFile(root, raw);
-      await setupNative(raw, "concrete-edge", "<?>", async ({run, replies, patches, doc, host, proof, emit, rust, acknowledge, undo,pickListenerCount,waitForPickRetirement}) => {
+      await setupNative(raw, "concrete-edge", "<?>", async ({runAndWaitForPickStart, patches, doc, host, proof, emit, rust, acknowledge, undo,pickListenerCount,waitForPickRetirement}) => {
         const nativeDoc = doc as unknown as vscode.TextDocument;
         const currentDraft = () => host.unassignedReferencePickSemanticSnapshotFor(nativeDoc, proof.to);
         const draft = await currentDraft();
@@ -2313,9 +2254,9 @@ describe("#2570 S2b2 registered mutation contract", () => {
 
         let idleListenerCount:number;
         const begin = async (previous?: number) => {
-          idleListenerCount=pickListenerCount();await run();
-          return vi.waitFor(() => {
-            const latest = replies().findLast(message => message.type === "referencePickStartRequest" && message.mode === "target-bound");
+          idleListenerCount=pickListenerCount();
+          return runAndWaitForPickStart().then(publication=>{
+            const latest = (publication.mode==="target-bound"?publication:undefined);
             if (latest?.type !== "referencePickStartRequest" || !latest.graphSnapshot || latest.requestId === previous) throw Error("No exact target-bound request");
             expect(latest.targetProof).toMatchObject({ range:proof, oldText:"<?>", expectedGeometryInterface:"point" });
             return latest.graphSnapshot.result;
@@ -2505,7 +2446,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     try {
       await writeFile(library, "nui 1\nexport module Public() {\n point Dest = coordinate(x: 20, y: 20)\n}\n");
       await writeFile(root, source);
-      await setupNative(source, "concrete-edge", "<?>", async ({ run, replies, proof, doc, host, emit, patches, rust, acknowledge, undo }) => {
+      await setupNative(source, "concrete-edge", "<?>", async ({ runAndWaitForPickStart, proof, doc, host, emit, patches, rust, acknowledge, undo }) => {
         const nativeDoc = doc as unknown as vscode.TextDocument;
         const read = async () => host.unassignedReferencePickSemanticSnapshotFor(nativeDoc, proof.to);
         const initial = await read();
@@ -2540,9 +2481,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(projected.document.elements.find(el => el.name === "A")?.visible).toBe(false);
         const priorRecipes = projected.runtimeTransformationRecipes!.map(item => item.sourceStatementId);
         const start = async (previous?: number) => {
-          await run();
-          return vi.waitFor(() => {
-            const message = replies().findLast(item => item.type === "referencePickStartRequest");
+          return runAndWaitForPickStart().then(message=>{
             if (!message?.graphSnapshot || message.requestId === previous) throw new Error("Missing current authored Module Extend pick");
             expect(message.targetProof).toMatchObject({ range: proof, oldText: "<?>", role: "geometry",
               expectedGeometryInterface: "point", multiplicity: "single" });
@@ -2638,7 +2577,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       }, root);
       const savedSource = await readFile(root, "utf8");
       expect(savedSource).toBe(source);
-      await setupNative(savedSource, "concrete-edge", "<?>", async ({ run, replies, proof, doc, host, emit, patches, rust }) => {
+      await setupNative(savedSource, "concrete-edge", "<?>", async ({ runAndWaitForPickStart, proof, doc, host, emit, patches, rust }) => {
         expect(host).not.toBe(oldHost);
         expect(doc).not.toBe(oldDocument);
         expect(doc.uri.toString()).toBe(oldDocument!.uri.toString());
@@ -2676,9 +2615,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(sibling?.instance).toEqual(exact?.instance);
         expect(imported?.instance).not.toEqual(exact?.instance);
 
-        await run();
-        const started = await vi.waitFor(() => {
-          const request = replies().findLast(message => message.type === "referencePickStartRequest");
+        const started = await runAndWaitForPickStart().then(request=>{
           if (!request?.graphSnapshot) throw new Error("No bound Pick in reopened saved document");
           expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>" });
           return request.graphSnapshot.result;
@@ -2731,16 +2668,14 @@ describe("#2570 S2b2 registered mutation contract", () => {
     {key:"axis2", operation:"mirrorMove A(axis1: LaterB, axis2: <?>)", role:"geometry", type:"point"},
   ])("$key in $operation has independent typed stage authority",async ({key,operation,role,type})=>{
     const source=body(operation);
-    await setupNative(source,key,"<?>",async({run,doc,host,proof,replies,patches})=>{
+    await setupNative(source,key,"<?>",async({runAndWaitForPickStart,doc,host,proof,patches})=>{
       const semantic=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
-      await run();
-      const start=await vi.waitFor(()=>{
-        const next=replies().findLast(x=>x.type==="referencePickStartRequest");
+      const start=await runAndWaitForPickStart().then(next=>{
         if(!next || next.type!=="referencePickStartRequest" || next.mode!=="target-bound" ||
           next.targetProof?.range.from!==proof.from || !semantic)
           throw new Error("MISSING EXACT REGISTERED STAGE PICK: "+JSON.stringify({key,proof,hasCurrentDraft:!!semantic,request:next,errors:mocks.showWarningMessage.mock.calls}));
         return next;
-      },{timeout:700});
+      });
       expect(start.targetProof).toMatchObject({range:proof,oldText:"<?>",role,expectedGeometryInterface:type,multiplicity:"single"});
       expect(patches).toEqual([]); expect(doc.getText()).toBe(source);
     });
@@ -2758,7 +2693,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     operation, raw, order, key, x, y
   }) => {
     const initial = body(raw);
-    await setupNative(initial,order[0],"<?>",async({run,replies,doc,host,rust,editor,emit,patches,acknowledge})=>{
+    await setupNative(initial,order[0],"<?>",async({runAndWaitForPickStart,doc,host,rust,editor,emit,patches,acknowledge})=>{
       let expected = initial;
       let requestId: number | undefined;
       for (const [turn, cell] of order.entries()) {
@@ -2780,9 +2715,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(names).not.toContain("After");
         if (before.includes("[A, A]")) expect(names).toEqual(expect.arrayContaining(["B","AfterB"]));
         else {expect(names).not.toContain("B");expect(names).not.toContain("AfterB");}
-        await run();
-        const request = await vi.waitFor(()=>{
-          const message = replies().findLast(item=>item.type==="referencePickStartRequest");
+        const request = await runAndWaitForPickStart().then(message=>{
           if(!message?.graphSnapshot || message.requestId===requestId) throw new Error("Exact actionable registered stage frame missing");
           return message;
         });
@@ -2822,10 +2755,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
 
   it("preserves comments, CRLF, and the exact item when only the second target is picked", async ()=>{
     const raw=body("move [A, <?>, A](from: LaterB, to: Later) // keep both A occurrences").replace(/\n/g,"\r\n");
-    await setupNative(raw,"header-last","<?>",async({run,replies,doc,emit,proof,patches})=>{
-      await run();
-      const request=await vi.waitFor(()=>{
-        const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,"header-last","<?>",async({runAndWaitForPickStart,doc,emit,proof,patches})=>{
+      const request=await runAndWaitForPickStart().then(message=>{
         if(!message?.graphSnapshot) throw new Error("Missing exact CRLF transformation cell");
         return message;
       });
@@ -2842,10 +2773,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
 
   it("does not commit a reflected result from an invalid real axis",async()=>{
     const raw=body("mirrorMove A(axis1: LaterB, axis2: <?>)").replace("x:0,y:10","x:28,y:0");
-    await setupNative(raw,"axis2","<?>",async({run,replies,doc,emit,patches,rust})=>{
-      await run();
-      const started=await vi.waitFor(()=>{
-        const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+    await setupNative(raw,"axis2","<?>",async({runAndWaitForPickStart,doc,emit,patches,rust})=>{
+      const started=await runAndWaitForPickStart().then(message=>{
         if(!message?.graphSnapshot) throw new Error("Missing exact named axis point slot");
         return message.graphSnapshot.result;
       });
@@ -2874,10 +2803,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
       x:10,y:0,bX:7.737556561085974,bY:3.6651583710407243 }
   ] as const)("confirms $operation single value or nonpalindromic ordinal list $order",async({operation,raw,order,x,y,bX,bY})=>{
     const source=body(raw);
-    await setupNative(source,"header-last","<?>",async({run,replies,doc,proof,emit,patches,host,rust})=>{
-      await run();
-      const request=await vi.waitFor(()=>{
-        const candidate=replies().findLast(message=>message.type==="referencePickStartRequest");
+    await setupNative(source,"header-last","<?>",async({runAndWaitForPickStart,doc,proof,emit,patches,host,rust})=>{
+      const request=await runAndWaitForPickStart().then(candidate=>{
         if(!candidate?.graphSnapshot?.stageHeaderFrame)throw new Error("No authoritative private marker frame");
         return candidate;
       });
@@ -2934,11 +2861,9 @@ describe("#2570 S2b2 registered mutation contract", () => {
       ...probes("Post"),
       "}", "}", ...(mode === "module" ? ["}", "example {", "instance Demo = Draft()", "}"] : [])
     ].join("\n");
-    await setupNative(source, "concrete-edge", old, async ({ run, replies, proof, doc, host, emit, patches, rust, pickListenerCount, waitForPickRetirement }) => {
+    await setupNative(source, "concrete-edge", old, async ({ runAndWaitForPickStart, proof, doc, host, emit, patches, rust, pickListenerCount, waitForPickRetirement }) => {
       const start = async (previousRequest?: number) => {
-        await run();
-        const request = await vi.waitFor(() => {
-          const next = replies().findLast(item => item.type === "referencePickStartRequest");
+        const request = await runAndWaitForPickStart().then(next=>{
           if (!next || next.mode !== "target-bound" || next.requestId === previousRequest || next.graphSnapshot?.result.status !== "started") throw new Error("Expected a current endpoint Pick frame: " +
             JSON.stringify({ mode: next?.mode, targetProof: next?.targetProof, warnings: mocks.showWarningMessage.mock.calls }));
           return next;
@@ -3017,14 +2942,12 @@ describe("#2570 S2b2 registered mutation contract", () => {
     { key: "header-first", operation: "edge [<?>, <?>](index: 0)" },
     { key: "header-last", operation: "edge [<?>, <?>](index: 0)" }
   ])("Edge exact $key cell in $operation is independently owned", async ({key,operation})=>{
-    await setupNative(body(operation),key,"<?>",async({run,replies,proof,doc,host})=>{
+    await setupNative(body(operation),key,"<?>",async({runAndWaitForPickStart,proof,doc,host})=>{
       const semantic=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
-      await run();
-      const started=await vi.waitFor(()=>{
-        const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+      const started=await runAndWaitForPickStart().then(message=>{
         if(!semantic||!message?.graphSnapshot?.stageHeaderFrame) throw new Error("Missing exact Edge stage authority");
         return message;
-      },{timeout:700});
+      });
       expect(started.targetProof).toMatchObject({range:proof,oldText:"<?>",multiplicity:"single",role:"endpoint"});
     });
   });
@@ -3032,7 +2955,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
   it.each([[0,1],[1,0]] as const)("Edge slot order %j preserves canonical distinct owners", async (first, second)=>{
     const source=body("edge [<?>, <?>](index: 0) // retain this <?> comment")
       .replace("edge [", "line C = segment(start:(10,0),end:(25,25))\nedge [");
-    await setupNative(source,first===0?"header-first":"header-last","<?>",async({run,doc,host,editor,emit,patches,replies,rust,acknowledge,undo})=>{
+    await setupNative(source,first===0?"header-first":"header-last","<?>",async({runAndWaitForPickStart,doc,host,editor,emit,patches,rust,acknowledge,undo})=>{
       let previousRequest:number|undefined;
       let preFinal=source;
       for(const [turn,ordinal] of [first,second].entries()){
@@ -3046,9 +2969,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         const anchor=doc.positionAt(from),active=doc.positionAt(to);
         Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});
         await acknowledge();
-        await run();
-        const message=await vi.waitFor(()=>{
-          const request=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const message=await runAndWaitForPickStart().then(request=>{
           if(!request?.graphSnapshot?.stageHeaderFrame||request.requestId===previousRequest)throw new Error("No exact ordinal packet");
           return request;
         });
@@ -3108,12 +3029,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
       let firstRequest: NonNullable<Extract<ExtensionToVscodeMessage,{type:"referencePickStartRequest"}>["graphSnapshot"]>["result"]|undefined;
       let beforeReopen="";
       let original:TestDocument|undefined;
-      await setupNative(raw,"header-first","<?>",async({run,replies,doc,emit,patches})=>{
+      await setupNative(raw,"header-first","<?>",async({runAndWaitForPickStart,doc,emit,patches})=>{
         original=doc;
         const pick=async(previous?:number)=>{
-          await run();
-          return vi.waitFor(()=>{
-            const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+          return runAndWaitForPickStart().then(message=>{
             if(!message?.graphSnapshot?.stageHeaderFrame||message.requestId===previous)throw new Error("Missing current Edge header");
             return message.graphSnapshot.result;
           });
@@ -3130,12 +3049,10 @@ describe("#2570 S2b2 registered mutation contract", () => {
         beforeReopen=doc.getText();
         await writeFile(file,beforeReopen);
       },file);
-      await setupNative(beforeReopen,"header-last","<?>",async({run,replies,doc,emit,patches,proof})=>{
+      await setupNative(beforeReopen,"header-last","<?>",async({runAndWaitForPickStart,doc,emit,patches,proof})=>{
         expect(doc).not.toBe(original);
         expect(doc.uri.toString()).toBe(original!.uri.toString());
-        await run();
-        const started=await vi.waitFor(()=>{
-          const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const started=await runAndWaitForPickStart().then(message=>{
           if(!message?.graphSnapshot?.stageHeaderFrame)throw new Error("Missing fresh saved Edge header");
           return message.graphSnapshot.result;
         });
@@ -3147,9 +3064,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         await emit({...firstRequest!,status:"confirmed",resultKind:"geometry",references:[{base:"A",pointKey:"start"}]});
         expect(patches).toEqual([]);
         // Open fresh after the rejected receipt, prove disabled sibling and commit B only.
-        await run();
-        const latest=await vi.waitFor(()=>{
-          const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const latest=await runAndWaitForPickStart().then(message=>{
           if(!message?.graphSnapshot?.stageHeaderFrame||message.requestId===started.requestId)throw new Error("Cannot restart saved Edge Pick");
           return message.graphSnapshot.result;
         });
@@ -3216,16 +3131,13 @@ describe("#2570 S2b2 registered mutation contract", () => {
         listeners.add(listener);return {dispose:()=>listeners.delete(listener)};
       });
       const emit=async(data:unknown)=>{for(const listener of [...listeners])await listener(JSON.parse(JSON.stringify(data)));};
-      const messages = () => canvas.webview.postMessage.mock.calls.map(([value]) => value as ExtensionToVscodeMessage);
       await handle({type:"webviewReady"});
       await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument).status).toBe("current"));
       await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
       const semantic = variant === "complete"
         ? await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument)
         : await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, from + value.length);
-      await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-      const request=await vi.waitFor(()=>{
-        const started=messages().findLast(message=>message.type==="referencePickStartRequest");
+      const request=await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(started=>{
         if (!started?.graphSnapshot) throw new Error("Missing exact registered current Text anchor request");
         expect(started.targetProof).toMatchObject({expectedGeometryInterface:"point",oldText:value,range:{from,to:from+value.length}});
         return started;
@@ -3331,9 +3243,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
           return;
         }
         const old=messages().findLast(m=>m.type==="referencePickStartRequest")?.requestId;
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-        const request=await vi.waitFor(()=>{
-          const m=messages().findLast(m=>m.type==="referencePickStartRequest");
+        const request=await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(m=>{
           if(!m?.graphSnapshot || m.requestId===old)throw Error("Missing exact Length receiver Pick");
           return m;
         });
@@ -3451,9 +3361,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect([...visible.computedGeometry.values()].some(g=>g.kind==="text")).toBe(false);
         expect([...visible.computedGeometry.values()]).toContainEqual(expect.objectContaining({name:"Independent",x:5,y:31}));
         const old=messages().findLast(m=>m.type==="referencePickStartRequest")?.requestId;
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-        const request=await vi.waitFor(()=>{
-          const m=messages().findLast(m=>m.type==="referencePickStartRequest");
+        const request=await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(m=>{
           if(!m?.graphSnapshot || m.requestId===old)throw Error("Missing exact Length receiver Pick");
           return m;
         });
@@ -3591,9 +3499,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(compileDslDocument(before, {sourcePurpose:"formal-output", assignedStatementIds:semantic!.compiled.statementMap?.statementIdByStatementIndex}).document).toBeNull();
         await assertRuntime(projected,angleDone,textDone);
         const old=messages().findLast(m=>m.type==="referencePickStartRequest")?.requestId;
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-        const request=await vi.waitFor(()=>{
-          const m=messages().findLast(m=>m.type==="referencePickStartRequest");
+        const request=await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(m=>{
           if(!m?.graphSnapshot || m.requestId===old)throw Error("Missing exact mixed Pick");
           return m;
         });
@@ -3684,7 +3590,6 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const listeners = new Set<(value:unknown)=>unknown>();
       canvas.webview.onDidReceiveMessage.mockImplementation(listener=>{listeners.add(listener);return {dispose:()=>listeners.delete(listener)};});
       const emit=async(value:unknown)=>{for(const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(value)));};
-      const messages = () => canvas.webview.postMessage.mock.calls.map(([value]) => value as ExtensionToVscodeMessage);
       await handle({type:"webviewReady"});
       await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument).status).toBe("current"));
       await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
@@ -3694,9 +3599,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const compiled = semantic?.compiled;
       const expected = variant === "complete" ? compiled : compiled?.unassignedReferenceDraft?.compiled;
       const pick = async (from: number, value: string, kind: "path" | "point", prior?: number) => {
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-        return vi.waitFor(() => {
-          const candidate=messages().findLast(item=>item.type==="referencePickStartRequest");
+        return runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(candidate=>{
           if (!candidate?.graphSnapshot || candidate.requestId===prior) throw new Error("No exact current Extract authority");
           expect(candidate.targetProof).toMatchObject({expectedGeometryInterface:kind,oldText:value,range:{from,to:from+value.length}});
           return candidate;
@@ -3818,6 +3721,7 @@ describe("#2570 same-Group registered stage authority", () => {
   const setupNative = async <R>(raw: string, key: string, value: string, action: (input: {
     run: NonNullable<ReturnType<typeof commandHandlerFor>>;
     replies: () => ExtensionToVscodeMessage[];
+    runAndWaitForPickStart:()=>Promise<Extract<ExtensionToVscodeMessage,{type:"referencePickStartRequest"}>>;
     proof: { from: number; to: number };
     doc: TestDocument; editor: TestEditor;
     emit: (data: unknown) => Promise<void>;
@@ -3883,7 +3787,7 @@ describe("#2570 same-Group registered stage authority", () => {
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust,
+      return await action({ run, replies,runAndWaitForPickStart:()=>runAndWaitForRegisteredPickStart(canvas,run), proof: { from, to }, doc, editor, emit, patches, host, rust,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
@@ -3931,8 +3835,8 @@ describe("#2570 same-Group registered stage authority", () => {
     ["to","extend A#end(to: <?>)","geometry",{base:"To"}]
   ] as const)("$0 owns only the exact current Group marker",async(key,op,role,valid)=>{
     const source=body(op);
-    await setupNative(source,key,"<?>",async({run,doc,host,rust,proof,replies,emit,patches})=>{
-      await run();
+    await setupNative(source,key,"<?>",async({runAndWaitForPickStart,doc,host,rust,proof,emit,patches})=>{
+      const frame=await runAndWaitForPickStart();
       const current=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
       if(!current?.compiled.unassignedReferenceDraft || !isLastGoodDslDocument(current.compiled.unassignedReferenceDraft.compiled))
         throw Error("MISSING SAME-GROUP TYPED STAGE DRAFT");
@@ -3945,11 +3849,7 @@ describe("#2570 same-Group registered stage authority", () => {
       const inner=stored.find(e=>e.visible===false);
       expect(inner).toBeDefined();
       expect(result.effectiveVisibleElementIds?.has(inner!.id)).toBe(false);
-      const frame=await vi.waitFor(()=>{
-        const r=replies().findLast(x=>x.type==="referencePickStartRequest");
-        if(!r?.graphSnapshot) throw Error("MISSING REGISTERED SAME-GROUP PICK");
-        return r;
-      });
+      if(!frame.graphSnapshot) throw Error("MISSING REGISTERED SAME-GROUP PICK");
       expect(frame.targetProof).toMatchObject({oldText:"<?>",range:proof,role,multiplicity:"single"});
       const started=frame.graphSnapshot!.result;
       expect(started.candidateReferences).toContainEqual(valid);
@@ -3963,7 +3863,7 @@ describe("#2570 same-Group registered stage authority", () => {
   it.each([[false,"header","to"],[false,"to","header"],[true,"header","to"],[true,"to","header"]] as const)(
     "completes same-immediate Group (Example=%s) in either order: %s / %s",async(inExample,first,second)=>{
     const source=body("extend <?>(to: <?>)", inExample);
-    await setupNative(source,first,"<?>",async({run,doc,host,rust,replies,emit,patches,editor,acknowledge})=>{
+    await setupNative(source,first,"<?>",async({runAndWaitForPickStart,doc,host,rust,emit,patches,editor,acknowledge})=>{
       let priorRequest:number|undefined;
       let firstGroup:string|undefined;
       let firstExample:string|undefined;
@@ -3994,9 +3894,7 @@ describe("#2570 same-Group registered stage authority", () => {
         const outputBefore=compileDslDocument(before,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true}).document;
         if(inExample)expect(outputBefore?.elements.map(e=>e.name)).toEqual(["RootPoint"]);
         else expect(outputBefore).toBeNull();
-        await run();
-        const request=await vi.waitFor(()=>{
-          const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+        const request=await runAndWaitForPickStart().then(message=>{
           if(!message?.graphSnapshot||message.requestId===priorRequest)throw new Error("Missing registered exact marker");
           return message;
         });
@@ -4156,10 +4054,9 @@ it.each([
       const anchor = doc.positionAt(from), active = doc.positionAt(from + 3);
       Object.assign(editor.selection, {anchor, active, start:anchor, end:active, isEmpty:false});
       editor.selections = [editor.selection];
-      await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-      const request = await vi.waitFor(() => {
+      const request = await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(publication=>{
         const message = canvas.webview.postMessage.mock.calls.map(([m])=>m as ExtensionToVscodeMessage)
-          .findLast(m => m.type === "referencePickStartRequest");
+          .findLast(m => m.type === "referencePickStartRequest"); expect(message).toBe(publication);
         if (!message?.graphSnapshot || message.requestId === prior) throw new Error("Missing exact current Angle Pick");
         return message;
       });
@@ -9840,10 +9737,9 @@ it.each([["start: A","A"],["end: B","B"],["point: C","C"]])("#2997 S3 const Béz
     expect([...evaluation.computedGeometry.values()].some(row=>row.name==="Out")).toBe(true);
     await receive({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
     const old=mocks.showErrorMessage.mock.calls.length;
-    await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-    const start=await vi.waitFor(()=>{
+    const start=await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(publication=>{
       const req=canvas.webview.postMessage.mock.calls.map(([message])=>message as ExtensionToVscodeMessage)
-        .findLast(m=>m.type==="referencePickStartRequest");
+        .findLast(m=>m.type==="referencePickStartRequest"); expect(req).toBe(publication);
       if(!req?.graphSnapshot)throw Error("Missing pure Bézier input receipt");
       return req;
     });

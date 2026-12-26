@@ -1,3 +1,4 @@
+import { runAndWaitForRegisteredPickStart } from "./extensionReferencePickNativeFixture";
 import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
 import {
@@ -7857,9 +7858,8 @@ describe("VS Code production document lifecycle", () => {
       };
       const start = async () => {
         const before = messages().length;
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-        const request = await vi.waitFor(() => {
-          const request = messages().slice(before).find(message => message.type === "referencePickStartRequest");
+        const request = await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(publication=>{
+          const request = messages().slice(before).find(message => message.type === "referencePickStartRequest"); expect(request).toBe(publication);
           if (!request?.graphSnapshot) throw new Error("No registered target-bound projection");
           return request;
         });
@@ -7974,9 +7974,8 @@ describe("VS Code production document lifecycle", () => {
           compiled.spans.sourceMap.source !== source.normalizedSource) throw new Error("No current authoring proof");
       const start = async () => {
         const before = messages().length;
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-        const request = await vi.waitFor(() => {
-          const result = messages().slice(before).find(message => message.type === "referencePickStartRequest");
+        const request = await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(publication=>{
+          const result = messages().slice(before).find(message => message.type === "referencePickStartRequest"); expect(result).toBe(publication);
           if (!result) throw new Error("No registered Reference Pick start request");
           return result;
         });
@@ -8098,9 +8097,8 @@ describe("VS Code production document lifecycle", () => {
         await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
         const { source, compiled } = currentSnapshot();
         const before = messages().length;
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-        const request = await vi.waitFor(() => {
-          const result = messages().slice(before).find(message => message.type === "referencePickStartRequest");
+        const request = await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(publication=>{
+          const result = messages().slice(before).find(message => message.type === "referencePickStartRequest"); expect(result).toBe(publication);
           if (!result) throw new Error(`No registered Reference Pick start request for document version ${doc.version} at ${from}\n${JSON.stringify(mocks.showWarningMessage.mock.calls.slice(-3))}`);
           return result;
         });
@@ -8340,9 +8338,7 @@ describe("VS Code production document lifecycle", () => {
       }
       await main({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, to)).not.toBeNull();
-      await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-      const request = await vi.waitFor(() => {
-        const sent = messages().findLast(message => message.type === "referencePickStartRequest");
+      const request = await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(sent=>{
         if (!sent?.graphSnapshot) throw new Error("Missing proved imported marker Pick projection " +
           JSON.stringify({ messages: messages().map(message => message.type), errors: mocks.showErrorMessage.mock.calls }));
         return sent;
@@ -8381,9 +8377,7 @@ describe("VS Code production document lifecycle", () => {
           await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, remaining + 3)
         ).not.toBeNull());
         await main({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
-        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
-        const second = await vi.waitFor(() => {
-          const next = messages().findLast(message => message.type === "referencePickStartRequest");
+        const second = await runAndWaitForRegisteredPickStart(canvas,commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!).then(next=>{
           if (!next?.graphSnapshot || next.requestId === request.requestId) throw new Error("No refreshed Example draft");
           return next.graphSnapshot.result;
         });
@@ -8523,12 +8517,23 @@ describe("VS Code production document lifecycle", () => {
       };
       const startPick = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!;
       const pick = async (expectedRevision: number, mode = "browse", from = messages().length, start = true) => {
-        if (start) await startPick();
-        const request = await vi.waitFor(() => {
-          const start = messages().slice(from).find(m => m.type === "referencePickStartRequest");
-          if (!start || !start.graphSnapshot) throw new Error("Missing Host Pick projection");
-          return start;
-        });
+        // Normal invocations wait for their exact fresh publication.
+        // The held-Rust successor is a distinct multi-state receipt: its
+        // command was started while the predecessor was still unpublished,
+        // and the test deliberately proves shared work and old cancellation
+        // before releasing Rust. Keep this history oracle for that branch.
+        const request = start
+          ? await runAndWaitForRegisteredPickStart(canvas,startPick).then(publication=>{
+            const frame=messages().slice(from).find(m=>m.type==="referencePickStartRequest");
+            expect(frame).toBe(publication);
+            if(!frame?.graphSnapshot)throw new Error("Missing Host Pick projection");
+            return frame;
+          })
+          : await vi.waitFor(() => {
+            const frame = messages().slice(from).find(m => m.type === "referencePickStartRequest");
+            if (!frame || !frame.graphSnapshot) throw new Error("Missing Host Pick projection");
+            return frame;
+          });
         expect(request.mode).toBe(mode);
         expect(request.graphSnapshot?.graphRevision).toBe(expectedRevision);
         if (mode === "browse") {
@@ -10556,9 +10561,13 @@ describe("VS Code production document lifecycle", () => {
       const start = async (phase: string, expectedGraphRevision = first.graph.revision) => {
         const from = replies.length;
         selectOperand();
-        await act(async () => { await startPick(); });
-        const request = await vi.waitFor(() => {
+        const request = await runAndWaitForRegisteredPickStart(panel!,async()=>{
+          let outcome:unknown;
+          await act(async () => { outcome=await startPick(); });
+          return outcome;
+        }).then(publication=>{
           const result = replies.slice(from).find(m => m.type === "referencePickStartRequest");
+          expect(result).toBe(publication);
           if (!result?.graphSnapshot) throw Error(`No current graph Pick start (${phase}): ` + JSON.stringify(mocks.showErrorMessage.mock.calls));
           return result;
         });
