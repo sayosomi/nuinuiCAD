@@ -41,6 +41,8 @@ export type LogicalStatement = {
   continuationLines: readonly number[];
   structural: "open" | "close" | "else" | null;
   physicalNewlineInString?: { line: number; offset: number };
+  templateHoleLineBreaks?: readonly {line:number;offset:number;logicalOffset:number}[];
+  unterminatedTemplateHole?: {line:number;offset:number};
 };
 
 export type LogicalStatementSourceMap = {
@@ -450,6 +452,9 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
     let moduleExportRecoveryEnd = -1;
     let cursor = index;
     let physicalNewlineInString: LogicalStatement["physicalNewlineInString"];
+    const templateHoleLineBreaks:NonNullable<LogicalStatement["templateHoleLineBreaks"]>[number][]=[];
+    let logicalLength=0;
+    let unterminatedTemplateHole:LogicalStatement["unterminatedTemplateHole"];
     while (true) {
       const line = lexicalLines[cursor]!;
       // Full-line comments and safely-contained blank lines contribute no
@@ -465,7 +470,9 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
           // Preserve ordinary single-fragment lines verbatim so existing
           // line-relative parser spans remain stable. Comment-separated
           // fragments use the same normalized separator as continuations.
-          fragments.push(segmentText.slice(leading, segmentText.length - trailing));
+          const fragment=segmentText.slice(leading, segmentText.length - trailing);
+          logicalLength+=fragment.length+(fragments.length?1:0);
+          fragments.push(fragment);
           segments.push({
             from: starts[cursor] + codeSegment.start + leading,
             to: starts[cursor] + codeSegment.end - trailing
@@ -474,6 +481,14 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
       }
 
       const lineEnd = starts[cursor]! + line.text.length;
+      if(line.unterminatedTemplateHole){const {line:holeLine,column}=line.unterminatedTemplateHole;
+        unterminatedTemplateHole={line:holeLine,offset:starts[holeLine-1]!+column-1};}
+      if(line.templateHoleContinues){
+        templateHoleLineBreaks.push({line:cursor+1,offset:lineEnd,logicalOffset:logicalLength});
+        continuationLines.push(cursor+1);
+        cursor+=1;
+        continue;
+      }
       const nesting = scanDslNesting(codeSource, {
         start: starts[firstLine]!,
         end: lineEnd
@@ -602,7 +617,9 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
       segments,
       continuationLines,
       structural: null,
-      ...(physicalNewlineInString ? { physicalNewlineInString } : {})
+      ...(physicalNewlineInString ? { physicalNewlineInString } : {}),
+      ...(templateHoleLineBreaks.length?{templateHoleLineBreaks}:{}),
+      ...(unterminatedTemplateHole?{unterminatedTemplateHole}:{})
     });
   }
   return {

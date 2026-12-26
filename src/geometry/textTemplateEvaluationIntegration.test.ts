@@ -750,3 +750,36 @@ example {
     });
   }
 });
+
+it.each([false,true].flatMap(module=>[
+  "A + B","\n A\n + B\n","A +\n B", "\n (A\n + B) \n"
+].map(expression=>({module,expression}))))("#2924 label interpolation expression whitespace $module $expression",({module,expression})=>{
+  const body=["const A:number=7","const B:number=6", 'text T=label(text:"value=${'+expression+'}, other=${A}\\n",anchor:(0,0),size:3)'];
+  const source=["nui 1",...(module?["module M() {",...body,"}","instance Obj=M()"]:body),"point Later=coordinate(x:1,y:2)"].join("\n");
+  const parsed=parseDslSnapshot({normalizedSource:source,sourceRevision:0},true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,stagedRootScalarReferenceRoles:true,assignedStatementIds:new Map(parsed.statements.map((_,index)=>[index,"2924-statement-"+index]))});
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  if(!compiled.document||!compiled.statementMap||!compiled.majorVersion)throw Error("Expected valid multiline template");
+  const options=buildEvaluationOptions({compiledDocument:{...compiled,document:compiled.document,statementMap:compiled.statementMap,majorVersion:compiled.majorVersion},evaluationLimitIndex:undefined});
+  for(const result of [evaluateElements(compiled.document.elements,options),evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document.elements,options))]){
+    expect(result.errors).toEqual([]);
+    expect([...result.computedGeometry.values()].filter(row=>row.kind==="text")).toMatchObject([{text:"value=13, other=7\n"}]);
+    expect([...result.computedGeometry.values()].find(row=>row.name==="Later")).toMatchObject({x:1,y:2});
+  }
+});
+
+it("#2924 multiple quoted fragments, empty continuation lines and keyword-like scalar name",()=>{
+  const source=["nui 1","const line:number=7","const Width:number=6",
+    'text T=label(text:"first ${',"line +","","Width",'} " +',
+    '"second ${Width +',"  1",'}\\n",anchor:(0,0),size:3)'].join("\n");
+  const parsed=parseDslSnapshot({normalizedSource:source,sourceRevision:0},true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,stagedRootScalarReferenceRoles:true,
+    assignedStatementIds:new Map(parsed.statements.map((_,index)=>[index,"2924-concat-"+index]))});
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  if(!compiled.document||!compiled.statementMap||!compiled.majorVersion)throw Error("Expected valid multiline concat");
+  const options=buildEvaluationOptions({compiledDocument:{...compiled,document:compiled.document,statementMap:compiled.statementMap,majorVersion:compiled.majorVersion},evaluationLimitIndex:undefined});
+  for(const result of [evaluateElements(compiled.document.elements,options),evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document.elements,options))]){
+    expect(result.errors).toEqual([]);
+    expect([...result.computedGeometry.values()].filter(row=>row.kind==="text")).toMatchObject([{text:"first 13 second 7\n"}]);
+  }
+});

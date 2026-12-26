@@ -109,3 +109,22 @@ export const instanceCompletionLine = (code: string): string => {
   const end = code.length - trimmed.length + "const".length;
   return " ".repeat(end) + code.slice(end);
 };
+
+
+/** A still-open interpolation cannot capture the next independent named
+ * statement. Scalar operands and the hole's own closing brace are not such
+ * a boundary. */
+export const isTemplateHoleRecoveryBoundary=(line:string,followingLine?:string):boolean=>{
+  const trimmed=line.trim();
+  // A bare closing brace before a new statement can be the containing
+  // block's close. If instead followed by literal text, it closes the hole
+  // and exposes the forbidden physical newline in the literal body.
+  const named=(value:string):boolean=>{
+    const match=/^([A-Za-z_][A-Za-z0-9_]*)[ \t]+([^\s])/.exec(value.trim());
+    return !!match&&!/[+*/%<>=!&|?.#:-]/.test(match[2]!)&&
+      dslStatementKeywordSpellings.some(candidate=>candidate===match[1]);
+  };
+  if(trimmed==="}")return followingLine===undefined||!followingLine.trim()||named(followingLine)||/^[{}]$/.test(followingLine.trim());
+  if(trimmed==="{"||trimmed==="} else {")return true;
+  return named(trimmed);
+};

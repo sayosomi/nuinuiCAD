@@ -1,3 +1,5 @@
+import { quotedTemplateTokenAt, type QuotedTemplateState } from "../scalars/quotedTemplateLexical";
+import { isTemplateHoleRecoveryBoundary } from "./dslStatementKeywords";
 import { isBareDslIdentifierChar } from "./dslTokens";
 import type { DslSpan } from "./dslTypes";
 
@@ -86,9 +88,9 @@ const matchingCloserFor = (delimiter: DslNestingDelimiter): DslNestingCloser["de
   delimiter === "(" ? ")" : "]";
 
 /**
- * Shared quote-aware call/list nesting scan. Strings are physical-line-local,
- * matching scanDslSource: an unterminated quote never masks delimiters on the
- * following line. Call argument recovery, tolerant authoring, and future
+ * Shared quote-aware call/list nesting scan. Only an open interpolation hole
+ * may carry the outer quote over a physical newline, matching scanDslSource.
+ * A named statement is still a recovery boundary. Call argument recovery, tolerant authoring, and future
  * signature-help consumers must use this structure instead of maintaining
  * independent parenthesis/comma walkers.
  */
@@ -103,21 +105,35 @@ export const scanDslNesting = (
   const topLevelPositions = new Set<number>();
   const topLevelCommas: number[] = [];
   const unquotedBracePositions: number[] = [];
-  let quote: string | null = null;
+  let quoted:QuotedTemplateState|null=null;
 
   for (let index = span.start; index < span.end; index += 1) {
     const character = source[index]!;
     if (character === "\n") {
-      quote = null;
+      if(quoted?.inHole&&!quoted.innerQuote){
+        const end=source.indexOf("\n",index+1);
+        const after=end<0?-1:source.indexOf("\n",end+1);
+        if(!isTemplateHoleRecoveryBoundary(source.slice(index+1,end<0?source.length:end),
+          end<0?undefined:source.slice(end+1,after<0?source.length:after)))continue;
+      }
+      quoted=null;
       if (stack.length === 0) topLevelPositions.add(index);
       continue;
     }
-    if (quote) {
-      if (character === quote && !isEscaped(source, index)) quote = null;
+    if (quoted) {
+      const token=quotedTemplateTokenAt(source,index,quoted,span.end);
+      if(token==="escape"){
+        if(index+1<span.end&&source[index+1]!=="\n")index+=1;
+        continue;
+      }
+      if(token==="quote")quoted=null;
+      else if(token==="openHole"){quoted.inHole=true;index+=1;}
+      else if(token==="closeHole"){quoted.inHole=false;quoted.innerQuote=false;}
+      else if(token==="innerQuote")quoted.innerQuote=!quoted.innerQuote;
       continue;
     }
     if ((character === '"' || character === "'") && !isEscaped(source, index)) {
-      quote = character;
+      quoted = {quote:character,inHole:false};
       continue;
     }
 

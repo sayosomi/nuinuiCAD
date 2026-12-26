@@ -1301,3 +1301,39 @@ it("#2310 keeps lexical Layer membership after formatting without source visibil
   expect(index.layerMembershipsByStatementIndex.get(rootLine)?.layerIdentity).toBe(marks?.[0]?.statementId);
   expect(index.layerMembershipsByStatementIndex.get(groupLine)?.layerIdentity).toBe(marks?.[1]?.statementId);
 });
+
+it.each([
+  'text T=label(text:"outer\nbody",anchor:(0,0),size:3)',
+  'text T=label(text:"${\n 3\n}\nbody",anchor:(0,0),size:3)',
+  'text T=label(text:"escaped $\\{\nbody",anchor:(0,0),size:3)',
+  'const Literal:string="ordinary ${\n 3\n}"',
+  "text T=label(text:\"${\n  'A\nB'}\",anchor:(0,0),size:3)"
+])("#2924 physical line breaks outside actual label interpolation remain invalid: %s",fragment=>{
+  const source=["nui 1",fragment,"point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="physical-newline-in-string")).toBe(true);
+  expect(compiled.statements.some(row=>row.name==="Later")).toBe(true);
+});
+
+it("#2924 unclosed multiline hole cannot swallow a later named declaration",()=>{
+  const source=["nui 1",'text T=label(text:"${',"  1 +","point Later=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="unterminated-interpolation")).toBe(true);
+  expect(compiled.statements.some(row=>row.name==="Later")).toBe(true);
+});
+
+it("#2924 malformed interpolation does not consume its namespace closer",()=>{
+  const source=["nui 1","namespace G {",'text Bad=label(text:"${',"  1 +","}","","point Outside=coordinate(x:1,y:2)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="unterminated-interpolation")).toBe(true);
+  expect(compiled.statements.some(row=>row.kind==="blockEnd")).toBe(true);
+  expect(compiled.statements.find(row=>row.name==="Outside")?.enclosing).toBeNull();
+});
+
+it("#2924 closed but ill-typed multiline hole is still diagnosed by the typed template checker",()=>{
+  const source=["nui 1",'text T=label(text:"${'," 1 + true",'}",anchor:(0,0),size:3)',"point Later=coordinate(x:0,y:0)"].join("\n");
+  const compiled=compileDslDocument(source);
+  expect(compiled.diagnostics.some(row=>row.code==="physical-newline-in-string")).toBe(false);
+  expect(compiled.diagnostics.some(row=>row.severity==="error")).toBe(true);
+  expect(compiled.statements.some(row=>row.name==="Later")).toBe(true);
+});

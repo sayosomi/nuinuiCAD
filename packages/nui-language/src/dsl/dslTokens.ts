@@ -1,3 +1,5 @@
+import { quotedTemplateTokenAt, type QuotedTemplateState } from "../scalars/quotedTemplateLexical";
+import { isTemplateHoleRecoveryBoundary } from "./dslStatementKeywords";
 export const DSL_INDENT = "  ";
 
 export type DslTerm = {
@@ -168,6 +170,10 @@ export type DslLexedLine = {
   endsInBlockComment: boolean;
   /** The physical line ended while a quote was still open. */
   unterminatedQuote?: true;
+  /** Provisional lexical continuation; only the label template parser may authorize it. */
+  templateHoleContinues?: true;
+  startsInTemplateHole?: true;
+  unterminatedTemplateHole?: {line:number;column:number};
 };
 
 export type DslLexedSource = {
@@ -196,6 +202,8 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
   const lexedLines: DslLexedLine[] = [];
   let inBlockComment = options.startsInBlockComment ?? false;
   let blockCommentStart: { line: number; column: number } | null = null;
+  let quoted:QuotedTemplateState|null=null;
+  let holeStart:{line:number;column:number}|null=null;
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const text = lines[lineIndex]!;
@@ -204,7 +212,7 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
     const startsInBlockComment = inBlockComment;
     let codeStart = 0;
     let index = 0;
-    let quote: string | null = null;
+    const startsInTemplateHole=quoted?.inHole===true;
 
     const pushCode = (end: number) => {
       if (end <= codeStart) return;
@@ -225,13 +233,18 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
       }
 
       const char = text[index]!;
-      if (quote) {
-        if (char === quote && !escapedAt(text, index)) quote = null;
+      if (quoted) {
+        const token=quotedTemplateTokenAt(text,index,quoted);
+        if(token==="escape"){index+=Math.min(2,text.length-index);continue;}
+        if(token==="quote"){quoted=null;holeStart=null;}
+        else if(token==="openHole"){quoted.inHole=true;holeStart={line:lineIndex+1,column:index+1};index+=2;continue;}
+        else if(token==="closeHole"){quoted.inHole=false;quoted.innerQuote=false;holeStart=null;}
+        else if(token==="innerQuote")quoted.innerQuote=!quoted.innerQuote;
         index += 1;
         continue;
       }
       if ((char === "\"" || char === "'") && !escapedAt(text, index)) {
-        quote = char;
+        quoted = {quote:char,inHole:false};
         index += 1;
         continue;
       }
@@ -269,6 +282,7 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
     for (const comment of comments) {
       for (let offset = comment.start; offset < comment.end; offset += 1) codeCharacters[offset] = " ";
     }
+    const templateHoleContinues=!!quoted?.inHole&&!quoted.innerQuote&&lineIndex+1<lines.length&&!isTemplateHoleRecoveryBoundary(lines[lineIndex+1]!,lines[lineIndex+2]);
     lexedLines.push({
       text,
       code: codeCharacters.join(""),
@@ -277,8 +291,11 @@ export const scanDslSource = (source: string, options: DslScanOptions = {}): Dsl
       comments,
       startsInBlockComment,
       endsInBlockComment: inBlockComment,
-      ...(quote ? { unterminatedQuote: true } : {})
+      ...(startsInTemplateHole?{startsInTemplateHole:true}:{}),
+      ...(templateHoleContinues?{templateHoleContinues:true}:quoted?{unterminatedQuote:true}:{}),
+      ...(!templateHoleContinues&&quoted?.inHole&&!quoted.innerQuote&&holeStart&&(startsInTemplateHole||lineIndex+1<lines.length)?{unterminatedTemplateHole:holeStart}:{})
     });
+    if(!templateHoleContinues){quoted=null;holeStart=null;}
   }
 
   return {
