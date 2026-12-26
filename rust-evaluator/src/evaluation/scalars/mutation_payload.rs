@@ -95,6 +95,7 @@ pub(crate) struct ValidatedImmutableForGroupCarry {
 #[derive(Debug)]
 pub(crate) struct ValidatedImmutableGeometryCarry {
     pub(crate) binding_id: BindingId,
+    pub(crate) declared_type: super::types::GeometryInterfaceType,
     pub(crate) initializer: super::types::ScalarExpressionResolvedGeometryTarget,
     pub(crate) next: ValidatedImmutableGeometryCarryTargetPlan,
     pub(crate) next_source_order: usize,
@@ -2384,6 +2385,7 @@ pub(crate) fn validate_binding_versions_payload(
                     }
                     geometry_carries.push(ValidatedImmutableGeometryCarry {
                         binding_id,
+                        declared_type,
                         initializer,
                         next,
                         next_source_order,

@@ -98,6 +98,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue1649ConstExtend.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1410HighOrderLineAngleRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3117GeometryCarryFinalProperty.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3125OwnInputGeneratedIndex.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3126MeasurementMatchIndex.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3131ModuleCarryCollectionIteration.integration.test.ts"),
