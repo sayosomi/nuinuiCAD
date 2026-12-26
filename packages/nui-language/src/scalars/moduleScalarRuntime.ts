@@ -4424,6 +4424,9 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (!recordTarget) return null;
+    if(recordTarget.kind==="recordValue"&&analysis?.valuesByStatementId.get(recordTarget.statementId)?.inlineCollectionMember?.conditional){
+      return {kind:"recordReference",typeIdentity,targetValueId:recordValueCollectionIdFor(context?.path??[],recordTarget.statementId)};
+    }
     const fields: ScalarProgramRecordField[] = scalarFieldPathsFor(definition, [], analysis).flatMap(({ field, path: fieldPath, type }) => {
       const bindingId = recordFieldBindingIdForTarget(recordTarget!, field, context, fieldPath);
       return bindingId
@@ -4557,7 +4560,8 @@ export const compileModuleScalarRuntime = ({
       if (target.kind === "recordValue") {
         const recordValue = recordValueSemanticForTarget(target, context);
         if (recordValue?.valueExpression) {
-          appendRecordFieldContentsForExpression(recordValue.valueExpression, fieldPath, valueId, context, contextAnalysis, sourceOrder);
+          appendRecordFieldContentsForExpression(recordValue.valueExpression, fieldPath, valueId, context, contextAnalysis, sourceOrder,
+            new Map((recordValue.collectionCapturedBindingIds??[]).map(id=>[id,context?moduleCollectionBinderIdFor(context.path,id):id])));
           return valueId;
         }
       }
@@ -4739,7 +4743,16 @@ export const compileModuleScalarRuntime = ({
         else if(node.kind==="literal"){
           const member=node.members[index];
           const target=member?recordTargetForGenericArraySourceTarget(member.target,current):null;
-          if(target)fieldContents=appendCanonicalRecordFieldContentsForTarget(target,fieldPath,current,currentAnalysis,sourceOrder);
+          if(target){
+            const semantic=target.kind==="recordValue"?recordValueSemanticForTarget(target,current):null;
+            if(semantic?.valueExpression&&semantic.collectionCapturedBindingIds?.length){
+              // A projected field belongs to this match occurrence. Lower its
+              // same typed constructor with the active projected binder map.
+              appendRecordFieldContentsForExpression(semantic.valueExpression,fieldPath,id,current,currentAnalysis,sourceOrder,captures);
+              return;
+            }
+            fieldContents=appendCanonicalRecordFieldContentsForTarget(target,fieldPath,current,currentAnalysis,sourceOrder);
+          }
         }else if(node.kind==="map"){
           const body=(current?.definition.mappedRecordCollectionBodies??moduleSemanticAnalysis.mappedRecordCollectionBodies).find(candidate=>candidate.binderId===node.binderId);
           if(body){appendMappedRecordFieldContents(node,body,fieldPath,index,current,sourceId);fieldContents=recordFieldContentsCollectionValueIdFor(mappedRecordMemberValueIdFor(sourceId,index),fieldPath);}
@@ -5079,7 +5092,7 @@ export const compileModuleScalarRuntime = ({
         const inlineCollection = owner?.value.inlineCollectionMember
           ? (context ? sourceNamespaceForContext(context) : sourceNamespace)?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(owner.value.inlineCollectionMember.collectionStatementId)
           : null;
-        if (expression.kind === "collectionIndex" || !owner?.value.constructor || inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) {
+        if (expression.kind === "collectionIndex" || !owner?.value.constructor || owner.value.inlineCollectionMember?.conditional || inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) {
           const analysis = (context ? sourceNamespaceForContext(context) : sourceNamespace)?.recordSemanticAnalysis;
           const definition = analysis?.definitionsByStatementId.get(typeIdentity);
           if (!definition || !analysis) return;
@@ -5123,7 +5136,8 @@ export const compileModuleScalarRuntime = ({
         valueId,
         target,
         typeIdentity,
-        context
+        context,
+        new Map((recordValue.collectionCapturedBindingIds??[]).map(id=>[id,context?moduleCollectionBinderIdFor(context.path,id):id]))
       );
     };
 

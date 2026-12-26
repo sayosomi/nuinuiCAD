@@ -10269,7 +10269,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ...((valueExpression.kind === "coalesce" || valueExpression.kind === "match" && valueExpression.optionalRecordMatch) ? { valueExpressionKind: valueExpression.kind } : {})
     };
     rootRecordValuesByStatementId.set(value.statementId, {
-      value,
+      value, collectionCapturedBindingIds:inlineRecordCollectionBindings.get(value.statementId)?.flatMap(binding=>binding.bindingId&&binding.type?[binding.bindingId]:[]),
       target,
       fields: valueExpression.kind === "constructor" ? valueExpression.constructor.fields : [],
       valueExpression,
@@ -10793,7 +10793,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 })()
               : null
           : null;
-        const fields = value.constructor
+        const fields = valueExpression?.kind==="constructor" ? valueExpression.constructor.fields : value.constructor
           ? analyzeRecordConstructorFields(
               value.statementIndex,
               definition.statementIndex,
@@ -10819,7 +10819,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               }))
             : [];
         const result: ModuleRecordValueSemantic = {
-          value,
+          value, collectionCapturedBindingIds:inlineRecordCollectionBindings.get(value.statementId)?.flatMap(binding=>binding.bindingId&&binding.type?[binding.bindingId]:[]),
           target,
           fields,
           valueExpression,

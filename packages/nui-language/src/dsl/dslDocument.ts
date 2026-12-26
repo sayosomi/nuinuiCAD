@@ -3891,6 +3891,10 @@ const compileDslDocumentCore = (
           const recordTarget = member.target;
           if (recordTarget.kind !== "recordValue") return;
           const authored = sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(recordTarget.statementId);
+          if(authored?.inlineCollectionMember?.conditional){
+            const reference={kind:"recordReference" as const,typeIdentity:definition.statementId,targetValueId:recordValueCollectionIdFor([],recordTarget.statementId)};
+            members.push(reference);iterationMembers.push(reference);continue;
+          }
           const backing = authoredCollection && sourceLexicalNamespace && authored
             ? canonicalDirectRecordArrayMember(sourceLexicalNamespace, authoredCollection, authored) : undefined;
           const original = {
