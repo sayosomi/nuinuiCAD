@@ -206,3 +206,43 @@ it.each([false,true])("#3035 collection alias qualification refuses a shadowing 
   }
   expect(await values(compiled)).toEqual([[[0,8]],[[0,8]]]);
 });
+
+it.each([false,true])("#3035 collection carry used as subsequent for source is included in canonical edits (Module=%s)",async module=>{
+  const body=["namespace Origin {","  const Empty:number[]=[]",
+    "  for i in Empty carry Items:number[]=[8] carry Other:number[]=[99] {",
+    "    next Items=Items","    next Other=Other","  }",
+    "  for j in Items {","    point Result=coordinate(x:5,y:0)","  }","}"];
+  const raw=["nui 1",...(module?["module Pattern() {",...body.map(row=>"  "+row),"}","instance One=Pattern()","instance Two=Pattern()"]:body)].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const query={source,semantic:{sourceRevision:source.sourceRevision,compiled}};
+  const decl=raw.indexOf("carry Items")+6, next=raw.indexOf("next Items")+5;
+  const rhs=raw.indexOf("=Items",next)+1, loop=raw.indexOf("in Items")+3;
+  const declarationRange={from:decl,to:decl+5};
+  const referenceRanges=[next,rhs,loop].map(from=>({from,to:from+5}));
+  expect.soft(queryDslDefinition({...query,position:loop+1})?.declarationRange).toEqual(declarationRange);
+  expect.soft(queryDslReferences({...query,position:decl+1})?.referenceRanges).toEqual(referenceRanges);
+  for(const caret of [decl,loop]){
+    const rename=planDslRenameEditsResult(query,caret+1,"Values");
+    expect.soft(rename.status).toBe("ok");
+    if(rename.status!=="ok")continue;
+    expect.soft(rename.plan.edits).toEqual([declarationRange,...referenceRanges].map(range=>({...range,expectedText:"Items",newText:"Values"})));
+    if(rename.plan.edits.length!==4)continue;
+    const renamed=[...rename.plan.edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),raw);
+    const candidate=(await compileModule(renamed)).compiled;
+    if(!module)expect(await values(candidate)).toEqual(await values(compiled));
+  }
+});
+
+it("#3035 geometry carry direct operand reuses the supported root immutable geometry slot",async()=>{
+  const raw=["nui 1","namespace Origin {","  const Seed:point=coordinate(x:3,y:4)",
+    "  const Empty:number[]=[]","  for i in Empty carry Pos:point=Seed {","    next Pos=Pos","  }",
+    "  point Result=from(source: Pos)","}"].join("\n");
+  const {source,compiled}=await compileModule(raw);
+  const at=raw.lastIndexOf("Pos");
+  const expand=queryDslReferenceSpellingEdits(source,compiled,at+1).expand;
+  expect(expand?.newText).toBe("::Origin::Pos");
+  const expanded=raw.slice(0,expand!.from)+expand!.newText+raw.slice(expand!.to);
+  const candidate=await compileModule(expanded);
+  expect(queryDslReferenceSpellingEdits(candidate.source,candidate.compiled,at+expand!.newText.length-1).shorten?.newText).toBe("Pos");
+  expect(await values(candidate.compiled)).toEqual(await values(compiled));
+});
