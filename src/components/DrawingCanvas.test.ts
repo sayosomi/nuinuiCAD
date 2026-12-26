@@ -1524,6 +1524,64 @@ describe("DrawingCanvas rendering", () => {
     expect(paths).toEqual(["B", "A"]);
   });
 
+  it.each([
+    {name:"ordinary",shiftKey:false,ctrlKey:false,selected:["tip-a"]},
+    {name:"Shift",shiftKey:true,ctrlKey:false,selected:["anchor","tip-a"]},
+    {name:"Ctrl",shiftKey:false,ctrlKey:true,selected:["anchor","tip-a"]}
+  ])("#2951 same-position hover and overlap retain the same distinct identities ($name)",async({shiftKey,ctrlKey,selected})=>{
+    const elements:CadElement[]=[
+      {id:"anchor",type:"freePoint",name:"Anchor",activity:"visible",x:-30,y:30},
+      {id:"tip-a",type:"freePoint",name:"Tip",activity:"visible",x:50,y:-50},
+      {id:"tip-b",type:"freePoint",name:"Tip",activity:"visible",x:50,y:-50}
+    ];
+    useCadStore.setState({elements,previewElements:null});
+    const evaluation=evaluateElements(elements),source=useCadDocumentStore.getState().sourceText;
+    const canvasFocusRef=createRef<HTMLDivElement>();
+    const defaults=createFakeCanvasHostAdapter({
+      elements,canonicalElements:elements,showCanvasPointNames:false,identityOwnerPaths:new Map([["tip-a","A"],["tip-b","B"]]),
+      getCanvasSelectionSnapshot:canvasSelectionSnapshot,
+      previewCanvasSelection:(before,element,mode)=>previewCanvasSelection(before,element,mode,elements),
+      cancelCanvasSelectionSession:(before,eligibility)=>cancelCanvasSelectionSession(before,elements,eligibility),
+      finalizeCanvasSelectionSession
+    });
+    const StatefulCanvas=()=>{
+      const selectedElementId=useCadUiStore(state=>state.selectedElementId);
+      const selectedElementIds=useCadUiStore(state=>state.selectedElementIds);
+      return createElement(DrawingCanvas,{evaluation,canvasFocusRef,hostAdapter:{...defaults,selectedElementId,selectedElementIds}});
+    };
+    const {container}=render(createElement(StatefulCanvas));
+    const viewport=container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    await waitFor(()=>expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has("anchor")).toBe(true));
+    act(()=>useCadUiStore.getState().setSelectedElementId("anchor"));
+    const historyBefore=useCadDocumentStore.getState().selectionPast.length;
+    fireEvent.pointerMove(viewport,{buttons:0,clientX:300,clientY:250,pointerId:1});
+    const hoverRows=await waitFor(()=>{
+      const rows=container.querySelectorAll(".canvas-hover-identity-candidate-menu [role='option']");
+      expect(rows).toHaveLength(2);return [...rows];
+    });
+    expect(hoverRows.map(row=>row.querySelector("strong")?.textContent)).toEqual(["Tip","Tip"]);
+    expect(hoverRows.map(row=>row.querySelector("small")?.textContent)).toEqual(["point · B","point · A"]);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(["anchor"]);
+    const chooseA=(pointerId:number)=>{
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:300,clientY:250,pointerId,shiftKey,ctrlKey});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:300,clientY:250,pointerId,shiftKey,ctrlKey});
+      const rows=[...viewport.querySelectorAll<HTMLButtonElement>(".canvas-overlap-candidate-menu [role='option']")];
+      expect(rows.map(row=>row.id)).toEqual(["canvas-overlap-candidate-tip-b","canvas-overlap-candidate-tip-a"]);
+      expect(rows.map(row=>row.querySelector(".canvas-overlap-candidate-menu__group-path")?.textContent)).toEqual(["B","A"]);
+      fireEvent.click(rows[1]!);
+      expect(viewport.querySelector(".canvas-overlap-candidate-menu")).toBeNull();
+    };
+    chooseA(2);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+    expect(useCadDocumentStore.getState().selectionPast.length).toBe(historyBefore+1);
+    if(ctrlKey){
+      chooseA(3);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(["anchor"]);
+      expect(useCadDocumentStore.getState().selectionPast.length).toBe(historyBefore+2);
+    }
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+  });
+
   it("confirms a directly clicked non-active overlap candidate from the original selection baseline", () => {
     const callOrder: string[] = [];
     const previewCanvasSelection = vi.fn<CanvasHostAdapter["previewCanvasSelection"]>((before, elementId) => {
