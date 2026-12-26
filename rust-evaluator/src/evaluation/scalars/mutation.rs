@@ -2707,6 +2707,7 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
             endpoint,
             index,
             Some(self.source_order),
+            None,
         )
     }
 
@@ -3054,6 +3055,13 @@ impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
         &self,
     ) -> Option<super::geometry_builtin_runtime::GeometryMaterializationDemand> {
         self.geometry_requests.take()
+    }
+
+    fn refresh_geometry_materialization_occurrence(
+        &self,
+        occurrence: &crate::evaluation::types::GeometryValueOccurrence,
+    ) {
+        self.geometry_requests.refresh_frame_occurrence(occurrence);
     }
 
     fn resolve_binding(&self, binding_id: &str, state: &EvaluationState) -> ScalarEvaluation {

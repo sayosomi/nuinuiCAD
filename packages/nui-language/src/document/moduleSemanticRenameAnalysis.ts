@@ -299,7 +299,16 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, r
         pointKey: value.pointKey ?? null
       };
     }
-    if (value.kind === "coordinate") return { kind: value.kind, source: value.source };
+    if (value.kind === "coordinate") {
+      const owner = typeof value.operandValueId === "string" ? analysis.geometryValuesByStatementId.get(value.operandValueId) : undefined;
+      // A typed anonymous coordinate has exactly the same resolved scalar
+      // reference fingerprint as an ordinary point input. Its spelling and
+      // source-offset-derived temporary value ID must not veto safe renames.
+      if (owner?.inlineCollectionCoordinate && owner.construction?.kind === "coordinate") {
+        return { kind: value.kind, x: expressionFingerprint(owner.construction.x), y: expressionFingerprint(owner.construction.y) };
+      }
+      return { kind: value.kind, source: value.source };
+    }
     return value.kind;
   };
   const publicLayerSelections = [
@@ -402,6 +411,12 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, r
     }))),
     roots: [...analysis.rootGeometryReferencesByStatementId].map(([id, refs]) => [id, refs.map((site) => geometryFingerprint(site.reference))]),
     scalarRoots: [...analysis.rootScalarExpressionsByStatementId].map(([id, site]) => [id, expressionFingerprint(site.expression)]),
+    inlineCollectionCoordinates: analysis.geometryValues.flatMap(value =>
+      value.inlineCollectionCoordinate && value.construction?.kind === "coordinate"
+        ? [{ owner: compiled.statementMap?.statementIdByStatementIndex?.get(value.statementIndex),
+            x: expressionFingerprint(value.construction.x), y: expressionFingerprint(value.construction.y) }]
+        : []
+    ),
     geometryArrays: geometryArrayAnalysis ? {
       values: canonicalRelocationOrder(geometryArrayAnalysis.values, value => value.statementId).map((value) => ({
         id: value.statementId,

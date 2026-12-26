@@ -31,6 +31,7 @@ import {
 } from "./moduleGeometryInterfaces";
 import type { ModuleMaterialization } from "./moduleMaterialization";
 import type { ModuleGeometryReferenceSemantic, ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+import { geometryArrayCoordinateAnchor, geometryArrayCoordinateSource } from "./geometryArrayCoordinate";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import {
   moduleCarryBindingIdFor,
@@ -281,6 +282,19 @@ export const buildModuleGeometryArrayRuntime = ({
     }
     return rootSource;
   };
+  const coordinateArrayMember = (
+    target: { source: string; operandValueId?: string }, path: readonly string[]
+  ): RuntimeArrayMember => {
+    const anchor = geometryArrayCoordinateAnchor(target, path);
+    if (anchor?.mode === "geometryValue") {
+      const alias: GeometryAlias = {
+        kind: "value", occurrence: anchor.occurrence,
+        geometryType: "point", interfaceType: "point"
+      };
+      return { interfaceType: "point", alias, anchor };
+    }
+    return { interfaceType: "point", alias: null, anchor: anchor ?? undefined };
+  };
   const diagnostics: DslDiagnostic[] = [];
   const diagnosticKeys = new Set<string>();
 
@@ -524,7 +538,7 @@ export const buildModuleGeometryArrayRuntime = ({
             `geometry array argument「${parameter.name}」に point を渡せません。`,
             { member: member.text, expected: geometryArrayTypeName(parameter.type), actual: "point" }
           ));
-          } else members.push({ interfaceType: "point", alias: null, anchor: coordinateAnchor(coordinate) ?? undefined });
+          } else members.push(coordinateArrayMember(geometryArrayCoordinateSource(coordinate, instance.statementId, span.start)!, callerPath));
           continue;
         }
         const authoredReference = authoredRoles ? parseDslAuthoredGeometryOperandReference(member.text) : null;
@@ -836,11 +850,7 @@ export const buildModuleGeometryArrayRuntime = ({
     if (semantic.value.kind === "literal") {
       const members: RuntimeArrayMember[] = semantic.value.members.map((member) => {
         if (member.target.kind === "coordinate") {
-          return {
-            interfaceType: member.interfaceType,
-            alias: null,
-            ...(coordinateAnchor(member.target.source) ? { anchor: coordinateAnchor(member.target.source)! } : {})
-          };
+          return coordinateArrayMember(member.target, currentPath);
         }
         const target = singularTargetFor(member.target, currentPath);
         const alias = target

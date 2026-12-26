@@ -40,6 +40,7 @@ import { resolveParameterTargetAt } from "./dslParameterSpans";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
+import { isInlineGeometryOperand } from "./moduleSemanticTypes";
 import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, sameSourceLexicalDeclaration, staticSourceOwnerForStatement, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
@@ -764,7 +765,7 @@ const geometryBuiltinSpellingAt = (
         arg.target.occurrence.instancePath.length || arg.target.occurrence.mappedMemberIndex !== undefined ||
         arg.target.occurrence.runtimeGeneration !== undefined) return null;
     const value = semantic?.geometryValuesByStatementIndex.get(declaration.statementIndex);
-    if (!value || value.statementId !== declaration.statementId || value.inlinePointOffset ||
+    if (!value || value.statementId !== declaration.statementId || isInlineGeometryOperand(value) ||
         value.declaredInterfaceType !== target.declaredInterfaceType ||
         semantic?.geometryValuesByStatementId.get(declaration.statementId) !== value) return null;
   } else {
@@ -1646,7 +1647,7 @@ const resolvedScalarOccurrenceSpellingAt = (
       statementId: declaration.statementId, statementIndex: targetIndex };
     if (declaration.kind === "typedDeclaration") {
       const value = semantic.geometryValuesByStatementIndex.get(targetIndex);
-      if (!value || value.inlinePointOffset || value.statementId !== declaration.statementId ||
+      if (!value || isInlineGeometryOperand(value) || value.statementId !== declaration.statementId ||
           value.statementIndex !== targetIndex || semantic.geometryValuesByStatementId.get(declaration.statementId) !== value ||
           value.ownerModuleDefinitionStatementId !== null || value.ownerModuleDefinitionStatementIndex !== null ||
           (value.identity && (value.identity.documentId !== documentId || value.identity.localIdentity !== declaration.statementId))) return null;
@@ -2861,7 +2862,7 @@ const directModuleGeometryAliasOperandAt = (
         analysis.geometryValuesByStatementId.get(target.statementId) !== value ||
         value.ownerModuleDefinitionStatementId !== ownerId || value.ownerModuleDefinitionStatementIndex !== ownerIndex ||
         value.declaredValueType?.kind !== kind || value.construction?.kind !== (kind === "point" ? "coordinate" : "segment") ||
-        value.backingTarget !== null || value.inlinePointOffset) return null;
+        value.backingTarget !== null || isInlineGeometryOperand(value)) return null;
   } else {
     const owner = analysis.definitionsByStatementId.get(ownerId);
     const drawable = compiled.statements[target.statementIndex];

@@ -125,10 +125,11 @@ pub(crate) struct GeometryMaterializationDemand {
 }
 impl GeometryMaterializationDemand {
     pub(crate) fn occurrence(&self) -> &crate::evaluation::types::GeometryValueOccurrence {
-        let GeometryInputTarget::GeometryValueMap { occurrence, .. } = self.target.as_ref() else {
-            unreachable!("only mapped geometry can demand materialization")
-        };
-        occurrence
+        match self.target.as_ref() {
+            GeometryInputTarget::GeometryValueMap { occurrence, .. }
+            | GeometryInputTarget::GeometryValue { occurrence, .. } => occurrence,
+            _ => unreachable!("only immutable geometry values can demand materialization"),
+        }
     }
 }
 impl PartialEq for GeometryMaterializationDemand {
@@ -248,7 +249,8 @@ pub(crate) fn resolve_geometry_builtin_target_with_mode(
         let mut bound = target.clone();
         bound.geometry_value_binder_id = None;
         match source {
-            GeometryInputTarget::RangeNumber(_) => {
+            GeometryInputTarget::CapturedUnavailable { .. }
+            | GeometryInputTarget::RangeNumber(_) => {
                 return Err(GeometryBuiltinRuntimeError::Unavailable)
             }
             GeometryInputTarget::Drawable { element_id, .. } => {
