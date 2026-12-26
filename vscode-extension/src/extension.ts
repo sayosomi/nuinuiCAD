@@ -19,7 +19,7 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasPartialExampleTailPublicLineCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasPartialExampleTailCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { MAX_STALE_REFERENCE_COPY_CANDIDATES, validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
@@ -59,7 +59,7 @@ import {
   outputPreviewSourceDiagnosticIdentityMatchesFor
 } from "../../src/vscode/outputPreviewDiagnostics";
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
-import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, usesLocalModuleGraphForGeometryConstConversion, type DslDiagnostic } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, exactAuthoredRuntimeSourceOccurrenceFor, usesLocalModuleGraphForGeometryConstConversion, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, NormalizedSourceRange, SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
 import { canvasDraftSourceDefinitionTarget } from "./canvasDraftSourceDefinition";
@@ -2412,7 +2412,7 @@ export const activate = (
         identity.batchSelectionGeneration !== undefined ||
         !idleFence?.() || observation?.documentVersion !== identity.documentVersion ||
         observation.compiledDocumentRevision !== identity.graph.graphRevision ||
-        selection?.count !== 1 || selection.containsReadOnlyOrdinary !== true ||
+        selection?.count !== 1 || selection.containsGenerated || observation.selectionSubject.kind !== "elements" || observation.previewActive ||
         observation.selectedElementIds[0] !== identity.runtimeElementId ||
         (prior && prior.generation !== selection.generation) ||
         referencePickFeature.isActiveFor(session.document) ||
@@ -2420,11 +2420,12 @@ export const activate = (
     const accepted = currentCanvasReferenceCopyGraph(session, identity);
     if (!accepted || accepted.compiled !== state.snapshot.compiled) return null;
     const compiled = accepted.compiled;
-    const origin = compiled.unassignedReferenceDraft?.compiled.moduleMaterialization
-      ?.originByRuntimeElementId.get(identity.runtimeElementId);
-    if (origin?.kind !== "moduleBody" || origin.sourceDocumentId !== identity.graph.sourceDocumentId ||
-        origin.sourceStatementId !== identity.graph.sourceStatementId ||
-        JSON.stringify(origin.instancePath) !== JSON.stringify(identity.graph.instancePath)) return null;
+    const draft = compiled.unassignedReferenceDraft?.compiled;
+    const owner=draft?.statementMap?exactAuthoredRuntimeSourceOccurrenceFor({...draft,statementMap:draft.statementMap},identity.runtimeElementId)?.owner:undefined;
+    if(!owner||(owner.kind!=="moduleBody"&&owner.kind!=="ordinary")||
+        (owner.sourceDocumentId??owner.source?.documentId??(owner.kind==="ordinary"?identity.graph.rootDocumentId:undefined))!==identity.graph.sourceDocumentId||
+        owner.sourceStatementId!==identity.graph.sourceStatementId||
+        JSON.stringify(owner.origin?.instancePath??[])!==JSON.stringify(identity.graph.instancePath))return null;
     return { host, snapshot: state.snapshot, accepted, idleFence, generation: selection.generation };
   };
 
@@ -5791,7 +5792,7 @@ export const activate = (
           if (currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
             const authority = forBatch ? null : partialReferenceCopyAuthority(session, identity);
             const accepted = authority?.accepted;
-            const leaf = accepted ? canvasPartialExampleTailPublicLineCopyLeaf(accepted.compiled,
+            const leaf = accepted ? canvasPartialExampleTailCopyLeaf(accepted.compiled,
               accepted.result.decoded ??= evaluationPayloadToResult(accepted.result.payload), identity.runtimeElementId) : null;
             if (authority && leaf) partialCopySelectionByIdentity.set(identity, {
               idleFence: authority.idleFence, generation: authority.generation
@@ -5815,10 +5816,10 @@ export const activate = (
                 canvasReferenceCopyIdentityIsCurrent(session, identity) && publication?.status === "current" &&
                 publication.localExampleCopyOccurrences?.some(occurrence =>
                   occurrence.runtimeElementId === identity.runtimeElementId)) {
-              const leaf = activeVscodeMultiDocumentHost()?.localExampleReferenceCopyLeafFor(session.document, {
+              const provenLeaves = activeVscodeMultiDocumentHost()?.localExampleReferenceCopyLeavesFor(session.document, {
                 ...identity.localGraph, rootDocumentId: publication.graph.rootDocumentId
               }, identity.runtimeElementId);
-              if (leaf) leaves = [leaf];
+              if (provenLeaves) leaves = provenLeaves;
             }
             return { identity, leaves, privateModule: false, displayName, unsupported };
           }
@@ -5895,8 +5896,7 @@ export const activate = (
                 privateModule = isPrivateModuleReferenceOrigin(originId, compiled) &&
                   (forBatch || !!templateId || !exampleTransformCopyReference(compiled, originId));
               }
-              const publicExampleLeaves = !forBatch && exactModuleCopyOwner && !templateId &&
-                identity.graph.sourceDocumentId === identity.graph.rootDocumentId
+              const publicExampleLeaves = !forBatch && exactModuleCopyOwner && !templateId
                 ? canvasExampleTailPublicCopyLeaves(compiled, geometry, identity.runtimeElementId) : [];
               if (publicExampleLeaves.length) return { identity, leaves: publicExampleLeaves, displayName, unsupported: false, privateModule: false };
               const definitionLeaf = !forBatch && exactModuleCopyOwner && !templateId
@@ -7617,6 +7617,17 @@ export const activate = (
 
     void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.sourceOrOutputPreview", extensionDisplayLanguage()));
   });
+  const explainUnavailableDraftCopy = (session: DocumentSession): boolean => {
+    const state=activeVscodeMultiDocumentHost()?.diagnosticsStateFor(session.document);
+    if(!session.panel.active||!session.panel.visible||!vscode.window.state.focused||
+        !isOpenDocument(session.document)||session.authoritativeDocumentVersion!==session.document.version||
+        state?.status!=="current"||state.owner!=="multi-document"||
+        !state.snapshot.compiled?.graphUnassignedReferenceTargets?.size||
+        session.referenceCopy?.availableGeneration()!==undefined)return false;
+    const key=referencePickFeature.isActiveFor(session.document)?"canvas.draftCopyActivePick":"canvas.draftCopyUnavailable";
+    void vscode.window.showErrorMessage(canvasPresentationTextFor(key,extensionDisplayLanguage()));
+    return true;
+  };
   const copyCanvasReferenceCommand = vscode.commands.registerCommand("nuinuiCAD.copyCanvasReference", (context?: unknown) => {
     const session = canvasSessionForCommand();
     if (!session?.referenceCopy || benchmarkConfig) return;
@@ -7636,6 +7647,7 @@ export const activate = (
       }
       if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) return requestBatch();
       if (requestCanvasRefusal(session, "copy", "private-module")) return;
+      if(explainUnavailableDraftCopy(session))return;
       return session.referenceCopy.open();
     }
     if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) {
@@ -7668,7 +7680,7 @@ export const activate = (
           (ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1 ||
           canvasRefusalGateFor(session, "overlap") !== undefined ||
           canvasRefusalGateFor(session, "private-module") !== undefined) return;
-      requestCanvasRefusal(session, "copy", "no-copy-selection");
+      if(!explainUnavailableDraftCopy(session))requestCanvasRefusal(session, "copy", "no-copy-selection");
     }
   );
   const explainEmptyCanvasDefinitionShortcutCommand = vscode.commands.registerCommand(

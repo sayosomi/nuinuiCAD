@@ -1581,15 +1581,27 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (!forBatch && !canvasPresentation.renderEvaluation.computedGeometry.has(selectedElementId)) return null;
         const origin = runtime.moduleMaterialization?.originByRuntimeElementId.get(selectedElementId);
         if (origin && !origin.sourceDocumentId) return null;
-        if (draftCopyFrameCurrent && (forBatch || origin?.kind !== "moduleBody" ||
-            canvasPresentation.renderEvaluation.computedGeometry.get(selectedElementId)?.kind !== "line")) return null;
+        let draftOrdinaryStatementId:string|undefined;
+        if(draftCopyFrameCurrent){
+          const geometry=canvasPresentation.renderEvaluation.computedGeometry.get(selectedElementId);
+          if(forBatch||(geometry?.kind!=="point"&&geometry?.kind!=="line")||origin&&origin.kind!=="moduleBody")return null;
+          if(!origin){
+            const provenance=runtime.sourceOwnership;
+            if(provenance?.rootDocumentId!==runtime.rootDocumentId||provenance.graphRevision!==runtime.graphRevision||
+              provenance.rootSourceRevision!==runtime.rootSourceRevision)return null;
+            const owner=provenance.owners.find(row=>row.runtimeElementId===selectedElementId);
+            if(owner?.kind!=="ordinary"||!owner.sourceStatementId||
+                (owner.sourceDocumentId??owner.source?.documentId??provenance.rootDocumentId)!==runtime.rootDocumentId)return null;
+            draftOrdinaryStatementId=owner.sourceStatementId;
+          }
+        }
         return { hiddenLayerIds: copyHiddenLayerIds, layerView: viewOverrides, identity: { ...identity, graph: {
           rootDocumentId: runtime.rootDocumentId,
           graphRevision: runtime.graphRevision,
           sourceRevision: runtime.rootSourceRevision,
           evaluationRequestId: canvasReferenceCopyEvaluationRequestId,
           sourceDocumentId: origin?.sourceDocumentId ?? runtime.rootDocumentId,
-          sourceStatementId: origin?.sourceStatementId,
+          sourceStatementId: origin?.sourceStatementId??draftOrdinaryStatementId,
           instancePath: origin?.instancePath ?? []
         } } };
       }

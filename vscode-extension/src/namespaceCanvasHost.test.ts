@@ -11,7 +11,7 @@ import { referencePickCandidates, referencePickCandidateForSelectedElement, refe
 import { referencePickBrowseTree,visibleReferencePickBrowseRows } from "../../src/vscode/referencePickCandidatePresentation";
 import { navigateReferencePickTree } from "../../src/vscode/referencePickTreeNavigation";
 import { indexGeneratedCanvasSelection } from "../../src/model/generatedCanvasSelection";
-import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, canvasPartialExampleTailPublicLineCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, canvasPartialExampleTailCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { readFileSync, writeFileSync } from "node:fs";
 import { expect,it,vi } from "vitest";
 import { mocks,emitDocumentChange,commandHandlerFor,messageHandlerFor,openOutputPreviewPanelFor } from "./extensionTestFixture";
@@ -371,7 +371,7 @@ it("#2970 partial graph public segment Copy retains exact static Example owner i
     expect(ev.errors).toEqual([]);
     const shape=[...ev.computedGeometry.values()].find(item=>item.name==="P");
     expect(shape).toBeDefined();
-    expect(canvasPartialExampleTailPublicLineCopyLeaf(authored,ev,shape!.elementId)).toMatchObject({
+    expect(canvasPartialExampleTailCopyLeaf(authored,ev,shape!.elementId)).toMatchObject({
       sourceText:"A::B::C::D::E::View.Out",exampleTailScope:true
     });
   },undefined,undefined,library,undefined,{namespaceTransition:true});

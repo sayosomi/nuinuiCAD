@@ -38,6 +38,14 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: Confirm the overlapping selection candidate first.",
     ja: "nuinuiCAD: 先に重複選択の候補を確定してください。"
   },
+  "canvas.draftCopyActivePick": {
+    en: "nuinuiCAD: Close the active Pick before copying a Canvas reference.",
+    ja: "nuinuiCAD: 参照ピック中はコピーできません。確定するかEscで閉じてください。"
+  },
+  "canvas.draftCopyUnavailable": {
+    en: "nuinuiCAD: This reference is not proven in the unfinished preview. Select an independently evaluated drawable or complete the missing input, then retry.",
+    ja: "nuinuiCAD: 未完成プレビューでは選んだ図形の参照を確認できません。独立して評価済みの図形を選ぶか、空欄を完成させてから再試行してください。"
+  },
   "canvas.sourceDefinitionClosePick": {
     en: "Go to Definition is unavailable while Pick is active. Confirm the pick or press Esc to close it.",
     ja: "ピック中は定義に移動できません。ピックを確定するか、Escで閉じてください。"
