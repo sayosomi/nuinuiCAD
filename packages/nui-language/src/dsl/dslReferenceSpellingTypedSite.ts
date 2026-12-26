@@ -4549,19 +4549,19 @@ export const typedReferenceSpellingSiteAt = (
   } else {
     if(use.kind==="element"){
       const id=map.elementIdByStatementIndex.get(useIndex);
-      const exactOwner=id&&map.byElementId.get(id)?.statementIndex===useIndex&&compiled.sourceElementsByStatementIndex.get(useIndex)?.id===id;
+      const exactOwner=()=>id&&map.byElementId.get(id)?.statementIndex===useIndex&&compiled.sourceElementsByStatementIndex.get(useIndex)?.id===id;
       const optionalSites=semantic.rootOptionalTextHolesByStatementId?.get(statementId);
-      const optionalSite=optionalSites&&slotAt(optionalSites,compiled,use,caret);
+      const optionalSite=optionalSites?.some(site=>site.expression.references.some(ref=>ref.recordFieldCollectionIndexSpan))?slotAt(optionalSites,compiled,use,caret):undefined;
       if(optionalSite&&indexedRecordFieldSpellingHitAt(source,compiled,use,caret,optionalSite.expression)?.indexedContents){
         const template=compiled.textTemplates?.get(propertyBindingOccurrenceKey(useIndex,"text"));
         const hole=template&&slotAt(template.segments,compiled,use,caret);
-        return exactOwner&&hole?.kind==="hole"&&hole.holeKind!=="numeric"&&sameSpan(hole.contentSpan,optionalSite.contentSpan)?
+        return exactOwner()&&hole?.kind==="hole"&&hole.holeKind!=="numeric"&&sameSpan(hole.contentSpan,optionalSite.contentSpan)?
           indexedRecordFieldSpellingAt(source,compiled,use,useIndex,caret,optionalSite.expression,hole.expression):null;
       }
       const sites=semantic.rootElementScalarExpressionsByStatementId.get(statementId);
-      const site=sites&&slotAt(sites,compiled,use,caret);
+      const site=sites?.some(site=>site.expression.references.some(ref=>ref.recordFieldCollectionIndexSpan))?slotAt(sites,compiled,use,caret):undefined;
       if(site&&indexedRecordFieldSpellingHitAt(source,compiled,use,caret,site.expression)?.indexedContents){
-        if(!exactOwner||!site.parameterKey)return null;
+        if(!exactOwner()||!site.parameterKey)return null;
         const numeric=compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex,site.parameterKey));
         if(numeric?.typedExpression&&numeric.parameterKey===site.parameterKey)
           return indexedRecordFieldSpellingAt(source,compiled,use,useIndex,caret,site.expression,numeric.typedExpression,site.span.start);
