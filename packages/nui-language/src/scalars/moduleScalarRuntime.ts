@@ -1,3 +1,4 @@
+import { directScalarParameterForExport } from "../dsl/moduleDirectParameterExport";
 import { valueForRangeSourceId } from "../dsl/geometryArraySemantics";
 import { classifyScalarInitializer, createScalarSourceNameLookup, type ScalarSourceOriginStep } from "./scalarSourceNames";
 import type { DslSpan } from "../dsl/dslTypes";
@@ -14,6 +15,7 @@ import type { StatementIdentity } from "../document/statementIdentity";
 import type {
   ModuleBodyStatementSemantic,
   ModuleDefinitionSemantic,
+  ResolvedModuleScalarExport,
   ModuleInstanceSemantic,
   ModuleGeometryBuiltinArgumentSemantic,
   ModuleGeometryPropertySourceTarget,
@@ -925,8 +927,8 @@ export const moduleScalarExportBindingSeeds = (
       ? planRecordScalarLowering({ analysis: sourceNamespace.recordSemanticAnalysis, sourceNamespace })
       : undefined;
     return definition.exports.flatMap((exported) => exported.kind === "scalar"
-      ? [{
-          id: moduleScalarBindingIdFor(instancePath, definition.statementId, exported.exportedStatementId),
+      ? (()=>{const identity=moduleScalarExportBindingIdentityFor(instancePath,definition,exported);return identity?[{
+          id: identity.bindingId,
           kind: "typed" as const,
           name: `${instance.name}::${exported.name}`,
           nameSpan: null,
@@ -936,9 +938,9 @@ export const moduleScalarExportBindingSeeds = (
           visibility: { kind: "typed" as const, scopeId: effectiveScopeId },
           mutability: exported.bindingKind,
           declaredType: exported.declaredType,
-          declarationVersionId: moduleScalarDeclarationVersionIdFor(instancePath, definition.statementId, exported.exportedStatementId),
+          declarationVersionId: identity.versionId,
           resolutionMode: "preResolvedOnly" as const
-        }]
+        }]:[];})()
       : exported.kind === "record"
         ? scalarFieldPathsFor(exported.definition, [], definitionSourceNamespace.recordSemanticAnalysis).flatMap(({ field, path: fieldPath, type: declaredType }) => {
             const id = recordFieldBindingIdForSemanticTarget({
@@ -985,6 +987,19 @@ export const moduleParameterScalarBindingIdFor = (path: readonly string[], defin
 
 export const moduleParameterScalarDeclarationVersionIdFor = (path: readonly string[], definitionStatementId: string, parameterIndex: string) =>
   `module-declaration:${encodeIdentityTuple(["parameter", ...path, definitionStatementId, parameterIndex])}`;
+
+export const moduleScalarExportBindingIdentityFor=(
+  path:readonly string[],definition:ModuleDefinitionSemantic,exported:ResolvedModuleScalarExport
+):{bindingId:BindingId;versionId:string;parameterIndex?:number}|null=>{
+  if(exported.sourceSlot?.directParameter){
+    const parameter=directScalarParameterForExport(definition,exported.sourceSlot);
+    if(!parameter||parameter.valueType?.kind!==exported.declaredType.kind)return null;
+    return {bindingId:moduleParameterScalarBindingIdFor(path,definition.statementId,String(parameter.parameterIndex)),
+      versionId:moduleParameterScalarDeclarationVersionIdFor(path,definition.statementId,String(parameter.parameterIndex)),parameterIndex:parameter.parameterIndex};
+  }
+  return {bindingId:moduleScalarBindingIdFor(path,definition.statementId,exported.exportedStatementId),
+    versionId:moduleScalarDeclarationVersionIdFor(path,definition.statementId,exported.exportedStatementId)};
+};
 
 const bindingIdFor = (kind: "parameter" | "local", context: InstanceContext, discriminator: string) =>
   kind === "local"
@@ -3439,9 +3454,9 @@ export const compileModuleScalarRuntime = ({
     if (target.kind === "deferredModuleScalarExport") {
       const child = runtimeContextForSourceInstance(current, target.instanceStatementId, target.instanceIdentity?.documentId);
       const exported = child?.definition.exports.find((candidate) => candidate.name === target.exportName);
-      return exported?.kind === "scalar" && exported.exportedStatementId === target.exportedStatementId
-        ? child?.locals.get(exported.exportedStatementId)
-        : undefined;
+      if(!child||exported?.kind!=="scalar"||exported.exportedStatementId!==target.exportedStatementId)return undefined;
+      const id=moduleScalarExportBindingIdentityFor(child.path,child.definition,exported);
+      return id?.parameterIndex!==undefined?child.parameters.get(id.parameterIndex):id?child.locals.get(exported.exportedStatementId):undefined;
     }
     const contextCandidates: InstanceContext[] = [];
     let cursor: InstanceContext | undefined = current;
@@ -7942,10 +7957,9 @@ export const compileModuleScalarRuntime = ({
       const definition = context?.definition ?? (instance?.callee
         ? moduleSemanticAnalysis.definitionsByStatementId.get(instance.callee.definitionStatementId)
         : undefined);
-      const definitionStatementId = definition?.statementId;
-      return definitionStatementId
-        ? bindingsById.get(moduleScalarBindingIdFor(context?.path ?? [target.instanceStatementId], definitionStatementId, target.exportedStatementId))
-        : undefined;
+      const exported=definition?.exports.find(item=>item.kind==="scalar"&&item.name===target.exportName&&item.exportedStatementId===target.exportedStatementId);
+      const identity=definition&&exported?.kind==="scalar"?moduleScalarExportBindingIdentityFor(context?.path??[target.instanceStatementId],definition,exported):null;
+      return identity?bindingsById.get(identity.bindingId):undefined;
     }
     if (target.kind === "iteration") return documentIterationBindingForTarget(target);
     return undefined;

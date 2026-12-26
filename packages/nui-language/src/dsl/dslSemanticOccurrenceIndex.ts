@@ -9,7 +9,7 @@ import { sourcePlacementFor } from "./dslSourceOutputProducts";
 import { geometrySetPublicDrawableExport } from "./geometrySetRuntimeSelection";
 import { resolveRecordStylePaint, resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
 import { readDslPublicLayerVisibilityTarget, resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
-import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
+import { moduleScalarExportBindingIdentityFor } from "../scalars/moduleScalarRuntime";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { recordDefaultKeyFor } from "../scalars/recordScalarLowering";
 import { readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
@@ -336,10 +336,9 @@ const addTypedOccurrences = (
         ?? moduleAnalysis.definitionsByStatementId.get(instance.callee.definitionStatementId)
       : undefined;
     const exported = definition?.exports.find(entry => entry.kind === "scalar" && entry.name === member.name);
-    if (!instance || !definition || !exported || bindingId !== moduleScalarBindingIdFor(
-      compiled.moduleRuntimeContext?.runtimePathForInstance([], instance) ?? [instance.statementId],
-      definition.statementId, exported.exportedStatementId
-    )) return;
+    if (!instance || !definition || exported?.kind!=="scalar" || bindingId !== moduleScalarExportBindingIdentityFor(
+      compiled.moduleRuntimeContext?.runtimePathForInstance([], instance) ?? [instance.statementId],definition,exported
+    )?.bindingId) return;
     const path = readDslReferencePathSegments(spelling, source.pathRange.start, source.pathRange.end);
     if (path.kind !== "valid") return;
     const receiver = path.segments.at(-1);

@@ -1,8 +1,9 @@
+import { directScalarParameterForExport, directExportParameterName, scalarPublicSlotBackingMatches } from "./moduleDirectParameterExport";
 import { sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { sameDocumentSourceIdentity, type DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { materializedRuntimeIdentityKey, materializedRuntimeElementId } from "./moduleMaterialization";
-import { moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
+import { moduleScalarExportBindingIdentityFor } from "../scalars/moduleScalarRuntime";
 import type { ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { proveImportedModuleCallee } from "./dslReferenceSpellingImportedCallee";
@@ -177,22 +178,24 @@ export const proveModuleScalarExportIdentity = (compiled: CompiledDslDocument, n
         target.instanceIdentity.documentId !== instance.identity.documentId ||
         target.instanceIdentity.localIdentity !== instance.identity.localIdentity ||
         target.exportedIdentity?.localIdentity !== target.exportedStatementId)) return null;
-  const bindingId = moduleScalarBindingIdFor(selected.path, selected.definition.statementId, target.exportedStatementId);
-  const versionId = moduleScalarDeclarationVersionIdFor(selected.path, selected.definition.statementId, target.exportedStatementId);
-  if (node.bindingId !== bindingId) return null;
   // The public pre-resolved catalog seed is attached to the call site; the
   // declaration identity encoded in the runtime binding and version is foreign/local definition-owned.
   const exported = selected.definition.exports.find(item => item.kind === "scalar" &&
     item.name === target.exportName && item.exportedStatementId === target.exportedStatementId &&
     item.exportedStatementIndex === target.exportedStatementIndex);
   if (!exported || exported.kind !== "scalar" || exported.declaredType.kind !== target.declaredType.kind) return null;
+  const identity=moduleScalarExportBindingIdentityFor(selected.path,selected.definition,exported);
+  if(!identity||node.bindingId!==identity.bindingId)return null;
+  const {bindingId,versionId}=identity;
+  const direct=exported.sourceSlot?.directParameter&&directScalarParameterForExport(selected.definition,exported.sourceSlot);
   const runtime = compiled.moduleRuntimeContext;
   if (runtime) {
     const definitionIdentity = instance.callee?.definitionIdentity;
     const definingDocument = runtime.documentFor(definitionIdentity?.documentId);
     const declaration = definingDocument?.statements[target.exportedStatementIndex];
-    if (!definitionIdentity || !definingDocument || declaration?.kind !== "typedDeclaration" ||
-        definingDocument.statementIdByStatementIndex.get(target.exportedStatementIndex) !== target.exportedStatementId ||
+    if (!definitionIdentity || !definingDocument ||
+        (!direct&&(declaration?.kind !== "typedDeclaration" ||
+        definingDocument.statementIdByStatementIndex.get(target.exportedStatementIndex) !== target.exportedStatementId)) ||
         exported.exportedIdentity && (exported.exportedIdentity.documentId !== definitionIdentity.documentId ||
           exported.exportedIdentity.localIdentity !== target.exportedStatementId)) return null;
     const slot = exported.sourceSlot;
@@ -201,11 +204,12 @@ export const proveModuleScalarExportIdentity = (compiled: CompiledDslDocument, n
       const authored = block?.kind === "moduleExportBlock" ? block.entries[slot.entryIndex] : undefined;
       if (target.exportedIdentity?.documentId !== definitionIdentity.documentId ||
           exported.exportedIdentity?.documentId !== definitionIdentity.documentId ||
-          slot.targetStatementId !== target.exportedStatementId || slot.targetStatementIndex !== target.exportedStatementIndex ||
+          !scalarPublicSlotBackingMatches(selected.definition,exported,slot)||
+          (direct&&(declaration?.kind!=="moduleExportBlock"||!authored||directExportParameterName(authored)!==direct.name))||
           selected.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
           definingDocument.statementIdByStatementIndex.get(slot.blockStatementIndex) !== slot.blockStatementId ||
           block?.enclosing?.statementIndex !== selected.definition.statementIndex || authored?.name !== exported.name) return null;
-    } else if (!declaration.exported ||
+    } else if (declaration?.kind!=="typedDeclaration"||!declaration.exported ||
         (target.exportedIdentity?.documentId !== definitionIdentity.documentId &&
           target.exportedIdentity?.documentId !== runtime.rootDocumentId)) return null;
   }

@@ -367,3 +367,21 @@ describe("#2910 direct input shorthand keeps public and parameter identities sep
     expect(changed).toContain("// keep");
   });
 });
+
+it.each(["number","boolean","string"])("#2910 primitive shorthand independent rename %s",type=>{
+  const value=type==="number"?"3":type==="boolean"?"true":'"a"';
+  const text=["nui 1","module M(input:"+type+") {","export {input}","}","instance A=M(input:"+value+")","const X:"+type+"=A.input"].join("\n");
+  const parameter=text.indexOf("input:"+type),slot=text.indexOf("input}"),argument=text.indexOf("input:"+value),reference=text.indexOf("A.input")+2;
+  const span=(from:number)=>({from,to:from+"input".length});
+  const ctx=contextFor(text);
+  expect(queryDslDefinition({...ctx,position:slot+1})?.declarationRange).toEqual(span(parameter));
+  expect(queryDslDefinition({...ctx,position:reference+1})?.declarationRange).toEqual(span(slot));
+  expect(queryDslReferences({...ctx,position:parameter+1})?.referenceRanges).toEqual([span(slot),span(argument)]);
+  expect(queryDslReferences({...ctx,position:reference+1})?.referenceRanges).toEqual([span(reference)]);
+  for(const [position,expected] of [[parameter+1,[[parameter,"changed"],[slot,"input: changed"],[argument,"changed"]]],
+    [reference+1,[[slot,"changed: input"],[reference,"changed"]]]] as const){
+    const result=planDslRenameEditsResult(ctx,position,"changed");
+    if(result.status!=="ok")throw Error(JSON.stringify(result));
+    expect(result.plan.edits).toEqual(expected.map(([from,newText])=>({...span(from),expectedText:"input",newText})));
+  }
+});

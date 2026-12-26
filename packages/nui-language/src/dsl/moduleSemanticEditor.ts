@@ -609,6 +609,10 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
         }
         continue;
       }
+      if(slot.directParameter&&directParameterForExport(definition,slot)){
+        addPhysical(slot.targetSegmentPhysicalSpans?.[0],{kind:"moduleParameter",slot:slot.directParameter});
+        continue;
+      }
       for (const [i, targetId] of slot.declarationStatementIds.entries()) {
         const targetIndex = indexById.get(targetId);
         const range = slot.targetSegmentPhysicalSpans?.[i];

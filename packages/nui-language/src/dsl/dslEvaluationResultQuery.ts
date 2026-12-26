@@ -1,3 +1,4 @@
+import { scalarPublicSlotBackingMatches } from "./moduleDirectParameterExport";
 import { currentSourceValueOwnerAtIndex } from "./dslSourceValueArgumentAuthority";
 import { runtimeElementPublicationContract, type RuntimeDrawablePublicationKind } from "../model/runtimeElementPublication";
 import type { DslStatement } from "./dslTypes";
@@ -2700,7 +2701,7 @@ export const queryDslConditionEvaluationResult = (
 const proveModuleExport = (compiled: CompiledDslDocument, node: TypedScalarExpression, site: ModuleScalarReference | undefined) => {
   const verified = proveModuleScalarExportIdentity(compiled, node, site);
   if (!verified) return null;
-  const { binding, selected, exported, target, runtime } = verified;
+  const { binding, selected, exported, runtime } = verified;
   const slot = exported.sourceSlot;
   let documentation: ModuleDocumentation | null = null;
   const localBlock = slot && !runtime ? compiled.statements[slot.blockStatementIndex] : undefined;
@@ -2708,7 +2709,7 @@ const proveModuleExport = (compiled: CompiledDslDocument, node: TypedScalarExpre
     localBlock.enclosing?.statementIndex === selected.definition.statementIndex &&
     localBlock.entries[slot.entryIndex]?.name === exported.name &&
     selected.definition.sourceExportEntries?.[slot.entryIndex] === slot &&
-    slot.targetStatementId === target.exportedStatementId && slot.targetStatementIndex === target.exportedStatementIndex &&
+    scalarPublicSlotBackingMatches(selected.definition,exported,slot) &&
     compiled.statementMap?.statementIdByStatementIndex?.get(slot.blockStatementIndex) === slot.blockStatementId;
   if (slot && (runtime || localSlotIsCurrent)) {
     const metadata = runtime ? runtime.moduleDocumentationFor(selected.definition.identity)
