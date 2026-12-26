@@ -3944,6 +3944,20 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return supportedDocument(document) ? this.activateRootForConsumer(document) : Promise.resolve(null);
   }
 
+  private renameRequiresSavedSemanticGraph(
+    graph: MultiDocumentImportGraph<unknown>,
+    index: MultiDocumentSemanticOccurrenceIndex,
+    documentId: DocumentId
+  ): boolean {
+    const rootNode = graph.nodes.get(documentId);
+    return Boolean(rootNode?.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance") ||
+      index.occurrences.some(occurrence =>
+        occurrence.kind === "reference" &&
+        occurrence.location.source.documentId === documentId &&
+        occurrence.identity.documentId !== documentId
+      ));
+  }
+
   private async importedModuleRenameAuthorityFor(
     document: vscode.TextDocument
   ): Promise<ImportedModuleRenameAuthorityResult> {
@@ -3956,15 +3970,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (rootNode.artifact.imports.length === 0) return { status: "not-imported" };
     if (!graph.valid) return { status: "unavailable" };
 
-    const hasModuleInstance = rootNode.artifact.parsed.statements.some(
-      (statement) => statement.kind === "moduleInstance"
-    );
-    if (!hasModuleInstance) return { status: "import-only" };
+    const index = state.indexAuthority?.index;
+    // A local rename can require saved semantics without any Module instance.
+    // An absent or stale index is not proof that local analysis suffices.
+    if (!index?.valid || index.graph !== graph) return { status: "unavailable" };
+    if (!this.renameRequiresSavedSemanticGraph(graph, index, documentId)) return { status: "import-only" };
 
     const semanticSnapshot = await this.languageSemanticSnapshotFor(document);
     if (!current.isCurrent()) return { status: "unavailable" };
     const compiled = current.compiled;
-    const index = state.indexAuthority?.index;
     if (
       !semanticSnapshot ||
       !compiled ||
@@ -4083,7 +4097,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       authority.graph.rootSource.sourceRevision === authority.sourceRevision &&
       rootNode?.artifact.source === authority.graph.rootSource &&
       rootNode.artifact.imports.length > 0 &&
-      rootNode.artifact.parsed.statements.some((statement) => statement.kind === "moduleInstance") &&
+      this.renameRequiresSavedSemanticGraph(authority.graph, authority.index, authority.documentId) &&
       authority.compiled.spans.sourceMap.source === authority.sourceText &&
       authority.compiled.spans.sourceMap.sourceRevision === authority.sourceRevision &&
       authority.compiled.moduleRuntimeContext?.graph === authority.graph &&

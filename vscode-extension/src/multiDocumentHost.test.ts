@@ -8569,7 +8569,7 @@ export module Helper(x: number) {
     }
   ] as const;
 
-  it.each(invalidImportedRenameDependencies)("#1636 fails closed for $name dependency graphs", async ({
+  for (const externalRecordOnly of [false, true]) it.each(invalidImportedRenameDependencies)(`#${externalRecordOnly ? "3176 external Record" : "1636 Module"} fails closed for $name dependency graphs`, async ({
     dependencySource,
     moduleName
   }) => {
@@ -8578,9 +8578,9 @@ export module Helper(x: number) {
     const rootSource = [
       "nui 1",
       'import "../modules/library.nui" as lib',
-      "const rename_probe: number = 15",
-      "const use_probe: number = rename_probe + 5",
-      `instance top = lib::${moduleName}()`
+      ...(externalRecordOnly
+        ? ["const rename_probe: lib::P = lib::P(v:15)", "point use_probe = coordinate(x:rename_probe.v,y:0)"]
+        : ["const rename_probe: number = 15", "const use_probe: number = rename_probe + 5", `instance top = lib::${moduleName}()`])
     ].join("\n");
     if (dependencySource !== null) mocks.files.set(libraryPath, encoder.encode(dependencySource));
     const root = documentFor(rootPath, rootSource);
@@ -8612,17 +8612,17 @@ export module Helper(x: number) {
     "dirty dependency"
   ] as const;
 
-  it.each(staleImportedRenameAuthorityCases)("#1636 rejects a stale or changing %s", async (staleCase) => {
+  for (const externalRecordOnly of [false, true]) it.each(staleImportedRenameAuthorityCases)(`#${externalRecordOnly ? "3176 external Record" : "1636 Module"} rejects a stale or changing %s`, async (staleCase) => {
     const rootPath = "/workspace/patterns/stale.nui";
     const libraryPath = "/workspace/modules/library.nui";
     let rootSource = [
       "nui 1",
       'import "../modules/library.nui" as lib',
-      "const rename_probe: number = 15",
-      "const use_probe: number = rename_probe + 5",
-      "instance top = lib::Panel()"
+      ...(externalRecordOnly
+        ? ["const rename_probe: lib::P = lib::P(v:15)", "point use_probe = coordinate(x:rename_probe.v,y:0)"]
+        : ["const rename_probe: number = 15", "const use_probe: number = rename_probe + 5", "instance top = lib::Panel()"])
     ].join("\n");
-    const librarySource = "nui 1\nexport module Panel() {\n}";
+    const librarySource = externalRecordOnly ? "nui 1\nexport record P(v:number)" : "nui 1\nexport module Panel() {\n}";
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     const root = documentFor(rootPath, rootSource);
     root.getText = () => rootSource;
