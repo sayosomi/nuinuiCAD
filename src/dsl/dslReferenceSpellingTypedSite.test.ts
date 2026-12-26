@@ -1254,3 +1254,54 @@ it("qualifies an enclosing root supplier, not the scope of its shorthand call", 
   const at = shadow.source.normalizedSource.lastIndexOf("::base");
   expect(queryDslReferenceSpellingEdits(shadow.source, shadow.compiled, at + 2)).toEqual({});
 });
+
+it.each([true,false])("#3120 directly authored array field index spelling uses the same proof (absolute=%s)",absolute=>{
+  const prefix=absolute?"::":"";
+  const {source,compiled}=fixture(["record Row(xs:number[])","const rows:Row[]=[Row(xs:[7,8]),Row(xs:[9,10])]",
+    "const outer:number=1","const inner:number=0",`point Result=coordinate(x: ${prefix}rows[${prefix}outer].xs[${prefix}inner],y:100)`].join("\n"));
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  for(const name of ["rows","outer","inner"]){
+    const token=prefix+name;
+    const from=source.normalizedSource.lastIndexOf(token);
+    expect(queryDslReferenceSpellingEdits(source,compiled,from+1)[absolute?"shorten":"expand"]).toEqual({
+      from,to:from+token.length,expectedText:token,newText:absolute?name:"::"+name
+    });
+  }
+});
+
+it.each(["const","text","drawable"] as const)("#3120 refuses every spelling edit when selected-member roster is unproved (%s)",kind=>{
+  const statement=kind==="const"?"const Result:number=::rows[::outer].xs[::inner]":
+    kind==="text"?'text Result=label(text:"${::rows[::outer].xs[::inner]}",anchor:none)':
+      "point Result=coordinate(x: ::rows[::outer].xs[::inner],y:100)";
+  const {source,compiled}=fixture(["record Row(xs:number[])","const rows:Row[]=[Row(xs:[7,8]),Row(xs:[9,10])]",
+    "const outer:number=1","const inner:number=0",statement].join("\n"));
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  const altered=(node:import("@nuinuicad/nui-language").TypedScalarExpression,mode:"reverse"|"duplicate"|"truncate")=>{
+    if(node.kind!=="collectionIndex"||!node.collectionSelection)throw Error("expected typed selector");
+    const ids=node.collectionSelection.candidateValueIds;
+    return {...node,collectionSelection:{...node.collectionSelection,candidateValueIds:mode==="reverse"?[...ids].reverse():
+      mode==="duplicate"?[ids[0]!,ids[0]!]:ids.slice(0,1)}};
+  };
+  for(const mode of ["reverse","duplicate","truncate"] as const){
+    let bad={...compiled};
+    if(kind==="const"){
+      const graph=compiled.bindingVersions!, versions=new Map(graph.versionsById);
+      const key="typed-spelling:5",version=versions.get(key)!;
+      versions.set(key,{...version,initializer:altered(version.initializer!,mode)});
+      bad={...bad,bindingVersions:{...graph,versionsById:versions}};
+    }else if(kind==="text"){
+      const templates=new Map(compiled.textTemplates!);
+      const [key,value]=[...templates][0]!;
+      templates.set(key,{...value,segments:value.segments.map(segment=>segment.kind==="hole"&&segment.holeKind!=="numeric"?
+        {...segment,expression:altered(segment.expression,mode)}:segment)});
+      bad={...bad,textTemplates:templates};
+    }else{
+      bad={...bad,materializedNumericBindings:compiled.materializedNumericBindings!.map(entry=>entry.binding.parameterKey==="x"?
+        {...entry,binding:{...entry.binding,typedExpression:altered(entry.binding.typedExpression!,mode)}}:entry)};
+    }
+    for(const token of ["::rows","::outer","::inner"]){
+      const from=source.normalizedSource.lastIndexOf(token);
+      expect(queryDslReferenceSpellingEdits(source,bad,from+1)).toEqual({});
+    }
+  }
+});
