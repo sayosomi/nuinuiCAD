@@ -153,6 +153,39 @@ const selectorRangeAt=(code:string,cursor:number)=>{
   return owner?selectorRangeWithin(code,cursor,owner):null;
 };
 
+/** Resolve an authored direct const entry inside a Module export table,
+ * shared by Style and Layer completion. All offsets are projected using
+ * the same compiled logical source map. */
+export const directModuleExportConstLogicalAt=(source:string,position:number,compiled:CompiledDslDocument|undefined,maskedSource=scanDslSource(source).lines.map(line=>line.code).join("\n"))=>{
+  const map=compiled?.spans.sourceMap;
+  if(!compiled||map?.source!==source)return null;
+  const logical=map.statements.find(statement=>statement.range.from<=position&&position<=statement.range.to);
+  if(!logical)return null;
+  const table=compiled.statements.find(statement=>statement.kind==="moduleExportBlock"&&statement.documentRange.from===logical.range.from);
+  const owner=table?.enclosing?.statementIndex;
+  if(!table||owner===undefined||compiled.statements[owner]?.kind!=="moduleDefinition")return null;
+  const offset=physicalToLogicalOffset(map,logical,position);
+      const direct = compiled.statements.find(statement => statement.kind === "typedDeclaration" &&
+        statement.directModuleExportConst && statement.enclosing?.statementIndex === owner &&
+        statement.documentRange.from <= position && position <= statement.documentRange.to);
+      let sub = direct && compiled.spans.logicalStatementByRangeFrom.get(direct.documentRange.from);
+      if (!sub) {
+        // A whitespace-only gap has no mapped caret offset. Start at the
+        // adjacent preceding code in this table, but still require the
+        // resulting entry to physically contain the caret.
+        const prior = offset === null ? logical.segments.filter(segment => segment.to < position).at(-1) : undefined;
+        const probeOffset = offset ?? (prior && !maskedSource.slice(prior.to, position).trim()
+          ? physicalToLogicalOffset(map, logical, prior.to) : null);
+        if (probeOffset !== null) {
+          const tableText = logicalTextWithPhysicalNewlines(source, logical);
+          const partial = directModuleExportConstAuthoringSpanAt(tableText, probeOffset);
+          const entry = partial && logicalSubstatement(map, logical, partial);
+          if (entry && entry.range.from <= position && position <= entry.range.to) sub = entry;
+        }
+      }
+  return sub?{map,sub,offset:physicalToLogicalOffset(map,sub,position)}:null;
+};
+
 /** Tolerant modifier-only authoring classifier. It never validates grammar. */
 export const dslModifierCompletionContextAt = (
   source: string,
@@ -178,24 +211,7 @@ export const dslModifierCompletionContextAt = (
       statement.documentRange.from === logical.range.from);
     const owner = table?.enclosing?.statementIndex;
     if (table && owner !== undefined && compiled?.statements[owner]?.kind === "moduleDefinition") {
-      const direct = compiled.statements.find(statement => statement.kind === "typedDeclaration" &&
-        statement.directModuleExportConst && statement.enclosing?.statementIndex === owner &&
-        statement.documentRange.from <= position && position <= statement.documentRange.to);
-      let sub = direct && compiled.spans.logicalStatementByRangeFrom.get(direct.documentRange.from);
-      if (!sub) {
-        // A whitespace-only gap has no mapped caret offset. Start at the
-        // adjacent preceding code in this table, but still require the
-        // resulting entry to physically contain the caret.
-        const prior = offset === null ? logical.segments.filter(segment => segment.to < position).at(-1) : undefined;
-        const probeOffset = offset ?? (prior && !maskedSource.slice(prior.to, position).trim()
-          ? physicalToLogicalOffset(map, logical, prior.to) : null);
-        if (probeOffset !== null) {
-          const tableText = logicalTextWithPhysicalNewlines(source, logical);
-          const partial = directModuleExportConstAuthoringSpanAt(tableText, probeOffset);
-          const entry = partial && logicalSubstatement(map, logical, partial);
-          if (entry && entry.range.from <= position && position <= entry.range.to) sub = entry;
-        }
-      }
+      const sub=directModuleExportConstLogicalAt(source,position,compiled,maskedSource)?.sub;
       if (sub) {
         const entryOffset = physicalToLogicalOffset(map, sub, position);
         if (entryOffset !== null) {
