@@ -19,6 +19,9 @@ import {
   NUI_TYPO_QUICK_FIX_APPLY_COMMAND
 } from "./typoQuickFixProvider";
 import { normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
+import { captureQuickFixSourceAuthority, currentQuickFixDocument, currentQuickFixSession,
+  isQuickFixDocument, isQuickFixSourceAuthority, quickFixDocumentSnapshot,
+  type QuickFixSourceAuthority } from "./quickFixSourceAuthority";
 
 export const nuiChoiceQuickFixSelector: vscode.DocumentSelector = {
   language: "nui",
@@ -38,20 +41,12 @@ type NativeDiagnosticFingerprint =
   | MissingDeclaredTypeDiagnosticFingerprint
   | ConstructionCategoryMismatchDiagnosticFingerprint;
 
-type ChoiceQuickFixPayload = {
-  uri: string;
-  documentVersion: number;
-  rawSource: string;
-  sourceRevision: number;
+type ChoiceQuickFixPayload = QuickFixSourceAuthority & {
   targetDiagnostic: NativeDiagnosticFingerprint;
   descriptor: TypedVariableQuickFixDescriptor;
 };
 
-type ConstructionCategoryQuickFixPayload = {
-  uri: string;
-  documentVersion: number;
-  rawSource: string;
-  sourceRevision: number;
+type ConstructionCategoryQuickFixPayload = QuickFixSourceAuthority & {
   targetDiagnostic: ConstructionCategoryMismatchDiagnosticFingerprint;
   targetCategory: string;
 };
@@ -66,9 +61,6 @@ const vscodeDisplayLanguage = (): string => {
     return "en";
   }
 };
-
-const isSupportedDocument = (document: vscode.TextDocument): boolean =>
-  document.uri.scheme === "file" && document.fileName.endsWith(".nui");
 
 const fingerprintFor = (diagnostic: unknown): ChoiceDiagnosticFingerprint | undefined =>
   nuiDiagnosticFingerprintFor(diagnostic,(code):code is typeof INVALID_CHOICE_LITERAL_CODE=>code===INVALID_CHOICE_LITERAL_CODE);
@@ -101,15 +93,11 @@ const nativeDescriptorsFor = (
 };
 
 const payloadFor = (
-  document: vscode.TextDocument,
-  source: SourceSnapshot,
+  authority: QuickFixSourceAuthority,
   diagnostic: NativeDiagnosticFingerprint,
   descriptor: TypedVariableQuickFixDescriptor
 ): ChoiceQuickFixPayload => ({
-  uri: document.uri.toString(),
-  documentVersion: document.version,
-  rawSource: document.getText(),
-  sourceRevision: source.sourceRevision,
+  ...authority,
   targetDiagnostic: diagnostic,
   descriptor: {
     ...descriptor,
@@ -118,15 +106,11 @@ const payloadFor = (
 });
 
 const constructionCategoryPayloadFor = (
-  document: vscode.TextDocument,
-  source: SourceSnapshot,
+  authority: QuickFixSourceAuthority,
   diagnostic: ConstructionCategoryMismatchDiagnosticFingerprint,
   targetCategory: string
 ): ConstructionCategoryQuickFixPayload => ({
-  uri: document.uri.toString(),
-  documentVersion: document.version,
-  rawSource: document.getText(),
-  sourceRevision: source.sourceRevision,
+  ...authority,
   targetDiagnostic: diagnostic,
   targetCategory
 });
@@ -136,23 +120,12 @@ const createNuiChoiceOnlyQuickFixProvider = (
   displayLanguageFor: () => string
 ): vscode.CodeActionProvider => ({
   provideCodeActions: (document, _range, context) => {
-    if (!isSupportedDocument(document)) return [];
-
-    const documentUri = document.uri.toString();
-    const documentVersion = document.version;
-    const rawSource = document.getText();
-    const session = sessionFor(document);
-    if (session.getSource() !== rawSource) session.replaceSource(rawSource);
-
-    const source: SourceSnapshot = {
-      normalizedSource: normalizedSourceFor(rawSource),
-      sourceRevision: session.getSourceRevision()
-    };
-    if (
-      document.uri.toString() !== documentUri ||
-      document.version !== documentVersion ||
-      document.getText() !== rawSource
-    ) return [];
+    if (!isQuickFixDocument(document)) return [];
+    const snapshot=quickFixDocumentSnapshot(document);
+    const session=sessionFor(document);
+    if(session.getSource()!==snapshot.rawSource)session.replaceSource(snapshot.rawSource);
+    const authority=captureQuickFixSourceAuthority(document,session,snapshot);
+    if(!authority)return [];
 
     const translate = choiceQuickFixTranslatorFor(displayLanguageFor());
     const actions: vscode.CodeAction[] = [];
@@ -173,7 +146,7 @@ const createNuiChoiceOnlyQuickFixProvider = (
           action.command = {
             command: NUI_CHOICE_QUICK_FIX_APPLY_COMMAND,
             title,
-            arguments: [constructionCategoryPayloadFor(document, source, fingerprint, plan.targetCategory)]
+            arguments: [constructionCategoryPayloadFor(authority, fingerprint, plan.targetCategory)]
           };
           actions.push(action);
         }
@@ -196,12 +169,7 @@ const createNuiChoiceOnlyQuickFixProvider = (
         action.command = {
           command: NUI_CHOICE_QUICK_FIX_APPLY_COMMAND,
           title,
-          arguments: [{
-            ...payloadFor(document, source, fingerprint, descriptor),
-            uri: documentUri,
-            documentVersion,
-            rawSource
-          } satisfies ChoiceQuickFixPayload]
+          arguments: [payloadFor(authority,fingerprint,descriptor)]
         };
         actions.push(action);
       }
@@ -240,10 +208,7 @@ const isConstructionCategoryMismatchDiagnosticFingerprint = (value:unknown):valu
 const isChoiceQuickFixPayload = (value: unknown): value is ChoiceQuickFixPayload => {
   if (!value || typeof value !== "object") return false;
   const payload = value as Partial<ChoiceQuickFixPayload>;
-  return typeof payload.uri === "string" &&
-    isInteger(payload.documentVersion) &&
-    typeof payload.rawSource === "string" &&
-    isInteger(payload.sourceRevision) &&
+  return isQuickFixSourceAuthority(value) &&
     (isChoiceDiagnosticFingerprint(payload.targetDiagnostic) ||
       isMissingDeclaredTypeDiagnosticFingerprint(payload.targetDiagnostic)) &&
     isDescriptor(payload.descriptor);
@@ -254,17 +219,11 @@ const isConstructionCategoryQuickFixPayload = (
 ): value is ConstructionCategoryQuickFixPayload => {
   if (!value || typeof value !== "object") return false;
   const payload = value as Partial<ConstructionCategoryQuickFixPayload>;
-  return typeof payload.uri === "string" &&
-    isInteger(payload.documentVersion) &&
-    typeof payload.rawSource === "string" &&
-    isInteger(payload.sourceRevision) &&
+  return isQuickFixSourceAuthority(value) &&
     isConstructionCategoryMismatchDiagnosticFingerprint(payload.targetDiagnostic) &&
     typeof payload.targetCategory === "string" &&
     payload.targetCategory.length > 0;
 };
-
-const currentOpenDocumentFor = (uri: string): vscode.TextDocument | undefined =>
-  vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri);
 
 const descriptorMatches = (
   expected: TypedVariableQuickFixDescriptor,
@@ -311,17 +270,11 @@ const createNuiConstructionCategoryQuickFixApplyHandler = (
 ): (payload: unknown) => Promise<void> => async (rawPayload) => {
   if (!isConstructionCategoryQuickFixPayload(rawPayload)) return;
   const payload = rawPayload;
-  const document = currentOpenDocumentFor(payload.uri);
-  if (!document || !isSupportedDocument(document)) return;
-  if (
-    currentOpenDocumentFor(payload.uri) !== document ||
-    document.version !== payload.documentVersion ||
-    document.getText() !== payload.rawSource
-  ) return;
-
-  const session = sessionFor(document);
-  const currentRawSource = document.getText();
-  if (session.getSource() !== currentRawSource) session.replaceSource(currentRawSource);
+  const document=currentQuickFixDocument(payload);
+  if(!document)return;
+  const session=currentQuickFixSession(payload,document,sessionFor);
+  if(!session)return;
+  const currentRawSource=payload.rawSource;
   const source = {
     normalizedSource: normalizedSourceFor(currentRawSource),
     sourceRevision: payload.sourceRevision
@@ -340,7 +293,7 @@ const createNuiConstructionCategoryQuickFixApplyHandler = (
     source.normalizedSource.slice(edit.from, edit.to) !== edit.expectedText
   ) return;
 
-  if (document.version !== payload.documentVersion || document.getText() !== payload.rawSource) return;
+  if(currentQuickFixSession(payload,document,sessionFor)!==session)return;
 
   const workspaceEdit = new vscode.WorkspaceEdit();
   workspaceEdit.replace(
@@ -356,17 +309,11 @@ const createNuiChoiceOnlyQuickFixApplyHandler = (
 ): (payload: unknown) => Promise<void> => async (rawPayload) => {
   if (!isChoiceQuickFixPayload(rawPayload)) return;
   const payload = rawPayload;
-  const document = currentOpenDocumentFor(payload.uri);
-  if (!document || !isSupportedDocument(document)) return;
-  if (
-    currentOpenDocumentFor(payload.uri) !== document ||
-    document.version !== payload.documentVersion ||
-    document.getText() !== payload.rawSource
-  ) return;
-
-  const session = sessionFor(document);
-  const currentRawSource = document.getText();
-  if (session.getSource() !== currentRawSource) session.replaceSource(currentRawSource);
+  const document=currentQuickFixDocument(payload);
+  if(!document)return;
+  const session=currentQuickFixSession(payload,document,sessionFor);
+  if(!session)return;
+  const currentRawSource=payload.rawSource;
   const descriptor = descriptorForPayload(payload, currentRawSource, session);
   if (!descriptor) return;
 
@@ -382,7 +329,7 @@ const createNuiChoiceOnlyQuickFixApplyHandler = (
     normalizedSource.slice(from, to) !== descriptor.action.expectedOldText
   ) return;
 
-  if (document.version !== payload.documentVersion || document.getText() !== payload.rawSource) return;
+  if(currentQuickFixSession(payload,document,sessionFor)!==session)return;
 
   const workspaceEdit = new vscode.WorkspaceEdit();
   workspaceEdit.replace(

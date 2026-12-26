@@ -1,0 +1,78 @@
+import * as vscode from "vscode";
+import type { NuiLanguageSession } from "@nuinuicad/nui-language";
+
+export type QuickFixDocumentSnapshot = {
+  uri:string;
+  documentVersion:number;
+  rawSource:string;
+};
+
+export type QuickFixSourceAuthority = QuickFixDocumentSnapshot & {
+  sourceRevision:number;
+  documentIdentity:number;
+  sessionIdentity:number;
+  compilationIdentity:number;
+};
+
+const objectIdentities=new WeakMap<object,number>();
+let nextIdentity=0;
+const identityOf=(owner:object):number=>{
+  const existing=objectIdentities.get(owner);
+  if(existing!==undefined)return existing;
+  const id=++nextIdentity;
+  objectIdentities.set(owner,id);
+  return id;
+};
+const index=(value:unknown):value is number=>
+  typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
+
+export const isQuickFixSourceAuthority=(value:unknown):value is QuickFixSourceAuthority=>{
+  if(!value||typeof value!=="object")return false;
+  const candidate=value as Partial<QuickFixSourceAuthority>;
+  return typeof candidate.uri==="string"&&typeof candidate.rawSource==="string"&&
+    index(candidate.documentVersion)&&index(candidate.sourceRevision)&&index(candidate.documentIdentity)&&
+    index(candidate.sessionIdentity)&&index(candidate.compilationIdentity);
+};
+export const isQuickFixDocument=(document:vscode.TextDocument):boolean=>
+  document.uri.scheme==="file"&&document.fileName.endsWith(".nui");
+export const quickFixDocumentSnapshot=(document:vscode.TextDocument):QuickFixDocumentSnapshot=>({
+  uri:document.uri.toString(),documentVersion:document.version,rawSource:document.getText()
+});
+const matchesDocument=(document:vscode.TextDocument,expected:QuickFixDocumentSnapshot):boolean=>
+  document.uri.toString()===expected.uri&&document.version===expected.documentVersion&&document.getText()===expected.rawSource;
+
+/** Capture only the currently synchronized analysis. The caller must
+ * capture the editor snapshot before synchronizing the session. */
+export const captureQuickFixSourceAuthority=(
+  document:vscode.TextDocument,session:NuiLanguageSession,expected:QuickFixDocumentSnapshot
+):QuickFixSourceAuthority|null=>{
+  try{
+    if(!matchesDocument(document,expected)||session.getSource()!==expected.rawSource)return null;
+    const sourceRevision=session.getSourceRevision();
+    const compilationIdentity=identityOf(session.quickFixCompilationIdentity());
+    if(!matchesDocument(document,expected)||session.getSource()!==expected.rawSource||session.getSourceRevision()!==sourceRevision)return null;
+    return {...expected,sourceRevision,documentIdentity:identityOf(document),sessionIdentity:identityOf(session),compilationIdentity};
+  }catch{return null;}
+};
+
+export const currentQuickFixDocument=(authority:QuickFixSourceAuthority):vscode.TextDocument|null=>{
+  const document=vscode.workspace.textDocuments.find(candidate=>candidate.uri.toString()===authority.uri);
+  return document&&isQuickFixDocument(document)&&objectIdentities.get(document)===authority.documentIdentity&&
+    matchesDocument(document,authority)?document:null;
+};
+
+/** No synchronization on apply: an old action cannot refresh a different
+ * Source/session to make its earlier proof current. */
+export const currentQuickFixSession=(
+  authority:QuickFixSourceAuthority,document:vscode.TextDocument,
+  sessionFor:(document:vscode.TextDocument)=>NuiLanguageSession
+):NuiLanguageSession|null=>{
+  try{
+    if(currentQuickFixDocument(authority)!==document)return null;
+    const session=sessionFor(document);
+    return objectIdentities.get(session)===authority.sessionIdentity&&session.getSource()===authority.rawSource&&
+      session.getSourceRevision()===authority.sourceRevision&&
+      objectIdentities.get(session.quickFixCompilationIdentity())===authority.compilationIdentity&&
+      currentQuickFixDocument(authority)===document?session:null;
+  }catch{return null;}
+};

@@ -265,8 +265,10 @@ describe("VS Code choice Quick Fix provider", () => {
       { action: { insert: "right" } }
     ]);
 
-    const { apply } = providerFor(document, "ja");
-    await apply(payloadFor(japanese.actions[0]!));
+    const { apply:otherSessionApply } = providerFor(document, "ja");
+    await otherSessionApply(payloadFor(japanese.actions[0]!));
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+    await japanese.apply(payloadFor(japanese.actions[0]!));
     const edit = mocks.applyEdit.mock.calls[0]?.[0] as { edits: Array<{ newText: string }> };
     expect(edit.edits[0]?.newText).toBe("left");
   });
@@ -637,3 +639,33 @@ describe("VS Code choice Quick Fix provider", () => {
     expect(edit.edits[0]?.range.start).toEqual({ line: 2, character: "const 前身頃: choice(left, right) = @".length });
   });
 });
+
+it.each([
+  ["invalid-choice-literal","nui 1\nconst side: choice(left, right) = @center\n"],
+  ["missing-declared-type","nui 1\nconst width = 10\n"],
+  ["construction-category-mismatch","nui 1\npoint P = segment(start: A, end: B)\n"]
+].flatMap(([code,source])=>["reopen","session replacement","compilation replacement"].map(change=>({code,source,change}))))(
+  "#2993 $code refuses a stale native action after $change with identical URI/version/text",async({code,source,change})=>{
+    const document=documentFor(source!,"/tmp/2993-native-identity.nui");
+    let session=createLanguageAnalysisSession(source!);
+    mocks.textDocuments.push(document);
+    const provider=createNuiChoiceQuickFixProvider(()=>session);
+    const apply=createNuiChoiceQuickFixApplyHandler(()=>session);
+    const diagnostic=diagnosticFor(document,code!,session);
+    const actions=provider.provideCodeActions(document as unknown as vscode.TextDocument,diagnostic.range,
+      {diagnostics:[diagnostic]} as unknown as vscode.CodeActionContext,undefined as never) as vscode.CodeAction[];
+    expect(actions.length).toBeGreaterThan(0);
+    const payload=payloadFor(actions[0]!);
+    if(change==="reopen"){
+      // A reopened editor may have identical text, URI and version but is
+      // not the document on which the old action was offered.
+      mocks.textDocuments.splice(0,1,documentFor(source!,"/tmp/2993-native-identity.nui"));
+    }else if(change==="session replacement"){
+      session=createLanguageAnalysisSession(source!);
+    }else{
+      // A graph rebuild may invalidate planning independently of Source.
+      vi.spyOn(session,"quickFixCompilationIdentity").mockReturnValue({} as ReturnType<typeof session.quickFixCompilationIdentity>);
+    }
+    await apply(payload);
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+  });

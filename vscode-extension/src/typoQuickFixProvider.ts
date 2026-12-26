@@ -10,6 +10,9 @@ import {
 import { createTranslator, resolveLocale } from "./localization";
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { normalizedSourceFor, vscodeRangeForNormalized } from "./sourceOffsetAdapter";
+import { captureQuickFixSourceAuthority, currentQuickFixDocument, currentQuickFixSession,
+  isQuickFixDocument, isQuickFixSourceAuthority, quickFixDocumentSnapshot,
+  type QuickFixSourceAuthority } from "./quickFixSourceAuthority";
 import { typoSuggestionTranslationCatalog } from "./typoSuggestionLocalization";
 
 export const nuiTypoQuickFixSelector: vscode.DocumentSelector = {
@@ -22,35 +25,16 @@ const SEARCH = "search-typo-corrections";
 
 type Fingerprint = NuiDiagnosticFingerprint<DslTypoSuggestionDiagnosticCode>;
 
-type SearchPayload = {
+type SearchPayload = QuickFixSourceAuthority & {
   kind: typeof SEARCH;
-  uri: string;
-  documentVersion: number;
-  rawSource: string;
-  sourceRevision: number;
-  documentIdentity: number;
-  sessionIdentity: number;
-  compilationIdentity: number;
   targetDiagnostic: Fingerprint;
   targetKey: string;
 };
 
 export type NuiTypoQuickFixSessionFor = (document: vscode.TextDocument) => NuiLanguageSession;
 type TypoPlan = Extract<NuiQuickFixPlan, { kind: "typo-suggestion" }>;
-const supported = (document: vscode.TextDocument) =>
-  document.uri.scheme === "file" && document.fileName.endsWith(".nui");
 const fingerprintFor = (value:unknown):Fingerprint|undefined =>
   nuiDiagnosticFingerprintFor(value,isDslTypoSuggestionDiagnosticCode);
-const identities = new WeakMap<object, number>();
-let nextIdentity = 0;
-const identityOf = (owner: object): number => {
-  const existing = identities.get(owner);
-  if (existing !== undefined) return existing;
-  const id = ++nextIdentity;
-  identities.set(owner, id);
-  return id;
-};
-
 const vscodeDisplayLanguage = () => vscode.env?.language ?? "en";
 const translationFor = (locale: string) =>
   createTranslator(typoSuggestionTranslationCatalog, resolveLocale(locale));
@@ -60,7 +44,7 @@ export const createNuiTypoQuickFixProvider = (
   displayLanguageFor: () => string = vscodeDisplayLanguage
 ): vscode.CodeActionProvider => ({
   provideCodeActions: (document, range, context, token) => {
-    if (!supported(document) || token?.isCancellationRequested ||
+    if (!isQuickFixDocument(document) || token?.isCancellationRequested ||
         (context.only && !context.only.contains(vscode.CodeActionKind.QuickFix))) return [];
 
     const candidates = context.diagnostics.filter(d =>
@@ -68,15 +52,11 @@ export const createNuiTypoQuickFixProvider = (
       (!range || nuiDiagnosticRangesIntersect(range, d.range)));
     if (!candidates.length) return [];
 
-    const uri = document.uri.toString();
-    const documentVersion = document.version;
-    const rawSource = document.getText();
-    const session = sessionFor(document);
-    if (session.getSource() !== rawSource) session.replaceSource(rawSource);
-    const sourceRevision = session.getSourceRevision();
-    const compilationIdentity = identityOf(session.quickFixCompilationIdentity());
-    if (token?.isCancellationRequested || document.version !== documentVersion ||
-        document.uri.toString() !== uri || document.getText() !== rawSource) return [];
+    const snapshot=quickFixDocumentSnapshot(document);
+    const session=sessionFor(document);
+    if(session.getSource()!==snapshot.rawSource)session.replaceSource(snapshot.rawSource);
+    const authority=captureQuickFixSourceAuthority(document,session,snapshot);
+    if(!authority||token?.isCancellationRequested)return [];
 
     const title = translationFor(displayLanguageFor())("typoSuggestion.search");
     const actions: vscode.CodeAction[] = [];
@@ -87,8 +67,7 @@ export const createNuiTypoQuickFixProvider = (
       if (!fingerprint || !target || seen.has(target)) continue;
       seen.add(target);
       const payload: SearchPayload = {
-        kind: SEARCH, uri, documentVersion, rawSource, sourceRevision,
-        documentIdentity: identityOf(document), sessionIdentity: identityOf(session), compilationIdentity,
+        kind: SEARCH, ...authority,
         targetDiagnostic: fingerprint, targetKey: nuiDiagnosticFingerprintKey(fingerprint)
       };
       const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
@@ -106,14 +85,11 @@ const isFingerprint = (value:unknown):value is Fingerprint => !!fingerprintFor(v
 const isSearchPayload = (value: unknown): value is SearchPayload => {
   if (!value || typeof value !== "object") return false;
   const p = value as Partial<SearchPayload>;
-  return p.kind === SEARCH && typeof p.uri === "string" && typeof p.rawSource === "string" &&
-    isIndex(p.documentVersion) && isIndex(p.sourceRevision) && isIndex(p.documentIdentity) &&
-    isIndex(p.sessionIdentity) && isIndex(p.compilationIdentity) && isFingerprint(p.targetDiagnostic) &&
+  return p.kind === SEARCH && isQuickFixSourceAuthority(value) && isFingerprint(p.targetDiagnostic) &&
     p.targetKey === nuiDiagnosticFingerprintKey(p.targetDiagnostic) &&
     !("candidate" in value) && !("replacementRange" in value) && !("expectedTypedText" in value);
 };
 
-const currentDocument = (uri: string) => vscode.workspace.textDocuments.find(d => d.uri.toString() === uri);
 const samePlan = (a: TypoPlan, b: TypoPlan) =>
   a.sourceRevision === b.sourceRevision &&
   a.candidate.kind === b.candidate.kind &&
@@ -130,24 +106,9 @@ export const createNuiTypoQuickFixApplyHandler = (
   return async (rawPayload) => {
     if (!isSearchPayload(rawPayload)) return;
     const payload = rawPayload;
-    const document = currentDocument(payload.uri);
-    if (!document || !supported(document) || identities.get(document) !== payload.documentIdentity) return;
-    const exactDocument = () => currentDocument(payload.uri) === document &&
-      document.version === payload.documentVersion && document.getText() === payload.rawSource;
-    if (!exactDocument()) return;
-
-    const exactSession = () => {
-      if (!exactDocument()) return null;
-      try {
-        const session = sessionFor(document);
-        return identities.get(session) === payload.sessionIdentity &&
-          session.getSource() === payload.rawSource && session.getSourceRevision() === payload.sourceRevision &&
-          identities.get(session.quickFixCompilationIdentity()) === payload.compilationIdentity
-          ? session : null;
-      } catch {
-        return null;
-      }
-    };
+    const document=currentQuickFixDocument(payload);
+    if(!document)return;
+    const exactSession=()=>currentQuickFixSession(payload,document,sessionFor);
     const session = exactSession();
     if (!session || !session.diagnostics().some(d => sameNuiDiagnosticFingerprint(payload.targetDiagnostic, d))) return;
     if (exactSession() !== session) return;
