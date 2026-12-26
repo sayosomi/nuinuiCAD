@@ -2087,8 +2087,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   };
   const geometryMatchBindingForPath = (statementIndex: number, name: string) => {
+    const bindings = geometryMatchScopes.get(statementIndex);
+    if (!bindings?.length) return undefined;
     const path = parseDslReferenceToken(name);
-    return path.absolute ? undefined : [...(geometryMatchScopes.get(statementIndex) ?? [])].reverse()
+    return path.absolute ? undefined : [...bindings].reverse()
       .find(binding => binding.name === path.segments[0]);
   };
   const geometryMatchScalarBindingForPath = (statementIndex: number, name: string) => {
@@ -2101,6 +2103,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     reference: { name: string; span: DslSpan },
     expressionOwnerStatementId?: StatementIdentity
   ): ReferenceResolution | null => {
+    if (!localBindings.length) return null;
     const binding = [...localBindings].reverse().find((candidate) => candidate.name === reference.name);
     if (!binding) return null;
     // A lexical declaration shadows the surrounding scope even if it does
