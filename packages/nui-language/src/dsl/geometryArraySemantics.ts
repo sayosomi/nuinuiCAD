@@ -592,7 +592,7 @@ export const resolveGeometryArrayExpression = <TTarget>(
       input.localBindings
     ) ?? null;
     for (const arm of input.expression.arms) {
-      const binderId = arm.label === "some" && arm.binder
+      const binderId = collectionMatch && arm.label === "some" && arm.binder
         ? optionalMatchBinderId(input.expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
         : undefined;
       const result = resolveGeometryArrayExpression({

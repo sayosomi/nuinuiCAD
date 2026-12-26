@@ -36,6 +36,13 @@ describe("#3109 conditional collection keeps selected geometry map members",()=>
       expect(p.errors).toEqual([]);expect(p.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Marker")?[[g.x,g.y]]:[])).toEqual([[7,2],[11,3]]);
     }
   });
+  it(scope+" rejects a scalar match binder not supported by geometry member evaluation (#3160)",()=>{
+    const f=source(scope,["for i in range(min:0,max:1,step:1){",
+      "const selector:number?=if(i==0){1}",
+      "const local:point[]=match selector {none=>[(5,2),(8,3)] some N=>[(N+3,2)]}",
+      "point Marker=coordinate(x:local[0]#x,y:2)","}"]);
+    expect(()=>fixtureFromSource(f,true,true)).toThrow(/module-undefined-reference/);
+  });
   it(scope+" nested frames preserve the enclosing map while refreshing the inner map",async()=>{
     const f=fixtureFromSource(source(scope,["for i in range(min:0,max:1,step:1){",
       "const outer:point[]=if(i==0){[(4,2)]}else{[(5,2),(8,3)]}",
