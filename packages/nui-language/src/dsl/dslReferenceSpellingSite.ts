@@ -1,3 +1,4 @@
+import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { sourceOperationGraphRootForSnapshot,sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { orderedProductFor, sourcePlacementFor } from "./dslSourceOutputProducts";
 import type { OutputLayerReference, PrintOutput, SvgOutput } from "../model/cadDocumentTypes";
@@ -23,7 +24,7 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import { isInlineGeometryOperand, unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type { ModuleGeometryConstructionSemantic, ModuleGeometryReferenceSemantic, ModuleGeometryValueExpressionSemantic, ModuleGeometryValueSemantic } from "./moduleSemanticTypes";
 import { resolveModuleExportEntryTarget } from "./moduleLexicalResolution";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, sourceNamedScopePath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, sourceNamedScopePath, sourceCarryClauseForDeclaration, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 
 /** Named lexical scope chains; the internal cutover also permits pure namespaces. */
 export const referenceSpellingGroupPath = (
@@ -962,7 +963,8 @@ export const immutableGeometryOperandSpellingSiteAt = (
     const span = site.reference.nameSpan;
     if (site.runtimeOnly || (use.kind === "element" ? !site.parameterKey : site.reference !== pure?.reference) ||
         site.reference.resolution !== "resolved" ||
-        (target?.kind !== "geometryValue" && !(pure && target?.kind === "sourceGeometry" && !target.pointKey)) ||
+        (target?.kind !== "geometryValue" && !(use.kind === "element" && target?.kind === "geometryCarry" && !target.pointKey && !target.stagePath?.length) &&
+          !(pure && target?.kind === "sourceGeometry" && !target.pointKey)) ||
         !span || !sameSpan(span, site.span) || !sameSpan(span, site.reference.span)) return [];
     const physical = exactPhysicalSpan(compiled.spans, use, span);
     return physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1
@@ -971,6 +973,32 @@ export const immutableGeometryOperandSpellingSiteAt = (
   const hit = selectDslCaretTarget(hits, caret, source.normalizedSource.length);
   if (!hit) return null;
   const { site, span: range, target, parameter } = hit;
+  if (target.kind === "geometryCarry") {
+    // The same direct immutable-geometry input role may read a carried value.
+    // Compare the actual compiler-owned target with the individual authored
+    // carry, rather than trying to find a drawable or synthetic value ID.
+    if (use.kind !== "element" || !parameter ||
+        (site.reference.role !== "pointReference" && site.reference.role !== "lineReference")) return null;
+    const elementId = map.elementIdByStatementIndex.get(useIndex);
+    if (!elementId || map.byElementId.get(elementId)?.statementIndex !== useIndex ||
+        compiled.sourceElementsByStatementIndex.get(useIndex)?.id !== elementId) return null;
+    const authoredInput = compiled.geometryInputTargetsByElementId?.get(elementId)?.get(parameter);
+    const actualInput = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(elementId)?.get(parameter);
+    const matches = (input: typeof authoredInput) => input && "kind" in input &&
+      input.kind === "geometryCarry" && input.bindingId === target.bindingId &&
+      input.geometryType === target.geometryKind && !input.pointKey && !input.stagePath?.length;
+    if (!matches(authoredInput ?? actualInput) || (actualInput && !matches(actualInput))) return null;
+    const raw = source.normalizedSource.slice(range.from, range.to);
+    const parsed = parseDslSourceReference(raw);
+    if (parsed.kind !== "valid" || raw !== parsed.reference.pathText || site.reference.source !== raw ||
+        parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return null;
+    const lexical = resolveSourceLexicalPath(namespace, useIndex, parsed.reference.path);
+    if (lexical.kind !== "resolved" || lexical.declaration.kind !== "carry" ||
+        lexical.declaration.statementId !== target.statementId || lexical.declaration.statementIndex !== target.statementIndex ||
+        bindingIdForStableStatementId(lexical.declaration.statementId) !== target.bindingId ||
+        !sourceCarryClauseForDeclaration(lexical.declaration, map.statementIdByStatementIndex?.get(target.statementIndex))) return null;
+    return { declaration: lexical.declaration, reference: parsed.reference, range, bindingProof: () => true };
+  }
   if (target.kind === "geometryValue" && (target.ownerModuleDefinitionStatementId !== null ||
       target.ownerModuleDefinitionStatementIndex !== null)) return null;
   if (target.identity && (target.identity.documentId !== documentId || target.identity.localIdentity !== target.statementId)) return null;

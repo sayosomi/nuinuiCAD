@@ -56,6 +56,7 @@ import {
   resolveSourcePublicStyleColorConst,
   resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
+  sourceCarryClauseForDeclaration,
   type SourceLexicalDeclaration
 } from "./sourceLexicalNamespaceIndex";
 import type {
@@ -449,10 +450,12 @@ const addTypedOccurrences = (
   }
   const addCollectionReferences = (statementIndex: number, expression: TypedScalarExpression): void => {
     if (expression.kind === "collectionIndex") {
-      const binding = expression.collectionValueId
-        ? analysis.catalog.bindingsById.get(bindingIdForStableStatementId(expression.collectionValueId))
-        : undefined;
-      if (binding && isDslArrayValueType(binding.declaredType)) {
+      const collectionId = expression.collectionValueId;
+      const carry = collectionId ? sourceCarryIndex(compiled).byCollectionId.get(collectionId) : undefined;
+      const binding = collectionId ? analysis.catalog.bindingsById.get(bindingIdForStableStatementId(collectionId)) : undefined;
+      if (carry && collectionId) {
+        addResolvedCollectionSource(compiled, add, statementIndex, expression.nameSpan, collectionId);
+      } else if (binding && isDslArrayValueType(binding.declaredType)) {
         addPhysicalOccurrence(add, compiled, statementIndex, expression.nameSpan, { kind: "typed", bindingId: binding.id }, "reference");
       }
       addCollectionReferences(statementIndex, expression.index);
@@ -1545,6 +1548,17 @@ const addGeometryArrayConsumerOccurrences = (compiled: CompiledDslDocument, add:
     const span = { start: valueSpan.start + parsed.reference.pathRange.start, end: valueSpan.start + parsed.reference.pathRange.end };
     if (resolved.segments.length === path.segments.length) {
       const declaration = resolved.segments[resolved.segments.length - 1];
+      if (declaration?.kind === "carry") {
+        const clause = sourceCarryClauseForDeclaration(declaration,
+          compiled.statementMap?.statementIdByStatementIndex?.get(declaration.statementIndex));
+        if (resolved.lookup.kind === "resolved" && clause && isDslArrayValueType(clause.valueType)) {
+          // The collection's canonical identity is the individual carried value,
+          // never the physical statement or a generated instance.
+          addResolvedCollectionSource(compiled, add, statementIndex, span,
+            immutableCarryCollectionValueId(bindingIdForStableStatementId(declaration.statementId)));
+        }
+        return;
+      }
       if (declaration?.kind !== "typedDeclaration") return;
       if (!analysis.valuesByStatementIndex.has(declaration.statementIndex) &&
           !analysis.genericValuesByStatementId.has(declaration.statementId)) return;
@@ -1844,6 +1858,13 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       for (const reference of expression?.references ?? []) {
         const target = reference.target;
         if (!target || reference.resolution !== "resolved") continue;
+        if (target.kind === "collectionValue" && reference.collectionValueId) {
+          const carry = sourceCarryIndex(compiled).byCollectionId.get(reference.collectionValueId);
+          if (carry && carry.statementId === target.statementId && carry.statementIndex === target.statementIndex) {
+            addResolvedCollectionSource(compiled, add, statementIndex, reference.nameSpan, reference.collectionValueId);
+            continue;
+          }
+        }
         if (target.kind === "documentBinding" || target.kind === "moduleLocal" || target.kind === "collectionValue") {
           const range = physicalRange(compiled, statementIndex, reference.nameSpan);
           const path = range && readDslReferencePathSegments(compiled.spans.sourceMap.source, range.from, range.to);
