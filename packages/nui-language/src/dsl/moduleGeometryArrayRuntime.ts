@@ -1,3 +1,4 @@
+import { isLoopLocalGeometryValue } from "./geometryCarryProgramCapture";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import { recordFieldContentsCollectionIdentityFor, recordValueCollectionIdentityFor } from "../scalars/recordScalarLowering";
 import type { ElementId, PointAnchor } from "../types/geometry";
@@ -874,10 +875,11 @@ export const buildModuleGeometryArrayRuntime = ({
       // A mapped source must keep its own program and binder until demand.
       // Static alias lowering cannot represent a map nested inside a map.
       const hasMappedSource = sourceAliases?.some((alias) => alias.kind === "mappedValue") === true;
-      if (mappedValue.rangeSource || !sourceAliases || hasMappedSource) {
+      const frameLocal = isLoopLocalGeometryValue({sourceStatementIndex:semantic.statementIndex},sourceForPath(currentPath).statements);
+      if (mappedValue.rangeSource || !sourceAliases || hasMappedSource || frameLocal) {
         if (
           mappedValue.body &&
-          (mappedValue.rangeBounds || mappedValue.sourceIsImmutableCarry || hasMappedSource || sourceValue?.collection?.kind === "geometryValueMap")
+          (mappedValue.rangeBounds || mappedValue.sourceIsImmutableCarry || hasMappedSource || sourceValue?.collection !== undefined || (frameLocal && sourceValue !== null))
         ) {
           const value = {
             type: semantic.type,
@@ -1364,6 +1366,9 @@ export const buildModuleGeometryArrayRuntime = ({
   };
 
   function aliasesFor(value: RuntimeArrayValue): Array<Exclude<GeometryAlias, { kind: "collectionIndex" }>> | null {
+    // A deferred collection has no eagerly materialized member roster.
+    // Its empty placeholder members are not proof of an empty array.
+    if (value.collection) return value.collection.kind === "leaf" ? [...value.collection.aliases] : null;
     if (value.members.some((member) => member.alias?.kind === "collectionIndex")) return null;
     return value.members.flatMap((member) => {
       if (member.alias) return [member.alias as Exclude<GeometryAlias, { kind: "collectionIndex" }>];
@@ -1379,7 +1384,7 @@ export const buildModuleGeometryArrayRuntime = ({
   };
   const resolveGeometryArrayAliasesForParameter = (definitionStatementId: string, parameterIndex: number, currentPath: readonly string[]) => {
     const value = lowerParameter(currentPath, definitionStatementId, parameterIndex, new Set());
-    return value && (!value.collection || value.collection.kind === "leaf") ? aliasesFor(value) : null;
+    return value ? aliasesFor(value) : null;
   };
   const resolveGeometryArrayCollectionForValueId = (valueId: string, currentPath: readonly string[]) => {
     const value = lowerValueById(valueId, currentPath, new Set());

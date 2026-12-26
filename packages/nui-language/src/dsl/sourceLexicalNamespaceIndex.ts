@@ -881,11 +881,28 @@ export const buildSourceLexicalNamespaceIndex = (
       const loop = statements[slot.statementIndex];
       const parsed = loop?.kind === "element" && loop.forSource ? parseDslSourceReference(loop.forSource) : null;
       if (parsed?.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return notRecord;
-      const resolved = resolveRecordPath(slot.statementIndex, parsed.reference.path);
+      const sourcePath = parsed.reference.path;
+      const sourceSlot = !sourcePath.absolute && sourcePath.segments.length === 1
+        ? resolveModuleLexicalDeclaration({
+            sourceNamespace: baseIndex, stableStatementIdByIndex, parameterOverlays: recordTypeParameterOverlays
+          }, slot.statementIndex, sourcePath.segments[0]!)
+        : null;
+      if (sourceSlot?.kind === "parameter") {
+        const parameter = sourceSlot.parameter.value;
+        const type = parameter.valueType;
+        const ownerIndex = statements.indexOf(sourceSlot.definition.value);
+        if (ownerIndex < 0 || !parameter.typeSpan || !isDslArrayValueType(type) ||
+            !nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(type.elementType))) return notRecord;
+        return { kind: "record", statementId: slot.statementId, sourceStatementIndex: ownerIndex,
+          sourceTypeSpan: parameter.typeSpan, valueType: type.elementType };
+      }
+      if (sourceSlot?.kind === "iteration") return notRecord;
+      const resolved = resolveRecordPath(slot.statementIndex, sourcePath);
       if (resolved.kind !== "resolved" || resolved.declaration.statement.kind !== "typedDeclaration") return notRecord;
       const type = resolved.declaration.statement.valueType;
       if (!isDslArrayValueType(type) || !nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(type.elementType))) return notRecord;
-      return { kind: "record", statementId: slot.statementId, sourceStatementIndex: resolved.declaration.statementIndex, valueType: type.elementType };
+      return { kind: "record", statementId: slot.statementId, sourceStatementIndex: resolved.declaration.statementIndex,
+        sourceTypeSpan: resolved.declaration.statement.payloadSpans.type, valueType: type.elementType };
     },
     resolveAuthoredInstanceStatementIndex: (statementIndex, receiver) => {
       const lookup = resolveModuleLexicalPath({
