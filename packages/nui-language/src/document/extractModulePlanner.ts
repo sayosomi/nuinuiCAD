@@ -5,6 +5,7 @@ import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument
 import {
   createDslSemanticOccurrenceIndex,
   dslSemanticIdentityKey,
+  dslSemanticReferenceOccurrenceAt,
   type DslSemanticIdentity,
   type DslSemanticOccurrence,
   type DslSemanticOccurrenceIndex
@@ -20,13 +21,14 @@ import {
 } from "../dsl/geometryArraySourceAnnotations";
 import type { GeometryArrayType } from "../dsl/geometryArrayTypes";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
+import { isModuleShorthandArgument } from "../dsl/dslModuleParser";
 import { parseDslSnapshot } from "../dsl/dslParser";
 import type { DslModuleParameterType, DslStatement } from "../dsl/dslTypes";
 import { DSL_INDENT, formatDslName } from "../dsl/dslTokens";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
 import { sourceDeclarationsInNamespace } from "../dsl/sourceLexicalNamespaceIndex";
 import { mutationWriteParameterKeysFor } from "../dsl/moduleMutationOwnership";
-import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
+import { moduleShorthandParameterTargetAt, publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import type { ModuleRecordSourceTarget, ResolvedModuleRecordExport } from "../dsl/moduleSemanticTypes";
 import type { RecordFieldIdentity } from "../dsl/recordSemanticAnalysis";
 import type { ScalarType } from "../scalars/types";
@@ -298,21 +300,52 @@ const sourcePathRangeForOccurrence = (
 const isFinalReferenceSegment = (source: string, occurrence: DslSemanticOccurrence): boolean =>
   occurrence.kind === "reference" && source.slice(occurrence.to, occurrence.to + 2) !== "::";
 
+const moduleShorthandRanges = (compiled:CompiledDslDocument):ReadonlySet<string> =>
+  new Set(compiled.statements.flatMap(statement=>statement.kind==="moduleInstance"
+    ? statement.arguments.flatMap(argument=>{
+        const span=argument.labelPhysicalSpan?.segments;
+        return isModuleShorthandArgument(argument)&&span?.length===1 ? [`${span[0]!.from}:${span[0]!.to}`] : [];
+      }) : []));
+
+/** Keep both proven semantic roles of a Module shorthand at the same
+ * physical token. The parameter label and the caller value are independent
+ * consumers; selecting only one by end offset silently loses a dependency. */
 const canonicalFinalReferenceOccurrences = (
-  source: string,
-  occurrences: readonly DslSemanticOccurrence[]
-): readonly DslSemanticOccurrence[] => {
-  const byEnd = new Map<number, DslSemanticOccurrence>();
-  for (const occurrence of occurrences) {
-    if (!isFinalReferenceSegment(source, occurrence)) continue;
-    const prior = byEnd.get(occurrence.to);
-    if (
-      !prior ||
-      occurrence.from > prior.from ||
-      (occurrence.from === prior.from && occurrence.identity.kind === "module" && prior.identity.kind !== "module")
-    ) byEnd.set(occurrence.to, occurrence);
+  compiled: CompiledDslDocument,
+  index: DslSemanticOccurrenceIndex,
+  shorthandRanges=moduleShorthandRanges(compiled)
+): readonly DslSemanticOccurrence[] | null => {
+  const source=compiled.spans.sourceMap.source;
+  const byEnd=new Map<number,DslSemanticOccurrence[]>();
+  for(const occurrence of index.occurrences){
+    if(!isFinalReferenceSegment(source,occurrence))continue;
+    const group=byEnd.get(occurrence.to);
+    if(group)group.push(occurrence);else byEnd.set(occurrence.to,[occurrence]);
   }
-  return [...byEnd.values()].sort((left, right) => left.from - right.from || left.to - right.to);
+  const result:DslSemanticOccurrence[]=[];
+  for(const group of byEnd.values()){
+    const prior=group.reduce((best,occurrence)=>occurrence.from>best.from||
+      (occurrence.from===best.from&&occurrence.identity.kind==="module"&&best.identity.kind!=="module")?occurrence:best);
+    if(!shorthandRanges.has(`${prior.from}:${prior.to}`)){result.push(prior);continue;}
+    const label=moduleShorthandParameterTargetAt(compiled,prior.from,prior.to);
+    const labelKey=label&&dslSemanticIdentityKey({kind:"module",target:label});
+    const labelOccurrence=group.find(occurrence=>occurrence.from===prior.from&&dslSemanticIdentityKey(occurrence.identity)===labelKey);
+    const value=dslSemanticReferenceOccurrenceAt(compiled,index,prior.from,source.length);
+    if(!labelOccurrence||!value||value.from!==prior.from||value.to!==prior.to||
+      value.kind!=="reference"||dslSemanticIdentityKey(value.identity)===labelKey)return null;
+    result.push(labelOccurrence,value);
+  }
+  return result.sort((left,right)=>left.from-right.from||left.to-right.to);
+};
+
+const extractReferenceReplacementText = (
+  shorthandRanges:ReadonlySet<string>, source:string, occurrence:DslSemanticOccurrence, replacement:string
+):string=>{
+  const authored=source.slice(occurrence.from,occurrence.to);
+  // The canonical occurrence check already proved both roles. Only a
+  // changed caller value in that shared token requires explicit spelling.
+  return shorthandRanges.has(`${occurrence.from}:${occurrence.to}`)&&authored!==replacement
+    ?`${authored}: ${replacement}`:replacement;
 };
 
 const declarationRangesFor = (
@@ -970,9 +1003,10 @@ const sourceReferenceSequencesByStatementId = (
   index: DslSemanticOccurrenceIndex,
   excludedStatementIds: ReadonlySet<StatementIdentity>,
   generatedReceiver?: { instanceId: StatementIdentity; ownerBySlot: ReadonlyMap<string, string> }
-): ReadonlyMap<StatementIdentity, readonly string[]> => {
+): ReadonlyMap<StatementIdentity, readonly string[]> | null => {
   const source = compiled.spans.sourceMap.source;
-  const finalReferences = canonicalFinalReferenceOccurrences(source, index.occurrences);
+  const finalReferences = canonicalFinalReferenceOccurrences(compiled,index);
+  if(!finalReferences)return null;
   const byStart = new Map(finalReferences.map(occurrence => [occurrence.from, occurrence]));
   const references = finalReferences.filter(occurrence => {
     if (!generatedReceiver || occurrence.identity.kind !== "module" ||
@@ -1457,7 +1491,9 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   if (mutationRejection) return mutationRejection;
 
   const occurrenceIndex = createDslSemanticOccurrenceIndex(compiled);
-  const references = canonicalFinalReferenceOccurrences(source, occurrenceIndex.occurrences);
+  const shorthandRanges=moduleShorthandRanges(compiled);
+  const references = canonicalFinalReferenceOccurrences(compiled,occurrenceIndex,shorthandRanges);
+  if(!references)return reject("unsafe-rewrite","Module shorthand のlabelと値の正規参照を一意に証明できません。");
   // Module collection argument values are now canonical semantic occurrences.
   // The former independent lexical reconstruction produced duplicate edits.
   const selectedReferences = references.filter((occurrence) => occurrence.from >= selectedFrom && occurrence.to <= selectedTo);
@@ -1697,7 +1733,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       internalReplacements.push({
         from: path.rewriteFrom,
         to: path.to,
-        text: formatDslName(generatedName)
+        text: extractReferenceReplacementText(shorthandRanges,source,occurrence,formatDslName(generatedName))
       });
     }
   }
@@ -1794,7 +1830,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       outsideReplacements.push({
         from: path.rewriteFrom,
         to: path.to,
-        text: `${formatDslName(instanceName)}${authoredRoles ? "." : "::"}${formatDslName(statement.name)}`
+        text: extractReferenceReplacementText(shorthandRanges,source,reference,`${formatDslName(instanceName)}${authoredRoles ? "." : "::"}${formatDslName(statement.name)}`)
       });
     }
     exports.push({ identityKey, name: statement.name, statementId, statementIndex });
@@ -2325,6 +2361,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   const nextSequences = sourceReferenceSequencesByStatementId(nextCompiled, nextOccurrenceIndex, movedIds, authoredRoles ? {
     instanceId: generatedInstance.statementId, ownerBySlot
   } : undefined);
+  if(!oldSequences||!nextSequences)return reject("unsafe-rewrite","Module shorthand のlabelと値の正規参照を再照合できません。");
   for (const [statementId, identities] of oldSequences) {
     const after = nextSequences.get(statementId);
     if (
