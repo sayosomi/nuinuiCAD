@@ -30,10 +30,12 @@ export type RecordIterationSourceAuthority={
   typeIdentity:string;
   memberValueIds:readonly string[];
   memberOrigins:readonly ("named"|"inline"|"none")[];
+  /** A detached singleton graph proof; no aliases into the editable receipt or executable graph. */
+  memberSources:readonly ScalarProgramCollection[];
 };
-export const recordIterationSourceAuthorityFor=(ownerElementId:string,source:string,frame:RecordIterationFrameReceipt):RecordIterationSourceAuthority=>({
+export const recordIterationSourceAuthorityFor=(ownerElementId:string,source:string,frame:RecordIterationFrameReceipt,memberSources:readonly ScalarProgramCollection[]):RecordIterationSourceAuthority=>({
   ownerElementId,source,sourceValueId:frame.sourceValueId,sourceOrder:frame.sourceOrder,typeIdentity:frame.typeIdentity,
-  memberValueIds:frame.memberValueIds,memberOrigins:frame.memberOrigins
+  memberValueIds:[...frame.memberValueIds],memberOrigins:[...frame.memberOrigins],memberSources
 });
 
 const collectionEdges=(value:ScalarProgramCollection):readonly string[]=>{
@@ -46,6 +48,42 @@ const collectionEdges=(value:ScalarProgramCollection):readonly string[]=>{
     case "literal":return value.members.flatMap(member=>member.kind==="recordReference"?[member.targetValueId]:[]);
     default:return [];
   }
+};
+
+/** Identity census independent of receipt presence. A conflicting collection
+ * ID cannot be resolved by arbitrarily picking the first or last row. */
+export const createRecordIterationSourceIndex=(values:readonly ScalarProgramCollection[])=>{
+  const nodes=new Map<string,ScalarProgramCollection>();
+  let duplicate=false;
+  for(const row of values){if(nodes.has(row.valueId))duplicate=true;nodes.set(row.valueId,row);}
+  const requiresFrame=(sourceId:string,nominal:string):boolean=>{
+    const seen=new Set<string>();let row=nodes.get(sourceId);
+    while(row?.kind==="alias"&&!seen.has(row.valueId)){seen.add(row.valueId);row=nodes.get(row.targetValueId);}
+    // The native decoder's nonempty whole-record frame admission. A name
+    // or the absence of both receipt and authority cannot bypass it.
+    return row?.kind==="literal"&&row.members.length>0&&row.members.every(member=>member.kind==="recordReference"&&member.typeIdentity===nominal);
+  };
+  return {nodes,duplicate,requiresFrame};
+};
+
+/** Shared by compiler and TS verifier. Preserve the actual nominal singleton
+ * graph, including alias destinations, absence and typed field bindings.
+ * Geometry projection receipts are a separate authority, not Record values. */
+export const createRecordIterationMemberSourceResolver=(values:readonly ScalarProgramCollection[])=>{
+  const {nodes}=createRecordIterationSourceIndex(values);
+  return (ids:readonly string[]):ScalarProgramCollection[]=>{
+    const matched=new Map<string,ScalarProgramCollection>(),pending=[...ids];
+    while(pending.length){
+      const id=pending.pop()!;
+      if(matched.has(id))continue;
+      const row=nodes.get(id);
+      if(!row)continue;
+      const snapshot=JSON.parse(JSON.stringify(row,(key,value)=>key==="geometryLeafTargets"||key==="geometryFieldViews"?undefined:value)) as ScalarProgramCollection;
+      matched.set(id,snapshot);
+      pending.push(...collectionEdges(row));
+    }
+    return [...matched.values()].sort((left,right)=>left.valueId<right.valueId?-1:left.valueId>right.valueId?1:0);
+  };
 };
 
 const literalSourceIdentity=(id:string):{path:string[];statementId:string}|null=>{
@@ -70,7 +108,7 @@ const literalSourceIdentity=(id:string):{path:string[];statementId:string}|null=
 /** All loops in one compiled/evaluated document share the collection
  * index and lazily-built reverse dependency graph. */
 export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCollection[])=>{
-  const nodes=new Map(values.map(node=>[node.valueId,node]));
+  const {nodes,duplicate}=createRecordIterationSourceIndex(values);
   const nominalMemo=new Map<string,boolean>();
   const validSingleton=(id:string,nominal:string,allowNone:boolean,active=new Set<string>()):boolean=>{
     const key=JSON.stringify([id,nominal,allowNone]);
@@ -95,6 +133,7 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
   return (
     sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false,optional=false
   ):RecordIterationFrameReceipt|null=>{
+    if(duplicate)return null;
     let source=nodes.get(sourceValueId);
     const seen=new Set<string>();
     while(source?.kind==="alias"&&!seen.has(source.valueId)){

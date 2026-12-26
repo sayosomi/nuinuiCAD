@@ -1142,6 +1142,26 @@ const geometryInputTargetsInCollectionNode = (
   return dependencies;
 };
 
+/** Collection snapshots retain occurrence identities. Their eager source
+ * producers must be released by the authored execution clock rather than a
+ * topological rank perturbed by a subsequent completed-carry read. */
+export const geometryCollectionCarryReleaseOccurrenceKeys=(
+  plans: BindingVersionGraph["immutableForGroups"],nodes:ReadonlyMap<string,GeometryInputCollectionNode>
+):ReadonlySet<string>=>{
+  const keys=new Set<string>();
+  for(const plan of plans?.values()??[])for(const carry of plan.geometryCollectionCarries??[]){
+    for(const source of [carry.initializer,carry.next]){
+      const node=source.kind==="node"?source.node:nodes.get(source.valueId);
+      if(!node)continue;
+      for(const {target} of geometryInputTargetsInCollectionNode(node,undefined,nodes)){
+        if(target.kind==="geometryValue")keys.add(geometryValueOccurrenceKey(target.occurrence));
+      }
+    }
+  }
+  return keys;
+};
+
+
 type GeometryReferenceRead = {
   target: ScalarExpressionResolvedGeometryTarget | null;
   kind: "measurement" | "presence";
@@ -2467,7 +2487,10 @@ export const buildTypedDependencyGraph = ({
     // known: the selected runtime carry must have completed. Body-local
     // reads instead observe the incoming frame and must not introduce a cycle.
     const localBindingRead=from.kind==="binding"&&(bindingVersions?.versionIdsByBindingId.get(from.id)??[]).some(id=>bindingVersions?.versionsById.get(id)?.control.ownerChain.some(control=>control.kind==="forGroup"&&control.ownerStatementId===slot.ownerStatementId));
-    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>geometryValueOccurrenceKey(entry.occurrence)===from.id&&entry.frameOwnerIds?.includes(slot.ownerStatementId));
+    // A lazy geometry value is evaluated on demand in its consumer's frame;
+    // it is not an eager scheduling owner. Pulling its captured carry back
+    // to the completed loop would create a false dependency cycle.
+    const localValueRead=from.kind==="geometry-value"&&geometryValueProgram?.some(entry=>geometryValueOccurrenceKey(entry.occurrence)===from.id&&(entry.lazy||entry.frameOwnerIds?.includes(slot.ownerStatementId)));
     let current=from.kind==="element"?from.id:from.kind==="style-property"||from.kind==="geometry-stage"?from.ownerId:undefined;
     while(current&&current!==owner.id)current=elementsById.get(current)?.parentGroupId;
     const escaped=!moduleCarryDemandOnly&&!temporalCarryDemand&&!localBindingRead&&!localValueRead&&current!==owner.id;

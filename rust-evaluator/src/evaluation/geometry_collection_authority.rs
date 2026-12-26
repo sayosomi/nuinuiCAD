@@ -12,6 +12,196 @@ fn invalid(message: impl Into<String>) -> EvaluationCommandError {
     }
 }
 
+/// The collection owner is the ordered geometry producer, not the
+/// point-valued view of its start/end. A typed endpoint projection may
+/// change only the interface and endpoint key, never producer, stage, index,
+/// map program, or occurrence. Existing point members compare exactly.
+fn same_leaf_owner(expected: &GeometryInputTarget, actual: &GeometryInputTarget) -> bool {
+    use GeometryInputTarget::*;
+    if expected == actual {
+        return true;
+    }
+    let endpoint = |source_type: &str,
+                    source_key: &Option<String>,
+                    view_type: &str,
+                    view_key: &Option<String>| {
+        matches!(source_type, "line" | "path")
+            && source_key.is_none()
+            && view_type == "point"
+            && matches!(view_key.as_deref(), Some("start" | "end"))
+    };
+    match (expected, actual) {
+        (
+            Drawable {
+                element_id: a,
+                geometry_type: at,
+                point_key: ak,
+                stage_path: as_,
+            },
+            Drawable {
+                element_id: b,
+                geometry_type: bt,
+                point_key: bk,
+                stage_path: bs,
+            },
+        ) => a == b && as_ == bs && endpoint(at, ak, bt, bk),
+        (
+            GeometryValue {
+                occurrence: a,
+                geometry_type: at,
+                point_key: ak,
+                stage_path: as_,
+            },
+            GeometryValue {
+                occurrence: b,
+                geometry_type: bt,
+                point_key: bk,
+                stage_path: bs,
+            },
+        ) => a == b && as_ == bs && endpoint(at, ak, bt, bk),
+        (
+            ForGroupOccurrence {
+                template_element_id: a,
+                geometry_type: at,
+                point_key: ak,
+                stage_path: as_,
+                target_source_order: ao,
+                index: ai,
+            },
+            ForGroupOccurrence {
+                template_element_id: b,
+                geometry_type: bt,
+                point_key: bk,
+                stage_path: bs,
+                target_source_order: bo,
+                index: bi,
+            },
+        ) => a == b && as_ == bs && ao == bo && ai == bi && endpoint(at, ak, bt, bk),
+        (
+            GeometryValueMap {
+                occurrence: a,
+                binder_id: ab,
+                geometry_type: at,
+                point_key: ak,
+                source: as_,
+                program: ap,
+                execution_position: ae,
+                declared_interface_type: ad,
+            },
+            GeometryValueMap {
+                occurrence: b,
+                binder_id: bb,
+                geometry_type: bt,
+                point_key: bk,
+                source: bs,
+                program: bp,
+                execution_position: be,
+                declared_interface_type: bd,
+            },
+        ) => {
+            a == b
+                && ab == bb
+                && as_ == bs
+                && ap == bp
+                && ae == be
+                && ad == bd
+                && endpoint(at, ak, bt, bk)
+        }
+        _ => false,
+    }
+}
+fn same_leaf_roster(expected: &[GeometryInputTarget], actual: &[GeometryInputTarget]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(actual)
+            .all(|(owner, view)| same_leaf_owner(owner, view))
+}
+
+/// Identify the eager geometry producers captured by immutable collection
+/// carry sources. The set is derived from the validated source graph, never
+/// an independently supplied scheduler flag.
+pub(crate) fn carry_release_occurrences(
+    nodes: &HashMap<String, GeometryInputCollectionNode>,
+    versions: Option<&super::scalars::ValidatedBindingVersions>,
+) -> HashSet<super::types::GeometryValueOccurrence> {
+    use super::scalars::ValidatedImmutableGeometryCollectionSource as CarrySource;
+    use super::types::{GeometryInputCollectionSource as Source, GeometryValueOccurrence};
+    fn value(
+        id: &str,
+        nodes: &HashMap<String, GeometryInputCollectionNode>,
+        seen: &mut HashSet<String>,
+        out: &mut HashSet<GeometryValueOccurrence>,
+    ) {
+        if seen.insert(id.to_owned()) {
+            if let Some(node) = nodes.get(id) {
+                visit(node, nodes, seen, out);
+            }
+        }
+    }
+    fn visit(
+        node: &GeometryInputCollectionNode,
+        nodes: &HashMap<String, GeometryInputCollectionNode>,
+        seen: &mut HashSet<String>,
+        out: &mut HashSet<GeometryValueOccurrence>,
+    ) {
+        match node {
+            GeometryInputCollectionNode::Leaf { targets } => {
+                for target in targets {
+                    if let GeometryInputTarget::GeometryValue { occurrence, .. } = target {
+                        out.insert(occurrence.clone());
+                    }
+                }
+            }
+            GeometryInputCollectionNode::CarryReference {
+                collection_value_id,
+                ..
+            } => value(collection_value_id, nodes, seen, out),
+            GeometryInputCollectionNode::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                visit(then_branch, nodes, seen, out);
+                visit(else_branch, nodes, seen, out);
+            }
+            GeometryInputCollectionNode::Match { arms, .. } => {
+                for (_, branch) in arms {
+                    visit(branch, nodes, seen, out);
+                }
+            }
+            GeometryInputCollectionNode::Coalesce {
+                left_branch,
+                right_branch,
+            } => {
+                visit(left_branch, nodes, seen, out);
+                visit(right_branch, nodes, seen, out);
+            }
+            GeometryInputCollectionNode::GeometryValueMap { source, .. } => match source {
+                Source::Node(node) => visit(node, nodes, seen, out),
+                Source::Value(id) => value(id, nodes, seen, out),
+                Source::Scalar { .. } => {}
+            },
+            _ => {}
+        }
+    }
+    let mut result = HashSet::new();
+    let mut seen = HashSet::new();
+    if let Some(versions) = versions {
+        for plan in versions.immutable_for_groups.values() {
+            for carry in &plan.geometry_collection_carries {
+                for source in [&carry.initializer, &carry.next] {
+                    match source {
+                        CarrySource::Value(id) => value(id, nodes, &mut seen, &mut result),
+                        CarrySource::Node(node) => visit(node, nodes, &mut seen, &mut result),
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
 /// A collection match is the geometry view of the existing validated cardinality
 /// projection. Its lexical binder cannot be a second independently supplied identity.
 pub(crate) fn validate_geometry_collection_match_authority(
@@ -427,7 +617,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
                 let expected = projection.leaves.get(id).ok_or_else(|| {
                     invalid("geometry collection mapped leaf lacks its compiled member authority")
                 })?;
-                if *expected!=targets.as_slice()||!targets.iter().enumerate().all(|(index,target)|matches!(target,GeometryInputTarget::GeometryValueMap{occurrence,..}if occurrence.mapped_member_index==Some(index)&&map_projection_id(&occurrence.source_statement_id,&occurrence.instance_path)==id)){
+                if !same_leaf_roster(expected,targets)||!targets.iter().enumerate().all(|(index,target)|matches!(target,GeometryInputTarget::GeometryValueMap{occurrence,..}if occurrence.mapped_member_index==Some(index)&&map_projection_id(&occurrence.source_statement_id,&occurrence.instance_path)==id)){
                     return Err(invalid("geometry collection mapped leaf disagrees with collection owner"));
                 }
                 // A materialized map has a statically sized source. Resolve
@@ -464,7 +654,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
                     || projection
                         .leaves
                         .get(id)
-                        .is_some_and(|expected| *expected != targets.as_slice())
+                        .is_some_and(|expected| !same_leaf_roster(expected, targets))
                 {
                     return Err(invalid(
                         "geometry collection leaf members disagree with collection owner",

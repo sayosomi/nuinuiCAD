@@ -134,6 +134,22 @@ describe("#3160 geometry collection lexical match frame",()=>{
   });
   await expect(rust.evaluate(f.elements,{...opts,scalarProgram:{...graph,collectionValues:removed}})).rejects.toThrow(/lacks its compiled member authority/);
  });
+ it("endpoint views preserve the exact ordered line owner across match arms",async()=>{
+  const f=fixtureFromSource(source("Root",["line A=segment(start:(0,1),end:(2,1))","line B=segment(start:(3,1),end:(5,1))","const K:number?=1","const L:path[]=match K {none=>[A,B] some N=>[B,A]}","line Join=segment(start:L[0]#start,end:L[1]#end)"]),true,true),opts=optionsFor(f);
+  const actual=await rust.evaluate(f.elements,opts);
+  expect(actual.errors).toEqual([]);
+  expect(actual.computedGeometry.find(g=>g.kind==="line"&&g.name==="Join")).toMatchObject({start:{x:3,y:1},end:{x:2,y:1}});
+  const join=f.elements.find(e=>e.name==="Join")!,maps=new Map(opts.geometryInputTargetsByElementId!);
+  const targets=new Map(maps.get(join.id)!);
+  const start=targets.get("startPoint");
+  if(!start||Array.isArray(start)||!("kind" in start)||start.kind!=="collectionIndex"||start.value?.kind!=="match")throw Error("missing projected match");
+  const match=start.value,selected=match.arms.find(arm=>arm.label==="some")!;
+  if(selected.value.kind!=="leaf")throw Error("missing endpoint leaf");
+  const altered={...selected.value,targets:[...selected.value.targets].reverse()};
+  targets.set("startPoint",{...start,value:{...match,arms:match.arms.map(arm=>arm===selected?{...arm,value:altered}:arm)}});
+  maps.set(join.id,targets);
+  await expect(rust.evaluate(f.elements,{...opts,geometryInputTargetsByElementId:maps})).rejects.toThrow(/leaf members disagree/);
+ });
  it("Rust rejects malformed collection match binder metadata",async()=>{
   const f=fixtureFromSource(source("Root",["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2)]}","point Marker=coordinate(x:L[0]#x,y:2)"]),true,true),opts=optionsFor(f);
   const nodes=opts.geometryCollectionNodesByValueId!;

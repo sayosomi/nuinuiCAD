@@ -137,22 +137,16 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
       value.valueId === authority.literalValueId && value.kind === "literal"
         ? { ...value, members: [...value.members].reverse() } : value);
     const missingMember = values.filter(value => value.valueId !== firstValueId);
-    for (const [collectionValues, failedOrdinals] of [
-      [reversedSource, [0, 1, 2]], [missingMember, [0, 1, 2]]
-    ] as const) {
+    for (const collectionValues of [reversedSource,missingMember]) {
       await expect(rust!.evaluateInput({ ...wire, bindingVersions: { ...wire.bindingVersions!, collectionValues } }))
         .rejects.toThrow(collectionValues===missingMember?/scalar-payload-invalid-field-type: .*nominal singleton or none/:/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
       const ts = evaluateElementsReferencePayload(fixture.elements, {
         ...options, scalarProgram: { ...options.scalarProgram!, collectionValues }
       });
       const rows = ts.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
-      expect(rows).toHaveLength(3);
-      expect(rows.flatMap((row, ordinal) =>
-        ts.errors.some(error => error.elementId === row.generatedElementId) ? [ordinal] : []
-      )).toEqual(failedOrdinals);
-      for (const ordinal of failedOrdinals) {
-        expect(ts.computedGeometry.some(point => point.elementId === rows[ordinal]?.generatedElementId)).toBe(false);
-      }
+      expect(rows).toEqual([]);
+      expect(ts.errors.some(error=>error.elementId===ownerLoop.id)).toBe(true);
+      expect(ts.computedGeometry.some(point=>point.name?.endsWith("Mark"))).toBe(false);
     }
   });
 
@@ -166,9 +160,9 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
     await expect(rust!.evaluateInput({...wire,elements})).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
     const ts=evaluateElementsReferencePayload(elements,options);
     const rows=ts.forGroupGeneratedRows?.filter(row=>row.elementName.endsWith(" Mark"))??[];
-    expect(rows).toHaveLength(3);
-    expect(rows.map(row=>ts.errors.some(error=>error.elementId===row.generatedElementId))).toEqual([true,true,true]);
-    expect(rows.some(row=>ts.computedGeometry.some(point=>point.elementId===row.generatedElementId))).toBe(false);
+    expect(rows).toEqual([]);
+    expect(ts.errors.some(error=>error.elementId===ownerLoop.id)).toBe(true);
+    expect(ts.computedGeometry.some(point=>point.name?.endsWith("Mark"))).toBe(false);
   });
 
   it("rejects descriptor members from another instance of the same Module", async () => {
@@ -182,10 +176,10 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
     await expect(rust!.evaluateInput({...wire,elements})).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
     const ts = evaluateElementsReferencePayload(elements, options);
     const rows = ts.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
-    expect(rows).toHaveLength(6);
-    expect(rows.map(row => ts.errors.some(error => error.elementId === row.generatedElementId)))
-      .toEqual([true, true, true, false, false, false]);
-    expect(rows.slice(0, 3).some(row => ts.computedGeometry.some(point => point.elementId === row.generatedElementId))).toBe(false);
+    expect(rows).toHaveLength(3);
+    expect(ts.errors.some(error=>error.elementId===a!.id)).toBe(true);
+    expect(ts.errors.some(error=>error.elementId===b!.id)).toBe(false);
+    expect(rows.every(row=>ts.computedGeometry.some(point=>point.elementId===row.generatedElementId))).toBe(true);
   });
 
   it("rejects a descriptor detached from its source order", async () => {
