@@ -69,6 +69,7 @@ import {
 } from "@nuinuicad/nui-language/workspace";
 import {
   buildMultiDocumentSemanticOccurrenceIndex,
+  analyzeMultiDocumentLintDiagnostics,
   isMultiDocumentPublicIdentity,
   planMultiDocumentRename,
   projectDslSemanticDocumentView,
@@ -3944,18 +3945,35 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return supportedDocument(document) ? this.activateRootForConsumer(document) : Promise.resolve(null);
   }
 
+  private readonly renameGraphRequirements = new WeakMap<MultiDocumentSemanticOccurrenceIndex, boolean>();
+
   private renameRequiresSavedSemanticGraph(
     graph: MultiDocumentImportGraph<unknown>,
     index: MultiDocumentSemanticOccurrenceIndex,
     documentId: DocumentId
   ): boolean {
     const rootNode = graph.nodes.get(documentId);
-    return Boolean(rootNode?.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance") ||
+    if (!rootNode || !index.valid || index.graph !== graph || graph.rootDocumentId !== documentId) return true;
+    const cached = this.renameGraphRequirements.get(index);
+    if (cached !== undefined) return cached;
+    // A valid occurrence index is not necessarily a complete import-usage
+    // proof: some nominal types and constructors retain Core-local identities.
+    // Use the existing exact authored import-usage analysis to prove fallback
+    // is safe, not the absence of cross-document navigation occurrences.
+    const unused = analyzeMultiDocumentLintDiagnostics({ graph, occurrenceIndex: index });
+    const requiresGraph = rootNode.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance") ||
       index.occurrences.some(occurrence =>
         occurrence.kind === "reference" &&
         occurrence.location.source.documentId === documentId &&
         occurrence.identity.documentId !== documentId
+      ) || rootNode.artifact.imports.some(directive => !unused.some(diagnostic =>
+        diagnostic.code === "unused-import" &&
+        diagnostic.location.source.documentId === documentId &&
+        diagnostic.location.range.from === directive.aliasLocation.range.from &&
+        diagnostic.location.range.to === directive.aliasLocation.range.to
       ));
+    this.renameGraphRequirements.set(index, requiresGraph);
+    return requiresGraph;
   }
 
   private async importedModuleRenameAuthorityFor(

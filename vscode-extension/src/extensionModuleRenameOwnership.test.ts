@@ -839,3 +839,10 @@ it.each([false,true])("#3176 external Record Graph local Rename (Module instance
  const edits=[occurrence("root.nui",root,"const Item","Item","Selected"),occurrence("root.nui",root,"Item.v","Item","Selected")];
  await rename({"root.nui":root,"lib.nui":lib},edits,edits,"Marker",{requestedName:"Selected",selected:edits,undoRedo:true});
 },30000);
+
+for (const alias of ["l", "lib"]) it(`#3176 local Rename with unrelated external Record via ${alias}`, async () => {
+ const lib="nui 1\nexport record P(v:number)";
+ const root=["nui 1",`import "./lib.nui" as ${alias}`,`const A:${alias}::P=${alias}::P(v:2)`,"const Item:number=1","const Bbb:number=Item","point Marker=coordinate(x:Bbb,y:0)"].join("\n");
+ const edits=[occurrence("root.nui",root,"const Item","Item","Selected"),occurrence("root.nui",root,"number=Item","Item","Selected")];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,"Marker",{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);
