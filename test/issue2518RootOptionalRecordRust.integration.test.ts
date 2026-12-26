@@ -1,4 +1,3 @@
-import { rootIterationRecordAliasValueId } from "@nuinuicad/nui-language";
 import { afterAll, describe, expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -98,23 +97,26 @@ describe("#2518 requires the exact root frame member", () => {
     for (const carry of [false, true]) {
       const { wire, client } = compile(makeSource([memberA, "none", memberB], carry));
       const bindings = wire.bindingVersions!;
-      const [proof] = bindings.rootOptionalRecordIterations!;
-      expect(proof?.explicitNoneOrdinals).toEqual([1]);
-      const [a, b, c] = proof!.memberValueIds;
+      const loop = wire.elements.find(element => element.type === "forGroup" && element.recordIterationFrame);
+      if (loop?.type !== "forGroup" || !loop.recordIterationFrame) throw Error("missing frame");
+      const proof = loop.recordIterationFrame;
+      expect(proof.explicitNoneOrdinals).toEqual([1]);
+      const [a, b, c] = proof.memberValueIds;
       const poisoned = bindings.collectionValues!.flatMap(node =>
         node.valueId === a ? [{ kind: "none" as const, valueId: node.valueId }] :
         node.valueId === `${a}:constructor-seed` ? [] : [node]
       );
-      for (const bindingVersions of [
-        { ...bindings, rootOptionalRecordIterations: [{ ...proof!, memberValueIds: [b!, a!, c!] }] },
-        { ...bindings, collectionValues: poisoned },
-        // The source loop's compiler receipt is unchanged in this coordinated
-        // alteration, even though both evaluator nodes and the witness agree.
-        { ...bindings, collectionValues: poisoned,
-          rootOptionalRecordIterations: [{ ...proof!, explicitNoneOrdinals: [0, 1] }] }
-      ]) {
-        await expect(client.evaluateInput({ ...wire, bindingVersions })).rejects.toThrow(/scalar-payload-invalid-control-owner/);
-      }
+      const elements = wire.elements.map(element => element.id === loop.id
+        ? {...loop, recordIterationFrame: {...proof, memberValueIds: [b!, a!, c!]}} : element);
+      await expect(client.evaluateInput({...wire,elements})).rejects.toThrow(/scalar-payload-invalid-control-owner/);
+      await expect(client.evaluateInput({...wire,bindingVersions:{...bindings,collectionValues:poisoned}}))
+        .rejects.toThrow(/scalar-payload-invalid-control-owner/);
+      // A forged absence roster cannot authorize replacing an inline member
+      // with none: the source reference's constructor origin remains intact.
+      const forged = wire.elements.map(element => element.id === loop.id
+        ? {...loop,recordIterationFrame:{...proof,explicitNoneOrdinals:[0,1],absentMemberOrdinals:[0,1]}} : element);
+      await expect(client.evaluateInput({...wire,elements:forged,bindingVersions:{...bindings,collectionValues:poisoned}}))
+        .rejects.toThrow(/scalar-payload-invalid-control-owner/);
     }
   });
   it("rejects importing another owner's alias even when the forged ID is canonical for this owner", async () => {
@@ -123,19 +125,17 @@ describe("#2518 requires the exact root frame member", () => {
       .replaceAll("samples", "otherSamples");
     const { wire, client } = compile([first, second].join("\n"));
     const bindings = wire.bindingVersions!;
-    const [a, b] = bindings.rootOptionalRecordIterations!;
-    const forged = [a!, b!].map((owner, i) => {
-      const alien = (i === 0 ? b : a)!;
-      return { ...owner, aliasStatementId: alien.aliasStatementId,
-        aliasValueId: rootIterationRecordAliasValueId(owner.ownerId, alien.aliasStatementId) };
-    });
-    const redirects = new Map([a!, b!].map((proof, i) => [proof.aliasValueId, forged[i]!.aliasValueId]));
-    const collectionValues = bindings.collectionValues!.map(node => node.kind === "alias" && redirects.has(node.targetValueId)
-      ? { ...node, targetValueId: redirects.get(node.targetValueId)! } : node);
-    for (const nodes of [bindings.collectionValues, collectionValues]) {
-      await expect(client.evaluateInput({ ...wire, bindingVersions: {
-        ...bindings, rootOptionalRecordIterations: forged, collectionValues: nodes
-      } })).rejects.toThrow(/scalar-payload-invalid-control-owner/);
+    const loops = wire.elements.flatMap(element => element.type==="forGroup" && element.recordIterationFrame ? [element] : []);
+    expect(loops).toHaveLength(2);
+    const a=loops[0]!,b=loops[1]!,firstFrame=a.recordIterationFrame!,secondFrame=b.recordIterationFrame!;
+    const elements=wire.elements.map(element=>element.id===a.id?{...a,recordIterationFrame:{...firstFrame,binderValueId:secondFrame.binderValueId}}:
+      element.id===b.id?{...b,recordIterationFrame:{...secondFrame,binderValueId:firstFrame.binderValueId}}:element);
+    const redirects=new Map([[firstFrame.binderValueId,secondFrame.binderValueId],[secondFrame.binderValueId,firstFrame.binderValueId]]);
+    const collectionValues=bindings.collectionValues!.map(node=>node.kind==="alias"&&redirects.has(node.targetValueId)
+      ? {...node,targetValueId:redirects.get(node.targetValueId)!}:node);
+    for(const nodes of [bindings.collectionValues,collectionValues]){
+      await expect(client.evaluateInput({...wire,elements,bindingVersions:{...bindings,collectionValues:nodes}}))
+        .rejects.toThrow(/scalar-payload-invalid-control-owner/);
     }
   });
   it("keeps two distinct authored coalesces that read the same exact alias", async () => {
@@ -150,11 +150,11 @@ describe("#2518 requires the exact root frame member", () => {
   it("rejects an extra coalesce using an already admitted left Alias", async () => {
     const { wire, client } = compile(makeSource([memberA, "none"], false));
     const bindings = wire.bindingVersions!;
-    const [authority] = bindings.rootOptionalRecordIterations!;
-    const left = bindings.collectionValues!.find(node =>
-      node.kind === "alias" && node.targetValueId === authority!.aliasValueId);
+    const loop=wire.elements.find(element=>element.type==="forGroup"&&element.recordIterationFrame);
+    if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing frame");
+    const authority=loop.recordIterationFrame;
     const existing = bindings.collectionValues!.find(node =>
-      node.kind === "coalesce" && node.leftValueId === left?.valueId);
+      node.kind === "coalesce" && authority.consumerValueIds.includes(node.valueId));
     expect(existing?.kind).toBe("coalesce");
     await expect(client.evaluateInput({ ...wire, bindingVersions: {
       ...bindings, collectionValues: [...bindings.collectionValues!, { ...existing!, valueId: "extra-coalesce" }]

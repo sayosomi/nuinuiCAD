@@ -191,6 +191,7 @@ export * from "./scalars/numericBindingCompiler";
 export * from "./scalars/numericLiteral";
 export * from "./scalars/propertyBindingCompiler";
 export * from "./scalars/recordScalarLowering";
+export * from "./scalars/recordIterationFrame";
 export * from "./scalars/scalarAssignability";
 export * from "./scalars/scalarExpressionPositionClassifier";
 export * from "./scalars/scalarJson";

@@ -974,6 +974,9 @@ export type ModuleGeometryValueSemantic = {
   inlinePointOffset?: true;
   /** A typed, non-drawable coordinate supplied as a collection member. */
   inlineCollectionCoordinate?: true;
+  /** Local scalar match bindings captured by a selected collection member. */
+  inlineCollectionCapturedBindings?: readonly string[];
+  inlineCollectionConditionalMember?: true;
   /** A compiler-owned optional expression read by a match, never a drawable. */
   inlineMatchScrutinee?: true;
   inlineMatchCapturedBindings?:readonly string[];
@@ -1104,6 +1107,8 @@ export type ResolvedModuleCollectionExport = ResolvedModuleExportBase & {
 export type ResolvedModuleExport = ResolvedModuleGeometryExport | ResolvedModuleScalarExport | ResolvedModuleRecordExport | ResolvedModuleCollectionExport;
 
 export type ModuleRecordValueSemantic = {
+  /** Lexical binders captured by an authored inline collection constructor. */
+  collectionCapturedBindingIds?: readonly string[];
   value: RecordValueSemantic;
   identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
   target: ModuleRecordSourceTarget | null;

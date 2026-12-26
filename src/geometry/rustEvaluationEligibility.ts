@@ -162,7 +162,7 @@ const referencesRustSupportedLineCollectionNode = (
       ? referencesRustSupportedLineCollectionNode(node.thenBranch, elementsById) && referencesRustSupportedLineCollectionNode(node.elseBranch, elementsById)
       : node.kind === "coalesce"
         ? referencesRustSupportedLineCollectionNode(node.leftBranch, elementsById) && referencesRustSupportedLineCollectionNode(node.rightBranch, elementsById)
-        : node.arms.every((arm) => referencesRustSupportedLineCollectionNode(arm.value, elementsById));
+        : node.kind==="match" && node.arms.every((arm) => referencesRustSupportedLineCollectionNode(arm.value, elementsById));
 
 const referencesRustSupportedLineTarget = (
   fallbackId: string,
@@ -241,7 +241,7 @@ const referencesRustSupportedPointCollectionNode = (
       ? referencesRustSupportedPointCollectionNode(node.thenBranch, elementsById) && referencesRustSupportedPointCollectionNode(node.elseBranch, elementsById)
       : node.kind === "coalesce"
         ? referencesRustSupportedPointCollectionNode(node.leftBranch, elementsById) && referencesRustSupportedPointCollectionNode(node.rightBranch, elementsById)
-        : node.arms.every((arm) => referencesRustSupportedPointCollectionNode(arm.value, elementsById));
+        : node.kind==="match" && node.arms.every((arm) => referencesRustSupportedPointCollectionNode(arm.value, elementsById));
 
 const hasRustSupportedDeferredPointTarget = (
   element: CadElement,

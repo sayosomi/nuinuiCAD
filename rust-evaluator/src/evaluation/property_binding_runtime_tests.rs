@@ -167,7 +167,7 @@ fn state_with_element(id: &str, element: Value) -> EvaluationState {
         geometry_frame_map_sources: None,
         optional_geometry_iteration_sources: Default::default(),
         explicit_none_geometry_binders: std::collections::HashSet::new(),
-        geometry_match_scalar_bindings: HashMap::new(),
+        geometry_match_scalar_bindings: Default::default(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),

@@ -50,7 +50,7 @@ fn evaluation_state() -> EvaluationState {
         geometry_frame_map_sources: None,
         optional_geometry_iteration_sources: Default::default(),
         explicit_none_geometry_binders: std::collections::HashSet::new(),
-        geometry_match_scalar_bindings: HashMap::new(),
+        geometry_match_scalar_bindings: Default::default(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
@@ -94,10 +94,12 @@ fn whole_record_iteration_aliases_are_available_only_during_their_own_frame() {
     let first = ValidatedWholeRecordIteration {
         alias_value_id: "first".into(),
         member_value_ids: vec!["some-a".into(), "explicit-none".into()],
+        consumer_value_ids: Vec::new(),
     };
     let second = ValidatedWholeRecordIteration {
         alias_value_id: "second".into(),
         member_value_ids: vec!["some-b".into(), "other-none".into()],
+        consumer_value_ids: Vec::new(),
     };
     let lookup = |resolver: &ScalarMutationResolver<'_>, id: &str| {
         resolver
@@ -154,6 +156,8 @@ fn geometry_value_selector_waits_for_pending_bindings_but_preserves_binding_erro
 
 fn number_collection(value_id: &str, values: &[f64]) -> ValidatedScalarProgramCollection {
     ValidatedScalarProgramCollection {
+        geometry_leaf_targets: None,
+        geometry_field_views: Vec::new(),
         value_id: value_id.to_owned(),
         value: ValidatedScalarProgramCollectionValue::Literal(
             values
@@ -169,6 +173,8 @@ fn number_collection(value_id: &str, values: &[f64]) -> ValidatedScalarProgramCo
 
 fn record_collection(value_id: &str) -> ValidatedScalarProgramCollection {
     ValidatedScalarProgramCollection {
+        geometry_leaf_targets: None,
+        geometry_field_views: Vec::new(),
         value_id: value_id.to_owned(),
         value: ValidatedScalarProgramCollectionValue::Literal(vec![
             ValidatedScalarProgramCollectionMember::Record {
@@ -270,6 +276,8 @@ fn assert_issue(result: ScalarEvaluation, expected: &str) {
 fn collection_carry_snapshot_selects_if_branch_before_iteration_scope_exits() {
     let collection_values = vec![
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "if-value".to_owned(),
             value: ValidatedScalarProgramCollectionValue::If {
                 condition: Box::new(TypedScalarExpression::BooleanLiteral {
@@ -283,6 +291,8 @@ fn collection_carry_snapshot_selects_if_branch_before_iteration_scope_exits() {
             },
         },
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "then-alias".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Alias("selected-terminal".to_owned()),
         },
@@ -494,6 +504,8 @@ fn collection_carry_snapshot_selects_only_the_active_match_arm_through_aliases()
     };
     let collection_values = vec![
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "match-value".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Match {
                 scrutinee: Box::new(TypedScalarExpression::ChoiceLiteral {
@@ -521,6 +533,8 @@ fn collection_carry_snapshot_selects_only_the_active_match_arm_through_aliases()
             },
         },
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "unselected-if".to_owned(),
             value: ValidatedScalarProgramCollectionValue::If {
                 condition: Box::new(TypedScalarExpression::BooleanLiteral {
@@ -534,6 +548,8 @@ fn collection_carry_snapshot_selects_only_the_active_match_arm_through_aliases()
             },
         },
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "selected-alias".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Alias("selected-terminal".to_owned()),
         },
@@ -629,6 +645,8 @@ fn collection_carry_snapshot_captures_optional_some_binder_and_keeps_selected_pa
     };
     let collection_values = vec![
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "match-value".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Match {
                 scrutinee: Box::new(TypedScalarExpression::Reference {
@@ -658,6 +676,8 @@ fn collection_carry_snapshot_captures_optional_some_binder_and_keeps_selected_pa
             },
         },
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "unselected-if".to_owned(),
             value: ValidatedScalarProgramCollectionValue::If {
                 condition: Box::new(TypedScalarExpression::BooleanLiteral {
@@ -671,10 +691,14 @@ fn collection_carry_snapshot_captures_optional_some_binder_and_keeps_selected_pa
             },
         },
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "selected-alias".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Alias("selected-if".to_owned()),
         },
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "selected-if".to_owned(),
             value: ValidatedScalarProgramCollectionValue::If {
                 condition: Box::new(TypedScalarExpression::Reference {
@@ -690,6 +714,8 @@ fn collection_carry_snapshot_captures_optional_some_binder_and_keeps_selected_pa
             },
         },
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "selected-terminal".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Literal(vec![
                 ValidatedScalarProgramCollectionMember::Binding {
@@ -769,6 +795,8 @@ fn collection_carry_snapshot_captures_map_iteration_bindings_without_evaluating_
     };
     let collection_values = vec![
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "mapped".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Map {
                 source_value_id: "source".to_owned(),
@@ -826,6 +854,8 @@ fn collection_carry_snapshot_captures_map_iteration_bindings_without_evaluating_
 fn collection_map_traversal_allows_the_same_map_id_across_snapshot_generations() {
     let collections = vec![
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "mapped".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Map {
                 source_value_id: "carry".to_owned(),
@@ -889,6 +919,8 @@ fn collection_map_traversal_allows_the_same_map_id_across_snapshot_generations()
 #[test]
 fn genuine_same_context_collection_map_cycle_terminates_as_unavailable() {
     let collections = vec![ValidatedScalarProgramCollection {
+        geometry_leaf_targets: None,
+        geometry_field_views: Vec::new(),
         value_id: "cycle".to_owned(),
         value: ValidatedScalarProgramCollectionValue::Map {
             source_value_id: "cycle".to_owned(),
@@ -1368,6 +1400,8 @@ fn optional_member_equal_record_field_position_returns_the_field() {
 #[test]
 fn optional_member_equal_absent_record_field_position_returns_none() {
     let program = binding_versions(vec![ValidatedScalarProgramCollection {
+        geometry_leaf_targets: None,
+        geometry_field_views: Vec::new(),
         value_id: "record".to_owned(),
         value: ValidatedScalarProgramCollectionValue::None,
     }]);
@@ -1391,6 +1425,8 @@ fn optional_member_equal_collection_length_position_returns_the_length() {
 #[test]
 fn optional_member_equal_absent_collection_length_position_returns_none() {
     let program = binding_versions(vec![ValidatedScalarProgramCollection {
+        geometry_leaf_targets: None,
+        geometry_field_views: Vec::new(),
         value_id: "items".to_owned(),
         value: ValidatedScalarProgramCollectionValue::None,
     }]);
@@ -1507,6 +1543,8 @@ fn issue1421_f01_document_only_collection_reads_lose_outer_frame() {
 
     let program = binding_versions(vec![
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "selected".to_owned(),
             value: ValidatedScalarProgramCollectionValue::If {
                 condition: Box::new(TypedScalarExpression::Reference {
@@ -1522,6 +1560,8 @@ fn issue1421_f01_document_only_collection_reads_lose_outer_frame() {
             },
         },
         ValidatedScalarProgramCollection {
+            geometry_leaf_targets: None,
+            geometry_field_views: Vec::new(),
             value_id: "members".to_owned(),
             value: ValidatedScalarProgramCollectionValue::Literal(vec![
                 ValidatedScalarProgramCollectionMember::Binding {
@@ -1625,6 +1665,8 @@ fn issue1421_f01_document_only_collection_reads_lose_outer_frame() {
 #[test]
 fn issue1421_carried_collection_closure_shadows_the_consuming_iteration() {
     let program = binding_versions(vec![ValidatedScalarProgramCollection {
+        geometry_leaf_targets: None,
+        geometry_field_views: Vec::new(),
         value_id: "members".to_owned(),
         value: ValidatedScalarProgramCollectionValue::Literal(vec![
             ValidatedScalarProgramCollectionMember::Binding {

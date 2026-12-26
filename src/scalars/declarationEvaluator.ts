@@ -425,6 +425,10 @@ export const createScalarProgramCollectionResolver = (
     }
     if (collection.kind !== "literal") return { status: "error", type: field.type, issueCode: "evaluation-collection-index-unavailable" };
     const member = collection.members[index];
+    if (member?.kind === "recordReference") {
+      if ((field.fieldPath?.[0]?.recordStatementId ?? field.recordStatementId) !== member.typeIdentity) return { status: "error", type: field.type, issueCode: "evaluation-runtime-value-type-mismatch" };
+      return recordFieldFor(member.targetValueId, 0, field, sourceOrder, nextSeen, localBindings, collectionCarrySnapshots);
+    }
     if (!member || member.kind !== "record") return { status: "error", type: field.type, issueCode: "evaluation-runtime-value-type-mismatch" };
     const memberField = member.fields.find((candidate) => recordFieldPathMatches(candidate, field));
     if (!memberField) return { status: "error", type: field.type, issueCode: "evaluation-runtime-value-type-mismatch" };
@@ -628,7 +632,7 @@ export const createScalarProgramCollectionResolver = (
     }
     const member = collection.members[index];
     if (!member) return { status: "error", type: elementType, issueCode: "evaluation-collection-index-invalid" };
-    if (member.kind === "record") return { status: "error", type: elementType, issueCode: "evaluation-runtime-value-type-mismatch" };
+    if (member.kind === "record" || member.kind === "recordReference") return { status: "error", type: elementType, issueCode: "evaluation-runtime-value-type-mismatch" };
     if (member.kind === "binding") reads?.readMember(localBindings, member.bindingId);
     const value = member.kind === "literal"
       ? { status: "ok" as const, type: member.type, value: member.value }
@@ -644,6 +648,7 @@ export const createScalarProgramCollectionResolver = (
     localBindings: CollectionLocalBindings = new Map(),
     collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>
   ): ScalarEvaluationEnvironment {
+    const overlay=(bindings:CollectionLocalBindings|undefined)=>bindings?.size?new Map([...localBindings,...bindings]):localBindings;
     return {
       lookupBinding: (bindingId) => localBindings.get(bindingId) ?? resolveBinding(bindingId),
       ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, sourceOrder) } : {}),
@@ -651,16 +656,16 @@ export const createScalarProgramCollectionResolver = (
       ...(resolveGeometryCollectionEndpoint
         ? { lookupGeometryCollectionEndpoint: (target, index) => resolveGeometryCollectionEndpoint(target, index, sourceOrder) }
         : {}),
-      lookupCollectionLength: (collectionValueId) => {
-        const result = lengthFor(collectionValueId, sourceOrder, new Set(), localBindings, collectionCarrySnapshots);
+      lookupCollectionLength: (collectionValueId,bindings) => {
+        const result = lengthFor(collectionValueId, sourceOrder, new Set(), overlay(bindings), collectionCarrySnapshots);
         return typeof result === "number" ? result : undefined;
       },
-      lookupCollectionLengthEvaluation: (collectionValueId) => {
-        const result = lengthFor(collectionValueId, sourceOrder, new Set(), localBindings, collectionCarrySnapshots);
+      lookupCollectionLengthEvaluation: (collectionValueId,bindings) => {
+        const result = lengthFor(collectionValueId, sourceOrder, new Set(), overlay(bindings), collectionCarrySnapshots);
         return typeof result === "number" || isEvaluationError(result) ? result : undefined;
       },
-      lookupCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder) =>
-        indexFor(collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder, new Set(), localBindings, collectionCarrySnapshots),
+      lookupCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder,bindings) =>
+        indexFor(collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder, new Set(), overlay(bindings), collectionCarrySnapshots),
       lookupOptionalMember: (target, type) => evaluateOptionalMember(target, type, sourceOrder, localBindings, collectionCarrySnapshots)
     };
   }

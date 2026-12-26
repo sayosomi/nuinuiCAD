@@ -188,3 +188,17 @@ it.each([false,true])("#3056 Record whole refactor preserves leading whitespace 
  const raw=["nui 1","record Seam(wide:number)","const Seed:Seam=Seam(wide:1)","module Read(s:Seam) {","const Seed:Seam=s","const V:Seam= Seed","export {V}","}","const B:Seam= Seed","instance I=Read(s: Seed)"].join("\n"),state=await compile(raw,graph);
  for(const marker of ["const B:Seam=","const V:Seam=","instance I=Read(s:"]){const result=query(state,marker),candidate=result?.candidates.find(row=>row.label==="Seed");expect(candidate,JSON.stringify(result)).toBeDefined();const range=result!.replacementRange;const edited=raw.slice(0,range.from)+dslCompletionInsertionTextFor(candidate!,result!.category,range,raw)+raw.slice(range.to);expect(edited).toBe(raw);}
 });
+
+it.each([false,true])("#3056 supplied Unicode constructor labels are excluded in all owners (graph=%s)",async graph=>{
+ for(const args of ["幅:2,gap:3","gap:3,幅:2"]){
+  const raw=["nui 1","record Fit(幅:number,gap:number=1)","module Read(input:Fit) {","const Local:Fit=Fit("+args+")","}","const Copy:Fit=Fit("+args+")","instance I=Read(input:Fit("+args+"))"].join("\n");
+  const state=await compile(raw,graph);expect(state.compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const heads=["const Local:Fit=Fit(","const Copy:Fit=Fit(","instance I=Read(input:Fit("];
+  for(const head of heads)for(const name of ["幅","gap"]){
+   const at=raw.indexOf(head)+head.length+args.indexOf(name),result=queryDslCompletion({...state,position:at,stagedAuthoredReferenceRoles:true});
+   expect(labels(result),head+name).toEqual([name]);
+   const chosen=result!.candidates[0]!,range=result!.replacementRange;
+   expect(raw.slice(0,range.from)+dslCompletionInsertionTextFor(chosen,result!.category,range,raw)+raw.slice(range.to)).toBe(raw);
+  }
+ }
+});

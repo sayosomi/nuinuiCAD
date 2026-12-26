@@ -577,6 +577,7 @@ fn geometry_carry_reads(
 
 struct RecordIterationAdmission<'a> {
     fields: HashMap<&'a str, RecordIterationField<'a>>,
+    collection_owners: HashMap<&'a str, Vec<&'a str>>,
     versions: Option<&'a ValidatedBindingVersions>,
     has_unowned_nested_loop: bool,
 }
@@ -615,6 +616,30 @@ struct GeometryBindingAdmission<'a, 'source> {
     iterations: &'a HashMap<&'source str, (String, &'source str)>,
     carries: &'a HashMap<&'source str, GeometryCarryOwner<'source>>,
     reads: &'a HashSet<GeometryCarryPropertyRead>,
+}
+
+fn collection_frame_active(
+    value_id: &str,
+    consumer_id: &str,
+    elements_by_id: &HashMap<&str, &Value>,
+    admission: &RecordIterationAdmission<'_>,
+) -> bool {
+    let Some(owners) = admission.collection_owners.get(value_id) else {
+        return true;
+    };
+    let mut ancestors = HashSet::new();
+    let mut current = consumer_id;
+    while let Some(parent) = elements_by_id
+        .get(current)
+        .and_then(|element| element.get("parentGroupId"))
+        .and_then(Value::as_str)
+    {
+        if !ancestors.insert(parent) {
+            return false;
+        }
+        current = parent;
+    }
+    owners.iter().all(|owner| ancestors.contains(owner))
 }
 
 fn validate_typed_expression_runtime_targets(
@@ -777,9 +802,20 @@ fn validate_typed_expression_runtime_targets(
             }
             TypedScalarExpression::CollectionIndex {
                 index,
+                collection_value_id,
                 collection_selection,
                 ..
             } => {
+                let ids = collection_value_id
+                    .iter()
+                    .chain(collection_selection.iter().flat_map(|(_, ids)| ids));
+                if ids.into_iter().any(|id| {
+                    !collection_frame_active(id, consumer_id, elements_by_id, record_iteration)
+                }) {
+                    return Err(payload_error(
+                        "numeric binding typedExpression Record collection read has inactive owner",
+                    ));
+                }
                 if let Some((selector, _)) = collection_selection {
                     pending.push((selector, local_binding_ids.clone()));
                 }
@@ -899,8 +935,27 @@ fn validate_typed_expression_runtime_targets(
             | TypedScalarExpression::StringLiteral { .. }
             | TypedScalarExpression::BooleanLiteral { .. }
             | TypedScalarExpression::NoneLiteral { .. }
-            | TypedScalarExpression::ChoiceLiteral { .. }
-            | TypedScalarExpression::OptionalMember { .. } => {}
+            | TypedScalarExpression::ChoiceLiteral { .. } => {}
+            TypedScalarExpression::OptionalMember {
+                target:
+                    Some(super::scalars::ScalarExpressionResolvedOptionalMemberTarget::RecordField {
+                        collection_value_id,
+                        ..
+                    }),
+                ..
+            } => {
+                if !collection_frame_active(
+                    collection_value_id,
+                    consumer_id,
+                    elements_by_id,
+                    record_iteration,
+                ) {
+                    return Err(payload_error(
+                        "numeric binding typedExpression Record collection read has inactive owner",
+                    ));
+                }
+            }
+            TypedScalarExpression::OptionalMember { .. } => {}
         }
     }
     Ok(())
@@ -968,11 +1023,33 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
             }
         }
     }
+    let mut collection_owners: HashMap<&str, Vec<&str>> = HashMap::new();
+    if let Some(versions) = binding_versions {
+        let owners = versions
+            .for_group_owners_by_element_id
+            .iter()
+            .filter_map(|(id, owner)| owner.whole_record_alias.as_ref().map(|proof| (id, proof)))
+            .chain(versions.generic_whole_record_aliases.iter());
+        for (owner, proof) in owners {
+            if proof.consumer_value_ids.is_empty() {
+                continue;
+            }
+            for value in
+                std::iter::once(&proof.alias_value_id).chain(proof.consumer_value_ids.iter())
+            {
+                collection_owners
+                    .entry(value.as_str())
+                    .or_default()
+                    .push(owner.as_str());
+            }
+        }
+    }
     let record_iteration = RecordIterationAdmission {
         has_unowned_nested_loop: !record_iteration_fields.is_empty()
             && binding_versions
                 .is_some_and(|versions| has_unowned_nested_ordered_loop(elements_by_id, versions)),
         fields: record_iteration_fields,
+        collection_owners,
         versions: binding_versions,
     };
     let carry_reads = geometry_carry_reads(carry_read_payload)?;
@@ -2110,7 +2187,7 @@ mod tests {
             geometry_frame_map_sources: None,
             optional_geometry_iteration_sources: Default::default(),
             explicit_none_geometry_binders: std::collections::HashSet::new(),
-            geometry_match_scalar_bindings: HashMap::new(),
+            geometry_match_scalar_bindings: Default::default(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
@@ -2181,7 +2258,7 @@ mod tests {
             geometry_frame_map_sources: None,
             optional_geometry_iteration_sources: Default::default(),
             explicit_none_geometry_binders: std::collections::HashSet::new(),
-            geometry_match_scalar_bindings: HashMap::new(),
+            geometry_match_scalar_bindings: Default::default(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),

@@ -20,7 +20,7 @@ import {
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex
 } from "../dsl/sourceLexicalNamespaceIndex";
-import { parseRecordConstructorFields, readableRecordFields, resolveRecordMember } from "../dsl/recordSemanticAnalysis";
+import { inlineRecordCollectionMemberId, parseRecordConstructorFields, readableRecordFields, resolveRecordMember } from "../dsl/recordSemanticAnalysis";
 import type { DslDiagnosticPresentation, DslSpan } from "../dsl/dslTypes";
 import type {
   BindingCatalog,
@@ -35,6 +35,38 @@ import { parseScalarExpression } from "./expressionParser";
 import type { ScalarExpressionResolvedReference } from "./typedExpressionAst";
 import type { ScalarExpressionType } from "./types";
 import { dslRequiredValueTypeOf, isDslOptionalValueType, isDslRecordValueType, scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
+
+/** The ordered source witness for a nominal Record literal is shared by
+ * root and Module loops. Explicit none is not an unresolved Record and a
+ * named Record retains its own declaration rather than a synthetic slot. */
+export type RecordIterationLiteralMember =
+  | { kind: "none"; ordinal: number; statementId: string }
+  | { kind: "record"; ordinal: number; value: RecordValueSemantic; inline: boolean };
+
+export const recordIterationLiteralMembers = (
+  sourceStatementId: string,
+  literal: Extract<NonNullable<import("../dsl/geometryArraySemanticAnalysis").GenericArrayValueSemantic["value"]>, { kind: "literal" }>,
+  analysis: RecordSemanticAnalysis | null | undefined,
+  typeIdentity: RecordTypeIdentity,
+  optional: boolean
+): readonly RecordIterationLiteralMember[] | null => {
+  const members: RecordIterationLiteralMember[] = [];
+  for (const [ordinal, member] of literal.members.entries()) {
+    const slot = inlineRecordCollectionMemberId(sourceStatementId, 0, ordinal);
+    if (optional && member.target.kind === "scalarValue" &&
+        parseScalarExpression(member.sourceText, { start: 0, end: member.sourceText.length }).ast?.kind === "noneLiteral") {
+      members.push({ kind: "none", ordinal, statementId: slot });
+      continue;
+    }
+    if (member.target.kind !== "recordValue") return null;
+    const value = analysis?.valuesByStatementId.get(member.target.statementId);
+    if (!value || value.typeIdentity !== typeIdentity) return null;
+    const inline = value.inlineCollectionMember?.collectionStatementId === sourceStatementId;
+    if (inline && value.statementId !== slot) return null;
+    members.push({ kind: "record", ordinal, value, inline });
+  }
+  return members;
+};
 
 export type RecordScalarFieldInitializer = {
   bindingId: BindingId;
@@ -670,7 +702,7 @@ export const planRecordScalarLowering = ({
       : null;
     // Optional record members own lazy singleton descriptors. Seeding their
     // fields as root declarations evaluates unselected collection branches.
-    if (inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) continue;
+    if (value.inlineCollectionMember?.conditional || inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType)) continue;
     // A named array owns scalar catalog slot zero. An array-valued record
     // field has no such binding; its inline members start at the next real slot.
     if (inlineCollection && !seedOrderByStatement.has(value.statementIndex)) seedOrderByStatement.set(value.statementIndex, 1);
