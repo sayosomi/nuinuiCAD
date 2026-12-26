@@ -1,3 +1,4 @@
+import { recordFieldCollectionIdentityFor } from "./recordFieldCollectionIdentity";
 import { mapCollectionSelection, MAX_COLLECTION_SELECTION_CANDIDATES } from "./typedExpressionAst";
 import { projectGeometryCollectionAliases } from "../dsl/geometryCollectionAliasProjection";
 import { directScalarParameterForExport, moduleCollectionExportSourceValueIdFor } from "../dsl/moduleDirectParameterExport";
@@ -274,31 +275,6 @@ const recordFieldPathKey = (path: readonly RecordFieldIdentity[]) => JSON.string
   path.map((field) => [field.recordStatementId, field.fieldIndex])
 );
 
-const recordFieldCollectionIdentityFor = (encoded: unknown): {
-  collectionValueId: string;
-  fieldPath: readonly RecordFieldIdentity[];
-} | null => {
-  if (!Array.isArray(encoded) || typeof encoded[0] !== "string") return null;
-  if (
-    encoded.length === 3 &&
-    typeof encoded[1] === "string" &&
-    typeof encoded[2] === "number" &&
-    Number.isInteger(encoded[2])
-  ) {
-    return {
-      collectionValueId: encoded[0],
-      fieldPath: [{ recordStatementId: encoded[1], fieldIndex: encoded[2] }]
-    };
-  }
-  if (encoded.length !== 3 || encoded[1] !== "path" || !Array.isArray(encoded[2])) return null;
-  const fieldPath = encoded[2].flatMap((entry): RecordFieldIdentity[] => {
-    if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "number" || !Number.isInteger(entry[1])) return [];
-    return [{ recordStatementId: entry[0], fieldIndex: entry[1] }];
-  });
-  return fieldPath.length === encoded[2].length && fieldPath.length > 0
-    ? { collectionValueId: encoded[0], fieldPath }
-    : null;
-};
 
 
 type RuntimeEvent =
@@ -8451,7 +8427,7 @@ export const compileModuleScalarRuntime = ({
     const value = source ? lowerCollectionNode(source) : null;
     return value ? {
       kind: "collectionValue" as const,
-      collectionValueId: valueId,
+      collectionValueId: collectionValueIdFor(valueId,contextsByKey.get(pathKey(path))??null),
       // The source reference has already passed lexical order checking.
       // Collection selectors and selected members carry their own event order.
       targetSourceOrder: -1,
@@ -8513,11 +8489,12 @@ export const compileModuleScalarRuntime = ({
     }
     if (source.kind === "collectionValue") {
       const currentPath = source.currentPath ?? [];
+      const ownerPath=source.ownerPath??currentPath;
       const value = lowerCollectionNode(source.value);
       if (!value) return null;
       return {
         kind: "collectionValue",
-        collectionValueId: source.collectionValueId,
+        collectionValueId: collectionValueIdFor(source.collectionValueId,contextsByKey.get(pathKey(ownerPath))??null),
         targetSourceOrder: geometryCollectionInputOrder(value, currentPath, source.targetSourceOrder),
         value
       };

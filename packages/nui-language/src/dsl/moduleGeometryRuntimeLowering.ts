@@ -103,6 +103,7 @@ export type GeometryCollectionInputTargetSource = {
   targetSourceOrder: number;
   value: RuntimeGeometryCollectionNode;
   currentPath?: readonly string[];
+  ownerPath?:readonly string[];
 };
 
 export type RuntimeGeometryInputTarget = Exclude<GeometryInputTarget, { kind: "collectionIndex" | "collectionValue" | "forGroupOccurrence" }> | GeometryInputTargetSource | GeometryCollectionInputTargetSource | ForGroupOccurrenceInputTargetSource | GeometryValueMapPendingTarget;

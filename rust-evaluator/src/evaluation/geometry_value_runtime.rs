@@ -68,7 +68,7 @@ impl ScalarDocumentBindingResolver for EmptyBindingResolver {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum GeometryValuePoint {
     Coordinate {
@@ -78,7 +78,7 @@ pub(crate) enum GeometryValuePoint {
     Target(GeometryValueProgramTarget),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryValueProgramTarget {
     Resolved(Box<super::scalars::ScalarExpressionResolvedGeometryTarget>),
     CollectionIndex {
@@ -101,13 +101,13 @@ impl GeometryValueProgramTarget {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryValuePlacement {
     Distance(Box<TypedScalarExpression>),
     Ratio(Box<TypedScalarExpression>),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct GeometryValueBezierIntermediate {
     pub(crate) point: Box<GeometryValuePoint>,
     pub(crate) angle_deg: Box<TypedScalarExpression>,
@@ -115,7 +115,7 @@ pub(crate) struct GeometryValueBezierIntermediate {
     pub(crate) outgoing_length: Box<TypedScalarExpression>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct GeometryValueMatchArm {
     pub(crate) label: String,
     pub(crate) binder_id: Option<String>,
@@ -123,14 +123,14 @@ pub(crate) struct GeometryValueMatchArm {
     pub(crate) expression: Box<GeometryValueConstruction>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryValueExtractBound {
     Start,
     End,
     Point(GeometryValuePoint),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryValueConstruction {
     None,
     Reference {

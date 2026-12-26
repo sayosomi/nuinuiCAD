@@ -114,6 +114,26 @@ describe("#3160 geometry collection lexical match frame",()=>{
   }
  });
 
+ for(const sameLength of [false,true])it(`Rust rejects geometry and scalar arm substitution (same length=${sameLength})`,async()=>{
+  const f=fixtureFromSource(source("Root",["const K:number?=1",`const L:point[]=match K {none=>${sameLength?"[(5,2)]":"[(5,2),(8,3)]"} some N=>[(N+3,2)]}`,"point Marker=coordinate(x:L[0]#x,y:L.length)"]),true,true),opts=optionsFor(f);
+  const nodes=opts.geometryCollectionNodesByValueId!,entry=[...nodes].find(([,node])=>node.kind==="match");
+  if(!entry||entry[1].kind!=="match")throw Error("missing match");
+  const [id,match]=entry;
+  const none=match.arms.find(arm=>arm.label==="none")!,some=match.arms.find(arm=>arm.label==="some")!;
+  expect((await rust.evaluate(f.elements,opts)).computedGeometry.find(g=>g.kind==="point"&&g.name==="Marker")).toMatchObject({x:4,y:1});
+  const changedNodes=new Map(nodes);
+  changedNodes.set(id,{...match,arms:match.arms.map(arm=>arm===some?{...arm,value:none.value}:arm)});
+  await expect(rust.evaluate(f.elements,{...opts,geometryCollectionNodesByValueId:changedNodes})).rejects.toThrow(/leaf members disagree/);
+  const graph=opts.scalarProgram!,row=graph.collectionValues!.find(value=>value.valueId===id);
+  if(row?.kind!=="match")throw Error("missing scalar authority");
+  const swapped=graph.collectionValues!.map(value=>value===row?{...row,arms:row.arms.map(arm=>({...arm,valueId:row.arms.find(candidate=>candidate.label!==arm.label)!.valueId}))}:value);
+  await expect(rust.evaluate(f.elements,{...opts,scalarProgram:{...graph,collectionValues:swapped}})).rejects.toThrow(/arm identity disagrees/);
+  const removed=graph.collectionValues!.map(value=>{
+    if(value.kind!=="literal"||!row.arms.some(arm=>arm.valueId===value.valueId))return value;
+    const copy={...value};delete copy.geometryLeafTargets;return copy;
+  });
+  await expect(rust.evaluate(f.elements,{...opts,scalarProgram:{...graph,collectionValues:removed}})).rejects.toThrow(/lacks its compiled member authority/);
+ });
  it("Rust rejects malformed collection match binder metadata",async()=>{
   const f=fixtureFromSource(source("Root",["const K:number?=1","const L:point[]=match K {none=>[(5,2)] some N=>[(N+3,2)]}","point Marker=coordinate(x:L[0]#x,y:2)"]),true,true),opts=optionsFor(f);
   const nodes=opts.geometryCollectionNodesByValueId!;

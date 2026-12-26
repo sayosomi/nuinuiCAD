@@ -29,7 +29,17 @@ pub(crate) fn validate_geometry_collection_match_authority(
         ValidatedImmutableGeometryCarryTargetPlan, ValidatedImmutableGeometryCollectionSource,
         ValidatedScalarProgramCollectionValue,
     };
-    type Projection<'a> = HashMap<&'a str, &'a ValidatedScalarProgramCollectionValue>;
+    struct Projection<'a> {
+        values: HashMap<&'a str, &'a ValidatedScalarProgramCollectionValue>,
+        leaves: HashMap<&'a str, &'a [GeometryInputTarget]>,
+        field_views: HashMap<&'a str, &'a GeometryInputCollectionNode>,
+    }
+    impl<'a> std::ops::Deref for Projection<'a> {
+        type Target = HashMap<&'a str, &'a ValidatedScalarProgramCollectionValue>;
+        fn deref(&self) -> &Self::Target {
+            &self.values
+        }
+    }
     fn visit_program_target(
         target: &ProgramTarget,
         projection: &Projection<'_>,
@@ -231,7 +241,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
         };
         format!("{owner}{suffix}")
     }
-    fn projection_edge<'a>(value: &'a ValidatedScalarProgramCollectionValue) -> Option<&'a str> {
+    fn projection_edge(value: &ValidatedScalarProgramCollectionValue) -> Option<&str> {
         match value {
             ValidatedScalarProgramCollectionValue::Alias(next) => Some(next),
             ValidatedScalarProgramCollectionValue::RecordField {
@@ -244,6 +254,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
         source: &super::types::GeometryInputCollectionSource,
         map_id: &str,
         projection: &Projection<'_>,
+        require_leaf_authority: bool,
     ) -> Result<(), EvaluationCommandError> {
         use super::types::GeometryInputCollectionSource as Source;
         let Some(ValidatedScalarProgramCollectionValue::GeometryMapCardinality(expected_source)) =
@@ -254,7 +265,9 @@ pub(crate) fn validate_geometry_collection_match_authority(
             )));
         };
         match source {
-            Source::Node(node) => verify_owner(node, expected_source, projection),
+            Source::Node(node) => {
+                verify_owner_at(node, expected_source, projection, require_leaf_authority)
+            }
             Source::Value(id) | Source::Scalar { value_id: id, .. } => {
                 if id != expected_source {
                     return Err(invalid(
@@ -273,6 +286,14 @@ pub(crate) fn validate_geometry_collection_match_authority(
         value_id: &str,
         projection: &Projection<'_>,
     ) -> Result<(), EvaluationCommandError> {
+        verify_owner_at(node, value_id, projection, false)
+    }
+    fn verify_owner_at(
+        node: &GeometryInputCollectionNode,
+        value_id: &str,
+        projection: &Projection<'_>,
+        require_leaf_authority: bool,
+    ) -> Result<(), EvaluationCommandError> {
         let map_id = match node {
             GeometryInputCollectionNode::GeometryValueMap {
                 source_statement_id,
@@ -284,9 +305,22 @@ pub(crate) fn validate_geometry_collection_match_authority(
         let mut id = value_id;
         let mut seen = HashSet::new();
         loop {
+            if let Some(expected) = projection.field_views.get(id) {
+                if *expected != node {
+                    return Err(invalid(
+                        "geometry record field view disagrees with authored projection",
+                    ));
+                }
+                return Ok(());
+            }
+            if id.starts_with("record-field-collection:") {
+                return Err(invalid(
+                    "geometry record field view lacks authored projection",
+                ));
+            }
             if let GeometryInputCollectionNode::GeometryValueMap { source, .. } = node {
                 if map_id.as_deref() == Some(id) {
-                    return verify_map_source(source, id, projection);
+                    return verify_map_source(source, id, projection, require_leaf_authority);
                 }
             }
             let Some(next) = projection.get(id).copied().and_then(projection_edge) else {
@@ -325,7 +359,10 @@ pub(crate) fn validate_geometry_collection_match_authority(
                         .ok_or_else(|| {
                             invalid("geometry collection match arm is not in scalar authority")
                         })?;
-                    verify_owner(child, &arm.value_id, projection)?;
+                    if arm.value_id != format!("{id}:arm:{label}") {
+                        return Err(invalid("geometry collection match arm identity disagrees with collection owner"));
+                    }
+                    verify_owner_at(child, &arm.value_id, projection, true)?;
                 }
             }
             (
@@ -347,8 +384,18 @@ pub(crate) fn validate_geometry_collection_match_authority(
                         "geometry collection if condition disagrees with collection owner",
                     ));
                 }
-                verify_owner(then_branch, then_value_id, projection)?;
-                verify_owner(else_branch, else_value_id, projection)?;
+                verify_owner_at(
+                    then_branch,
+                    then_value_id,
+                    projection,
+                    require_leaf_authority,
+                )?;
+                verify_owner_at(
+                    else_branch,
+                    else_value_id,
+                    projection,
+                    require_leaf_authority,
+                )?;
             }
             (
                 GeometryInputCollectionNode::Coalesce {
@@ -360,8 +407,90 @@ pub(crate) fn validate_geometry_collection_match_authority(
                     right_value_id,
                 }),
             ) => {
-                verify_owner(left_branch, left_value_id, projection)?;
-                verify_owner(right_branch, right_value_id, projection)?;
+                verify_owner_at(
+                    left_branch,
+                    left_value_id,
+                    projection,
+                    require_leaf_authority,
+                )?;
+                verify_owner_at(
+                    right_branch,
+                    right_value_id,
+                    projection,
+                    require_leaf_authority,
+                )?;
+            }
+            (
+                GeometryInputCollectionNode::Leaf { targets },
+                Some(ValidatedScalarProgramCollectionValue::GeometryMapCardinality(source)),
+            ) => {
+                let expected = projection.leaves.get(id).ok_or_else(|| {
+                    invalid("geometry collection mapped leaf lacks its compiled member authority")
+                })?;
+                if *expected!=targets.as_slice()||!targets.iter().enumerate().all(|(index,target)|matches!(target,GeometryInputTarget::GeometryValueMap{occurrence,..}if occurrence.mapped_member_index==Some(index)&&map_projection_id(&occurrence.source_statement_id,&occurrence.instance_path)==id)){
+                    return Err(invalid("geometry collection mapped leaf disagrees with collection owner"));
+                }
+                // A materialized map has a statically sized source. Resolve
+                // its scalar alias chain without reinterpreting the geometry.
+                let mut source = source.as_str();
+                let mut seen = HashSet::new();
+                while let Some(next) = projection.get(source).copied().and_then(|value| match value
+                {
+                    ValidatedScalarProgramCollectionValue::GeometryMapCardinality(next) => {
+                        Some(next.as_str())
+                    }
+                    other => projection_edge(other),
+                }) {
+                    if !seen.insert(source) {
+                        return Err(invalid(
+                            "geometry collection mapped leaf authority alias cycle",
+                        ));
+                    }
+                    source = next;
+                }
+                if let Some(ValidatedScalarProgramCollectionValue::Literal(members)) =
+                    projection.get(source).copied()
+                {
+                    if members.len() != targets.len() {
+                        return Err(invalid("geometry collection mapped leaf cardinality disagrees with collection owner"));
+                    }
+                }
+            }
+            (
+                GeometryInputCollectionNode::Leaf { targets },
+                Some(ValidatedScalarProgramCollectionValue::Literal(members)),
+            ) => {
+                if targets.len() != members.len()
+                    || projection
+                        .leaves
+                        .get(id)
+                        .is_some_and(|expected| *expected != targets.as_slice())
+                {
+                    return Err(invalid(
+                        "geometry collection leaf members disagree with collection owner",
+                    ));
+                }
+                if require_leaf_authority && !projection.leaves.contains_key(id) {
+                    return Err(invalid(
+                        "geometry collection match leaf lacks its compiled member authority",
+                    ));
+                }
+            }
+            (
+                GeometryInputCollectionNode::None,
+                Some(ValidatedScalarProgramCollectionValue::None),
+            ) => {}
+            (
+                GeometryInputCollectionNode::Leaf { .. },
+                Some(ValidatedScalarProgramCollectionValue::None),
+            )
+            | (
+                GeometryInputCollectionNode::None,
+                Some(ValidatedScalarProgramCollectionValue::Literal(_)),
+            ) => {
+                return Err(invalid(
+                    "geometry collection leaf kind disagrees with collection owner",
+                ));
             }
             (
                 GeometryInputCollectionNode::Match { .. }
@@ -382,6 +511,13 @@ pub(crate) fn validate_geometry_collection_match_authority(
                     "geometry collection matchValueId disagrees with collection owner kind",
                 ))
             }
+            (GeometryInputCollectionNode::Leaf { .. } | GeometryInputCollectionNode::None, _)
+                if require_leaf_authority =>
+            {
+                return Err(invalid(
+                    "geometry collection match leaf lacks its compiled member authority",
+                ))
+            }
             _ => {}
         }
         Ok(())
@@ -396,7 +532,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
     }
     fn visit(
         node: &GeometryInputCollectionNode,
-        projection: &HashMap<&str, &ValidatedScalarProgramCollectionValue>,
+        projection: &Projection<'_>,
     ) -> Result<(), EvaluationCommandError> {
         match node {
             GeometryInputCollectionNode::Match {
@@ -424,6 +560,9 @@ pub(crate) fn validate_geometry_collection_match_authority(
                         .iter()
                         .zip(projected)
                         .any(|((label, _), arm)| label != &arm.label)
+                    || projected
+                        .iter()
+                        .any(|arm| arm.value_id != format!("{match_value_id}:arm:{}", arm.label))
                     || scrutinee.as_ref() != scalar_scrutinee.as_ref()
                 {
                     return Err(invalid("geometry collection match binderId disagrees with scalar projection authority"));
@@ -458,7 +597,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
                 // has no outer collection target. Recover the same authored
                 // map cardinality edge rather than trusting its inner owner.
                 let map_id = map_projection_id(source_statement_id, instance_path);
-                verify_map_source(source, &map_id, projection)?;
+                verify_map_source(source, &map_id, projection, false)?;
                 if let super::types::GeometryInputCollectionSource::Node(source) = source {
                     visit(source, projection)?;
                 }
@@ -475,7 +614,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
     }
     fn visit_target(
         target: &GeometryInputTarget,
-        projection: &HashMap<&str, &ValidatedScalarProgramCollectionValue>,
+        projection: &Projection<'_>,
     ) -> Result<(), EvaluationCommandError> {
         match target {
             GeometryInputTarget::CollectionValue {
@@ -506,10 +645,30 @@ pub(crate) fn validate_geometry_collection_match_authority(
         }
         Ok(())
     }
-    let projection = scalar_collections
-        .iter()
-        .map(|collection| (collection.value_id.as_str(), &collection.value))
-        .collect::<HashMap<_, _>>();
+    let projection = Projection {
+        values: scalar_collections
+            .iter()
+            .map(|collection| (collection.value_id.as_str(), &collection.value))
+            .collect(),
+        field_views: scalar_collections
+            .iter()
+            .flat_map(|collection| {
+                collection
+                    .geometry_field_views
+                    .iter()
+                    .map(|(id, node)| (id.as_str(), node))
+            })
+            .collect(),
+        leaves: scalar_collections
+            .iter()
+            .filter_map(|collection| {
+                collection
+                    .geometry_leaf_targets
+                    .as_deref()
+                    .map(|targets| (collection.value_id.as_str(), targets))
+            })
+            .collect(),
+    };
     for (value_id, node) in nodes {
         visit_owned(node, value_id, &projection)?;
     }
@@ -565,7 +724,7 @@ pub(crate) fn validate_geometry_collection_match_authority(
                             ValidatedScalarProgramCollectionValue::Literal(members),
                         ) if matches!(node.as_ref(), GeometryInputCollectionNode::Leaf { targets } if targets.len() == members.len()) =>
                         {
-                            visit(node, &projection)?;
+                            visit_owned(node, &authority_id, &projection)?;
                         }
                         (
                             ValidatedImmutableGeometryCollectionSource::Node(node),

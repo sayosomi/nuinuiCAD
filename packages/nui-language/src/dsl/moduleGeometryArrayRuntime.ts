@@ -123,6 +123,7 @@ type RuntimeResult = {
   value: RuntimeArrayValue | null;
   actualType: GeometryArrayType | null;
   valueId?: string;
+  ownerPath?:readonly string[];
   sourceOrder?: number;
 };
 
@@ -448,6 +449,7 @@ export const buildModuleGeometryArrayRuntime = ({
       value: lowerSemantic(entry.exported, entry.childPath, visited),
       actualType: entry.exported.type,
       valueId: entry.exported.statementId,
+      ownerPath:entry.childPath,
       sourceOrder: entry.exported.statementIndex
     };
   };
@@ -1185,6 +1187,8 @@ export const buildModuleGeometryArrayRuntime = ({
             return {
               value: lowerParameter(currentPath, definitionId, parameterIndex, visited),
               actualType: parameterType,
+              valueId:`${definitionId}:parameter:${parameterIndex}`,
+              ownerPath:currentPath,
               sourceOrder: ownerIndex
             };
           }
@@ -1200,6 +1204,7 @@ export const buildModuleGeometryArrayRuntime = ({
             value: lowerSemantic(semantic, currentPath, visited),
             actualType: semantic.type,
             valueId: semantic.statementId,
+            ownerPath:semantic.ownerModuleDefinitionStatementIndex===null?[]:currentPath,
             sourceOrder: semantic.statementIndex
           }
         : { value: null, actualType: null };
@@ -1240,6 +1245,7 @@ export const buildModuleGeometryArrayRuntime = ({
       collectionValueId: resolved.valueId ?? token.trim(),
       targetSourceOrder: resolved.sourceOrder ?? statementIndex,
       value: resolved.value.collection,
+      ownerPath:resolved.ownerPath,
       currentPath
     };
   };
@@ -1256,6 +1262,7 @@ export const buildModuleGeometryArrayRuntime = ({
         collectionValueId: resolved.valueId ?? token.trim(),
         targetSourceOrder: resolved.sourceOrder ?? statementIndex,
         value: { kind: "leaf", aliases },
+        ownerPath:resolved.ownerPath,
         currentPath
       } satisfies GeometryCollectionInputTargetSource;
     }

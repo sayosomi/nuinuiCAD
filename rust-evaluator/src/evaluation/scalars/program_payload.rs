@@ -25,6 +25,9 @@ pub(crate) struct ValidatedScalarProgram {
 pub(crate) struct ValidatedScalarProgramCollection {
     pub(crate) value_id: String,
     pub(crate) value: ValidatedScalarProgramCollectionValue,
+    pub(crate) geometry_field_views:
+        Vec<(String, super::super::types::GeometryInputCollectionNode)>,
+    pub(crate) geometry_leaf_targets: Option<Vec<super::super::types::GeometryInputTarget>>,
 }
 
 #[derive(Debug)]
@@ -168,6 +171,15 @@ pub(crate) fn decode_collection_values(
     let mut decoded = Vec::with_capacity(values.len());
     for entry in values {
         let entry = as_object(entry, "scalar program collection value")?;
+        let mut plain_entry;
+        let raw_field_views = entry.get("geometryFieldViews");
+        let entry = if raw_field_views.is_some() {
+            plain_entry = entry.clone();
+            plain_entry.remove("geometryFieldViews");
+            &plain_entry
+        } else {
+            entry
+        };
         reject_unexpected_fields(
             entry,
             &[
@@ -179,6 +191,7 @@ pub(crate) fn decode_collection_values(
                 "members",
                 "targetValueId",
                 "geometryMapCardinality",
+                "geometryLeafTargets",
                 "sourceValueId",
                 "sourceElementType",
                 "resultElementType",
@@ -227,7 +240,13 @@ pub(crate) fn decode_collection_values(
             "alias" => {
                 reject_unexpected_fields(
                     entry,
-                    &["valueId", "kind", "targetValueId", "geometryMapCardinality"],
+                    &[
+                        "valueId",
+                        "kind",
+                        "targetValueId",
+                        "geometryMapCardinality",
+                        "geometryLeafTargets",
+                    ],
                     "scalar program collection alias",
                 )?;
                 let target = non_empty_string(
@@ -309,7 +328,7 @@ pub(crate) fn decode_collection_values(
             "literal" => {
                 reject_unexpected_fields(
                     entry,
-                    &["valueId", "kind", "members"],
+                    &["valueId", "kind", "members", "geometryLeafTargets"],
                     "scalar program collection literal",
                 )?;
                 let members = require_field(entry, "members", "scalar program collection literal")?
@@ -736,9 +755,91 @@ pub(crate) fn decode_collection_values(
                 ))
             }
         };
+        let geometry_leaf_targets = entry
+            .get("geometryLeafTargets")
+            .map(|raw| {
+                let invalid = || {
+                    issue(
+                        Code::InvalidFieldType,
+                        "geometry leaf cardinality authority must match its authored literal",
+                    )
+                };
+                let count=match &decoded_value{
+                    ValidatedScalarProgramCollectionValue::Literal(members)=>{
+                        if !members.iter().enumerate().all(|(ordinal,member)|matches!(member,ValidatedScalarProgramCollectionMember::Literal{r#type:ScalarType::Number,value:super::types::ScalarValue::Number(value)} if *value==ordinal as f64)){return Err(invalid());}
+                        Some(members.len())
+                    }
+                    ValidatedScalarProgramCollectionValue::GeometryMapCardinality(_)=>None,
+                    _=>return Err(invalid()),
+                };
+                let targets=raw.as_array().filter(|targets|count.map_or(true,|count|targets.len()==count)).ok_or_else(invalid)?;
+                targets
+                    .iter()
+                    .map(|target| {
+                        super::super::line_geometry_input::decode_target(
+                            target,
+                            "geometry leaf authority",
+                        )
+                        .map_err(|_| invalid())
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        let mut geometry_field_views = Vec::new();
+        if let Some(raw) = raw_field_views {
+            let invalid = || {
+                issue(
+                    Code::InvalidFieldType,
+                    "geometry record field view must identify its authored record owner",
+                )
+            };
+            let mut view_ids = HashSet::new();
+            for view in raw.as_array().ok_or_else(invalid)? {
+                let view = view.as_object().ok_or_else(invalid)?;
+                if view.len() != 2 {
+                    return Err(invalid());
+                }
+                let id = view
+                    .get("valueId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(invalid)?;
+                let encoded = id
+                    .strip_prefix("record-field-collection:")
+                    .ok_or_else(invalid)?;
+                let decoded_id: Value = serde_json::from_str(encoded).map_err(|_| invalid())?;
+                let parts = decoded_id
+                    .as_array()
+                    .filter(|parts| parts.len() == 3)
+                    .ok_or_else(invalid)?;
+                let valid_field = |parts: &[Value]| {
+                    parts.len() == 2 && parts[0].as_str().is_some() && parts[1].as_u64().is_some()
+                };
+                if parts[0].as_str() != Some(value_id.as_str())
+                    || !view_ids.insert(id)
+                    || !(valid_field(&parts[1..])
+                        || (parts[1].as_str() == Some("path")
+                            && parts[2].as_array().is_some_and(|path| {
+                                !path.is_empty()
+                                    && path.iter().all(|field| {
+                                        field.as_array().is_some_and(|field| valid_field(field))
+                                    })
+                            })))
+                {
+                    return Err(invalid());
+                }
+                let node = super::super::line_geometry_input::decode_collection_node(
+                    view.get("node").ok_or_else(invalid)?,
+                    "geometry record field view",
+                )
+                .map_err(|_| invalid())?;
+                geometry_field_views.push((id.to_owned(), node));
+            }
+        }
         decoded.push(ValidatedScalarProgramCollection {
             value_id,
             value: decoded_value,
+            geometry_leaf_targets,
+            geometry_field_views,
         });
     }
     Ok(decoded)

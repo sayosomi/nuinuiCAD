@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::scalars::TypedScalarExpression;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryInputCollectionNode {
     None,
     Leaf {
@@ -52,7 +52,7 @@ pub(crate) enum GeometryInputCollectionNode {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryInputCollectionSource {
     Scalar {
         value_id: String,
@@ -75,7 +75,7 @@ pub(crate) struct GeometryValueOccurrence {
     pub(crate) runtime_generation: Option<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum GeometryInputTarget {
     CapturedUnavailable {
         geometry_type: String,

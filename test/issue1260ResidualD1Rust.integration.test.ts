@@ -262,6 +262,28 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1260_IDS
       expect(JSON.parse(String(writes!.mock.calls.at(-1)![0])).input).toEqual(JSON.parse(JSON.stringify(prepared.input)));
       check("Rust", () => assertPayload(production!));
       if (c.historical) check("TS/Rust parity", () => expect(normalizeParityPayload(production)).toEqual(normalizeParityPayload(reference)));
+      if (c.id === "A-min-optional-forward" && mode === "verify") {
+        // The field's geometry projection is not the Record's scalar
+        // cardinality. Check the authored view independently, including
+        // inline operands that are absent from the top-level geometry map.
+        const original = structuredClone(prepared.input);
+        const collectionValues = original.bindingVersions?.collectionValues ?? original.scalarProgram?.collectionValues;
+        const fieldOwner = collectionValues?.find(row => row.geometryFieldViews?.some(view => view.node.kind === "match"));
+        expect(fieldOwner).toBeDefined();
+        if (!fieldOwner) throw Error("missing Record field view");
+        const removed = structuredClone(original);
+        const removedRows = removed.bindingVersions?.collectionValues ?? removed.scalarProgram?.collectionValues;
+        const removedOwner = removedRows?.find(row => row.valueId === fieldOwner.valueId);
+        if (!removedOwner) throw Error("missing Record field owner");
+        delete removedOwner.geometryFieldViews;
+        await expect(rust!.request(removed)).rejects.toThrow(/geometry record field view lacks authored projection/);
+        const altered = structuredClone(original);
+        const alteredRows = altered.bindingVersions?.collectionValues ?? altered.scalarProgram?.collectionValues;
+        const alteredOwner = alteredRows?.find(row => row.valueId === fieldOwner.valueId);
+        if (!alteredOwner?.geometryFieldViews) throw Error("missing Record field projection");
+        alteredOwner.geometryFieldViews = alteredOwner.geometryFieldViews.map(view => ({...view,node:{kind:"none" as const}}));
+        await expect(rust!.request(altered)).rejects.toThrow(/geometry record field view disagrees/);
+      }
     } catch (e) { failures.push(`Rust request: ${String(e)}`); }
     finally { clearTimeout(timer); }
   } else failures.push("normal Rust eligibility false");
