@@ -106,3 +106,26 @@ it("#2989 selects the exact inner call without pretending unknown or non-call op
     expect(signature?.activeParameter,statement).toBe(active);
   }
 });
+
+it("#2989 used and mutually exclusive arguments never change the canonical full signature",()=>{
+  const exclusives:Record<string,readonly (readonly string[])[]>={
+    "point:between":[["distance","ratio"]],"point:onLine":[["distance","ratio"]],
+    "point:tangentOffset":[["angle","curveSide"]]
+  };
+  for(const [key,row] of Object.entries(roster)){
+    if(!row.source)continue;
+    for(const arg of row.signature){
+      const statement=row.source+arg+": 1, ";
+      const {source,completion,signature}=query(statement);
+      const excluded=new Set([arg,...(exclusives[key]??[]).filter(group=>group.includes(arg)).flat()]);
+      expect(argumentsOf(completion).map(candidate=>candidate.label),key+":"+arg).toEqual(row.signature.filter(name=>!excluded.has(name)));
+      expect(signature?.signatures[0]?.parameters.map(parameter=>parameter.name),key+":"+arg).toEqual(row.signature);
+      expect(signature?.activeParameter,key+":"+arg).toBeUndefined();
+      for(const candidate of argumentsOf(completion)){
+        const range=completion!.replacementRange;
+        const edit=dslCompletionInsertionTextFor(candidate,completion!.category,range,source.normalizedSource);
+        expect(source.normalizedSource.slice(0,range.from)+edit+source.normalizedSource.slice(range.to)).toBe(source.normalizedSource+candidate.label+": ");
+      }
+    }
+  }
+});

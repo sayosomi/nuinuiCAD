@@ -1,9 +1,5 @@
 import { dslValueTypeName } from "./dslValueTypes";
 import {
-  dslCallCompletionContextAt,
-  type DslCallCompletionContext
-} from "./dslCallCompletionContext";
-import {
   dslCallAuthoringContextAt,
   type DslCallAuthoringContext
 } from "./dslCallAuthoringContext";
@@ -267,19 +263,14 @@ const builtinSignaturesFor = (definition: BuiltinFunctionDefinition): readonly D
     documentation: { key: `signatureHelp.builtin.${definition.name}` }
   }));
 
-const constructionContext = (authoring: DslCallAuthoringContext): DslCallCompletionContext & { kind: "argument" } | null => {
-  const context = dslCallCompletionContextAt(authoring.logicalText, authoring.callee.logicalOpenParen + 1);
-  return context?.kind === "argument" ? context : null;
-};
-
 const constructionSignatureFor = (
   authoring: DslCallAuthoringContext, namespaceTransition?: true
 ): DslSignatureHelpSignature | null => {
-  const context = constructionContext(authoring);
-  if (!context) return null;
-  const specs = userFacingConstructionArgumentSpecs(context.spec, namespaceTransition);
-  const metadata = dslCompletionMetadataForType(context.spec.elementType);
-  const constructionName = context.spec.construction || context.spec.category;
+  const spec = authoring.constructionSpec;
+  if (authoring.kind!=="construction"||!spec) return null;
+  const specs = userFacingConstructionArgumentSpecs(spec, namespaceTransition);
+  const metadata = dslCompletionMetadataForType(spec.elementType);
+  const constructionName = spec.construction || spec.category;
   const parameters = specs.map((arg) => {
     const parameterKey = arg.parameterKey ?? arg.arg;
     const metadataParameter = metadata.parameters.find((candidate) =>
@@ -290,28 +281,28 @@ const constructionSignatureFor = (
     return metadataParameter
       ? parameterMetadataFor(
           metadataParameter.definition,
-          context.spec.elementType,
-          `construction:${context.spec.category}:${context.spec.construction}:${arg.arg}`,
+          spec.elementType,
+          `construction:${spec.category}:${spec.construction}:${arg.arg}`,
           arg.arg,
           !arg.required,
           Boolean(arg.positional),
           constructionParameterDocumentationKeyFor(
-            context.spec.category,
-            context.spec.construction,
+            spec.category,
+            spec.construction,
             arg.arg,
             metadataParameter.definition
           )
         )
       : {
-          identity: `construction:${context.spec.category}:${context.spec.construction}:${arg.arg}`,
+          identity: `construction:${spec.category}:${spec.construction}:${arg.arg}`,
           name: arg.arg,
           ...(arg.special === "points" ? { type: "point[]" } : {}),
           optional: !arg.required,
           positional: Boolean(arg.positional),
           documentation: {
             key: constructionParameterDocumentationKeyFor(
-              context.spec.category,
-              context.spec.construction,
+              spec.category,
+              spec.construction,
               arg.arg,
               undefined
             )
@@ -319,11 +310,11 @@ const constructionSignatureFor = (
         };
   });
   return {
-    identity: `construction:${context.spec.category}:${context.spec.construction}`,
+    identity: `construction:${spec.category}:${spec.construction}`,
     name: authoring.callee.name,
     callingStyle: "construction",
     parameters,
-    documentation: { key: `signatureHelp.construction.${context.spec.category}.${constructionName}` }
+    documentation: { key: `signatureHelp.construction.${spec.category}.${constructionName}` }
   };
 };
 

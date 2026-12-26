@@ -24,6 +24,13 @@ const categories = new Set<DslConstructionCategory>([
   "point", "line", "path", "curve", "arc", "text", "image", "if", "for"
 ]);
 const containerCategories = new Set<DslConstructionCategory>(["if", "for"]);
+// The modern range call has no positional variable argument: the binder is
+// owned by the enclosing for ... in syntax. Both authoring queries borrow
+// this one stable projection of the canonical registry definition.
+const rangeContainerSpec = (() => {
+  const spec=constructionFor("for","");
+  return spec&&{...spec,args:spec.args.filter(arg=>!arg.positional)};
+})();
 
 const isEscaped = (source: string, index: number) => {
   let count = 0;
@@ -285,7 +292,7 @@ export const dslCallCompletionContextAt = (source: string, pos: number): DslCall
     const close = matchingParen(source, open);
     const baseSpec = constructionFor(category, "");
     const spec = category === "for" && /^for\s+[^\s]+\s+in\s+range\s*\(/.test(source)
-      ? baseSpec && { ...baseSpec, args: baseSpec.args.filter((arg) => !arg.positional) }
+      ? rangeContainerSpec
       : baseSpec;
     return spec ? argumentContextAt(source, pos, spec, open, close >= 0 ? close : source.length) : null;
   }
