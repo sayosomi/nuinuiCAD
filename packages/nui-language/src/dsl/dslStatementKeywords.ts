@@ -146,7 +146,7 @@ const outerLiteralClosesOnLine = (fragment: string, outerQuote: string): boolean
   const first = firstOuterQuoteOnLine(fragment, outerQuote);
   if (first < 0) return false;
   const tail=fragment.slice(first + 1).trimStart();
-  if (/^[,)]/.test(tail)) return true;
+  if (/^[,+)]/.test(tail)) return true;
   // An opening quote at the end of a recognizable declaration line is
   // not proof that a preceding malformed template owns that declaration.
   return !tail && !independentTemplateRecoveryHeader(fragment.slice(0,first),()=>false);
