@@ -1,3 +1,4 @@
+import { isInlineGeometryOperand } from "./moduleSemanticTypes";
 import { directParameterForExport } from "./moduleDirectParameterExport";
 import { isModuleNumericConstructionInputSlotId } from "./dslConstructionInputMetadata";
 import { addModuleGeometryValueExpressionOccurrences } from "./moduleGeometryValueReferenceTraversal";
@@ -511,7 +512,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     // An inline point expression can materialize a private geometry value,
     // which does not introduce an authored declaration. Its operand sites
     // are indexed separately by the canonical geometry-value traversal.
-    if (target?.kind === "geometryValue" && analysis.geometryValuesByStatementId.get(target.statementId)?.inlinePointOffset) return;
+    if (target?.kind === "geometryValue" && isInlineGeometryOperand(analysis.geometryValuesByStatementId.get(target.statementId))) return;
     if (target?.kind === "recordCollectionIndex") {
       addSourceTarget(statementIndex, target.collectionTarget, target.nameSpan);
       return;
@@ -627,7 +628,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     // the same reference traversal used for root geometry values; publish
     // only the original real source targets, never the synthetic node ID.
     for(const value of definition.localGeometryValues){
-      if(!value.inlinePointOffset||!value.construction)continue;
+      if(!isInlineGeometryOperand(value)||!value.construction)continue;
       const index=value.statementIndex;
       addModuleGeometryValueExpressionOccurrences(
         {kind:"construction",span:value.construction.span,construction:value.construction},

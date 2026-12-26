@@ -5,6 +5,7 @@ import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { parseDslAuthoredGeometryOperandReference, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
+import { geometryArrayCoordinateSource } from "./geometryArrayCoordinate";
 import type { SourceLexicalLookupWithExternal } from "./sourceLexicalNamespaceIndex";
 import { geometryArrayTypeOfModuleParameter } from "./geometryArraySourceAnnotations";
 import { parseGeometryArrayExpression, type GeometryArrayExpression, type GeometryArrayLiteralMember } from "./geometryArrayExpression";
@@ -51,7 +52,7 @@ export type GeometryArraySourceTarget =
   | { kind: "geometryValue"; statementId: string; statementIndex: number; interfaceType: ModuleGeometryInterfaceType; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "moduleParameter"; definitionStatementId: string; parameterIndex: number; interfaceType: ModuleGeometryInterfaceType; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "deferredModuleExport"; instanceStatementId: string; instanceStatementIndex: number; instanceName: string; exportName: string; interfaceType: ModuleGeometryInterfaceType; pointKey?: string; stagePath?: readonly string[]; referenceSpan: DslSpan; instanceSpan: DslSpan; memberSpan: DslSpan }
-  | { kind: "coordinate"; source: string };
+  | { kind: "coordinate"; source: string; operandValueId?: string };
 
 export type GenericArraySourceTarget =
   | GeometryArraySourceTarget
@@ -652,7 +653,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
               }
             };
           }
-          return { kind: "resolved", value: { interfaceType: "point", target: { kind: "coordinate", source: coordinate } } };
+          return { kind: "resolved", value: { interfaceType: "point", target: geometryArrayCoordinateSource(coordinate, statementId, member.span.start)! } };
         }
 
         const authoredReference = input.stagedAuthoredEndpoint
@@ -1388,7 +1389,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       // Preserve its cardinality without erasing neighboring reference proofs.
       const coordinate = allowPointCoordinates && dslRequiredValueTypeOf(expectedType.elementType)?.kind === "point"
         ? coordinateMember(member.text) : null;
-      return coordinate ? { kind: "resolved", value: { elementType: { kind: "point" }, target: { kind: "coordinate", source: coordinate } } }
+      return coordinate ? { kind: "resolved", value: { elementType: { kind: "point" }, target: geometryArrayCoordinateSource(coordinate, statementId, member.span.start)! } }
         : resolveGenericArrayMember(statementIndex, statementId, expectedType.elementType, member);
     },
     resolveArrayReference: (_sourceText, span) => ({

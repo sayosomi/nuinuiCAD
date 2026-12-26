@@ -19,7 +19,7 @@ import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { stylePropertyDependencyId, typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
-import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleGeometrySourceTarget, type ModuleGeometryPropertySourceTarget } from "./moduleSemanticTypes";
+import { isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleGeometrySourceTarget, type ModuleGeometryPropertySourceTarget } from "./moduleSemanticTypes";
 
 import type { RuntimeGeometryInputTarget, ModuleGeometryPropertyRuntimeTarget } from "./moduleGeometryRuntimeLowering";
 
@@ -409,7 +409,7 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
         // its backing geometry at later readers. Follow that declaration's
         // canonical identity and exact occurrence, never the terminal ID.
         const value=analysis.geometryValuesByStatementId.get(statementId);
-        if(value?.backingTarget&&!value.inlinePointOffset){
+        if(value?.backingTarget&&!isInlineGeometryOperand(value)){
           const aliasIdentity=semanticIdentityForModuleTarget(authored,{kind:"moduleSource",statementId});
           if(!aliasIdentity)return null;
           queue.push({identity:aliasIdentity,documentId,path,geometryValueId:statementId});

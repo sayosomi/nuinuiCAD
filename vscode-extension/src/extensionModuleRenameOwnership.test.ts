@@ -497,3 +497,29 @@ it("#2991 ordinary lexical rename captures an unchanged graph import alias reade
   await rename(texts,selected,edits,undefined,{requestedName:"New",selected,undoRedo:true});
   await evaluate(texts,[{name:"Tip",x:2,y:0},{name:"Read",x:6,y:2}],edits);
 },20000);
+
+it("#3105 registered F2 and F12 keep caller scalar identity in collection coordinates",async()=>{
+  const root=[
+    "nui 1",'import "./lib.nui" as lib',
+    "const val:number=13",
+    "const own:point[]=[(val*2,val+1)]",
+    "instance A=lib::Relay(input:[(val,0)])",
+    "point Marker=coordinate(x:own[0]#x,y:A.out[0]#x)"
+  ].join("\n");
+  const lib=[
+    "nui 1","export module Relay(input:point[]) {",
+    "const val:number=99",
+    "const alias:point[]=input",
+    "export {out:alias}",
+    "}"
+  ].join("\n");
+  const edits=[
+    occurrence("root.nui",root,"const val","val","width"),
+    occurrence("root.nui",root,"val*2","val","width"),
+    occurrence("root.nui",root,"val+1","val","width"),
+    occurrence("root.nui",root,"val,0","val","width")
+  ];
+  const texts={"root.nui":root,"lib.nui":lib};
+  await rename(texts,edits,edits);
+  await evaluate(texts,[{name:"Marker",x:26,y:13}],edits);
+},25000);
