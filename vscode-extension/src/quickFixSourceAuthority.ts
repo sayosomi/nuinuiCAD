@@ -62,6 +62,19 @@ export const currentQuickFixDocument=(authority:QuickFixSourceAuthority):vscode.
     matchesDocument(document,authority)?document:null;
 };
 
+/** Refuse an action list produced while its captured editor or analysis
+ * changed, without reacquiring a session or starting a new analysis. */
+export const quickFixCapturedSourceStillMatches=(
+  authority:QuickFixSourceAuthority,document:vscode.TextDocument,session:NuiLanguageSession
+):boolean=>{
+  try{
+    return objectIdentities.get(document)===authority.documentIdentity&&matchesDocument(document,authority)&&
+      objectIdentities.get(session)===authority.sessionIdentity&&session.getSource()===authority.rawSource&&
+      session.getSourceRevision()===authority.sourceRevision&&
+      objectIdentities.get(session.quickFixCompilationIdentity())===authority.compilationIdentity&&matchesDocument(document,authority);
+  }catch{return false;}
+};
+
 /** No synchronization on apply: an old action cannot refresh a different
  * Source/session to make its earlier proof current. */
 export const currentQuickFixSession=(
@@ -71,9 +84,7 @@ export const currentQuickFixSession=(
   try{
     if(currentQuickFixDocument(authority)!==document)return null;
     const session=sessionFor(document);
-    return objectIdentities.get(session)===authority.sessionIdentity&&session.getSource()===authority.rawSource&&
-      session.getSourceRevision()===authority.sourceRevision&&
-      objectIdentities.get(session.quickFixCompilationIdentity())===authority.compilationIdentity&&
+    return quickFixCapturedSourceStillMatches(authority,document,session)&&
       currentQuickFixDocument(authority)===document?session:null;
   }catch{return null;}
 };
@@ -84,6 +95,12 @@ type VerifiedQuickFixSplice={
   expectedText:string;
   newText:string;
 };
+
+const pendingWrites=new WeakSet<vscode.TextDocument>();
+const committedSourceProof=new WeakMap<vscode.TextDocument,string>();
+const proofKey=(authority:QuickFixSourceAuthority)=>JSON.stringify([
+  authority.documentIdentity,authority.documentVersion,authority.sessionIdentity,authority.sourceRevision,authority.compilationIdentity
+]);
 
 /** Commit exactly the Core's current edit, never the published diagnostic
  * range. Empty edits are permitted only for insertion-capable plans. */
@@ -98,6 +115,8 @@ export const applyVerifiedQuickFixSplice=async({
   allowInsertion:boolean;
   stillCurrent?:()=>boolean;
 }):Promise<void>=>{
+  const key=proofKey(authority);
+  if(pendingWrites.has(document)||committedSourceProof.get(document)===key)return;
   const normalized=normalizedSourceFor(authority.rawSource);
   if(!index(edit.from)||!index(edit.to)||edit.from>edit.to||
       (!allowInsertion&&edit.from===edit.to)||edit.to>normalized.length||
@@ -105,6 +124,10 @@ export const applyVerifiedQuickFixSplice=async({
       !stillCurrent()||currentQuickFixDocument(authority)!==document)return;
   const workspaceEdit=new vscode.WorkspaceEdit();
   workspaceEdit.replace(document.uri,vscodeRangeForNormalized(document,authority.rawSource,edit),edit.newText);
-  if(!stillCurrent()||currentQuickFixSession(authority,document,sessionFor)!==session)return;
-  await vscode.workspace.applyEdit(workspaceEdit);
+  if(!stillCurrent()||currentQuickFixSession(authority,document,sessionFor)!==session||
+      pendingWrites.has(document)||committedSourceProof.get(document)===key)return;
+  pendingWrites.add(document);
+  try{
+    if(await vscode.workspace.applyEdit(workspaceEdit))committedSourceProof.set(document,key);
+  }finally{pendingWrites.delete(document);}
 };

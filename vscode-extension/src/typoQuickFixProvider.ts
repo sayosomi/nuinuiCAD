@@ -10,7 +10,7 @@ import {
 import { createTranslator, resolveLocale } from "./localization";
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { applyVerifiedQuickFixSplice, captureQuickFixSourceAuthority, currentQuickFixDocument, currentQuickFixSession,
-  isQuickFixDocument, isQuickFixSourceAuthority, quickFixDocumentSnapshot,
+  isQuickFixDocument, isQuickFixSourceAuthority, quickFixDocumentSnapshot, quickFixCapturedSourceStillMatches,
   type QuickFixSourceAuthority } from "./quickFixSourceAuthority";
 import { typoSuggestionTranslationCatalog } from "./typoSuggestionLocalization";
 
@@ -75,7 +75,7 @@ export const createNuiTypoQuickFixProvider = (
       action.command = { command: NUI_TYPO_QUICK_FIX_APPLY_COMMAND, title, arguments: [payload] };
       actions.push(action);
     }
-    return actions;
+    return !token?.isCancellationRequested&&quickFixCapturedSourceStillMatches(authority,document,session)?actions:[];
   }
 });
 

@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { CONSTRUCTION_CATEGORY_MISMATCH_CODE, nuiDiagnosticFingerprintFor, sameNuiDiagnosticFingerprint, type NuiDiagnosticFingerprint } from "@nuinuicad/nui-language";
+import { CONSTRUCTION_CATEGORY_MISMATCH_CODE, nuiDiagnosticFingerprintFor, nuiDiagnosticFingerprintKey, sameNuiDiagnosticFingerprint, type NuiDiagnosticFingerprint } from "@nuinuicad/nui-language";
 import { MISSING_DECLARED_TYPE_CODE } from "@nuinuicad/nui-language";
 import type {
   TypedVariableQuickFixDescriptor,
@@ -19,7 +19,7 @@ import {
 } from "./typoQuickFixProvider";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
 import { applyVerifiedQuickFixSplice, captureQuickFixSourceAuthority, currentQuickFixDocument, currentQuickFixSession,
-  isQuickFixDocument, isQuickFixSourceAuthority, quickFixDocumentSnapshot,
+  isQuickFixDocument, isQuickFixSourceAuthority, quickFixDocumentSnapshot, quickFixCapturedSourceStillMatches,
   type QuickFixSourceAuthority } from "./quickFixSourceAuthority";
 
 export const nuiChoiceQuickFixSelector: vscode.DocumentSelector = {
@@ -118,8 +118,9 @@ const createNuiChoiceOnlyQuickFixProvider = (
   sessionFor: NuiChoiceQuickFixSessionFor,
   displayLanguageFor: () => string
 ): vscode.CodeActionProvider => ({
-  provideCodeActions: (document, _range, context) => {
-    if (!isQuickFixDocument(document)) return [];
+  provideCodeActions: (document, _range, context, token) => {
+    if (!isQuickFixDocument(document)||token?.isCancellationRequested||
+        (context.only&&!context.only.contains(vscode.CodeActionKind.QuickFix))) return [];
     const snapshot=quickFixDocumentSnapshot(document);
     const session=sessionFor(document);
     if(session.getSource()!==snapshot.rawSource)session.replaceSource(snapshot.rawSource);
@@ -128,17 +129,25 @@ const createNuiChoiceOnlyQuickFixProvider = (
 
     const translate = choiceQuickFixTranslatorFor(displayLanguageFor());
     const actions: vscode.CodeAction[] = [];
+    const seenDiagnostics=new Set<string>();
 
     session.diagnostics().forEach((diagnostic) => {
       const fingerprint = nativeFingerprintFor(diagnostic);
       if (!fingerprint) return;
       const target = contextDiagnosticFor(fingerprint, context.diagnostics);
       if (!target) return;
+      const key=nuiDiagnosticFingerprintKey(fingerprint);
+      if(seenDiagnostics.has(key))return;
+      seenDiagnostics.add(key);
       const plans = session.quickFixes(fingerprint as NuiQuickFixInput);
 
       if (fingerprint.code === CONSTRUCTION_CATEGORY_MISMATCH_CODE) {
+        const seenPlans=new Set<string>();
         for (const plan of plans) {
           if (plan.kind !== "construction-category") continue;
+          const key=JSON.stringify([plan.targetCategory,plan.sourceRevision,plan.edit.from,plan.edit.to,plan.edit.expectedText,plan.edit.newText]);
+          if(seenPlans.has(key))continue;
+          seenPlans.add(key);
           const title = translate("choiceQuickFix.changeCategory", { category: plan.targetCategory });
           const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
           action.diagnostics = [target];
@@ -155,7 +164,13 @@ const createNuiChoiceOnlyQuickFixProvider = (
       const typedPlans = plans.filter((plan): plan is Extract<NuiQuickFixPlan, { kind: "typed-variable" }> =>
         plan.kind === "typed-variable"
       );
-      const descriptors = nativeDescriptorsFor(fingerprint.code, typedPlans.map((plan) => plan.descriptor));
+      const seenSplices=new Set<string>();
+      const descriptors = nativeDescriptorsFor(fingerprint.code, typedPlans.map((plan) => plan.descriptor)).filter(descriptor=>{
+        const action=descriptor.action;
+        const key=JSON.stringify([descriptor.sourceSnapshot,action.kind,action.from,action.to,action.insert,action.expectedOldText,action.selection]);
+        if(seenSplices.has(key))return false;
+        seenSplices.add(key);return true;
+      });
       for (const descriptor of descriptors) {
         const title = fingerprint.code === INVALID_CHOICE_LITERAL_CODE
           ? translate("choiceQuickFix.replace", { candidate: descriptor.action.insert })
@@ -174,7 +189,7 @@ const createNuiChoiceOnlyQuickFixProvider = (
       }
     });
 
-    return actions;
+    return !token?.isCancellationRequested&&quickFixCapturedSourceStillMatches(authority,document,session)?actions:[];
   }
 });
 

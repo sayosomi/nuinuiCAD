@@ -74,6 +74,7 @@ import { createElement } from "react";
 import { readFileSync, realpathSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import * as vscode from "vscode";
+import { spyOnDslTypoSuggestionQuery } from "../../packages/nui-language/test-support/spyOnDslTypoSuggestionQuery";
 import { sourceTestPosition } from "./sourceEditorTestFixture";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1054,6 +1055,65 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(()=>checkOnlyTwo(reopened));
     }finally{context.subscriptions.forEach(entry=>entry.dispose());await rm(folder,{recursive:true,force:true});}
   },15000);
+
+  it("#2993 registered Quick Fix applies a native choice and one selected typo, never an inactive action",async()=>{
+    const rows=["nui 1","// 😀 前置","const width:number=10","const height:number=20",
+      "const result:number=widht + heigth","const side: choice(left, right) = @center","// tail"];
+    const source=rows.join("\r\n");
+    const document=documentFor("/tmp/2993-registered.nui","file:///tmp/2993-registered.nui",source);
+    document.languageId="nui";
+    const spy=spyOnDslTypoSuggestionQuery();
+    const context=setup(false,editorFor(document),[document]);
+    try{
+      const registered=mocks.codeActionRegistrations.filter(row=>row.providedCodeActionKinds.includes("quickfix"));
+      expect(registered).toHaveLength(1);
+      const provider=registered[0]!.provider as vscode.CodeActionProvider;
+      const apply=commandHandlerFor("nuinuiCAD.applyChoiceQuickFix")!;
+      expect(apply).toBeTypeOf("function");
+      const collection=mocks.diagnosticCollections.find(row=>row.name==="nuinuiCAD")!;
+      const diagnostics=()=> (collection.entries.get(document.uri.toString())??[]) as vscode.Diagnostic[];
+      const actionsFor=async()=>{
+        const rows=diagnostics().filter(row=>row.code==="invalid-choice-literal"||row.code==="undefined-binding");
+        return await provider.provideCodeActions(document as unknown as vscode.TextDocument,
+          new vscode.Range(new vscode.Position(4,0),new vscode.Position(5,42)),
+          {diagnostics:rows,triggerKind:vscode.CodeActionTriggerKind.Invoke,only:undefined},
+          {isCancellationRequested:false} as vscode.CancellationToken) as vscode.CodeAction[];
+      };
+      await vi.waitFor(()=>expect(diagnostics().filter(row=>row.code==="undefined-binding")).toHaveLength(2));
+      const initial=await actionsFor();
+      expect(initial.filter(row=>row.diagnostics?.[0]?.code==="invalid-choice-literal")).toHaveLength(2);
+      const initialTypos=initial.filter(row=>row.diagnostics?.[0]?.code==="undefined-binding");
+      expect(initialTypos).toHaveLength(2);
+      expect(spy).not.toHaveBeenCalled();
+      const choice=initial.find(row=>row.diagnostics?.[0]?.code==="invalid-choice-literal"&&row.title.includes("left"))!;
+      mocks.applyEdit.mockResolvedValue(true);
+      await apply(choice.command!.arguments![0]);
+      expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+      expect(mocks.workspaceEdits.at(-1)?.replacements).toEqual([{
+        uri:document.uri,range:new vscode.Range(new vscode.Position(5,35),new vscode.Position(5,41)),replacement:"left"
+      }]);
+      expect(spy).not.toHaveBeenCalled();
+      const repaired=source.replace("@center","@left");
+      document.setSourceText(repaired);document.version++;emitDocumentChange(document);
+      await vi.waitFor(()=>expect(diagnostics().some(row=>row.code==="invalid-choice-literal")).toBe(false));
+      await apply(initialTypos[0]!.command!.arguments![0]);
+      expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+      expect(spy).not.toHaveBeenCalled();
+      const next=await actionsFor();
+      const typo=next.find(row=>row.diagnostics?.[0]?.code==="undefined-binding"&&
+        row.diagnostics[0]!.range.start.line===4&&row.diagnostics[0]!.range.start.character===20)!;
+      expect(typo.command?.command).toBe("nuinuiCAD.applyChoiceQuickFix");
+      mocks.showQuickPick.mockImplementation(async(items:readonly {label:string}[])=>items.find(item=>item.label==="width"));
+      await apply(typo.command!.arguments![0]);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(mocks.applyEdit).toHaveBeenCalledTimes(2);
+      expect(mocks.workspaceEdits.at(-1)?.replacements).toEqual([{
+        uri:document.uri,range:new vscode.Range(new vscode.Position(4,20),new vscode.Position(4,25)),replacement:"width"
+      }]);
+      expect(document.getText()).toBe(repaired);
+      expect(document.getText()).toContain("heigth");
+    }finally{spy.mockRestore();context.subscriptions.forEach(entry=>entry.dispose());}
+  });
 
   it("publishes Module diagnostic related information through the current document URI", () => {
     const source = [

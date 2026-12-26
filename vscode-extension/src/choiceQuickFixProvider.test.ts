@@ -669,3 +669,47 @@ it.each([
     await apply(payload);
     expect(mocks.applyEdit).not.toHaveBeenCalled();
   });
+
+it("#2993 duplicate current diagnostics and identical plans produce one candidate per option",()=>{
+  const document=documentFor("nui 1\nconst side: choice(left) = @center\n","/tmp/2993-dedup.nui");
+  mocks.textDocuments.push(document);
+  const session=createLanguageAnalysisSession(document.getText());
+  const original=session.diagnostics();
+  vi.spyOn(session,"diagnostics").mockReturnValue([...original,...original]);
+  const actual=session.quickFixes.bind(session);
+  const quickFixes=vi.spyOn(session,"quickFixes").mockImplementation(input=>{
+    const plans=actual(input);return [...plans,...plans];
+  });
+  const provider=createNuiChoiceQuickFixProvider(()=>session);
+  const diagnostic=diagnosticFor(document);
+  const actions=provider.provideCodeActions(document as unknown as vscode.TextDocument,diagnostic.range,
+    {diagnostics:[diagnostic,diagnostic]} as unknown as vscode.CodeActionContext,undefined as never) as vscode.CodeAction[];
+  expect(actions.map(action=>action.title)).toEqual(["Replace with 'left'"]);
+  expect(actions[0]?.isPreferred).toBe(true);
+  expect(quickFixes).toHaveBeenCalledTimes(1);
+});
+
+it("#2993 repeated commands do not apply one source proof twice",async()=>{
+  const document=documentFor("nui 1\nconst side: choice(left) = @center\n","/tmp/2993-duplicate-command.nui");
+  mocks.textDocuments.push(document);
+  const {actions,apply}=actionsFor(document);
+  const payload=payloadFor(actions[0]!);
+  let resolve!: (value:boolean)=>void;
+  mocks.applyEdit.mockImplementationOnce(()=>new Promise<boolean>(done=>{resolve=done;}));
+  const first=apply(payload);
+  await apply(payload);
+  expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+  resolve(true);await first;
+  await apply(payload);
+  expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+});
+
+it("#2993 a failed Host edit does not consume a valid Quick Fix authority",async()=>{
+  const document=documentFor("nui 1\nconst side: choice(left) = @center\n","/tmp/2993-retry-command.nui");
+  mocks.textDocuments.push(document);
+  const {actions,apply}=actionsFor(document);
+  const payload=payloadFor(actions[0]!);
+  mocks.applyEdit.mockResolvedValueOnce(false);
+  await apply(payload);await apply(payload);
+  expect(mocks.applyEdit).toHaveBeenCalledTimes(2);
+});
