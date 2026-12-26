@@ -160,13 +160,14 @@ export const identifierStructuredProofs: readonly IdentifierConstructionProof[] 
       "const Result:number=if (Flag) { (-Count+Picked) } else { Matched+ChoiceValue }",
       "point Origin=coordinate(x:0,y:0)", "point Shift=offset(from:Origin+(Count,Count),dx:Result,dy:Count)"
     ].join("\n"),
-    identifiers: ["Count","Flag","Mode","Series","Picked","Optional","Matched","Bound","ChoiceValue","Result","Origin","Shift"], knownExternalGap: ["Bound"],
+    identifiers: ["Count","Flag","Mode","Series","Picked","Optional","Matched","Bound","ChoiceValue","Result","Origin","Shift"],
     roles: ["statement.typedDeclaration.name","statement.typedDeclaration.initializer","scalar.reference.name-or-local-argument",
       "scalar.collectionIndex.collection","scalar.collectionIndex.index","scalar.unary.operand","scalar.binary.left","scalar.binary.right",
       "scalar.pointOffset.point","scalar.pointOffset.dx","scalar.pointOffset.dy","scalar.group.expression",
       "scalar.valueIf.condition","scalar.valueIf.then","scalar.valueIf.else","scalar.valueMatch.scrutinee","scalar.valueMatch.arm-expression",
       "typed.reference.binding","typed.collectionIndex.collection","typed.collectionIndex.index","typed.unary.operand","typed.binary.left","typed.binary.right",
       "typed.group.expression","typed.valueIf.condition","typed.valueIf.then","typed.valueIf.else","typed.valueMatch.scrutinee","typed.valueMatch.arm-expression",
+      "scalar.valueMatch.binder","typed.valueMatch.binder","matchArmField.binder",
       "lexical.typedDeclaration","semantic.typed","matchArmField.expression"]
   },
   {

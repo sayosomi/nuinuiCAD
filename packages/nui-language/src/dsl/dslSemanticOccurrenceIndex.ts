@@ -120,8 +120,11 @@ export type DslSemanticOccurrenceIndex = {
   occurrences: readonly DslSemanticOccurrence[];
   declarationsByIdentity: ReadonlyMap<string, readonly DslSemanticRange[]>;
   /** Current-document authored match slots, separate from runtime binder IDs. */
-  localMatchBindersById?:ReadonlyMap<BindingId,{statementId:string;name:string;declaration:DslSemanticRange}>;
+  localMatchBindersById?:ReadonlyMap<BindingId,{statementId:string;ordinal:number;name:string;declaration:DslSemanticRange}>;
 };
+
+export const authoredMatchBinderIdentity = (statementId:string,ordinal:number):BindingId =>
+  encodeIdentityTuple(["authored-match-binder",statementId,String(ordinal)]);
 
 const physicalRange = (
   compiled: CompiledDslDocument,
@@ -3013,7 +3016,7 @@ export const createDslSemanticOccurrenceIndex = (
     }else conflictingMatchOwners.add(index);
     matchSitesByStatement.set(index,rows);
   });
-  const localMatchBindersById=new Map<BindingId,{statementId:string;name:string;declaration:DslSemanticRange}>();
+  const localMatchBindersById=new Map<BindingId,{statementId:string;ordinal:number;name:string;declaration:DslSemanticRange}>();
   for(const [statementIndex,rows] of matchSitesByStatement){
     // Conflicting receipts must not yield an apparently stable ordinal.
     if(conflictingMatchOwners.has(statementIndex))continue;
@@ -3028,9 +3031,9 @@ export const createDslSemanticOccurrenceIndex = (
       const text=compiled.spans.sourceMap.source;
       if(!declaration||text.slice(declaration.from,declaration.to)!==site.name||
         refs.some(range=>!range||text.slice(range.from,range.to)!==site.name))continue;
-      const bindingId=encodeIdentityTuple(["authored-match-binder",statementId,String(ordinal)]);
+      const bindingId=authoredMatchBinderIdentity(statementId,ordinal);
       const identity={kind:"typed" as const,bindingId};
-      localMatchBindersById.set(bindingId,{statementId,name:site.name,declaration});
+      localMatchBindersById.set(bindingId,{statementId,ordinal,name:site.name,declaration});
       add("declaration",declaration.from,declaration.to,identity);
       for(const range of refs)if(range)add("reference",range.from,range.to,identity);
     }

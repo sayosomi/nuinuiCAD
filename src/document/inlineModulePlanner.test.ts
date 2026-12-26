@@ -524,6 +524,32 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(compileCurrent(nextSource, "inline-optional-match-next").diagnostics).toEqual([]);
   });
 
+  it("#2983 preserves distinct nested same-name optional binders through two body copies", () => {
+    const source = [
+      "nui 1",
+      "module Match(value: number?) {",
+      "  const selected: number = match value { none => 0 some present => present + (match value { none => 0 some present => present * 2 }) }",
+      "  point P = coordinate(x: selected, y: 0)",
+      "}",
+      "instance First = Match(value: 3)",
+      "instance Second = Match(value: 5)"
+    ].join("\n");
+    const { compiled, result } = plan(source, ["First", "Second"], {}, true);
+    expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
+    if (result.status !== "planned") return;
+    const edited = compileCurrent(applyLineSplices(source, result.splices), "inline-nested-match", true);
+    for (const current of [compiled, edited]) {
+      if (!isLastGoodDslDocument(current)) throw new Error("expected valid optional-match Source");
+      const { elements, evaluationLimitIndex } = current.document;
+      const options = buildEvaluationOptions({ compiledDocument: current, evaluationLimitIndex });
+      for (const value of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
+        expect(value.errors).toEqual([]);
+        expect(elements.filter(element => element.name === "P").map(element => value.computedGeometry.get(element.id)))
+          .toEqual([expect.objectContaining({ kind: "point", x: 9, y: 0 }), expect.objectContaining({ kind: "point", x: 15, y: 0 })]);
+      }
+    }
+  });
+
   it("preserves optional geometry member access through inline expansion", () => {
     const source = [
       "nui 1",
