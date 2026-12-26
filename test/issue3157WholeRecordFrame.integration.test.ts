@@ -237,4 +237,29 @@ describe("#3157 canonical whole-record iteration frames",()=>{
     await reject(f.elements,{...opts,bindingVersions:{...opts.bindingVersions!,recordIterationSourceAuthority:[...authorities,authority]}});
   });
 
+  for(const scope of ["local","caller"] as const)it(`reject invalid structure without any member reads (${scope})`,async()=>{
+    const decl=["const A:Pair=Pair(x:2)","const B:Pair=Pair(x:8)","const Inputs:Pair[]=[A,B]"];
+    const f=fixtureFromSource(["nui 1","record Pair(x:number)",...(scope==="local"?["module Scan(){",...decl]:[...decl,"module Scan(items:Pair[]){"]),
+      `for item in ${scope==="local"?"Inputs":"items"} {`,"const typed:Pair=item","point Mark=coordinate(x:42,y:0)","}","}",
+      scope==="local"?"instance One=Scan()":"instance One=Scan(items:Inputs)"].join("\n"),true,true);
+    const opts=optionsFor(f),graph=opts.scalarProgram!,authorities=opts.bindingVersions!.recordIterationSourceAuthority!;
+    const loop=f.elements.find(e=>e.type==="forGroup");
+    if(loop?.type!=="forGroup"||!loop.recordIterationFrame)throw Error("missing frame");
+    const frame=loop.recordIterationFrame,source=graph.collectionValues!.find(n=>n.valueId===frame.literalValueId);
+    if(source?.kind!=="literal")throw Error("missing source");
+    const good=evaluateElementsReferencePayload(f.elements,opts);
+    expect(good.errors).toEqual([]);expect(good.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.includes("Mark")?[g.x]:[])).toEqual([42,42]);
+    const invalidOptions=[
+      {...opts,scalarProgram:{...graph,collectionValues:graph.collectionValues!.map(n=>n.valueId===frame.memberValueIds[0]?{kind:"alias" as const,valueId:n.valueId,targetValueId:frame.memberValueIds[1]!}:n)}},
+      {...opts,bindingVersions:{...opts.bindingVersions!,recordIterationSourceAuthority:[...authorities,{...authorities[0]!,ownerElementId:"foreign"}]}},
+      {...opts,bindingVersions:{...opts.bindingVersions!,recordIterationSourceAuthority:[...authorities,authorities[0]!]}},
+      {...opts,scalarProgram:{...graph,collectionValues:graph.collectionValues!.map(n=>n===source?{...source,members:[...source.members].reverse()}:n)}}
+    ];
+    for(const changed of invalidOptions){
+      await expect(rust.evaluate(f.elements,changed)).rejects.toThrow(/Record iteration frame/);
+      const ts=evaluateElementsReferencePayload(f.elements,changed);
+      expect(ts.errors.length).toBeGreaterThan(0);expect(ts.computedGeometry.filter(g=>g.kind==="point"&&g.name?.includes("Mark"))).toEqual([]);
+    }
+  });
+
 });

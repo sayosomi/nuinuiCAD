@@ -488,14 +488,44 @@ export const evaluateElements = (
     }
   };
   const activeIterationRecordValues = new Map<string, string>();
-  let resolveRecordFrame:ReturnType<typeof createRecordIterationFrameResolver>|undefined;
+  // Validate every compiled frame structurally before any member or loop
+  // body is evaluated. Invalid or foreign authorities cannot be hidden by
+  // unused bindings, empty arrays, disabled branches, or the evaluation limit.
   const recordFrameAuthorityByOwner=new Map<string,NonNullable<NonNullable<typeof options.bindingVersions>["recordIterationSourceAuthority"]>[number]>();
-  const duplicateRecordFrameOwners=new Set<string>();
+  const validatedRecordFrames=new Map<string,RecordIterationFrameReceipt>();
+  const invalidRecordFrameOwners=new Set<string>();
+  let foreignRecordAuthority=false;
   for(const authority of options.bindingVersions?.recordIterationSourceAuthority??[]){
-    if(recordFrameAuthorityByOwner.has(authority.ownerElementId))duplicateRecordFrameOwners.add(authority.ownerElementId);
+    const foreign=elementsById.get(authority.ownerElementId)?.type!=="forGroup";
+    if(foreign)foreignRecordAuthority=true;
+    if(foreign||recordFrameAuthorityByOwner.has(authority.ownerElementId))invalidRecordFrameOwners.add(authority.ownerElementId);
     recordFrameAuthorityByOwner.set(authority.ownerElementId,authority);
   }
-  let resolveRecordMemberSources:ReturnType<typeof createRecordIterationMemberSourceResolver>|undefined;
+  if(recordFrameAuthorityByOwner.size||elements.some(element=>element.type==="forGroup"&&element.recordIterationFrame)){
+    const values=options.scalarProgram?.collectionValues??[];
+    const resolveRecordFrame=createRecordIterationFrameResolver(values);
+    const resolveMemberSources=createRecordIterationMemberSourceResolver(values);
+    for(const element of elements){
+      if(element.type!=="forGroup")continue;
+      const authority=recordFrameAuthorityByOwner.get(element.id),receipt=element.recordIterationFrame;
+      if(!authority&&!receipt)continue;
+      const type=element.iterationElementValueType;
+      const nominal=type?.kind==="optional"?type.valueType:type;
+      const owner=options.forGroupMutationOwnerByElementId?.get(element.id)??options.moduleForGroupExecutionOwnerByElementId?.get(element.id);
+      const bindingId=owner?.iterationBindingId??`binding:iteration:${element.id}`;
+      const derived=receipt&&element.iterationSourceValueId&&element.iterationSource&&element.iterationSourceOrder!==undefined&&nominal?.kind==="record"&&nominal.identity&&!element.iterationRecordProjection?.optionalMemberValueIds
+        ?resolveRecordFrame(element.iterationSourceValueId,element.iterationSourceOrder,bindingId,nominal.identity,!!element.iterationRecordProjection,type?.kind==="optional")
+        :null;
+      if(derived&&authority&&!invalidRecordFrameOwners.has(element.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(element.id,element.iterationSource!,derived,resolveMemberSources(derived.memberValueIds)))&&JSON.stringify(derived)===JSON.stringify(receipt)){
+        validatedRecordFrames.set(element.id,derived);
+      }else invalidRecordFrameOwners.add(element.id);
+    }
+  }
+  if(invalidRecordFrameOwners.size)for(const id of invalidRecordFrameOwners){
+    const owner=elementsById.get(id)??elements.find(element=>element.type==="forGroup")??elements[0];
+    if(owner)errors.push(geometryError(owner,"Record反復の参照元を確認できません。"));
+    else errors.push({elementId:id,elementName:"Record反復",missingDependencyId:id,message:"Record反復の参照元を確認できません。"});
+  }
   const geometryRuntime = {
     actualReads,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
@@ -3258,19 +3288,16 @@ export const evaluateElements = (
         const recordCollection = moduleRecordValueId
           ? collections?.find(candidate => candidate.valueId === moduleRecordValueId)
           : collection;
-        const nominalRecord=iterationType.kind==="optional"?iterationType.valueType:iterationType;
-        const requestedFrame=forGroupElement.recordIterationFrame;
-        const requiresCanonicalFrame=recordFrameAuthorityByOwner.has(forGroupElement.id)||!!requestedFrame;
-        if(requestedFrame&&!recordProjection?.optionalMemberValueIds&&nominalRecord.kind==="record"&&nominalRecord.identity&&forGroupElement.iterationSourceOrder!==undefined){
-          resolveRecordFrame??=createRecordIterationFrameResolver(options.scalarProgram?.collectionValues??[]);
-          const derived=resolveRecordFrame(forGroupElement.iterationSourceValueId,
-            forGroupElement.iterationSourceOrder,iterationBindingId,nominalRecord.identity,!!recordProjection,iterationType.kind==="optional");
-          const authority=recordFrameAuthorityByOwner.get(forGroupElement.id);
-          resolveRecordMemberSources??=createRecordIterationMemberSourceResolver(options.scalarProgram?.collectionValues??[]);
-          if(derived&&authority&&!duplicateRecordFrameOwners.has(forGroupElement.id)&&Number.isFinite(derived.sourceOrder)&&derived.sourceOrder>=0&&JSON.stringify(authority)===JSON.stringify(recordIterationSourceAuthorityFor(forGroupElement.id,forGroupElement.iterationSource!,derived,resolveRecordMemberSources(derived.memberValueIds)))&&JSON.stringify(derived)===JSON.stringify(requestedFrame)&&derived.memberValueIds.length===length&&
-            (iterationType.kind==="optional"||!derived.absentMemberOrdinals.length))actualRecordFrame=derived;
+        const frameOwnerId=(sourceElement??forGroupElement).id;
+        const requiresCanonicalFrame=recordFrameAuthorityByOwner.has(frameOwnerId)||!!forGroupElement.recordIterationFrame;
+        if(requiresCanonicalFrame){
+          const derived=validatedRecordFrames.get(frameOwnerId);
+          if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId)&&derived&&derived.memberValueIds.length===length)actualRecordFrame=derived;
+          if(!actualRecordFrame){
+            if(!foreignRecordAuthority&&!invalidRecordFrameOwners.has(frameOwnerId))errors.push(geometryError(element,"Record反復の参照元を確認できません。"));
+            return;
+          }
         }
-        if(requiresCanonicalFrame&&!actualRecordFrame&&length===0){errors.push(geometryError(element,"Record反復の参照元を確認できません。"));return;}
         const frameMembers=actualRecordFrame?.memberValueIds;
         const optionalIds = requiresCanonicalFrame?(iterationType.kind==="optional"?frameMembers:undefined):recordProjection?.optionalMemberValueIds;
         if (recordProjection && optionalIds && optionalIds.length === length) {
