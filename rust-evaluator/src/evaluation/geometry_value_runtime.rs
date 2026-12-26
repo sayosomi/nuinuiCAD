@@ -2355,6 +2355,9 @@ pub(crate) fn mark_geometry_value_instance_inactive(state: &mut EvaluationState,
     state
         .geometry_value_errors
         .retain(|error| !inactive_geometry_value_occurrence(paths, &error.occurrence));
+    state
+        .retired_geometry_value_errors
+        .retain(|error| !inactive_geometry_value_occurrence(paths, &error.occurrence));
 }
 
 /// A lazy immutable geometry value belongs to its concrete iteration frame,
@@ -2363,6 +2366,7 @@ pub(crate) fn mark_geometry_value_instance_inactive(state: &mut EvaluationState,
 pub(crate) fn refresh_lazy_geometry_frame(
     state: &mut EvaluationState,
     owner_id: &str,
+    publish_completed_frame_errors: bool,
     mut refresh: impl FnMut(&crate::evaluation::types::GeometryValueOccurrence),
 ) {
     // Compiler-projected control owners identify frame templates.
@@ -2403,9 +2407,20 @@ pub(crate) fn refresh_lazy_geometry_frame(
         }
         state.computed_geometry_values.remove(&occurrence);
         state.explicit_none_geometry_values.remove(&occurrence);
-        state
-            .geometry_value_errors
-            .retain(|error| error.occurrence != occurrence);
+        // The ordinary scheduler completes independently visible frames.
+        // Preserve their published diagnostics without using them as cached
+        // failures for the next live frame. Ordered carry revisions retain
+        // their established current-frame-only publication contract.
+        let retired = &mut state.retired_geometry_value_errors;
+        state.geometry_value_errors.retain(|error| {
+            if error.occurrence != occurrence {
+                return true;
+            }
+            if publish_completed_frame_errors {
+                retired.push(error.clone());
+            }
+            false
+        });
         refresh(&occurrence);
     }
 }
