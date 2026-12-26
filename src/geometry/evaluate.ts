@@ -5444,8 +5444,17 @@ export const evaluateElements = (
       typedDependencyEndpointId(edge.from) === endpointId && graphEdgeIsActive(edge)
     ).every((edge) => visitGeometryPrerequisites(typedDependencyEndpointId(edge.to), new Set([endpointId])));
   };
+  // Guard edges are immutable for this evaluation. Ordinary drawings without
+  // conditional controllers must not rescan the entire dependency graph for
+  // every drawable just because geometry-only controllers are supported.
+  const hasConditionalControllers = options.typedDependencyGraph?.edges.some(edge =>
+    edge.activation?.guards.some(guard => guard.controllerExpression || guard.controllerKind === "geometry-value-coalesce")
+  ) ?? false;
   const activateReadyConditionalControllers = (sourceExecutionPositionLimit: number) => {
-    if (!options.typedDependencyGraph) return { changed: false, nonStyleActivated: false };
+    if (!options.typedDependencyGraph ||
+        (!hasConditionalControllers && !(moduleDemand?.pendingIndices().length))) {
+      return { changed: false, nonStyleActivated: false };
+    }
     // A geometry-only document still owns typed conditional selectors.
     // Do not require an unrelated scalar declaration to release a branch.
     const controllerBindingLookup = scalarBindingResolver?.resolveBinding ?? unavailableScalarBinding;
@@ -5474,11 +5483,11 @@ export const evaluateElements = (
         if(evaluation.status!=="ok"||evaluation.value.kind!=="number"||!moduleDemand?.recordIndex(selector,evaluation.value.value))continue;
         refreshModuleDemand();changed=true;nonStyleActivated=true;progressed=true;
       }
-      for (const candidate of typedDependencyControllerCandidates(
+      for (const candidate of hasConditionalControllers ? typedDependencyControllerCandidates(
         options.typedDependencyGraph,
         conditionalBranchSelections,
         edge=>!moduleDemand||moduleDemand.allowsEdge(edge)
-      )) {
+      ) : []) {
         if (conditionalBranchSelections.has(candidate.controllerId)||
           (moduleDemand&&!moduleDemand.allowsController(candidate.controllerId,candidate.sourceEndpointId))) continue;
         const entryIndex = geometryValueIndexByEndpointId.get(candidate.sourceEndpointId);
