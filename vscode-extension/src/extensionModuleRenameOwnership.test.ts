@@ -497,3 +497,28 @@ it("#2991 ordinary lexical rename captures an unchanged graph import alias reade
   await rename(texts,selected,edits,undefined,{requestedName:"New",selected,undoRedo:true});
   await evaluate(texts,[{name:"Tip",x:2,y:0},{name:"Read",x:6,y:2}],edits);
 },20000);
+
+it.each(["number","point","path"] as const)("#3103 registered saved Module collection argument references and rename (%s[])",async type=>{
+  const lib=`nui 1
+export module Relay(input:${type}[]) {
+  const Alias:${type}[]=input
+  export {out:Alias}
+}`;
+  const declarations=type==="number"?"const items:number[]=[13,21]":type==="point"
+    ?"point Shape=coordinate(x:13,y:0)\nconst items:point[]=[Shape,Shape]"
+    :"line Shape=segment(start:(0,0),end:(10,0))\nconst items:path[]=[Shape,Shape]";
+  const root=`nui 1
+import "./lib.nui" as lib
+${declarations}
+instance A=lib::Relay(input:items)
+instance B=lib::Relay(input:items)
+point Marker=coordinate(x:A.out.length,y:B.out.length)`;
+  const edits=[
+    occurrence("root.nui",root,"const items:","items","renamed"),
+    occurrence("root.nui",root,"A=lib::Relay(input:items)","items","renamed"),
+    occurrence("root.nui",root,"B=lib::Relay(input:items)","items","renamed")
+  ];
+  const texts={"root.nui":root,"lib.nui":lib};
+  await rename(texts,edits,edits,undefined,{requestedName:"renamed",selected:edits,undoRedo:true});
+  await evaluate(texts,[{name:"Marker",x:2,y:2}],edits);
+},20000);

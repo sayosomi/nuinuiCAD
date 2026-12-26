@@ -30,6 +30,8 @@ import {
   moduleSourceTargetForDeferredGeometry,
   moduleShorthandParameterTargetAt,
   moduleCallParameterTarget,
+  moduleCollectionSourceTarget,
+  moduleCollectionMemberSourceTarget,
   moduleExportShorthandSlotAt,
   type ModuleSemanticTarget
 } from "./moduleSemanticEditor";
@@ -70,7 +72,7 @@ import type {
   ResolvedModuleRecordExport
 } from "./moduleSemanticTypes";
 import type { DslArraySemanticValue, GeometryArraySemanticValue } from "./geometryArraySemantics";
-import type { GeometryArrayValueSemantic } from "./geometryArraySemanticAnalysis";
+import type { GeometryArrayValueSemantic, GenericArraySourceTarget, GeometryArraySourceTarget } from "./geometryArraySemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import type { BindingId } from "../scalars/bindingCatalog";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -201,7 +203,7 @@ const declarationIdentity = (
   if (declaration.kind === "typedDeclaration") {
     const bindingId = bindingIdForStableStatementId(declaration.statementId);
     const binding = compiled.bindingAnalysis?.catalog.bindingsById.get(bindingId);
-    const valueType = binding?.declaredType;
+    const valueType = dslRequiredValueTypeOf(binding?.declaredType);
     if (binding && (scalarExpressionTypeOfDslValueType(valueType) !== null ||
         (isDslArrayValueType(valueType) && !isDslGeometryValueType(valueType.elementType))))
       return { kind: "typed", bindingId };
@@ -1281,6 +1283,20 @@ const addDeferredGeometryArrayExportReference = (
 
 };
 
+const addResolvedCollectionSource = (compiled:CompiledDslDocument,add:AddOccurrence,statementIndex:number,span:DslSpan,targetValueId:string) => {
+  const target=moduleCollectionSourceTarget(compiled,targetValueId);
+  if (!target) {
+    const deferred=parseGeometryArrayDeferredModuleExportId(targetValueId);
+    if(deferred) addDeferredGeometryArrayExportReference(compiled,add,statementIndex,span,deferred.instanceStatementId,deferred.exportName,"collection");
+    return;
+  }
+  const parsed=parsedGeometryArrayReferenceAt(compiled,statementIndex,span);
+  if(!parsed)return;
+  const identity=semanticIdentityForModuleTarget(compiled,target);
+  if(target.kind==="moduleSource") addQualifiedPathOccurrences(compiled,add,statementIndex,parsed.pathSpan,identity,undefined,undefined,target.statementId);
+  else addPhysicalOccurrence(add,compiled,statementIndex,parsed.pathSpan,identity,"reference");
+};
+
 const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const analysis = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
   if (!analysis) return;
@@ -1300,24 +1316,8 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     addQualifiedPathOccurrences(compiled, add, statementIndex, parsed.pathSpan, identity);
   };
 
-  const parameterForValueId = (valueId: string) => analysis.moduleParameters.find((parameter) =>
-    valueId === `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}`
-  ) ?? null;
-
-  const addCollectionReference = (statementIndex: number, span: { start: number; end: number }, targetValueId: string) => {
-    const targetValue = analysis.valuesByStatementId.get(targetValueId);
-    if (targetValue) {
-      addReference(statementIndex, span, geometryArrayValueIdentity(compiled, targetValue.statementId));
-      return;
-    }
-    const parameter = parameterForValueId(targetValueId);
-    if (parameter) {
-      addReference(statementIndex, span, geometryArrayParameterIdentity(parameter.definitionStatementId, parameter.parameterIndex), true);
-      return;
-    }
-    const deferred = parseGeometryArrayDeferredModuleExportId(targetValueId);
-    if (deferred) addDeferredGeometryArrayExportReference(compiled, add, statementIndex, span, deferred.instanceStatementId, deferred.exportName, "collection");
-  };
+  const addCollectionReference = (statementIndex:number,span:DslSpan,targetValueId:string) =>
+    addResolvedCollectionSource(compiled,add,statementIndex,span,targetValueId);
   const moduleAnalysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   for (const value of [
     ...moduleAnalysis?.geometryValues ?? [],
@@ -1372,18 +1372,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
       return;
     }
     if (value.kind === "map") {
-      const sourceValue = analysis.valuesByStatementId.get(value.sourceValueId);
-      if (sourceValue) {
-        addReference(statementIndex, value.sourceSpan, geometryArrayValueIdentity(compiled, sourceValue.statementId));
-      } else {
-        const parameter = parameterForValueId(value.sourceValueId);
-        if (parameter) {
-          addReference(statementIndex, value.sourceSpan, geometryArrayParameterIdentity(parameter.definitionStatementId, parameter.parameterIndex), true);
-        } else {
-          const deferred = parseGeometryArrayDeferredModuleExportId(value.sourceValueId);
-          if (deferred) addDeferredGeometryArrayExportReference(compiled, add, statementIndex, value.sourceSpan, deferred.instanceStatementId, deferred.exportName, "collection");
-        }
-      }
+      addCollectionReference(statementIndex,value.sourceSpan,value.sourceValueId);
       const binderIdentity: DslSemanticIdentity = { kind: "typed", bindingId: value.binderId };
       addPhysicalOccurrence(add, compiled, statementIndex, value.binderSpan, binderIdentity, "declaration");
       if (value.body) {
@@ -1411,6 +1400,13 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     addCollectionReference(statementIndex, value.sourceSpan, value.targetValueId);
   };
 
+  for (const value of analysis.genericValues) {
+    const statement = compiled.statements[value.statementIndex];
+    if (statement?.kind === "typedDeclaration" && statement.nameSpan) {
+      addPhysicalOccurrence(add,compiled,value.statementIndex,statement.nameSpan,
+        geometryArrayValueIdentity(compiled,value.statementId),"declaration");
+    }
+  }
   for (const value of analysis.values) {
     const statement = compiled.statements[value.statementIndex];
     if (!statement?.nameSpan) continue;
@@ -1442,23 +1438,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     }
 
     if (value.value.kind === "map") {
-      const sourceValue = analysis.valuesByStatementId.get(value.value.sourceValueId);
-      if (sourceValue) {
-        addReference(value.statementIndex, value.value.sourceSpan, geometryArrayValueIdentity(compiled, sourceValue.statementId));
-      } else {
-        const parameter = parameterForValueId(value.value.sourceValueId);
-        if (parameter) {
-          addReference(
-            value.statementIndex,
-            value.value.sourceSpan,
-            geometryArrayParameterIdentity(parameter.definitionStatementId, parameter.parameterIndex),
-            true
-          );
-        } else {
-          const deferred = parseGeometryArrayDeferredModuleExportId(value.value.sourceValueId);
-          if (deferred) addDeferredGeometryArrayExportReference(compiled, add, value.statementIndex, value.value.sourceSpan, deferred.instanceStatementId, deferred.exportName, "collection");
-        }
-      }
+      addCollectionReference(value.statementIndex,value.value.sourceSpan,value.value.sourceValueId);
       const binderIdentity: DslSemanticIdentity = { kind: "typed", bindingId: value.value.binderId };
       addPhysicalOccurrence(add, compiled, value.statementIndex, value.value.binderSpan, binderIdentity, "declaration");
       if (value.value.body) {
@@ -1499,25 +1479,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
       continue;
     }
     if (value.value.kind === "none") continue;
-    const targetValue = analysis.valuesByStatementId.get(value.value.targetValueId);
-    if (targetValue) {
-      addReference(value.statementIndex, value.value.sourceSpan, geometryArrayValueIdentity(compiled, targetValue.statementId));
-      continue;
-    }
-    const parameter = parameterForValueId(value.value.targetValueId);
-    if (parameter) {
-      addReference(
-        value.statementIndex,
-        value.value.sourceSpan,
-        geometryArrayParameterIdentity(parameter.definitionStatementId, parameter.parameterIndex),
-        true
-      );
-      continue;
-    }
-    const deferred = parseGeometryArrayDeferredModuleExportId(value.value.targetValueId);
-    if (deferred) {
-      addDeferredGeometryArrayExportReference(compiled, add, value.statementIndex, value.value.sourceSpan, deferred.instanceStatementId, deferred.exportName, "collection");
-    }
+    addCollectionReference(value.statementIndex,value.value.sourceSpan,value.value.targetValueId);
   }
 };
 
@@ -2029,7 +1991,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   };
   const addCollectionControlFlowOccurrences = (
     statementIndex: number,
-    value: DslArraySemanticValue<unknown> | GeometryArraySemanticValue<unknown>
+    value: DslArraySemanticValue<GenericArraySourceTarget> | GeometryArraySemanticValue<GeometryArraySourceTarget>
   ): void => {
     const addScalar = (expression: ModuleScalarExpressionSemantic | undefined) => {
       for (const reference of expression?.references ?? []) {
@@ -2043,21 +2005,8 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       for (const property of expression?.geometryProperties ?? []) addGeometry(statementIndex, property);
       addSpecialScalarOccurrences(statementIndex, expression);
     };
-    const addCollectionSource = (sourceSpan: { start: number; end: number }, targetValueId: string) => {
-      const sourceValue = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(targetValueId)
-        ?? compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.valuesByStatementId.get(targetValueId);
-      if (!sourceValue) return;
-      const declarationIndex = statementIndexForId(compiled, sourceValue.statementId);
-      const binding = declarationIndex === undefined
-        ? undefined
-        : compiled.bindingAnalysis?.catalog.bindings.find((candidate) =>
-            candidate.kind === "typed" && candidate.statementIndex === declarationIndex && !isSyntheticRecordBinding(candidate.id)
-          );
-      addQualifiedPathOccurrences(compiled, add, statementIndex, sourceSpan,
-        binding
-          ? { kind: "typed", bindingId: binding.id }
-          : semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: sourceValue.statementId }));
-    };
+    const addCollectionSource = (sourceSpan: DslSpan, targetValueId: string) =>
+      addResolvedCollectionSource(compiled,add,statementIndex,sourceSpan,targetValueId);
     if (value.kind === "map" && "type" in value && value.rangeBounds) {
       for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
       if (value.body) {
@@ -2081,30 +2030,15 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         if (parsed.kind !== "valid") continue;
         const nameSpan = { start: member.sourceSpan.start + parsed.reference.pathRange.start,
           end: member.sourceSpan.start + parsed.reference.pathRange.end };
-        const target = member.target as {
-          kind: string;
-          statementId?: string;
-          definitionStatementId?: string;
-          parameterIndex?: number;
-        };
-        if (target.kind === "recordValue" && target.statementId) {
-          addPhysicalOccurrence(add, compiled, statementIndex, nameSpan,
-            recordValueIdentityOccurrence(target.statementId), "reference");
-        } else if (target.kind === "scalarValue" && target.statementId !== compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex)) {
-          const declaration = compiled.sourceLexicalNamespace?.allDeclarations.find(candidate => candidate.statementId === target.statementId);
-          const binding = declaration && compiled.bindingAnalysis?.catalog.bindings.find(candidate =>
-            candidate.statementIndex === declaration.statementIndex && candidate.kind === "typed" && !isSyntheticRecordBinding(candidate.id));
-          if (declaration) addPhysicalOccurrence(add, compiled, statementIndex,
-            nameSpan,
-            binding ? { kind: "typed", bindingId: binding.id } : declarationIdentity(compiled, declaration), "reference");
-        } else if (target.kind === "moduleParameterValue" && target.definitionStatementId !== undefined && target.parameterIndex !== undefined) {
-          addPhysicalOccurrence(add, compiled, statementIndex, nameSpan, {
-            kind: "module",
-            target: {
-              kind: "moduleParameter",
-              slot: { definitionStatementId: target.definitionStatementId, parameterIndex: target.parameterIndex }
-            }
-          }, "reference");
+        const target=moduleCollectionMemberSourceTarget(compiled,member.target,statementIndex);
+        if (target) {
+          const identity=semanticIdentityForModuleTarget(compiled,target);
+          if(target.kind==="moduleSource") addQualifiedPathOccurrences(compiled,add,statementIndex,nameSpan,identity,undefined,undefined,target.statementId);
+          else addPhysicalOccurrence(add,compiled,statementIndex,nameSpan,identity,"reference");
+        } else {
+          const memberTarget=member.target;
+          if(memberTarget.kind==="deferredModuleExport")
+            addDeferredGeometryArrayExportReference(compiled,add,statementIndex,member.sourceSpan,memberTarget.instanceStatementId,memberTarget.exportName,"geometry");
         }
       }
       return;
@@ -2352,6 +2286,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         addModuleRecordReferenceOccurrences(compiled, add, instance.statementIndex, binding.value.reference,
           (reference) => addGeometry(instance.statementIndex, reference));
       }
+      if (binding.argumentIndex !== null && value?.kind === "collection") {
+        addResolvedCollectionSource(compiled,add,instance.statementIndex,value.span,value.targetValueId);
+      }
+      const literal=value?.kind==="collectionLiteral"?value.value:binding.sourceCollectionLiteral;
+      if(binding.argumentIndex!==null&&literal) addCollectionControlFlowOccurrences(instance.statementIndex,literal);
     }
   }
 };

@@ -1021,6 +1021,9 @@ export type ResolvedModuleParameterBinding = {
   /** Binding lifecycle only; optionality is carried by `parameterValueType`. */
   state: "supplied" | "omitted" | "defaulted";
   value: ModuleArgumentSemantic | null;
+  /** Source-only typed member proof for the existing geometry literal runtime
+   * carrier. Does not change the argument's execution binding. */
+  sourceCollectionLiteral?: DslArrayLiteralValue<GenericArraySourceTarget>;
 };
 
 type ResolvedModuleExportBase = {

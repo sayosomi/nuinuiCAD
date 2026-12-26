@@ -9310,6 +9310,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               };
             }
           }
+          // Legacy geometry literals are evaluated by the geometry array runtime.
+          // Publish only an independent source member proof from the same typed
+          // collection owner; do not alter the execution value or its diagnostics.
+          const sourceCollectionLiteral = !value && parameterArrayType && isDslGeometryValueType(parameterArrayType.elementType)
+            ? (() => {
+                const parsed=parseGeometryArrayExpression(argument.value,undefined,input.stagedRootScalarReferenceRoles);
+                if(parsed.expression?.kind!=="literal"||parsed.diagnostics.length)return undefined;
+                const proof=sourceNamespace.geometryArraySemanticAnalysis?.resolveTypedArrayLiteralAt({
+                  statementIndex,statementId:statementIdAt(stableStatementIdByIndex,statementIndex),
+                  expectedType:parameterArrayType,expectedValueType:requiredParameterValueType!,
+                  literal:parsed.expression,expressionOffset:argument.valueSpan.start,allowPointCoordinates:true
+                });
+                return proof?.value?.kind==="literal"&&!proof.diagnostics.length?proof.value:undefined;
+              })() : undefined;
           parameterBindings.push({
             parameterIndex: parameter.parameterIndex,
             parameterName: parameter.name,
@@ -9320,7 +9334,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             argumentSpan: argument.valueSpan,
             usesDefault: false,
             state: "supplied",
-            value
+            value,
+            ...(sourceCollectionLiteral ? {sourceCollectionLiteral} : {})
           });
         }
       }
