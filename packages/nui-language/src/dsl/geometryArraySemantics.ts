@@ -132,7 +132,7 @@ export type GeometryArrayConditionalValue<TTarget> =
       scrutineeText: string;
       scrutineeSpan: DslSpan;
       scrutinee?: ModuleScalarExpressionSemantic;
-      arms: readonly { label: string; labelSpan: DslSpan; choiceMarker?: true; binder?: string; binderSpan?: DslSpan; binderId?: string; value: GeometryArraySemanticValue<TTarget> }[];
+      arms: readonly { label: string; labelSpan: DslSpan; choiceMarker?: true; binder?: string; binderSpan?: DslSpan; binderId?: string; bodySpan?: DslSpan; value: GeometryArraySemanticValue<TTarget> }[];
     };
 
 export type GeometryArrayCoalesceValue<TTarget> = {
@@ -222,7 +222,7 @@ export type DslArrayConditionalValue<TTarget> =
       scrutineeText: string;
       scrutineeSpan: DslSpan;
       scrutinee?: ModuleScalarExpressionSemantic;
-      arms: readonly { label: string; labelSpan: DslSpan; choiceMarker?: true; binder?: string; binderSpan?: DslSpan; binderId?: string; value: DslArraySemanticValue<TTarget> }[];
+      arms: readonly { label: string; labelSpan: DslSpan; choiceMarker?: true; binder?: string; binderSpan?: DslSpan; binderId?: string; bodySpan?: DslSpan; value: DslArraySemanticValue<TTarget> }[];
     };
 
 export type DslArrayCoalesceValue<TTarget> = {
@@ -416,7 +416,7 @@ export const resolveDslArrayExpression = <TTarget>(
         labelSpan: arm.labelSpan,
         ...(arm.choiceMarker ? { choiceMarker: true } : {}),
         ...(arm.binder ? { binder: arm.binder, binderSpan: arm.binderSpan } : {}),
-        ...(binderId ? { binderId } : {}),
+        ...(binderId ? { binderId, bodySpan: arm.expression.span } : {}),
         value: result.value
       });
     }
@@ -611,7 +611,7 @@ export const resolveGeometryArrayExpression = <TTarget>(
         labelSpan: arm.labelSpan,
         ...(arm.choiceMarker ? { choiceMarker: true } : {}),
         ...(arm.binder ? { binder: arm.binder, binderSpan: arm.binderSpan } : {}),
-        ...(binderId ? { binderId } : {}),
+        ...(binderId ? { binderId, bodySpan: arm.expression.span } : {}),
         value: result.value
       });
     }

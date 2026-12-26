@@ -5,6 +5,7 @@ import { encodeIdentityTuple } from "./identityTuple";
 import * as dslDocument from "../dsl/dslDocument";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import {
+  authoredMatchBinderIdentity,
   createDslSemanticOccurrenceIndex,
   dslSemanticIdentityKey,
   dslSemanticReferenceOccurrenceAt,
@@ -2071,11 +2072,19 @@ const remappedOwnerTokenForIdentity = (
   compiled: CompiledDslDocument,
   identity: DslSemanticIdentity,
   currentMapping: OwnerMapping,
-  mappingsByTarget: ReadonlyMap<StatementIdentity, OwnerMapping>
+  mappingsByTarget: ReadonlyMap<StatementIdentity, OwnerMapping>,
+  occurrenceIndex: DslSemanticOccurrenceIndex
 ): string => {
   const copiedStatementIdFor = (statementId: StatementIdentity): StatementIdentity | undefined =>
     currentMapping.bodyStatementIds.get(statementId) ??
     [...mappingsByTarget.values()].map((mapping) => mapping.bodyStatementIds.get(statementId)).find(Boolean);
+  if (identity.kind === "typed") {
+    const local = occurrenceIndex.localMatchBindersById?.get(identity.bindingId);
+    const copied = local && copiedStatementIdFor(local.statementId);
+    if (local && copied) {
+      return ownerTokenForIdentity(compiled, { kind: "typed", bindingId: authoredMatchBinderIdentity(copied, local.ordinal) });
+    }
+  }
   if (identity.kind === "module") {
     if (identity.target.kind === "moduleParameter") {
       const moduleParameter = identity.target;
@@ -3166,7 +3175,7 @@ const verifyCopiedBodyOwners = (
         // identity and maps it to the generated const.
         const candidate = candidates.find((occurrence) => occurrence.identity.kind === "module") ?? candidates[slot.ordinal];
         if (!candidate) return [];
-        return [remappedOwnerTokenForIdentity(compiled, candidate.identity, mapping, mappingsByTarget)];
+        return [remappedOwnerTokenForIdentity(compiled, candidate.identity, mapping, mappingsByTarget, beforeIndex)];
       })().sort()
     }));
     const generatedGeometryRanges = new Set<string>();
@@ -3503,6 +3512,19 @@ const initializerRewritesFor = (
           target: entry.target
         };
       }
+      // A moved initializer has its own expression-local arm ordering: an
+      // instance can supply several arguments, and a definition can contain
+      // several defaults. The statement-wide ordinal alone is not portable.
+      const matchSlots = (index: DslSemanticOccurrenceIndex, range: ExactSourceRange) =>
+        [...(index.localMatchBindersById ?? [])].filter(([, slot]) =>
+          slot.declaration.from >= range.from && slot.declaration.to <= range.to)
+          .sort((a, b) => a[1].declaration.from - b[1].declaration.from);
+      const previousSlots = matchSlots(beforeIndex, parameter.originalExpressionRange);
+      const nextSlots = matchSlots(afterIndex, generated.initializerRange);
+      if (previousSlots.length !== nextSlots.length || previousSlots.some(([, slot], index) => slot.name !== nextSlots[index]?.[1].name)) {
+        return { kind: "invalid", message: `Module parameter「${parameter.parameterName}」の moved match binder を証明できません。`, target: entry.target };
+      }
+      const copiedMatchSlots = new Map(previousSlots.map(([id], index) => [id, nextSlots[index]![0]]));
       const retainedBefore = before;
       if (retainedBefore.length !== after.length) {
         return {
@@ -3516,12 +3538,10 @@ const initializerRewritesFor = (
         if (!candidate) {
           return { kind: "invalid", message: "moved initializer の reference 対応を証明できません。", target: entry.target };
         }
-        const expectedOwner = remappedOwnerTokenForIdentity(
-          compiled,
-          original.identity,
-          mapping,
-          mappingsByTarget
-        );
+        const copiedMatchId = original.identity.kind === "typed" ? copiedMatchSlots.get(original.identity.bindingId) : undefined;
+        const expectedOwner = copiedMatchId
+          ? ownerTokenForIdentity(nextCompiled, { kind: "typed", bindingId: copiedMatchId })
+          : remappedOwnerTokenForIdentity(compiled, original.identity, mapping, mappingsByTarget, beforeIndex);
         const actualOwner = ownerTokenForIdentity(nextCompiled, candidate.identity);
         const originalReferenceSource = source.slice(original.sourceFrom, original.sourceTo);
         if (expectedOwner === actualOwner) continue;

@@ -156,7 +156,7 @@ const renameOccurrences = (compiled: CompiledDslDocument, index: DslSemanticOccu
 const candidatesFor = (compiled: CompiledDslDocument): RenameCandidate[] =>
   renameOccurrences(compiled, createDslSemanticOccurrenceIndex(compiled));
 
-const candidateAt = (compiled: CompiledDslDocument, position: number): { candidate: RenameCandidate; target: DslRenameTarget } | null => {
+const candidateAt = (compiled: CompiledDslDocument, position: number): { candidate: RenameCandidate; target: DslRenameTarget; occurrenceIndex:DslSemanticOccurrenceIndex } | null => {
   const index = createDslSemanticOccurrenceIndex(compiled);
   const occurrences = renameOccurrences(compiled, index);
   const candidate = dslSemanticReferenceOccurrenceAt(compiled, { ...index, occurrences }, position, compiled.spans.sourceMap.source.length);
@@ -167,6 +167,7 @@ const candidateAt = (compiled: CompiledDslDocument, position: number): { candida
   if (!oldName) return null;
   return {
     candidate,
+    occurrenceIndex:index,
     target: {
       sourceRevision: compiled.spans.sourceMap.sourceRevision,
       oldName,
@@ -686,6 +687,39 @@ const projectValueForBinderRenameEdits = (
   return { ok: true, edits };
 };
 
+/** The declaration and all references already belong to the common
+ * authored occurrence index. Recompile the proposed edit against the same
+ * saved graph and prove every original resolved occurrence, including
+ * previously unrelated free names, is unchanged. */
+const projectOptionalMatchBinderRenameEdits = (
+  sourceText:string,compiled:CompiledDslDocument,index:DslSemanticOccurrenceIndex,bindingId:string,newName:string
+):{ok:true;edits:readonly DslRenameEdit[]}|{ok:false;rejection:DslRenameRejection}=>{
+  if(!isBareScalarRenameName(newName))return {ok:false,rejection:{reason:"invalid-name",message:"match binder は有効な識別子である必要があります。"}};
+  const slot=index.localMatchBindersById?.get(bindingId);
+  if(!slot||!compiled.statementMap?.statementIdByStatementIndex)return {ok:false,rejection:unavailableRenameRejection()};
+  if(newName===slot.name)return {ok:true,edits:[]};
+  const key=dslSemanticIdentityKey({kind:"typed",bindingId});
+  const occurrences=index.occurrences.filter(occurrence=>dslSemanticIdentityKey(occurrence.identity)===key);
+  if(occurrences.filter(occurrence=>occurrence.kind==="declaration").length!==1||
+    occurrences.some(occurrence=>sourceText.slice(occurrence.from,occurrence.to)!==slot.name))
+    return {ok:false,rejection:unavailableRenameRejection()};
+  const edits=occurrences.map(({from,to})=>({from,to,expectedText:slot.name,newText:newName}));
+  if(!exactRenameEditsMatchSource(sourceText,edits))return {ok:false,rejection:unavailableRenameRejection()};
+  const candidateSource=[...edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>text.slice(0,edit.from)+edit.newText+text.slice(edit.to),sourceText);
+  const after=compiled.moduleRuntimeContext?compileSourceSemanticRenameCandidate(candidateSource,compiled):compileDslDocument(candidateSource,{
+    ...sourceInterpretationFor(compiled),assignedElementIds:compiled.statementMap.elementIdByStatementIndex,
+    assignedStatementIds:compiled.statementMap.statementIdByStatementIndex
+  });
+  if(!after||!after.document||!after.statementMap?.statementIdByStatementIndex||
+     after.diagnostics.some(diagnostic=>diagnostic.severity==="error")||
+     !mapsMatch(compiled.statementMap.statementIdByStatementIndex,after.statementMap.statementIdByStatementIndex)||
+     createDslSemanticOccurrenceIndex(after).localMatchBindersById?.get(bindingId)?.name!==newName||
+     !semanticRenameOccurrencesRemainStable(compiled,after,edits)){
+    return {ok:false,rejection:{reason:"reference-resolution-change",family:"typed",referencedName:newName}};
+  }
+  return {ok:true,edits};
+};
+
 const projectCarryRenameEdits = (
   sourceText: string,
   compiled: CompiledDslDocument,
@@ -877,7 +911,11 @@ const planDslRenameEditsWithoutQualification = (
     : selectedIdentity;
   if (identity.kind === "typed") {
     const valueForBinder = identity.bindingId.startsWith("value-for-binder:") || identity.bindingId.startsWith("geometry-value-for-binder:");
-    if (valueForBinder) {
+    if(selected.occurrenceIndex.localMatchBindersById?.has(identity.bindingId)){
+      const projected=projectOptionalMatchBinderRenameEdits(exact.source.normalizedSource,exact.compiled,selected.occurrenceIndex,identity.bindingId,newName);
+      if(!projected.ok)return {status:"rejected",rejection:projected.rejection};
+      edits=projected.edits;
+    }else if (valueForBinder) {
       const projected = projectValueForBinderRenameEdits(exact.source.normalizedSource, exact.compiled, identity.bindingId, newName);
       if (!projected.ok) return { status: "rejected", rejection: projected.rejection };
       edits = projected.edits;

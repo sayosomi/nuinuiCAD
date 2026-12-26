@@ -1,3 +1,4 @@
+import { projectGeometryCollectionAliases } from "../dsl/geometryCollectionAliasProjection";
 import { directScalarParameterForExport, moduleCollectionExportSourceValueIdFor } from "../dsl/moduleDirectParameterExport";
 import { valueForRangeSourceId } from "../dsl/geometryArraySemantics";
 import { classifyScalarInitializer, createScalarSourceNameLookup, type ScalarSourceOriginStep } from "./scalarSourceNames";
@@ -2050,7 +2051,8 @@ export const lowerExpression = (
               kind: "resolvedCollectionIndex",
               collectionValueId: collectionValueIdFor(reference.collectionValueId),
               collectionLength: reference.collectionLength ?? null,
-              targetSourceOrder: reference.targetSourceOrder ?? -1,
+              targetSourceOrder: reference.targetSourceOrder !== null && reference.targetSourceOrder !== undefined && reference.targetSourceOrder >= 0
+                ? collectionSourceOrderFor(reference.targetSourceOrder) : reference.targetSourceOrder ?? -1,
               type: reference.collectionElementType ?? null
             });
           }
@@ -2327,14 +2329,14 @@ export const lowerExpression = (
       const resolved = semanticProperty?.target && geometryPropertyForTarget?.(semanticProperty.target);
       if (!resolved) return { node, references: [] };
       if (resolved.kind === "expression") {
-        const lowered = lowerExpression(resolved.expression, bindingForTarget, catalogBindings, geometryPropertyForTarget, collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor, recordParameterCollectionForTarget);
+        const lowered = lowerExpression(resolved.expression, bindingForTarget, catalogBindings, geometryPropertyForTarget, collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor, recordParameterCollectionForTarget, rootInputTarget, enclosingMatchBinderIds);
         return { node: lowered.expression, references: lowered.references };
       }
       const indexedInputKey = semanticProperty?.target?.kind === "forGroupOccurrenceProperty"
         ? semanticProperty.target.numericInputParameterKey
         : undefined;
       const loweredOccurrenceIndex = resolved.kind === "forGroupOccurrence" && resolved.index
-        ? lowerExpression(resolved.index, bindingForTarget, catalogBindings, geometryPropertyForTarget, collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor, recordParameterCollectionForTarget)
+        ? lowerExpression(resolved.index, bindingForTarget, catalogBindings, geometryPropertyForTarget, collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor, recordParameterCollectionForTarget, rootInputTarget, enclosingMatchBinderIds)
         : undefined;
       return {
         node: {
@@ -2396,7 +2398,13 @@ export const lowerExpression = (
     }
     if (node.kind === "valueMatch") {
       const scrutinee = lowerGeometryProperties(node.scrutinee);
-      const arms = node.arms.map((arm) => ({ arm, lowered: lowerGeometryProperties(arm.expression) }));
+      const arms = node.arms.map((arm) => {
+        const id = arm.binderId;
+        const added = id !== undefined && !enclosingMatchBinderIds.has(id);
+        if (added) enclosingMatchBinderIds.set(id, id);
+        try { return { arm, lowered: lowerGeometryProperties(arm.expression) }; }
+        finally { if (added) enclosingMatchBinderIds.delete(id); }
+      });
       return {
         node: {
           ...node,
@@ -2411,9 +2419,18 @@ export const lowerExpression = (
         if (argument.kind === "geometryReference" || argument.kind === "geometryEndpoint") {
           const occurrence = geometryBuiltinForCallArgument(node, argumentIndex);
           const loweredTarget = occurrence ? geometryBuiltinForTarget?.(occurrence) : undefined;
+          // The checked argument owns the index in its lexical match arm.
+          // Keep that operand when resolving the independent geometry owner.
+          const authoredIndex = enclosingMatchBinderIds.size && argument.target &&
+            (argument.target.kind === "forGroupOccurrence" || argument.target.kind === "geometryCollectionIndex")
+            ? argument.target.index : undefined;
+          const loweredIndex = authoredIndex ? lowerGeometryProperties(authoredIndex) : undefined;
+          const target = loweredTarget && loweredIndex &&
+            (loweredTarget.kind === "forGroupOccurrence" || loweredTarget.kind === "geometryCollectionIndex")
+            ? { ...loweredTarget, index: loweredIndex.node } : loweredTarget;
           return {
-            node: { ...argument, target: loweredTarget ?? null },
-            references: [] as InitializerReference[]
+            node: { ...argument, target: target ?? null },
+            references: loweredIndex?.references ?? [] as InitializerReference[]
           };
         }
         const lowered = lowerGeometryProperties(argument.expression);
@@ -5444,7 +5461,8 @@ export const compileModuleScalarRuntime = ({
     };
     const appendScalarExpressionMembers = (
       value: import("../dsl/geometryArraySemantics").DslArrayLiteralValue<import("../dsl/geometryArraySemanticAnalysis").GenericArraySourceTarget>,
-      valueId: string, context: InstanceContext | null, sourceOrder: number
+      valueId: string, context: InstanceContext | null, sourceOrder: number,
+      capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map()
     ): boolean => {
       if (!value.members.some(member => member.expression)) return false;
       const type = scalarTypeOfDslValueType(value.valueType.elementType);
@@ -5461,7 +5479,8 @@ export const compileModuleScalarRuntime = ({
         occurrence => context ? resolvedGeometryBuiltinForContext(occurrence, context) : resolvedGeometryBuiltinForRoot(occurrence),
         id => collectionValueIdFor(id, context),
         order => context && order >= 0 ? executionPositionForValue(context.path, order) : order,
-        target => context ? recordParameterCollectionForTargetContext(target, context) : undefined
+        target => context ? recordParameterCollectionForTargetContext(target, context) : undefined,
+        undefined, capturedMatchBinderIds
       ).expression : null);
       if (type && expressions.every(expression => expression !== null)) moduleCollectionValues.push(...scalarExpressionCollection(valueId, expressions, type, sourceOrder));
       return true;
@@ -5523,7 +5542,8 @@ export const compileModuleScalarRuntime = ({
       context: InstanceContext,
       contextAnalysis: GeometryArraySemanticAnalysis,
       sourceOrder: number,
-      sourceOrderIsRuntimePosition = false
+      sourceOrderIsRuntimePosition = false,
+      capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map()
     ): void => {
       const collectionSourceOrder = sourceOrderIsRuntimePosition
         ? sourceOrder
@@ -5531,8 +5551,8 @@ export const compileModuleScalarRuntime = ({
       if (value.kind === "if") {
         const thenValueId = `${valueId}:then`;
         const elseValueId = `${valueId}:else`;
-        appendConditional(value.thenValue, thenValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition);
-        appendConditional(value.elseValue, elseValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition);
+        appendConditional(value.thenValue, thenValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition, capturedMatchBinderIds);
+        appendConditional(value.elseValue, elseValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition, capturedMatchBinderIds);
         if (!value.condition) return;
         const condition = lowerExpression(
           value.condition,
@@ -5543,7 +5563,8 @@ export const compileModuleScalarRuntime = ({
           (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
           (id) => collectionValueIdFor(id, context),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, context)
+          (target) => recordParameterCollectionForTargetContext(target, context),
+          undefined, capturedMatchBinderIds
         ).expression;
         moduleCollectionValues.push({ valueId, kind: "if", condition, thenValueId, elseValueId, sourceOrder: collectionSourceOrder });
         return;
@@ -5552,7 +5573,7 @@ export const compileModuleScalarRuntime = ({
         const arms: { label: string; valueId: string; binderId?: string }[] = [];
         for (const arm of value.arms) {
           const armValueId = `${valueId}:arm:${arm.label}`;
-          appendConditional(arm.value, armValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition);
+          appendConditional(arm.value, armValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition, capturedMatchBinderIds);
           arms.push({ label: arm.label, valueId: armValueId, ...(arm.binderId ? { binderId: arm.binderId } : {}) });
         }
         if (!value.scrutinee) return;
@@ -5565,7 +5586,8 @@ export const compileModuleScalarRuntime = ({
           (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
           (id) => collectionValueIdFor(id, context),
           (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-          (target) => recordParameterCollectionForTargetContext(target, context)
+          (target) => recordParameterCollectionForTargetContext(target, context),
+          undefined, capturedMatchBinderIds
         ).expression;
         const matchBinderType = optionalCollectionMatchBinderType(loweredScrutinee);
         const scrutinee = remapTypedExpressionCollectionValueIds(
@@ -5597,8 +5619,8 @@ export const compileModuleScalarRuntime = ({
       if (value.kind === "coalesce") {
         const leftValueId = `${valueId}:left`;
         const rightValueId = `${valueId}:right`;
-        appendConditional(value.left, leftValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition);
-        appendConditional(value.right, rightValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition);
+        appendConditional(value.left, leftValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition, capturedMatchBinderIds);
+        appendConditional(value.right, rightValueId, context, contextAnalysis, sourceOrder, sourceOrderIsRuntimePosition, capturedMatchBinderIds);
         moduleCollectionValues.push({
           valueId,
           kind: "coalesce",
@@ -5649,7 +5671,7 @@ export const compileModuleScalarRuntime = ({
         return;
       }
       if (!elementType) return;
-      if (appendScalarExpressionMembers(value, valueId, context, executionOrderForValue(context.path, sourceOrder))) return;
+      if (appendScalarExpressionMembers(value, valueId, context, executionOrderForValue(context.path, sourceOrder), capturedMatchBinderIds)) return;
       const members: ScalarProgramCollectionMember[] = [];
       for (const member of value.members) {
         const literal = scalarCollectionMemberFromLiteral(member.sourceText, elementType);
@@ -5669,7 +5691,8 @@ export const compileModuleScalarRuntime = ({
       valueId: string,
       context: InstanceContext | null,
       contextAnalysis: GeometryArraySemanticAnalysis,
-      sourceOrder: number
+      sourceOrder: number,
+      capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map()
     ): void => {
       if (registeredRecordFieldContentsIds.has(valueId)) return;
       registeredRecordFieldContentsIds.add(valueId);
@@ -5684,12 +5707,14 @@ export const compileModuleScalarRuntime = ({
             (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
             (id) => collectionValueIdFor(id, context),
             (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context?.path ?? [], sourceOrder) : sourceOrder,
-            (target) => recordParameterCollectionForTargetContext(target, context)
+            (target) => recordParameterCollectionForTargetContext(target, context),
+            undefined, capturedMatchBinderIds
           ).expression
         : semantic ? lowerExpression(semantic,
             target => rootBindingForTarget(target, semantic.ast.span.start), bindingsById,
             rootGeometryPropertyFor, rootCollectionLengthFor, resolvedGeometryBuiltinForRoot,
-            id => collectionValueIdFor(id, null), order => order >= 0 ? executionPositionForValue([], order) : order
+            id => collectionValueIdFor(id, null), order => order >= 0 ? executionPositionForValue([], order) : order,
+            undefined, undefined, capturedMatchBinderIds
           ).expression : null;
 
       if (expression.kind === "constructor") {
@@ -5698,8 +5723,8 @@ export const compileModuleScalarRuntime = ({
           ?.definitionsByStatementId.get(leaf.recordStatementId)?.fields.find(field => field.fieldIndex === leaf.fieldIndex)?.type;
         const fieldValue = recordFieldValueExpressionAt(expression, fieldPath, undefined, fieldType);
         if (fieldValue?.kind === "collection" && fieldValue.value) {
-          if (context) appendConditional(fieldValue.value, valueId, context, contextAnalysis, sourceOrder);
-          else appendRootConditional(fieldValue.value, valueId, sourceOrder);
+          if (context) appendConditional(fieldValue.value, valueId, context, contextAnalysis, sourceOrder, false, capturedMatchBinderIds);
+          else appendRootConditional(fieldValue.value, valueId, sourceOrder, capturedMatchBinderIds);
         } else {
           appendNone(valueId);
         }
@@ -5747,9 +5772,9 @@ export const compileModuleScalarRuntime = ({
       if (expression.kind === "coalesce") {
         const leftValueId = `${valueId}:left`;
         const rightValueId = `${valueId}:right`;
-        if (expression.left) appendRecordFieldContentsForExpression(expression.left, fieldPath, leftValueId, context, contextAnalysis, sourceOrder);
+        if (expression.left) appendRecordFieldContentsForExpression(expression.left, fieldPath, leftValueId, context, contextAnalysis, sourceOrder, capturedMatchBinderIds);
         else appendNone(leftValueId);
-        if (expression.right) appendRecordFieldContentsForExpression(expression.right, fieldPath, rightValueId, context, contextAnalysis, sourceOrder);
+        if (expression.right) appendRecordFieldContentsForExpression(expression.right, fieldPath, rightValueId, context, contextAnalysis, sourceOrder, capturedMatchBinderIds);
         else appendNone(rightValueId);
         moduleCollectionValues.push({
           valueId,
@@ -5763,9 +5788,9 @@ export const compileModuleScalarRuntime = ({
       if (expression.kind === "if") {
         const thenValueId = `${valueId}:then`;
         const elseValueId = `${valueId}:else`;
-        if (expression.thenBranch) appendRecordFieldContentsForExpression(expression.thenBranch, fieldPath, thenValueId, context, contextAnalysis, sourceOrder);
+        if (expression.thenBranch) appendRecordFieldContentsForExpression(expression.thenBranch, fieldPath, thenValueId, context, contextAnalysis, sourceOrder, capturedMatchBinderIds);
         else appendNone(thenValueId);
-        if (expression.elseBranch) appendRecordFieldContentsForExpression(expression.elseBranch, fieldPath, elseValueId, context, contextAnalysis, sourceOrder);
+        if (expression.elseBranch) appendRecordFieldContentsForExpression(expression.elseBranch, fieldPath, elseValueId, context, contextAnalysis, sourceOrder, capturedMatchBinderIds);
         else appendNone(elseValueId);
         const condition = lowerControlExpression(expression.condition);
         if (condition) {
@@ -5786,11 +5811,16 @@ export const compileModuleScalarRuntime = ({
       const arms: { label: string; valueId: string; binderId?: string }[] = [];
       for (const arm of expression.arms) {
         const armValueId = `${valueId}:arm:${arm.label}`;
-        if (arm.expression) appendRecordFieldContentsForExpression(arm.expression, fieldPath, armValueId, context, contextAnalysis, sourceOrder);
-        else appendNone(armValueId);
         const binderId = arm.label === "some" && arm.binder
           ? optionalMatchBinderId(expression.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
           : undefined;
+        const scalarBinder = expression.scrutinee?.type?.kind === "optional" &&
+          scalarTypeOfDslValueType(expression.scrutinee.type.valueType);
+        const captures = binderId && scalarBinder
+          ? new Map([...capturedMatchBinderIds, [binderId, moduleCollectionBinderIdFor([...(context?.path ?? []), valueId], binderId)]])
+          : capturedMatchBinderIds;
+        if (arm.expression) appendRecordFieldContentsForExpression(arm.expression, fieldPath, armValueId, context, contextAnalysis, sourceOrder, captures);
+        else appendNone(armValueId);
         arms.push({ label: arm.label, valueId: armValueId, ...(binderId ? { binderId } : {}) });
       }
       const loweredScrutinee = lowerControlExpression(expression.scrutinee);
@@ -5819,7 +5849,9 @@ export const compileModuleScalarRuntime = ({
           arm.valueId,
           arm.binderId,
           loweredScrutinee,
-          (binderId) => moduleCollectionBinderIdFor(context?.path ?? [], binderId)
+          (binderId) => matchBinderType?.kind === "scalar"
+            ? moduleCollectionBinderIdFor([...(context?.path ?? []), valueId], binderId)
+            : moduleCollectionBinderIdFor(context?.path ?? [], binderId)
         )),
         sourceOrder: executionPositionForValue(context?.path ?? [], sourceOrder)
       });
@@ -6030,13 +6062,14 @@ export const compileModuleScalarRuntime = ({
     const appendRootConditional = (
       value: import("../dsl/geometryArraySemantics").DslArraySemanticValue<import("../dsl/geometryArraySemanticAnalysis").GenericArraySourceTarget>,
       valueId: string,
-      sourceOrder: number
+      sourceOrder: number,
+      capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map()
     ): void => {
       if (value.kind === "if") {
         const thenValueId = `${valueId}:then`;
         const elseValueId = `${valueId}:else`;
-        appendRootConditional(value.thenValue, thenValueId, sourceOrder);
-        appendRootConditional(value.elseValue, elseValueId, sourceOrder);
+        appendRootConditional(value.thenValue, thenValueId, sourceOrder, capturedMatchBinderIds);
+        appendRootConditional(value.elseValue, elseValueId, sourceOrder, capturedMatchBinderIds);
         if (!value.condition) return;
         const requiresCanonicalCondition = !isDslGeometryValueType(value.valueType.elementType) &&
           value.valueType.elementType.kind !== "record" && requiresRootCollectionMemberLowering(value.condition);
@@ -6053,7 +6086,8 @@ export const compileModuleScalarRuntime = ({
           rootCollectionLengthFor,
           resolvedGeometryBuiltinForRoot,
           (id) => collectionValueIdFor(id, null),
-          (order) => requiresCanonicalCondition && order >= 0 ? executionPositionForValue([], order) : order
+          (order) => requiresCanonicalCondition && order >= 0 ? executionPositionForValue([], order) : order,
+          undefined, undefined, capturedMatchBinderIds
         ).expression;
         if (requiresCanonicalCondition) rootCollectionConditions.set(valueId, condition);
         moduleCollectionValues.push({ valueId, kind: "if", condition, thenValueId, elseValueId, sourceOrder });
@@ -6062,7 +6096,7 @@ export const compileModuleScalarRuntime = ({
       if (value.kind === "match") {
         const arms = value.arms.map((arm) => {
           const armValueId = `${valueId}:arm:${arm.label}`;
-          appendRootConditional(arm.value, armValueId, sourceOrder);
+          appendRootConditional(arm.value, armValueId, sourceOrder, capturedMatchBinderIds);
           return { label: arm.label, valueId: armValueId, ...(arm.binderId ? { binderId: arm.binderId } : {}) };
         });
         if (!value.scrutinee) return;
@@ -6074,7 +6108,8 @@ export const compileModuleScalarRuntime = ({
           rootCollectionLengthFor,
           resolvedGeometryBuiltinForRoot,
           (id) => collectionValueIdFor(id, null),
-          (order) => order
+          (order) => order,
+          undefined, undefined, capturedMatchBinderIds
         ).expression;
         moduleCollectionValues.push({
           valueId,
@@ -6088,8 +6123,8 @@ export const compileModuleScalarRuntime = ({
       if (value.kind === "coalesce") {
         const leftValueId = `${valueId}:left`;
         const rightValueId = `${valueId}:right`;
-        appendRootConditional(value.left, leftValueId, sourceOrder);
-        appendRootConditional(value.right, rightValueId, sourceOrder);
+        appendRootConditional(value.left, leftValueId, sourceOrder, capturedMatchBinderIds);
+        appendRootConditional(value.right, rightValueId, sourceOrder, capturedMatchBinderIds);
         moduleCollectionValues.push({ valueId, kind: "coalesce", leftValueId, rightValueId, sourceOrder });
         return;
       }
@@ -6124,7 +6159,7 @@ export const compileModuleScalarRuntime = ({
         return;
       }
       if (!elementType) return;
-      if (appendScalarExpressionMembers(value, valueId, null, sourceOrder)) return;
+      if (appendScalarExpressionMembers(value, valueId, null, sourceOrder, capturedMatchBinderIds)) return;
       const members: ScalarProgramCollectionMember[] = [];
       for (const member of value.members) {
         const literal = scalarCollectionMemberFromLiteral(member.sourceText, elementType);
@@ -6318,6 +6353,17 @@ export const compileModuleScalarRuntime = ({
       };
       visit(semantic.ast);
     };
+    // Root and Module scalar matches must register the same alias proof;
+    // otherwise geometry member reads would refer to an unmaterialized
+    // local collection even when the authored receiver is valid.
+    for (const site of moduleSemanticAnalysis.rootScalarExpressionsByStatementId.values())
+      appendOptionalCollectionMatchAliases(site.expression, null);
+    for (const sites of moduleSemanticAnalysis.rootElementScalarExpressionsByStatementId.values())
+      for (const site of sites) appendOptionalCollectionMatchAliases(site.expression, null);
+    for (const sites of moduleSemanticAnalysis.rootOptionalTextHolesByStatementId?.values() ?? [])
+      for (const site of sites) appendOptionalCollectionMatchAliases(site.expression, null);
+    for (const recordValue of moduleSemanticAnalysis.rootRecordValuesByStatementId.values())
+      for (const field of recordValue.fieldExpressions) appendOptionalCollectionMatchAliases(field.expression, null);
     for (const context of contextsByKey.values()) {
       for (const parameter of context.definition.parameters) {
         appendOptionalCollectionMatchAliases(parameter.defaultExpression, context);
@@ -9608,15 +9654,7 @@ export const compileModuleScalarRuntime = ({
       }
     }
   }
-  for (const collection of moduleCollectionValues) {
-    if (collection.kind !== "alias") continue;
-    const target = geometryCollectionNodesByValueId.get(collection.targetValueId);
-    // Cardinality aliases supplement missing collection edges; they must not
-    // replace a canonical geometry node and its mapped occurrence programs.
-    if (target && !geometryCollectionNodesByValueId.has(collection.valueId)) {
-      geometryCollectionNodesByValueId.set(collection.valueId, target);
-    }
-  }
+  projectGeometryCollectionAliases(geometryCollectionNodesByValueId, moduleCollectionValues);
   for (const context of contextsByKey.values()) {
     if (context.path.length !== 1 || contextIsDisabled(context) || !contextIsReachable(context)) continue;
     for (const exported of context.definition.exports) {

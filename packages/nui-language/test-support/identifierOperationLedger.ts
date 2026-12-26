@@ -83,9 +83,6 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
     return allOperations("not-applicable", "Primitive literal is a value, not a lexical declaration or reference; template holes and choice options have separate roles.", literalProof);
   }
   if (row.shape === "metadata") return allOperations("not-applicable", "Span/source metadata describes a token; the identifier role is classified separately.", censusProof);
-  if (["scalar.valueMatch.binder", "typed.valueMatch.binder", "matchArmField.binder"].includes(row.id)) {
-    return allOperations("external-gap", "Optional match local identity requires a separately authorized Source binder contract (#2983); the current evaluator binding is not an authored global declaration.", "structure.scalar-control-and-collection");
-  }
   if (row.id === "statement.extract.member-name")
     return allOperations("shared-proven", "Generated member declaration and exact move/mirrorCopy/scalar reference set; canonical candidate proof.", generatedProof);
   if (row.id === "statement.moduleExportBlock.direct-const")

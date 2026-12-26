@@ -601,6 +601,29 @@ point Marker=coordinate(x:A.out.length,y:B.out.length)`;
     await evaluate(texts,[{name:"Marker",x:1,y:1}],edits);
   },20000);
 
+it.each([false,true])("#2983 registered optional match binder (Example=%s), saved graph, F2/F12/references/UndoRedo",async example=>{
+  const lib=`nui 1
+export module Producer() {
+  const Seed:number=2
+  export {Seed}
+}`;
+  const source=[
+    "nui 1", 'import "./lib.nui" as lib',
+    "instance Seed=lib::Producer()",
+    ...(example?["example {","  const Input:number?=2","  const Value:number=match Input {none=>0 some Item=>Item+1}","  point Result=coordinate(x:Value,y:0)","}"]:
+      ["module Pattern(Input:number?) {","  const Value:number=match Input {none=>0 some Item=>Item+1}","  export {Value}","}",
+       "instance A=Pattern(Input:Seed.Seed)","instance B=Pattern(Input:none)","point Marker=coordinate(x:A.Value,y:B.Value)"]),
+    ""
+  ].join("\n");
+  const edits=[
+    occurrence("root.nui",source,"some Item","Item","Selected"),
+    occurrence("root.nui",source,"Item+1","Item","Selected")
+  ];
+  const texts={"root.nui":source,"lib.nui":lib};
+  await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
+  if(!example)await evaluate(texts,[{name:"Marker",x:3,y:0}],edits);
+},20000);
+
 it("#3035 registered F2/F12/Shift+F12 distinguish two carries and keep a saved dependency and Undo/Redo intact",async()=>{
   const root=["nui 1",'import "./lib.nui" as lib',"instance Dep=lib::Anchor()","module Piece() {","namespace Origin {",
     "for i in range(min:0,max:1,step:1) carry Sum:number=0 carry Other:number=10 {",
@@ -631,4 +654,22 @@ it("#3035 registered F2 includes collection carry consumed by a subsequent state
   const texts={"root.nui":root,"lib.nui":library};
   await rename(texts,edits,edits,"Other",{requestedName:"Values",selected:edits,undoRedo:true});
   await evaluate(texts,[{name:"Marker",x:8,y:99}],edits);
+},20000);
+
+it.each([false,true])("#2983 registered optional match binder in Module initializer (default=%s)",async defaulted=>{
+  const lib=`nui 1
+export module Producer() {
+  const Seed:number=2
+  export {Seed}
+}`;
+  const head=["nui 1",'import "./lib.nui" as lib',"instance Seed=lib::Producer()"];
+  const expr="match Input {none=>0 some Item=>Item+1}";
+  const root=[...head,...(defaulted?[
+    `module Pattern(Input:number?,x:number=${expr}) {`,"const Out:number=x","export {Out}","}","instance One=Pattern(Input:Seed.Seed)"
+  ]:["const Input:number?=Seed.Seed","module Pattern(x:number) {","const Out:number=x","export {Out}","}",`instance One=Pattern(x:${expr})`]),
+    "point Marker=coordinate(x:One.Out,y:0)"].join("\n");
+  const edits=[occurrence("root.nui",root,"some Item","Item","Selected"),occurrence("root.nui",root,"Item+1","Item","Selected")];
+  const texts={"root.nui":root,"lib.nui":lib};
+  await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
+  await evaluate(texts,[{name:"Marker",x:3,y:0}],edits);
 },20000);
