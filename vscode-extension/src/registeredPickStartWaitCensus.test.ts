@@ -63,17 +63,32 @@ const isIdentifierNamed=(node:ts.Node|undefined,name:string):boolean=>
 // TypeScript evaluator: ordinary waits on an already-selected request or a
 // downstream result must not become Start waits merely because an arbitrary
 // object variable was initialized elsewhere.
+// Index each lexical statement list once. Repeatedly scanning the entire
+// source-file declaration list for every call made the census CPU-bound.
+const declarationIndexes=new WeakMap<ts.Block|ts.SourceFile,Map<string,ts.Node|undefined>>();
+const declarationsIn=(scope:ts.Block|ts.SourceFile)=>{
+  const cached=declarationIndexes.get(scope);
+  if(cached)return cached;
+  const declarations=new Map<string,ts.Node|undefined>();
+  for(const statement of scope.statements){
+    if(ts.isFunctionDeclaration(statement)&&statement.name&&!declarations.has(statement.name.text))
+      declarations.set(statement.name.text,statement);
+    if(ts.isVariableStatement(statement)){
+      for(const declaration of statement.declarationList.declarations){
+        if(ts.isIdentifier(declaration.name)&&!declarations.has(declaration.name.text))
+          declarations.set(declaration.name.text,declaration.initializer);
+      }
+    }
+  }
+  declarationIndexes.set(scope,declarations);
+  return declarations;
+};
 const localValue=(identifier:ts.Identifier):ts.Node|undefined=>{
   for(let scope:ts.Node|undefined=identifier.parent;scope;scope=scope.parent){
     if(ts.isFunctionLike(scope)&&scope.parameters.some(param=>isIdentifierNamed(param.name,identifier.text)))return undefined;
     if(!ts.isBlock(scope)&&!ts.isSourceFile(scope))continue;
-    for(const statement of scope.statements){
-      if(ts.isFunctionDeclaration(statement)&&isIdentifierNamed(statement.name,identifier.text))return statement;
-      if(ts.isVariableStatement(statement)){
-        const declaration=statement.declarationList.declarations.find(decl=>isIdentifierNamed(decl.name,identifier.text));
-        if(declaration)return declaration.initializer;
-      }
-    }
+    const declarations=declarationsIn(scope);
+    if(declarations.has(identifier.text))return declarations.get(identifier.text);
   }
 };
 
@@ -231,12 +246,23 @@ const census=(file:string,text:string):WaitSite[]=>{
       result.push(scanner.getTokenText());
     return result.join("\u0000");
   };
-  const hasNode=(container:ts.Node,pattern:string):boolean=>{
-    const expected=tokens(pattern);
-    const visit=(node:ts.Node):boolean=>tokens(node.getText(source))===expected||
-      !!ts.forEachChild(node,child=>visit(child)?true:undefined);
-    return visit(container);
+  // The same exception scope is searched for several exact token patterns.
+  // Build its signature set once instead of rescanning every subtree for
+  // each pattern. No change to token matching or the exception oracles.
+  const tokenSignatures=new WeakMap<ts.Node,Set<string>>();
+  const signaturesIn=(container:ts.Node):Set<string>=>{
+    const cached=tokenSignatures.get(container);
+    if(cached)return cached;
+    const signatures=new Set<string>();
+    const visit=(node:ts.Node)=>{
+      signatures.add(tokens(node.getText(source)));
+      ts.forEachChild(node,visit);
+    };
+    visit(container);
+    tokenSignatures.set(container,signatures);
+    return signatures;
   };
+  const hasNode=(container:ts.Node,pattern:string):boolean=>signaturesIn(container).has(tokens(pattern));
   const fingerprintFor=(node:ts.CallExpression):string[]=>{
     const result:string[]=[];
     const callback=resolveLocal(node.arguments[0]!);
@@ -297,9 +323,16 @@ const census=(file:string,text:string):WaitSite[]=>{
   const sites:WaitSite[]=[];
   const walk=(node:ts.Node)=>{
     if(ts.isCallExpression(node)&&node.arguments[0]&&waitExpression(node.expression)){
-      if(inspectCallback(node.arguments[0]))sites.push({
-        file,...roleFor(node),line:source.getLineAndCharacterOfPosition(node.getStart(source)).line+1,fingerprint:fingerprintFor(node)
-      });
+      if(inspectCallback(node.arguments[0])){
+        const role=roleFor(node);
+        // Only an explicitly named exception can be accepted. Every other
+        // Start wait is still reported, but cannot need a causal fingerprint.
+        const namedException=exceptions.some(exception=>matchesRole({file,...role},exception));
+        sites.push({
+          file,...role,line:source.getLineAndCharacterOfPosition(node.getStart(source)).line+1,
+          fingerprint:namedException?fingerprintFor(node):[]
+        });
+      }
     }
     ts.forEachChild(node,walk);
   };
@@ -307,9 +340,11 @@ const census=(file:string,text:string):WaitSite[]=>{
   return sites;
 };
 
-const matches=(site:WaitSite,exception:Exception):boolean=>
+const matchesRole=(site:Pick<WaitSite,"file"|"test"|"helper"|"branches">,exception:Exception):boolean=>
   site.file===exception.file&&site.test===exception.test&&site.helper===exception.helper&&
-  (!exception.branch||site.branches.includes(exception.branch))&&exception.fingerprint.every(role=>site.fingerprint.includes(role));
+  (!exception.branch||site.branches.includes(exception.branch));
+const matches=(site:WaitSite,exception:Exception):boolean=>
+  matchesRole(site,exception)&&exception.fingerprint.every(role=>site.fingerprint.includes(role));
 
 const violations=(sites:readonly WaitSite[],allowed:readonly Exception[]=exceptions):string[]=>{
   const issues=sites.filter(site=>!allowed.some(exception=>matches(site,exception))).map(site=>
@@ -384,6 +419,29 @@ describe("#3087 registered Pick start wait census",()=>{
     const sites=census("new.test.ts",source);
     expect(sites.map(site=>site.test)).toEqual(["predicate","callback alias","tag alias","predicate alias and cycle"]);
     expect(violations(sites,[])).toHaveLength(4);
+  });
+
+  it("preserves lexical shadowing when reusing declaration indexes",()=>{
+    const sites=census("new.test.ts",`
+      const isStart=m=>m.type==="referencePickStartRequest";
+      it("outer predicate",async()=>{await vi.waitFor(()=>expect(replies().find(isStart)).toBeDefined());});
+      it("shadowed binding",async()=>{
+        let isStart;
+        await vi.waitFor(()=>expect(replies().find(isStart)).toBeDefined());
+      });
+      it("shadowed parameter",async(isStart)=>{
+        await vi.waitFor(()=>expect(replies().find(isStart)).toBeDefined());
+      });
+      it("inner predicate",async()=>{
+        const isStart=m=>m.type==="referencePickResult";
+        {
+          const isStart=m=>m.type==="referencePickStartRequest";
+          await vi.waitFor(()=>expect(replies().find(isStart)).toBeDefined());
+        }
+        await vi.waitFor(()=>expect(replies().find(isStart)).toBeDefined());
+      });
+    `);
+    expect(sites.map(site=>site.test)).toEqual(["outer predicate","inner predicate"]);
   });
 
   it("rejects weakened causal oracles even inside the three named exceptions",()=>{
