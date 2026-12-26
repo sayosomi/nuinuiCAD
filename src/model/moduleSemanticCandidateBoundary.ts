@@ -4,7 +4,7 @@ import type { ModuleDefinitionSemantic, ModuleGeometrySourceTarget, ModuleInstan
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
 import type { SourceLexicalDeclaration, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
-import { proveGraphModuleBodyOrigin, proveModuleInstance, sameRuntimePath, isModuleGeometryInterfaceAssignable } from "@nuinuicad/nui-language";
+import { proveGraphModuleBodyOrigin, proveModuleInstance, sameRuntimePath, isModuleGeometryInterfaceAssignable, isDslOptionalValueType, isDerivedPointKeyForGeometryCategory } from "@nuinuicad/nui-language";
 import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
 import type { EvaluationResult } from "../geometry/evaluationTypes";
@@ -391,7 +391,7 @@ const directForwardingChild = (
  * own declared exports. Each resolved edge must name the same drawable. */
 export const proveGraphPublishedDrawableForPick = (
   compiled: CompiledDslDocument, instance: ModuleInstanceSemantic, runtimeElementId: ElementId,
-  expected: "point" | "line" | "path", evaluation: EvaluationResult, receiverDepth=0
+  expected: "point" | "line" | "path", evaluation: EvaluationResult, receiverDepth=0, requireFinalStage=false
 ) => {
   const graph=compiled.moduleRuntimeContext,runtime=compiled.moduleGeometryRuntime;
   const terminal=proveGraphModuleBodyOrigin(compiled,instance,runtimeElementId);
@@ -413,7 +413,22 @@ export const proveGraphPublishedDrawableForPick = (
   const provesInput=(input:ReturnType<NonNullable<typeof runtime.resolveInputTarget>>) => {
     if(input?.kind!=="drawable"||input.elementId!==runtimeElementId||input.pointKey!==undefined||
       (input.geometryType!==expected&&!(expected==="path"&&input.geometryType==="line")))return false;
-    const stage=runtimeGeometryStagePublication(evaluation,runtimeElementId,input.stagePath??["final"]);
+    const stagePath=input.stagePath??["final"];
+    if(requireFinalStage&&!(stagePath.length===1&&stagePath[0]==="final")){
+      // A saved export after processing is normally lowered to a compiler
+      // prefix, not the literal final stage. The typed schedule, not equal
+      // coordinates, must prove that it is the last root recipe's output.
+      const plans=compiled.typedDependencyGraph?.transformationPlans;
+      const rootOutput=(output:NonNullable<typeof plans>[number]["outputStages"][number])=>
+        output.ownerId===runtimeElementId&&output.occurrenceIndex===undefined;
+      const rootPlans=plans?.filter(plan=>plan.outputStages.some(output=>rootOutput(output)&&
+        sameRuntimePath(output.stagePath,["final"])))??[];
+      const last=rootPlans.at(-1);
+      const stageOwners=plans?.filter(plan=>plan.outputStages.some(output=>rootOutput(output)&&
+        sameRuntimePath(output.stagePath,stagePath)))??[];
+      if(!last||stageOwners.length!==1||stageOwners[0]!==last)return false;
+    }
+    const stage=runtimeGeometryStagePublication(evaluation,runtimeElementId,stagePath);
     return !!stage&&stage.elementId===runtimeElementId&&equalFinite(stage,final);
   };
   return receivingDefinition.exports.filter(entry=>{
@@ -459,6 +474,50 @@ export const proveGraphPublishedDrawableForPick = (
     }
     return false;
   });
+};
+
+/** A single Canvas copy is a read of the current published member, not a
+ * Pick at an invented Source position. Reuse the graph publication chain;
+ * the selected generated body must be the final drawable of a saved Module. */
+export const savedGeneratedPublicCopyReference = (
+  compiled: CompiledDslDocument, evaluation: EvaluationResult, runtimeElementId: ElementId
+) => {
+  const graph=compiled.moduleRuntimeContext,namespace=compiled.sourceLexicalNamespace;
+  const origin=originFor(runtimeElementId,compiled);
+  if(!graph?.valid||!namespace||origin?.kind!=="moduleBody"||origin.sourceDocumentId===graph.rootDocumentId||
+    compiled.diagnostics.some(item=>item.severity==="error")||compiled.bindingIssueDiagnostics?.some(item=>item.severity==="error"))return null;
+  const instance=compiled.moduleSemanticAnalysis?.instancesByStatementId.get(origin.instancePath[0]!);
+  if(!instance)return null;
+  const terminal=proveGraphModuleBodyOrigin(compiled,instance,runtimeElementId);
+  const part=terminal?.document.statements[origin.sourceStatementIndex];
+  if(!terminal||terminal.document.source.kind!=="dependency-saved"||part?.kind!=="element"||
+    !part.extractPart||part.type!=="materializedPath")return null;
+  const owner=terminal.document.statements[part.extractPart.declarationIndex];
+  if(owner?.kind!=="extract"||owner.declaration!==part.extractPart.declaration||
+    !owner.parts[part.extractPart.partIndex])return null;
+  const matches=proveGraphPublishedDrawableForPick(compiled,instance,runtimeElementId,"path",evaluation,0,true);
+  if(matches.length!==1)return null;
+  const exported=matches[0]!;
+  if(exported.kind!=="geometry"||isDslOptionalValueType(exported.declaredValueType))return null;
+  const site=staticSourceOwnerForStatement(namespace,instance.statementIndex);
+  let path:DslReferencePath;
+  let exampleTailScope=false;
+  if(site?.boundary.kind==="root"){
+    const segments=referenceSegmentsForModuleInstance(instance.statementId,instance.name,namespace);
+    if(!segments)return null;
+    path={absolute:false,segments};
+    const resolved=resolveSourceLexicalPath(namespace,0,path);
+    if(resolved.kind!=="resolved"||resolved.declaration.kind!=="moduleInstance"||
+      resolved.declaration.statementId!==instance.statementId||resolved.declaration.statementIndex!==instance.statementIndex)return null;
+  }else{
+    const example=staticExampleTailDeclarationPath(namespace,compiled.statements,instance.statementIndex);
+    if(example?.declaration.kind!=="moduleInstance"||example.declaration.statementId!==instance.statementId)return null;
+    path=example.path;
+    exampleTailScope=true;
+  }
+  const category=exported.category??(exported.interfaceType==="point"?"point":"path");
+  return {reference:sourceReferenceBaseForProvenMember(path,exported.name,true),exampleTailScope,
+    endpointKeys:(["start","end"] as const).filter(key=>isDerivedPointKeyForGeometryCategory(category,key))};
 };
 
 /** Pick of an occupied whole-geometry slot may use a directly published

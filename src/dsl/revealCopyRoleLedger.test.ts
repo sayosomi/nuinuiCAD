@@ -1,6 +1,6 @@
 import { requiredRevealCopyHostCases,verifyRevealCopyHostRegistration,requiredRevealCopySourceHostCases,verifyRevealCopySourceHostRegistration,requiredRevealLifecycleHostCases,verifyRevealLifecycleHostRegistration,verifyImmutableGeometryRevealHostRegistration } from "../../test/revealCopyRegisteredCaseInventory";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
-import { proveIntegratedRevealCopy,provePrivateAndLayerPlacement } from "../../test/revealCopyIntegratedFixture";
+import { proveIntegratedRevealCopy,provePrivateAndLayerPlacement,proveSavedGeneratedPublicCopy } from "../../test/revealCopyIntegratedFixture";
 import { proveGeneratedRuntimeStageOwnership,proveProjectedCanvasPresentation,proveRootInstancePlacement,provePublicCopyIdentity,proveRetainedRootPublicCopy,proveBuiltinEndpointCopy } from "../../test/revealCopyRuntimeOwnershipProof";
 import { afterAll, describe, expect, it } from "vitest";
 import { withRegisteredHostProof } from "../../test/registeredHostProof";
@@ -36,7 +36,7 @@ type Stage=2|3|4|5|6|7;
 type Disposition=(
   |{status:"migration-needed";stage:Stage;reason:string;issue:2947}
   |{status:"not-applicable";reason:string}
-  |{status:"known-unsupported";reason:string;issue:3025|3027;evidence:string}
+  |{status:"known-unsupported";reason:string;issue:3027;evidence:string}
   |{status:"existing-proof";reason:string;evidence:string}
   |{status:"registered-proof";reason:string;evidence:string}
 )&{partialEvidence?:readonly string[]};
@@ -198,7 +198,7 @@ const conditionDispositions={
   selectionChanged:crossCondition(conditions.selectionChanged),cancellation:crossCondition(conditions.cancellation),
   multiplePlacements:placementOnly(conditions.multiplePlacements),unplaced:placementOnly(conditions.unplaced),
   privateMember:crossCondition(conditions.privateMember),
-  importedGeneratedPublicCopy:cells(proved("combined-real-runtime","Exact imported generated part Reveal."),proved("combined-real-runtime","Exact placed imported generated part."),proved("combined-real-runtime","Legal public reference and endpoint."),{status:"known-unsupported",issue:3025,evidence:"combined-real-runtime",reason:"Existing copy availability gap, outside #2947 supported-position migration; observed no candidate."})
+  importedGeneratedPublicCopy:cells(proved("combined-real-runtime","Exact imported generated part Reveal."),proved("combined-real-runtime","Exact placed imported generated part."),proved("combined-real-runtime","Legal public reference and endpoint."),proved("combined-real-runtime","Exact public generated alias and endpoints round-trip to the selected call occurrence."))
 } satisfies Record<keyof typeof conditions,Row["operations"]>;
 const conditionRows:Row[]=Object.entries(conditions).map(([id,shape])=>({id:"condition."+id,shape,operations:conditionDispositions[id as keyof typeof conditions]}));
 const baselineRows:Row[]=[
@@ -331,7 +331,6 @@ const generatedAliases:Record<string,readonly string[]>={
  "generated.transformCopy.parts":["authored.statement.extract.member-source","authored.sourcePartField.source"]
 };
 const generatedHeadProofs=revealCopyGeneratedHeadCases.map(([role,form,prefix,token,ownerOnly])=>({id:role,roles:[...["canvasReveal","outputReveal","sourceCopy"].map(operation=>"authored."+role+"/"+operation),...(generatedAliases[role]??[]).flatMap(alias=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>alias+"/"+operation))],run:async()=>{await proveRevealCopyGeneratedHeadRole({form,prefix,token,ownerOnly,saved:false});await proveRevealCopyGeneratedHeadRole({form,prefix,token,ownerOnly,saved:true});}}));
-const generatedHeadCopyGaps=new Set(generatedHeadProofs.flatMap(proof=>proof.roles.filter(role=>role.endsWith("/sourceCopy"))));
 const structuralCases=[
  ["namespace G",10,null,["authored.statement.namespace.name","authored.lexical.namespace"]],
  ["group Parts",7,{kind:"geometrySet",sourceStatementIndex:4},["authored.statement.geometrySet.name","authored.lexical.geometrySet"]],
@@ -502,16 +501,16 @@ const proveGroupOperands=()=>{
 };
 const generatedDeclarationRoles=["authored.statement.extract.name","authored.lexical.extract","authored.statement.extract.member-name","authored.statement.element.generated-member","authored.intervalPartField.name","authored.sourcePartField.name","authored.intervalPartField.left"] as const;
 const generatedHeadNameNoCopyLinks=new Set(["authored.statement.extract.name/sourceCopy","authored.lexical.extract/sourceCopy"]);
-const extraCopyGapLinks=new Set(["authored.intervalPartField.left","geometryTarget.forGroupOccurrence","geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder","authored.statement.transformation.target"].map(role=>role+"/sourceCopy"));
+const extraCopyGapLinks=new Set(["geometryTarget.geometryCarry","geometryTarget.geometryValueForBinder"].map(role=>role+"/sourceCopy"));
 const proveGeneratedDeclarationAndInput=()=>{
  const {source,compiled,at}=view(["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:50,y:0)","point Mid=coordinate(x:25,y:0)","line L=segment(start:A,end:B)","extract Work(source:L,parts:[Lower:start..Mid,Upper:Mid..end])","transformCopy Other(startPoint:A,endPoint:B,parts:[Copy:L,Dot:A])","move L(from:A,to:Mid)"]);
  const elements=compiled.document!.elements;
  const id=(name:string)=>elements.find(row=>row.name===name)!.id;
  for(const [token,offset,target,kind,choices] of [
   ["extract Work",8,"Lower","statement-owner",[]],["Lower:",0,"Lower","semantic",["::Work.Lower","Work.Lower"]],
-  ["Upper:",0,"Upper","semantic",["::Work.Upper","Work.Upper"]],["Upper:Mid",6,"Mid","semantic",[]],
+  ["Upper:",0,"Upper","semantic",["::Work.Upper","Work.Upper"]],["Upper:Mid",6,"Mid","semantic",["::Mid","Mid"]],
   ["transformCopy Other",14,"Copy","statement-owner",[]],["Copy:L",0,"Copy","semantic",["::Other.Copy","Other.Copy"]],
-  ["Dot:A",0,"Dot","semantic",["::Other.Dot","Other.Dot"]],["move L",5,"L","none",[]]
+  ["Dot:A",0,"Dot","semantic",["::Other.Dot","Other.Dot"]],["move L",5,"L","none",["::L","L"]]
  ] as const){
   const position=at(token)+offset;
   const canvas=queryDslCanvasRevealSourceTarget({source,compiled,position});
@@ -614,7 +613,7 @@ const proveDeferredAndIterationRoles=()=>{
    const projection=projectDslOutputPreviewRevealRuntimeTarget({target:output.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
    if(expected===undefined)expect(projection).toEqual({status:"failed",reason:"no-runtime-target"});
    else expect(projection).toMatchObject({status:"resolved",target:{runtimeElementIds:[expected]}});
-   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position)).toEqual([]);
+   expect(queryDslSourceGeometryReferenceCopy(source,compiled,position).map(choice=>choice.text)).toEqual(kind==="forGroupOccurrence"?["::Mark[1]#end","Mark[1]#end","::Mark[1]"]:[]);
   }
  }
 };
@@ -781,7 +780,7 @@ const ledger=[...authoredRows,...semanticRows,...conditionRows,...baselineRows].
     if(proof&&(structuralNegativeLinks.has(link)||exactNoTargetLinks.has(link)||link.startsWith("authored.statement.recordComputedField.name/")||link==="referenceRole.coordinatePoint/sourceCopy"||loopDeclarationRoles.some(role=>link===role+"/sourceCopy")||exportNA.has(link)||link==="condition.immutableValue/canvasCopy"||["authored.statement.moduleInstance.name/sourceCopy","authored.lexical.moduleInstance/sourceCopy","authored.module.moduleInstance/sourceCopy"].includes(link)))return[operation,{...na("Structural or output declaration has no independent geometry target in this operation."),partialEvidence:[proof,...partial]}];
     if(proof&&generatedHeadNameNoCopyLinks.has(link))return[operation,{...na("A generated head is not a named part geometry, even when it has one part."),partialEvidence:[proof,...partial]}];
     if(proof&&explicitExportAliasNoCopyLinks.has(link))return[operation,{...na("An explicit public export name is not a geometry reference inside its defining Module."),partialEvidence:[proof,...partial]}];
-    if(proof&&(generatedHeadCopyGaps.has(link)||extraCopyGapLinks.has(link)))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
+    if(proof&&extraCopyGapLinks.has(link))return[operation,{status:"known-unsupported",issue:3027,evidence:proof,reason:"Pre-existing Source Copy gap reproduced on protected main; Reveal remains classified separately.",...(partial.length?{partialEvidence:partial}:{})}];
     if(proof&&declarationNonGeometryLinks.has(link))return[operation,{...na("Non-geometric presentation element: the actual registered source/selected reference proof must return no copyable geometry."),partialEvidence:[proof,...partial]}];
     if(proof)return[operation,{...proved(proof,
       (row.id==="authored.argument.line.polyline.points"||row.id==="authored.generated.extract.source")&&operation==="canvasReveal"
@@ -870,7 +869,7 @@ const proofCases=[
   {id:"retired-mutation-syntax",roles:authoredInventory().filter(row=>row.id.startsWith("argument.mutation.")).flatMap(row=>["canvasReveal","outputReveal","sourceCopy"].map(operation=>"authored."+row.id+"/"+operation)),run:()=>{for(const [,form] of retiredMutationForms){
     expect(parseDslCallStatement(form).diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({code:"malformed-transformation-target"})]));
   }}},
-  {id:"combined-real-runtime",roles:[...["rootVsExample","generatedPart","endpoint","processingStage","savedGraph","multipleInstances","importedGeneratedPublicCopy"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),"condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"],run:proveIntegratedRevealCopy},
+  {id:"combined-real-runtime",roles:[...["rootVsExample","generatedPart","endpoint","processingStage","savedGraph","multipleInstances","importedGeneratedPublicCopy"].flatMap(condition=>operations.map(operation=>"condition."+condition+"/"+operation)),"condition.multiplePlacements/outputReveal","condition.unplaced/outputReveal","outputRuntimeTarget.geometry/outputReveal"],run:async()=>{await proveIntegratedRevealCopy();await proveSavedGeneratedPublicCopy();}},
   {id:"generated-runtime-stage",roles:["condition.generatedPart/canvasReveal","condition.processingStage/canvasReveal",
     "cadElement.materializedPath/canvasReveal","computed.offsetLine/canvasReveal"],run:proveGeneratedRuntimeStageOwnership},
   {id:"canvas-endpoint",roles:["baseline.canvasOperand/canvasReveal",

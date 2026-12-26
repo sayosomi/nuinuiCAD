@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  warning: vi.fn(),
   host: null as null | {
     provideDefinition: ReturnType<typeof vi.fn>;
     provideReferences: ReturnType<typeof vi.fn>;
@@ -9,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   }
 }));
 
-vi.mock("vscode", () => ({}));
+vi.mock("vscode", () => ({ window: { showWarningMessage: mocks.warning } }));
 vi.mock("./multiDocumentHost", () => ({
   activeVscodeMultiDocumentHost: () => mocks.host
 }));
@@ -21,6 +22,8 @@ import { createNuiRenameProvider } from "./renameProvider";
 
 const document = {
   fileName: "/tmp/root.nui",
+  version: 1,
+  getText: () => "nui 1",
   uri: { scheme: "file", toString: () => "file:///tmp/root.nui" }
 } as vscode.TextDocument;
 
@@ -39,6 +42,7 @@ const hostFor = () => ({
 afterEach(() => {
   mocks.host = null;
   unusedSessionFor.mockClear();
+  mocks.warning.mockClear();
 });
 
 describe("VS Code multi-document provider adapters", () => {
@@ -72,6 +76,23 @@ describe("VS Code multi-document provider adapters", () => {
 
     expect(result).toBe(references);
     expect(host.provideReferences).toHaveBeenCalledWith(document, position, true, undefined);
+    expect(unusedSessionFor).not.toHaveBeenCalled();
+  });
+
+  it("#2915 suppresses a partial References result and notice when the requesting document changes before delivery", async () => {
+    const host=hostFor();
+    mocks.host=host;
+    let version=1,source="nui 1";
+    const current={...document,get version(){return version;},getText:()=>source} as vscode.TextDocument;
+    const locations=[{uri:"file:///tmp/library.nui"}];
+    host.provideReferences.mockImplementationOnce(async()=>{
+      version++;
+      source+="\n// edit";
+      return {handled:true,value:locations,partial:{files:[{file:"/tmp/bad.nui",reason:"invalid"}],workspaceEnumerationFailed:false}};
+    });
+    const provider=createNuiReferenceProvider(unusedSessionFor as never,()=>"en");
+    expect(await provider.provideReferences(current,position,{includeDeclaration:true},undefined as never)).toEqual([]);
+    expect(mocks.warning).not.toHaveBeenCalled();
     expect(unusedSessionFor).not.toHaveBeenCalled();
   });
 
