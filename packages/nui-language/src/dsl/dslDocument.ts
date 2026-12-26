@@ -3385,8 +3385,15 @@ const compileDslDocumentCore = (
         const literal = sourceId ? rootCollectionAnalysis?.genericValuesByStatementId.get(sourceId) : undefined;
         const literalSource = literal?.value?.kind === "literal";
         if (optional) {
-          if (element.parentGroupId || stableId !== element.id ||
-              scopeId !== sourceLexicalNamespace.scopeIndex.rootScopeId ||
+          const sourceOwner = staticSourceOwnerForStatement(sourceLexicalNamespace, statementIndex);
+          const sourceScope = lookup.kind === "resolved"
+            ? sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(lookup.declaration.statementIndex) : undefined;
+          // File and Example bodies publish the same non-instanced loop
+          // storage. A static lexical owner, not the file-root spelling,
+          // proves the source belongs to this loop's execution frame.
+          if (element.parentGroupId || stableId !== element.id || !sourceOwner ||
+              sourceOwner.boundary.kind === "module" ||
+              !sourceScope || !scopeChain(sourceLexicalNamespace.scopeIndex, scopeId).includes(sourceScope) ||
               !sourceId || !literal || literal.ownerModuleDefinitionStatementIndex !== null ||
               literal.value?.kind !== "literal" || sourceStatement?.bindingKind !== "const" ||
               parsedSource.reference.occurrenceIndex !== null) return [];
@@ -3415,7 +3422,7 @@ const compileDslDocumentCore = (
           if (fields.length) optionalRootIterationRecordProjections.set(element.id, {
             typeIdentity: definition.statementId, fields, optionalMemberValueIds: memberValueIds
           });
-          const aliases = sourceStatement?.enclosing || lookup.declaration.statementIndex >= statementIndex
+          const aliases = lookup.declaration.statementIndex >= statementIndex
             ? [] : [...sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.values() ?? []].filter(alias =>
             parsed.statements[alias.statementIndex]?.enclosing?.statementIndex === statementIndex &&
             alias.reference?.iterationStatementId === stableId &&
