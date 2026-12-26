@@ -12,6 +12,12 @@ import {
   type ReferencePickNumericSubgeometry
 } from "./referencePickCandidates";
 
+import {
+  moveReferencePickOccurrence, referencePickOccurrenceReferences,
+  removeReferencePickOccurrence, seedReferencePickOccurrenceDraft, toggleReferencePickOccurrence,
+  type ReferencePickOccurrenceRow, type ReferencePickOccurrenceDraft
+} from "./referencePickOrderedOccurrences";
+
 export type ReferencePickSessionStatus = "active" | "confirmed" | "canceled";
 
 export type ReferencePickHover = {
@@ -41,7 +47,9 @@ export type ReferencePickSession = {
   multiplicity: DslReferencePickMultiplicity;
   selectionCount?: { min: number; max?: number };
   hover: ReferencePickHover | null;
-  draftReferences: readonly CanonicalGeometrySourceReference[];
+  /** Row owner. draftReferences is only the compatibility/wire projection. */
+  occurrenceDraft: ReferencePickOccurrenceDraft;
+  readonly draftReferences: readonly CanonicalGeometrySourceReference[];
   numericProperty: ReferencePickNumericPropertySession | null;
   status: ReferencePickSessionStatus;
 };
@@ -53,6 +61,9 @@ export type StartReferencePickSessionInput = {
   selectionCount?: { min: number; max?: number };
   numericProperty?: DslReferencePickNumericPropertyTarget;
   seedReferences?: readonly CanonicalGeometrySourceReference[];
+  /** Enabled only for a proven ordered source list. */
+  preserveSeedOccurrences?: boolean;
+  seedSpellings?: readonly string[];
 };
 
 export { referencePickDraftKey };
@@ -71,18 +82,60 @@ export const sameReferencePickHover = (
   return referencePickHoverKey(left) === referencePickHoverKey(right);
 };
 
-const uniqueReferences = (
-  references: readonly CanonicalGeometrySourceReference[]
-): CanonicalGeometrySourceReference[] => {
-  const seen = new Set<string>();
-  const result: CanonicalGeometrySourceReference[] = [];
-  for (const reference of references) {
-    const key = referencePickDraftKey(reference);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(reference);
-  }
-  return result;
+/** Keep the serialized reference array a projection of one row owner. */
+const withOccurrenceDraft = (
+  session: Omit<ReferencePickSession,"occurrenceDraft"|"draftReferences">,
+  occurrenceDraft: ReferencePickOccurrenceDraft
+): ReferencePickSession => {
+  const projected=referencePickOccurrenceReferences(occurrenceDraft);
+  return { ...session, occurrenceDraft, get draftReferences() { return projected; } };
+};
+
+export const referencePickDraftRows = (session: ReferencePickSession) => session.occurrenceDraft.rows;
+export const referencePickDraftProjectionIsCurrent = (session: ReferencePickSession): boolean => {
+  const draft=session.occurrenceDraft;
+  if(!draft||!Array.isArray(draft.rows)||!Array.isArray(session.draftReferences)||
+    !Number.isSafeInteger(draft.nextNewRow)||draft.nextNewRow<0||draft.rows.length!==session.draftReferences.length)return false;
+  const rowKeys=new Set<string>(),ordinals=new Set<number>();
+  const originalKeys=new Set<string>(),newKeys=new Set<string>();
+  return draft.rows.every((row,index)=>{
+    const other=session.draftReferences[index];
+    if(!row||typeof row.rowKey!=="string"||rowKeys.has(row.rowKey)||!row.reference||
+      typeof row.reference.base!=="string"||!other||typeof other.base!=="string"||
+      (row.authoredText!==undefined&&typeof row.authoredText!=="string"))return false;
+    const key=referencePickDraftKey(row.reference);
+    if(key!==referencePickDraftKey(other)||row.reference.authoredMember?.receiver!==other.authoredMember?.receiver||
+      row.reference.authoredMember?.name!==other.authoredMember?.name)return false;
+    rowKeys.add(row.rowKey);
+    if(row.sourceOrdinal===null){
+      const sequence=/^new:(0|[1-9]\d*)$/.exec(row.rowKey);
+      if(!sequence||!Number.isSafeInteger(Number(sequence[1]))||Number(sequence[1])>=draft.nextNewRow||originalKeys.has(key)||newKeys.has(key))return false;
+      newKeys.add(key);
+      return true;
+    }
+    if(!Number.isSafeInteger(row.sourceOrdinal)||row.sourceOrdinal<0||row.rowKey!==`seed:${row.sourceOrdinal}`||ordinals.has(row.sourceOrdinal)||newKeys.has(key))return false;
+    ordinals.add(row.sourceOrdinal);
+    originalKeys.add(key);
+    return true;
+  });
+};
+
+export const filterReferencePickDraftRows = (
+  session: ReferencePickSession,
+  keep: (reference: CanonicalGeometrySourceReference, row: ReferencePickOccurrenceRow) => boolean
+): ReferencePickSession => {
+  const rows = session.occurrenceDraft.rows.filter(row => keep(row.reference,row));
+  return rows.length === session.occurrenceDraft.rows.length
+    ? session : withOccurrenceDraft(session, { ...session.occurrenceDraft, rows });
+};
+
+const rowKeyFor = (session: ReferencePickSession, key: string): string | null => {
+  const rows = session.occurrenceDraft.rows;
+  if (rows.some(row => row.rowKey === key)) return key;
+  // Legacy unique-reference callers can be adapted without guessing a
+  // duplicate row. Explicit ordered-list controls use the row key.
+  const matches = rows.filter(row => referencePickDraftKey(row.reference) === key);
+  return matches.length === 1 ? matches[0]!.rowKey : null;
 };
 
 export const startReferencePickSession = ({
@@ -91,15 +144,16 @@ export const startReferencePickSession = ({
   multiplicity,
   selectionCount,
   numericProperty,
-  seedReferences = []
+  seedReferences = [],
+  preserveSeedOccurrences=false,
+  seedSpellings
 }: StartReferencePickSessionInput): ReferencePickSession => {
-  return {
+  return withOccurrenceDraft({
     expectedGeometryInterface,
     role,
     multiplicity,
     ...(selectionCount ? { selectionCount } : {}),
     hover: null,
-    draftReferences: uniqueReferences(seedReferences).slice(0, multiplicity === "single" ? 1 : undefined),
     numericProperty: numericProperty
       ? {
           target: numericProperty,
@@ -110,7 +164,8 @@ export const startReferencePickSession = ({
         }
       : null,
     status: "active"
-  };
+  }, seedReferencePickOccurrenceDraft(multiplicity === "single" ? seedReferences.slice(0,1) : seedReferences,
+    multiplicity === "multiple" && preserveSeedOccurrences, seedSpellings));
 };
 
 export const setReferencePickHover = (
@@ -226,70 +281,42 @@ export const selectReferencePickDraft = (
   if (!selection) return session;
   const reference = selection.reference;
   if (session.multiplicity === "single") {
-    return {
-      ...session,
-      hover: selection,
-      draftReferences: [reference]
-    };
+    return withOccurrenceDraft({ ...session, hover: selection },
+      toggleReferencePickOccurrence({ ...session.occurrenceDraft, rows: [] }, reference));
   }
-
-  const key = referencePickDraftKey(reference);
-  const existingIndex = session.draftReferences.findIndex(
-    (candidate) => referencePickDraftKey(candidate) === key
-  );
-  return {
-    ...session,
-    hover: selection,
-    draftReferences: existingIndex >= 0
-      ? session.draftReferences.filter((_, index) => index !== existingIndex)
-      : [...session.draftReferences, reference]
-  };
+  const draft=toggleReferencePickOccurrence(session.occurrenceDraft,reference);
+  return withOccurrenceDraft({ ...session, hover: selection },draft);
 };
 
-/** Moves one canonical reference within an active multiple-reference draft. */
+/** Move a single original or newly selected row, not a geometry identity. */
 export const moveReferencePickDraft = (
   session: ReferencePickSession,
   referenceKey: string,
   toIndex: number
 ): ReferencePickSession => {
-  if (
-    session.status !== "active" ||
-    session.multiplicity !== "multiple" ||
-    !Number.isInteger(toIndex)
-  ) return session;
-  const fromIndex = session.draftReferences.findIndex(
-    (reference) => referencePickDraftKey(reference) === referenceKey
-  );
-  if (fromIndex < 0 || session.draftReferences.length < 2) return session;
-  const boundedIndex = Math.max(0, Math.min(toIndex, session.draftReferences.length - 1));
-  if (fromIndex === boundedIndex) return session;
-  const draftReferences = [...session.draftReferences];
-  const [reference] = draftReferences.splice(fromIndex, 1);
-  if (!reference) return session;
-  draftReferences.splice(boundedIndex, 0, reference);
-  return { ...session, draftReferences };
+  if (session.status!=="active"||session.multiplicity!=="multiple")return session;
+  const key=rowKeyFor(session,referenceKey);
+  if(key===null)return session;
+  const draft=moveReferencePickOccurrence(session.occurrenceDraft,key,toIndex);
+  return draft===session.occurrenceDraft?session:withOccurrenceDraft(session,draft);
 };
 
-/** Removes one canonical reference from an active multiple-reference draft. */
+/** Remove a single original or newly selected row. */
 export const removeReferencePickDraft = (
   session: ReferencePickSession,
   referenceKey: string
 ): ReferencePickSession => {
-  if (session.status !== "active" || session.multiplicity !== "multiple") return session;
-  const index = session.draftReferences.findIndex(
-    (reference) => referencePickDraftKey(reference) === referenceKey
-  );
-  if (index < 0) return session;
-  return {
-    ...session,
-    draftReferences: session.draftReferences.filter((_, candidateIndex) => candidateIndex !== index)
-  };
+  if(session.status!=="active"||session.multiplicity!=="multiple")return session;
+  const key=rowKeyFor(session,referenceKey);
+  if(key===null)return session;
+  const draft=removeReferencePickOccurrence(session.occurrenceDraft,key);
+  return draft===session.occurrenceDraft?session:withOccurrenceDraft(session,draft);
 };
 
 export const confirmReferencePickSession = (
   session: ReferencePickSession
 ): ReferencePickSession => {
-  if (session.status !== "active") return session;
+  if (session.status !== "active" || !referencePickDraftProjectionIsCurrent(session)) return session;
   if (session.role === "numericPropertyBase") {
     return session.numericProperty?.draft
       ? { ...session, hover: null, status: "confirmed" }
@@ -312,7 +339,8 @@ export const cancelReferencePickSession = (
 export const confirmedReferencePickResult = (
   session: ReferencePickSession
 ): readonly CanonicalGeometrySourceReference[] | null =>
-  session.status === "confirmed" && session.role !== "numericPropertyBase" ? session.draftReferences : null;
+  session.status === "confirmed" && session.role !== "numericPropertyBase" &&
+  referencePickDraftProjectionIsCurrent(session) ? referencePickOccurrenceReferences(session.occurrenceDraft) : null;
 
 export const confirmedReferencePickNumericResult = (
   session: ReferencePickSession

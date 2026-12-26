@@ -110,6 +110,11 @@ error. See [Module exports](dsl/en/modules.md#arguments-and-exports).
 A const can be declared once in the Module export table, for example
 `export { const Ink: string = "#D0FBB2" }`. It is also an ordinary
 const inside that Module.
+A required single geometry or primitive Module input may be exported directly,
+for example `export { print_origin: base }`. No duplicate drawable is created.
+The slot is read-only. A directly exported point can serve as a print origin
+when it resolves to the exact ordinary named caller point.
+
 Use `Pieces::A.seam` in a `print` or `svg` `layers` list to select
 that Layer on instance `A` only. It does not select another instance or
 an outer Layer with the same name. The slot is not an ordinary value or
