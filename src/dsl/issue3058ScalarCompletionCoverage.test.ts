@@ -82,3 +82,13 @@ it("#3058 sibling condition bodies do not leak scalar candidates",()=>{
   const result=query(raw,`const Read:number=${name}`);expect(bindingLabels(result)).toContain(name);expect(bindingLabels(result)).not.toContain(other);expect(bindingLabels(result)).not.toContain("Read");
  }
 });
+
+it.each([false,true])("#3058 completion at mid-identifier preserves authored scalar operand and suffix (Module=%s)",mod=>{
+ const raw=[head,...(mod?["module Pattern(width:number) {","const Local:number=3","const Result:number=Local","text T=label(text:\"${Local}\",anchor:none,size:2)","}","instance I=Pattern(width:4)"]:["const Result:number=RootCount","text T=label(text:\"${RootCount}\",anchor:none,size:2)"])].join("\n");
+ const name=mod?"Local":"RootCount",current=state(raw);
+ for(const from of [raw.indexOf("="+name,raw.indexOf("const Result"))+1,raw.indexOf("${"+name)+2]){
+  const result=queryDslCompletion({...current,position:from+2,stagedAuthoredReferenceRoles:true});const choice=result?.candidates.find(row=>row.kind==="binding"&&row.label===name);expect(choice,JSON.stringify(result)).toBeDefined();const range=result!.replacementRange;
+  expect(raw.slice(range.from,range.to),JSON.stringify(result)).toBe(name);
+  expect(raw.slice(0,range.from)+dslCompletionInsertionTextFor(choice!,result!.category,range,raw)+raw.slice(range.to)).toBe(raw);
+ }
+});

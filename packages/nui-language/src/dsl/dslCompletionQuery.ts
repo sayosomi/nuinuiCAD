@@ -2548,6 +2548,15 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const recordWholeWhitespace=context.kind==="recordInitializer"&&context.slot==="whole"?context.editWhitespace:moduleRecordOperandEdit;
   if(recordWholeWhitespace&&(recordWholeWhitespace.leading||recordWholeWhitespace.trailing))candidates=candidates.map(candidate=>candidate.kind==="record"||candidate.kind==="recordConstructor"?{...candidate,sourceText:recordWholeWhitespace.leading+(candidate.sourceText??candidate.label)+recordWholeWhitespace.trailing}:candidate);
   const logicalRange = moduleRecordLabelRange&&candidates.length>0&&candidates.every(c=>c.kind==="argumentName")?moduleRecordLabelRange:moduleRecordOperandEdit&&candidates.some(c=>c.kind==="record"||c.kind==="recordConstructor")?{from:moduleRecordOperandEdit.from,to:moduleRecordOperandEdit.to}:replacementRangeInLogicalText(input.lineText, context);
+  // The scalar classifier owns the prefix at the caret; insertion owns the
+  // complete identifier token. Keep suffix characters outside adjacent
+  // operators, template delimiters, and the next argument untouched.
+  const scalarOperand=context.kind==="typedInitializer"||context.kind==="conditionExpression"||context.kind==="propertyScalarValue"||context.kind==="templateHole"||context.kind==="moduleArgumentValue";
+  if(scalarOperand&&candidates.some(candidate=>candidate.kind==="binding")&&
+     /^[\p{L}_][\p{L}\p{N}_]*$/u.test(input.lineText.slice(logicalRange.from,input.localPosition))){
+    const suffix=input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
+    logicalRange.to+=suffix?.length??0;
+  }
   // A leading definition-root token is a real part of the reference, not a
   // disposable prefix. Project existing typed candidates through the same
   // exact lexical declaration/root lookup used by compilation.

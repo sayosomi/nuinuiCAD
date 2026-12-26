@@ -22,6 +22,9 @@ it("#3058 registered scalar completion applies a Module input at an unfinished n
   const edited=raw.slice(0,doc.offsetAt(range.start))+String(item.insertText)+raw.slice(doc.offsetAt(range.end));
   expect(edited).toEqual(raw.slice(0,pos)+"width"+raw.slice(pos));doc.setSourceText(edited);doc.version++;emitDocumentChange(doc);
   await vi.waitFor(async()=>{const links=await definitions.provideDefinition(native,doc.positionAt(pos+2) as vscode.Position,token) as vscode.DefinitionLink[];const decl=edited.indexOf("width:number");expect(links?.[0]?.targetSelectionRange).toMatchObject({start:doc.positionAt(decl),end:doc.positionAt(decl+5)});},{timeout:10000});
+  const mid=await provider.provideCompletionItems(native,doc.positionAt(pos+2) as vscode.Position,token,{triggerKind:0} as vscode.CompletionContext);
+  const midRows=Array.isArray(mid)?mid:mid?.items??[],midItem=midRows.find(row=>row.label==="width")!,midRange=midItem.range as vscode.Range;
+  expect(doc.offsetAt(midRange.start)).toBe(pos);expect(doc.offsetAt(midRange.end)).toBe(pos+5);expect(edited.slice(0,pos)+String(midItem.insertText)+edited.slice(pos+5)).toBe(edited);
   const cancelled={isCancellationRequested:true} as vscode.CancellationToken;
   expect(await provider.provideCompletionItems(native,doc.positionAt(pos+2) as vscode.Position,cancelled,{triggerKind:0} as vscode.CompletionContext)).toEqual([]);
   expect(doc.getText()).toBe(edited);
