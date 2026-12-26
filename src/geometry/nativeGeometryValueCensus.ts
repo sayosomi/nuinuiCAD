@@ -96,6 +96,10 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
     return !!selected&&controlsComplete(selected,[...path,branch],controls,used);
   };
   const ownerByBinder=new Map(input.bindingVersions?.forGroupOwners.map(row=>[row.iterationBindingId,row.ownerStatementId]));
+  // Ordered scalar owners are keyed by their compiler binding; ordinary
+  // generated frames use the already-proved source template owner.
+  const frameOwner=(invocation:{enter:{iterationBindingId:string;templateForGroupId:string}})=>
+    ownerByBinder.get(invocation.enter.iterationBindingId)??invocation.enter.templateForGroupId;
   const inactive=(occurrence:GeometryValueOccurrence)=>inactiveInstancePaths.some(path=>path.length&&path.every((part,index)=>occurrence.instancePath[index]===part));
   const frameKey=(invocationId:number,ordinal:number,key:GeometryKey)=>JSON.stringify([invocationId,ordinal,key]);
   for(const event of receipt.events){
@@ -137,7 +141,7 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
     if(event.phase==="retired"){
       if(event.invocationId===null||event.ordinal===null)return {status:"mismatch" as const};
       const owner=ledger.byId.get(event.invocationId);
-      if(!owner||!entry.frameOwnerIds?.includes(ownerByBinder.get(owner.enter.iterationBindingId)??""))return {status:"mismatch" as const};
+      if(!owner||!entry.frameOwnerIds?.includes(frameOwner(owner)))return {status:"mismatch" as const};
       const frame=frameKey(event.invocationId,event.ordinal,key);
       if(refreshed.has(frame))return {status:"mismatch" as const};
       refreshed.add(frame);values.delete(key);
@@ -171,7 +175,7 @@ export const nativeGeometryValueCensus=(input:EvaluateDocumentInput,receipt:Nati
     if(completeDemand.has(key)&&!evaluated.has(key))return {status:"mismatch" as const};
     if(!entry.frameOwnerIds?.length)continue;
     for(const invocation of ledger.byId.values()){
-      const owner=ownerByBinder.get(invocation.enter.iterationBindingId);
+      const owner=frameOwner(invocation);
       if(!owner||!entry.frameOwnerIds.includes(owner))continue;
       for(const ordinal of invocation.frames.keys()){
         if(!refreshed.has(frameKey(invocation.enter.invocationId,ordinal,key)))return {status:"mismatch" as const};

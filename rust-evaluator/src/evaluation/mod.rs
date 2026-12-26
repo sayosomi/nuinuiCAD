@@ -2364,6 +2364,12 @@ fn transformation_synthetic_element(
 }
 
 impl EvaluationState {
+    pub(crate) fn frame_diagnostic_count(&self) -> usize {
+        self.errors.len()
+            + self.geometry_value_errors.len()
+            + self.retired_geometry_value_errors.len()
+    }
+
     fn read_geometry_collection(
         &self,
         id: &str,
@@ -4169,6 +4175,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
+        retired_geometry_value_errors: Vec::new(),
         inactive_geometry_value_instance_paths: Vec::new(),
         warnings: Vec::new(),
     };
@@ -4473,13 +4480,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                     .unwrap_or(false)
                         });
                 let has_geometry_value_failure = !instance_path.is_empty()
-                    && state.geometry_value_errors.iter().any(|error| {
-                        error.occurrence.instance_path.len() >= instance_path.len()
-                            && instance_path
-                                .iter()
-                                .zip(&error.occurrence.instance_path)
-                                .all(|(left, right)| left == right)
-                    });
+                    && state
+                        .geometry_value_errors
+                        .iter()
+                        .chain(state.retired_geometry_value_errors.iter())
+                        .any(|error| {
+                            error.occurrence.instance_path.len() >= instance_path.len()
+                                && instance_path
+                                    .iter()
+                                    .zip(&error.occurrence.instance_path)
+                                    .all(|(left, right)| left == right)
+                        });
                 let mut pending_scalar = false;
                 let mut scalar_failure = None;
                 if let Some(demand) = module_demand {
@@ -7981,6 +7992,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         .enumerate()
         .map(|(index, entry)| (entry.occurrence.clone(), index))
         .collect::<HashMap<GeometryValueOccurrence, usize>>();
+    state
+        .retired_geometry_value_errors
+        .append(&mut state.geometry_value_errors);
+    state.geometry_value_errors = std::mem::take(&mut state.retired_geometry_value_errors);
     state.geometry_value_errors.sort_by_key(|error| {
         geometry_value_program_order
             .get(&error.occurrence)
