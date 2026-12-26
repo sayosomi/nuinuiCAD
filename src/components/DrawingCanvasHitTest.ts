@@ -294,12 +294,14 @@ const collectCanvasGeometryHits = <T>({
   paintedFillHitRank,
   paintRank,
   mirrorPreviewLines = []
-}: CanvasGeometryHitTestInput, project: (fact: CanvasGeometryHitFact, order: number, rank: number | undefined) => T): T[] => {
+}: CanvasGeometryHitTestInput, project: (fact: CanvasGeometryHitFact, order: number, rank: number | undefined) => T): { hits: T[]; hasNonFillHit: boolean } => {
+  let hasNonFillHit = false;
   const candidates: Array<CanvasGeometryHitFact & { arrayIndex: number }> = [];
   const fillOnly: Array<CanvasGeometryHitFact & { rank: number }> = [];
   const ordinary = (kind: CanvasIdentityKind) => kind !== "point" && kind !== "image";
   const add = (candidate: CanvasGeometryHitCandidate, part: CanvasGeometryHitPart, arrayIndex: number) => {
     if (paintRank && ordinary(candidate.kind) && !paintRank.has(candidate.elementId)) return;
+    if (part.kind !== "fillInterior") hasNonFillHit = true;
     candidates.push({ ...candidate, part, arrayIndex });
   };
   const addSegmented = (candidate: CanvasGeometryHitCandidate, index: number, path: readonly ScreenPoint[]) => {
@@ -387,17 +389,23 @@ const collectCanvasGeometryHits = <T>({
     const rank = "rank" in candidate ? candidate.rank : ordinary(candidate.kind) ? paintRank?.get(candidate.elementId) : undefined;
     results.push(project(candidate, results.length, rank));
   }
-  return results;
+  return { hits: results, hasNonFillHit };
 };
 
 export const hitTestCanvasGeometryReceipts = (input: CanvasGeometryHitTestInput): CanvasGeometryHitReceipt[] =>
   collectCanvasGeometryHits(input, ({ elementId, name, kind, part }, order, rank) => ({
     elementId, name, kind, part, order, ...(rank === undefined ? {} : { paintRank: rank })
-  }));
+  })).hits;
+
+/** The presence of a non-fill hit is derived before ID de-duplication, for
+ * the same presentation. It is the answer to the old fill-disabled query
+ * without walking the geometry a second time. */
+export const hitTestCanvasGeometryFrame = (input: CanvasGeometryHitTestInput) =>
+  collectCanvasGeometryHits(input, ({ elementId, name, kind }) => ({ elementId, name, kind }));
 
 /** The existing identity-only API is a projection of the same factual hits. */
 export const hitTestCanvasGeometryAll = (input: CanvasGeometryHitTestInput): CanvasGeometryHitCandidate[] =>
-  collectCanvasGeometryHits(input, ({ elementId, name, kind }) => ({ elementId, name, kind }));
+  hitTestCanvasGeometryFrame(input).hits;
 
 export const hitTestCanvasGeometry = ({
   screen,

@@ -47,7 +47,7 @@ import {
   type PointDragAxisLockFeedbackState
 } from "./PointDragAxisLockFeedback";
 import {
-  hitTestCanvasGeometryAll,
+  hitTestCanvasGeometryFrame,
   hitTestLineCandidates,
   hitTestLineMeasurementCandidates,
   sampleBezierCurveScreenPoints,
@@ -1065,7 +1065,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     hostAdapter.runtimeElementIds, previewElementIds, visibleElementIds]);
   // These are navigation hit paths, never computed geometry or Pick inputs.
   const mirrorNavigation = useMemo(() => {
-    const paths: NonNullable<Parameters<typeof hitTestCanvasGeometryAll>[0]["mirrorPreviewLines"]>[number][] = [];
+    const paths: NonNullable<Parameters<typeof hitTestCanvasGeometryFrame>[0]["mirrorPreviewLines"]>[number][] = [];
     const identities = new Map<ElementId, CanvasIdentityCandidate>();
     const selectionPaths: MirrorCopySelectionPath[] = [];
     for (const [id, { name, groups }] of mirrorNavigationGroups) {
@@ -1486,7 +1486,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return Boolean(currentFill && sameCanvasFillPath(currentFill.geometry, geometry));
     } };
   }, [fillFrameKey, canvasFills, isFilledInterior]);
-  const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false, includeNavigation = false) => hitTestCanvasGeometryAll({
+  const hitFrameAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false, includeNavigation = false) => hitTestCanvasGeometryFrame({
     screen,
     ...(!canvasModalMode ? { paintRank: canvasPaintOrder.rankById } : {}),
     ...(includeNavigation && !canvasModalMode ? { mirrorPreviewLines: mirrorNavigation.paths } : {}),
@@ -1506,6 +1506,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }), [canvasModalMode, canvasPaintOrder, mirrorNavigation.paths, compiledDocumentRevision, evaluationState, isFilledInterior, showCanvasFills, generatedAndAuthoredHitOverlays, interactiveOverlayArcs, interactiveOverlayCurves, interactiveOverlayImages,
     interactiveOverlayJoinedPaths, interactiveOverlayLines, interactiveOverlayOffsetLines, interactiveOverlayPoints,
     interactiveOverlayPolylines, interactiveOverlayTexts]);
+  const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false, includeNavigation = false) =>
+    hitFrameAt(screen, includeGenerated, includeFilledInterior, includeNavigation).hits, [hitFrameAt]);
   const generatedIdentityCandidatesById = useMemo(() => new Map(computedOverlayIdentityCandidates
     .filter(candidate => generatedHitEligibility?.has(candidate.elementId))
     .map(candidate => [candidate.elementId, candidate])), [computedOverlayIdentityCandidates, generatedHitEligibility]);
@@ -3126,7 +3128,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const selectionMode = selectionModeFor(intent);
     const includeGenerated = allowGenerated && !intent.pointerReleased;
     const shortClick = Math.max(movement, deferredBlank?.peakHeldDistance ?? 0) < POINT_DRAG_THRESHOLD_PX;
-    const allHits = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick, !selectStaleReference && shortClick);
+    const hitFrame = hitFrameAt(screen, includeGenerated, !selectStaleReference && shortClick, !selectStaleReference && shortClick);
+    const allHits = hitFrame.hits;
     const hitCandidates = confirmedElementId ? allHits.filter(candidate => candidate.elementId === confirmedElementId) : allHits;
     // These one-shot grips do not reorder an ordinary short-click menu.
     const identityCandidates = identityCandidatesForHits(
@@ -3141,7 +3144,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       !sameOrderedClickCandidates(identityCandidates,pendingReadonlyOrigin.candidates)))return;
 
     if (frontmostCandidate && !intent.pointerReleased && showCanvasFills &&
-        hitCandidatesAt(screen, includeGenerated, false, !selectStaleReference && shortClick).length === 0) {
+        !hitFrame.hasNonFillHit) {
       focusCanvas();
       // Until release, keep the same rectangle gesture as an unfilled interior.
       // Reuse the ordinary click candidates, but never create a copy/drag proof
@@ -3348,6 +3351,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     linePickCandidatesAt,
     numericReferenceCandidatesAt,
     hitCandidatesAt,
+    hitFrameAt,
     generatedHitEligibility,
     identityCandidatesForHits,
     overlayPointPickCandidates,

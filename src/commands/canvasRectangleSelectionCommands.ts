@@ -1,4 +1,5 @@
 import type { CadElement, ElementId } from "../types/geometry";
+import { updateOrderedSelectionMembers } from "../model/documentSelection";
 import { useCadDocumentStore, type SelectionSnapshot } from "../state/cadDocumentStore";
 import { canvasSelectionMemberId, orderedCanvasSelection, selectionEligibleElementIds, useCadUiStore } from "../state/cadUiStore";
 import {
@@ -36,12 +37,7 @@ export const canvasRectangleSelectionForMembers = (
     const prior = previous?.canvasMembers ?? selectionBefore.selectedElementIds.map(elementId => ({
       kind: "ordinary" as const, elementId
     }));
-    const oldIds = new Set(prior.map(canvasSelectionMemberId));
-    const requestedIds = new Set(requested.map(canvasSelectionMemberId));
-    const retained = mode === "toggle" ? prior.filter(member => !requestedIds.has(canvasSelectionMemberId(member))) : prior;
-    const next = mode === "replace" ? requested : [
-      ...retained, ...requested.filter(member => !oldIds.has(canvasSelectionMemberId(member)))
-    ];
+    const next = updateOrderedSelectionMembers(prior, requested, mode, canvasSelectionMemberId);
     const first = next[0];
     const oldPrimary = previous?.canvasPrimaryId ?? selectionBefore.selectedElementId;
     const primary = mode !== "replace" && oldPrimary !== null &&
@@ -68,20 +64,7 @@ export const canvasRectangleSelectionForMembers = (
 
   if (orderedMembers.length === 0) return null;
 
-  const existingSet = new Set(existingIds);
-  let selectedElementIds: ElementId[];
-  if (mode === "add") {
-    selectedElementIds = [
-      ...existingIds,
-      ...orderedMembers.filter((id) => !existingSet.has(id))
-    ];
-  } else {
-    const memberSet = new Set(orderedMembers);
-    selectedElementIds = [
-      ...existingIds.filter((id) => !memberSet.has(id)),
-      ...orderedMembers.filter((id) => !existingSet.has(id))
-    ];
-  }
+  const selectedElementIds = updateOrderedSelectionMembers(existingIds, orderedMembers, mode, id => id);
 
   const primaryId =
     selectionBefore.selectedElementId && selectedElementIds.includes(selectionBefore.selectedElementId)

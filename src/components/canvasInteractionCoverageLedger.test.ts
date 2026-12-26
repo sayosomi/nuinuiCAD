@@ -52,6 +52,8 @@ const witnesses = {
   fill: ["src/components/canvasFillPresentation.test.ts", "keeps ordinary interior hit opt-in, projected, deduplicated and ordered"],
   overlap: ["src/components/DrawingCanvas.test.ts", "distinguishes coincident same-name points without changing overlap selection"],
   modifier: ["src/components/DrawingCanvas.test.ts", "keeps Shift overlap previews additive and based on the saved session baseline"],
+  membership: ["src/commands/selectionCommands.canvasSession.test.ts", "plans ordinary and generated pointer membership from an explicit presentation without changing selection"],
+  fillFrame: ["src/components/DrawingCanvasHitTest.test.ts", "derives the non-fill hit fact from the same frame before identity deduplication"],
   hover: ["src/components/DrawingCanvas.test.ts", "shows a passive front-to-back popup for multiple named hover hits"],
   pointPick: ["src/model/referencePickHitTest.test.ts", "preserves direct and derived point references at the same coordinate"],
   geometryPick: ["src/model/referencePickHitTest.test.ts", "preserves Canvas geometry-hit ranking while removing non-candidates"],
@@ -87,7 +89,7 @@ const elementRoutes = {
 const body = (reason:string, pick:Cell, hitWitness?:keyof typeof witnesses):Row => ({
   hit:hitWitness?verify(2,reason,hitWitness):pending(2,reason+" — no dedicated same-kind hit witness recorded yet."),
   selection:verify(3,"Ordinary identity, only if current and selectable.","samePosition"),
-  modifierSelection:verify(3,"Apply the selection mode to the original selected identity.","modifier"),
+  modifierSelection:verify(3,"Apply the selection mode to the original selected identity with presentation-scoped membership.","membership"),
   overlap:verify(4,"A distinct runtime ID gets its own row; keep actual hit order.","overlap"),
   hover:verify(5,"Use the present named hit identity without committing selection; unnamed hits are intentionally omitted.","hover"),
   pick,
@@ -138,7 +140,7 @@ const extraRows={
   },
   fillOnly:{
     hit:verify(2,"Use actual eligible painted interior and paint rank.","fill"),
-    selection:verify(3,"Short click can select; drag starts the existing rectangle gesture.","fill"),
+    selection:verify(3,"Short click can select; same-frame non-fill evidence keeps the existing rectangle gesture.","fillFrame"),
     modifierSelection:verify(3,"Apply only after confirming the fill click.","fill"),
     overlap:verify(4,"Keep actual fill hit ordering and deduplicate the same drawable.","fill"),
     hover:verify(5,"Visibility/paint changes retire the fill identity.","hover"),
@@ -244,8 +246,12 @@ const generatedFields={
   visibilityToken:"Presentation lifetime"
 } satisfies Record<keyof GeneratedCanvasSelection,string>;
 const existingOperationOwners=[
-  {file:"src/components/DrawingCanvas.tsx",tokens:["hitTestCanvasGeometryAll","hitCandidatesAt","identityCandidatesForHits","selectionModeFor","openOverlapSession"],
-    role:"Normal, modifier, overlap and Hover already share geometry hit/identity projection; their action policy is separate."},
+  {file:"src/components/DrawingCanvas.tsx",tokens:["hitTestCanvasGeometryFrame","hitFrameAt","hitCandidatesAt","identityCandidatesForHits","selectionModeFor","openOverlapSession"],
+    role:"Normal, modifier, overlap and Hover share factual geometry projection; fill-only gesture tests reuse the same frame."},
+  {file:"src/commands/selectionCommands.ts",tokens:["canvasSelectionForTarget","updateOrderedSelectionMembers","previewCanvasSelection","selectCanvasElement"],
+    role:"Pointer and overlap apply the same explicit membership plan; generated and ordinary primary policy remains distinct."},
+  {file:"src/commands/canvasRectangleSelectionCommands.ts",tokens:["updateOrderedSelectionMembers","canvasRectangleSelectionForMembers"],
+    role:"Rectangle membership uses the same identity operation and preserves its own requested ordering and primary policy."},
   {file:"src/components/DrawingCanvas.tsx",tokens:["hitTestLineMeasurementCandidates","hitTestLineCandidates","hitTestPointPickCandidates","hitTestBezierHandles"],
     role:"Measurement line, numeric reference, point target and control handle use dedicated existing geometric queries; compare only identical facts."},
   {file:"src/vscode/VSCodeReferencePickOverlay.tsx",tokens:["hitTestCanvasGeometryAll","filterReferencePickGeometryHits","hitTestReferencePickPoints"],

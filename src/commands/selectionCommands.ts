@@ -3,7 +3,8 @@ import {
   elementIdByOffset,
   selectionRangeIds,
   selectedIndexes,
-  toggleSelectionIds
+  toggleSelectionIds,
+  updateOrderedSelectionMembers
 } from "../model/documentSelection";
 import {
   materializedRuntimeElementId,
@@ -39,6 +40,7 @@ import {
   type CanvasSelectionEligibility
 } from "../state/cadUiStore";
 import type { CadElement, ElementId } from "../types/geometry";
+import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import type { CommandContext } from "./commandTypes";
 import { getSelectedElement, getSelectedElementIds, refuseCanvasSelectionMutation } from "./commandRuntime";
 import { commitDocumentChangeAndSelect } from "./commitDocumentChangeAndSelect";
@@ -130,9 +132,10 @@ export const canvasSelectionForElement = (
   elements: readonly CadElement[],
   selectionBefore: SelectionSnapshot,
   elementId: ElementId,
-  selectionMode: CanvasSelectionMode
+  selectionMode: CanvasSelectionMode,
+  canvasEligibility?: CanvasSelectionEligibility
 ): SelectionSnapshot | null => {
-  const selectableIds = selectionEligibleElementIds(elements);
+  const selectableIds = selectionEligibleElementIds(elements, canvasEligibility);
   if (!selectableIds.has(elementId)) return null;
   const selectableElements = elements.filter((element) => selectableIds.has(element.id));
   const eligibleBeforeIds = selectionBefore.selectedElementIds.filter((id) => selectableIds.has(id));
@@ -146,9 +149,7 @@ export const canvasSelectionForElement = (
   }
 
   if (selectionMode === "add") {
-    const selectedElementIds = eligibleBeforeIds.includes(elementId)
-      ? eligibleBeforeIds
-      : [...eligibleBeforeIds, elementId];
+    const selectedElementIds = updateOrderedSelectionMembers(eligibleBeforeIds, [elementId], "add", id => id);
     return {
       selectedElementId: elementId,
       selectedElementIds,
@@ -180,6 +181,40 @@ export const canvasSelectionForElement = (
   };
 };
 
+/** Pure selection plan for a pointer-resolved ID. Its current frame proof
+ * and ordinary eligibility come from the same authoritative presentation.
+ * This calculation does not apply selection, grant edit permission, or write history. */
+export const canvasSelectionForTarget = (
+  elements: readonly CadElement[],
+  previousSelection: SelectionSnapshot,
+  elementId: ElementId,
+  selectionMode: CanvasSelectionMode,
+  canvasEligibility: CanvasSelectionEligibility,
+  generatedEligibility: GeneratedCanvasSelectionIndex | null
+): SelectionSnapshot | null => {
+  const generated = generatedEligibility?.get(elementId);
+  const previous = orderedCanvasSelection(previousSelection);
+  const ordinary = generated ? null : canvasSelectionForElement(elements, previousSelection, elementId, selectionMode, canvasEligibility);
+  if ((!ordinary && !generated) || (generated && selectionMode === "range")) return null;
+  if (!generated && !(previous && (selectionMode === "add" || selectionMode === "toggle"))) return ordinary;
+  if (selectionMode === "range") return null;
+  const target: CanvasSelectionMember = generated ? { ...generated, kind: "generated" } : { kind: "ordinary", elementId };
+  const members = previous?.canvasMembers ?? previousSelection.selectedElementIds.map(id => ({
+    kind: "ordinary" as const, elementId: id
+  }));
+  const present = members.some(member => canvasSelectionMemberId(member) === elementId);
+  const next = updateOrderedSelectionMembers(members, [target], selectionMode, canvasSelectionMemberId);
+  const last = next.at(-1);
+  // Clicking a member makes it primary; removing it chooses the last
+  // remaining ordered member. Rectangle selection has its own primary policy.
+  const primary = selectionMode === "toggle" && present
+    ? last ? canvasSelectionMemberId(last) : null : elementId;
+  return {
+    selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
+    canvasMembers: next, canvasPrimaryId: primary, canvasAnchorId: primary
+  };
+};
+
 /**
  * Applies one overlap candidate from the session baseline through the normal
  * selection command semantics, without creating a history entry.
@@ -192,29 +227,8 @@ export const previewCanvasSelection = (
 ) => {
   const elements = [...(activeElements ?? useCadDocumentStore.getState().elements)];
   const state = useCadUiStore.getState();
-  const generated = state.generatedCanvasSelectionEligibility?.get(elementId);
-  const previous = orderedCanvasSelection(previousSelection);
-  const ordinary = generated ? null : canvasSelectionForElement(elements, previousSelection, elementId, selectionMode);
-  if ((!ordinary && !generated) || (generated && selectionMode === "range")) return false;
-  let selection = ordinary;
-  if (generated || (previous && (selectionMode === "add" || selectionMode === "toggle"))) {
-    const target = generated ? { ...generated, kind: "generated" as const } : { kind: "ordinary" as const, elementId };
-    const members = previous?.canvasMembers ?? previousSelection.selectedElementIds.map(id => ({
-      kind: "ordinary" as const, elementId: id
-    }));
-    const present = members.some(member => canvasSelectionMemberId(member) === elementId);
-    const next = selectionMode === "replace" ? [target]
-      : selectionMode === "toggle" && present ? members.filter(member => canvasSelectionMemberId(member) !== elementId)
-      : present ? members : [...members, target];
-    const last = next.at(-1);
-    const primary = selectionMode === "toggle" && present
-      ? last ? canvasSelectionMemberId(last) : null
-      : elementId;
-    selection = {
-      selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
-      canvasMembers: next, canvasPrimaryId: primary, canvasAnchorId: primary
-    };
-  }
+  const selection = canvasSelectionForTarget(elements, previousSelection, elementId, selectionMode,
+    state.canvasSelectionEligibleElementIds ?? new Set(), state.generatedCanvasSelectionEligibility);
   if (!selection) return false;
   state.applySelection(elements, selection);
   clearTransientSelectionUi();
