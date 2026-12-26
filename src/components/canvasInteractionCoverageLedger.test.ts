@@ -44,6 +44,14 @@ const witnesses = {
   pickPaintRequest: ["src/vscode/VSCodeReferencePickOverlay.test.tsx", "does not revive a painted fill proof under a replacement Pick request"],
   constReveal: ["test/immutableGeometryRevealRust.integration.test.ts", "#3041 uses exact authored immutable snapshots"],
   constRevealHost: ["vscode-extension/src/extensionMutation.test.ts", "#3041 saved external alias path"],
+  mirrorModifierHover: ["src/components/DrawingCanvas.test.ts", "#2951 modifier clicks and Hover retain the actual navigation-only mirror identity"],
+  explicitPointPresentation: ["src/components/DrawingCanvas.test.ts", "#2951 hidden ordinary markers hover and select only through the enabled explicit draggable presentation"],
+  explicitPointOverlap: ["src/components/DrawingCanvas.test.ts", "#2401 resolves mixed overlap and consumes only a current exact choice"],
+  handleModifier: ["src/components/DrawingCanvas.test.ts", "#2951 modifier clicks on a proved Bezier control select its owning curve and preserve the exact control role"],
+  anonymousPick: ["src/model/referencePickCandidates.test.ts", "selects anonymous styled geometry on Canvas without exposing a reference"],
+  readonlyBody: ["src/components/DrawingCanvas.test.ts", "#2951 a read-only presented body retains its identity for normal selection and Hover"],
+  revealApplied: ["src/vscode/VSCodeApp.revealViewport.test.tsx", "#2951 applies resolved derived geometry owners without any pointer hit and refuses stale requests"],
+  revealDerived: ["src/dsl/dslCanvasRevealRuntime.test.ts", "#2951 reveals the exact owner of an arc center or Bezier intermediate without requiring a hit"],
   mirror: ["src/components/DrawingCanvas.test.ts", "#2558 selects the same display-only owner from either disconnected mirror stroke"],
   mirrorOverlap: ["src/components/DrawingCanvas.test.ts", "#2558 reuses normal overlapping line choices and refuses zero-width and hidden mirrors"],
   mirrorHost: ["vscode-extension/src/extensionMutation.test.ts", "#2558 real Canvas mirror click reaches registered F12"],
@@ -75,7 +83,6 @@ const witnesses = {
 const verify = (stage: Stage, reason: string, witness?: keyof typeof witnesses): Cell => ({
   status: "verify", stage, reason, ...(witness ? { witness } : {})
 });
-const pending = (stage:Stage,reason:string):Cell=>({status:"pending-witness",stage,reason});
 const na = (reason: string,witness?:keyof typeof witnesses): Cell => ({ status: "not-applicable", reason,...(witness?{witness}:{}) });
 const separate = (issue: number, reason: string): Cell => ({ status: "known-separate-work", issue, reason });
 
@@ -92,8 +99,8 @@ const elementRoutes = {
   edge:"mutation",extendTrim:"mutation",move:"mutation",symmetricMove:"mutation",pathReverse:"mutation",
   symmetricCopyLine:"mirror-preview",image:"drawable",text:"drawable"
 } as const satisfies Record<CadElement["type"], "drawable" | "container" | "mutation" | "mirror-preview">;
-const body = (reason:string, pick:Cell, hitWitness?:keyof typeof witnesses):Row => ({
-  hit:hitWitness?verify(2,reason,hitWitness):pending(2,reason+" — no dedicated same-kind hit witness recorded yet."),
+const body = (reason:string, pick:Cell, hitWitness:keyof typeof witnesses):Row => ({
+  hit:verify(2,reason,hitWitness),
   selection:verify(3,"Ordinary identity, only if current and selectable.","samePosition"),
   modifierSelection:verify(3,"Apply the selection mode to the original selected identity with presentation-scoped membership.","membership"),
   overlap:verify(4,"A distinct runtime ID gets its own row and confirmation identity; keep actual hit order.","overlapRowProof"),
@@ -138,9 +145,9 @@ const extraRows={
   mirrorPreview:{
     hit:verify(2,"Navigation-only mirror preview path identity; not an ordinary authored line.","containmentFacts"),
     selection:verify(3,"Navigation selection cannot start an ordinary geometry drag.","mirror"),
-    modifierSelection:pending(3,"Preserve navigation selection restrictions; verify modified input separately."),
+    modifierSelection:verify(3,"Preserve navigation selection restrictions and additive/toggle mode.","mirrorModifierHover"),
     overlap:verify(4,"Mirror navigation has its own identity.","mirrorOverlap"),
-    hover:pending(5,"Named mirror navigation may be identified without pretending it is an ordinary source line."),
+    hover:verify(5,"Named mirror navigation in an overlap is not an ordinary source line; a lone mirror label still obeys Geometry Names.","mirrorModifierHover"),
     pick:na("Mirror preview is not a typed Pick geometry operand."),
     reveal:verify(7,"When Source resolution is proved, apply the existing navigation identity; #2611 owns Source resolution.","mirrorHost")
   },
@@ -165,20 +172,20 @@ const extraRows={
     hit:verify(2,"Use the explicit center point overlay anchor.","pointPick"),
     overlap:verify(4,"Coincident centers and authored points retain distinct option identity.","pointPick"),
     pick:verify(6,"The arc center is an independent typed point option.","pointPick"),
-    reveal:pending(7,"A proved center reference reveals its actual owning arc; verify without a pointer.")
+    reveal:verify(7,"A proved center reference reveals the actual owning arc without a pointer.","revealDerived")
   },
   derivedIntermediate:{
     ...noTarget("A Bézier intermediate point is a derived slot, not an ordinary authored point body."),
     hit:verify(2,"Keep the authored intermediate point and coincident start as distinct exact anchors.","intermediateFacts"),
-    overlap:pending(4,"Preserve distinct intermediate and endpoint points at the same position."),
-    pick:pending(6,"Only typed, resolved intermediate point slots qualify; their own IDs must not be collapsed."),
-    reveal:pending(7,"A proved intermediate reference reveals its exact owning curve.")
+    overlap:verify(4,"Preserve distinct numeric intermediate and endpoint options at the same position.","intermediateFacts"),
+    pick:verify(6,"Only resolved numeric intermediate slots qualify; their IDs cannot collapse onto a coincident endpoint.","intermediateFacts"),
+    reveal:verify(7,"A proved intermediate property reference reveals its exact owning curve.","revealDerived")
   },
   bezierHandle:{
     ...noTarget("A Bézier control grip is not a separate ordinary geometry."),
     hit:verify(2,"Grip distance and exact role; do not use curve/body hit alone.","radiusFacts"),
     selection:verify(3,"An existing editable handle may start its own drag.","handles"),
-    modifierSelection:pending(3,"A handle selects its owning curve with the existing selection mode; verify modified clicks."),
+    modifierSelection:verify(3,"A proved handle selects its owning curve with the existing selection mode and control role.","handleModifier"),
     overlap:verify(4,"Keep distinct intermediate and coincident control roles.","handles"),
     hover:na("Ordinary named Hover hits the owning geometry, not an independent control grip.")
   },
@@ -191,7 +198,7 @@ const extraRows={
     pick:verify(6,"Typed candidates identify the exact generated occurrence.","geometryPick"),
     reveal:verify(7,"Resolve the exact occurrence, not a frontmost geometric decoy.","reveal")
   },
-  readonlyOrdinary:body("Readonly geometry is still an ordinary visual hit.",pathPick()),
+  readonlyOrdinary:body("Readonly geometry is still an ordinary visual hit.",pathPick(),"readonlyBody"),
   readonlyPointOverlap:{
     ...noTarget("An overlap is not a new drawing element; its actual candidate rows already own hit identity."),
     selection:separate(2912,"An overlapping readonly Module point must not suppress selection of an editable point."),
@@ -205,15 +212,15 @@ const extraRows={
     ...noTarget("A suppressed point marker is not an ordinary visual hit."),
     hit:verify(2,"An explicitly eligible draggable point uses its own temporarily enabled overlay.","hiddenPointDrag"),
     selection:verify(3,"A proved point can start the existing explicit drag even with normal point display off.","hiddenPointGesture"),
-    modifierSelection:pending(3,"Preserve ordinary and explicit draggable selection distinctions under modifiers."),
-    overlap:pending(4,"Keep proved draggable point and ordinary hit candidates distinct if they overlap."),
-    hover:pending(5,"A named temporary draggable point can enter the common Hover candidates; retain its presentation lifetime."),
+    modifierSelection:verify(3,"Preserve explicit draggable admission for modified clicks, never admit hidden ordinary points solely by coordinate.","explicitPointPresentation"),
+    overlap:verify(4,"Keep proved draggable points and control candidates distinct on overlap.","explicitPointOverlap"),
+    hover:verify(5,"Only an admitted temporary draggable point enters Hover; turning off the presentation immediately retires it.","explicitPointPresentation"),
     pick:verify(6,"Permitted temporary Pick point uses explicit candidate eligibility.","pointPick"),
     reveal:verify(7,"Keep the existing point visibility and temporary Reveal policy.","reveal")
   },
   anonymousHover:{
     ...body("An unnamed drawable still has a runtime hit identity.",
-      pending(6,"The legal Source reference eligibility is separate from anonymous visual hits."),"hit"),
+      na("An anonymous visual hit has no authored typed reference.","anonymousPick"),"hit"),
     hover:na("Ordinary name-hover intentionally omits unnamed geometry while keeping named hits behind it.","unnamedHover")
   },
   calculationOnly:{
@@ -324,7 +331,9 @@ describe("#2951 Stage 1 Canvas target coverage ledger",()=>{
     expect(Object.values(geometryHitPartKinds).every(Boolean)).toBe(true);
     expect(Object.values(geometryHitReceiptFields).every(Boolean)).toBe(true);
     expect(Object.values(measurementParts).every(Boolean)).toBe(true);
-    validate({...computedRows,...extraRows});
+    const rows={...computedRows,...extraRows};
+    validate(rows);
+    expect(Object.values(rows).flatMap(row=>Object.values(row)).filter(cell=>cell.status==="pending-witness")).toEqual([]);
     for(const [category,keys] of Object.entries(derivedKeyCategories)){
       for(const key of derivedKeys)expect(isDerivedPointKeyForGeometryCategory(category as PointAnchorGeometryCategory,key))
         .toBe((keys as readonly string[]).includes(key));

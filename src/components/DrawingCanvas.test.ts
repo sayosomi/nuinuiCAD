@@ -1875,6 +1875,24 @@ describe("DrawingCanvas rendering", () => {
     expect(candidatePreview?.[2]).toBe("add");
   });
 
+  it("#2951 a read-only presented body retains its identity for normal selection and Hover", async () => {
+    const elements: CadElement[]=[{id:"readonly-line",name:"Rail",type:"line",activity:"visible",
+      startPoint:{mode:"coordinate",x:0,y:0},endPoint:{mode:"coordinate",x:100,y:0}}];
+    const selectElement=vi.fn<CanvasHostAdapter["selectElement"]>();
+    const {container,viewport}=renderWithHostAdapter({
+      elements,canonicalElements:elements,runtimeElementIds:new Set(["readonly-line"]),
+      selectedElementId:null,selectedElementIds:[],selectElement
+    });
+    const {x:clientX,y:clientY}=screenFor({x:50,y:0});
+    fireEvent.pointerMove(viewport,{buttons:0,clientX,clientY,pointerId:1});
+    await waitFor(()=>expect(container.querySelector('[data-element-identity="readonly-line"]')).toBeInTheDocument());
+    expect(selectElement).not.toHaveBeenCalled();
+    fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX,clientY,pointerId:2});
+    fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX,clientY,pointerId:2});
+    expect(selectElement).toHaveBeenLastCalledWith("readonly-line","replace");
+    expect(useCadUiStore.getState().canvasReadOnlyElementIds?.has("readonly-line")).toBe(true);
+  });
+
   it("shows one named hover behind an unnamed front hit without opening a popup", async () => {
     const elements: CadElement[] = [
       { id: "unnamed-point", name: "", type: "freePoint", activity: "visible", x: 0, y: 0 },
@@ -3099,6 +3117,27 @@ describe("DrawingCanvas point dragging", () => {
     expect(selected.container.querySelectorAll(".overlay-bezier-handle-point")).toHaveLength(2);
   });
 
+  it("#2951 modifier clicks on a proved Bezier control select its owning curve and preserve the exact control role", () => {
+    const elements=bezierShiftTestElements();
+    const selectElement=vi.fn<CanvasHostAdapter["selectElement"]>();
+    const moveBezierHandleByDelta=vi.fn<CanvasHostAdapter["moveBezierHandleByDelta"]>(()=>({status:"applied"}));
+    const {container,viewport}=renderWithHostAdapter({
+      elements,canonicalElements:elements,selectedElementId:"curve-ac",selectedElementIds:["curve-ac"],
+      showCanvasDraggableTargets:true,draggableSourceProof:e=>e.id==="curve-ac",selectElement,moveBezierHandleByDelta
+    });
+    const marker=container.querySelector('[data-draggable-handle="curve-ac:start"] .overlay-bezier-handle-point')!;
+    const clientX=Number(marker.getAttribute("cx")),clientY=Number(marker.getAttribute("cy"));
+    for(const [key,mode,pointerId] of [["shiftKey","add",2],["ctrlKey","toggle",3]] as const){
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX,clientY,pointerId,[key]:true});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX,clientY,pointerId,[key]:true});
+      expect(selectElement).toHaveBeenLastCalledWith("curve-ac",mode);
+    }
+    expect(moveBezierHandleByDelta).toHaveBeenCalledTimes(2);
+    expect(moveBezierHandleByDelta.mock.calls.map(([call])=>[call.elementId,call.bezierHandleRole,Math.abs(call.dx),Math.abs(call.dy),call.angleLocked])).toEqual([
+      ["curve-ac","start",0,0,true],["curve-ac","start",0,0,false]
+    ]);
+  });
+
   it("drags a selected Bezier start handle on the canvas", () => {
     useCadStore.setState({
       selectedElementId: "curve-ac",
@@ -4084,6 +4123,30 @@ describe("DrawingCanvas point dragging", () => {
     expect(vi.mocked(view.hostAdapter.selectElement).mock.calls.map(call => call[0])).toEqual([id, id, right]);
     expect(useCadUiStore.getState().canvasReadOnlyElementIds?.has(id)).toBe(true);
     expect(useCadUiStore.getState().canvasReadOnlyElementIds?.has(right)).not.toBe(true);
+  });
+
+  it("#2951 modifier clicks and Hover retain the actual navigation-only mirror identity", async () => {
+    const view = renderSourceBackedCanvas({source:[
+      "nui 1",
+      "line Right = segment(start: (20, 10), end: (55, 10))",
+      "line Existing = segment(start: (-20, 10), end: (-35, 10))",
+      "line Left = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
+    ].join("\n"), showCanvasGeometryNames:false});
+    const id = view.elements.find(element => element.name === "Left")!.id;
+    const viewport = view.container.querySelector(".canvas-viewport")!;
+    const {x:clientX,y:clientY} = screenFor({x:-30,y:10});
+    fireEvent.pointerMove(viewport,{buttons:0,clientX,clientY,pointerId:1});
+    await waitFor(()=>expect(view.container.querySelector(".canvas-hover-identity-candidate-menu")).toBeInTheDocument());
+    expect([...view.container.querySelectorAll(".canvas-hover-identity-candidate-menu [role=option] strong")].map(row=>row.textContent)).toEqual(["Left","Existing"]);
+    expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+    const unique=screenFor({x:-49,y:10});
+    for(const [key,mode,pointerId] of [["shiftKey","add",2],["ctrlKey","toggle",3]] as const){
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:unique.x,clientY:unique.y,pointerId,[key]:true});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:unique.x,clientY:unique.y,pointerId,[key]:true});
+      expect(view.hostAdapter.selectElement).toHaveBeenLastCalledWith(id,mode);
+    }
+    expect(view.hostAdapter.movePointElementByDelta).not.toHaveBeenCalled();
+    expect(view.hostAdapter.moveBezierHandleByDelta).not.toHaveBeenCalled();
   });
 
   it("#2558 never uses a stale or failed mirror preview, or exposes a mirror to line Pick", () => {
@@ -5603,6 +5666,31 @@ it("#2401 Escape dismisses draggable targets without clearing the existing selec
   fireEvent.keyDown(viewport, { key: "Escape" });
   expect(hideCanvasDraggableTargets).toHaveBeenCalledTimes(1);
   expect(clearCanvasSelection).not.toHaveBeenCalled();
+});
+
+it("#2951 hidden ordinary markers hover and select only through the enabled explicit draggable presentation", async () => {
+  const elements: CadElement[]=[{id:"explicit-drag",name:"Marker",type:"freePoint",activity:"visible",x:4,y:8}];
+  const selectElement=vi.fn<CanvasHostAdapter["selectElement"]>();
+  const {viewport,container,rerenderHostAdapter}=renderWithHostAdapter({
+    elements,canonicalElements:elements,selectedElementId:null,selectedElementIds:[],
+    showCanvasPoints:false,showCanvasDraggableTargets:true,draggableSourceProof:()=>true,selectElement
+  });
+  const marker=container.querySelector('[data-draggable-point="explicit-drag"]')!;
+  const clientX=Number(marker.getAttribute("cx")),clientY=Number(marker.getAttribute("cy"));
+  fireEvent.pointerMove(viewport,{buttons:0,clientX,clientY,pointerId:1});
+  await waitFor(()=>expect(container.querySelector('[data-element-identity="explicit-drag"]')).toBeInTheDocument());
+  expect(selectElement).not.toHaveBeenCalled();
+  fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX,clientY,pointerId:2,shiftKey:true});
+  fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX,clientY,pointerId:2,shiftKey:true});
+  expect(selectElement).toHaveBeenLastCalledWith("explicit-drag","add");
+  const count=selectElement.mock.calls.length;
+  rerenderHostAdapter({showCanvasDraggableTargets:false});
+  expect(container.querySelector('[data-draggable-point="explicit-drag"]')).toBeNull();
+  fireEvent.pointerMove(viewport,{buttons:0,clientX,clientY,pointerId:3});
+  fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX,clientY,pointerId:3,shiftKey:true});
+  fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX,clientY,pointerId:3,shiftKey:true});
+  expect(selectElement).toHaveBeenCalledTimes(count);
+  expect(container.querySelector('[data-element-identity="explicit-drag"]')).toBeNull();
 });
 
 it("#2401 drags a proved point with ordinary point display off without losing its admission during the gesture", () => {
