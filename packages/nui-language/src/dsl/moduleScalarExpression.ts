@@ -820,6 +820,7 @@ const resolveAndTypecheck = ({
               });
               geometryBuiltinArguments.push({
                 builtinName: definition.name,
+                callSpan: node.span,
                 argumentIndex: canonicalArgumentIndex,
                 span: sourceArgument.span,
                 ...(signature.callingStyle === "named" && canonicalArgumentIndex >= 0 && argument.kind === "named" &&

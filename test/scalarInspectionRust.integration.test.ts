@@ -7931,6 +7931,29 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
       }
     }finally{await rust.dispose();}
   });
+  it.each([
+    "distance(G[distance(Anchor, G[1]) / 20], Anchor)",
+    "distance(Anchor, G[distance(Anchor, G[1]) / 20])",
+  ])("#3126 publishes the correct value for nested same-name measurement %s", async expression => {
+    const declaration = `const selected: number = ${expression}`;
+    const f = fixtureFromSource([...demandSource, declaration].join("\n"), true);
+    const target = queryDslEvaluationResult(f.compiled!.doc, {
+      line: demandSource.length, character: declaration.indexOf("distance") + 1,
+    });
+    if (!target?.selector) throw new Error("missing typed nested builtin Source target");
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      const request = {...optionsFor(f), inspectionSelector: target.selector};
+      for (const payload of [evaluateElementsReferencePayload(f.elements, request), await rust.evaluateInput(buildRustEvaluationInput(f.elements, request))]) {
+        expect(payload.errors).toEqual([]);
+        expect(readDslEvaluationResult(target, evaluationPayloadToResult(payload))).toEqual({kind: "number", value: 20});
+        // A nested geometry demand cannot publish speculative intermediate rows.
+        expect(payload.inspectionResult).toMatchObject({status: "unavailable", reason: "not-provable"});
+      }
+    } finally { await rust.dispose(); }
+  });
   it("#2159 S1 keeps genuinely nonnumeric ordinals closed",()=>{
     for(const expression of ["distance(G[true], Anchor)",'distance(G["one"], Anchor)']){
       expect(compileFreshCanonicalText([...demandSource,`const invalid: number = ${expression}`].join("\n")))
@@ -7964,7 +7987,7 @@ describe("#2159 S0 canonical generated and escaped-carry owners", () => {
     // Query-level control only: inject a synthetic site inside the child.
     // It must not replace the actual authored outer argument.
     const childStart = declaration.indexOf("0 + 1");
-    const nested = { ...original, span: { start: childStart, end: childStart + 1 } };
+    const nested = { ...original, callSpan: { start: childStart, end: childStart + 1 }, span: { start: childStart, end: childStart + 1 } };
     expect(queryDslEvaluationResult(cloneWith(nested), left)?.selector).toEqual(control?.selector);
     expect(queryDslEvaluationResult(cloneWith(original), left)).toBeNull();
   });
