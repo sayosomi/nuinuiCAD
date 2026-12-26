@@ -3953,7 +3953,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     documentId: DocumentId
   ): boolean {
     const rootNode = graph.nodes.get(documentId);
-    if (!rootNode || !index.valid || index.graph !== graph || graph.rootDocumentId !== documentId) return true;
+    if (!rootNode || !graph.valid || index.graph !== graph || graph.rootDocumentId !== documentId) return true;
     const cached = this.renameGraphRequirements.get(index);
     if (cached !== undefined) return cached;
     // A valid occurrence index is not necessarily a complete import-usage
@@ -3961,12 +3961,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     // Use the existing exact authored import-usage analysis to prove fallback
     // is safe, not the absence of cross-document navigation occurrences.
     const requiresGraph = rootNode.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance") ||
-      index.occurrences.some(occurrence =>
+      (index.valid && index.occurrences.some(occurrence =>
         occurrence.kind === "reference" &&
         occurrence.location.source.documentId === documentId &&
         occurrence.identity.documentId !== documentId
-      ) || (() => {
-        const unused = new Set(provenUnusedMultiDocumentImports({ graph, occurrenceIndex: index }));
+      )) || (() => {
+        // A partial navigation index (e.g. root layout/print constructs)
+        // cannot prove a graph rename. The independent authored Graph proof
+        // can still prove that every import is unused, so only in that case
+        // the established standalone rename path remains available.
+        const unused = new Set(provenUnusedMultiDocumentImports({ graph, ...(index.valid ? { occurrenceIndex: index } : {}) }));
         return rootNode.artifact.imports.some(directive => !unused.has(directive));
       })();
     this.renameGraphRequirements.set(index, requiresGraph);
@@ -3988,8 +3992,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const index = state.indexAuthority?.index;
     // A local rename can require saved semantics without any Module instance.
     // An absent or stale index is not proof that local analysis suffices.
-    if (!index?.valid || index.graph !== graph) return { status: "unavailable" };
+    // A current partial index may only fall back on independent full authored
+    // import non-use proof. It can never authorize a graph-based edit.
+    if (!index || index.graph !== graph) return { status: "unavailable" };
     if (!this.renameRequiresSavedSemanticGraph(graph, index, documentId)) return { status: "import-only" };
+    if (!index.valid) return { status: "unavailable" };
 
     const semanticSnapshot = await this.languageSemanticSnapshotFor(document);
     if (!current.isCurrent()) return { status: "unavailable" };
