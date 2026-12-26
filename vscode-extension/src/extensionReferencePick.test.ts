@@ -6212,7 +6212,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each(["stale dependency", "missing Rust Text"] as const)("#2628 scoped Text saved graph: refuses %s at completion", async failure => {
     const source = textProbe("Module", ["anchor"]);
     await setupNative(source, textSlotStart(source, "anchor"), "<?>", async rig => {
-      const pick = await startTextPick(rig, "anchor");
+      const pick = await startTextPick(rig, "anchor", true);
       let intervened = false;
       mocks.evaluateRust = async input => {
         const result = await rig.rust.evaluateInput(input);
@@ -6229,9 +6229,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       };
       const errorsBefore = mocks.showErrorMessage.mock.calls.length;
       await pick.complete();
-      await vi.waitFor(() => expect(intervened &&
-        (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
-          rig.replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true));
+      // Confirmation is queued asynchronously; observe its actual terminal
+      // listener lifetime rather than imposing a one-second polling deadline.
+      if (!pick.terminal) throw Error("Missing Text Pick terminal observation");
+      expect(await pick.terminal).toMatchObject({
+        requestId:pick.result.requestId, documentUri:pick.result.documentUri,
+        documentVersion:pick.result.documentVersion, finalVersion:pick.result.documentVersion,
+        edits:0, canvasVisible:true
+      });
+      expect(intervened).toBe(true);
+      expect(mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+        rig.replies().some(reply => reply.type === "referencePickCancelRequest")).toBe(true);
       expect(rig.patches).toEqual([]);
       expect(rig.doc.getText()).toBe(source);
     });
