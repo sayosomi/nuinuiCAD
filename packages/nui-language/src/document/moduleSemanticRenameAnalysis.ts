@@ -349,7 +349,8 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, r
         block: slot.blockStatementId, index: slot.entryIndex, target: slot.targetStatementId,
         segments: slot.declarationStatementIds
       }] : []),
-      exports: definition.exports.map((entry) => entry.kind === "geometry"
+      exports: definition.exports.map((entry) => ({...(entry.sourceSlot?.directParameter?{directParameter:entry.sourceSlot.directParameter}:{}),
+        ...(entry.kind === "geometry"
         ? { id: entry.exportedStatementId, kind: entry.kind, category: entry.category,
             ...(entry.sourceSlot?.conditionalPoint ? {
               declaredValueType: entry.declaredValueType, guard: entry.sourceSlot.conditionalPoint.guardStatementId,
@@ -360,7 +361,7 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, r
           ? { id: entry.exportedStatementId, kind: entry.kind, typeIdentity: entry.typeIdentity }
           : entry.kind === "scalar"
             ? { id: entry.exportedStatementId, kind: entry.kind, declaredType: entry.declaredType, bindingKind: entry.bindingKind }
-            : { id: entry.exportedStatementId, kind: entry.kind, valueType: entry.valueType })
+            : { id: entry.exportedStatementId, kind: entry.kind, valueType: entry.valueType })}))
     })),
     instances: analysis.instances.map((instance) => ({
       id: instance.statementId,

@@ -1,3 +1,4 @@
+import { scalarPublicSlotBackingMatches } from "./moduleDirectParameterExport";
 import { sourceOperationGraphRootForSnapshot,sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { proveGraphArgumentCallee, proveModuleInstance, proveModuleScalarExportIdentity } from "./dslModuleScalarSourceProof";
 import type { GeometryInputTarget } from "../types/geometry";
@@ -4068,9 +4069,8 @@ const rootPublicNumberSpellingAt = (
         proven.selected.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
         ids?.get(slot.blockStatementIndex) !== slot.blockStatementId ||
         block.enclosing?.statementIndex !== proven.selected.definition.statementIndex ||
-        block.entries[slot.entryIndex]?.name !== target.exportName || slot.targetStatementId !== target.exportedStatementId ||
-        slot.targetStatementIndex !== target.exportedStatementIndex ||
-        ids?.get(target.exportedStatementIndex) !== target.exportedStatementId) return null;
+        block.entries[slot.entryIndex]?.name !== target.exportName || !scalarPublicSlotBackingMatches(proven.selected.definition,proven.exported,slot) ||
+        ids?.get(slot.targetStatementIndex) !== slot.targetStatementId) return null;
   }
   if (supplierName !== undefined) {
     const definitionDocument=ownerProof?.status==="ready"?ownerProof.document:undefined;

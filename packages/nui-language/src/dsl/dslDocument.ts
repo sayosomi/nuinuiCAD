@@ -101,7 +101,7 @@ import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { inlineRecordCollectionMemberId, parseRecordConstructorFields } from "./recordSemanticAnalysis";
 import { buildRootGeometryValueProgram } from "./moduleGeometryValueProgram";
-import { compileModuleScalarRuntime, indexedRecordFieldPaths, lowerExpression, moduleRecordCollectionBinderFieldIdForPath, moduleRecordExportFieldBindingIdFor, moduleScalarBindingIdFor, moduleScalarExportBindingSeeds, type ModuleScalarRuntimeCompilation } from "../scalars/moduleScalarRuntime";
+import { compileModuleScalarRuntime, indexedRecordFieldPaths, lowerExpression, moduleRecordCollectionBinderFieldIdForPath, moduleRecordExportFieldBindingIdFor, moduleScalarExportBindingIdentityFor, moduleScalarExportBindingSeeds, type ModuleScalarRuntimeCompilation } from "../scalars/moduleScalarRuntime";
 import {
   canonicalDirectRecordArrayMember,
   directNumericRecordIterationValueIdFor,
@@ -4946,10 +4946,9 @@ const compileDslDocumentCore = (
             : undefined;
           const exported = definition?.exports.find(entry => entry.kind === "scalar" &&
             entry.name === authored.exportName && entry.exportedStatementId === authored.exportedStatementId);
-          const bindingId = instance && definition && exported ? moduleScalarBindingIdFor(
-            moduleRuntimeContext?.runtimePathForInstance([], instance) ?? [instance.statementId],
-            definition.statementId, exported.exportedStatementId
-          ) : null;
+          const bindingId = instance && definition && exported?.kind==="scalar" ? moduleScalarExportBindingIdentityFor(
+            moduleRuntimeContext?.runtimePathForInstance([], instance) ?? [instance.statementId],definition,exported
+          )?.bindingId : null;
           const seed = bindingId ? seedById.get(bindingId) : undefined;
           return bindingId && seed ? { kind: "resolved", bindingId, authoredMemberBindingName: seed.name } : {
             kind: "blocked", reason: "incompatible", declarationKind: "moduleInstance", statementId: authored.instanceStatementId
@@ -4976,10 +4975,9 @@ const compileDslDocumentCore = (
             if (target.kind === "resolved" && target.declaration.kind === "moduleInstance" &&
                 geometryArrayModuleOwnerIndexOf(parsed.statements, target.declaration.statementIndex) === null) {
               const resolved = moduleExportOfInstance(target.declaration.statementId, member.name);
-              const bindingId = resolved?.exported?.kind === "scalar" ? moduleScalarBindingIdFor(
-                moduleRuntimeContext?.runtimePathForInstance([], resolved.instance) ?? [resolved.instance.statementId],
-                resolved.definition.statementId, resolved.exported.exportedStatementId
-              ) : null;
+              const bindingId = resolved?.exported?.kind === "scalar" ? moduleScalarExportBindingIdentityFor(
+                moduleRuntimeContext?.runtimePathForInstance([], resolved.instance) ?? [resolved.instance.statementId],resolved.definition,resolved.exported
+              )?.bindingId : null;
               const seed = bindingId ? seedById.get(bindingId) : undefined;
               return bindingId && seed ? { kind: "resolved", bindingId, authoredMemberBindingName: seed.name } : {
                 kind: "blocked", reason: "incompatible", declarationKind: "moduleInstance", statementId: target.declaration.statementId
@@ -5062,12 +5060,8 @@ const compileDslDocumentCore = (
         const instancePath = moduleRuntimeContext
           ? moduleRuntimeContext.runtimePathForInstance([], resolved.instance)
           : [resolved.instance.statementId];
-        const bindingId = moduleScalarBindingIdFor(
-          instancePath,
-          resolved.definition.statementId,
-          exported.exportedStatementId
-        );
-        return seedById.has(bindingId) ? { kind: "resolved", bindingId } : {
+        const bindingId = moduleScalarExportBindingIdentityFor(instancePath,resolved.definition,exported)?.bindingId;
+        return bindingId&&seedById.has(bindingId) ? { kind: "resolved", bindingId } : {
           kind: "blocked",
           reason: "incompatible",
           declarationKind: "moduleInstance",
