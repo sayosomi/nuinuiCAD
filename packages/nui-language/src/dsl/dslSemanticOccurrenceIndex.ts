@@ -2149,6 +2149,8 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       bindingId: target.bindingId
     }), "reference");
   };
+  const traversedCollectionCoordinates = new Set<string>();
+  const inlineCollectionCoordinates = new Map(analysis.geometryValues.filter(value => value.inlineCollectionCoordinate).map(value => [value.statementId, value]));
   const addCollectionControlFlowOccurrences = (
     statementIndex: number,
     value: DslArraySemanticValue<GenericArraySourceTarget> | GeometryArraySemanticValue<GeometryArraySourceTarget>
@@ -2168,8 +2170,8 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const addCollectionSource = (sourceSpan: DslSpan, targetValueId: string) => {
       if (!readValueMatchSite(targetValueId,sourceSpan)) addResolvedCollectionSource(compiled,add,statementIndex,sourceSpan,targetValueId);
     };
-    if (value.kind === "map" && "type" in value && value.rangeBounds) {
-      for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
+    if (value.kind === "map" && "type" in value && (value.rangeBounds || activeValueMatchSites.size)) {
+      if (value.rangeBounds) for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
       if (value.body) {
         addModuleGeometryValueExpressionOccurrences(value.body,
           reference => addGeometry(statementIndex, reference), addScalar);
@@ -2187,6 +2189,17 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         if ("expression" in member && member.expression) {
           addScalar(member.expression);
           continue;
+        }
+        // Coordinate operands belong to the enclosing collection branch.
+        // Visit their already-resolved inputs before leaving its lexical match site.
+        if (member.target.kind === "coordinate" && member.target.operandValueId) {
+          const operand = inlineCollectionCoordinates.get(member.target.operandValueId);
+          if (operand?.construction?.kind === "coordinate") {
+            traversedCollectionCoordinates.add(operand.statementId);
+            addScalar(operand.construction.x ?? undefined);
+            addScalar(operand.construction.y ?? undefined);
+            continue;
+          }
         }
         // Literals and inline constructors have synthetic value owners, not
         // authored references. Only the canonical reference parser proves a
@@ -2323,6 +2336,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   // Pure geometry construction inputs are semantic reference occurrences too.
   // Reuse the existing value-expression traversal and resolved scalar targets.
   for (const value of analysis.geometryValues) {
+    if (traversedCollectionCoordinates.has(value.statementId)) continue;
     if (value.valueExpression) for (const site of authoredGeometryValueMatchBindings(value.valueExpression)) collectMatch(value.statementIndex,site);
     if (value.ownerModuleDefinitionStatementId !== null&&!isInlineGeometryOperand(value)) continue;
     const expression = value.valueExpression ?? (value.construction

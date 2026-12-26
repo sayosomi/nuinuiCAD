@@ -2,6 +2,7 @@ import { planLexicalCaptureRename } from "../document/lexicalCaptureRename";
 import { semanticRenameOccurrencesRemainStable } from "../document/semanticRenameOccurrenceProof";
 import { sourceDeclarationsInNamespace, sourceNamespaceForKind } from "./sourceLexicalNamespaceIndex";
 import { moduleExportShorthandSlotAt, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
+import { collectionMappedValuesOf } from "./geometryArraySemantics";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import {
@@ -624,11 +625,14 @@ const projectValueForBinderRenameEdits = (
     return { ok: false, rejection: { reason: "invalid-name", message: "value-for binder は有効な識別子である必要があります。" } };
   }
   const collectionAnalysis = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
-  const value = [
+  const matches = [
     ...(collectionAnalysis?.genericValues ?? []),
     ...(collectionAnalysis?.values ?? [])
-  ].find((candidate) => candidate.value?.kind === "map" && candidate.value.binderId === bindingId);
-  if (!value || value.value?.kind !== "map" || !compiled.statementMap) {
+  ].flatMap(candidate => collectionMappedValuesOf(candidate.value)
+    .filter(mapped => mapped.binderId === bindingId)
+    .map(mapped => ({ mapped, statementIndex: candidate.statementIndex })));
+  const value = matches[0];
+  if (matches.length !== 1 || !value || !compiled.statementMap) {
     return { ok: false, rejection: unavailableRenameRejection() };
   }
   const occurrenceIndex = createDslSemanticOccurrenceIndex(compiled);
@@ -638,11 +642,11 @@ const projectValueForBinderRenameEdits = (
   if (occurrences.filter((occurrence) => occurrence.kind === "declaration").length !== 1) {
     return { ok: false, rejection: unavailableRenameRejection() };
   }
-  const bodySpan = value.value.body?.span ?? value.value.bodySpan;
+  const bodySpan = value.mapped.body?.span ?? value.mapped.bodySpan;
   const bodyPhysical = exactPhysicalSpan(compiled.spans, compiled.statements[value.statementIndex]!, bodySpan);
   if (!bodyPhysical) return { ok: false, rejection: unavailableRenameRejection() };
   const inBody = (from: number, to: number) => bodyPhysical.segments.some((segment) => from >= segment.from && to <= segment.to);
-  if (newName !== value.value.binder) {
+  if (newName !== value.mapped.binder) {
     const captured = occurrenceIndex.occurrences.find((occurrence) =>
       occurrence.kind === "reference" &&
       inBody(occurrence.from, occurrence.to) &&
@@ -663,13 +667,13 @@ const projectValueForBinderRenameEdits = (
   const candidateSource = [...edits]
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
-  const after = compileDslDocument(candidateSource, {
+  const after = compiled.moduleRuntimeContext ? compileSourceSemanticRenameCandidate(candidateSource, compiled) : compileDslDocument(candidateSource, {
     ...sourceInterpretationFor(compiled),
     assignedElementIds: compiled.statementMap.elementIdByStatementIndex,
     assignedStatementIds: compiled.statementMap.statementIdByStatementIndex
   });
   if (
-    after.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||
+    !after || after.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||
     !after.document ||
     !after.statementMap ||
     !after.sourceLexicalNamespace ||
@@ -677,7 +681,7 @@ const projectValueForBinderRenameEdits = (
       ...(after.sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValues ?? []),
       ...(after.sourceLexicalNamespace.geometryArraySemanticAnalysis?.values ?? [])
     ].some(
-      (candidate) => candidate.value?.kind === "map" && candidate.value.binderId === bindingId && candidate.value.binder === newName
+      (candidate) => collectionMappedValuesOf(candidate.value).some(mapped => mapped.binderId === bindingId && mapped.binder === newName)
     ) ||
     !mapsMatch(compiled.statementMap.statementIdByStatementIndex!, after.statementMap.statementIdByStatementIndex!)
   ) return { ok: false, rejection: unavailableRenameRejection() };

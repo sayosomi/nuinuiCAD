@@ -2,7 +2,7 @@ import type { ScalarInspectionCapture } from "../scalars/scalarInspection";
 import type { CadElement, ComputedGeometry, ElementId } from "../types/geometry";
 import type { ComputedGeometryValue } from "./evaluationTypes";
 import { geometryValuePoint } from "./geometryValueKernels";
-import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
 import type { GeometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressions";
 import { resolveDerivedPoint } from "../model/pointAnchors";
@@ -68,7 +68,8 @@ export type ScalarBindingResolver = {
     elementType: ScalarExpressionType,
     collectionLength: number | null,
     targetSourceOrder: number,
-    sourceOrder: number
+    sourceOrder: number,
+    localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>
   ) => ScalarEvaluation;
   resolveCollectionRecordField?: (
     collectionValueId: string,
@@ -76,10 +77,11 @@ export type ScalarBindingResolver = {
     field: { recordStatementId: string; fieldIndex: number; type: import("@nuinuicad/nui-language").ScalarExpressionType },
     sourceOrder: number
   ) => ScalarEvaluation;
-  resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined;
+  resolveCollectionLength?: (collectionValueId: string, sourceOrder: number,localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>) => number | undefined;
   resolveCollectionLengthEvaluation?: (
     collectionValueId: string,
-    sourceOrder: number
+    sourceOrder: number,
+    localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>
   ) => number | Extract<ScalarEvaluation, { status: "error" }> | undefined;
   resolveOptionalMember?: (
     target: ScalarExpressionResolvedOptionalMemberTarget,
@@ -528,6 +530,51 @@ export const resolveDocumentGeometryProperty = (
     : { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
 };
 
+export type GeometryCollectionMatchBindings = ReadonlyMap<BindingId, ScalarEvaluation>;
+type SelectedCollectionTarget = Exclude<GeometryInputTarget, {kind:"collectionIndex" | "collectionValue"}> & {
+  /** Evaluator-only selected lexical frame; never accepted as authored input. */
+  selectedMatchBindings?: GeometryCollectionMatchBindings;
+};
+export const geometryCollectionMatchSelection = (
+  node: Extract<GeometryInputCollectionNode, {kind:"match"}>, evaluation: ScalarEvaluation
+) => {
+  if (evaluation.status !== "ok") return undefined;
+  const label = evaluation.type.kind === "optional" ? evaluation.value.kind === "none" ? "none" : "some"
+    : evaluation.value.kind === "choice" ? evaluation.value.value : undefined;
+  const arm = node.arms.find(candidate => candidate.label === label);
+  if (!arm) return undefined;
+  const bindings = new Map<BindingId, ScalarEvaluation>();
+  if (arm.binderId) {
+    if (evaluation.type.kind !== "optional" || evaluation.value.kind === "none") return undefined;
+    const type = scalarTypeOfDslValueType(evaluation.type.valueType);
+    if (!type) return undefined;
+    bindings.set(arm.binderId,{status:"ok",type,value:evaluation.value});
+  }
+  return { arm, bindings };
+};
+export const withGeometryCollectionMatchBindings = (
+  lookupBinding: ScalarEvaluationEnvironment["lookupBinding"],
+  bindings: GeometryCollectionMatchBindings | undefined
+): ScalarEvaluationEnvironment["lookupBinding"] => bindings?.size ? id => bindings.get(id) ?? lookupBinding(id) : lookupBinding;
+export const selectedGeometryCollectionBindings = (target: GeometryInputTarget): GeometryCollectionMatchBindings | undefined =>
+  "selectedMatchBindings" in target ? (target as SelectedCollectionTarget).selectedMatchBindings : undefined;
+const collectionMatchEnvironmentFor = (
+  environmentFor: (order:number)=>ScalarEvaluationEnvironment, bindings: GeometryCollectionMatchBindings
+) => (order:number) => {
+  const environment=environmentFor(order);
+  const combine=(inner?:GeometryCollectionMatchBindings)=>inner?.size?new Map([...bindings,...inner]):bindings;
+  return {...environment,lookupBinding:withGeometryCollectionMatchBindings(environment.lookupBinding,bindings),
+    ...(environment.lookupCollectionIndex?{lookupCollectionIndex:(id:string,index:number,type:ScalarExpressionType,length:number|null,order:number,inner?:GeometryCollectionMatchBindings)=>environment.lookupCollectionIndex!(id,index,type,length,order,combine(inner))}:{}),
+    ...(environment.lookupCollectionLength?{lookupCollectionLength:(id:string,inner?:GeometryCollectionMatchBindings)=>environment.lookupCollectionLength!(id,combine(inner))}:{}),
+    ...(environment.lookupCollectionLengthEvaluation?{lookupCollectionLengthEvaluation:(id:string,inner?:GeometryCollectionMatchBindings)=>environment.lookupCollectionLengthEvaluation!(id,combine(inner))}:{})
+  };
+};
+const attachSelectedMatchBindings = (
+  target: SelectedCollectionTarget | undefined, bindings: GeometryCollectionMatchBindings
+): SelectedCollectionTarget | undefined => target && bindings.size
+  ? {...target,selectedMatchBindings:new Map([...bindings,...target.selectedMatchBindings??[]])}
+  : target;
+
 export const geometryCollectionLengthForNode = (
   node: GeometryInputCollectionNode,
   environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment,
@@ -535,6 +582,7 @@ export const geometryCollectionLengthForNode = (
   seen: ReadonlySet<string> = new Set(),
   onRangeSourceError?: (issueCode: string) => void
 ): number | undefined => {
+  if (node.kind === "capturedMatch") return geometryCollectionLengthForNode(node.branch,collectionMatchEnvironmentFor(environmentFor,new Map(node.bindings)),resolveSourceCollectionNode,seen,onRangeSourceError);
   if (node.kind === "none") return undefined;
   if (node.kind === "leaf") return node.targets.length;
   if (node.kind === "carryReference") {
@@ -588,14 +636,8 @@ export const geometryCollectionLengthForNode = (
     }
     return left ?? geometryCollectionLengthForNode(node.rightBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
   }
-  const scrutinee = evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder));
-  if (scrutinee.status !== "ok") return undefined;
-  const label = scrutinee.type.kind === "optional"
-    ? scrutinee.value.kind === "none" ? "none" : "some"
-    : scrutinee.value.kind === "choice" ? scrutinee.value.value : undefined;
-  if (label === undefined) return undefined;
-  const arm = node.arms.find((candidate) => candidate.label === label);
-  return arm ? geometryCollectionLengthForNode(arm.value, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError) : undefined;
+  const selected = geometryCollectionMatchSelection(node,evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder)));
+  return selected ? geometryCollectionLengthForNode(selected.arm.value, collectionMatchEnvironmentFor(environmentFor,selected.bindings), resolveSourceCollectionNode, seen, onRangeSourceError) : undefined;
 };
 
 type GeometryCollectionNodeRuntime = {
@@ -612,7 +654,11 @@ export const resolveGeometryCollectionMemberForNode = (
   environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment,
   runtime?: GeometryCollectionNodeRuntime,
   seen: ReadonlySet<string> = new Set()
-): Exclude<GeometryInputTarget, { kind: "collectionIndex" } | { kind: "collectionValue" }> | undefined => {
+): SelectedCollectionTarget | undefined => {
+  if (node.kind === "capturedMatch") {
+    const bindings=new Map(node.bindings);
+    return attachSelectedMatchBindings(resolveGeometryCollectionMemberForNode(node.branch,index,collectionMatchEnvironmentFor(environmentFor,bindings),runtime,seen),bindings);
+  }
   if (node.kind === "none") return undefined;
   if (node.kind === "leaf") {
     return node.targets[index];
@@ -678,6 +724,7 @@ export const resolveGeometryCollectionMemberForNode = (
       binderId: node.binderId,
       geometryType: node.geometryType,
       source: source as Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }>,
+      ...(source.selectedMatchBindings ? {selectedMatchBindings:source.selectedMatchBindings} : {}),
       program: node.program,
       executionPosition: node.executionPosition,
       declaredInterfaceType: node.declaredInterfaceType
@@ -704,14 +751,9 @@ export const resolveGeometryCollectionMemberForNode = (
     if (issue !== undefined || leftLength !== undefined) return undefined;
     return resolveGeometryCollectionMemberForNode(node.rightBranch, index, environmentFor, runtime, seen);
   }
-  const scrutinee = evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder));
-  if (scrutinee.status !== "ok") return undefined;
-  const label = scrutinee.type.kind === "optional"
-    ? scrutinee.value.kind === "none" ? "none" : "some"
-    : scrutinee.value.kind === "choice" ? scrutinee.value.value : undefined;
-  if (label === undefined) return undefined;
-  const arm = node.arms.find((candidate) => candidate.label === label);
-  return arm ? resolveGeometryCollectionMemberForNode(arm.value, index, environmentFor, runtime, seen) : undefined;
+  const selected = geometryCollectionMatchSelection(node,evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder)));
+  return selected ? attachSelectedMatchBindings(resolveGeometryCollectionMemberForNode(
+    selected.arm.value,index,collectionMatchEnvironmentFor(environmentFor,selected.bindings),runtime,seen),selected.bindings) : undefined;
 };
 
 const resolveDocumentGeometryCollectionEndpoint = (
@@ -732,7 +774,7 @@ const resolveDocumentGeometryCollectionEndpoint = (
       const key = geometryValueOccurrenceKey(mapped.occurrence);
       if (!geometry.computedGeometryValues?.has(key) && !geometry.attemptedGeometryValueOccurrences?.has(key) &&
           !geometry.geometryValueErrors?.some(error => geometryValueOccurrenceKey(error.occurrence) === key)) {
-        throw new GeometryMaterializationDemand(mapped, sourceOrder);
+        throw new GeometryMaterializationDemand(mapped, sourceOrder, withGeometryCollectionMatchBindings(environmentFor(sourceOrder).lookupBinding,selectedGeometryCollectionBindings(mapped)));
       }
       return {
         kind: "geometryValue", occurrence: mapped.occurrence, geometryType: mapped.geometryType,
@@ -757,7 +799,7 @@ const resolveDocumentGeometryCollectionEndpoint = (
         !geometry.computedGeometryValues?.has(key) &&
         !geometry.attemptedGeometryValueOccurrences?.has(key) &&
         !geometry.geometryValueErrors?.some(error => geometryValueOccurrenceKey(error.occurrence) === key)) {
-      throw new GeometryMaterializationDemand(member, sourceOrder);
+      throw new GeometryMaterializationDemand(member, sourceOrder, withGeometryCollectionMatchBindings(environmentFor(sourceOrder).lookupBinding,selectedGeometryCollectionBindings(member)));
     }
   }
   if (member.kind === "coordinate") {
@@ -962,13 +1004,13 @@ export const createDocumentScalarBindingResolver = (
     },
     resolveGeometryCollectionEndpoint,
     ...(collectionResolver ? {
-      resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder) =>
-        collectionResolver.environmentFor(sourceOrder).lookupCollectionIndex!(collectionValueId, index, elementType, collectionLength, targetSourceOrder),
+      resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder,localBindings) =>
+        collectionResolver.environmentFor(sourceOrder,localBindings).lookupCollectionIndex!(collectionValueId, index, elementType, collectionLength, targetSourceOrder),
       resolveCollectionRecordField: (collectionValueId, index, field, sourceOrder) =>
         collectionResolver.recordFieldFor(collectionValueId, index, field, sourceOrder),
-      resolveCollectionLength: (collectionValueId, sourceOrder) => collectionResolver.environmentFor(sourceOrder).lookupCollectionLength!(collectionValueId),
-      resolveCollectionLengthEvaluation: (collectionValueId, sourceOrder) =>
-        collectionResolver.environmentFor(sourceOrder).lookupCollectionLengthEvaluation!(collectionValueId),
+      resolveCollectionLength: (collectionValueId, sourceOrder,localBindings) => collectionResolver.environmentFor(sourceOrder,localBindings).lookupCollectionLength!(collectionValueId),
+      resolveCollectionLengthEvaluation: (collectionValueId, sourceOrder,localBindings) =>
+        collectionResolver.environmentFor(sourceOrder,localBindings).lookupCollectionLengthEvaluation!(collectionValueId),
       resolveOptionalMember: (target, type, sourceOrder) =>
         collectionResolver.environmentFor(sourceOrder).lookupOptionalMember!(target, type)
     } : {}),
@@ -1079,13 +1121,13 @@ export const createDocumentLinearScalarBindingResolver = (
     peekBinding:evaluator.peekCurrent,
     resolveGeometryCollectionEndpoint,
     ...(collectionResolver ? {
-      resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder) =>
-        evaluator.resolveCollectionIndex(collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder),
+      resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder,localBindings) =>
+        evaluator.resolveCollectionIndex(collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder,localBindings),
       resolveCollectionRecordField: (collectionValueId, index, field, sourceOrder) =>
         collectionResolver.recordFieldFor(collectionValueId, index, field, sourceOrder),
-      resolveCollectionLength: (collectionValueId, sourceOrder) => evaluator.resolveCollectionLength(collectionValueId, sourceOrder),
-      resolveCollectionLengthEvaluation: (collectionValueId, sourceOrder) =>
-        evaluator.resolveCollectionLengthEvaluation(collectionValueId, sourceOrder),
+      resolveCollectionLength: (collectionValueId, sourceOrder,localBindings) => evaluator.resolveCollectionLength(collectionValueId, sourceOrder,localBindings),
+      resolveCollectionLengthEvaluation: (collectionValueId, sourceOrder,localBindings) =>
+        evaluator.resolveCollectionLengthEvaluation(collectionValueId, sourceOrder,localBindings),
       resolveOptionalMember: (target, type, sourceOrder) =>
         collectionResolver.environmentFor(sourceOrder).lookupOptionalMember!(target, type)
     } : {}),

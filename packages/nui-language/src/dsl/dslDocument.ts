@@ -1,5 +1,5 @@
 import { optionalMatchProjectionBinderId } from "../scalars/optionalMatchBinder";
-import { projectGeometryCollectionAliases } from "./geometryCollectionAliasProjection";
+import { projectGeometryCollectionAliases, attachGeometryCollectionLeafAuthority, collectGeometryRecordFieldViews } from "./geometryCollectionAliasProjection";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { numericVacancySlotsFor,numericVacancyDiagnosticSourceFor } from "./dslNumericVacancySource";
 import { isOrdinaryBlankReferenceArgument } from "./dslConstructionArgumentSource";
@@ -56,6 +56,7 @@ import { compileConditionalGroupConditions } from "../scalars/conditionalGroupCo
 import {
   buildBindingControlMetadata,
   buildBindingVersionGraph,
+  geometryCollectionCarrySourceIdFor,
   rootIterationRecordAliasValueId,
   type ImmutableGeometryCarryTargetPlan,
   type BindingVersionGraph
@@ -7543,6 +7544,46 @@ const compileDslDocumentCore = (
     };
   }
   projectGeometryCollectionAliases(geometryCollectionNodesByValueId, scalarProgram?.collectionValues ?? []);
+  // Geometry carry initializer and next each own an authored cardinality
+  // edge. Keeping them in the same scalar collection graph lets the native
+  // boundary validate a reference or an equivalent inline control without
+  // trusting a second, independently supplied match owner.
+  const geometryCarrySourceProjections: ScalarProgramCollection[] = [];
+  const geometryLeafAuthorityNodes=new Map(geometryCollectionNodesByValueId);
+  for (const plan of immutableForGroups.values()) {
+    for (const carry of plan.geometryCollectionCarries ?? []) {
+      for (const phase of ["initializer","next"] as const) {
+        const source = carry[phase], valueId = geometryCollectionCarrySourceIdFor(carry.collectionValueId,phase);
+        if (source.kind === "value") {
+          geometryCarrySourceProjections.push({valueId,kind:"alias",targetValueId:source.valueId});
+        } else if (source.node.kind === "leaf") {
+          geometryLeafAuthorityNodes.set(valueId,source.node);
+          geometryCarrySourceProjections.push({valueId,kind:"literal",members:source.node.targets.map((_,index)=>({
+            kind:"literal",type:{kind:"number"},value:{kind:"number",value:index}
+          }))});
+        } else if (source.node.kind === "none") {
+          geometryCarrySourceProjections.push({valueId,kind:"none"});
+        }
+      }
+    }
+  }
+  if (geometryCarrySourceProjections.length) scalarProgram = {
+    statements:scalarProgram?.statements??[],
+    collectionValues:[...(scalarProgram?.collectionValues??[]),...geometryCarrySourceProjections]
+  };
+
+  collectGeometryRecordFieldViews(geometryLeafAuthorityNodes,[
+    geometryInputTargetsByElementId,
+    compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId,
+    moduleScalarCompilation?.geometryInputTargetsByRuntimeElementId,
+    moduleScalarCompilation?.geometryValueProgram,
+    compiled.geometryValueProgram,
+    immutableForGroups,
+  ]);
+  if(scalarProgram?.collectionValues&&geometryLeafAuthorityNodes.size)scalarProgram={
+    ...scalarProgram,collectionValues:attachGeometryCollectionLeafAuthority(geometryLeafAuthorityNodes,scalarProgram.collectionValues)
+  };
+
   if (geometryCollectionNodesByValueId.size > 0 || optionalGeometryIterationSources.size > 0) {
     compiled = {
       ...compiled,

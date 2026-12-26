@@ -28,9 +28,9 @@ export type ScalarProgramCollectionMember =
   | { kind: "binding"; type: ScalarExpressionType; bindingId: BindingId }
   | { kind: "record"; typeIdentity: string; fields: readonly ScalarProgramRecordField[] };
 
-export type ScalarProgramCollection =
+export type ScalarProgramCollection = (
   | { valueId: string; kind: "none" }
-  | { valueId: string; kind: "literal"; members: readonly ScalarProgramCollectionMember[] }
+  | { valueId: string; kind: "literal"; members: readonly ScalarProgramCollectionMember[]; geometryLeafTargets?: readonly GeometryInputTarget[] }
   | {
       valueId: string;
       kind: "range";
@@ -39,7 +39,7 @@ export type ScalarProgramCollection =
       step: TypedScalarExpression;
       sourceOrder: number;
     }
-  | { valueId: string; kind: "alias"; targetValueId: string }
+  | { valueId: string; kind: "alias"; targetValueId: string; geometryMapCardinality?: true; geometryLeafTargets?: readonly GeometryInputTarget[] }
   | {
       valueId: string;
       kind: "map";
@@ -102,7 +102,7 @@ export type ScalarProgramCollection =
       leftValueId: string;
       rightValueId: string;
       sourceOrder: number;
-    };
+    }) & { geometryFieldViews?: readonly { valueId: string; node: import("../model/cadDocumentTypes").GeometryInputCollectionNode }[] };
 
 export type ScalarProgramDeclaration = {
   bindingKind: "const";
