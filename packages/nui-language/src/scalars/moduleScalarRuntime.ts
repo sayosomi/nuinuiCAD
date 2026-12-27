@@ -8598,7 +8598,6 @@ export const compileModuleScalarRuntime = ({
 
   const lowerGeometryInputTarget = (
     source: RuntimeGeometryInputTarget,
-    consumedByModule = false,
     captures:ReadonlyMap<BindingId,BindingId> = new Map()
   ): GeometryInputTarget | null => {
     if (source.kind === "geometryValueMapPending") {
@@ -8639,9 +8638,8 @@ export const compileModuleScalarRuntime = ({
     }
     if (source.kind === "forGroupOccurrenceSource") {
       const currentPath = source.currentPath ?? [];
-      const context = contextsByKey.get(pathKey(currentPath));
-      const templateOwnerPath = source.templateOwnerPath ?? context?.path;
-      const usesModuleEventOrder = context !== undefined || consumedByModule || Boolean(templateOwnerPath?.length);
+      const targetSourceOrder = source.targetSourceOrder < 0 ? source.targetSourceOrder : elementOrderById.get(source.templateElementId);
+      if(targetSourceOrder===undefined)return null;
       const lowered = source.index
         ? lowerOccurrenceIndex(source.index,currentPath,source.targetSourceOrder,captures)
         : undefined;
@@ -8651,9 +8649,10 @@ export const compileModuleScalarRuntime = ({
         kind: "forGroupOccurrence",
         templateElementId: source.templateElementId,
         geometryType: source.geometryType,
-        targetSourceOrder: source.targetSourceOrder >= 0 && templateOwnerPath && usesModuleEventOrder
-          ? executionPositionForValue(templateOwnerPath, source.targetSourceOrder)
-          : source.targetSourceOrder,
+        // This is the single authored-to-execution boundary. The exact
+        // template is already materialized; its producer event is authoritative
+        // even when the consuming input belongs to the document root.
+        targetSourceOrder,
         index: loweredIndex,
         ...(source.pointKey ? { pointKey: source.pointKey } : {}),
         ...(source.stagePath ? { stagePath: source.stagePath } : {})
@@ -8724,7 +8723,7 @@ export const compileModuleScalarRuntime = ({
         ...(source.stagePath ? { stagePath: source.stagePath } : {})
       };
     }
-    const lowered = lowerGeometryInputTarget(source, context !== undefined,captures);
+    const lowered = lowerGeometryInputTarget(source,captures);
     if (!lowered) return undefined;
     if (lowered.kind === "collectionIndex") {
       return { kind: "geometryInputTarget", target: lowered, geometryType };
@@ -9768,22 +9767,21 @@ export const compileModuleScalarRuntime = ({
   // Initialize every construction lowering helper before visiting inputs.
   const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
-    const target = lowerGeometryInputTarget(request.target, true);
+    const target = lowerGeometryInputTarget(request.target);
     return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
   });
   const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
   for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
     const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
-    const consumedByModule = moduleMaterialization.originByRuntimeElementId.get(elementId)?.kind === "moduleBody";
     for (const [parameterKey, source] of sources) {
       if (isTargetList(source)) {
         const lowered = source.flatMap((item) => {
-          const target = lowerGeometryInputTarget(item, consumedByModule);
+          const target = lowerGeometryInputTarget(item);
           return target ? [target] : [];
         });
         if (lowered.length === source.length) targets.set(parameterKey, lowered);
       } else {
-        const lowered = lowerGeometryInputTarget(source, consumedByModule);
+        const lowered = lowerGeometryInputTarget(source);
         if (lowered) targets.set(parameterKey, lowered);
       }
     }
