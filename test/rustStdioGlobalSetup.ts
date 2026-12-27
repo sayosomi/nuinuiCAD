@@ -28,6 +28,7 @@ type RustArtifact = "stdio" | "fixture";
 const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/transitiveGeneratedModuleControlRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3277GeneratedImmutableFrame.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3282ConditionalGeometryBuiltin.integration.test.ts"),
   resolve(repositoryRoot, "test/generatedModuleInvocationOrdinalRust.integration.test.ts"),
   resolve(repositoryRoot, "test/rootCarrySparseDemandRust.integration.test.ts"),
   resolve(repositoryRoot, "test/rootPublicGeometryScalarCarryRust.integration.test.ts"),

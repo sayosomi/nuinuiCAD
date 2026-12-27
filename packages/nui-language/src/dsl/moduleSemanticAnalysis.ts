@@ -1,3 +1,4 @@
+import { hasGeometryBuiltinCall } from "../scalars/builtinGeometryArgumentResolution";
 import { directExportParameterName, directParameterExportSlot, directPrimitiveExportType, directCollectionExportType, isDirectRecordExportParameter, isDirectGeometryExportParameter, moduleOperandExportId } from "./moduleDirectParameterExport";
 import { geometryValueSupportsDerivedPoint, numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
@@ -9045,6 +9046,31 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   for (const [statementIndex, statement] of statements.entries()) {
     if (statement.kind === "element" && statement.extractPart) continue;
     if ((statement.kind !== "group" && statement.kind !== "element" && statement.kind !== "transformation") || moduleOwnerIndexOf(statements, statementIndex) !== null) continue;
+    // A condition is a scalar expression consumer, not a drawable
+    // construction. Geometry builtin operands must use the same authored
+    // semantic resolver as numeric construction slots and Module conditions.
+    if (input.stagedRootScalarReferenceRoles && statement.kind === "element" && statement.type === "conditionalGroup") {
+      const attr = statement.attrs.find(candidate => candidate.key === "condition");
+      if (attr && hasGeometryBuiltinCall(attr.value, true)) {
+        const span = { start: attr.valueStart, end: attr.valueEnd };
+        const expression = analyzeExpression(
+          statementIndex, null, attr.value, span, { kind: "boolean" },
+          reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
+          undefined,
+          reference => resolveGeometryProperty(statementIndex, null, reference),
+          reference => resolveGeometry(statementIndex, null, reference.name, reference.span, reference.expectedGeometryType, {
+            expectedInterfaceType: reference.expectedGeometryType,
+            scalarMatchBinders: reference.scalarMatchBinders,
+            role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
+          })
+        );
+        if (expression?.type?.kind === "boolean") {
+          rootElementScalarExpressionsByStatementId.set(statementIdAt(stableStatementIdByIndex, statementIndex),
+            [{ parameterKey: "condition", span, expression }]);
+        }
+        continue;
+      }
+    }
     const spec = statement.kind === "group" ? constructionFor("group", "") : constructionFor(statement.kind === "transformation" ? "mutation" : statement.category, statement.construction);
     if (!spec) continue;
     if (parentArg) {

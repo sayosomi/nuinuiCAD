@@ -38,6 +38,8 @@ export type CompileConditionalGroupConditionsInput = {
   bindingAnalysis: BindingAnalysis;
   spans: DiagnosticSpanContext;
   includeStatement?: DslStatementInclusion;
+  canonicalConditionsByElementId?: ReadonlyMap<ElementId, TypedScalarExpression>;
+  canonicalFailedStatements?: ReadonlySet<number>;
   authoredGeometryForStatement?: (statementIndex: number) =>
     Pick<NonNullable<Parameters<typeof resolveGeometryPropertyMetadata>[3]>, "resolveAuthoredGeometryReceiver">;
   additionalGeometryPropertyResolver?: (input: {
@@ -85,6 +87,8 @@ export const compileConditionalGroupConditions = ({
   bindingAnalysis,
   spans,
   includeStatement,
+  canonicalConditionsByElementId,
+  canonicalFailedStatements,
   authoredGeometryForStatement,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection
@@ -104,6 +108,15 @@ export const compileConditionalGroupConditions = ({
 
     const attr = statement.attrs.find((item) => item.key === "condition");
     if (!attr) return;
+    // The Module-aware root semantic pass already lowered this exact runtime
+    // condition; retain its authored source slot for editor consumers without
+    // interpreting its geometry arguments as scalar references a second time.
+    const canonical = canonicalConditionsByElementId?.get(elementId);
+    if (canonical?.type?.kind === "boolean") {
+      sourcesByOccurrenceKey.set(propertyBindingOccurrenceKey(statementIndex, "condition"), canonical);
+      return;
+    }
+    if (canonicalFailedStatements?.has(statementIndex)) return;
 
     const span: DslSpan = { start: attr.valueStart, end: attr.valueEnd };
     const authored = Boolean(authoredGeometryForStatement);

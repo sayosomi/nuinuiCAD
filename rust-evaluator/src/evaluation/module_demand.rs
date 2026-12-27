@@ -2012,6 +2012,8 @@ impl ModuleDemandExecution {
         state: &mut EvaluationState,
         resolver: Option<&dyn ScalarDocumentBindingResolver>,
         conditions: &HashMap<ElementId, super::scalars::TypedScalarExpression>,
+        source_order_for_element: impl Fn(&str) -> Option<usize>,
+        geometry_element_ids: Option<&HashMap<String, String>>,
     ) -> Option<HashSet<String>> {
         let selected_loop = self.generated_query_frames.get(owner);
         if selected_loop.is_none()
@@ -2023,7 +2025,14 @@ impl ModuleDemandExecution {
             return None;
         }
         let select = |id: &String, state: &mut EvaluationState| {
-            super::resolve_conditional_group_condition(conditions.get(id)?, resolver?, state).0
+            super::resolve_conditional_group_condition(
+                conditions.get(id)?,
+                resolver?,
+                state,
+                source_order_for_element(id),
+                geometry_element_ids,
+            )
+            .0
         };
         let mut seeds = Vec::new();
         let mut selections = HashMap::new();

@@ -1320,6 +1320,8 @@ struct ConditionalGroupContext<'a> {
     lookup_id: &'a ElementId,
     by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
     scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
+    source_order: Option<usize>,
+    geometry_element_ids: Option<&'a HashMap<String, String>>,
 }
 
 fn geometry_mutation_target_ids(element: &Value) -> Vec<ElementId> {
@@ -1758,8 +1760,13 @@ fn evaluate_element_by_type_with_numeric_observer(
                     let resolver = condition_context.scalar_binding_resolver.expect(
                         "scalar_binding_resolver must exist when condition_expressions exist",
                     );
-                    let (active_branch, trace) =
-                        resolve_conditional_group_condition(expression, resolver, state);
+                    let (active_branch, trace) = resolve_conditional_group_condition(
+                        expression,
+                        resolver,
+                        state,
+                        condition_context.source_order,
+                        condition_context.geometry_element_ids,
+                    );
                     if let Some(request) = state.local_loop_inspection.as_mut() {
                         request.observe_condition(
                             condition_context.lookup_id,
@@ -6560,8 +6567,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         "scalar_binding_resolver must exist when condition_expressions exist",
                     );
                     {
-                        let (active_branch, trace) =
-                            resolve_conditional_group_condition(expression, resolver, &mut state);
+                        let (active_branch, trace) = resolve_conditional_group_condition(
+                            expression,
+                            resolver,
+                            &mut state,
+                            current_source_order,
+                            None,
+                        );
                         state.condition_evaluation_traces.push(serde_json::json!({
                             "elementId": id.clone(),
                             "trace": trace,
@@ -7085,6 +7097,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 lookup_id: &id,
                                 by_element_id: &condition_by_element_id,
                                 scalar_binding_resolver: active_scalar_binding_resolver,
+                                source_order: current_source_order,
+                                geometry_element_ids: None,
                             },
                             TextTemplateContext {
                                 lookup_id: &id,
@@ -7126,6 +7140,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         lookup_id: &id,
                         by_element_id: &condition_by_element_id,
                         scalar_binding_resolver: active_scalar_binding_resolver,
+                        source_order: current_source_order,
+                        geometry_element_ids: None,
                     },
                     TextTemplateContext {
                         lookup_id: &id,
