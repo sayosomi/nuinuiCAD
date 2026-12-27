@@ -90,6 +90,31 @@ describe("Canvas mixed polar drag angle authority", () => {
     }finally{client.dispose();}
   });
   it.each([
+    {args:"angle:K+30,distance:10",calls:1,admitted:true},
+    {args:"angle:K+30,distance:10",calls:2,admitted:false},
+    {args:"angle:P#input#distance*3,distance:10",calls:1,admitted:false},
+    {args:"angle:30,distance:K+10",calls:1,admitted:true}
+  ])("uses exact singleton Module owner and parameter origin: $args $calls",async({args,calls,admitted})=>{
+    const source=["nui 1","point A=coordinate(x:3,y:4)","point B=coordinate(x:30,y:40)","module M(anchor:point) {",
+      "const K:number=0","namespace Deep {","namespace Nested {",`point P=polar(from:anchor,${args})`,"point Q=coordinate(x:P#input#distance,y:50)","}","}","}","example {","instance One=M(anchor:A)",...(calls===2?["instance Two=M(anchor:B)"]:[]),"}"].join("\n");
+    const compiled=compileFreshCanonicalText(source,true).currentCompiled;
+    if(!isLastGoodDslDocument(compiled))throw Error(JSON.stringify(compiled.diagnostics));
+    const elements=compiled.document.elements,points=elements.filter(element=>element.name==="P");
+    expect(points).toHaveLength(calls);
+    const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+    const client=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      for(const evaluation of [evaluateElementsReference(elements,options),evaluationPayloadToResult(await client.evaluate(elements,options))]){
+        expect(evaluation.errors).toEqual([]);
+        for(const point of points){
+          if(point.type!=="polarOffsetPoint")throw Error("expected polar");
+          expect(evaluation.consumedGeometryInputs?.get(point.id)).toBeDefined();
+          expect(Boolean(mixedPolarDragConstraintFor(compiled,evaluation,point))).toBe(admitted);
+        }
+      }
+    }finally{client.dispose();}
+  });
+  it.each([
     { body:["point P = polar(from: O, angle: 10/O#x, distance: 10)"], angles:[] },
     { body:["for i in range(min:0,max:2,step:1) {","  point P = polar(from: O, angle: i*90, distance: 10)","}"], angles:[0,90,180] }
   ])("publishes only actual successful occurrences: $body",async({body,angles})=>{

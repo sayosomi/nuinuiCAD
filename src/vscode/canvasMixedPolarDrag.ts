@@ -1,14 +1,12 @@
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
-import { sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, numericConstructionInputBindingIdFor, walkTypedDependencyPrerequisites, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, numericConstructionInputBindingIdFor, moduleNumericConstructionInputSlotIdFor, moduleScalarBindingIdFor, authoredRuntimeSourceOccurrences, exactMaterializedExecutionRoster, moduleDemandGraphWithTemporal, walkTypedValuePrerequisites, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { polarPointGeometryKernel } from "../geometry/geometryValueKernels";
 import type { MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 
-const bareName = /^[\p{L}_][\p{L}\p{N}_]*$/u;
-
 export type MixedPolarInputInvariantProof = {
-  elementId:string;sourceStatementId:string;originId:string;freeKey:"distance"|"angleDeg";
+  elementId:string;sourceStatementId:string;ownerKind:"ordinary"|"moduleBody";originId:string;freeKey:"distance"|"angleDeg";
 };
 
 /** The complete compiler graph is the authority; the saved-graph Host
@@ -19,7 +17,23 @@ export const mixedPolarInputInvariantFor=(compiled:CompiledDslDocument,point:Cad
   const angleLiteral=typeof point.angleDeg==="number",distanceLiteral=typeof point.distance==="number";
   if(angleLiteral===distanceLiteral)return null;
   const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},point.id);
-  if(owner?.kind!=="ordinary"||owner.source?.kind==="dependency-saved")return null;
+  if(!owner||owner.kind==="moduleInstance"||owner.source?.kind==="dependency-saved")return null;
+  const context=compiled.moduleRuntimeContext;
+  if(owner.kind==="moduleBody"){
+    const origin=owner.origin,materialization=compiled.moduleMaterialization;
+    if(!origin||!materialization)return null;
+    // The authored literal is shared by every materialized call. A Source
+    // edit can affect only one actual occurrence under this drag contract.
+    if(context){
+      if(!context.valid||owner.sourceDocumentId!==context.rootDocumentId)return null;
+      const occurrences=authoredRuntimeSourceOccurrences({...compiled,statementMap:compiled.statementMap},owner.sourceStatementIndex,context.rootDocumentId);
+      if(occurrences?.length!==1||occurrences[0]?.owner.runtimeElementId!==point.id)return null;
+    }else{
+      if(compiled.statements.some(statement=>statement.kind==="import")||owner.sourceDocumentId!==undefined)return null;
+      const rows=exactMaterializedExecutionRoster(materialization,entry=>entry.sourceStatementId===owner.sourceStatementId&&entry.moduleDefinitionStatementId===origin.moduleDefinitionStatementId);
+      if(rows?.length!==1||rows[0]?.runtimeElementId!==point.id)return null;
+    }
+  }
   const freeKey=angleLiteral?"angleDeg":"distance",originId=point.fromPoint.pointId;
   // Only one operand is a literal; every numeric dependency of the point
   // belongs to the fixed operand or the origin. The editable #input value
@@ -27,13 +41,16 @@ export const mixedPolarInputInvariantFor=(compiled:CompiledDslDocument,point:Cad
   // Follow all possibly selected branches: an inactive dynamic branch can
   // become active while the free operand changes.
   const graph=compiled.typedDependencyGraph;
-  const freeBindingId=numericConstructionInputBindingIdFor(owner.sourceStatementId,freeKey);
+  const freeBindingId=owner.kind==="moduleBody"&&owner.origin?
+    moduleScalarBindingIdFor(owner.origin.runtimeInstancePath??owner.origin.instancePath,owner.origin.moduleDefinitionStatementId,
+      moduleNumericConstructionInputSlotIdFor(owner.sourceStatementId,freeKey)):
+    numericConstructionInputBindingIdFor(owner.sourceStatementId,freeKey);
   if(!graph||!graph.directByEndpointId.has(`element:${point.id}`))return null;
-  const prerequisites=walkTypedDependencyPrerequisites(graph,[`element:${point.id}`,`element:${originId}`],
+  const prerequisites=walkTypedValuePrerequisites(moduleDemandGraphWithTemporal(graph),[`element:${point.id}`,`element:${originId}`],
     edge=>edge.reason?"reject":edge.activation?.guards.some(guard=>guard.staticSelection==="unselected")?"skip":"follow");
   if(prerequisites.status!=="reached"||prerequisites.endpointIds.has(`binding:${freeBindingId}`)||
     prerequisites.reached.some(endpoint=>endpoint.kind==="version"&&endpoint.bindingId===freeBindingId))return null;
-  return {elementId:point.id,sourceStatementId:owner.sourceStatementId,originId,freeKey};
+  return {elementId:point.id,sourceStatementId:owner.sourceStatementId,ownerKind:owner.kind,originId,freeKey};
 };
 
 export const mixedPolarDragConstraintFor = (
@@ -48,41 +65,20 @@ export const mixedPolarDragConstraintFor = (
       !point.name || point.fromPoint?.mode !== "reference" ||
       evaluation.errors.length || evaluation.geometryValueErrors?.length) return null;
 
-  const ownerDocument = { ...compiled, statementMap: map };
-  const sourceOf = (id: string) => {
-    const owner = sourceOwnerForRuntimeElementId(ownerDocument, id);
-    if (owner?.kind !== "ordinary" || owner.source?.kind === "dependency-saved") return null;
-    const statement = compiled.statements[owner.sourceStatementIndex];
-    return statement?.kind === "element" && !statement.extractPart &&
-      statement.sourceRevision === map.sourceRevision &&
-      map.elementIdByStatementIndex.get(owner.sourceStatementIndex) === id
-      ? { statement, index: owner.sourceStatementIndex, statementId: owner.sourceStatementId } : null;
-  };
-  const target = sourceOf(point.id);
-  if (target?.statement.construction !== "polar") return null;
-  const scope = target.statement.enclosing;
-  const namespace = compiled.namespaceTransition ? compiled.sourceLexicalNamespace : undefined;
-  const targetScope = namespace?.scopeIndex.scopeOfStatement.get(target.index);
-  if (namespace) {
-    // An ordinary root-owned Source declaration can live at any named lexical
-    // depth. The shared static owner rejects dynamic/control/module scopes.
-    if (!targetScope || staticSourceOwnerForStatement(namespace, target.index)?.boundary.kind !== "root") return null;
-  } else if (scope) {
-    const group = compiled.statements[scope.statementIndex];
-    if (scope.branch !== "then" || group?.kind !== "group" || group.enclosing) return null;
-  }
-  const sameScope = (id: string) => {
-    const source = sourceOf(id);
-    if (!source) return null;
-    if (namespace) return namespace.scopeIndex.scopeOfStatement.get(source.index) === targetScope ? source : null;
-    return source.statement.enclosing?.statementIndex === scope?.statementIndex &&
-      source.statement.enclosing?.branch === scope?.branch ? source : null;
-  };
-  const namedPoint = (id: string) => {
-    const source = sameScope(id);
-    const geometry = evaluation.computedGeometry.get(id);
-    return source?.statement.category === "point" && geometry?.kind === "point" && geometry.name &&
-      Number.isFinite(geometry.x) && Number.isFinite(geometry.y) ? geometry : null;
+  const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:map},point.id);
+  if(!owner||owner.kind==="moduleInstance"||owner.source?.kind==="dependency-saved")return null;
+  const statement=compiled.statements[owner.sourceStatementIndex];
+  const target=statement?.kind==="element"&&!statement.extractPart&&statement.sourceRevision===map.sourceRevision&&
+    map.statementIdByStatementIndex?.get(owner.sourceStatementIndex)===owner.sourceStatementId&&
+    (owner.kind==="moduleBody"||map.elementIdByStatementIndex.get(owner.sourceStatementIndex)===point.id)?
+    {statement,index:owner.sourceStatementIndex,statementId:owner.sourceStatementId}:null;
+  if(target?.statement.construction!=="polar")return null;
+  const namespace=compiled.sourceLexicalNamespace;
+  const boundary=namespace&&staticSourceOwnerForStatement(namespace,target.index)?.boundary;
+  if(owner.kind==="ordinary"?(boundary?.kind!=="root"&&boundary?.kind!=="example"):boundary?.kind!=="module")return null;
+  const runtimePoint=(id:string)=>{
+    const geometry=evaluation.computedGeometry.get(id);
+    return geometry?.kind==="point"&&Number.isFinite(geometry.x)&&Number.isFinite(geometry.y)?geometry:null;
   };
   const attr = (name: string) => {
     const matches = target.statement.attrs.filter(attribute => attribute.key === name);
@@ -92,9 +88,9 @@ export const mixedPolarDragConstraintFor = (
   };
 
   const originId=point.fromPoint.pointId;
-  const origin = namedPoint(originId);
-  const start = namedPoint(point.id);
-  if (!origin || !start || !bareName.test(attr("from") ?? "") || attr("from") !== origin.name) return null;
+  const origin = runtimePoint(originId);
+  const start = runtimePoint(point.id);
+  if (!origin || !start || !attr("from")) return null;
   const fixed = typeof point.angleDeg === "number" ? "distance" : "angle";
   const freeKey = fixed === "angle" ? "distance" : "angleDeg";
   const fixedKey = fixed === "angle" ? "angleDeg" : "distance";
@@ -107,15 +103,17 @@ export const mixedPolarDragConstraintFor = (
       typeof fixedInput !== "object" || fixedInput.kind !== "expression" || !fixedText) return null;
 
   const graphEntries = graphBindings?.filter(entry => entry.elementId === point.id && entry.parameterKey === fixedKey);
+  const materializedEntries=compiled.materializedNumericBindings?.filter(row=>row.elementId===point.id&&row.binding.parameterKey===fixedKey);
   const binding = graphBindings
     ? graphEntries?.length === 1 ? graphEntries[0] : undefined
-    : compiled.numericBindings?.get(`${target.index}:${fixedKey}`);
+    : owner.kind==="moduleBody"?materializedEntries?.length===1?materializedEntries[0]?.binding:undefined:
+      compiled.numericBindings?.get(`${target.index}:${fixedKey}`);
   const expression = binding?.typedExpression;
   if (binding?.expression !== fixedInput.expression || expression?.type?.kind !== "number") return null;
   const invariantRows=graphInvariants?.filter(proof=>proof.elementId===point.id);
   const invariant = graphInvariants === undefined ? mixedPolarInputInvariantFor(compiled, point) :
     invariantRows?.length===1?invariantRows[0]:null;
-  if (!invariant||invariant.sourceStatementId!==target.statementId||invariant.originId!==originId||invariant.freeKey!==freeKey) return null;
+  if (!invariant||invariant.sourceStatementId!==target.statementId||invariant.ownerKind!==owner.kind||invariant.originId!==originId||invariant.freeKey!==freeKey) return null;
   // A fixed operand may be any compiled numeric expression. Only consume
   // the exact values receipted by the successful runtime kernel; do not
   // infer a value from the final coordinates or evaluate the expression again.

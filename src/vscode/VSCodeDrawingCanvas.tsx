@@ -2428,7 +2428,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           compiled.spans.sourceMap.source !== sourceText.replace(/\r\n/g, "\n") ||
           compiled.statementMap.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return rejected;
       const owner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, before.id);
-      if (owner?.kind !== "ordinary") return rejected;
+      if (!owner || owner.kind === "moduleInstance" || owner.source?.kind === "dependency-saved") return rejected;
       const projected = projectMixedPolarDrag(action.mixedPolar, action.dx, action.dy);
       if (!projected) return { status: "noop" as const };
       const after = action.mixedPolar.fixed === "angle" ? { ...before, distance: projected.value } :
