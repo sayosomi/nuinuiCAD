@@ -1411,6 +1411,8 @@ export type ModuleSemanticAnalysis = {
   callEdges: readonly ModuleCallEdge[];
   /** Source-only qualified scalar references in root typed declarations. */
   rootScalarExpressionsByStatementId: ReadonlyMap<StatementIdentity, ModuleScalarExpressionSite>;
+  /** Authored scalar sites without their own declaration identity (e.g. next). */
+  rootNonDeclarationScalarExpressionsByStatementIndex?: ReadonlyMap<number, ModuleScalarExpressionSite>;
   /** Authored numeric input sites selected by the same-Module scalar resolver. */
   numericConstructionInputSites?: readonly import("./dslConstructionInputMetadata").NumericConstructionInputSourceSite[];
   /** Source-only numeric scalar expressions in root geometry inputs. */
@@ -1520,3 +1522,12 @@ export type ModuleSemanticAnalysisInput = {
 export const moduleSemanticIdentityKey = (
   identity: DocumentQualifiedSemanticIdentity<StatementIdentity>
 ) => JSON.stringify([identity.documentId, identity.localIdentity]);
+
+
+// The root authored scalar site census includes declaration and non-declaration
+// consumers. Runtime projection must not depend on a second drawing reading
+// the same field as a carry's next expression.
+export const rootAuthoredScalarExpressionSites = (analysis: ModuleSemanticAnalysis) => [
+  ...analysis.rootScalarExpressionsByStatementId.values(),
+  ...analysis.rootNonDeclarationScalarExpressionsByStatementIndex?.values() ?? []
+];
