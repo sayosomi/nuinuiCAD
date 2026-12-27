@@ -19002,6 +19002,7 @@ describe("VS Code production document lifecycle", () => {
       pointer: { x: 12, y: -8 }
     });
 
+    editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
     const firstRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -19022,7 +19023,10 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: committedSource,
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:"nui 1\n",offset:"nui 1\n".length,insertedText:"// free point\n"},
+      coordinatePointCreationRequestId:firstRequest!.requestId,
       operationId: firstRequest!.requestId
     });
     await messageHandlerFor(panel)({
@@ -19047,6 +19051,107 @@ describe("VS Code production document lifecycle", () => {
       pointer: { x: 91, y: -37 },
       sourcePosition: { documentVersion: 2, line: 1, character: "// free point".length }
     }));
+  });
+
+  it.each(["visible","hidden","hidden-crlf","foreign-visible","visibility-stale","reopened","forged-next","rapid","ambiguous"] as const)(
+    "#3223 exact document point insertion via registered command (%s)",async mode=>{
+      const rows=["nui 1","// before","","// after","point Tail = coordinate(x: 9, y: 9)"];
+      const eol=mode==="hidden-crlf"?"\r\n":"\n";
+      const initial=rows.join(eol)+(mode==="hidden-crlf"?eol:"");
+      const a=documentFor("/tmp/point-a/pattern.nui","file:///tmp/point-a/pattern.nui",initial);
+      const other=documentFor("/tmp/point-b/pattern.nui","file:///tmp/point-b/pattern.nui","nui 1\n// unrelated");
+      const editor=editorFor(a), otherEditor=editorFor(other);
+      setup(false,editor,[a,other]);
+      a.languageId="nui";a.isDirty=true;other.languageId="nui";other.isDirty=true;
+      const panel=openPanelFor(editor), handler=messageHandlerFor(panel);
+      await handler({type:"webviewReady"});
+      await handler({type:"webviewAuthoritativeDocumentReady",documentVersion:1});
+      editor.selection.active={line:2,character:0};
+      for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
+      if(mode==="visible")mocks.visibleTextEditors=[editor];
+      else if(mode==="foreign-visible")mocks.visibleTextEditors=[otherEditor];
+      else if(mode==="ambiguous"){
+        const second=editorFor(a);second.selection.active={line:4,character:0};
+        mocks.visibleTextEditors=[editor,second];
+      }else mocks.visibleTextEditors=[];
+      const run=await coordinatePointCreationClick(panel,1,{x:2,y:3});
+      const requests=()=>panel.webview.postMessage.mock.calls.map(([message])=>message)
+        .filter((message):message is Extract<ExtensionToVscodeMessage,{type:"canvasFreePointAtPointer"}>=>message.type==="canvasFreePointAtPointer");
+      if(mode==="ambiguous"){
+        expect(requests()).toHaveLength(0);
+        expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"canvasCoordinatePointCreationAbort",modeRunId:run});
+        expect(a.getText()).toBe(initial);return;
+      }
+      const first=requests()[0]!;
+      expect(first.sourcePosition).toEqual(mode==="visible"?{documentVersion:1,line:2,character:0}:
+        {documentVersion:1,line:a.lineCount-1,character:a.lineAt(a.lineCount-1).text.length});
+      const offset=a.offsetAt(first.sourcePosition);
+      const inserted=(mode==="visible"||initial.endsWith("\n")?"":eol)+"point = coordinate(x: 2, y: 3)";
+      const next=initial.slice(0,offset)+inserted+initial.slice(offset);
+      const change=()=>{a.setSourceText(next);a.version++;emitDocumentChange(a);};
+      editor.edit.mockImplementationOnce(async callback=>{callback(editor.editBuilder);change();return true;});
+      mocks.applyEdit.mockImplementationOnce(async edit=>{
+        expect(edit.replacements).toEqual([{uri:a.uri,range:expect.objectContaining({start:a.positionAt(offset),end:a.positionAt(offset)}),replacement:inserted}]);
+        change();return true;
+      });
+      if(mode==="visibility-stale")mocks.visibleTextEditors=[editor];
+      if(mode==="reopened")mocks.textDocuments=[documentFor(a.fileName,a.uri.toString(),initial),other];
+      await handler({type:"canvasCommit",expectedDocumentVersion:1,hostDocumentUri:String(canonicalVscodeDocumentId(a.uri)),
+        mutationKind:"text-insertion",textInsertion:{originalSourceText:initial,offset,insertedText:inserted},
+        operationId:first.requestId,coordinatePointCreationRequestId:first.requestId,sourceText:next});
+      if(mode==="visibility-stale"||mode==="reopened"){
+        expect(a.getText()).toBe(initial);expect(mocks.applyEdit).not.toHaveBeenCalled();expect(editor.edit).not.toHaveBeenCalled();
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({type:"canvasCommitResult",status:"rejected",operationId:first.requestId}));
+        await handler({type:"canvasFreePointAtPointerResult",requestId:first.requestId,status:"rejected",documentVersion:1});
+        await coordinatePointCreationClickOnly(panel,1,{x:8,y:9},run);
+        expect(requests()).toHaveLength(1);
+      }else{
+        expect(a.getText()).toBe(next);
+        expect(editor.edit).toHaveBeenCalledTimes(mode==="visible"?1:0);
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(mode==="visible"?0:1);
+        const nextPosition=a.positionAt(offset+inserted.length);
+        // A real webview can still carry v1 after Host applied the v2 owned edit.
+        if(mode==="rapid"){
+          await coordinatePointCreationClickOnly(panel,1,{x:5,y:6},run);
+          expect(requests()).toHaveLength(1);
+        }
+        await handler({type:"canvasFreePointAtPointerResult",requestId:first.requestId,status:"applied",documentVersion:2,
+          nextSourcePosition:mode==="forged-next"?{line:0,character:0}:{line:nextPosition.line,character:nextPosition.character}});
+        await handler({type:"webviewAuthoritativeDocumentReady",documentVersion:2});
+        if(mode!=="rapid")await coordinatePointCreationClickOnly(panel,2,{x:5,y:6},run);
+        if(mode==="forged-next"){
+          expect(requests()).toHaveLength(1);
+          expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"canvasCoordinatePointCreationAbort",modeRunId:run});
+          expect(a.getText()).toBe(next);
+          expect(other.getText()).toBe("nui 1\n// unrelated");return;
+        }
+        expect(requests()[1]?.sourcePosition).toEqual({documentVersion:2,line:nextPosition.line,character:nextPosition.character});
+        const successor=requests()[1]!;
+        const secondOffset=offset+inserted.length;
+        const secondInsertion=eol+"point = coordinate(x: 5, y: 6)";
+        const finalSource=next.slice(0,secondOffset)+secondInsertion+next.slice(secondOffset);
+        const secondChange=()=>{a.setSourceText(finalSource);a.version++;emitDocumentChange(a);};
+        editor.edit.mockImplementationOnce(async callback=>{callback(editor.editBuilder);secondChange();return true;});
+        mocks.applyEdit.mockImplementationOnce(async edit=>{
+          expect(edit.replacements).toEqual([{uri:a.uri,range:expect.objectContaining({start:a.positionAt(secondOffset),end:a.positionAt(secondOffset)}),replacement:secondInsertion}]);
+          secondChange();return true;
+        });
+        await handler({type:"canvasCommit",expectedDocumentVersion:2,hostDocumentUri:String(canonicalVscodeDocumentId(a.uri)),
+          mutationKind:"text-insertion",textInsertion:{originalSourceText:next,offset:secondOffset,insertedText:secondInsertion},
+          operationId:successor.requestId,coordinatePointCreationRequestId:successor.requestId,sourceText:finalSource});
+        expect(a.getText()).toBe(finalSource);
+        expect(a.getText().indexOf("point = coordinate(x: 2, y: 3)")).toBeLessThan(a.getText().indexOf("point = coordinate(x: 5, y: 6)"));
+        expect(editor.edit).toHaveBeenCalledTimes(mode==="visible"?2:0);
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(mode==="visible"?0:2);
+        if(mode==="visible")expect(editor.edit.mock.calls.map(call=>call[1])).toEqual([
+          {undoStopBefore:true,undoStopAfter:true},{undoStopBefore:true,undoStopAfter:true}]);
+        const finalPosition=a.positionAt(secondOffset+secondInsertion.length);
+        await handler({type:"canvasFreePointAtPointerResult",requestId:successor.requestId,status:"applied",documentVersion:3,
+          nextSourcePosition:{line:finalPosition.line,character:finalPosition.character}});
+
+      }
+      expect(a.isDirty).toBe(true);expect(other.getText()).toBe("nui 1\n// unrelated");expect(other.isDirty).toBe(true);
+      expect(otherEditor.edit).not.toHaveBeenCalled();expect(mocks.showTextDocument).not.toHaveBeenCalled();
   });
 
   it("projects coordinate-point availability from current Canvas authority without a Source anchor", async () => {
@@ -19349,6 +19454,7 @@ describe("VS Code production document lifecycle", () => {
     await handler({ type: "webviewReady" });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
     for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+    editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
     const firstRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -19366,7 +19472,10 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: "nui 1\n// first click\n",
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:"nui 1\n",offset:"nui 1\n".length,insertedText:"// first click\n"},
+      coordinatePointCreationRequestId:firstRequest!.requestId,
       operationId: firstRequest!.requestId
     });
 
@@ -19514,6 +19623,7 @@ describe("VS Code production document lifecycle", () => {
       documentVersion: 1,
       pointer: { x: 12, y: -8 }
     });
+    editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
 
     const freePointMessages = (): Array<{
@@ -19546,7 +19656,10 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: committedSource,
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:"nui 1\n",offset:"nui 1\n".length,insertedText:"// free point A\n"},
+      coordinatePointCreationRequestId:firstRequest.requestId,
       operationId: firstRequest.requestId
     });
 
@@ -19613,6 +19726,7 @@ describe("VS Code production document lifecycle", () => {
       documentVersion: 1,
       pointer: { x: 12, y: -8 }
     });
+    editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
     const firstRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -19625,7 +19739,7 @@ describe("VS Code production document lifecycle", () => {
     expect(firstRequest).toMatchObject({
       documentVersion: 1,
       pointer: { x: 12, y: -8 },
-      sourcePosition: { documentVersion: 1, line: 3, character: "line ".length }
+      sourcePosition: {documentVersion:1,line:editor.selection.active.line,character:editor.selection.active.character}
     });
 
     const firstSource = [
@@ -19635,7 +19749,6 @@ describe("VS Code production document lifecycle", () => {
       "  y: -8,",
       ")"
     ].join("\n");
-    const firstSourcePosition = document.positionAt(firstSource.indexOf("point = coordinate("));
     editor.edit.mockImplementationOnce(async (callback: (builder: typeof editor.editBuilder) => void) => {
       callback(editor.editBuilder);
       document.version = 2;
@@ -19647,10 +19760,14 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: firstSource,
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:h3Source,offset:h3Source.length,insertedText:firstSource.slice(h3Source.length)},
+      coordinatePointCreationRequestId:firstRequest!.requestId,
       operationId: firstRequest!.requestId
     });
 
+    const firstSourcePosition=document.positionAt(firstSource.length);
     await coordinatePointCreationClickOnly(panel, 2, { x: 91, y: -37 }, modeRunId);
     expect(panel.webview.postMessage.mock.calls.filter(([message]) => message?.type === "canvasFreePointAtPointer")).toHaveLength(1);
 
@@ -19685,7 +19802,6 @@ describe("VS Code production document lifecycle", () => {
       "  y: -37,",
       ")"
     ].join("\n");
-    const secondSourcePosition = document.positionAt(secondSource.indexOf("point = coordinate(", firstSource.length));
     editor.edit.mockImplementationOnce(async (callback: (builder: typeof editor.editBuilder) => void) => {
       callback(editor.editBuilder);
       document.version = 3;
@@ -19697,9 +19813,13 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: secondSource,
       expectedDocumentVersion: 2,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:firstSource,offset:firstSource.length,insertedText:secondSource.slice(firstSource.length)},
+      coordinatePointCreationRequestId:secondRequest!.requestId,
       operationId: secondRequest!.requestId
     });
+    const secondSourcePosition=document.positionAt(secondSource.length);
     await handler({
       type: "canvasFreePointAtPointerResult",
       requestId: secondRequest!.requestId,

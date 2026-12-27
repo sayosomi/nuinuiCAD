@@ -1474,6 +1474,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } : {}),
       ...(operationId === undefined ? {} : { operationId }),
       ...(coordinatePointConversionRequestId === undefined ? {} : { coordinatePointConversionRequestId }),
+      ...(operationId!==undefined&&pendingCanvasFreePointCommitRef.current?.requestId===operationId
+        ?{coordinatePointCreationRequestId:operationId}:{}),
       ...(sourceBaseReference===undefined?{}:{coordinatePointConversionBaseReference:sourceBaseReference}),
       ...(sourceUpdate.kind === "model-patch" ? { splices: sourceUpdate.splices } : {})
     });
@@ -2755,7 +2757,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             requestedSourcePosition.line,
             requestedSourcePosition.character
           )
-        : current.state.sourceText.length;
+        : null;
       if (sourceInsertionOffset === null) {
         reject(sourceCreationInsertionUnsafeError);
         return;
@@ -3113,6 +3115,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           if (current && message.generation === current.generation) return current;
           return { documentVersion: message.documentVersion, generation: message.generation };
         });
+        return;
+      } else if (message.type === "canvasCoordinatePointCreationAbort") {
+        if(coordinatePointCreationModeRunRef.current?.modeRunId===message.modeRunId)finishCoordinatePointCreation();
         return;
       } else if (message.type === "canvasCoordinatePointCreationStart") {
         startCoordinatePointCreation(message.requestId, message.documentVersion, message.hostDocumentUri);
@@ -4241,7 +4246,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, finishCoordinatePointCreation, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish

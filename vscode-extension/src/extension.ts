@@ -4213,6 +4213,11 @@ export const activate = (
     const documentUri = document.uri.toString();
     const sourceText = document.getText();
     const drag = message.dragOrigin;
+    const pointCreation=message.coordinatePointCreationRequestId!==undefined;
+    const pointPlacementForCommit=()=>pointCreation&&message.operationId===message.coordinatePointCreationRequestId&&
+      message.mutationKind==="text-insertion"&&message.textInsertion&&vscode.workspace.textDocuments.includes(document)&&!drag&&message.coordinatePointConversionRequestId===undefined
+      ?canvasFreePointAtPointerFeature?.commitPlacement(session,document,message.coordinatePointCreationRequestId!,message.textInsertion.offset)
+      :undefined;
     const dragIsCurrent = () => attempt !== undefined && currentDragAttempts.get(session) === attempt &&
       sessions.get(session.documentUri, "canvas") === session && !!drag &&
       typeof drag.incarnationId === "string" &&
@@ -4256,8 +4261,10 @@ export const activate = (
       }
     }
 
-    let editor = visibleEditorFor(session.document);
-    if (!editor && (!placement || !placement.observe())) {
+    const pointPlacement=pointPlacementForCommit();
+    if(pointCreation&&!pointPlacement){reject();return;}
+    let editor = pointCreation?vscode.window.visibleTextEditors.find(editor=>editor.document===document):visibleEditorFor(session.document);
+    if (!editor && pointPlacement!=="hidden" && (!placement || !placement.observe())) {
       reject();
       return;
     }
@@ -4357,13 +4364,13 @@ export const activate = (
         return;
       }
     }
-    if (!editor || (drag && (editor.document !== document || !dragIsCurrent() ||
+    if ((!editor && pointPlacement!=="hidden") || (drag && (!editor || editor.document !== document || !dragIsCurrent() ||
         !vscode.workspace.textDocuments.includes(document) || !vscode.window.visibleTextEditors.includes(editor)))) {
       reject();
       return;
     }
-    if (message.operationId !== undefined && message.coordinatePointConversionRequestId === undefined) {
-      canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId);
+    if (pointCreation && message.operationId !== undefined) {
+      canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId,message.textInsertion);
     }
     if (message.coordinatePointConversionRequestId !== undefined &&
         (message.operationId === undefined ||
@@ -4380,6 +4387,7 @@ export const activate = (
       return;
     }
     if ((candidateIsCurrent||message.coordinatePointConversionRequestId!==undefined) && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
+    if(pointCreation&&(!canvasSessionAndDocumentAreCurrent()||pointPlacementForCommit()!==pointPlacement)){reject();return;}
     let appliedVersion: number | undefined;
     const observeAppliedSource = (changed: vscode.TextDocument) => {
       if (appliedVersion === undefined && changed === document &&
@@ -4405,6 +4413,13 @@ export const activate = (
           if (!active.size) dispatchedDragSourceObservers.delete(session);
         };
       }
+      if(pointPlacement==="hidden"){
+        if(!textInsertionEdit){reject();return;}
+        const edit=new vscode.WorkspaceEdit();
+        edit.replace(document.uri,new vscode.Range(textInsertionEdit.position,textInsertionEdit.position),textInsertionEdit.insertedText);
+        editResult=vscode.workspace.applyEdit(edit);
+      }else{
+      if(!editor){reject();return;}
       editResult = editor.edit((editBuilder) => {
         if (message.mutationKind === "model-patch") {
           for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
@@ -4416,6 +4431,7 @@ export const activate = (
         }
         editBuilder.replace(fullDocumentRange(session.document), message.sourceText);
       }, { undoStopBefore: true, undoStopAfter: true });
+      }
     } catch {
       reject("canvas.dragSourceEdit");
       return;
@@ -4427,10 +4443,10 @@ export const activate = (
         nativeTimeline.editorEditFinished();
         publishNativeReleaseHostTimeline(session, nativeTimeline);
       }
-      if (attempt && session.document === document && vscode.workspace.textDocuments.includes(document)) {
+      if ((attempt||pointCreation) && session.document === document && vscode.workspace.textDocuments.includes(document)) {
         observeAppliedSource(document);
       }
-      if (!editCompleted || (drag && appliedVersion === undefined)) {
+      if (!editCompleted || ((drag||pointCreation) && appliedVersion === undefined)) {
         reject("canvas.dragSourceEdit");
         return;
       }
@@ -5391,7 +5407,7 @@ export const activate = (
           sessions.get(session.documentUri, "canvas") !== session ||
           !isOpenDocument(session.document) ||
           coordinatePointCreationModeRuns.get(session) !== message.modeRunId ||
-          session.document.version !== message.documentVersion
+          !Number.isInteger(message.documentVersion)
         ) return;
         canvasFreePointAtPointerFeature?.handleCoordinatePointCreationClick(
           canvasFreePointEndpointFor(session),
@@ -7237,6 +7253,13 @@ export const activate = (
           documentVersion,
           hostDocumentUri: session.hostDocumentUri
         } satisfies ExtensionToVscodeMessage);
+      },
+      postCoordinatePointCreationAbort: modeRunId=>{
+        if(coordinatePointCreationModeRuns.get(session)!==modeRunId)return;
+        coordinatePointCreationModeRuns.delete(session);
+        session.pendingCoordinatePointCreationStart=null;
+        if(isCurrent())void session.panel.webview.postMessage({type:"canvasCoordinatePointCreationAbort",modeRunId} satisfies ExtensionToVscodeMessage);
+        updateCoordinatePointCreationContext();
       },
       postFreePointAtPointer: (request) => {
         if (!isCurrent()) return;

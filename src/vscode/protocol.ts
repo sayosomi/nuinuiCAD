@@ -496,6 +496,7 @@ export type VscodeToExtensionMessage =
       nativeReleaseCapture?: { runId: string; purpose: "release" | "reset" };
       dragOrigin?: { incarnationId: string };
       coordinatePointConversionRequestId?: number;
+      coordinatePointCreationRequestId?: number;
       coordinatePointConversionBaseReference?: string;
     }
   | ({ type: "coordinatePointConversionStarted"; checked?: true } & VscodeCoordinatePointConversionStartIdentity)
@@ -603,6 +604,7 @@ export type ExtensionToVscodeMessage =
       documentVersion: number;
       hostDocumentUri: string;
     }
+  | { type: "canvasCoordinatePointCreationAbort"; modeRunId: number }
   | { type: "replaceTextDocument"; sourceText: string; documentVersion: number; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
   | VscodeMultiDocumentGraphPublication
