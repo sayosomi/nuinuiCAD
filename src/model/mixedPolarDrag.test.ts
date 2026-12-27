@@ -26,4 +26,29 @@ describe("fixed-operand polar drag", () => {
     expect(projectMixedPolarDrag(radial, -10, 0)).toBeNull();
     expect(projectMixedPolarDrag(radial, Number.POSITIVE_INFINITY, 0)).toBeNull();
   });
+  it("keeps a free negative distance on its original half-ray",()=>{
+    const negative: MixedPolarDragConstraint={...angled, start:{x:5,y:-7},initialValue:-10};
+    expect(projectMixedPolarDrag(negative,12,-4)?.value).toBeCloseTo(-14,12);
+    expect(projectMixedPolarDrag(negative,12,-4)?.point).toMatchObject({y:-11});
+    expect(projectMixedPolarDrag(negative,0,10)).toBeNull();
+    expect(projectMixedPolarDrag(negative,0,11)).toBeNull();
+    expect(projectMixedPolarDrag(negative,0,3)?.value).toBeCloseTo(-7,12);
+  });
+  it("starts zero free distance on the forward evaluated ray, not a new angle",()=>{
+    const zero: MixedPolarDragConstraint={...angled,start:angled.origin,initialValue:0};
+    expect(projectMixedPolarDrag(zero,4,8)?.value).toBeCloseTo(8,12);
+    expect(projectMixedPolarDrag(zero,0,-8)).toBeNull();
+  });
+  it("uses the opposite authored angle for the negative fixed radius",()=>{
+    const negative: MixedPolarDragConstraint={...radial,fixed:"distance",distance:-10,start:{x:-5,y:3}};
+    const projected=projectMixedPolarDrag(negative,10,10);
+    expect(projected?.value).toBeCloseTo(270,12);
+    expect(projected?.point.x).toBeCloseTo(5,12);
+    expect(projected?.point.y).toBeCloseTo(13,12);
+    expect(projectMixedPolarDrag(negative,10,0)).toBeNull();
+  });
+  it("does not edit the angle of a fixed zero-radius point",()=>{
+    const zero:MixedPolarDragConstraint={...radial,fixed:"distance",distance:0,start:radial.origin};
+    expect(projectMixedPolarDrag(zero,10,20)).toBeNull();
+  });
 });

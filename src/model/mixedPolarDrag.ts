@@ -30,10 +30,16 @@ export const projectMixedPolarDrag = (constraint: MixedPolarDragConstraint, dx: 
   if (constraint.fixed === "angle") {
     const angle = degreesToRadians(constraint.angleDeg);
     value = x * Math.cos(angle) + y * Math.sin(angle);
-    if (value <= 0) return null;
+    // A signed ray has two possible half-lines. Preserve the original
+    // distance sign, with zero-start using the forward evaluated direction.
+    // A crossing or coincident projection is not a valid committed edit.
+    if (constraint.initialValue < 0 ? value >= 0 : value <= 0) return null;
     point = polarPointGeometryKernel(origin, constraint.angleDeg, value);
   } else {
-    value = normalizeDegrees(radiansToDegrees(Math.atan2(y, x)));
+    if (constraint.distance === 0) return null;
+    // A negative fixed radius reverses the authored ray but not the visual
+    // target direction. Keep the signed distance, rotating only the angle.
+    value = normalizeDegrees(radiansToDegrees(Math.atan2(y, x)) + (constraint.distance < 0 ? 180 : 0));
     point = polarPointGeometryKernel(origin, value, constraint.distance);
   }
   return Number.isFinite(value) && value !== constraint.initialValue &&
