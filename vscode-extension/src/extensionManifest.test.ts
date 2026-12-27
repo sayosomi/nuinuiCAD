@@ -208,7 +208,7 @@ const canonicalCommandShortTitles: Partial<Record<(typeof commandIds)[number], s
   "nuinuiCAD.resetOutputPreviewView": "Reset View",
   "nuinuiCAD.fitOutputPreview": "Fit Preview",
   "nuinuiCAD.clearOutputPreviewFocus": "Clear Focus",
-  "nuinuiCAD.duplicateAsSnapshot": "Duplicate as Snapshot",
+  "nuinuiCAD.duplicateAsSnapshot": "Save Snapshot to New File",
   "nuinuiCAD.clearCanvasSelection": "Clear Selection",
   "nuinuiCAD.createFreePointAtPointer": "Create Coordinate Points"
 };
@@ -389,8 +389,8 @@ describe("VS Code extension manifest command contributions", () => {
       category: "nuinuiCAD",
       enablement: duplicateSnapshotEnablement
     });
-    expect(resolveNlsToken(snapshot!.title, english)).toBe("Duplicate as Snapshot");
-    expect(resolveNlsToken(snapshot!.title, japanese)).toBe("スナップショットとして複製");
+    expect(resolveNlsToken(snapshot!.title, english)).toBe("Save Snapshot to New File");
+    expect(resolveNlsToken(snapshot!.title, japanese)).toBe("スナップショットを新規ファイルに保存");
     expect((menus?.commandPalette ?? []).filter(({ command }) => command === snapshotId)).toEqual([
       { command: snapshotId, when: activeCanvasTabPaletteWhen }
     ]);
@@ -591,7 +591,7 @@ describe("VS Code extension manifest command contributions", () => {
       "nuinuiCAD: Toggle Grid Snap",
       "nuinuiCAD: Toggle Grid",
       "nuinuiCAD: Configure Canvas Grid…",
-      "Duplicate as Snapshot",
+      "Save Snapshot to New File",
       "nuinuiCAD: Create Coordinate Points"
     ]);
     expect(commands.map(({ command, category }) => ({ command, category }))).toEqual(commandIds.map((command) => ({
@@ -769,7 +769,7 @@ describe("VS Code extension manifest command contributions", () => {
       ["nuinuiCAD.convertPointToXYOffset", "XY Offset…", "XYオフセット…"],
       ["nuinuiCAD.convertPointToAngleDistanceOffset", "Angle-Distance Offset…", "角度と距離のオフセット…"],
       ["nuinuiCAD.selectParentGroup", "Select Parent Group", "親グループを選択"],
-      ["nuinuiCAD.duplicateAsSnapshot", "Duplicate as Snapshot", "スナップショットとして複製"],
+      ["nuinuiCAD.duplicateAsSnapshot", "Save Snapshot to New File", "スナップショットを新規ファイルに保存"],
       ["nuinuiCAD.resetOutputPreviewView", "Reset View", "表示をリセット"],
       ["nuinuiCAD.fitOutputPreview", "Fit Preview", "プレビューをフィット"],
       ["nuinuiCAD.clearOutputPreviewFocus", "Clear Focus", "フォーカスを解除"],

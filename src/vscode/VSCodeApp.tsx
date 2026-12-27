@@ -1940,6 +1940,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [canvasSelectionEligibleElementIds, compiledDocumentRevision, elements, sourceRevision, sourceText, tryApplyPendingCanvasSelectionRestore]);
 
   const nativeSelectionGenerationRef = useRef(0);
+  const snapshotSaveAuthorityRef = useRef<{ requestId: number; current: () => boolean } | null>(null);
   // This snapshot is only a read-only F12 receipt. It never upgrades the draft
   // to a Source-editing or general authoritative-document snapshot.
   const draftDefinitionFrameFor = useCallback((version: number, whilePicking = false) => {
@@ -2468,8 +2469,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
     ) => {
       if (message.commandId !== "duplicateAsSnapshot") return;
+      snapshotSaveAuthorityRef.current=null;
       const invocation = message.snapshotSelection;
-      let operationSelectionGeneration = invocation?.generation;
+      const operationSelectionGeneration = invocation?.generation;
       const currentSnapshotSelection = () => invocation?.incarnationId === surfaceFeedbackIncarnationId &&
         nativeSelectionGenerationRef.current === operationSelectionGeneration &&
         evaluationStateRef.current.evaluationRequestRevision === invocation.evaluationRequestRevision &&
@@ -2485,12 +2487,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         return;
       }
       const expectedDocumentVersion = latestHostDocumentVersionRef.current;
-      const sourceCursor = message.sourcePosition;
       const hostUri = lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
-      if (!sourceCursor || sourceCursor.documentVersion !== expectedDocumentVersion ||
-          !hostUri || message.hostDocumentUri !== hostUri) {
+      if (!Number.isSafeInteger(message.snapshotSaveRequestId) || !hostUri || message.hostDocumentUri !== hostUri || expectedDocumentVersion === null) {
         useCadUiStore.getState().setCommandErrorMessage(
-          "現在のSourceで挿入位置を指定してから、スナップショットとして複製してください。"
+          "現在のCanvasとSourceを確認できないため、スナップショット保存を中止しました。"
         );
         return;
       }
@@ -2531,17 +2531,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const initialEvaluationRevision = graphBacked
         ? runtimePresentation?.graphRevision
         : initialCompiledDocumentRevision;
-      const canvas = drawingCanvasRef.current;
-      const menuToken = invocation.overlapMenuToken;
-      if (menuToken === undefined) {
-        if (canvas?.hasProvisionalOverlap?.()) return;
-      } else {
-        // A fresh invocation may cancel only its own provisional menu and use
-        // the committed selection restored by that synchronous transaction.
-        if (!canvas?.hasProvisionalOverlap?.(menuToken) ||
-            !canvas.cancelProvisionalOverlap?.(menuToken)) return;
-        operationSelectionGeneration = nativeSelectionGenerationRef.current;
-      }
+      if (drawingCanvasRef.current?.hasProvisionalOverlap?.()) return;
       const initialSelectionState = useCadUiStore.getState();
       if (!currentSnapshotSelection()) return;
       const selectedElementIds = graphBacked
@@ -2628,12 +2618,28 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           current.compiled.statementMap.sourceRevision === initialSourceRevision &&
           evaluationStateIsCurrentFor(evaluationStateRef.current, initialCompiledDocumentRevision));
       };
-      const result = dispatchCommand("duplicateAsSnapshot", {
+      dispatchCommand("duplicateAsSnapshot", {
         evaluation: capturedEvaluation,
         baseEvaluation: capturedEvaluation,
         evaluationIsCurrent: authorityIsCurrent(),
         duplicateSnapshotSelectedElementIds: selectedElementIds,
-        duplicateSnapshotSourceCursor: sourceCursor,
+        duplicateSnapshotOwnerCaptions: runtimePresentation?.identityOwnerCaptions,
+        duplicateSnapshotSaveSource: sourceText => {
+          snapshotSaveAuthorityRef.current = { requestId: message.snapshotSaveRequestId,
+            current: () => currentSnapshotSelection() && authorityIsCurrent() &&
+              !drawingCanvasRef.current?.hasProvisionalOverlap?.() };
+          // Publish the exact current selection receipt before the plan.
+          publishCanvasObservation(expectedDocumentVersion);
+          api.postMessage({
+            type: "canvasSnapshotSavePlan", requestId: message.snapshotSaveRequestId,
+            documentVersion: expectedDocumentVersion, hostDocumentUri: hostUri,
+            incarnationId: invocation.incarnationId,
+            selectionGeneration: nativeSelectionGenerationRef.current, selectedElementIds,
+            compiledDocumentRevision: invocation.compiledDocumentRevision,
+            evaluationRequestRevision: invocation.evaluationRequestRevision,
+            ...(graphAuthority ? { graphAuthority } : {}), sourceText
+          });
+        },
         duplicateSnapshotGraphBacked: graphBacked,
         duplicateSnapshotCompiledDocument: graphBacked ? graphCompiled : undefined,
         duplicateSnapshotSourceText: graphBacked ? initialSourceText : undefined,
@@ -2651,12 +2657,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
         canvasHistory: requestCanvasHistory
       });
-      if (result && typeof result === "object" && "status" in result && result.status === "applied") {
-        // canvasCommand dispatch alone does not synchronize a successful text mutation.
-        postCanvasCommit(undefined, undefined, undefined, graphAuthority
-          ? { rootDocumentId: graphAuthority.rootDocumentId, graphRevision: graphAuthority.graphRevision }
-          : undefined);
-      }
+
     };
 
     const runCanvasFreePointAtPointer = (
@@ -2931,6 +2932,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       if (rustTransport.handleMessage(message)) return;
       if (message.type === "lockedBezierStartLengthResult") {
         drawingCanvasRef.current?.receiveLockedBezierStartLength?.(message);
+        return;
+      }
+      if (message.type === "canvasSnapshotSaveFinished") {
+        if(snapshotSaveAuthorityRef.current?.requestId===message.requestId)snapshotSaveAuthorityRef.current=null;
+        return;
+      }
+      if (message.type === "canvasSnapshotSaveValidate") {
+        const held = snapshotSaveAuthorityRef.current;
+        const current = held?.requestId === message.requestId && held.current();
+        if(current && latestHostDocumentVersionRef.current !== null) publishCanvasObservation(latestHostDocumentVersionRef.current);
+        api.postMessage({type:"canvasSnapshotSaveValidated",requestId:message.requestId,validationId:message.validationId,current:Boolean(current)});
+        if(held?.requestId===message.requestId)snapshotSaveAuthorityRef.current=null;
         return;
       }
       if (message.type === "canvasOperationRefusalCheck") {

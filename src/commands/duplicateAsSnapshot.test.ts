@@ -4,7 +4,7 @@ import {
   queryDslCanvasSourceDefinition,
   queryDslDocumentSymbols
 } from "@nuinuicad/nui-language";
-import { compileCanonicalText, compileFreshCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
@@ -13,11 +13,10 @@ import { useCadDocumentStore, initialCadDocumentState } from "../state/cadDocume
 import { useCadUiStore, initialCadUiState } from "../state/cadUiStore";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 import { dispatchCommand } from "./commands";
-import { createNuiLanguageSession } from "@nuinuicad/nui-language";
-import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
+import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import {
-  planDuplicateAsSnapshot, planStandaloneSnapshot
+  planStandaloneSnapshot
 } from "./duplicateAsSnapshot";
 
 const sourceFixture = [
@@ -94,17 +93,13 @@ const setupSelectedDocument = (source: string, selectedSourceLines: readonly str
   return { state: useCadDocumentStore.getState(), selectedElementIds };
 };
 
-const endCursor = (sourceText: string) => {
-  const rows = sourceText.split("\n");
-  return { line: rows.length - 1, character: rows.at(-1)!.length };
-};
-
 const dispatchSnapshot = (evaluation: ReturnType<typeof evaluateElements>, selectedElementIds: readonly string[], authority = vi.fn(() => true)) =>
   dispatchCommand("duplicateAsSnapshot", {
     evaluation,
     evaluationIsCurrent: true,
     duplicateSnapshotSelectedElementIds: selectedElementIds,
-    duplicateSnapshotSourceCursor: endCursor(useCadDocumentStore.getState().sourceText),
+
+    duplicateSnapshotSaveSource: vi.fn(),
     duplicateSnapshotAuthorityIsCurrent: authority,
     duplicateSnapshotCanvasPresentation: presentation
   });
@@ -122,157 +117,18 @@ const assertLine = (actual: unknown, start: { x: number; y: number }, end: { x: 
 };
 
 describe("Duplicate as Snapshot planner and command", () => {
-  it.each([["LF", "\n", 12], ["CRLF", "\r\n", 13]])(
-    "#1716 commits literal bytes at the requested mid-declaration caret (%s)", (_, newline, offset) => {
-      const source = ["nui 1", "point P = coordinate(x: 12, y: 7)"].join(newline);
-      const declaration = "point = coordinate(x: 12, y: 7)";
-      const inserted = newline + declaration + newline;
-      const expectedPrefix = "nui 1" + newline + "point ";
-      const expectedSuffix = "P = coordinate(x: 12, y: 7)";
-      const { state, selectedElementIds } = setupSelectedDocument(source, ["point P"]);
-      expect(state.sourceText).toBe(source);
-      const evaluation = evaluateElements(state.elements, buildEvaluationOptions({ compiledDocument: state.doc, evaluationLimitIndex: state.doc.document.evaluationLimitIndex }));
-      expect(dispatchCommand("duplicateAsSnapshot", {
-        evaluation, evaluationIsCurrent: true, duplicateSnapshotSelectedElementIds: selectedElementIds,
-        duplicateSnapshotSourceCursor: { line: 1, character: 6 },
-        duplicateSnapshotAuthorityIsCurrent: () => true,
-        duplicateSnapshotCanvasPresentation: presentation
-      })).toEqual({ status: "applied" });
-      const after = useCadDocumentStore.getState();
-      expect(after.sourceText).toBe(expectedPrefix + inserted + expectedSuffix);
-      expect(after.sourceUpdate).toMatchObject({ kind: "text-insertion", originalSourceText: source, offset, insertedText: inserted });
-      expect(after.currentCompiled.diagnostics.some(item => item.severity === "error")).toBe(true);
-      expect(after.past).toHaveLength(state.past.length + 1);
-      useCadDocumentStore.getState().undo();
-      expect(useCadDocumentStore.getState().sourceText).toBe(source);
-      useCadDocumentStore.getState().redo();
-      expect(useCadDocumentStore.getState().sourceText).toBe(expectedPrefix + inserted + expectedSuffix);
-    }
-  );
-
-  it("#1716 plans one literal insertion at valid UTF-16 carets and rejects invalid positions", () => {
-    const rows = [
-      "nui 1",
-      "point A = coordinate(x: 1, y: 2)",
-      "// retain this root comment",
-      "",
-      "point B = coordinate(",
-      "  x: 3, y: 4",
-      ")",
-      "namespace G {",
-      "  // nested comment is not a root boundary",
-      "",
-      "  point C = coordinate(x: 5, y: 6)",
-      "}",
-      "point D = coordinate(x: 7, y: 8)"
-    ];
-    const compiled = compile(rows.join("\n"));
-    const elements = compiled.doc.document.elements;
-    const selectedElementIds = [elementAtSourceLine(compiled, "point A")];
-    const evaluation = evaluateElements(elements, optionsFor(compiled));
-    const planAt = (sourceCursor?: { line: number; character: number }) => planDuplicateAsSnapshot({
-      sourceText: compiled.sourceText, compiled: compiled.doc, compiledDocumentRevision: 1,
-      elements, selectedElementIds, evaluation, presentation, sourceCursor
-    });
-    const group = "point = coordinate(x: 1, y: 2)";
-    for (const [cursorLine, character] of [
-      [0, 1], [1, 0], [1, 8], [2, 4], [3, 0], [4, 9], [5, 4], [7, 4],
-      [8, 2], [9, 0], [10, 4], [11, 0], [11, 1], [12, rows[12]!.length]
-    ] as const) {
-      const prefix = [...rows.slice(0, cursorLine), rows[cursorLine]!.slice(0, character)].join("\n");
-      const suffix = [rows[cursorLine]!.slice(character), ...rows.slice(cursorLine + 1)].join("\n");
-      const insertedText = (prefix && !prefix.endsWith("\n") ? "\n" : "") + group +
-        (suffix && !suffix.startsWith("\n") ? "\n" : "");
-      const result = planAt({ line: cursorLine, character });
-      expect(result, `${cursorLine}:${character}`).toMatchObject({
-        status: "planned", plan: { exactSourceText: prefix + suffix, insertion: { offset: prefix.length, insertedText } }
-      });
-    }
-    for (const cursor of [undefined, { line: 12, character: 500 }, { line: 99, character: 0 },
-      { line: -1, character: 0 }, { line: 1, character: -1 }, { line: 1, character: 0.1 },
-      { line: 1.5, character: 0 }, { line: Number.NaN, character: 0 }]) {
-      expect(planAt(cursor)).toMatchObject({ status: "rejected" });
-    }
-
-  });
-
-  it.each([
-    { name: "multiline comment body", line: 3, character: 3 },
-    { name: "after comment opener", line: 2, character: 2 },
-    { name: "before comment closer", line: 4, character: 0 },
-    { name: "after inline group opener", line: 6, character: 9 },
-    { name: "before group closer", line: 8, character: 0 }
-  ])("#1716 uses one exact native insertion for $name", ({ line, character }) => {
-    const source = [
-      "nui 1",
-      "point P = coordinate(x: 1, y: 2)",
-      "/* note",
-      "   caret here",
-      "*/",
-      "// outside",
-      "namespace G { // trailing comment includes } and {",
-      "  point A = coordinate(x: 5, y: 6)",
-      "}   // trailing comment includes }",
-      "point Q = coordinate(x: 3, y: 4)"
-    ].join("\n");
-    const { state, selectedElementIds } = setupSelectedDocument(source, ["point P"]);
-    const ui = useCadUiStore.getState();
-    const result = dispatchCommand("duplicateAsSnapshot", {
-      evaluation: evaluateElements(state.elements),
-      evaluationIsCurrent: true,
-      duplicateSnapshotSelectedElementIds: selectedElementIds,
-      duplicateSnapshotSourceCursor: { line, character },
-      duplicateSnapshotAuthorityIsCurrent: () => true,
-      duplicateSnapshotCanvasPresentation: presentation
-    });
-    expect(result).toMatchObject({ status: "applied" });
-    const after = useCadDocumentStore.getState();
-    const rows = source.split("\n");
-    const prefix = [...rows.slice(0, line), rows[line]!.slice(0, character)].join("\n");
-    const suffix = [rows[line]!.slice(character), ...rows.slice(line + 1)].join("\n");
-    const insertedText = (prefix.endsWith("\n") ? "" : "\n") +
-      "point = coordinate(x: 1, y: 2)" + (suffix.startsWith("\n") ? "" : "\n");
-    expect(after.sourceText).toBe(prefix + insertedText + suffix);
-    expect(after.sourceUpdate).toMatchObject({ kind: "text-insertion", offset: prefix.length, insertedText });
-    expect(after.past.length).toBe(state.past.length + 1);
-    expect(useCadUiStore.getState().selectedElementIds).toEqual(ui.selectedElementIds);
-
-  });
-
-  it.each([
-    { name: "before the multiline comment", line: 2, character: 0, insertionLine: 3 },
-    { name: "on the version line end", line: 0, character: 5, insertionLine: 2 },
-    { name: "before the next root declaration", line: 9, character: 0, insertionLine: 10 }
-  ])("#1716 creates a real root snapshot at $name", ({ line, character, insertionLine }) => {
-    const rows = [
-      "nui 1",
-      "point P = coordinate(x: 1, y: 2)",
-      "/* note",
-      "   caret here",
-      "*/",
-      "// outside",
-      "namespace G { // trailing comment includes } and {",
-      "  point A = coordinate(x: 5, y: 6)",
-      "}   // trailing comment includes }",
-      "point Q = coordinate(x: 3, y: 4)"
-    ];
-    const { state, selectedElementIds } = setupSelectedDocument(rows.join("\n"), ["point P"]);
-    const result = dispatchCommand("duplicateAsSnapshot", {
-      evaluation: evaluateElements(state.elements),
-      evaluationIsCurrent: true,
-      duplicateSnapshotSelectedElementIds: selectedElementIds,
-      duplicateSnapshotSourceCursor: { line, character },
-      duplicateSnapshotAuthorityIsCurrent: () => true,
-      duplicateSnapshotCanvasPresentation: presentation
-    });
-    expect(result).toMatchObject({ status: "applied" });
-    const after = useCadDocumentStore.getState();
-    const patchedRows = after.sourceText.split("\n");
-    expect(patchedRows.splice(insertionLine - 1, 1)).toEqual(["point = coordinate(x: 1, y: 2)"]);
-    expect(patchedRows).toEqual(rows);
-    const snapshot = after.elements.find(element => element.type === "freePoint" && element.name === "" && !element.parentGroupId);
-    expect(snapshot).toMatchObject({ type: "freePoint", x: 1, y: 2 });
-    expect(after.past).toHaveLength(state.past.length + 1);
+  it.each(["\n","\r\n"])("saves independently of line ending and never modifies the old Source", newline => {
+    const source = ["nui 1", "point P = coordinate(x: 12, y: 7)"].join(newline);
+    const {state,selectedElementIds} = setupSelectedDocument(source, ["point P"]);
+    const saved=vi.fn();
+    expect(dispatchCommand("duplicateAsSnapshot", {
+      evaluation:evaluateElements(state.elements), evaluationIsCurrent:true,
+      duplicateSnapshotSelectedElementIds:selectedElementIds,
+      duplicateSnapshotSaveSource:saved, duplicateSnapshotAuthorityIsCurrent:()=>true,
+      duplicateSnapshotCanvasPresentation:presentation
+    })).toBe(true);
+    expect(saved).toHaveBeenCalledExactlyOnceWith("nui 1\n\npoint P = coordinate(x: 12, y: 7)\n");
+    expect(useCadDocumentStore.getState()).toBe(state);
   });
 
   it("snapshots mixed unconnected geometry across groups with independent world-coordinate oracles", async () => {
@@ -289,9 +145,9 @@ describe("Duplicate as Snapshot planner and command", () => {
     const selectedElementIds = selectedLines.map((line) => elementAtSourceLine(original, line));
     for (const id of selectedElementIds) expect(tsBefore.computedGeometry.get(id)?.kind).toBe(rustBefore.computedGeometry.get(id)?.kind);
 
-    const planned = planDuplicateAsSnapshot({
+    const planned = planStandaloneSnapshot({
       sourceText: original.sourceText,
-      sourceCursor: endCursor(original.sourceText),
+
       compiled: original.doc,
       compiledDocumentRevision: 1,
       elements: originalElements,
@@ -301,27 +157,15 @@ describe("Duplicate as Snapshot planner and command", () => {
     });
     expect(planned.status).toBe("planned");
     if (planned.status !== "planned") return;
-    const { plan } = planned;
-    expect(plan.insertion.offset).toBe(original.sourceText.length);
-    expect(plan.createdElementIds).toHaveLength(10); // ten primitive declarations, no runtime container
-    expect(plan.generatedElementIds).toHaveLength(10);
-    const patched = original.sourceText.slice(0, plan.insertion.offset) + plan.insertion.insertedText +
-      original.sourceText.slice(plan.insertion.offset);
-    const groupStart = plan.insertion.offset;
-    const generatedSource = patched.slice(groupStart);
-    expect(generatedSource.trim()).toMatch(/^(?:(?:point|line|arc|curve) = .+(?:\n|$))+$/);
-    expect(generatedSource.match(/@[\p{L}_][\p{L}\p{N}_]*/gu)).toEqual(["@clockwise"]);
-    expect(generatedSource).not.toContain("[Guide");
-    expect(generatedSource).not.toContain(" in @");
-
-    const snap = compileCanonicalText(original, patched, { createdElementIds: plan.createdElementIds });
-    expect(snap.status).not.toBe("fatal");
-    expect(snap.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
-    const children = snap.doc.document.elements.filter(({id})=>plan.generatedElementIds.includes(id));
-    expect(new Set(children.map(({id})=>id)).size).toBe(10);
+    const patched = planned.sourceText;
+    expect(patched).not.toContain("[Guide");
+    expect(patched).not.toContain("namespace");
+    const snap = compile(patched);
+    const children = snap.doc.document.elements;
     expect(children).toHaveLength(10);
-    expect(children.every(element => element.name === "" && element.activity === "visible" &&
-      element.parentGroupId === undefined && element.modifierNames === undefined)).toBe(true);
+    expect(new Set(children.map(({name})=>name)).size).toBe(10);
+    expect(children.every(element=>element.name && element.activity==="visible" &&
+      !element.parentGroupId && !element.modifierNames)).toBe(true);
     const tsAfter = evaluateElements(snap.doc.document.elements, optionsFor(snap));
     const rustAfter = evaluationPayloadToResult(await rust.evaluate(
       snap.doc.document.elements,
@@ -330,9 +174,10 @@ describe("Duplicate as Snapshot planner and command", () => {
     expect(tsAfter.errors).toEqual([]);
     expect(rustAfter.errors).toEqual([]);
 
-    const copied = plan.generatedElementIds.map((id) => {
-      const element = snap.doc.document.elements.find((candidate) => candidate.id === id)!;
-      return { element, ts: tsAfter.computedGeometry.get(id)!, rust: rustAfter.computedGeometry.get(id)! };
+    const copied = ["point","line","arc","curve","curve_2","Second_Poly","Second_Poly_2","Offset","Second_Joined","Second_Joined_2"].map(name => {
+      const element = children.find(candidate=>candidate.name===name)!;
+      if(!element)throw Error("missing "+name+": "+children.map(e=>e.name));
+      return { element, ts: tsAfter.computedGeometry.get(element.id)!, rust: rustAfter.computedGeometry.get(element.id)! };
     });
     expect(copied.map(({ ts }) => ts.kind)).toEqual([
       "point", "line", "arcLine", "bezierCurve", "bezierCurve", "line", "line", "line", "line", "line"
@@ -371,91 +216,19 @@ describe("Duplicate as Snapshot planner and command", () => {
     for (const line of oracleSets[8]!) assertLine(line, { x: 0, y: 30 }, { x: 5, y: 30 });
     for (const line of oracleSets[9]!) assertLine(line, { x: 5, y: 30 }, { x: 10, y: 33 });
 
-    // The anonymous declarations stay navigable and selectable but never become public references or symbols.
-    expect(queryDslCanvasSourceDefinition({
-      source: { normalizedSource: snap.sourceText, sourceRevision: snap.doc.statementMap.sourceRevision },
-      compiled: snap.doc,
-      runtimeElementId: plan.generatedElementIds[0]!
-    })).not.toBeNull();
-    const symbolQuery = queryDslDocumentSymbols({
-      source: { normalizedSource: snap.sourceText, sourceRevision: snap.doc.statementMap.sourceRevision },
-      statements: snap.doc.statements,
-      sourceMap: snap.doc.spans.sourceMap
-    });
-    const flattenSymbols = (symbols: typeof symbolQuery): typeof symbolQuery => symbols.flatMap((symbol) => [symbol, ...flattenSymbols(symbol.children)]);
-    expect(flattenSymbols(symbolQuery).some((symbol) => symbol.selectionRange.from >= groupStart)).toBe(false);
-    const snapshotReferenceCandidates = referencePickCandidates({ compiled: snap.doc, evaluation: rustAfter, target: null })
-      .filter((candidate) => plan.generatedElementIds.includes(candidate.elementId));
-    expect(snapshotReferenceCandidates.every((candidate) => candidate.options.length === 0)).toBe(true);
-
-    const completionSource = `${snap.sourceText}\npoint Next = from(source: )`;
-    const completionOptions=createNuiLanguageSession(completionSource,{stagedRootScalarReferenceRoles:true})
-      .completion(completionSource.lastIndexOf(")"))?.candidates??[];
-    expect(completionOptions.every(option=>plan.generatedElementIds.every(id=>!option.label.includes(id)))).toBe(true);
-
-    const persisted = compileFreshCanonicalText(patched);
-    expect(persisted.status).not.toBe("fatal");
-    const reopenedRust = evaluationPayloadToResult(await rust.evaluate(
-      persisted.doc.document.elements,
-      buildEvaluationOptions({ compiledDocument: persisted.doc, evaluationLimitIndex: undefined })
-    ));
-    expect(reopenedRust.errors).toEqual([]);
-    const persistedChildren = persisted.doc.document.elements.slice(-10);
-    expect(persistedChildren.every(element => element.name === "" && !element.parentGroupId)).toBe(true);
-    expect(persistedChildren).toHaveLength(10);
-    assertPoint(reopenedRust.computedGeometry.get(persistedChildren[0]!.id) as { x: number; y: number }, { x: 11, y: 22 });
-    assertLine(reopenedRust.computedGeometry.get(persistedChildren[1]!.id), { x: 30, y: 5 }, { x: 55, y: 5 });
-    expect(reopenedRust.computedGeometry.get(persistedChildren[2]!.id)).toMatchObject({
-      kind: "arcLine", center: { x: 100, y: 20 }, radius: 13,
-      startAngleDeg: 230, endAngleDeg: 20, sweepAngleDeg: -210
-    });
-    for (const [index, oracle] of bezierOracles.entries()) {
-      const geometry = reopenedRust.computedGeometry.get(persistedChildren[3 + index]!.id);
-      expect(geometry).toMatchObject({ kind: "bezierCurve" });
-      const segment = (geometry as { segments: Array<{ start: { x: number; y: number }; control1: { x: number; y: number }; control2: { x: number; y: number }; end: { x: number; y: number } }> }).segments[0]!;
-      [segment.start, segment.control1, segment.control2, segment.end].forEach((point, pointIndex) => assertPoint(point, oracle[pointIndex]!));
+    for (const child of children) {
+      expect(queryDslCanvasSourceDefinition({
+        source:{normalizedSource:snap.sourceText,sourceRevision:snap.doc.statementMap.sourceRevision},compiled:snap.doc,runtimeElementId:child.id
+      })).not.toBeNull();
     }
-    assertLine(reopenedRust.computedGeometry.get(persistedChildren[5]!.id), { x: 70, y: 10 }, { x: 75, y: 10 });
-    assertLine(reopenedRust.computedGeometry.get(persistedChildren[6]!.id), { x: 75, y: 10 }, { x: 75, y: 15 });
-    assertLine(reopenedRust.computedGeometry.get(persistedChildren[7]!.id), { x: 80, y: -2 }, { x: 90, y: -2 });
-    assertLine(reopenedRust.computedGeometry.get(persistedChildren[8]!.id), { x: 0, y: 30 }, { x: 5, y: 30 });
-    assertLine(reopenedRust.computedGeometry.get(persistedChildren[9]!.id), { x: 5, y: 30 }, { x: 10, y: 33 });
-
-    // The Canvas selection boundary can select anonymous children for F12 navigation.
-    useCadDocumentStore.getState().replaceTextDocument(patched, { currentFilePath: "/tmp/duplicate-as-snapshot.nui", dirtySinceSave: false });
-    const loaded = useCadDocumentStore.getState();
-    const childIds = loaded.elements.slice(-10).map(({id})=>id);
-    useCadUiStore.getState().setCanvasSelectionEligibility(loaded.elements, new Set(childIds));
-    useCadUiStore.getState().setSelectedElementIds([childIds[0]!], childIds[0]);
-    expect(useCadUiStore.getState().selectedElementIds).toEqual([childIds[0]]);
-    expect(queryDslCanvasSourceDefinition({
-      source: { normalizedSource: loaded.sourceText, sourceRevision: loaded.doc.statementMap.sourceRevision },
-      compiled: loaded.doc,
-      runtimeElementId: childIds[0]!
-    })).not.toBeNull();
+    const symbols = queryDslDocumentSymbols({
+      source:{normalizedSource:snap.sourceText,sourceRevision:snap.doc.statementMap.sourceRevision},
+      statements:snap.doc.statements,sourceMap:snap.doc.spans.sourceMap
+    });
+    expect(symbols.map(symbol=>symbol.name).sort()).toEqual(children.map(element=>element.name).sort());
+    expect(referencePickCandidates({compiled:snap.doc,evaluation:rustAfter,target:null})
+      .some(candidate=>candidate.options.length>0)).toBe(true);
   }, 30_000);
-
-  it("commits one atomic source change with one-step Undo and Redo", () => {
-    const compiled = compile(["nui 1", "point P = coordinate(x: 12, y: 7)"].join("\n"));
-    const { state, selectedElementIds } = setupSelectedDocument(compiled.sourceText, ["point P"]);
-    expect(selectedElementIds).toHaveLength(1);
-    expect(useCadUiStore.getState().selectedElementIds).toEqual(selectedElementIds);
-    const evaluation = evaluateElements(state.elements, buildEvaluationOptions({ compiledDocument: state.doc, evaluationLimitIndex: undefined }));
-    const selectionBefore = useCadUiStore.getState().selectedElementIds;
-    const historyBefore = state.past.length;
-    const result = dispatchSnapshot(evaluation, selectedElementIds);
-    expect(result).toMatchObject({ status: "applied" });
-    const after = useCadDocumentStore.getState();
-    expect(after.past).toHaveLength(historyBefore + 1);
-    expect(after.sourceUpdate).toMatchObject({ kind: "text-insertion", offset: state.sourceText.length, originalSourceText: state.sourceText });
-    expect(useCadUiStore.getState().selectedElementIds).toEqual(selectionBefore);
-    const snapshotText = after.sourceText;
-    useCadDocumentStore.getState().undo();
-    expect(useCadDocumentStore.getState().sourceText).toBe(state.sourceText);
-    useCadDocumentStore.getState().redo();
-    expect(useCadDocumentStore.getState().sourceText).toBe(snapshotText);
-    expect(useCadDocumentStore.getState().past).toHaveLength(historyBefore + 1);
-  });
 
   it("rejects a Canvas selection that changes after the captured selection is accepted", () => {
     const compiled = compile([
@@ -494,7 +267,8 @@ describe("Duplicate as Snapshot planner and command", () => {
       evaluation,
       evaluationIsCurrent: true,
       duplicateSnapshotSelectedElementIds: selectedElementIds,
-    duplicateSnapshotSourceCursor: endCursor(useCadDocumentStore.getState().sourceText),
+
+    duplicateSnapshotSaveSource: vi.fn(),
       duplicateSnapshotSelectionIsCurrent: selectionIsCurrent,
       duplicateSnapshotAuthorityIsCurrent: vi.fn(() => true),
       duplicateSnapshotCanvasPresentation: presentation
@@ -559,9 +333,9 @@ describe("Duplicate as Snapshot planner and command", () => {
     const plan = (selectedElementIds: readonly string[], overrides: {
       elements?: readonly CadElement[];
       evaluation?: EvaluationResult;
-    } = {}) => planDuplicateAsSnapshot({
+    } = {}) => planStandaloneSnapshot({
       sourceText: state.sourceText,
-      sourceCursor: endCursor(state.sourceText),
+
       compiled: state.doc,
       compiledDocumentRevision: state.compiledDocumentRevision,
       elements: overrides.elements ?? state.elements,
@@ -623,9 +397,9 @@ describe("Duplicate as Snapshot planner and command", () => {
     expect(useCadDocumentStore.getState().past).toEqual(historyBefore);
 
     const closedOffsetId = elementAtSourceLine(state, "line ClosedOffset");
-    const offsetPlan = planDuplicateAsSnapshot({
+    const offsetPlan = planStandaloneSnapshot({
       sourceText: state.sourceText,
-      sourceCursor: endCursor(state.sourceText),
+
       compiled: state.doc,
       compiledDocumentRevision: state.compiledDocumentRevision,
       elements: state.elements,
@@ -635,9 +409,9 @@ describe("Duplicate as Snapshot planner and command", () => {
     });
     expect(offsetPlan).toMatchObject({ status: "rejected", failure: { targetId: closedOffsetId } });
     const closedJoinId = elementAtSourceLine(state, "line ClosedJoin");
-    const joinPlan = planDuplicateAsSnapshot({
+    const joinPlan = planStandaloneSnapshot({
       sourceText: state.sourceText,
-      sourceCursor: endCursor(state.sourceText),
+
       compiled: state.doc,
       compiledDocumentRevision: state.compiledDocumentRevision,
       elements: state.elements,
@@ -652,9 +426,9 @@ describe("Duplicate as Snapshot planner and command", () => {
       computedGeometry: new Map(evaluation.computedGeometry)
     };
     nonfinite.computedGeometry.set(pointId, { kind: "point", elementId: pointId, name: "P", x: Number.POSITIVE_INFINITY, y: 2 });
-    const nonfinitePlan = planDuplicateAsSnapshot({
+    const nonfinitePlan = planStandaloneSnapshot({
       sourceText: state.sourceText,
-      sourceCursor: endCursor(state.sourceText),
+
       compiled: state.doc,
       compiledDocumentRevision: state.compiledDocumentRevision,
       elements: state.elements,
@@ -692,9 +466,9 @@ describe("Duplicate as Snapshot planner and command", () => {
     expect(beforeRust.errors).toEqual([]);
     assertLine(beforeTs.computedGeometry.get(railId), { x: 5, y: 3 }, { x: 25, y: 3 });
     assertLine(beforeRust.computedGeometry.get(railId), { x: 5, y: 3 }, { x: 25, y: 3 });
-    const planned = planDuplicateAsSnapshot({
+    const planned = planStandaloneSnapshot({
       sourceText: original.sourceText,
-      sourceCursor: endCursor(original.sourceText),
+
       compiled: original.doc,
       compiledDocumentRevision: 1,
       elements,
@@ -704,39 +478,16 @@ describe("Duplicate as Snapshot planner and command", () => {
     });
     expect(planned.status).toBe("planned");
     if (planned.status !== "planned") return;
-    const { offset, insertedText } = planned.plan.insertion;
-    const snapshotText = original.sourceText.slice(0, offset) + insertedText + original.sourceText.slice(offset);
-    const snapshotState = compile(snapshotText);
-    const generatedChildren = snapshotState.doc.document.elements.slice(-1);
-    expect(generatedChildren).toHaveLength(1);
-    const changedText = snapshotText
-      .replace("const shift: number = 5", "const shift: number = 31")
-      .replace("max: 1", "max: 3");
-    const changed = compile(changedText);
-    const changedEvaluation = evaluationPayloadToResult(await rust.evaluate(
-      changed.doc.document.elements,
-      buildEvaluationOptions({ compiledDocument: changed.doc, evaluationLimitIndex: undefined })
-    ));
-    const changedOriginal = changed.doc.document.elements.find((element) => element.name === "Rail")!;
-    const changedSnapshot = changed.doc.document.elements.slice(-1);
-    const base = projectCanvasLayerPresentation({compiledDocument:changed.doc,elements:changed.doc.document.elements,evaluation:changedEvaluation});
-    const movingLayerId = base.layerIdByElementId.get(changedOriginal.id)!;
-    expect(movingLayerId).toBeTruthy();
-    const hidden = projectCanvasLayerPresentation({compiledDocument:changed.doc,elements:changed.doc.document.elements,evaluation:changedEvaluation,hiddenLayerIds:new Set([movingLayerId])});
-    const visible = canvasLayerVisibleElementIds(changedEvaluation.effectiveVisibleElementIds!,hidden);
-    const changedOriginalGeometry = changedEvaluation.computedGeometry.get(changedOriginal.id)!;
-    assertLine(changedOriginalGeometry, { x: 31, y: 3 }, { x: 51, y: 3 });
-    expect(changedSnapshot).toHaveLength(1);
-    assertLine(changedEvaluation.computedGeometry.get(changedSnapshot[0]!.id), { x: 5, y: 3 }, { x: 25, y: 3 });
-    expect(visible.has(changedOriginal.id)).toBe(false);
-    expect(visible.has(changedSnapshot[0]!.id)).toBe(true);
-    expect(changedEvaluation.effectiveEnabledElementIds?.has(changedSnapshot[0]!.id)).toBe(true);
-    expect(changedSnapshot[0]).toMatchObject({ activity: "visible" });
-    expect(changedSnapshot[0]?.parentGroupId).toBeUndefined();
-    expect(changedSnapshot[0]?.modifierNames).toBeUndefined();
-    expect(changedEvaluation.errors).toEqual([]);
-    assertLine(beforeTs.computedGeometry.get(railId), { x: 5, y: 3 }, { x: 25, y: 3 });
-    assertLine(beforeRust.computedGeometry.get(railId), { x: 5, y: 3 }, { x: 25, y: 3 });
+    const snapshotState=compile(planned.sourceText);
+    expect(snapshotState.doc.document.elements).toHaveLength(1);
+    expect(planned.sourceText).not.toMatch(/shift|MovingLayer|Occurrence|move /);
+    const changed=compile(source.replace("const shift: number = 5","const shift: number = 31").replace("max: 1","max: 3"));
+    const changedEvaluation=evaluationPayloadToResult(await rust.evaluate(changed.doc.document.elements,optionsFor(changed)));
+    const changedRail=changed.doc.document.elements.find(element=>element.name==="Rail")!;
+    assertLine(changedEvaluation.computedGeometry.get(changedRail.id),{x:31,y:3},{x:51,y:3});
+    const snapshotEvaluation=evaluationPayloadToResult(await rust.evaluate(snapshotState.doc.document.elements,optionsFor(snapshotState)));
+    expect(snapshotEvaluation.errors).toEqual([]);
+    assertLine(snapshotEvaluation.computedGeometry.get(snapshotState.doc.document.elements[0]!.id),{x:5,y:3},{x:25,y:3});
   }, 30_000);
 });
 

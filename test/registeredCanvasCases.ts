@@ -1,5 +1,5 @@
 // Shared registration data for the real Canvas/registered Host witness suite.
-const missingCaretCases = ["hidden", "hidden-other-canvas", "visible", "missing", "same-name", "read-only", "becomes-read-only", "rejected", "interposed", "duplicate", "ja", "ja-rejected", "stale-caret", "disposed", "provisional", "provisional-in-flight"] as const;
+const snapshotSaveScenarios = ["hidden","missing","same-name","cancel","race","stale-source","stale-selection","stale-proof","stale-dependency","graph","disposed","source-open-failed","provisional"] as const;
 type RegisteredCanvasCase = {
   name: string;
   imported: boolean;
@@ -19,7 +19,7 @@ type RegisteredCanvasCase = {
   multiCopyProbe?: boolean;
   publicMultiCopyProbe?: boolean;
   snapshotProbe?: boolean;
-  snapshotMissingCaret?: typeof missingCaretCases[number];
+  snapshotSaveScenario?: typeof snapshotSaveScenarios[number];
   reuseInactiveDefinitionTab?: boolean;
   f12LayerReceiptProbe?: "unchanged" | "hide";
   lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late" | "rejection before release" | "rejection after release";
@@ -124,13 +124,11 @@ export const registeredCanvasCases: RegisteredCanvasCase[] = [
   { name: "#2086 no-selection shortcut", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, emptyCopyProbe: true, expected: ["Straight"] },
   { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
   { name: "#2161 multiple Canvas selections and held native Snapshot", snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-  { name: "#1716 exact aliased Canvas Snapshot", aliasRoot: true, snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-  ...missingCaretCases.map(snapshotMissingCaret => ({
-    name: snapshotMissingCaret.startsWith("hidden")
-      ? `#2619 first Snapshot right-click (${snapshotMissingCaret === "hidden" ? "Source focused" : "another Canvas focused"})`
-      : `#1716 hands off when only another Source has a caret (${snapshotMissingCaret})`,
-    snapshotMissingCaret,
-    snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true,
+  { name: "#3221 exact aliased Canvas Snapshot", aliasRoot: true, snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+  ...snapshotSaveScenarios.map(snapshotSaveScenario => ({
+    name: `#3221 standalone save (${snapshotSaveScenario})`,
+    snapshotSaveScenario,
+    snapshotProbe: true, multiCopyProbe: true, imported: snapshotSaveScenario==="stale-dependency"||snapshotSaveScenario==="graph", generated: true,
     identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"],
   })),
   { name: "#2161 multiple imported Canvas selections", multiCopyProbe: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
