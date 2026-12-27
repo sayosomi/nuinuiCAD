@@ -10429,6 +10429,11 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "}",
     "line UseLocal=from(source:L[3])",
     "line UsePoint=segment(start:P[1],end:(90,90))",
+    "for q in range(min:0,max:2,step:1) {",
+    " line S=segment(start:(q*10,60),end:(q*10+10,60))",
+    "}",
+    "line UseArray=offset(sources:[S[0],S[1],S[2]],distance:1,side:@left,closed:false)",
+    "line UsePoints=polyline(points:[P[0],P[1],P[2]],closed:false)",
     "for k in range(min:0,max:1,step:1) {",
     " line UseGenerated=segment(start:P[k],end:(92,92))",
     "}",
@@ -10580,6 +10585,9 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
       expect(selectedQueries()).toBe(2);
     }
+    const arrayTarget=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===10&&g.start.y===60&&g.end.x===20&&g.end.y===60)![0];
+    expect((await probe("S[1]",1,[arrayTarget])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("points:[P[0],P[1],P[2]]",14,[pointRows[1]!])).result).toMatchObject({status:"resolved",degradations:[]});
     const pointOwner=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===11&&g.start.y===30&&g.end.x===90&&g.end.y===90)![0];
     await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
     const ownerFallback=await probe("start:P[1]",6,[pointOwner]);
@@ -10622,6 +10630,21 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     }
 
 
+    if(external){
+      let releaseClose!:()=>void,done!:()=>void;
+      const closeGate=new Promise<void>(r=>{releaseClose=r;});
+      const nativeDone=new Promise<void>(r=>{done=r;});
+      const countBeforeClose=selectedQueries(),panelsBefore=mocks.createCustomEditorPanel.mock.calls.length;
+      inspected.mockImplementationOnce(async(...args)=>{await closeGate;try{return await originalRequest(...args);}finally{done();}});
+      try{
+        editor.selection.active=doc.positionAt(source.indexOf("source:L[3]")+7);
+        await act(async()=>{commandHandlerFor("nuinuiCAD.revealInCanvas")!();});
+        await vi.waitFor(()=>expect(selectedQueries()).toBe(countBeforeClose+1),{timeout:10000});
+        await act(async()=>{mounted?.unmount();mounted=undefined;panel?.dispose();panel=undefined;});
+      }finally{releaseClose();}
+      await act(async()=>{await nativeDone;await new Promise<void>(resolve=>setImmediate(resolve));});
+      expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(panelsBefore);
+    }
     expect(editor.edit).not.toHaveBeenCalled();expect(errors).toEqual([]);
   } finally {
     await act(async () => { mounted?.unmount(); await Promise.all([...pending]); });

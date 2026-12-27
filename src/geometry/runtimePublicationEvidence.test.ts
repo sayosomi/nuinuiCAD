@@ -38,9 +38,10 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
       generatedElementId:"generated",targetOccurrencePath:[{templateForGroupId:"loop",iterationIndex:1}]};
     const valid={selector,status:"complete",rows:[row]};
     expect(inspectRuntimePublication({...payload(),generatedOccurrenceInputInspectionResult:valid}).status).toBe("decoded");
+    expect(inspectRuntimePublication({...payload(),generatedOccurrenceInputInspectionResult:{...valid,selector:{addresses:[{...selector.addresses[0]!,targetMemberIndex:1}]}}}).status).toBe("decoded");
     for(const invalid of [{...valid,rows:[row,row]},{...valid,status:"partial"},{...valid,rows:[{...row,addressIndex:1}]},
       {...valid,rows:[{...row,targetOccurrencePath:[]}]},{...valid,rows:[{...row,status:"unavailable"}]},
-      {...valid,selector:{addresses:[{...selector.addresses[0]!,targetMemberIndex:1}]}}]){
+      {...valid,selector:{addresses:[{...selector.addresses[0]!,targetMemberIndex:-1}]}}]){
       expect(inspectRuntimePublication({...payload(),generatedOccurrenceInputInspectionResult:invalid}).status).toBe("malformed-publication");
     }
   });

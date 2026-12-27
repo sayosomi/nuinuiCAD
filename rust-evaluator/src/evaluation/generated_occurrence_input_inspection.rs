@@ -63,9 +63,9 @@ impl GeneratedOccurrenceInputInspection {
         }
         let mut addresses_by_slot = HashMap::new();
         for (ordinal, address) in selector.addresses.iter().enumerate() {
-            // Singleton direct carrier only. An aggregate needs its own
-            // complete authored-member mapping before it can be admitted.
-            if address.target_member_index != 0
+            // The compiler and Host prove the complete ordered wire list;
+            // Rust selects the actual pre-expansion member of that list.
+            if address.target_member_index >= MAX_WORK
                 || address.consumer_template_id == address.target_template_id
                 || address.parameter_key.is_empty()
                 || !element_ids.contains(&address.consumer_template_id)
@@ -73,13 +73,10 @@ impl GeneratedOccurrenceInputInspection {
             {
                 return None;
             }
-            let [target] = inputs
+            let target = inputs
                 .get(&address.consumer_template_id)?
                 .get(&address.parameter_key)?
-                .as_slice()
-            else {
-                return None;
-            };
+                .get(address.target_member_index)?;
             if !matches!(target,GeometryInputTarget::ForGroupOccurrence{template_element_id,index:Some(_),..}
                 if template_element_id==&address.target_template_id)
             {
@@ -90,7 +87,7 @@ impl GeneratedOccurrenceInputInspection {
                     (
                         address.consumer_template_id.clone(),
                         address.parameter_key.clone(),
-                        0,
+                        address.target_member_index,
                     ),
                     ordinal,
                 )

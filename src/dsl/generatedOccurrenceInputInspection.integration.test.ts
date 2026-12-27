@@ -148,3 +148,54 @@ it("native selected inspection on a saved graph does not read the foreign same-n
     expect(xs.sort()).toEqual([10,30]);
   }finally{native.dispose();}
 });
+
+it.each(["root","module"] as const)("selected generated literal array member has an exact pre-expansion native slot: %s",async mode=>{
+  const body=["for n in range(min:0,max:2,step:1) {",
+    "point P=coordinate(x:N+10*n,y:20)","line L=segment(start:(N+10*n,0),end:(N+10*n+10,0))","}",
+    "line Joined=offset(sources:[L[0],L[1],L[2]],distance:1,side:@left,closed:false)","line Multi=polyline(points:[P[0],P[1],P[2]],closed:false)"];
+  const source=["nui 1",...(mode==="module"?["module M(N:number){",...body,"}","instance A=M(N:100)","instance B=M(N:200)"]:["const N:number=0",...body])].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"array:"+i])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled array document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepared.rustEligible).toBe(true);
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input);
+    expect(ordinary.errors).toEqual([]);
+    for(const [token,member,parameterKey,point] of [["L[1]",1,"baseLineIds",false],["P[1]",0,"points:1",true]] as const){
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(token)+1});
+      if(query.status!=="resolved")throw Error("No exact authored array member");
+      const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+      expect(proof?.addresses).toHaveLength(mode==="module"?2:1);
+      if(!proof)throw Error("Missing exact member proof");
+      expect(proof.addresses.every(address=>address.targetMemberIndex===member&&address.parameterKey===parameterKey)).toBe(true);
+      const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+      if(!selected)throw Error("Missing exact array wire proof");
+      const actual=await native.evaluateInput(selected);
+      const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+      expect(sameOutput).toEqual(ordinary);
+      const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+      expect(result?.status).toBe("complete");
+      const evaluation=evaluationPayloadToResult(actual);
+      const xs=result!.rows.map(row=>{
+        if(row.status!=="resolved")throw Error("Missing selected output");
+        const geometry=evaluation.computedGeometry.get(row.generatedElementId);
+        return point&&geometry?.kind==="point"?geometry.x:!point&&geometry?.kind==="line"?geometry.start.x:null;
+      });
+      expect(xs.sort()).toEqual(mode==="root"?[10]:[110,210]);
+      if(!point){
+        const address=proof.addresses[0]!;
+        const changed={...prepared.input,geometryInputTargets:prepared.input.geometryInputTargets?.map(row=>row.elementId!==address.consumerTemplateId?row:
+          {...row,parameters:row.parameters.map(p=>p.parameterKey!==address.parameterKey||!Array.isArray(p.target)?p:
+            {...p,target:[p.target[1]!,p.target[0]!,...p.target.slice(2)]})})};
+        expect(prepareGeneratedOccurrenceInputInspection(proof,changed)).toBeNull();
+        const invalid={...prepared.input,geometryInputTargets:prepared.input.geometryInputTargets?.map(row=>row.elementId!==address.consumerTemplateId?row:
+          {...row,parameters:row.parameters.map(p=>p.parameterKey!==address.parameterKey||!Array.isArray(p.target)?p:
+            {...p,target:p.target.slice(0,-1)})})};
+        expect(prepareGeneratedOccurrenceInputInspection(proof,invalid)).toBeNull();
+      }
+    }
+  }finally{native.dispose();}
+});

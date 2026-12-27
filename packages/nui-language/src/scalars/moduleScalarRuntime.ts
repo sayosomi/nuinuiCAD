@@ -9761,7 +9761,14 @@ export const compileModuleScalarRuntime = ({
           const target = lowerGeometryInputTarget(item, consumedByModule);
           return target ? [target] : [];
         });
-        if (lowered.length === source.length) targets.set(parameterKey, lowered);
+        if (lowered.length === source.length) {
+          targets.set(parameterKey, lowered);
+          for(const [index,item] of source.entries()){
+            if(item.kind==="forGroupOccurrenceSource"&&item.authoredSite&&lowered[index]?.kind==="forGroupOccurrence"){
+              authoredOccurrenceSites.set(JSON.stringify([parameterKey,index]),{...item.authoredSite,wireMember:{parameterKey,index}});
+            }
+          }
+        }
       } else {
         const lowered = lowerGeometryInputTarget(source, consumedByModule);
         if (lowered) {

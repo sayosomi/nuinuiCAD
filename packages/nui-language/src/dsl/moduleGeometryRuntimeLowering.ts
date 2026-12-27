@@ -101,6 +101,8 @@ export type ForGroupOccurrenceInputTargetSource = {
 };
 
 export type GeneratedOccurrenceAuthoredInputSite = {
+  /** Actual pre-expansion list member, only when the complete list lowers. */
+  wireMember?: {parameterKey:string;index:number};
   statementIndex: number;
   parameterKey: string;
   span: DslSpan;

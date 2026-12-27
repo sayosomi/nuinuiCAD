@@ -136,3 +136,24 @@ it.each(["root-graph", "saved-graph"] as const)("binds direct occurrence proof t
     expect(target?.origin?.sourceDocumentId??id).toBe(id);
   }
 });
+
+it.each(["root","module"] as const)("records repeated aggregate operands by actual member rather than the repeated spelling: %s",mode=>{
+  const body=["for i in range(min:0,max:2,step:1) {",
+    "line L=segment(start:(0,i*10),end:(10,i*10))","}",
+    "line O=offset(sources:[L[1],L[1],L[1]],distance:2,side:@left,closed:false)"];
+  const source=["nui 1",...(mode==="module"?["module M(){",...body,"}","instance A=M()","instance B=M()"]:body)].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"array-slot:"+i]))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing array owner");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  for(const [ordinal,match] of [...source.matchAll(/L\[1\]/g)].entries()){
+    const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:match.index!+1});
+    if(query.status!=="resolved")throw Error("Missing array source member");
+    const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+    expect(proof?.addresses).toHaveLength(mode==="root"?1:2);
+    if(!proof)throw Error("Missing member proof");
+    expect(proof.addresses.every(address=>address.targetMemberIndex===ordinal&&address.expectedParameterTargets?.length===3)).toBe(true);
+    expect(prepareGeneratedOccurrenceInputInspection(proof,prepared.input)).not.toBeNull();
+  }
+});

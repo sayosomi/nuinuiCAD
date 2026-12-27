@@ -16,7 +16,8 @@ export type GeneratedOccurrenceInputProof = {
   addresses: readonly {
     consumerTemplateId: string;
     parameterKey: string;
-    targetMemberIndex: 0;
+    targetMemberIndex: number;
+    expectedParameterTargets?:readonly GeometryInputTarget[];
     targetTemplateId: string;
     /** Additional physical-slot spellings that must be present and agree in the actual native wire. */
     aliasParameterKeys?: readonly string[];
@@ -27,8 +28,8 @@ export type GeneratedOccurrenceInputProof = {
 
 const singletonGeneratedTarget = (value: GeometryInputTarget | readonly GeometryInputTarget[] | undefined) =>
   value && "kind" in value && value.kind === "forGroupOccurrence" && value.index !== null ? value : undefined;
-const withoutSourceText = (target: Extract<GeometryInputTarget, {kind:"forGroupOccurrence"}>) => {
-  const wire={...target};
+const withoutSourceText = <T extends GeometryInputTarget>(target:T):T => {
+  const wire={...target} as T & {sourceText?:string};
   delete wire.sourceText;
   return wire;
 };
@@ -71,8 +72,15 @@ export const proveGeneratedOccurrenceInputSite = (
       proof.statementIndex===sourceIndex&&proof.span.start===reference.span.start&&proof.span.end===reference.span.end&&
       proof.role===reference.role&&proof.source===reference.source&&proof.targetStatementId===target.statementId);
     if(proven.length!==1)return null;
-    const [key,proof]=proven[0]!;
-    const actual=singletonGeneratedTarget(runtime.geometryInputTargetsByRuntimeElementId.get(id)?.get(key));
+    const [siteKey,proof]=proven[0]!;
+    const key=proof.wireMember?.parameterKey??siteKey;
+    const targetMemberIndex=proof.wireMember?.index??0;
+    const raw=runtime.geometryInputTargetsByRuntimeElementId.get(id)?.get(key);
+    const expectedParameterTargets=proof.wireMember&&Array.isArray(raw)?raw.map(withoutSourceText):undefined;
+    if(proof.wireMember&&(!expectedParameterTargets||key!==proof.parameterKey||
+       siteKey!==JSON.stringify([key,targetMemberIndex])||!Number.isSafeInteger(targetMemberIndex)||targetMemberIndex<0||
+       targetMemberIndex>=expectedParameterTargets.length))return null;
+    const actual=singletonGeneratedTarget(expectedParameterTargets?.[targetMemberIndex]??raw);
     if(!actual || !targets.has(actual.templateElementId))return null;
     const producer=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},actual.templateElementId);
     if(!producer||producer.sourceStatementId!==target.statementId||producer.sourceStatementIndex!==target.statementIndex||
@@ -82,7 +90,10 @@ export const proveGeneratedOccurrenceInputSite = (
     // Never accept a second candidate for that slot with a different target.
     const aliasParameterKeys:string[]=[];
     const knot=/^intermediates:(0|[1-9]\d*):point$/.exec(proof.parameterKey);
-    if(knot){
+    if(proof.wireMember){
+      const rootTarget=compiled.geometryInputTargetsByElementId?.get(id)?.get(key);
+      if(rootTarget!==undefined&&(!Array.isArray(rootTarget)||JSON.stringify(rootTarget.map(withoutSourceText))!==JSON.stringify(expectedParameterTargets)))return null;
+    }else if(knot){
       const element=elements.get(id);
       const knots=element?.type==="bezierCurve"?element.intermediatePoints:undefined;
       const member=knots?.[Number(knot[1])];
@@ -95,14 +106,21 @@ export const proveGeneratedOccurrenceInputSite = (
         aliasParameterKeys.push(proof.parameterKey);
       }
     }else{
-      if(key!==proof.parameterKey)return null;
+      // Explicit point arrays are lowered by the argument owner into
+      // individual canonical point slots. The compiler has recorded the
+      // exact authored site on the actual slot, not a re-derived index.
+      const pointSlot=/^points:(0|[1-9]\d*)$/.exec(key);
+      const consumer=elements.get(id);
+      if(key!==proof.parameterKey&&!(proof.parameterKey==="points"&&pointSlot&&consumer?.type==="polyline"&&
+        Number(pointSlot[1])<consumer.points.length))return null;
       const rootTarget=compiled.geometryInputTargetsByElementId?.get(id)?.get(key);
       if(rootTarget!==undefined){
         const duplicate=singletonGeneratedTarget(rootTarget);
         if(!duplicate||JSON.stringify(withoutSourceText(duplicate))!==JSON.stringify(withoutSourceText(actual)))return null;
       }
     }
-    addresses.push({consumerTemplateId:id,parameterKey:key,targetMemberIndex:0,targetTemplateId:actual.templateElementId,
+    addresses.push({consumerTemplateId:id,parameterKey:key,targetMemberIndex,targetTemplateId:actual.templateElementId,
+      ...(expectedParameterTargets?{expectedParameterTargets}:{}),
       ...(aliasParameterKeys.length?{aliasParameterKeys}:{}),expectedTarget:withoutSourceText(actual)});
   }
   const result={site,role:reference.role,addresses};

@@ -21,16 +21,22 @@ export const prepareGeneratedOccurrenceInputInspection = (
   const addresses:GeneratedOccurrenceInputSelector["addresses"][number][]=[];
   for(const address of proof.addresses){
     const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
-    if(seen.has(key)||address.targetMemberIndex!==0)return null;
+    if(seen.has(key)||!Number.isSafeInteger(address.targetMemberIndex)||address.targetMemberIndex<0)return null;
     seen.add(key);
     const keys=[address.parameterKey,...address.aliasParameterKeys??[]];
     if(new Set(keys).size!==keys.length)return null;
     for(const parameterKey of keys){
       const parameters=tables.get(address.consumerTemplateId)?.filter(p=>p.parameterKey===parameterKey);
-      if(parameters?.length!==1||JSON.stringify(parameters[0]!.target)!==JSON.stringify(address.expectedTarget))return null;
+      if(parameters?.length!==1)return null;
+      const target=parameters[0]!.target;
+      if(address.expectedParameterTargets){
+        if(address.aliasParameterKeys?.length||!Array.isArray(target)||
+          JSON.stringify(target)!==JSON.stringify(address.expectedParameterTargets)||
+          JSON.stringify(target[address.targetMemberIndex])!==JSON.stringify(address.expectedTarget))return null;
+      }else if(address.targetMemberIndex!==0||JSON.stringify(target)!==JSON.stringify(address.expectedTarget))return null;
     }
     addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,
-      targetMemberIndex:0,targetTemplateId:address.targetTemplateId});
+      targetMemberIndex:address.targetMemberIndex,targetTemplateId:address.targetTemplateId});
   }
   const selector={addresses};
   if(new TextEncoder().encode(JSON.stringify(selector)).length>1_048_320)return null;
@@ -62,7 +68,7 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
   const addressKeys=new Set<string>();
   for(const address of value.selector.addresses){
     if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId"])||
-       !id(address.consumerTemplateId)||!id(address.parameterKey)||address.targetMemberIndex!==0||!id(address.targetTemplateId)||
+       !id(address.consumerTemplateId)||!id(address.parameterKey)||!index(address.targetMemberIndex)||address.targetMemberIndex>=20_000||!id(address.targetTemplateId)||
        address.consumerTemplateId===address.targetTemplateId)return undefined;
     const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
     if(addressKeys.has(key))return undefined;addressKeys.add(key);
