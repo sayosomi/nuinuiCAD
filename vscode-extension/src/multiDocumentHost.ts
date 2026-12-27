@@ -1527,8 +1527,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         sourceRevision: current.graph.rootSource.sourceRevision, sourceText: current.graph.rootSource.normalizedSource,
         compiled: projection.compiled
       },
-      candidate, runtime, verify, isCurrent, verifyCompletion, kind: projection.kind,
-      ...(projection.kind === "terminal-prefix" ? { evidence: projection.evidence } : { temporaryExtractGraphEvidence }),
+      candidate, runtime, verify, isCurrent, verifyCompletion,
+      ...(projection.kind === "terminal-prefix"
+        ? { kind: projection.kind, evidence: projection.evidence }
+        : { kind: projection.kind, temporaryExtractGraphEvidence }),
       acquireNativeOpening:(process:RustEvaluationProcess)=>this.acquireNativePickOpening(candidate,candidate,runtime.preparedRustEvaluation,process,isCurrent)
     };
   }
