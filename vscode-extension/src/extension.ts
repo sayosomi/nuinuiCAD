@@ -1,8 +1,10 @@
+import { saveStandaloneSnapshot } from "./standaloneSnapshotSave";
 import {resolveCalculationOnlyReveal} from "../../src/vscode/calculationOnlyReveal";
 import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
+import { relativePathStationCandidateMatches, prepareRelativePathStationCandidate, proveLocalRelativePathFormalInput } from "./relativePathStationCandidate";
 import { lockedBezierStartLengthCandidateMatches, prepareLockedBezierStartLengthCandidate } from "./lockedBezierStartLengthCandidate";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel } from "../../src/vscode/lockedBezierStartLengthProtocol";
 import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
@@ -47,7 +49,7 @@ import { createNuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { registerVscodeShowEvaluationResultFeature } from "./showEvaluationResultCommandFeature";
 import { createOutputPreviewExportValidity } from "./outputPreviewExportValidity";
 import { CanvasImageResources } from "./canvasImageResources";
-import type { VscodeCanvasImageResources, VscodeCanvasStaleRustIdentity } from "../../src/vscode/protocol";
+import type { VscodeCanvasImageResources, VscodeCanvasStaleRustIdentity, VscodeCanvasLocalDragIdentity } from "../../src/vscode/protocol";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
@@ -309,6 +311,8 @@ type DocumentSession = VscodeWebviewSessionBase & {
   canvasGraphUpdateDocumentVersion?: number;
   canvasCurrentGraphIdentityKey?: string;
   graphDiagnosticRequest?: CanvasGraphDiagnosticRequest;
+  localDragEvaluation?:{id:number;identity:VscodeCanvasLocalDragIdentity;rawSource:string;input:unknown;
+    payload?:EvaluationPayload; proof?:NonNullable<ReturnType<typeof proveLocalRelativePathFormalInput>>};
   staleCopyEvaluation?: CanvasStaleCopyEvaluation;
   lastStaleRustRequest?: { incarnationId: string; id: number };
   referencePickGraphReuse?: ReferencePickGraphEvaluationReuse;
@@ -832,7 +836,30 @@ export const activate = (
   type CanvasRefusalOperation = "copy" | "source-definition";
   const canvasMissingDefinitionOfferedVersion = new WeakMap<DocumentSession, number>();
   type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string; missingProof?: { isCurrent(): boolean; confirmMissing(): Promise<boolean> }; definitionProof?: () => boolean; phase?: "reading" | "final"; focus?: ReturnType<typeof generatedDefinitionFocusFor> };
-  const activeSnapshotSourceHandoffs = new WeakMap<DocumentSession, { overlapInterrupted: boolean }>();
+  type SnapshotSavePlan = Extract<VscodeToExtensionMessage, { type: "canvasSnapshotSavePlan" }>;
+  const pendingSnapshotSaves = new WeakMap<DocumentSession, {
+    requestId: number;
+    incarnationId: string;
+    saving: boolean;
+    interrupted: boolean;
+    consume: (plan: SnapshotSavePlan) => Promise<void>;
+    validation?: { id: number; resolve: (current: boolean) => void };
+    planTimeout?: ReturnType<typeof setTimeout>;
+  }>();
+  let nextSnapshotSaveRequest = 0;
+  let nextSnapshotSaveValidation = 0;
+  const finishUnplannedSnapshotSave = (session: DocumentSession, requestId: number, explanation?: string) => {
+    const pending = pendingSnapshotSaves.get(session);
+    if (!pending || pending.saving || pending.requestId !== requestId) return;
+    clearTimeout(pending.planTimeout);
+    pendingSnapshotSaves.delete(session);
+    void vscode.window.showErrorMessage(explanation || canvasPresentationTextFor("canvas.snapshotSaveStale", extensionDisplayLanguage()));
+    if (sessions.get(session.documentUri,"canvas") === session) {
+      try {
+        void Promise.resolve(session.panel.webview.postMessage({type:"canvasSnapshotSaveFinished",requestId} satisfies ExtensionToVscodeMessage)).catch(()=>undefined);
+      } catch { /* The native error has already been reported; there is no live receiver. */ }
+    }
+  };
   const canvasOverlapWatchBySession = new WeakMap<DocumentSession, Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }>>();
   const canvasRefusalEditableSessions = new WeakSet<DocumentSession>();
   const canvasRefusalRequests = new WeakMap<DocumentSession, Map<number, CanvasRefusalRequest>>();
@@ -1105,6 +1132,23 @@ export const activate = (
       session.referenceCopy?.invalidate();
       session.graphDiagnosticRequest = graphRequest;
     }
+    const localIdentity=message.canvasLocalDragIdentity;
+    const localDragRequest=session.surfaceKind==="canvas"&&localIdentity&&!identity&&!staleIdentity&&
+      localIdentity.documentVersion===session.document.version&&localIdentity.hostDocumentUri===session.hostDocumentUri&&
+      typeof localIdentity.incarnationId==="string"&&Number.isSafeInteger(message.id)&&
+      !surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession,localIdentity.incarnationId)&&
+      Array.isArray(localIdentity.statementIds)
+      ?{id:message.id,identity:localIdentity,rawSource:session.document.getText(),input:message.input} satisfies DocumentSession["localDragEvaluation"]:undefined;
+    if(session.surfaceKind==="canvas"&&!staleIdentity&&Number.isSafeInteger(message.id)&&message.id>0){
+      const confirmed=surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+      if(!localIdentity||!confirmed||localIdentity.incarnationId===confirmed){
+        // The ordinary transport serializes actual sends, but request IDs
+        // are allocated at enqueue time (retained Source may send later).
+        // Arrival of a new ordinary native request supersedes the receipt;
+        // the identity of its async result, not numeric ID order, owns it.
+        session.localDragEvaluation=localDragRequest;
+      }
+    }
     const nativeOwner = session.surfaceKind === "canvas" ? session : null;
     const nativeTimeline = nativeOwner ? nativeReleaseHostTimelines.get(nativeOwner) : undefined;
     // Association for imported roots is authoritative on this request. A
@@ -1173,6 +1217,9 @@ export const activate = (
       }
       const payload = await (reuseAttempt.shared?.entry.payload ?? ordinary ?? send());
       if (senderRetired()) return;
+      if(session.surfaceKind==="canvas"&&localDragRequest&&session.localDragEvaluation===localDragRequest&&
+         session.document.version===localDragRequest.identity.documentVersion&&session.document.getText()===localDragRequest.rawSource)
+        session.localDragEvaluation.payload=payload;
       if (nativeOwner && nativeRequest) {
         nativeRequest.rustFinished(message.id, false);
         publishNativeReleaseHostTimeline(nativeOwner, nativeRequest);
@@ -4166,6 +4213,11 @@ export const activate = (
     const documentUri = document.uri.toString();
     const sourceText = document.getText();
     const drag = message.dragOrigin;
+    const pointCreation=message.coordinatePointCreationRequestId!==undefined;
+    const pointPlacementForCommit=()=>pointCreation&&message.operationId===message.coordinatePointCreationRequestId&&
+      message.mutationKind==="text-insertion"&&message.textInsertion&&vscode.workspace.textDocuments.includes(document)&&!drag&&message.coordinatePointConversionRequestId===undefined
+      ?canvasFreePointAtPointerFeature?.commitPlacement(session,document,message.coordinatePointCreationRequestId!,message.textInsertion.offset)
+      :undefined;
     const dragIsCurrent = () => attempt !== undefined && currentDragAttempts.get(session) === attempt &&
       sessions.get(session.documentUri, "canvas") === session && !!drag &&
       typeof drag.incarnationId === "string" &&
@@ -4209,8 +4261,10 @@ export const activate = (
       }
     }
 
-    let editor = visibleEditorFor(session.document);
-    if (!editor && (!placement || !placement.observe())) {
+    const pointPlacement=pointPlacementForCommit();
+    if(pointCreation&&!pointPlacement){reject();return;}
+    let editor = pointCreation?vscode.window.visibleTextEditors.find(editor=>editor.document===document):visibleEditorFor(session.document);
+    if (!editor && pointPlacement!=="hidden" && (!placement || !placement.observe())) {
       reject();
       return;
     }
@@ -4310,13 +4364,13 @@ export const activate = (
         return;
       }
     }
-    if (!editor || (drag && (editor.document !== document || !dragIsCurrent() ||
+    if ((!editor && pointPlacement!=="hidden") || (drag && (!editor || editor.document !== document || !dragIsCurrent() ||
         !vscode.workspace.textDocuments.includes(document) || !vscode.window.visibleTextEditors.includes(editor)))) {
       reject();
       return;
     }
-    if (message.operationId !== undefined && message.coordinatePointConversionRequestId === undefined) {
-      canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId);
+    if (pointCreation && message.operationId !== undefined) {
+      canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId,message.textInsertion);
     }
     if (message.coordinatePointConversionRequestId !== undefined &&
         (message.operationId === undefined ||
@@ -4333,6 +4387,7 @@ export const activate = (
       return;
     }
     if ((candidateIsCurrent||message.coordinatePointConversionRequestId!==undefined) && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
+    if(pointCreation&&(!canvasSessionAndDocumentAreCurrent()||pointPlacementForCommit()!==pointPlacement)){reject();return;}
     let appliedVersion: number | undefined;
     const observeAppliedSource = (changed: vscode.TextDocument) => {
       if (appliedVersion === undefined && changed === document &&
@@ -4358,6 +4413,13 @@ export const activate = (
           if (!active.size) dispatchedDragSourceObservers.delete(session);
         };
       }
+      if(pointPlacement==="hidden"){
+        if(!textInsertionEdit){reject();return;}
+        const edit=new vscode.WorkspaceEdit();
+        edit.replace(document.uri,new vscode.Range(textInsertionEdit.position,textInsertionEdit.position),textInsertionEdit.insertedText);
+        editResult=vscode.workspace.applyEdit(edit);
+      }else{
+      if(!editor){reject();return;}
       editResult = editor.edit((editBuilder) => {
         if (message.mutationKind === "model-patch") {
           for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
@@ -4369,6 +4431,7 @@ export const activate = (
         }
         editBuilder.replace(fullDocumentRange(session.document), message.sourceText);
       }, { undoStopBefore: true, undoStopAfter: true });
+      }
     } catch {
       reject("canvas.dragSourceEdit");
       return;
@@ -4380,10 +4443,10 @@ export const activate = (
         nativeTimeline.editorEditFinished();
         publishNativeReleaseHostTimeline(session, nativeTimeline);
       }
-      if (attempt && session.document === document && vscode.workspace.textDocuments.includes(document)) {
+      if ((attempt||pointCreation) && session.document === document && vscode.workspace.textDocuments.includes(document)) {
         observeAppliedSource(document);
       }
-      if (!editCompleted || (drag && appliedVersion === undefined)) {
+      if (!editCompleted || ((drag||pointCreation) && appliedVersion === undefined)) {
         reject("canvas.dragSourceEdit");
         return;
       }
@@ -4415,7 +4478,9 @@ export const activate = (
 
   // Separate from graphDiagnosticRequest and formal Rust reuse. A late
   // hypothetical result can never retire or replace real graph authority.
-  const lockedBezierGestures = new WeakMap<DocumentSession, { incarnationId: string; gestureId: number; requestId: number; retired: boolean }>();
+  const lockedBezierGestures = new WeakMap<DocumentSession, { incarnationId: string; gestureId: number; requestId: number;
+    retired: boolean; elementId?:string; frame?:LockedBezierStartLengthRequest["frame"];
+    relativePathSamples?:LockedBezierStartLengthRequest["relativePathSamples"] }>();
   const cancelLockedBezierGesture = (session: DocumentSession, message: LockedBezierStartLengthCancel) => {
     if (sessions.get(session.documentUri, "canvas") !== session ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
@@ -4430,6 +4495,8 @@ export const activate = (
         !Number.isSafeInteger(message.gestureId) || message.gestureId <= 0 || !Number.isSafeInteger(message.requestId) || message.requestId <= 0 ||
         (message.phase !== "preview" && message.phase !== "commit") ||
         !Number.isFinite(message.dx) || !Number.isFinite(message.dy) ||
+        (message.relativePathSamples!==undefined&&(!Array.isArray(message.relativePathSamples)||
+          message.relativePathSamples.some(sample=>!sample||!Number.isFinite(sample.dx)||!Number.isFinite(sample.dy)))) ||
         sessions.get(session.documentUri, "canvas") !== session ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
     const previous = lockedBezierGestures.get(session);
@@ -4448,7 +4515,17 @@ export const activate = (
         return;
       }
     }
-    const active = { incarnationId: message.incarnationId, gestureId: message.gestureId, requestId: message.requestId, retired: false };
+    const active = { incarnationId: message.incarnationId, gestureId: message.gestureId, requestId: message.requestId, retired: false,
+      elementId:message.elementId,frame:message.frame,relativePathSamples:message.relativePathSamples };
+    const previousSameGesture=previous?.incarnationId===message.incarnationId&&previous.gestureId===message.gestureId;
+    const previousSamples=previousSameGesture?previous.relativePathSamples:undefined;
+    const motionChanged=previousSameGesture&&(
+      previous.elementId!==message.elementId||previous.frame?.documentVersion!==message.frame.documentVersion||
+      previous.frame?.sourceRevision!==message.frame.sourceRevision||previous.frame?.graphRevision!==message.frame.graphRevision||
+      previous.frame?.evaluationRequestId!==message.frame.evaluationRequestId||
+      (previousSamples===undefined)!==(message.relativePathSamples===undefined)||
+      previousSamples?.some((sample,index)=>sample.dx!==message.relativePathSamples?.[index]?.dx||
+        sample.dy!==message.relativePathSamples?.[index]?.dy));
     lockedBezierGestures.set(session, active);
     const latest = () => lockedBezierGestures.get(session) === active && !active.retired &&
       sessions.get(session.documentUri, "canvas") === session &&
@@ -4459,47 +4536,74 @@ export const activate = (
         gestureId: message.gestureId, requestId: message.requestId, ...result } satisfies ExtensionToVscodeMessage);
     };
     const reject = () => { void reply({ status: "rejected" }); if (latest()) active.retired = true; };
-    const document = session.document, rawSource = document.getText();
+    if(motionChanged){reject();return;}
+    const document = session.document, rawSource = document.getText(), frame=message.frame;
     const host = activeVscodeMultiDocumentHost();
     const state = host?.diagnosticsStateFor(document);
-    const publication = currentCanvasGraphRuntimePublicationFor(document, state);
-    const formal = session.graphDiagnosticRequest;
-    const frame = message.frame;
-    if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
-        !publication || !formal?.copyResult || formal.publication !== publication || formal.id !== frame.evaluationRequestId ||
-        frame.documentVersion !== document.version || frame.graphRevision !== publication.graph.revision ||
-        frame.sourceRevision !== publication.graph.rootSource.sourceRevision || !state.snapshot.compiled || !isLastGoodDslDocument(state.snapshot.compiled)) { reject(); return; }
-    const snapshot = state.snapshot;
-    const compiled = state.snapshot.compiled;
-    let fence: (() => boolean) | null = null;
-    const current = () => latest() && session.document === document && document.version === frame.documentVersion &&
-      document.getText() === rawSource && vscode.window.state.focused && session.panel.visible &&
-      isOpenDocument(document) && session.graphDiagnosticRequest === formal &&
-      currentCanvasGraphRuntimePublicationFor(document) === publication && !!fence?.();
+    if(!host||state?.status!=="current"||frame.documentVersion!==document.version){reject();return;}
+    const commonCurrent=()=>latest()&&session.document===document&&document.version===frame.documentVersion&&
+      document.getText()===rawSource&&vscode.window.state.focused&&session.panel.visible&&isOpenDocument(document);
     try {
-      fence = await host.verifySavedPickGraph(document, snapshot);
-      if (!current()) { reject(); return; }
-      const candidate = prepareLockedBezierStartLengthCandidate({ compiled, rawSource, graphRevision: frame.graphRevision,
-        formal: formal.copyResult.payload, elementId: message.elementId, dx: message.dx, dy: message.dy });
-      if (!candidate || !current()) { reject(); return; }
-      if (candidate.status === "noop") {
-        if (message.phase === "preview") await reply({ status: "candidate", payload: formal.copyResult.payload });
-        else { void reply({ status: "noop" }); active.retired = true; }
+      let compiled:NonNullable<ReturnType<typeof proveLocalRelativePathFormalInput>>["compiled"];
+      let formalInput:NonNullable<ReturnType<typeof proveLocalRelativePathFormalInput>>["input"]|undefined;
+      let formalPayload:EvaluationPayload;
+      let current:()=>boolean;
+      let verify:()=>Promise<boolean>;
+      let graphAuthority:{rootDocumentId:string;graphRevision:number}|undefined;
+      if(frame.graphRevision===null){
+        const receipt=session.localDragEvaluation;
+        if(message.relativePathSamples===undefined||state.owner!=="local"||!receipt?.payload||receipt.id!==frame.evaluationRequestId||
+           receipt.identity.documentVersion!==frame.documentVersion||receipt.identity.sourceRevision!==frame.sourceRevision||
+           receipt.identity.incarnationId!==message.incarnationId||receipt.rawSource!==rawSource){reject();return;}
+        const snapshot=await host.languageSemanticSnapshotFor(document);
+        if(!snapshot||!isLastGoodDslDocument(snapshot.compiled)||snapshot.documentVersion!==document.version){reject();return;}
+        current=()=>{
+          const latestState=host.diagnosticsStateFor(document);
+          return commonCurrent()&&session.localDragEvaluation===receipt&&latestState.status==="current"&&latestState.owner==="local"&&latestState.rootGeneration===state.rootGeneration;
+        };
+        verify=async()=>current()&&(await host.languageSemanticSnapshotFor(document))?.compiled===snapshot.compiled&&current();
+        if(!await verify()){reject();return;}
+        const proof=receipt.proof??proveLocalRelativePathFormalInput({authority:snapshot.compiled,rawSource,
+          sourceRevision:frame.sourceRevision,statementIds:receipt.identity.statementIds,formalInput:receipt.input,formalPayload:receipt.payload});
+        if(!proof||!current()){reject();return;}
+        receipt.proof=proof;compiled=proof.compiled;formalInput=proof.input;formalPayload=receipt.payload;
+      }else{
+        const publication=currentCanvasGraphRuntimePublicationFor(document,state);
+        const formal=session.graphDiagnosticRequest;
+        if(state.owner!=="multi-document"||!publication||!formal?.copyResult||formal.publication!==publication||formal.id!==frame.evaluationRequestId||
+          frame.graphRevision!==publication.graph.revision||frame.sourceRevision!==publication.graph.rootSource.sourceRevision||
+          !state.snapshot.compiled||!isLastGoodDslDocument(state.snapshot.compiled)){reject();return;}
+        const snapshot=state.snapshot;
+        compiled=state.snapshot.compiled;formalInput=publication.canvasRuntime?.preparedRustEvaluation.input;formalPayload=formal.copyResult.payload;
+        let fence:(()=>boolean)|null=null;
+        current=()=>commonCurrent()&&session.graphDiagnosticRequest===formal&&currentCanvasGraphRuntimePublicationFor(document)===publication&&!!fence?.();
+        verify=async()=>!!await host.verifySavedPickGraph(document,snapshot)&&current();
+        fence=await host.verifySavedPickGraph(document,snapshot);
+        if(!current()){reject();return;}
+        graphAuthority={rootDocumentId:publication.graph.rootDocumentId,graphRevision:frame.graphRevision};
+      }
+      const candidate=message.relativePathSamples!==undefined
+        ?formalInput&&prepareRelativePathStationCandidate({compiled,rawSource,formalInput,formal:formalPayload,elementId:message.elementId,samples:message.relativePathSamples})
+        :frame.graphRevision!==null&&prepareLockedBezierStartLengthCandidate({compiled,rawSource,graphRevision:frame.graphRevision,
+          formal:formalPayload,elementId:message.elementId,dx:message.dx,dy:message.dy});
+      if(!candidate||!current()){reject();return;}
+      if(candidate.status==="noop"){
+        if(message.phase==="preview")await reply({status:"candidate",payload:formalPayload});
+        else{void reply({status:"noop"});active.retired=true;}
         return;
       }
-      const result = await rustProcessOwner.get().request(candidate.input) as EvaluationPayload;
-      if (!current() || result.errors.length || (result.geometryValueErrors?.length ?? 0) ||
-          !lockedBezierStartLengthCandidateMatches(candidate, result) || !await host.verifySavedPickGraph(document, snapshot) || !current()) { reject(); return; }
-      await reply({ status: "candidate", payload: result });
-      if (message.phase !== "commit") return;
-      if (!current()) { reject(); return; }
-      const applied = await applyCanvasCommit(session, { type: "canvasCommit", sourceText: candidate.sourceText,
-        expectedDocumentVersion: frame.documentVersion, hostDocumentUri: session.hostDocumentUri,
-        // Candidate receipt owns the dedicated acknowledgement, not an ordinary Webview edit ID.
-        dragOrigin: { incarnationId: message.incarnationId },
-        graphAuthority: { rootDocumentId: publication.graph.rootDocumentId, graphRevision: frame.graphRevision },
-        mutationKind: "model-patch", splices: candidate.splices }, current);
-      if (latest()) { void reply({ status: applied ? "committed" : "rejected" }); active.retired = true; }
+      const result=await rustProcessOwner.get().request(candidate.input) as EvaluationPayload;
+      if(!current()||result.errors.length||(result.geometryValueErrors?.length??0)||
+        !("nextValue" in candidate?relativePathStationCandidateMatches(candidate,result):lockedBezierStartLengthCandidateMatches(candidate,result))||
+        !await verify()||!current()){reject();return;}
+      await reply({status:"candidate",payload:result});
+      if(message.phase!=="commit")return;
+      if(!current()){reject();return;}
+      const applied=await applyCanvasCommit(session,{type:"canvasCommit",sourceText:candidate.sourceText,
+        expectedDocumentVersion:frame.documentVersion,hostDocumentUri:session.hostDocumentUri,
+        dragOrigin:{incarnationId:message.incarnationId},
+        ...(graphAuthority?{graphAuthority}:{}),mutationKind:"model-patch",splices:candidate.splices},current);
+      if(latest()){void reply({status:applied?"committed":"rejected"});active.retired=true;}
     } catch { reject(); }
   };
 
@@ -4510,7 +4614,7 @@ export const activate = (
     isCurrentIncarnation: () => boolean,
     extraAuthority: () => boolean,
     onComplete: (result: CanvasSourceHandoffResult) => void,
-    options: { onDispatch?: () => void; snapshotWritableProof?: boolean } = {}
+    options: { onDispatch?: () => void } = {}
   ): Promise<void> => {
     if (canvasSourceHandoffSession) return onComplete("busy");
     session.pendingCanvasFocus = null;
@@ -4622,11 +4726,10 @@ export const activate = (
       observers.push(vscode.window.onDidChangeWindowState(observe));
       observers.push(session.panel.onDidChangeViewState(observe));
       if (canvasAtOrigin() && observe()) {
-        if (sourceFileSystemIsReadOnly()) result = options.snapshotWritableProof ? "read-only" : "failed";
+        if (sourceFileSystemIsReadOnly()) result = "failed";
         else {
           const editor = await vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview });
-          if (options.snapshotWritableProof && sourceFileSystemIsReadOnly()) result = "read-only";
-          else if (observe() && transferStarted && !session.panel.active && session.panel.visible &&
+          if (observe() && transferStarted && !session.panel.active && session.panel.visible &&
               exactEditor(editor) && vscode.window.activeTextEditor === editor) result = "handed-off";
         }
       }
@@ -4696,6 +4799,11 @@ export const activate = (
     // Native onDidDispose can run while the tab still denotes this Canvas.
     // Retire exact registry and remembered ownership before any callbacks.
     sessions.delete(session.documentUri, "canvas");
+    const snapshotSave = pendingSnapshotSaves.get(session);
+    if (snapshotSave?.saving) {
+      snapshotSave.interrupted = true;
+      snapshotSave.validation?.resolve(false);
+    } else if (snapshotSave) finishUnplannedSnapshotSave(session, snapshotSave.requestId);
     if (lastActiveCanvasSession === session) lastActiveCanvasSession = null;
     session.inFlightCanvasHistory = null;
     session.pendingCanvasFocus = null;
@@ -5064,8 +5172,8 @@ export const activate = (
         overlapFocusWatch = message.active ? message : null;
         if (message.active) {
           canvasOverlapWatchBySession.set(session, message);
-          const snapshotHandoff = activeSnapshotSourceHandoffs.get(session);
-          if (snapshotHandoff) snapshotHandoff.overlapInterrupted = true;
+          const snapshotSave = pendingSnapshotSaves.get(session);
+          if (snapshotSave?.saving) snapshotSave.interrupted = true;
         } else canvasOverlapWatchBySession.delete(session);
         notifyOverlapFocusLost();
         updateCanvasReferenceCopyContext();
@@ -5299,7 +5407,7 @@ export const activate = (
           sessions.get(session.documentUri, "canvas") !== session ||
           !isOpenDocument(session.document) ||
           coordinatePointCreationModeRuns.get(session) !== message.modeRunId ||
-          session.document.version !== message.documentVersion
+          !Number.isInteger(message.documentVersion)
         ) return;
         canvasFreePointAtPointerFeature?.handleCoordinatePointCreationClick(
           canvasFreePointEndpointFor(session),
@@ -5753,6 +5861,35 @@ export const activate = (
       }
       if (message.type === "lockedBezierStartLengthRequest") {
         await handleLockedBezierStartLengthRequest(session, message);
+        return;
+      }
+
+      if (message.type === "canvasSnapshotSaveRejected") {
+        const pending = pendingSnapshotSaves.get(session);
+        if (pending?.requestId === message.requestId && pending.incarnationId === message.incarnationId &&
+            surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) {
+          finishUnplannedSnapshotSave(session, message.requestId,
+            typeof message.explanation === "string" ? message.explanation : undefined);
+        }
+        return;
+      }
+      if (message.type === "canvasSnapshotSaveValidated") {
+        const pending=pendingSnapshotSaves.get(session);
+        if(pending?.requestId===message.requestId && pending.validation?.id===message.validationId)
+          pending.validation.resolve(message.current===true);
+        return;
+      }
+      if (message.type === "canvasSnapshotSavePlan") {
+        const pending = pendingSnapshotSaves.get(session);
+        if (!pending || pending.saving || pending.requestId !== message.requestId) return;
+        pending.saving = true;
+        clearTimeout(pending.planTimeout);
+        try { await pending.consume(message); }
+        finally {
+          if (pendingSnapshotSaves.get(session) === pending) pendingSnapshotSaves.delete(session);
+          if(sessions.get(session.documentUri,"canvas")===session)
+            void session.panel.webview.postMessage({type:"canvasSnapshotSaveFinished",requestId:message.requestId} satisfies ExtensionToVscodeMessage);
+        }
         return;
       }
 
@@ -7117,6 +7254,13 @@ export const activate = (
           hostDocumentUri: session.hostDocumentUri
         } satisfies ExtensionToVscodeMessage);
       },
+      postCoordinatePointCreationAbort: modeRunId=>{
+        if(coordinatePointCreationModeRuns.get(session)!==modeRunId)return;
+        coordinatePointCreationModeRuns.delete(session);
+        session.pendingCoordinatePointCreationStart=null;
+        if(isCurrent())void session.panel.webview.postMessage({type:"canvasCoordinatePointCreationAbort",modeRunId} satisfies ExtensionToVscodeMessage);
+        updateCoordinatePointCreationContext();
+      },
       postFreePointAtPointer: (request) => {
         if (!isCurrent()) return;
         void session.panel.webview.postMessage({
@@ -7143,7 +7287,12 @@ export const activate = (
 
   const executeCanvasCommandForSession = (session: DocumentSession, commandId: VscodeCanvasCommandId): void => {
     if (commandId === "duplicateAsSnapshot") {
-      if (activeSnapshotSourceHandoffs.has(session)) return;
+      const previousSnapshotSave=pendingSnapshotSaves.get(session);
+      if (previousSnapshotSave) return;
+      if (canvasRefusalGateFor(session, "overlap") !== undefined) {
+        void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.refusalOverlap", extensionDisplayLanguage()));
+        return;
+      }
       const observation = ordinaryDefinitionObservation(session);
       const selected = observation?.nativeSelection;
       const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
@@ -7161,57 +7310,117 @@ export const activate = (
         ));
         return;
       }
-      const sourcePosition = sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document);
-      if (!sourcePosition) {
-        const overlapIsActive = () => canvasRefusalGateFor(session, "overlap") !== undefined;
-        if (overlapIsActive()) {
-          void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.refusalOverlap", extensionDisplayLanguage()));
-          return;
-        }
-        const handoff = { overlapInterrupted: false };
-        const expectedVersion = session.document.version;
-        const isCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
-          surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
-        const isSameSelection = () => {
-          const live = ordinaryDefinitionObservation(session);
-          return !handoff.overlapInterrupted && !overlapIsActive() &&
-            live?.documentVersion === expectedVersion && live.isCurrent && !live.isStale && !live.previewActive &&
-            live.compiledDocumentRevision === observation.compiledDocumentRevision &&
-            live.evaluationRequestRevision === observation.evaluationRequestRevision &&
-            live.nativeSelection?.generation === selected.generation &&
-            live.nativeSelection.count === selected.count && !live.nativeSelection.containsGenerated &&
-            !live.nativeSelection.containsReadOnlyOrdinary &&
-            live.selectedElementIds.length === observation.selectedElementIds.length &&
-            live.selectedElementIds.every((id, index) => id === observation.selectedElementIds[index]);
-        };
-        activeSnapshotSourceHandoffs.set(session, handoff);
-        const presentHandoff = (result: CanvasSourceHandoffResult) => {
-          if (!isCurrent()) return;
-          const notice = result === "handed-off" ? "canvas.snapshotHandoffReady"
-            : result === "read-only" ? "canvas.history.readOnly"
-              : result === "no-source-tab" ? "canvas.snapshotHandoffNoSource" : "canvas.snapshotHandoffUnavailable";
-          void vscode.window.showInformationMessage(canvasPresentationTextFor(notice, extensionDisplayLanguage()));
-        };
-        void handoffToExistingCanvasSource(session, expectedVersion, isCurrent, isSameSelection, presentHandoff,
-          { snapshotWritableProof: true })
-          .catch(() => presentHandoff("failed"))
-          .finally(() => activeSnapshotSourceHandoffs.delete(session));
+      const document = session.document;
+      if (document.uri.scheme !== "file") {
+        void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.snapshotDestinationUnavailable", extensionDisplayLanguage()));
         return;
       }
-      const overlapMenuToken = canvasRefusalGateFor(session, "overlap");
-      void session.panel.webview.postMessage({
-        type: "canvasCommand",
-        commandId,
-        hostDocumentUri: session.hostDocumentUri,
-        sourcePosition,
-        snapshotSelection: {
-          incarnationId,
-          generation: selected.generation,
-          compiledDocumentRevision: observation.compiledDocumentRevision,
-          evaluationRequestRevision: observation.evaluationRequestRevision,
-          ...(overlapMenuToken === undefined ? {} : { overlapMenuToken })
+      const expectedVersion = document.version;
+      const exactSource = document.getText();
+      const requestId = ++nextSnapshotSaveRequest;
+      const graphPublication = currentCanvasGraphRuntimePublicationFor(document);
+      const expectedGraph = graphPublication ? {
+        rootDocumentId: graphPublication.graph.rootDocumentId, graphRevision: graphPublication.graph.revision
+      } : undefined;
+      const pending: NonNullable<ReturnType<typeof pendingSnapshotSaves.get>> = {
+        requestId, incarnationId, saving: false, interrupted: false,
+        consume: async (plan: SnapshotSavePlan): Promise<void> => {
+          const notice = (key: Parameters<typeof canvasPresentationTextFor>[0]) =>
+            void vscode.window.showErrorMessage(canvasPresentationTextFor(key, extensionDisplayLanguage()));
+          const sameSelectionIds = (ids: readonly string[]) =>
+            ids.length === observation.selectedElementIds.length && ids.every((id,index) => id === observation.selectedElementIds[index]);
+          const isCurrent = () => {
+            const live = ordinaryDefinitionObservation(session);
+            return pendingSnapshotSaves.get(session) === pending && !pending.interrupted &&
+              sessions.get(session.documentUri, "canvas") === session && session.document === document &&
+              session.panel.visible && isOpenDocument(document) && document.version === expectedVersion &&
+              document.getText() === exactSource && session.authoritativeDocumentVersion === expectedVersion &&
+              session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null &&
+              surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
+              canvasRefusalGateFor(session, "overlap") === undefined &&
+              currentCanvasGraphRuntimePublicationFor(document) === graphPublication &&
+              live?.documentVersion === expectedVersion && live.isCurrent && !live.isStale && !live.previewActive &&
+              live.compiledDocumentRevision === observation.compiledDocumentRevision &&
+              live.evaluationRequestRevision === observation.evaluationRequestRevision &&
+              live.nativeSelection?.generation === plan.selectionGeneration &&
+              live.nativeSelection.count === selected.count && !live.nativeSelection.containsGenerated &&
+              !live.nativeSelection.containsReadOnlyOrdinary && sameSelectionIds(live.selectedElementIds);
+          };
+          if (plan.documentVersion !== expectedVersion || plan.hostDocumentUri !== session.hostDocumentUri ||
+              plan.incarnationId !== incarnationId || !Number.isSafeInteger(plan.selectionGeneration) ||
+              plan.selectionGeneration !== selected.generation ||
+              plan.compiledDocumentRevision !== observation.compiledDocumentRevision ||
+              plan.evaluationRequestRevision !== observation.evaluationRequestRevision ||
+              !Array.isArray(plan.selectedElementIds) || !sameSelectionIds(plan.selectedElementIds) ||
+              plan.graphAuthority?.rootDocumentId !== expectedGraph?.rootDocumentId ||
+              plan.graphAuthority?.graphRevision !== expectedGraph?.graphRevision ||
+              typeof plan.sourceText !== "string" || !plan.sourceText.startsWith("nui 1\n") ||
+              !isCurrent()) { notice("canvas.snapshotSaveStale"); return; }
+          // A fresh webview round-trip, not just the most recently delivered
+          // observation, revalidates the actual selection after the dialog.
+          const validateWebview = async (): Promise<boolean> => {
+            if(!isCurrent())return false;
+            const id=++nextSnapshotSaveValidation;
+            return new Promise<boolean>(resolve=>{
+              const timer=setTimeout(()=>finish(false),5000);
+              const finish=(current:boolean)=>{
+                clearTimeout(timer);
+                if(pending.validation?.id===id)pending.validation=undefined;
+                resolve(current&&isCurrent());
+              };
+              pending.validation={id,resolve:finish};
+              void session.panel.webview.postMessage({type:"canvasSnapshotSaveValidate",requestId,validationId:id} satisfies ExtensionToVscodeMessage)
+                .then(delivered=>{if(!delivered)finish(false);},()=>finish(false));
+            });
+          };
+          let dependencyChecks=0;
+          const result = await saveStandaloneSnapshot({
+            sourcePath: document.uri.fsPath, sourceText: plan.sourceText, isCurrent,
+            revalidateDependencies: async () => {
+              dependencyChecks++;
+              if(dependencyChecks>1&&!await validateWebview())return false;
+              // Check the actual saved files *after* the asynchronous webview
+              // receipt: a saved dependency may change during that round-trip
+              // without a graph-publication or document-version change.
+              const host = activeVscodeMultiDocumentHost();
+              return expectedGraph ? Boolean(await host?.isCanvasGraphCommitAuthorityCurrent(document,expectedGraph))
+                : !await host?.isCanvasEvaluationOnlyFor?.(document);
+            },
+            openPaths: () => vscode.workspace.textDocuments.filter(doc=>doc.uri.scheme==="file"&&!doc.isClosed).map(doc=>doc.uri.fsPath),
+            chooseDestination: async suggestedPath => vscode.window.showSaveDialog({
+              defaultUri: vscode.Uri.file(suggestedPath), filters: { "NUI": ["nui"] },
+              saveLabel: canvasPresentationTextFor("canvas.snapshotSaveLabel", extensionDisplayLanguage())
+            }),
+            openSource: async path => {
+              const saved = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+              await vscode.window.showTextDocument(saved, {preview:false});
+            }
+          });
+          if (result.status === "stale") notice("canvas.snapshotSaveStale");
+          else if (result.status === "destination-unavailable") notice("canvas.snapshotDestinationUnavailable");
+          else if (result.status === "write-failed") notice("canvas.snapshotSaveFailed");
+          else if (result.status === "saved-source-open-failed") notice("canvas.snapshotSourceOpenFailed");
         }
-      } satisfies ExtensionToVscodeMessage);
+      };
+      pendingSnapshotSaves.set(session,pending);
+      pending.planTimeout=setTimeout(()=>finishUnplannedSnapshotSave(session,requestId),5000);
+      const command = {
+        type: "canvasCommand", commandId,
+        hostDocumentUri: session.hostDocumentUri,
+        snapshotSaveRequestId: requestId,
+        snapshotSelection: {
+          incarnationId, generation: selected.generation,
+          compiledDocumentRevision: observation.compiledDocumentRevision,
+          evaluationRequestRevision: observation.evaluationRequestRevision
+        }
+      } satisfies ExtensionToVscodeMessage;
+      try {
+        void Promise.resolve(session.panel.webview.postMessage(command)).then(delivered=>{
+          if(delivered === false)finishUnplannedSnapshotSave(session,requestId);
+        },()=>finishUnplannedSnapshotSave(session,requestId));
+      } catch {
+        finishUnplannedSnapshotSave(session,requestId);
+      }
       return;
     }
     void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);
@@ -7251,11 +7460,6 @@ export const activate = (
   const duplicateAsSnapshotFromCanvasMenu = (context?: unknown): void => {
     const session=canvasSnapshotMenuSessionFor(context);
     if(!session)return;
-    // Existing handoff requires an active Canvas and owns its exact tab checks.
-    // Never refocus Source from an inactive context or fall back to another Canvas.
-    const position = sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document);
-    if (!position && (!session.panel.active || canvasSessionForCommand() !== session)) return;
-    if (position && vscode.workspace.fs.isWritableFileSystem?.(session.document.uri.scheme) === false) return;
     executeCanvasCommandForSession(session, "duplicateAsSnapshot");
   };
 

@@ -601,6 +601,7 @@ fn joined_path_consumes_its_compiler_selected_drawable_stage_snapshot() {
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
         schedule_journal: None,
         pre_mutation_geometry: HashMap::new(),
+        consumed_geometry_inputs: HashMap::new(),
         geometry_mutation_executions: Vec::new(),
         condition_evaluation_traces: Vec::new(),
         instance_base_geometry: HashMap::new(),

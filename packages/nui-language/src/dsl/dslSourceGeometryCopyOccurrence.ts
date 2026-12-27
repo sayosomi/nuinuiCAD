@@ -26,6 +26,33 @@ const literalRangeBound=(ast:ScalarExpressionAst|null|undefined):number|null=>
   ast?.kind==="numberLiteral"?ast.value:
   ast?.kind==="unary"&&ast.operator==="-"&&ast.operand.kind==="numberLiteral"?-ast.operand.value:null;
 
+/** A source-only upper bound for authoring on an incomplete document.
+ * Reuses the canonical literal range scheduler, without requiring the
+ * evaluated map used by the stronger Copy write proof. An unknown
+ * controller cannot be used to reject an otherwise typed reference. */
+export const authoredLiteralOccurrenceUpperBound=(compiled:CompiledDslDocument,index:number):number|null=>{
+  let count=1,hasLoop=false;const seen=new Set<number>();
+  for(let parent=compiled.statements[index]?.enclosing?.statementIndex;parent!==undefined;parent=compiled.statements[parent]?.enclosing?.statementIndex){
+    if(seen.has(parent))return null;seen.add(parent);
+    const row=compiled.statements[parent];
+    if(row?.kind!=="element"||row.type!=="forGroup")continue;
+    hasLoop=true;
+    if(row.forSource!==undefined)return null;
+    const bounds=(["min","max","step"] as const).map(key=>{
+      const matches=row.attrs.filter(attr=>attr.key===key);
+      if(matches.length!==1)return null;
+      const expr=matches[0]!.value,parsed=parseScalarExpression(expr,{start:0,end:expr.length});
+      return parsed.diagnostics.length?null:literalRangeBound(parsed.ast);
+    });
+    if(bounds.some(value=>value===null))return null;
+    const [min,max,step]=bounds as [number,number,number],schedule=ascendingRangeValues(min,max,step);
+    if(!("values" in schedule))return 0;
+    count*=schedule.values.length;
+    if(!Number.isSafeInteger(count))return null;
+  }
+  return hasLoop?count:null;
+};
+
 /** Read only compiler-resolved immutable literal/alias declarations. This
  * is a proof of a static value, not a second scalar expression evaluator. */
 const staticRootValue=(compiled:CompiledDslDocument,initial:TypedScalarExpression|undefined):number|boolean|null=>{

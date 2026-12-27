@@ -900,7 +900,7 @@ describe("queryDslCompletion", () => {
     ]);
   });
 
-  it("separates plain text property completion from the string/number-only template hole", () => {
+  it("separates plain text property completion from the renderable scalar template hole", () => {
     const head = ['nui 1', 'const greeting: string = "hi"', 'const count: number = 1', 'const flag: boolean = true',
       'const side: choice(left, right) = @left'].join("\n");
     const plain = head + "\ntext T = label(text: gr, anchor: none, size: 3)";
@@ -913,7 +913,7 @@ describe("queryDslCompletion", () => {
     const hole = head + '\ntext T = label(text: "${", anchor: none, size: 3)';
     const holeResult = exactQuery(hole, '"${');
     expect(holeResult?.category).toBe("templateHole");
-    expect(holeResult?.candidates.filter(candidate => candidate.kind === "binding").map(candidate => candidate.label)).toEqual(["greeting", "count"]);
+    expect(holeResult?.candidates.filter(candidate => candidate.kind === "binding").map(candidate => candidate.label)).toEqual(["greeting", "count", "flag"]);
     const cursor = hole.indexOf('"${') + 3;
     expect(holeResult?.replacementRange).toEqual({ from: cursor, to: cursor });
   });
@@ -1128,7 +1128,7 @@ describe("queryDslCompletion", () => {
     expect(result?.category).toBe("templateHole");
     expect(result?.candidates.map((candidate) => candidate.label)).toEqual(expect.arrayContaining(["width", "local"]));
     expect(result?.candidates.map((candidate) => candidate.label)).not.toContain("outer");
-    expect(result?.replacementRange).toEqual({ from: position, to: position });
+    expect(result?.replacementRange).toEqual({ from: position, to: position + "width".length });
 
     const partialPosition = source.indexOf("${loc}") + "${loc".length;
     const partial = exactQuery(source, "${loc}", "${loc".length);

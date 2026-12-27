@@ -78,24 +78,30 @@ export const canvasPresentationTranslationCatalog = {
     ja: "nuinuiCAD: 非公開のModule内図形は参照をコピーできません。"
   },
   "canvas.snapshotSelectionRequired": {
-    en: "nuinuiCAD: Select only editable Canvas geometry, then run Duplicate as Snapshot again.",
-    ja: "nuinuiCAD: Canvas で編集できる図形だけを選び直してから、スナップショットとして複製を再実行してください。"
+    en: "nuinuiCAD: Select only editable Canvas geometry, then run Save Snapshot to New File again.",
+    ja: "nuinuiCAD: Canvas で編集できる図形だけを選び直してから、スナップショットの新規保存を再実行してください。"
   },
   "canvas.noActiveCanvas": {
     en: "nuinuiCAD: No active Canvas is available. Open Canvas and try again.",
     ja: "nuinuiCAD: アクティブな Canvas がありません。Canvas を開いてから再試行してください。"
   },
-  "canvas.snapshotHandoffReady": {
-    en: "Switched to the target Source editor. Set the insertion position, then run Duplicate as Snapshot again in Canvas.",
-    ja: "対象のSourceエディターに切り替えました。挿入位置を指定し、Canvasで再度「スナップショットとして複製」を実行してください。"
+  "canvas.snapshotSaveLabel": {
+    en: "Save Snapshot to New File", ja: "スナップショットを新規ファイルに保存"
   },
-  "canvas.snapshotHandoffNoSource": {
-    en: "The target Source has no open tab in another editor group. Open it manually and set the insertion position.",
-    ja: "対象のSourceが別のエディターグループで開かれていません。対象のSourceを手動で開き、挿入位置を指定してください。"
+  "canvas.snapshotSaveStale": {
+    en: "The Canvas selection, Source or dependencies changed. No snapshot was saved.",
+    ja: "Canvasの選択・Source・依存関係が変わったため、スナップショットは保存していません。"
   },
-  "canvas.snapshotHandoffUnavailable": {
-    en: "Could not confirm the switch to the target Source editor. Select the target Source manually and set the insertion position.",
-    ja: "対象のSourceエディターに切り替わったことを確認できませんでした。対象のSourceを手動で選択し、挿入位置を指定してください。"
+  "canvas.snapshotDestinationUnavailable": {
+    en: "Choose an unused local .nui path. Existing or open files cannot be overwritten.",
+    ja: "未使用のローカル .nui ファイル名を選んでください。既存・編集中のファイルは上書きできません。"
+  },
+  "canvas.snapshotSaveFailed": {
+    en: "Could not save the snapshot file.", ja: "スナップショットファイルを保存できませんでした。"
+  },
+  "canvas.snapshotSourceOpenFailed": {
+    en: "The snapshot was saved, but its Source editor could not be opened.",
+    ja: "スナップショットは保存しましたが、Sourceエディターを開けませんでした。"
   },
   "canvas.history.undoSource": {
     en: "Switched to the target Source editor. Use Undo again.",

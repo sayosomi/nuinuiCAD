@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, createModuleRuntimeContext, sourceOwnerForRuntimeElementId, lexicalReferencePathToDeclaration, formatDslReferencePath, type CompiledDslDocument } from "@nuinuicad/nui-language";
-import { analyzeMultiDocumentModuleSemantics, type DependencySavedSourceSnapshot } from "@nuinuicad/nui-language/workspace";
+import { analyzeMultiDocumentModuleSemantics, sourceIdentityOf, type DependencySavedSourceSnapshot } from "@nuinuicad/nui-language/workspace";
 import { useVSCodeReferencePickSession } from "../../src/vscode/useVSCodeReferencePickSession";
 import type { ExtensionToVscodeMessage, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
@@ -35,6 +35,7 @@ import { initialCadDocumentState, useCadDocumentStore } from "../../src/state/ca
 import { initialCadUiState, useCadUiStore } from "../../src/state/cadUiStore";
 
 import { complete, documentMeasurementFixture, holes, library, setupNative } from "./extensionReferencePickNativeFixture";
+import { projectVscodeModuleDiagnostics } from "./moduleMultiDocumentHost";
 
 describe("#2570 S2a registered transformCopy slot command (contract fixture)", () => {
   it.each([
@@ -355,7 +356,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
 
   it.each([false, true].flatMap(example => (["unused-module", "used-record", "required-saved-end"] as const).map(kind => ({ example, kind }))))(
-    "#2698 ordinary warning does not widen to $kind in Example=$example", async ({ example, kind }) => {
+    "#2698 proved ordinary placeholder warns regardless of dependency shape $kind in Example=$example", async ({ example, kind }) => {
       const source = ["nui 1", 'import "./lib.nui" as lib',
         ...(kind === "used-record" ? ["const Settings: lib::Config = lib::Config(size: 7)",
           "point RecordProbe = coordinate(x:Settings.size,y:0)"] : []),
@@ -376,7 +377,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           if (!current) throw Error("Expected current marker diagnostic");
           return current;
         });
-        expect(marker.severity).toBe(vscode.DiagnosticSeverity.Error);
+        expect(marker.severity).toBe(vscode.DiagnosticSeverity.Warning);
         expect([doc.offsetAt(marker.range.start), doc.offsetAt(marker.range.end)]).toEqual([proof.from, proof.to]);
         expect(await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to)).not.toBeNull();
         expect(patches).toEqual([]);
@@ -728,7 +729,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["different-scope", "A", "<?>", "unassigned-geometry-reference"],
     ["saved-start", "External.ExternalPoint", "<?>", "unassigned-geometry-reference"],
     ["depth-three", "A", "<?>", "unassigned-geometry-reference"]
-  ] as const)("#2698 file-side segment.end leaves %s unchanged", async (mode, fixed, marker, code) => {
+  ] as const)("#2698 file-side segment.end preserves real diagnostics and warns on proved slots %s", async (mode, fixed, marker, code) => {
     const example = mode === "nested-example";
     const groupDepth = mode === "depth-three" || example ? 3 : mode === "different-scope" ? 1 : 0;
     const source = ["nui 1", ...(mode === "no-saved-module" ? [] : ['import "./lib.nui" as lib']),
@@ -760,18 +761,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect([...evaluated.computedGeometry.values()].find(g=>g.name==="Rail")).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:6,y:2}});
         await undo();expect(doc.getText()).toBe(source);return;
       }
-      expect(rows.some(row => row.message.includes("is a placeholder"))).toBe(false);
       const current = rows.find(row => row.code === code);
       expect(current).toBeDefined();
-      if (code === "unassigned-geometry-reference") {
-        expect(current).toMatchObject({
-          severity: vscode.DiagnosticSeverity.Error,
-          message: "Choose a geometry reference for argument 'end'."
-        });
-        expect([doc.offsetAt(current!.range.start), doc.offsetAt(current!.range.end)]).toEqual([proof.from, proof.to]);
+      if (code === "invalid-source-reference") {
+        expect(current?.severity).toBe(vscode.DiagnosticSeverity.Error);
+        expect(rows.some(row => row.message.includes("is a placeholder"))).toBe(false);
+      } else {
+        const placeholder=rows.find(row=>row.code==="unassigned-geometry-reference");
+        expect(placeholder).toMatchObject({severity:vscode.DiagnosticSeverity.Warning,
+          message:"The geometry reference is a placeholder. Pick in Canvas or enter a reference."});
+        expect([doc.offsetAt(placeholder!.range.start),doc.offsetAt(placeholder!.range.end)]).toEqual([proof.from,proof.to]);
       }
-      if (code === "invalid-source-reference") expect(current?.severity).toBe(vscode.DiagnosticSeverity.Error);
-      if (mode === "real-reference-error") expect(current?.message).toBe("Geometry reference 'Missing' could not be resolved.");
+      if (mode === "real-reference-error") expect(current).toMatchObject({message:"Geometry reference 'Missing' could not be resolved.",severity:vscode.DiagnosticSeverity.Warning});
       expect(patches).toEqual([]);
       expect(doc.getText()).toBe(source);
     }, undefined, undefined, fileEndLibrary);
@@ -3588,10 +3589,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
 
   it.each([
-    { mode: "one used declaration", second: "", warning: true },
-    { mode: "two different used declarations", second: "instance Second = lib::Second()", warning: false },
-    { mode: "two uses of the same declaration", second: "instance Reused = lib::First()", warning: false }
-  ])("#2774 counts authored imported uses rather than files: $mode", async ({ second, warning }) => {
+    { mode: "one used declaration", second: "" },
+    { mode: "two different used declarations", second: "instance Second = lib::Second()" },
+    { mode: "two uses of the same declaration", second: "instance Reused = lib::First()" }
+  ])("#2774 preserves authored imported uses with the same proved warning: $mode", async ({ second }) => {
     const source = ["nui 1", 'import "./lib.nui" as lib', "instance Saved = lib::First()",
       ...(second ? [second] : []), "example {", "point A = coordinate(x:1,y:2)",
       "point Trial = offset(from: <?>, dx:1, dy:2)", "}"].join("\n");
@@ -3616,7 +3617,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
       const rows = (collection.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
       expect(rows).toEqual([expect.objectContaining({ code: "unassigned-geometry-reference",
-        severity: warning ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error })]);
+        severity: vscode.DiagnosticSeverity.Warning })]);
       expect([doc.offsetAt(rows[0]!.range.start), doc.offsetAt(rows[0]!.range.end)]).toEqual([proof.from, proof.to]);
       expect(patches).toEqual([]);
     }, undefined, undefined, library);
@@ -3657,11 +3658,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each([
     { kind: "malformed", expected: [["invalid-source-reference",0,"Invalid source reference '<?>x'.",132,133]], line: "point Trial = offset(from: <?>x, dx:1, dy:2)" },
     { kind: "bad scalar", expected: [["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",132,135],["numeric-binding-unresolved",0,"Numeric binding reference 'MissingScalar' could not be resolved.",140,153]], line: "point Trial = offset(from: <?>, dx:MissingScalar, dy:2)" },
-    { kind: "nonfinite", expected: [["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",132,135]], line: "point Trial = offset(from: <?>, dx:1e999, dy:2)" },
-    { kind: "real same-graph error", expected: [["undefined-geometry-reference",1,"Geometry reference 'UndefinedPoint' could not be resolved.",181,195],["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",132,135]], line: "point Trial = offset(from: <?>, dx:1, dy:2)\nline FalseLine = segment(start: UndefinedPoint, end:A)" },
-    { kind: "second hole", expected: [["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",132,135],["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'start'.",176,179]], line: "point Trial = offset(from: <?>, dx:1, dy:2)\nline Also = segment(start: <?>, end:A)" },
-    { kind: "file-side formal", expected: [["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",122,125]], line: "point Trial = offset(from: <?>, dx:1, dy:2)" }
-  ])("#2774 leaves $kind diagnostics unchanged", async ({kind, line, expected}) => {
+    { kind: "nonfinite", expected: [["unassigned-geometry-reference",1,"The geometry reference is a placeholder. Pick in Canvas or enter a reference.",132,135]], line: "point Trial = offset(from: <?>, dx:1e999, dy:2)" },
+    { kind: "real same-graph error", expected: [["undefined-geometry-reference",1,"Geometry reference 'UndefinedPoint' could not be resolved.",181,195],["unassigned-geometry-reference",1,"The geometry reference is a placeholder. Pick in Canvas or enter a reference.",132,135]], line: "point Trial = offset(from: <?>, dx:1, dy:2)\nline FalseLine = segment(start: UndefinedPoint, end:A)" },
+    { kind: "second hole", expected: [["unassigned-geometry-reference",1,"The geometry reference is a placeholder. Pick in Canvas or enter a reference.",132,135],["unassigned-geometry-reference",1,"The geometry reference is a placeholder. Pick in Canvas or enter a reference.",176,179]], line: "point Trial = offset(from: <?>, dx:1, dy:2)\nline Also = segment(start: <?>, end:A)" },
+    { kind: "file-side formal", expected: [["unassigned-geometry-reference",1,"The geometry reference is a placeholder. Pick in Canvas or enter a reference.",122,125]], line: "point Trial = offset(from: <?>, dx:1, dy:2)" }
+  ])("#2774 preserves real errors and proved marker warnings: $kind", async ({kind, line, expected}) => {
     const file = kind === "file-side formal";
     const source = ["nui 1", 'import "./lib.nui" as lib', "instance External = lib::Other()",
       ...(!file ? ["example {"] : []), "point A = coordinate(x:1,y:2)", line, ...(!file ? ["}"] : []), ""].join("\n");
@@ -7895,4 +7896,106 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+});
+
+it.each([
+  ["root segment end","root","line Rail=segment(start:A,end:<?>)",""],
+  ["root segment start","root","line Rail=segment(start:<?>,end:B)",""],
+  ["root both","root","line Rail=segment(start:<?>,end:<?>)",""],
+  ["root two owners","root","line First=segment(start:<?>,end:B)\nline Second=segment(start:A,end:<?>)",""],
+  ["root offset","root","point Trial=offset(from:<?>,dx:1,dy:2)",""],
+  ["root const","root","const Trial:point=offset(from:<?>,dx:1,dy:2)",""],
+  ["root scalar measure","root","const Trial:number=distance(A,<?>)",""],
+  ["root multi measure","root","line Track=segment(start:A,end:B)\nconst Trial:number=pathDistance(path:<?>,point1:<?>,point2:<?>)",""],
+  ["root line from","root","line Trial=from(source:<?>)",""],
+  ["root copy","root","transformCopy Work(startPoint:A,endPoint:B,parts:[Top: <?>])",""],
+  ["root mirrorMove","root","line Track=segment(start:A,end:B)\nmirrorMove Track(axis1: <?>,axis2: <?>)",""],
+  ["root extract","root","line Track=segment(start:A,end:B)\nextract Work(source: Track, parts:[First: start..<?>, Last: <?>..end])",""],
+  ["root instance","root","module Own(base:point){\npoint P=offset(from:base,dx:1,dy:1)\n}\ninstance O=Own(base:<?>)",""],
+
+  ["root bad scalar","root","point Trial=coordinate(x:<?>,y:2)",""],
+  ["root malformed","root","line Rail=segment(start:<?>x,end:B)",""],
+  ["root coexisting error","root","line Rail=segment(start:<?>,end:Missing)",""],
+  ["root unused import","root","line Rail=segment(start:<?>,end:B)","unused"],
+  ["root used import","root","line Rail=segment(start:<?>,end:B)","used"],
+  ["example end","example","line Rail=segment(start:A,end:<?>)",""],
+  ["example both","example","line Rail=segment(start:<?>,end:<?>)",""],
+  ["example offset","example","point Trial=offset(from:<?>,dx:1,dy:2)",""],
+  ["example const","example","const Trial:point=offset(from:<?>,dx:1,dy:2)",""],
+  ["module start","module","line Rail=segment(start:<?>,end:B)",""],
+  ["module end","module","line Rail=segment(start:A,end:<?>)","used"],
+  ["module offset","module","point Trial=offset(from:<?>,dx:1,dy:2)",""],
+  ["module both","module","line Rail=segment(start:<?>,end:<?>)",""],
+] as const)("#2698 common typed marker presentation: %s",async(label,scope,line,dependency)=>{
+  const common=["point A=coordinate(x:1,y:2)","point B=coordinate(x:6,y:2)",line];
+  const src=["nui 1",...(dependency?['import "./lib.nui" as lib',...(dependency==="used"?["instance External=lib::Other()"]:[])]:[]),
+    ...(scope==="root"?common:[scope==="example"?"example {":"module Probe(){",...common,"}",...(scope==="module"?["example {","instance One=Probe()","}"]:[])])].join("\n");
+  const lib="nui 1\nexport module Other(){\npoint Thing=coordinate(x:90,y:91)\nexport {Thing}\n}";
+  await setupNative(src,src.indexOf("<?>"),"<?>",async({doc,host,proof})=>{
+    const native=doc as unknown as vscode.TextDocument;
+    const col=mocks.diagnosticCollections.find(item=>item.name==="nuinuiCAD")!;
+    const rows=await vi.waitFor(()=>{
+      const r=col.entries.get(native.uri.toString()) as vscode.Diagnostic[]|undefined;
+      if(!r?.length)throw Error("no diagnostic");return r;
+    });
+    const state=host.diagnosticsStateFor(native);
+    const compiled=state.status==="current"&&state.owner==="multi-document"?state.snapshot.compiled:undefined;
+    const negative=label==="root bad scalar"||label==="root malformed";
+    const expectedRanges=[...src.matchAll(/<\?>/g)].map(match=>({from:match.index!,to:match.index!+3}));
+    if(negative){
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({code:label==="root bad scalar"?"unexpected-token":"invalid-source-reference",severity:vscode.DiagnosticSeverity.Error});
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to)).toBeNull();
+      return;
+    }
+    const slots=compiled?.graphUnassignedReferenceTargets;
+    expect([...slots?.values()??[]].flatMap(s=>s.map(slot=>slot.range))).toEqual(expectedRanges);
+    const markers=rows.filter(row=>row.code==="unassigned-geometry-reference");
+    expect(markers.map(row=>({from:doc.offsetAt(row.range.start),to:doc.offsetAt(row.range.end)}))).toEqual(expectedRanges);
+    for(const marker of markers)expect(marker).toMatchObject({severity:vscode.DiagnosticSeverity.Warning,
+      message:"The geometry reference is a placeholder. Pick in Canvas or enter a reference."});
+    expect(rows.filter(row=>row.code!=="unassigned-geometry-reference").map(row=>[row.code,row.severity])).toEqual(
+      label==="root unused import"?[["unused-import",vscode.DiagnosticSeverity.Warning]]:
+      label==="root coexisting error"?[["undefined-geometry-reference",vscode.DiagnosticSeverity.Warning]]:[]);
+    expect(compiled?.document).toBeNull();
+    expect(compiled?.unassignedReferenceDraft?.compiled.document).toBeTruthy();
+    expect(compiled?.diagnostics.filter(d=>d.code==="unassigned-geometry-reference").map(d=>[d.severity,...d.physicalSpan!.segments])).toEqual(
+      expectedRanges.map(range=>["error",range]));
+    for(const range of expectedRanges)expect(await host.unassignedReferencePickSemanticSnapshotFor(native,range.to)).not.toBeNull();
+    expect(doc.getText()).toBe(src);
+  },undefined,undefined,lib);
+},30000);
+
+it("#2698 common marker receipt rejects stale, mismatched and duplicate proofs per slot",async()=>{
+  const src=["nui 1","point A=coordinate(x:1,y:2)","point B=coordinate(x:6,y:2)",
+    "line Rail=segment(start:<?>,end:<?>)"].join("\n");
+  await setupNative(src,src.indexOf("<?>"),"<?>",async({doc,host})=>{
+    const state=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+    if(state.status!=="current"||state.owner!=="multi-document"||!state.snapshot.compiled)throw Error("missing exact editing graph");
+    const {graph,compiled}=state.snapshot;
+    const targets=compiled.graphUnassignedReferenceTargets;
+    expect(targets?.size).toBe(1);
+    const [index,slots]=[...targets!][0]!;
+    expect(slots).toHaveLength(2);
+    const [first,second]=slots;
+    const severity=(candidate:CompiledDslDocument)=>projectVscodeModuleDiagnostics({graph,compiled:candidate},true)
+      .filter(row=>row.code==="unassigned-geometry-reference").map(row=>[row.location.range.from,row.severity]);
+    expect(severity(compiled)).toEqual([[first!.range.from,"warning"],[second!.range.from,"warning"]]);
+    const badSlots=(changed:typeof slots)=>({...compiled,graphUnassignedReferenceTargets:new Map([[index,changed]])});
+    for(const firstChanged of [
+      {...first!,label:"wrong"},
+      {...first!,physicalSpan:{...first!.physicalSpan,sourceRevision:first!.physicalSpan.sourceRevision+1}},
+      {...first!,range:{from:second!.range.from,to:second!.range.to}}
+    ])expect(severity(badSlots([firstChanged,second!]))[0]).toEqual([first!.range.from,"error"]);
+    expect(severity(badSlots([first!,first!,second!]))).toEqual([[first!.range.from,"error"],[second!.range.from,"warning"]]);
+    expect(severity({...compiled,spans:{...compiled.spans,sourceMap:{...compiled.spans.sourceMap,sourceRevision:compiled.spans.sourceMap.sourceRevision+1}}})
+      .some(row=>row[1]==="warning")).toBe(false);
+    const wrong=compiled.diagnostics.map(d=>d.physicalSpan?.segments[0]?.from===first!.range.from?
+      {...d,presentation:{key:"diagnostic.unassigned-geometry-reference",parameters:{parameter:"wrong"}}}:d);
+    expect(severity({...compiled,diagnostics:wrong})).toEqual([[first!.range.from,"error"],[second!.range.from,"warning"]]);
+    const conflictingLocation=compiled.diagnostics.map(d=>d.physicalSpan?.segments[0]?.from===first!.range.from?
+      {...d,location:{source:sourceIdentityOf(graph.rootSource),range:{from:first!.range.from+1,to:first!.range.to}}}:d);
+    expect(severity({...compiled,diagnostics:conflictingLocation})).toEqual([[first!.range.from+1,"error"],[second!.range.from,"warning"]]);
+    expect(doc.getText()).toBe(src);
+  });
 });

@@ -41,3 +41,8 @@ export const angleOfPoint = (center: Point, point: Point) =>
   normalizeDegrees(radiansToDegrees(Math.atan2(point.y - center.y, point.x - center.x)));
 
 export const lineLength = (start: Point, end: Point) => Math.hypot(end.x - start.x, end.y - start.y);
+
+/** Same endpoint continuity criterion as the native joined-path construction.
+ * This is admission only: the actual coordinates and segment lengths stay
+ * untouched, including tiny rounding differences at analytic joins. */
+export const pathEndpointsConnected = (a:Point,b:Point):boolean => lineLength(a,b)<=EPSILON;

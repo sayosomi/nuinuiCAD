@@ -18,7 +18,7 @@ import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting"
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
 import { useCanvasOpenPhaseAwareRustTransport } from "./useCanvasOpenPhaseAwareRustTransport";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument, relativePathStationSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluationStateIsCurrentFor, useEvaluationEngine } from "../geometry/useEvaluationEngine";
 import {
   effectiveCompiledDocument,
@@ -724,9 +724,35 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     canvasOpenCaptureConfigRef,
     observeCurrentCanvasOpenRustRequest
   );
+  const [localNativeDragReceipt,setLocalNativeDragReceipt]=useState<{frame:{documentVersion:number;sourceRevision:number;graphRevision:null;evaluationRequestId:number};input:EvaluateDocumentInput}|null>(null);
+  const localNativeDragFrame=localNativeDragReceipt?.frame;
+  const localNativeDragSource=useRef<{documentVersion:number;hostDocumentUri:string;sourceRevision:number;incarnationId:string;
+    statementIds:readonly (readonly [number,string])[]}|null>(null);
+  const localRelativePathStationIds=useMemo(()=>{
+    if(activeMultiDocumentRuntimeSnapshot||!isLastGoodDslDocument(localEvaluationDocument))return undefined;
+    const proof=relativePathStationSourceProofFor(localEvaluationDocument);
+    const ids=localEvaluationDocument.document.elements.filter(proof).map(element=>element.id);
+    return ids.length?new Set(ids):undefined;
+  },[activeMultiDocumentRuntimeSnapshot,localEvaluationDocument]);
+  const localDragSourceIdentity=useMemo(()=>{
+  if(!authoringDraft&&!previewActive&&localRelativePathStationIds?.size&&authoritativeHostSourceSnapshot?.hostDocumentUri&&
+      authoritativeHostSourceSnapshot.documentVersion===latestHostDocumentVersion&&isLastGoodDslDocument(localEvaluationDocument)&&
+      localEvaluationDocument.spans.sourceMap.source===authoritativeHostSourceSnapshot.normalizedSource&&
+      localEvaluationDocument.statementMap.statementIdByStatementIndex){
+    return {documentVersion:authoritativeHostSourceSnapshot.documentVersion,
+      hostDocumentUri:authoritativeHostSourceSnapshot.hostDocumentUri,sourceRevision:localEvaluationDocument.spans.sourceMap.sourceRevision,
+      incarnationId:surfaceFeedbackIncarnationId,statementIds:[...localEvaluationDocument.statementMap.statementIdByStatementIndex]};
+  }
+  return null;
+  },[authoringDraft,previewActive,localRelativePathStationIds,authoritativeHostSourceSnapshot,latestHostDocumentVersion,localEvaluationDocument,surfaceFeedbackIncarnationId]);
+  useLayoutEffect(()=>{localNativeDragSource.current=localDragSourceIdentity;},[localDragSourceIdentity]);
   const localEvaluationTransport = useCallback((input: EvaluateDocumentInput) => {
+    const identity=localNativeDragSource.current;
+    if(identity)rustTransport.setCanvasLocalDragIdentityForInput(input,identity);
     const result = sourceEvaluationTransport(input);
     const requestId = rustTransport.requestIdForInput(input);
+    setLocalNativeDragReceipt(identity&&requestId!==null?{frame:{documentVersion:identity.documentVersion,sourceRevision:identity.sourceRevision,
+      graphRevision:null,evaluationRequestId:requestId},input}:null);
     const requestRevision = localEvaluationRequestRevisionRef.current;
     if (canvasOpenCaptureConfigRef.current && requestId !== null && requestRevision !== null) {
       setLocalRustRequestIdentity({ requestRevision, requestId });
@@ -1448,6 +1474,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } : {}),
       ...(operationId === undefined ? {} : { operationId }),
       ...(coordinatePointConversionRequestId === undefined ? {} : { coordinatePointConversionRequestId }),
+      ...(operationId!==undefined&&pendingCanvasFreePointCommitRef.current?.requestId===operationId
+        ?{coordinatePointCreationRequestId:operationId}:{}),
       ...(sourceBaseReference===undefined?{}:{coordinatePointConversionBaseReference:sourceBaseReference}),
       ...(sourceUpdate.kind === "model-patch" ? { splices: sourceUpdate.splices } : {})
     });
@@ -1940,6 +1968,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [canvasSelectionEligibleElementIds, compiledDocumentRevision, elements, sourceRevision, sourceText, tryApplyPendingCanvasSelectionRestore]);
 
   const nativeSelectionGenerationRef = useRef(0);
+  const snapshotSaveAuthorityRef = useRef<{ requestId: number; current: () => boolean } | null>(null);
   // This snapshot is only a read-only F12 receipt. It never upgrades the draft
   // to a Source-editing or general authoritative-document snapshot.
   const draftDefinitionFrameFor = useCallback((version: number, whilePicking = false) => {
@@ -2464,12 +2493,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       completePendingCanvasSourceCommit();
     };
 
-    const runCanvasDuplicateAsSnapshot = (
-      message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
+    const prepareCanvasDuplicateAsSnapshot = (
+      message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>,
+      onPlanSent: () => void
     ) => {
       if (message.commandId !== "duplicateAsSnapshot") return;
+      snapshotSaveAuthorityRef.current=null;
       const invocation = message.snapshotSelection;
-      let operationSelectionGeneration = invocation?.generation;
+      const operationSelectionGeneration = invocation?.generation;
       const currentSnapshotSelection = () => invocation?.incarnationId === surfaceFeedbackIncarnationId &&
         nativeSelectionGenerationRef.current === operationSelectionGeneration &&
         evaluationStateRef.current.evaluationRequestRevision === invocation.evaluationRequestRevision &&
@@ -2485,12 +2516,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         return;
       }
       const expectedDocumentVersion = latestHostDocumentVersionRef.current;
-      const sourceCursor = message.sourcePosition;
       const hostUri = lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
-      if (!sourceCursor || sourceCursor.documentVersion !== expectedDocumentVersion ||
-          !hostUri || message.hostDocumentUri !== hostUri) {
+      if (!Number.isSafeInteger(message.snapshotSaveRequestId) || !hostUri || message.hostDocumentUri !== hostUri || expectedDocumentVersion === null) {
         useCadUiStore.getState().setCommandErrorMessage(
-          "現在のSourceで挿入位置を指定してから、スナップショットとして複製してください。"
+          "現在のCanvasとSourceを確認できないため、スナップショット保存を中止しました。"
         );
         return;
       }
@@ -2531,17 +2560,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const initialEvaluationRevision = graphBacked
         ? runtimePresentation?.graphRevision
         : initialCompiledDocumentRevision;
-      const canvas = drawingCanvasRef.current;
-      const menuToken = invocation.overlapMenuToken;
-      if (menuToken === undefined) {
-        if (canvas?.hasProvisionalOverlap?.()) return;
-      } else {
-        // A fresh invocation may cancel only its own provisional menu and use
-        // the committed selection restored by that synchronous transaction.
-        if (!canvas?.hasProvisionalOverlap?.(menuToken) ||
-            !canvas.cancelProvisionalOverlap?.(menuToken)) return;
-        operationSelectionGeneration = nativeSelectionGenerationRef.current;
-      }
+      if (drawingCanvasRef.current?.hasProvisionalOverlap?.()) return;
       const initialSelectionState = useCadUiStore.getState();
       if (!currentSnapshotSelection()) return;
       const selectedElementIds = graphBacked
@@ -2628,12 +2647,29 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           current.compiled.statementMap.sourceRevision === initialSourceRevision &&
           evaluationStateIsCurrentFor(evaluationStateRef.current, initialCompiledDocumentRevision));
       };
-      const result = dispatchCommand("duplicateAsSnapshot", {
+      dispatchCommand("duplicateAsSnapshot", {
         evaluation: capturedEvaluation,
         baseEvaluation: capturedEvaluation,
         evaluationIsCurrent: authorityIsCurrent(),
         duplicateSnapshotSelectedElementIds: selectedElementIds,
-        duplicateSnapshotSourceCursor: sourceCursor,
+        duplicateSnapshotOwnerCaptions: runtimePresentation?.identityOwnerCaptions,
+        duplicateSnapshotSaveSource: sourceText => {
+          snapshotSaveAuthorityRef.current = { requestId: message.snapshotSaveRequestId,
+            current: () => currentSnapshotSelection() && authorityIsCurrent() &&
+              !drawingCanvasRef.current?.hasProvisionalOverlap?.() };
+          // Publish the exact current selection receipt before the plan.
+          publishCanvasObservation(expectedDocumentVersion);
+          api.postMessage({
+            type: "canvasSnapshotSavePlan", requestId: message.snapshotSaveRequestId,
+            documentVersion: expectedDocumentVersion, hostDocumentUri: hostUri,
+            incarnationId: invocation.incarnationId,
+            selectionGeneration: nativeSelectionGenerationRef.current, selectedElementIds,
+            compiledDocumentRevision: invocation.compiledDocumentRevision,
+            evaluationRequestRevision: invocation.evaluationRequestRevision,
+            ...(graphAuthority ? { graphAuthority } : {}), sourceText
+          });
+          onPlanSent();
+        },
         duplicateSnapshotGraphBacked: graphBacked,
         duplicateSnapshotCompiledDocument: graphBacked ? graphCompiled : undefined,
         duplicateSnapshotSourceText: graphBacked ? initialSourceText : undefined,
@@ -2651,11 +2687,24 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
         canvasHistory: requestCanvasHistory
       });
-      if (result && typeof result === "object" && "status" in result && result.status === "applied") {
-        // canvasCommand dispatch alone does not synchronize a successful text mutation.
-        postCanvasCommit(undefined, undefined, undefined, graphAuthority
-          ? { rootDocumentId: graphAuthority.rootDocumentId, graphRevision: graphAuthority.graphRevision }
-          : undefined);
+    };
+
+    const runCanvasDuplicateAsSnapshot = (
+      message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
+    ) => {
+      if (message.commandId !== "duplicateAsSnapshot") return;
+      let planSent = false;
+      const previousError = useCadUiStore.getState().commandErrorEvent;
+      try {
+        prepareCanvasDuplicateAsSnapshot(message, () => { planSent = true; });
+      } finally {
+        if (!planSent && Number.isSafeInteger(message.snapshotSaveRequestId)) {
+          const event = useCadUiStore.getState().commandErrorEvent;
+          const explanation = event !== previousError ? event?.message : undefined;
+          if (explanation) useCadUiStore.getState().setCommandErrorMessage(explanation,{alreadyReportedByHost:true});
+          api.postMessage({type:"canvasSnapshotSaveRejected",requestId:message.snapshotSaveRequestId,
+            incarnationId:surfaceFeedbackIncarnationId, ...(explanation ? {explanation} : {})});
+        }
       }
     };
 
@@ -2708,7 +2757,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             requestedSourcePosition.line,
             requestedSourcePosition.character
           )
-        : current.state.sourceText.length;
+        : null;
       if (sourceInsertionOffset === null) {
         reject(sourceCreationInsertionUnsafeError);
         return;
@@ -2933,6 +2982,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         drawingCanvasRef.current?.receiveLockedBezierStartLength?.(message);
         return;
       }
+      if (message.type === "canvasSnapshotSaveFinished") {
+        if(snapshotSaveAuthorityRef.current?.requestId===message.requestId)snapshotSaveAuthorityRef.current=null;
+        return;
+      }
+      if (message.type === "canvasSnapshotSaveValidate") {
+        const held = snapshotSaveAuthorityRef.current;
+        const current = held?.requestId === message.requestId && held.current();
+        if(current && latestHostDocumentVersionRef.current !== null) publishCanvasObservation(latestHostDocumentVersionRef.current);
+        api.postMessage({type:"canvasSnapshotSaveValidated",requestId:message.requestId,validationId:message.validationId,current:Boolean(current)});
+        if(held?.requestId===message.requestId)snapshotSaveAuthorityRef.current=null;
+        return;
+      }
       if (message.type === "canvasOperationRefusalCheck") {
         const carriesDefinitionSelection = message.reason === "no-definition-selection" ||
           message.reason === "multi-definition-selection";
@@ -3054,6 +3115,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           if (current && message.generation === current.generation) return current;
           return { documentVersion: message.documentVersion, generation: message.generation };
         });
+        return;
+      } else if (message.type === "canvasCoordinatePointCreationAbort") {
+        if(coordinatePointCreationModeRunRef.current?.modeRunId===message.modeRunId)finishCoordinatePointCreation();
         return;
       } else if (message.type === "canvasCoordinatePointCreationStart") {
         startCoordinatePointCreation(message.requestId, message.documentVersion, message.hostDocumentUri);
@@ -3213,7 +3277,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "canvasGridConfiguration") {
         setCanvasGridSettings(normalizeCanvasGridSettings(message.settings));
       } else if (message.type === "canvasCommand") {
-        if (!canvasModalCanvasCommandAllowed(message.commandId, canvasModalMode())) return;
+        if (!canvasModalCanvasCommandAllowed(message.commandId, canvasModalMode())) {
+          if (message.commandId === "duplicateAsSnapshot" && Number.isSafeInteger(message.snapshotSaveRequestId))
+            api.postMessage({type:"canvasSnapshotSaveRejected", requestId:message.snapshotSaveRequestId,
+              incarnationId:surfaceFeedbackIncarnationId});
+          return;
+        }
         if (message.commandId === "duplicateAsSnapshot") {
           runCanvasDuplicateAsSnapshot(message);
           return;
@@ -4177,7 +4246,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, finishCoordinatePointCreation, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish
@@ -4487,6 +4556,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         publishGeneratedSelection={benchmarkConfig ? undefined : publishGeneratedSelection}
         generatedLocalGraphIdentityOnly={multiDocumentGraphPublication?.status === "current" &&
           multiDocumentGraphPublication.canvasRuntime?.identityOnly === true}
+        localNativeDragFrame={!activeMultiDocumentRuntimeSnapshot&&localDragSourceIdentity&&
+          localNativeDragFrame?.documentVersion===localDragSourceIdentity.documentVersion&&
+          localNativeDragFrame.sourceRevision===localDragSourceIdentity.sourceRevision&&
+          evaluationStateIsCurrentFor(evaluationState,localEvaluationRevision)?localNativeDragFrame:null}
+        localRelativePathStationIds={localDragSourceIdentity?localRelativePathStationIds:undefined}
+        nativeDragInput={activeMultiDocumentRuntimeSnapshot?.preparedRustEvaluation.input??localNativeDragReceipt?.input}
         canvasReferenceCopyEvaluationRequestId={activeMultiDocumentRuntimeSnapshot &&
           evaluationStateIsCurrentFor(evaluationState, activeMultiDocumentRuntimeSnapshot.graphRevision)
           ? rustTransport.requestIdForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)
