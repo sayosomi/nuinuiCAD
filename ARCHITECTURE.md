@@ -1093,7 +1093,9 @@ Built-in menu/Palette/programmatic save/history commands remain VS Code-owned
 and are used after settlement; pending edits still fail closed on a changed
 source version. Hidden WorkspaceEdit verifies local write permissions and
 configured readonly patterns before dispatch; unsupported configured glob
-forms are conservatively refused.
+forms are conservatively refused. The session-only editor read-only override
+is not observable through stable VS Code APIs and is outside the hidden edit
+guarantee; visible Source edits still use native TextEditor enforcement.
 Output Preview retains its separate WebviewPanel lifecycle.
 
 ## Headless MCP

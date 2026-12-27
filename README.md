@@ -63,6 +63,10 @@ edit is still settling, wait for its completion before retrying a rejected
 save or history shortcut. Use native menu or Command Palette save/history
 commands only after the edit has settled; those built-in commands cannot be
 intercepted safely by a custom text editor.
+When Source is closed, Canvas respects filesystem permissions and configured
+read-only patterns. VS Code’s temporary, session-only read-only toggle is not
+observable through the stable extension API; it is not a Canvas-only edit
+restriction. Keep Source visible to use native editor read-only enforcement.
 
 ### Create coordinate points from Canvas
 
