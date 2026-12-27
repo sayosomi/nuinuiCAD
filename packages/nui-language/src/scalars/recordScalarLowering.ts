@@ -531,7 +531,7 @@ const recordControlFlowShellsFor = (
 };
 
 export const scalarRecordFieldPaths = (
-    analysis: RecordSemanticAnalysis,
+    analysis: RecordSemanticAnalysis | null | undefined,
     definition: RecordDefinitionSemantic,
     prefix: readonly RecordFieldIdentity[] = []
   ): { field: Extract<typeof definition.fields[number], { type: unknown }>; path: readonly RecordFieldIdentity[]; type: ScalarExpressionType }[] => readableRecordFields(definition).flatMap((field) => {
@@ -540,7 +540,7 @@ export const scalarRecordFieldPaths = (
     if (scalar) return [{ field, path, type: scalar }];
     const recordType = dslRequiredValueTypeOf(field.type);
     if (!isDslRecordValueType(recordType)) return [];
-    const nested = analysis.definitionsByStatementId.get(recordType.identity ?? "");
+    const nested = analysis?.definitionsByStatementId.get(recordType.identity ?? "");
     return nested ? scalarRecordFieldPaths(analysis, nested, path).map(entry => ({ ...entry,
       type: isDslOptionalValueType(field.type) && entry.type.kind !== "optional"
         ? { kind: "optional" as const, valueType: entry.type } : entry.type

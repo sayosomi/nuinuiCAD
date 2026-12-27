@@ -681,21 +681,10 @@ const recordFieldDeclarationVersionForBinding=(bindingId:BindingId):string|undef
 };
 
 const scalarFieldPathsFor = (
-  recordDefinition: import("../dsl/recordSemanticAnalysis").RecordDefinitionSemantic,
+  definition: RecordDefinitionSemantic,
   prefix: readonly RecordFieldIdentity[] = [],
-  recordAnalysis?: import("../dsl/recordSemanticAnalysis").RecordSemanticAnalysis | null
-): readonly { field: RecordFieldIdentity; path: readonly RecordFieldIdentity[]; type: import("./types").ScalarExpressionType }[] => readableRecordFields(recordDefinition).flatMap((field) => {
-  const path = [...prefix, field.identity];
-  const scalar = scalarExpressionTypeOfDslValueType(field.type);
-  if (scalar) return [{ field: field.identity, path, type: scalar }];
-  const recordType = dslRequiredValueTypeOf(field.type);
-  if (!isDslRecordValueType(recordType)) return [];
-  const nested = recordAnalysis?.definitionsByStatementId.get(recordType.identity ?? "");
-  return nested ? scalarFieldPathsFor(nested, path, recordAnalysis).map(entry => ({ ...entry,
-    type: isDslOptionalValueType(field.type) && entry.type.kind !== "optional"
-      ? { kind: "optional" as const, valueType: entry.type } : entry.type
-  })) : [];
-});
+  analysis?: RecordSemanticAnalysis | null
+) => scalarRecordFieldPaths(analysis, definition, prefix).map(({field,path,type}) => ({field:field.identity,path,type}));
 
 type SemanticRecordInstanceContext = {
   path: readonly string[];
@@ -7729,7 +7718,8 @@ export const compileModuleScalarRuntime = ({
         );
       } else if (recordValue.valueExpression) {
         for (const field of recordValue.fieldExpressions) {
-          const info = context.recordValues.get(recordValue.value.statementId)?.get(field.field.fieldIndex);
+          const fieldPath = field.fieldPath ?? [field.field];
+          const info = context.recordValueFieldBindingsByPath.get(recordValue.value.statementId)?.get(recordFieldPathKey(fieldPath));
           if (info?.id && field.expression) lowerForContext(field.expression, context, info.id);
         }
       }
