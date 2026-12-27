@@ -139,6 +139,27 @@ fn selected_index<'a>(mut node: &'a Node, address: &Address) -> Option<&'a Node>
     let mut steps = path.iter().map(String::as_str);
     while let Some(step) = steps.next() {
         node = match (step, node) {
+            (
+                "occurrenceIndex",
+                Node::GeometryProperty {
+                    for_group_index: Some(index),
+                    ..
+                },
+            ) => index,
+            ("geometryArgIndex", Node::Call { args, .. }) => {
+                let arg = args.get(canonical_ordinal(steps.next()?)?)?;
+                match arg {
+                    TypedBuiltinArgument::GeometryReference {
+                        target: Some(target),
+                        ..
+                    }
+                    | TypedBuiltinArgument::GeometryEndpoint {
+                        target: Some(target),
+                        ..
+                    } => target.for_group_index.as_deref()?,
+                    _ => return None,
+                }
+            }
             ("left", Node::Binary { left, .. }) => left,
             ("right", Node::Binary { right, .. }) => right,
             ("operand", Node::Unary { operand, .. }) => operand,

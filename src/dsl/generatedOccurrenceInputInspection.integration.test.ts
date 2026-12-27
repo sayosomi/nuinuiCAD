@@ -343,3 +343,92 @@ it.each(["if(false){L[0]#length}else{L[2]#length}","L[0]#length/0"])("an inactiv
     expect(parseGeneratedOccurrenceInputInspectionResult(actual.generatedOccurrenceInputInspectionResult)?.status).toBe("unavailable");
   }finally{native.dispose();}
 });
+
+it.each(["coordinate","const"] as const)("nested generated reference inside a generated ordinal: %s",async carrier=>{
+  const source=["nui 1","for n in range(min:0,max:2,step:1){",
+    "line L=segment(start:(n*10,0),end:(n*10,10+n*5))",
+    "line Q=segment(start:(n*10,0),end:(n*10,1+n))","}",
+    ...(carrier==="coordinate"?["point P=coordinate(x:L[Q[0]#length]#length,y:0)"]:
+      ["const Len:number=L[Q[0]#length]#length","point P=coordinate(x:Len,y:0)"])].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`nested-ordinal:${i}`])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input);
+    expect(ordinary.errors).toEqual([]);
+    for(const [token,ordinal] of [["L[Q",1],["Q[0]",0]] as const){
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(token)+1});
+      if(query.status!=="resolved")throw Error("Missing authored occurrence");
+      const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+      expect(proof?.addresses[0]?.parameterKey,token).toBe(JSON.stringify(ordinal===1?["property"]:["occurrenceIndex","property"]));
+      const selected=proof&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+      if(!selected)throw Error("Missing exact nested carrier");
+      const actual=await native.evaluateInput(selected);
+      const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+      expect(sameOutput).toEqual(ordinary);
+      const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+      expect(result?.status).toBe("complete");
+      expect(result?.rows.map(row=>row.status==="resolved"?row.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual([ordinal]);
+      const row=result?.rows[0];
+      const declaration=compiled.statements.findIndex(st=>st.kind==="element"&&st.name===(ordinal===1?"L":"Q"));
+      expect(row?.status==="resolved"&&actual.forGroupGeneratedRows?.find(g=>g.generatedElementId===row.generatedElementId)?.templateElementId)
+        .toBe(compiled.statementMap.elementIdByStatementIndex.get(declaration));
+    }
+  }finally{native.dispose();}
+});
+
+it("nested builtin index retains all exact generated operand paths",async()=>{
+  const source=["nui 1","for n in range(min:0,max:2,step:1){",
+    "line L=segment(start:(n*10,0),end:(n*10,10+n*5))","point P=coordinate(x:n,y:0)","}",
+    "point Read=coordinate(x:L[distance(P[0],P[1])]#length,y:0)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`nested-builtin:${i}`])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input);expect(ordinary.errors).toEqual([]);
+    for(const [token,steps,ordinal] of [["L[distance",["property"],1],["P[0]",["occurrenceIndex","geometryArg","0"],0],["P[1]",["occurrenceIndex","geometryArg","1"],1]] as const){
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(token)+1});
+      const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
+      expect(proof?.addresses[0]?.parameterKey,token).toBe(JSON.stringify(steps));
+      const selected=proof&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+      if(!selected)throw Error("Missing exact nested builtin carrier");
+      const actual=await native.evaluateInput(selected);
+      const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+      expect(sameOutput).toEqual(ordinary);
+      const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+      expect(result?.status).toBe("complete");
+      expect(result?.rows.map(row=>row.status==="resolved"?row.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual([ordinal]);
+    }
+  }finally{native.dispose();}
+});
+
+it("nested index keeps exact per-Module instances despite same-named root binding",async()=>{
+  const source=["nui 1","const I:number=2","module M(I:number){","for n in range(min:0,max:2,step:1){",
+    "line L=segment(start:(n*10,0),end:(n*10,10+n*5))","line Q=segment(start:(n*10,0),end:(n*10,1+n))","}",
+    "point P=coordinate(x:L[Q[I]#length]#length,y:0)","}","instance A=M(I:0)","instance B=M(I:1)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`nested-module:${i}`])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input);expect(ordinary.errors).toEqual([]);
+    for(const [token,expected] of [["L[Q",[1,2]],["Q[I]",[0,1]]] as const){
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(token)+1});
+      const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
+      expect(proof?.addresses).toHaveLength(2);
+      const selected=proof&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+      if(!selected)throw Error("Missing exact per-Module nested index proof");
+      const actual=await native.evaluateInput(selected);
+      const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+      expect(sameOutput).toEqual(ordinary);
+      const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+      expect(result?.status).toBe("complete");
+      expect(result?.rows.map(row=>row.status==="resolved"?row.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual(expected);
+    }
+  }finally{native.dispose();}
+});

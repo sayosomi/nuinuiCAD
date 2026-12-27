@@ -6,11 +6,13 @@ import { authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner } from "./
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { projectDslRevealRuntimeStatementOwner, isGeneratedRevealDeclaration } from "./dslRevealRuntimeProjection";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
-import {moduleParameterScalarBindingIdFor,moduleScalarBindingIdFor,moduleScalarDeclarationVersionIdFor} from "../scalars/moduleScalarRuntime";
+import {moduleParameterScalarBindingIdFor,moduleScalarBindingIdFor,moduleScalarDeclarationVersionIdFor,moduleIterationIdFor} from "../scalars/moduleScalarRuntime";
 import {propertyBindingOccurrenceKey} from "../scalars/propertyBindingCompiler";
 import type {CompiledNumericBinding} from "../scalars/numericBindingCompiler";
 import {bindingIdForStableStatementId} from "../scalars/bindingCatalog";
 import {sameAuthoredScalarTree} from "../scalars/authoredScalarTree";
+import {projectAuthoredIndexedGeometryProperty,projectAuthoredConstructionInput,type ScalarExpressionAst} from "../scalars/expressionAst";
+import type {ModuleScalarExpressionSemantic,ModuleDefinitionSemantic} from "./moduleSemanticTypes";
 import {inheritedCallLocalArgument,type TypedScalarExpression,type TypedBuiltinArgument} from "../scalars/typedExpressionAst";
 
 /** A selected authored direct geometry operand and its actual compiler-lowered
@@ -76,6 +78,7 @@ const scalarOccurrenceNodes=(root:TypedScalarExpression,template:string,site:Non
       if(site.target.kind==="forGroupOccurrenceProperty"&&node.forGroupOccurrenceTemplateElementId===template&&
         node.property===site.target.property&&matches(node.span,site.span)&&index&&matches(index.span,site.target.index?.ast.span)&&
         node.targetSourceOrder!==null)found.push({path:[...path,"property"],index,sourceOrder:node.targetSourceOrder});
+      if(index)visit(index,"occurrenceIndex");
     }else if(node.kind==="call"){
       for(const [ordinal,arg] of node.args.entries()){
         if(arg.kind==="scalar")visit(arg.expression,"arg",String(ordinal));
@@ -83,6 +86,7 @@ const scalarOccurrenceNodes=(root:TypedScalarExpression,template:string,site:Non
           arg.target.templateElementId===template&&arg.target.index&&matches(arg.target.index.span,site.target.index?.ast.span)){
           found.push({path:[...path,"geometryArg",String(ordinal)],index:arg.target.index,sourceOrder:arg.target.targetSourceOrder});
         }
+        if(arg.kind!=="scalar"&&arg.target?.kind==="forGroupOccurrence"&&arg.target.index)visit(arg.target.index,"geometryArgIndex",String(ordinal));
       }
     }else if(node.kind==="binary"){visit(node.left,"left");visit(node.right,"right");}
     else if(node.kind==="unary")visit(node.operand,"operand");
@@ -114,7 +118,13 @@ export const selectedScalarGeneratedIndexAtPath=(root:TypedScalarExpression,enco
         return {index:arg.target.index,template:arg.target.templateElementId,sourceOrder:arg.target.targetSourceOrder};
       return null;
     }
-    if(step==="left"&&node.kind==="binary")node=node.left;
+    if(step==="occurrenceIndex"&&node.kind==="geometryProperty")node=node.forGroupOccurrenceIndex??undefined;
+    else if(step==="geometryArgIndex"&&node.kind==="call"){
+      const ordinal=ordinalFor(path[++i]);if(ordinal===null)return null;
+      const arg:TypedBuiltinArgument|undefined=node.args[ordinal];
+      node=arg&&arg.kind!=="scalar"&&arg.target?.kind==="forGroupOccurrence"?arg.target.index??undefined:undefined;
+    }
+    else if(step==="left"&&node.kind==="binary")node=node.left;
     else if(step==="right"&&node.kind==="binary")node=node.right;
     else if(step==="operand"&&node.kind==="unary")node=node.operand;
     else if(step==="group"&&node.kind==="group"&&!node[inheritedCallLocalArgument])node=node.expression;
@@ -132,6 +142,72 @@ export const selectedScalarGeneratedIndexAtPath=(root:TypedScalarExpression,enco
     }else return null;
   }
   return null;
+};
+
+/** The index can itself read generated geometry. Reuse the typed tree proof
+ * with compiler-owned semantic receiver identities at every nested node. */
+const proveGeneratedIndexTree=(compiled:CompiledDslDocument,index:ModuleScalarExpressionSemantic,runtime:TypedScalarExpression,
+  path:readonly string[],definition:ModuleDefinitionSemantic|undefined,offset=0):boolean=>{
+  const contexts:ModuleScalarExpressionSemantic[]=[index];
+  const visited=new Set<ModuleScalarExpressionSemantic>(contexts);
+  for(let i=0;i<contexts.length;i++){
+    if(contexts.length>20_000)return false;
+    const row=contexts[i]!;
+    for(const target of [...row.geometryProperties.map(p=>p.target),...row.geometryBuiltinArguments.map(a=>a.reference.target)]){
+      const nested=target?.kind==="forGroupOccurrence"||target?.kind==="forGroupOccurrenceProperty"?target.index:null;
+      if(nested&&!visited.has(nested)){visited.add(nested);contexts.push(nested);}
+    }
+  }
+  const unique=<T,>(rows:readonly T[])=>{
+    const byKey=new Map(rows.map(row=>[JSON.stringify(row),row]));return byKey.size===1?[...byKey.values()][0]:undefined;
+  };
+  const canonicalElement=(statementId:string,statementIndex:number)=>{
+    const ids=projectDslRevealRuntimeStatementOwner(compiled,statementIndex).candidates.filter(id=>{
+      if(id===null)return false;
+      const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},id);
+      return owner?.sourceStatementId===statementId&&owner.sourceStatementIndex===statementIndex&&
+        JSON.stringify(owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[])===JSON.stringify(path);
+    });
+    return ids.length===1?ids[0]:undefined;
+  };
+  return sameAuthoredScalarTree(index.ast,runtime,(sourceRef,runtimeRef)=>{
+    const binding=unique(contexts.flatMap(row=>row.references.filter(ref=>ref.name===sourceRef.name&&sameSpan(ref.span,sourceRef.span)&&
+      sameSpan(ref.nameSpan,sourceRef.nameSpan)&&ref.resolution==="resolved").map(ref=>ref.target)));
+    const expected=binding?.kind==="parameter"&&definition&&binding.definitionStatementId===definition.statementId
+      ?moduleParameterScalarBindingIdFor(path,definition.statementId,String(binding.parameterIndex)):
+      binding?.kind==="moduleLocal"&&definition&&!binding.carryBindingId?moduleScalarBindingIdFor(path,definition.statementId,binding.statementId):
+      binding?.kind==="documentBinding"?binding.bindingId:binding?.kind==="iteration"?(definition?moduleIterationIdFor(path,binding.statementId):`binding:iteration:${binding.statementId}`):undefined;
+    return !!expected&&runtimeRef.bindingId===expected;
+  },offset,(source,node)=>{
+    if(node.kind!=="geometryProperty")return undefined;
+    const syntax=source.kind==="geometryProperty"?source:source.kind==="referenceAccess"?
+      projectAuthoredIndexedGeometryProperty(source)??projectAuthoredConstructionInput(source):null;
+    if(!syntax&&source.kind!=="referenceAccess")return null;
+    const reference=unique(contexts.flatMap(row=>row.geometryProperties.filter(ref=>sameSpan(ref.span,source.span)&&ref.resolution==="resolved")));
+    const target=reference?.target;
+    if(!target||target.kind!=="forGroupOccurrenceProperty"&&target.kind!=="sourceGeometryProperty"||
+      target.property!==node.property||syntax&&(syntax.property!==reference.property||reference.geometryName!==syntax.elementName)||
+      node.targetSourceOrder===null)return null;
+    const canonical=canonicalElement(target.statementId,target.statementIndex);
+    if(!canonical)return null;
+    if(target.kind==="sourceGeometryProperty")return node.elementId===canonical&&!node.forGroupOccurrenceIndex?[]:null;
+    if(node.forGroupOccurrenceTemplateElementId!==canonical||!node.forGroupOccurrenceIndex||!target.index||
+       !syntax?.occurrenceIndex||!sameSpan(syntax.occurrenceIndex.span,target.index.ast.span)||
+       (target.pointKey??null)!==(node.forGroupOccurrencePointKey??null))return null;
+    return [[target.index.ast,node.forGroupOccurrenceIndex]] satisfies [ScalarExpressionAst,TypedScalarExpression][];
+  },(source,argument)=>{
+    const selected=unique(contexts.flatMap(row=>row.geometryBuiltinArguments.filter(arg=>
+      (sameSpan(arg.span,source.span)||sameSpan(arg.reference.span,source.span))&&
+      arg.reference.resolution==="resolved")));
+    const target=selected?.reference.target,actual=argument.target;
+    if(!target||!actual||target.kind!=="forGroupOccurrence"&&target.kind!=="sourceGeometry"||
+       (selected.endpointKey??target.pointKey??null)!==(actual.pointKey??null))return null;
+    const canonical=canonicalElement(target.statementId,target.statementIndex);
+    if(!canonical)return null;
+    if(target.kind==="sourceGeometry")return (!actual.kind||actual.kind==="drawable")&&actual.statementId===canonical?[]:null;
+    if(actual.kind!=="forGroupOccurrence"||actual.templateElementId!==canonical||!actual.index||!target.index)return null;
+    return [[target.index.ast,actual.index]] satisfies [ScalarExpressionAst,TypedScalarExpression][];
+  });
 };
 
 /** First scalar checkpoint: concrete linear declarations, including each
@@ -172,17 +248,7 @@ export const proveGeneratedScalarVersionSite=(source:SourceSnapshot,compiled:Com
     const found=scalarOccurrenceNodes(version.initializer,template,selected);
     if(found.length!==1)return null;
     const node=found[0]!;
-    if(!target.index||!sameAuthoredScalarTree(target.index.ast,node.index,(sourceRef,runtimeRef)=>{
-      const refs=target.index!.references.filter(ref=>ref.name===sourceRef.name&&sameSpan(ref.span,sourceRef.span)&&
-        sameSpan(ref.nameSpan,sourceRef.nameSpan)&&ref.resolution==="resolved");
-      const binding=refs.length===1?refs[0]?.target:undefined;
-      const expected=binding?.kind==="parameter"&&definition&&binding.definitionStatementId===definition.statementId
-        ?moduleParameterScalarBindingIdFor(path,definition.statementId,String(binding.parameterIndex)):
-        binding?.kind==="moduleLocal"&&definition&&!binding.carryBindingId
-          ?moduleScalarBindingIdFor(path,definition.statementId,binding.statementId):
-          binding?.kind==="documentBinding"?binding.bindingId:undefined;
-      return !!expected&&runtimeRef.bindingId===expected;
-    }))return null;
+    if(!target.index||!proveGeneratedIndexTree(compiled,target.index,node.index,path,definition))return null;
     addresses.push({consumerTemplateId:versionId,parameterKey:JSON.stringify(node.path),targetMemberIndex:0,targetTemplateId:template,
       scalarVersion:{bindingId,sourceOrder:version.sourceOrder},expectedScalarInitializer:version.initializer,
       expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,geometryType:target.category==="point"?"point":"line",
@@ -251,16 +317,7 @@ export const proveGeneratedNumericParameterSite=(source:SourceSnapshot,compiled:
     const found=scalarOccurrenceNodes(initializer,template,selected,offset);
     if(found.length!==1)return null;
     const node=found[0]!;
-    if(!sameAuthoredScalarTree(target.index.ast,node.index,(sourceRef,runtimeRef)=>{
-      const refs=target.index!.references.filter(ref=>ref.name===sourceRef.name&&sameSpan(ref.span,sourceRef.span)&&
-        sameSpan(ref.nameSpan,sourceRef.nameSpan)&&ref.resolution==="resolved");
-      const b=refs.length===1?refs[0]?.target:undefined;
-      const expected=b?.kind==="parameter"&&definition&&b.definitionStatementId===definition.statementId
-        ?moduleParameterScalarBindingIdFor(path,definition.statementId,String(b.parameterIndex)):
-        b?.kind==="moduleLocal"&&definition&&!b.carryBindingId?moduleScalarBindingIdFor(path,definition.statementId,b.statementId):
-        b?.kind==="documentBinding"?b.bindingId:b?.kind==="iteration"?`binding:iteration:${b.statementId}`:undefined;
-      return !!expected&&runtimeRef.bindingId===expected;
-    },offset))return null;
+    if(!proveGeneratedIndexTree(compiled,target.index,node.index,path,definition,offset))return null;
     addresses.push({consumerTemplateId:consumer,parameterKey:JSON.stringify(node.path),targetMemberIndex:0,targetTemplateId:template,
       numericParameter:key,expectedNumericBinding:binding,expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,
         geometryType:target.category==="point"?"point":"line",targetSourceOrder:node.sourceOrder,index:node.index}});

@@ -1014,7 +1014,7 @@ const declarationVersionIdFor = (kind: "parameter" | "local", context: InstanceC
 const moduleScopeIdFor = (path: readonly string[], sourceScopeId: string) =>
   `module-instance-scope:${encodeIdentityTuple([...path, sourceScopeId])}`;
 
-const moduleIterationIdFor = (path: readonly string[], sourceOwnerId: string) =>
+export const moduleIterationIdFor = (path: readonly string[], sourceOwnerId: string) =>
   `module-iteration:${encodeIdentityTuple([...path, sourceOwnerId])}`;
 
 type AuthoredGeometryBinder = {
