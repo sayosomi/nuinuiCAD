@@ -7498,21 +7498,28 @@ export const activate = (
         graphAuthority?.snapshot.graphRevision===target.graphRevision?graphAuthority.compiled:undefined;
       const queryCurrent=()=>targetCurrent()&&(graphAuthority?graphAuthority.isCurrent():sessionForDocument.runtimeEvaluationSnapshot()?.compiled===compiled);
       let generatedOccurrenceReveal:GeneratedOccurrenceRevealReceipt|undefined;
+      let generatedOccurrenceUnavailable=false;
       const generatedOccurrenceLocalQuery=target.graphRevision===null&&isDirectGeneratedOccurrenceReveal(target.target)&&
         target.target.kind==="semantic"&&compiled?.statements[target.target.semantic.sourceStatementIndex]?.kind==="element";
       if(!generatedOccurrenceLocalQuery&&isDirectGeneratedOccurrenceReveal(target.target)){
         if(!compiled||!isLastGoodDslDocument(compiled)||compiled.spans.sourceMap.sourceRevision!==target.sourceRevision){
           presentRevealInCanvasOutcome({status:"failed",reason:"source-mismatch"});return;
         }
-        const query=await resolveGeneratedOccurrenceReveal(compiled,target.target,
-          input=>requestCorrelatedNativeEvaluation(rustProcessOwner.get(),input),queryCurrent,
-          graphAuthority?()=>graphAuthority.verifySaved(queryCurrent):undefined);
-        if(!queryCurrent())return;
-        if(query.status==="unavailable"){presentRevealInCanvasOutcome({status:"failed",reason:"no-revealable-runtime-target"});return;}
+        const publication=currentCanvasGraphRuntimePublicationFor(document);
+        const prepared=publication?.canvasRuntime?.preparedRustEvaluation;
+        if(!publication||!prepared?.rustEligible||publication.graph.revision!==target.graphRevision){
+          presentRevealInCanvasOutcome({status:"failed",reason:"source-mismatch"});return;
+        }
+        const exactCurrent=()=>queryCurrent()&&currentCanvasGraphRuntimePublicationFor(document)===publication;
+        const query=await resolveGeneratedOccurrenceReveal(compiled,target.target,prepared.input,
+          input=>requestCorrelatedNativeEvaluation(rustProcessOwner.get(),input),exactCurrent,
+          graphAuthority?()=>graphAuthority.verifySaved(exactCurrent):undefined);
+        if(!exactCurrent())return;
+        if(query.status==="unavailable")generatedOccurrenceUnavailable=true;
         if(query.status==="ready")generatedOccurrenceReveal=query.receipt;
       }
       let calculationOnlyReveal:import("../../src/vscode/canvasImmutableGeometryReveal").ImmutableGeometryReveal|undefined;
-      if(!generatedOccurrenceReveal&&!generatedOccurrenceLocalQuery&&compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
+      if(!generatedOccurrenceReveal&&!generatedOccurrenceUnavailable&&!generatedOccurrenceLocalQuery&&compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
         compiled.spans.sourceMap.sourceRevision===target.sourceRevision){
         const query=await resolveCalculationOnlyReveal(compiled,target.target,
           input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,queryCurrent,
@@ -7539,6 +7546,7 @@ export const activate = (
         normalizedSourceOffset: target.normalizedSourceOffset,
         ...(calculationOnlyReveal?{calculationOnlyReveal}:{}),
         ...(generatedOccurrenceReveal?{generatedOccurrenceReveal}:{}),
+        ...(generatedOccurrenceUnavailable?{generatedOccurrenceUnavailable:true as const}:{}),
         ...(generatedOccurrenceLocalQuery?{generatedOccurrenceLocalQuery:true as const}:{})
       };
       session.pendingCanvasNavigation = {

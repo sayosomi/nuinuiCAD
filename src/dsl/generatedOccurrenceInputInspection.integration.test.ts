@@ -58,7 +58,7 @@ it.each(["root","module","generated-consumer"] as const)("captures the actual na
       let current=true,release!:()=>void,started!:()=>void;
       const hold=new Promise<void>(resolve=>{release=resolve;});
       const requestStarted=new Promise<void>(resolve=>{started=resolve;});
-      const pending=resolveNativeReveal(compiled,query.target,async input=>{
+      const pending=resolveNativeReveal(compiled,query.target,prepared.input,async input=>{
         started();
         const payload=await native.evaluateInput(input);
         await hold;

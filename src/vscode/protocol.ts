@@ -314,6 +314,7 @@ export type VscodeCanvasNavigationRequest =
       normalizedSourceOffset: number;
       calculationOnlyReveal?: ImmutableGeometryReveal;
       generatedOccurrenceReveal?: GeneratedOccurrenceRevealReceipt;
+      generatedOccurrenceUnavailable?: true;
       generatedOccurrenceLocalQuery?: true;
       sourceTarget?: never;
       sourceRevision?: never;
@@ -326,6 +327,7 @@ export type VscodeCanvasNavigationRequest =
       normalizedSourceOffset: number;
       calculationOnlyReveal?: ImmutableGeometryReveal;
       generatedOccurrenceReveal?: GeneratedOccurrenceRevealReceipt;
+      generatedOccurrenceUnavailable?: true;
       sourceTarget: DslCanvasRevealSourceTarget;
       sourceRevision: number;
       graphRevision: number;

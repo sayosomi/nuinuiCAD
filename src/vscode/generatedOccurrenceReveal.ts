@@ -4,12 +4,12 @@ import {
   type GeneratedOccurrenceInputProof
 } from "@nuinuicad/nui-language";
 import type {LastGoodDslDocument} from "@nuinuicad/nui-language/document";
-import {buildEvaluationOptions} from "../geometry/productionEvaluationContext";
-import {prepareRustEvaluation,type RustEvaluationTransport} from "../geometry/rustEvaluationRunner";
+import {type RustEvaluationTransport} from "../geometry/rustEvaluationRunner";
 import {
   parseGeneratedOccurrenceInputInspectionResult,prepareGeneratedOccurrenceInputInspection,
   type GeneratedOccurrenceInputInspectionResult
 } from "../geometry/generatedOccurrenceInputInspection";
+import type {EvaluateDocumentInput} from "../geometry/rustEvaluationInput";
 import {equalFinite} from "../geometry/runtimePublicationEquality";
 
 export type GeneratedOccurrenceRevealReceipt={
@@ -27,7 +27,7 @@ export type GeneratedOccurrenceRevealResolution={status:"ordinary"}|{status:"una
  * Canvas result remains untouched: it must independently admit the returned
  * rows against its current presentation and wire addresses. */
 export const resolveGeneratedOccurrenceReveal=async(
-  compiled:LastGoodDslDocument,target:DslCanvasRevealSourceTarget,transport:RustEvaluationTransport,
+  compiled:LastGoodDslDocument,target:DslCanvasRevealSourceTarget,input:EvaluateDocumentInput,transport:RustEvaluationTransport,
   isCurrent:()=>boolean,verifySaved?:()=>Promise<boolean>
 ):Promise<GeneratedOccurrenceRevealResolution>=>{
   if(!isDirectGeneratedOccurrenceReveal(target)||target.kind!=="semantic")return {status:"ordinary"};
@@ -38,9 +38,7 @@ export const resolveGeneratedOccurrenceReveal=async(
     const source={normalizedSource:compiled.spans.sourceMap.source,sourceRevision:compiled.spans.sourceMap.sourceRevision};
     const proof=proveGeneratedOccurrenceInputSite(source,compiled,target);
     if(!proof)return {status:"unavailable"};
-    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,
-      evaluationLimitIndex:compiled.document.evaluationLimitIndex,purpose:"canvas-authoring"}));
-    const selected=prepared.rustEligible&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+    const selected=prepareGeneratedOccurrenceInputInspection(proof,input);
     if(!selected||selected.inspectionSelector?.mode!=="generatedOccurrenceInputs")return {status:"unavailable"};
     const payload=await transport(selected);
     if(!isCurrent()||verifySaved&&!await verifySaved()||!isCurrent())return {status:"unavailable"};

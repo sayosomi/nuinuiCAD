@@ -10428,6 +10428,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     " }",
     "}",
     "line UseLocal=from(source:L[3])",
+    "line UsePoint=segment(start:P[1],end:(90,90))",
+    "for k in range(min:0,max:1,step:1) {",
+    " line UseGenerated=segment(start:P[k],end:(92,92))",
+    "}",
     ...(scenario==="nested-root"?[]:[
       `instance A=${scenario==="saved-module"?"lib::":""}Selected(N:100,I:1)`,
       `instance B=${scenario==="saved-module"?"lib::":""}Selected(N:200,I:3)`,
@@ -10567,14 +10571,45 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     if(external)expect(rootSelected.req).toMatchObject({generatedOccurrenceReveal:{native:{status:"complete"}}});
     else expect(rootSelected.req).toMatchObject({generatedOccurrenceLocalQuery:true});
     expect(selectedQueries()).toBe(1);
+    const selectedWire=inspected.mock.calls.map(([wire])=>wire).find(wire=>wire.inspectionSelector?.mode==="generatedOccurrenceInputs");
+    expect(selectedWire).toBeDefined();
+    const ordinaryWire={...selectedWire!};delete ordinaryWire.inspectionSelector;
+    expect(ordinaryWire).toEqual(input?.input);
     if(localModule){
       const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
       expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
       expect(selectedQueries()).toBe(2);
     }
+    const pointOwner=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===11&&g.start.y===30&&g.end.x===90&&g.end.y===90)![0];
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+    const ownerFallback=await probe("start:P[1]",6,[pointOwner]);
+    expect(ownerFallback.result).toMatchObject({status:"resolved",degradations:[{kind:"owner-fallback",cause:"runtime-target-unavailable"}]});
+    const generatedOwners=[10,11].map(x=>[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===x&&g.start.y===30&&g.end.x===92&&g.end.y===92)![0]);
+    const generatedFallback=await probe("start:P[k]",6,generatedOwners);
+    expect(generatedFallback.result).toMatchObject({status:"resolved",degradations:[{kind:"owner-fallback",cause:"runtime-target-unavailable"}]});
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
     expect(toHost.filter(m=>m.type==="rustEvaluationRequest"&&m.input.inspectionSelector?.mode!=="generatedOccurrenceInputs")).toHaveLength(nativeCount);
     const prior=rootSelected.req;
     expect((await probe("line Normal",6,[expectedNormal])).ids).toEqual([expectedNormal]);
+    const originalRequest=RustEvaluationProcess.prototype.requestWithWireReceipt.bind(actualNative);
+    let release!:()=>void;
+    const gate=new Promise<void>(r=>{release=r;});
+    const beforeQueries=selectedQueries(),beforeRace=toHost.length,beforeView=toView.length;
+    inspected.mockImplementationOnce(async(...args)=>{await gate;return originalRequest(...args);});
+    try{
+      editor.selection.active=doc.positionAt(source.indexOf("source:L[3]")+7);
+      await act(async()=>{commandHandlerFor("nuinuiCAD.revealInCanvas")!();});
+      await vi.waitFor(()=>expect(selectedQueries()).toBe(beforeQueries+1),{timeout:10000});
+      await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+      expect(selectionIds()).toEqual([expectedNormal]);
+    }finally{release();}
+    const raceStart=toView.slice(beforeView).find(m=>m.type==="canvasRevealStarted");
+    if(raceStart?.type!=="canvasRevealStarted")throw Error("Missing Reveal boundary");
+    await vi.waitFor(()=>expect(toHost.slice(beforeRace)).toContainEqual(expect.objectContaining({
+      type:"canvasNavigationResult",requestId:raceStart.requestId,status:"failed"
+    })),{timeout:10000});
+    expect(selectionIds()).toEqual([expectedNormal]);
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
     const changed=source.replace("end:(80,0)","end:(81,0)");
     await act(async()=>{doc.setSourceText(changed);doc.version++;doc.isDirty=true;emitDocumentChange(doc);});
     await vi.waitFor(expectCurrentFrame,{timeout:10000});
