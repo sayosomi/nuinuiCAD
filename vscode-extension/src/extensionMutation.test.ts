@@ -10408,6 +10408,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "  }",
     " }",
     " line UseInside=from(source:L[I])",
+    " const BodyLength:number=L[I]#length",
     " export { Dynamic:L[I], Fixed:L[1+1] }",
     "}"
   ];
@@ -10428,6 +10429,9 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     " }",
     "}",
     "line UseLocal=from(source:L[3])",
+    "const Measure:number=L[1]#length + L[3]#length",
+    "const MeasurePoints:number=distance(P[0],P[3])",
+    "const BranchLength:number=if(false){L[0]#length}else{L[2]#length}",
     "line UsePoint=segment(start:P[1],end:(90,90))",
     "for q in range(min:0,max:2,step:1) {",
     " line S=segment(start:(q*10,60),end:(q*10+10,60))",
@@ -10593,6 +10597,14 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     const arrayTarget=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===10&&g.start.y===60&&g.end.x===20&&g.end.y===60)![0];
     expect((await probe("S[1]",1,[arrayTarget])).result).toMatchObject({status:"resolved",degradations:[]});
     expect((await probe("points:[P[0],P[1],P[2]]",14,[pointRows[1]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[1]#length",2,[expectedRoot[1]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[3]#length",2,[expectedRoot[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("distance(P[0],P[3])",10,[pointRows[0]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("distance(P[0],P[3])",15,[pointRows[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[2]#length",2,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    const inactive=await probe("L[0]#length",2,[expectedRoot[2]!]);
+    expect(inactive.result).toMatchObject({status:"failed"});
+    if(localModule)expect((await probe("L[I]#length",2,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
     const pointOwner=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===11&&g.start.y===30&&g.end.x===90&&g.end.y===90)![0];
     await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
     const ownerFallback=await probe("start:P[1]",6,[pointOwner]);

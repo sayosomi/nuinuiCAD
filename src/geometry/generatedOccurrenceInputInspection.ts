@@ -2,7 +2,7 @@ import type { EvaluateDocumentInput } from "./rustEvaluationInput";
 import type { GeneratedOccurrenceInputProof } from "@nuinuicad/nui-language";
 
 export type GeneratedOccurrenceInputSelector = {
-  addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId">[];
+  addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId"|"scalarVersion">[];
 };
 
 /** Admit a selected inspection only against the exact already prepared
@@ -23,6 +23,18 @@ export const prepareGeneratedOccurrenceInputInspection = (
     const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
     if(seen.has(key)||!Number.isSafeInteger(address.targetMemberIndex)||address.targetMemberIndex<0)return null;
     seen.add(key);
+    if(address.scalarVersion){
+      const matches=input.bindingVersions?.versions.filter(v=>v.versionId===address.consumerTemplateId);
+      const version=matches?.[0];
+      if(matches?.length!==1||!version||version.kind!=="declare"||version.statementId!==address.consumerTemplateId||
+        version.bindingId!==address.scalarVersion.bindingId||version.sourceOrder!==address.scalarVersion.sourceOrder||
+        !record(version.control)||version.control.kind!=="linear"||!Array.isArray(version.control.ownerChain)||version.control.ownerChain.length||
+        JSON.stringify(version.initializer)!==JSON.stringify(address.expectedScalarInitializer)||
+        address.targetMemberIndex!==0)return null;
+      addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,targetMemberIndex:0,
+        targetTemplateId:address.targetTemplateId,scalarVersion:address.scalarVersion});
+      continue;
+    }
     const keys=[address.parameterKey,...address.aliasParameterKeys??[]];
     if(new Set(keys).size!==keys.length)return null;
     for(const parameterKey of keys){
@@ -67,9 +79,11 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
      !value.selector.addresses.length||value.selector.addresses.length>1000||!Array.isArray(value.rows)||value.rows.length>20_000)return undefined;
   const addressKeys=new Set<string>();
   for(const address of value.selector.addresses){
-    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId"])||
+    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId",...(address.scalarVersion===undefined?[]:["scalarVersion"])])||
        !id(address.consumerTemplateId)||!id(address.parameterKey)||!index(address.targetMemberIndex)||address.targetMemberIndex>=20_000||!id(address.targetTemplateId)||
        address.consumerTemplateId===address.targetTemplateId)return undefined;
+    if(address.scalarVersion!==undefined&&(!record(address.scalarVersion)||!exactKeys(address.scalarVersion,["bindingId","sourceOrder"])||
+       !id(address.scalarVersion.bindingId)||!index(address.scalarVersion.sourceOrder)||address.targetMemberIndex!==0))return undefined;
     const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
     if(addressKeys.has(key))return undefined;addressKeys.add(key);
   }

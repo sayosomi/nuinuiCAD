@@ -195,3 +195,30 @@ it("proves qualified generated export consumers by exact caller and public ident
   expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...runtime,
     geometryInputTargetsByRuntimeElementId:swapped}},a.target)).toBeNull();
 });
+
+it("distinguishes repeated scalar references and rejects a changed index under the same template",()=>{
+  const source=["nui 1","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10))","}","const N:number=L[1]#length + L[1]#length","point P=coordinate(x:N,y:0)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"scalar-proof:"+i])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing exact scalar document");
+  const tokens=[...source.matchAll(/L\[1\]#length/g)];
+  for(const [ordinal,match] of tokens.entries()){
+    const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:match.index!+2});
+    if(query.status!=="resolved")throw Error("Missing exact scalar site");
+    const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+    expect(proof?.addresses[0]?.parameterKey).toEqual(JSON.stringify([ordinal?"right":"left","property"]));
+    const versions=compiled.bindingVersions!,version=versions.versionsById.get(proof!.addresses[0]!.consumerTemplateId)!;
+    if(version.kind!=="declare"||version.initializer?.kind!=="binary")throw Error("Missing exact scalar carrier");
+    const side=ordinal?"right":"left";
+    const node=version.initializer[side];
+    if(node.kind!=="geometryProperty"||node.forGroupOccurrenceIndex?.kind!=="numberLiteral")throw Error("Missing index");
+    const changed={...version,initializer:{...version.initializer,[side]:{...node,forGroupOccurrenceIndex:{...node.forGroupOccurrenceIndex,value:2}}}};
+    const byId=new Map(versions.versionsById);byId.set(version.id,changed);
+    expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,bindingVersions:{...versions,versionsById:byId}},query.target)).toBeNull();
+    // Even a matching forged catalog and version map do not match the
+    // original authored scalar-index tree.
+    expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,bindingVersions:{...versions,versionsById:byId,
+      versions:versions.versions.map(v=>v.id===version.id?changed:v)}},query.target)).toBeNull();
+  }
+});

@@ -6,6 +6,10 @@ import { authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner } from "./
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { projectDslRevealRuntimeStatementOwner, isGeneratedRevealDeclaration } from "./dslRevealRuntimeProjection";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import {moduleScalarBindingIdFor,moduleScalarDeclarationVersionIdFor} from "../scalars/moduleScalarRuntime";
+import {bindingIdForStableStatementId} from "../scalars/bindingCatalog";
+import {sameAuthoredScalarTree} from "../scalars/authoredScalarTree";
+import {inheritedCallLocalArgument,type TypedScalarExpression} from "../scalars/typedExpressionAst";
 
 /** A selected authored direct geometry operand and its actual compiler-lowered
  * singleton slots. This is not a native occurrence selection: an index may
@@ -18,6 +22,8 @@ export type GeneratedOccurrenceInputProof = {
     parameterKey: string;
     targetMemberIndex: number;
     expectedParameterTargets?:readonly GeometryInputTarget[];
+    scalarVersion?:{bindingId:string;sourceOrder:number};
+    expectedScalarInitializer?:TypedScalarExpression;
     targetTemplateId: string;
     /** Additional physical-slot spellings that must be present and agree in the actual native wire. */
     aliasParameterKeys?: readonly string[];
@@ -34,7 +40,104 @@ const withoutSourceText = <T extends GeometryInputTarget>(target:T):T => {
   return wire;
 };
 
+const scalarOccurrenceSelection=(selection:DslCanvasRevealSourceTarget)=>{
+  if(selection.kind!=="semantic")return null;
+  const semantic=selection.semantic;
+  if(semantic.kind==="geometry-property"){
+    const target=semantic.reference.target;
+    return target?.kind==="forGroupOccurrenceProperty"&&target.index!==null&&semantic.reference.resolution==="resolved"?
+      {target,span:semantic.reference.span,role:"geometry-property",referenceText:semantic.referenceText}:null;
+  }
+  if(semantic.kind==="geometry-reference"&&!semantic.exactOccurrence&&!semantic.authoredEndpoint){
+    const target=semantic.reference.target;
+    return target?.kind==="forGroupOccurrence"&&target.index!==null&&semantic.reference.resolution==="resolved"?
+      {target,span:semantic.reference.span,role:semantic.reference.role,referenceText:semantic.referenceText}:null;
+  }
+  return null;
+};
+const sameSpan=(a:{start:number;end:number}|undefined,b:{start:number;end:number}|undefined)=>!!a&&!!b&&a.start===b.start&&a.end===b.end;
+const scalarOccurrenceNodes=(root:TypedScalarExpression,template:string,site:NonNullable<ReturnType<typeof scalarOccurrenceSelection>>)=>{
+  const found:{path:string[];index:TypedScalarExpression;sourceOrder:number}[]=[];
+  const work:{node:TypedScalarExpression;path:string[]}[]=[{node:root,path:[]}];
+  let remaining=20_000;
+  while(work.length){
+    if(--remaining<0)return [];
+    const {node,path}=work.pop()!;
+    if(path.length>256)return [];
+    const visit=(child:TypedScalarExpression|null|undefined,...steps:string[])=>{if(child)work.push({node:child,path:[...path,...steps]});};
+    if(node.kind==="geometryProperty"){
+      const index=node.forGroupOccurrenceIndex;
+      if(site.target.kind==="forGroupOccurrenceProperty"&&node.forGroupOccurrenceTemplateElementId===template&&
+        node.property===site.target.property&&sameSpan(node.span,site.span)&&index&&sameSpan(index.span,site.target.index?.ast.span)&&
+        node.targetSourceOrder!==null)found.push({path:[...path,"property"],index,sourceOrder:node.targetSourceOrder});
+    }else if(node.kind==="call"){
+      for(const [ordinal,arg] of node.args.entries()){
+        if(arg.kind==="scalar")visit(arg.expression,"arg",String(ordinal));
+        else if(site.target.kind==="forGroupOccurrence"&&arg.target?.kind==="forGroupOccurrence"&&
+          arg.target.templateElementId===template&&arg.target.index&&sameSpan(arg.target.index.span,site.target.index?.ast.span)){
+          found.push({path:[...path,"geometryArg",String(ordinal)],index:arg.target.index,sourceOrder:arg.target.targetSourceOrder});
+        }
+      }
+    }else if(node.kind==="binary"){visit(node.left,"left");visit(node.right,"right");}
+    else if(node.kind==="unary")visit(node.operand,"operand");
+    else if(node.kind==="group"&&!node[inheritedCallLocalArgument])visit(node.expression,"group");
+    else if(node.kind==="valueIf"){visit(node.condition,"condition");visit(node.thenBranch,"then");visit(node.elseBranch,"else");}
+    else if(node.kind==="valueMatch"){visit(node.scrutinee,"scrutinee");node.arms.forEach((arm,i)=>visit(arm.expression,"arm",String(i)));}
+  }
+  return found;
+};
+
+/** First scalar checkpoint: concrete linear declarations, including each
+ * materialized Module instance. A scalar carrier inside a runtime loop needs
+ * a separate execution-context proof and is deliberately not admitted here. */
+export const proveGeneratedScalarVersionSite=(source:SourceSnapshot,compiled:CompiledDslDocument,selection:DslCanvasRevealSourceTarget):GeneratedOccurrenceInputProof|null=>{
+  const selected=scalarOccurrenceSelection(selection);
+  if(!selected||selection.kind!=="semantic"||!compiled.statementMap)return null;
+  const sourceIndex=selection.semantic.sourceStatementIndex,statement=compiled.statements[sourceIndex];
+  const authority=authoredGeometryReadOnlyAuthority(source,compiled),target=selected.target;
+  if(!authority||statement?.kind!=="typedDeclaration"||statement.bindingKind!=="const"||
+     !isGeneratedRevealDeclaration(compiled,target.statementIndex))return null;
+  if(authority.root&&(target.identity?.documentId!==authority.root.documentId||target.identity.localIdentity!==target.statementId))return null;
+  const physical=exactPhysicalSpan(compiled.spans,statement,selected.span);
+  if(physical?.sourceRevision!==source.sourceRevision||physical.segments.length!==1)return null;
+  const site=authoredGeometrySiteOwner(authority,sourceIndex,physical.segments[0]!);
+  if(!site||site.expectedText!==selected.referenceText)return null;
+  const definitions=[...(compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.definitionsByStatementId.values()??[]]
+    .filter(definition=>definition.localScalars.some(local=>local.statementIndex===sourceIndex&&local.statementId===site.statementId));
+  if(definitions.length>1)return null;
+  const definition=definitions[0];
+  const templates=projectDslRevealRuntimeStatementOwner(compiled,target.statementIndex).candidates;
+  if(!templates.length||templates.some(id=>id===null)||new Set(templates).size!==templates.length||templates.length>1000)return null;
+  const addresses:GeneratedOccurrenceInputProof["addresses"][number][]=[];
+  for(const template of templates){
+    if(template===null)return null;
+    const producer=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},template);
+    if(!producer||producer.sourceStatementId!==target.statementId||producer.sourceStatementIndex!==target.statementIndex)return null;
+    const path=producer.origin?.runtimeInstancePath??producer.origin?.instancePath??[];
+    if(definition?(!path.length||producer.origin?.moduleDefinitionStatementId!==definition.statementId):path.length>0)return null;
+    const versionId=definition?moduleScalarDeclarationVersionIdFor(path,definition.statementId,site.statementId):site.statementId;
+    const bindingId=definition?moduleScalarBindingIdFor(path,definition.statementId,site.statementId):bindingIdForStableStatementId(site.statementId);
+    const version=compiled.bindingVersions?.versionsById.get(versionId);
+    const canonical=compiled.bindingVersions?.versions.filter(row=>row.id===versionId);
+    if(canonical?.length!==1||canonical[0]!==version&&JSON.stringify(canonical[0])!==JSON.stringify(version)||
+       version?.kind!=="declare"||version.id!==versionId||version.bindingId!==bindingId||
+       version.control.kind!=="linear"||version.control.ownerChain.length||version.initialState.kind==="poisoned"||!version.initializer)return null;
+    const found=scalarOccurrenceNodes(version.initializer,template,selected);
+    if(found.length!==1)return null;
+    const node=found[0]!;
+    if(!target.index||!sameAuthoredScalarTree(target.index.ast,node.index))return null;
+    addresses.push({consumerTemplateId:versionId,parameterKey:JSON.stringify(node.path),targetMemberIndex:0,targetTemplateId:template,
+      scalarVersion:{bindingId,sourceOrder:version.sourceOrder},expectedScalarInitializer:version.initializer,
+      expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,geometryType:target.category==="point"?"point":"line",
+        targetSourceOrder:node.sourceOrder,index:node.index}});
+  }
+  const proof={site,role:selected.role,addresses};
+  return JSON.stringify(proof).length<=1_048_576?proof:null;
+};
+
 export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourceTarget,compiled?:CompiledDslDocument):boolean=>{
+  if(selection.kind==="semantic"&&compiled?.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration")
+    return !!scalarOccurrenceSelection(selection);
   if(selection.kind!=="semantic"||selection.semantic.kind!=="geometry-reference"||selection.semantic.exactOccurrence||selection.semantic.authoredEndpoint)return false;
   const target=selection.semantic.reference.target;
   if(target?.kind==="forGroupOccurrence")return target.index!==null;
@@ -51,6 +154,8 @@ export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourc
 export const proveGeneratedOccurrenceInputSite = (
   source: SourceSnapshot, compiled: CompiledDslDocument, selection: DslCanvasRevealSourceTarget
 ): GeneratedOccurrenceInputProof | null => {
+  if(selection.kind==="semantic"&&compiled.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration")
+    return proveGeneratedScalarVersionSite(source,compiled,selection);
   if (selection.kind !== "semantic" || selection.semantic.kind !== "geometry-reference" ||
       selection.semantic.sourceStatementIndex !== selection.ownerSourceStatementIndex ||
       selection.semantic.exactOccurrence || selection.semantic.authoredEndpoint || !compiled.statementMap || !compiled.document) return null;

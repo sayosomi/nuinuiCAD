@@ -715,7 +715,7 @@ export const revealInCanvasSourceTargetForEditor = async (
     });
     if (graphTarget.status === "failed" && graphTarget.generatedPartDeclaration) return {status:"failed",reason:graphTarget.reason};
     if(graphTarget.status==="resolved"&&isDirectGeneratedOccurrenceReveal(graphTarget.target,graphSemantic.compiled)&&graphTarget.target.kind==="semantic"&&
-       graphSemantic.compiled.statements[graphTarget.target.semantic.sourceStatementIndex]?.kind==="element"){
+       ["element","typedDeclaration"].includes(graphSemantic.compiled.statements[graphTarget.target.semantic.sourceStatementIndex]?.kind??"")){
       const graphSource={normalizedSource:graphSemantic.sourceText,sourceRevision:graphSemantic.sourceRevision};
       const graphProof=proveGeneratedOccurrenceInputSite(graphSource,graphSemantic.compiled,graphTarget.target);
       if(!graphProof)return {status:"failed",reason:"no-revealable-runtime-target"};

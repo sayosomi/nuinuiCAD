@@ -116,6 +116,11 @@ fn for_group_occurrence_element_id_observed<'node>(
     state
         .actual_reads
         .read("element", &row.generated_element_id);
+    if let (Some(index), Some(inspection)) =
+        (index, state.generated_occurrence_input_inspection.as_ref())
+    {
+        inspection.observe_scalar(index, template_element_id, &row.generated_element_id);
+    }
     Ok(row.generated_element_id.clone())
 }
 

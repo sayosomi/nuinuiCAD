@@ -1,11 +1,19 @@
 //! Explicit selected-consumer inspection. The evaluator's normal occurrence
 //! materializer owns the index result; this collector never re-evaluates it.
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::local_loop_inspection::bounded_json_bytes;
+use super::scalars::{
+    TypedBuiltinArgument, TypedScalarExpression as Node, ValidatedBindingVersion,
+    ValidatedBindingVersionKind, ValidatedBindingVersions,
+};
 use super::types::{element_id, EvaluationState, GeometryInputTarget};
 
 const MAX_BYTES: usize = 1_048_576;
@@ -19,6 +27,14 @@ struct Address {
     parameter_key: String,
     target_member_index: usize,
     target_template_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scalar_version: Option<ScalarVersionAddress>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScalarVersionAddress {
+    binding_id: String,
+    source_order: usize,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -32,6 +48,103 @@ pub(crate) struct GeneratedOccurrenceInputInspection {
     selected: HashMap<(usize, String), Option<String>>,
     work: usize,
     overflow: bool,
+    scalar_by_version: HashMap<String, usize>,
+    scalar_capture: Rc<RefCell<ScalarCapture>>,
+}
+#[derive(Default)]
+struct ScalarCapture {
+    active: Option<(usize, usize)>,
+    selected: HashMap<usize, Option<String>>,
+    work: usize,
+    overflow: bool,
+}
+pub(crate) struct ScalarOccurrenceScope(Rc<RefCell<ScalarCapture>>, Option<(usize, usize)>);
+impl Drop for ScalarOccurrenceScope {
+    fn drop(&mut self) {
+        self.0.borrow_mut().active = self.1.take();
+    }
+}
+
+/// Resolve an authored AST child path against the actual decoded initializer.
+/// The returned borrowed index is used only during this exact execution.
+fn selected_scalar_index<'a>(
+    version: &'a ValidatedBindingVersion,
+    address: &Address,
+) -> Option<&'a Node> {
+    let scalar = address.scalar_version.as_ref()?;
+    if version.version_id != address.consumer_template_id
+        || version.binding_id != scalar.binding_id
+        || version.source_order != scalar.source_order
+        || !version.control.get("ownerChain")?.as_array()?.is_empty()
+        || address.target_member_index != 0
+    {
+        return None;
+    }
+    let ValidatedBindingVersionKind::Declare {
+        initializer: Some(mut_node),
+    } = &version.kind
+    else {
+        return None;
+    };
+    let path: Vec<String> = serde_json::from_str(&address.parameter_key).ok()?;
+    if path.is_empty() || path.len() > 256 {
+        return None;
+    }
+    let mut node = mut_node;
+    let mut steps = path.iter().map(String::as_str);
+    while let Some(step) = steps.next() {
+        node = match (step, node) {
+            ("left", Node::Binary { left, .. }) => left,
+            ("right", Node::Binary { right, .. }) => right,
+            ("operand", Node::Unary { operand, .. }) => operand,
+            ("group", Node::Group { expression, .. }) => expression,
+            ("condition", Node::ValueIf { condition, .. }) => condition,
+            ("then", Node::ValueIf { then_branch, .. }) => then_branch,
+            ("else", Node::ValueIf { else_branch, .. }) => else_branch,
+            ("scrutinee", Node::ValueMatch { scrutinee, .. }) => scrutinee,
+            ("arm", Node::ValueMatch { arms, .. }) => {
+                &arms.get(steps.next()?.parse::<usize>().ok()?)?.expression
+            }
+            ("arg", Node::Call { args, .. }) => {
+                match args.get(steps.next()?.parse::<usize>().ok()?)? {
+                    TypedBuiltinArgument::Scalar { expression } => expression,
+                    _ => return None,
+                }
+            }
+            (
+                "property",
+                Node::GeometryProperty {
+                    for_group_template_element_id: Some(template),
+                    for_group_index: Some(index),
+                    ..
+                },
+            ) => {
+                return (template == &address.target_template_id && steps.next().is_none())
+                    .then_some(index.as_ref())
+            }
+            ("geometryArg", Node::Call { args, .. }) => {
+                let argument = args.get(steps.next()?.parse::<usize>().ok()?)?;
+                let target = match argument {
+                    TypedBuiltinArgument::GeometryReference {
+                        target: Some(target),
+                        ..
+                    }
+                    | TypedBuiltinArgument::GeometryEndpoint {
+                        target: Some(target),
+                        ..
+                    } => target,
+                    _ => return None,
+                };
+                return (target.for_group_template_element_id.as_deref()
+                    == Some(address.target_template_id.as_str())
+                    && steps.next().is_none())
+                .then_some(target.for_group_index.as_deref())
+                .flatten();
+            }
+            _ => return None,
+        };
+    }
+    None
 }
 
 impl GeneratedOccurrenceInputInspection {
@@ -39,6 +152,7 @@ impl GeneratedOccurrenceInputInspection {
         packet: &Value,
         inputs: &HashMap<String, HashMap<String, Vec<GeometryInputTarget>>>,
         elements: &[Value],
+        binding_versions: Option<&ValidatedBindingVersions>,
     ) -> Option<Self> {
         let packet = packet.as_object()?;
         if packet.len() != 2 || packet.get("mode")?.as_str()? != "generatedOccurrenceInputs" {
@@ -62,15 +176,48 @@ impl GeneratedOccurrenceInputInspection {
             }
         }
         let mut addresses_by_slot = HashMap::new();
+        let mut scalar_by_version = HashMap::new();
+        let mut versions = HashMap::new();
+        if selector
+            .addresses
+            .iter()
+            .any(|a| a.scalar_version.is_some())
+        {
+            let program = binding_versions?;
+            if program.versions.len() > MAX_WORK {
+                return None;
+            }
+            for version in &program.versions {
+                if versions
+                    .insert(version.version_id.as_str(), version)
+                    .is_some()
+                {
+                    return None;
+                }
+            }
+        }
         for (ordinal, address) in selector.addresses.iter().enumerate() {
             // The compiler and Host prove the complete ordered wire list;
             // Rust selects the actual pre-expansion member of that list.
             if address.target_member_index >= MAX_WORK
                 || address.consumer_template_id == address.target_template_id
                 || address.parameter_key.is_empty()
-                || !element_ids.contains(&address.consumer_template_id)
                 || !element_ids.contains(&address.target_template_id)
             {
+                return None;
+            }
+            if address.scalar_version.is_some() {
+                let version = versions.get(address.consumer_template_id.as_str())?;
+                selected_scalar_index(version, address)?;
+                if scalar_by_version
+                    .insert(address.consumer_template_id.clone(), ordinal)
+                    .is_some()
+                {
+                    return None;
+                }
+                continue;
+            }
+            if !element_ids.contains(&address.consumer_template_id) {
                 return None;
             }
             let target = inputs
@@ -102,7 +249,53 @@ impl GeneratedOccurrenceInputInspection {
             selected: HashMap::new(),
             work: 0,
             overflow: false,
+            scalar_by_version,
+            scalar_capture: Rc::new(RefCell::new(ScalarCapture::default())),
         })
+    }
+    pub(crate) fn scalar_scope(
+        &self,
+        version: &ValidatedBindingVersion,
+    ) -> Option<ScalarOccurrenceScope> {
+        if self.scalar_by_version.is_empty() {
+            return None;
+        }
+        let selected = self
+            .scalar_by_version
+            .get(&version.version_id)
+            .and_then(|ordinal| {
+                selected_scalar_index(version, &self.selector.addresses[*ordinal])
+                    .map(|index| (*ordinal, index as *const Node as usize))
+            });
+        let prior = std::mem::replace(&mut self.scalar_capture.borrow_mut().active, selected);
+        Some(ScalarOccurrenceScope(self.scalar_capture.clone(), prior))
+    }
+    pub(crate) fn observe_scalar(&self, index: &Node, template: &str, generated_id: &str) {
+        let mut capture = self.scalar_capture.borrow_mut();
+        let Some((ordinal, selected_node)) = capture.active else {
+            return;
+        };
+        if capture.overflow
+            || selected_node != index as *const Node as usize
+            || self.selector.addresses[ordinal].target_template_id != template
+        {
+            return;
+        }
+        capture.work += 1;
+        if capture.work > MAX_WORK {
+            capture.overflow = true;
+            capture.selected.clear();
+            return;
+        }
+        capture
+            .selected
+            .entry(ordinal)
+            .and_modify(|old| {
+                if old.as_deref() != Some(generated_id) {
+                    *old = None;
+                }
+            })
+            .or_insert_with(|| Some(generated_id.to_owned()));
     }
 
     pub(super) fn observe(
@@ -138,9 +331,11 @@ impl GeneratedOccurrenceInputInspection {
             .or_insert(chosen);
     }
 
-    pub(super) fn result(&self, state: &EvaluationState) -> Value {
+    pub(super) fn result(&self, state: &EvaluationState, versions: Option<&[Value]>) -> Value {
         let unavailable = || json!({"selector":self.selector,"status":"unavailable","rows":[]});
+        let scalar = self.scalar_capture.borrow();
         if self.overflow
+            || scalar.overflow
             || state
                 .for_group_generated_rows
                 .len()
@@ -181,15 +376,39 @@ impl GeneratedOccurrenceInputInspection {
             .for_group_generated_rows
             .len()
             .saturating_add(self.work);
+        let executed_versions: HashSet<&str> = if self.scalar_by_version.is_empty() {
+            HashSet::new()
+        } else {
+            let versions = versions.unwrap_or_default();
+            output_work = output_work
+                .saturating_add(scalar.work)
+                .saturating_add(versions.len());
+            if output_work > MAX_WORK {
+                return unavailable();
+            }
+            versions
+                .iter()
+                .filter_map(|row| {
+                    if row.get("status")?.as_str()? == "executed" {
+                        row.get("versionId")?.as_str()
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
         for (ordinal, address) in self.selector.addresses.iter().enumerate() {
             let mut publish = |consumer: &str, path: Value| {
                 if rows.len() >= MAX_WORK {
                     return false;
                 }
-                let target = self
-                    .selected
-                    .get(&(ordinal, consumer.to_owned()))
-                    .and_then(|id| id.as_ref());
+                let target = if address.scalar_version.is_some() {
+                    scalar.selected.get(&ordinal).and_then(|id| id.as_ref())
+                } else {
+                    self.selected
+                        .get(&(ordinal, consumer.to_owned()))
+                        .and_then(|id| id.as_ref())
+                };
                 let target_row = target
                     .and_then(|id| generated.get(id.as_str()))
                     .filter(|row| {
@@ -198,7 +417,13 @@ impl GeneratedOccurrenceInputInspection {
                                 .computed_geometry
                                 .contains_key(&row.generated_element_id)
                     });
-                let row = target_row.filter(|_| state.computed_geometry.contains_key(consumer));
+                let row = target_row.filter(|_| {
+                    if address.scalar_version.is_some() {
+                        executed_versions.contains(consumer)
+                    } else {
+                        state.computed_geometry.contains_key(consumer)
+                    }
+                });
                 output_work = output_work
                     .saturating_add(1 + path.as_array().map_or(0, Vec::len))
                     .saturating_add(row.map_or(0, |target| target.occurrence_path.len()));
@@ -221,7 +446,11 @@ impl GeneratedOccurrenceInputInspection {
                 rows.push(value);
                 true
             };
-            if let Some(calls) = contexts.get(address.consumer_template_id.as_str()) {
+            if address.scalar_version.is_some() {
+                if !publish(&address.consumer_template_id, json!([])) {
+                    return unavailable();
+                }
+            } else if let Some(calls) = contexts.get(address.consumer_template_id.as_str()) {
                 for row in calls {
                     if !publish(&row.generated_element_id, json!(row.occurrence_path)) {
                         return unavailable();

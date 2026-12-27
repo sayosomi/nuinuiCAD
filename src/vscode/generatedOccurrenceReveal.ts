@@ -29,7 +29,7 @@ export const resolveGeneratedOccurrenceReveal=async(
   isCurrent:()=>boolean,verifySaved?:()=>Promise<boolean>
 ):Promise<GeneratedOccurrenceRevealResolution>=>{
   if(!isDirectGeneratedOccurrenceReveal(target,compiled)||target.kind!=="semantic")return {status:"ordinary"};
-  if(compiled.statements[target.semantic.sourceStatementIndex]?.kind!=="element")return {status:"ordinary"};
+  if(!["element","typedDeclaration"].includes(compiled.statements[target.semantic.sourceStatementIndex]?.kind??""))return {status:"ordinary"};
   if(!isCurrent())return {status:"unavailable"};
   try{
     if(verifySaved&&!await verifySaved()||!isCurrent())return {status:"unavailable"};

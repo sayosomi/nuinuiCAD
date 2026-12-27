@@ -199,3 +199,56 @@ it.each(["root","module"] as const)("selected generated literal array member has
     }
   }finally{native.dispose();}
 });
+
+it.each(["root","module"] as const)("linear scalar exact authored AST site observes the actual native generated read: %s",async mode=>{
+  const body=["for i in range(min:0,max:2,step:1){","line L=segment(start:(N+i*10,0),end:(N+i*10,i*5+10))",
+    "point P=coordinate(x:N+10*i,y:0)","}",
+    "const Total:number=L[1]#length + L[1]#length","const D:number=distance(P[0],P[2])",
+    "const C:number=if(false){L[2]#length}else{L[1]#length}","point Use=coordinate(x:Total+D+C,y:0)"];
+  const source=["nui 1",...(mode==="module"?["module M(N:number){",...body,"}","instance A=M(N:100)","instance B=M(N:200)"]:["const N:number=0",...body])].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"scalar:"+i])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing scalar document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepared.rustEligible).toBe(true);
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input);
+    expect(ordinary.errors).toEqual([]);
+    const evaluation=evaluationPayloadToResult(ordinary);
+    const cases=[...source.matchAll(/L\[[12]\]#length|P\[[02]\]/g)];
+    expect(cases).toHaveLength(6);
+    for(const [ordinal,match] of cases.entries()){
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:match.index!+1});
+      if(query.status!=="resolved")throw Error("Missing source scalar site");
+      const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+      expect(proof?.addresses).toHaveLength(mode==="root"?1:2);
+      if(!proof)throw Error("Missing scalar proof");
+      const expectedPath=[["left","property"],["right","property"],["geometryArg","0"],["geometryArg","1"],["then","property"],["else","property"]][ordinal];
+      expect(proof.addresses.every(a=>a.parameterKey===JSON.stringify(expectedPath)&&!!a.scalarVersion)).toBe(true);
+      const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+      if(!selected)throw Error("Missing native scalar carrier");
+      const actual=await native.evaluateInput(selected);
+      const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+      expect(sameOutput).toEqual(ordinary);
+      const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+      expect(result?.status).toBe(ordinal===4?"unavailable":"complete");
+      if(ordinal===4){expect(result?.rows.every(row=>row.status==="unavailable")).toBe(true);continue;}
+      const xs=result!.rows.map(row=>{
+        if(row.status!=="resolved")throw Error("Missing selected scalar read");
+        const geometry=evaluation.computedGeometry.get(row.generatedElementId);
+        return geometry?.kind==="point"?geometry.x:geometry?.kind==="line"?geometry.start.x:null;
+      }).sort((a,b)=>Number(a)-Number(b));
+      const offset=ordinal===2?0:ordinal===3?20:10;
+      expect(xs).toEqual(mode==="root"?[offset]:[100+offset,200+offset]);
+      const frame={},index=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame});
+      const eligibility=new Map([...index].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+      expect(resolveGeneratedOccurrenceReveal({receipt:{proof,native:result!},input:prepared.input,evaluation,index,eligibility}).result)
+        .toMatchObject({status:"resolved"});
+      const altered={...prepared.input,bindingVersions:{...prepared.input.bindingVersions!,versions:prepared.input.bindingVersions!.versions.map(v=>
+        v.versionId===proof.addresses[0]!.consumerTemplateId?{...v,sourceOrder:Number(v.sourceOrder)+1}:v)}};
+      expect(prepareGeneratedOccurrenceInputInspection(proof,altered)).toBeNull();
+    }
+  }finally{native.dispose();}
+});

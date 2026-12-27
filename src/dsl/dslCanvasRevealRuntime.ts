@@ -189,7 +189,7 @@ export const resolveGeneratedOccurrenceReveal = ({
     list.push(row);contexts.set(row.templateElementId,list);
   }
   for(const [addressIndex,address] of receipt.proof.addresses.entries()){
-    const consumers=contexts.get(address.consumerTemplateId);
+    const consumers=address.scalarVersion?undefined:contexts.get(address.consumerTemplateId);
     if(consumers?.length){
       for(const row of consumers)expected.set(JSON.stringify([addressIndex,row.generatedElementId]),row.occurrencePath);
     }else expected.set(JSON.stringify([addressIndex,address.consumerTemplateId]),[]);
@@ -205,8 +205,10 @@ export const resolveGeneratedOccurrenceReveal = ({
     expected.delete(key);
     if(item.status==="unavailable"){omitted++;continue;}
     const target=byId.get(item.generatedElementId);
-    if(!evaluation.computedGeometry.has(item.runtimeConsumerId)||
-       !target||target.templateElementId!==address.targetTemplateId||
+    const consumerReady=address.scalarVersion
+      ? evaluation.computedScalarBindingVersions?.get(item.runtimeConsumerId)?.status==="executed"
+      : evaluation.computedGeometry.has(item.runtimeConsumerId);
+    if(!consumerReady||!target||target.templateElementId!==address.targetTemplateId||
        !equalFinite(target.occurrencePath,item.targetOccurrencePath))return reject();
     selected.add(item.generatedElementId);
   }

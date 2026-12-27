@@ -3841,6 +3841,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 packet,
                 &geometry_input_targets,
                 &input.elements,
+                binding_versions.as_ref(),
             )
         });
     let drawable_inspection_selector = input
@@ -8121,7 +8122,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     let generated_occurrence_input_inspection_result = state
         .generated_occurrence_input_inspection
         .as_ref()
-        .map(|request| request.result(&state));
+        .map(|request| request.result(&state, computed_scalar_binding_versions.as_deref()));
     let generated_legacy_range_inspection_result = state
         .local_loop_inspection
         .as_ref()

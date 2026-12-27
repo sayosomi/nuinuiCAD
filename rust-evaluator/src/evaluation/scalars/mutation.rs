@@ -1063,6 +1063,10 @@ impl<'a> ScalarMutationResolver<'a> {
             return;
         }
         let _consumer = state.actual_reads.enter("version", &version.version_id);
+        let _selected_scalar = state
+            .generated_occurrence_input_inspection
+            .as_ref()
+            .and_then(|request| request.scalar_scope(version));
         let mut capture = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
