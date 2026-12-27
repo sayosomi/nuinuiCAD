@@ -8199,3 +8199,65 @@ it("#2698 common marker receipt rejects stale, mismatched and duplicate proofs p
     expect(doc.getText()).toBe(src);
   });
 });
+
+it.each(["root", "module", "saved", "namespace", "multi", "cancel", "source-stale", "saved-stale"] as const)(
+  "#3250 retains the authored anonymous transformation of unrelated draft Pick in %s", async mode => {
+    const module = mode !== "root";
+    const saved = mode === "saved" || mode === "saved-stale";
+    const x = (n: number) => module ? `dx+${n}` : String(n);
+    const source = ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+      ...(module ? ["module Shape(dx:number) {"] : []), ...(mode === "namespace" ? ["namespace G {"] : []),
+      `line Base=segment(start:(${x(0)},0),end:(${x(200)},0))`,
+      `point Cut40=coordinate(x:${x(40)},y:0)`, `point Cut100=coordinate(x:${x(100)},y:0)`,
+      "point Unrelated=offset(from:<?>,dx:1,dy:1)",
+      "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..Cut100,])",
+      "move E.upper(from:(0,0),to:(0,10))", "path Dependent=from(source:E.upper)",
+      ...(mode === "namespace" ? ["}"] : []), ...(module ? ["}","example {", "instance One=Shape(dx:0)",
+        ...(mode === "multi" ? ["instance Two=Shape(dx:300)"] : []),
+        ...(saved ? ["instance Other=lib::Mark()"] : []), "}"] : [])].join("\n");
+    const offset = source.indexOf("<?>");
+    await setupNative(source, offset, "<?>", async ({doc,proof,patches,rust,currentDraftAt,currentCompleted,
+      runAndWaitForPickStart,emit,pickListenerCount,waitForPickRetirement,undo,redo,savedPath}) => {
+      const before = await currentDraftAt(offset);
+      const runtime = before.compiled.unassignedReferenceDraft?.compiled;
+      if (!runtime?.document) throw Error("No retained draft authority");
+      const evaluate = async (current: typeof runtime) => {
+        const result = evaluationPayloadToResult(await rust.evaluate(current.document!.elements,
+          buildEvaluationOptions({compiledDocument:current,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);
+        const rows = [...result.computedGeometry.values()].filter(row => row.name === "Dependent");
+        expect(rows).toHaveLength(mode === "multi" ? 2 : 1);
+        expect(rows).toMatchObject((mode === "multi" ? [0,300] : [0]).map(dx => ({
+          start:{x:40+dx,y:10},end:{x:100+dx,y:10},length:60
+        })));
+      };
+      await evaluate(runtime);
+      const idle = pickListenerCount();
+      const request = await runAndWaitForPickStart({requireGraphSnapshot:true});
+      const started = request.graphSnapshot!.result;
+      if (started.status !== "started") throw Error("Retained draft Pick did not start");
+      const selected = started.candidateReferences.find(r => r.base === "Cut40" && !r.pointKey);
+      expect(selected).toBeDefined();
+      const retired=waitForPickRetirement(idle);
+      await emit(started);
+      if (mode === "source-stale") {
+        doc.setSourceText(source+"\n// newer Source");doc.version++;emitDocumentChange(doc);
+      }
+      if (mode === "saved-stale") await writeFile(savedPath, library.replace("31,y:41", "32,y:41"));
+      await emit(mode === "cancel" ? {...started,status:"canceled"} :
+        {...started,status:"confirmed",resultKind:"geometry",references:[selected]});
+      await retired;
+      if (mode === "cancel" || mode === "source-stale" || mode === "saved-stale") {
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(mode === "source-stale" ? source+"\n// newer Source" : source);
+        return;
+      }
+      const expected=source.slice(0,offset)+"Cut40"+source.slice(offset+3);
+      expect(doc.getText()).toBe(expected);
+      expect(patches).toEqual([{...proof,text:"Cut40"}]);
+      await evaluate(await currentCompleted(expected));
+      await undo();expect(doc.getText()).toBe(source);
+      await redo();expect(doc.getText()).toBe(expected);
+    },undefined,undefined,undefined,undefined,{nativeTransition:true});
+  },60000
+);
