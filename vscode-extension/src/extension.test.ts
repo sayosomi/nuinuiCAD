@@ -2097,7 +2097,7 @@ describe("VS Code production document lifecycle", () => {
     }
   );
 
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", withRegisteredHostProof(async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotSaveScenario, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, namespaceCanvasProbe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", withRegisteredHostProof(async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotSaveScenario, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, namespaceCanvasProbe, generatedOrdinalProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -2105,7 +2105,11 @@ describe("VS Code production document lifecycle", () => {
     const libraryPath = join(folder, "library.nui");
     const facadePath = join(folder, "facade.nui");
     const layerRecoveryProbe = layerViewProbe === "recovery2955" || layerViewProbe === "recovery2955Immediate";
-    const library = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/lib.nui","utf8") : layerViewProbe ? [
+    const ordinalProvider = ["export module M(I:number){",
+      "for n in range(min:0,max:2,step:1){",
+      "line L=segment(start:(I*100+n*10,0),end:(I*100+n*10,10+I*100+n))", "}",
+      "line Use=from(source:L[I])", "point Measure=coordinate(x:L[I]#length,y:50)", "export { Dynamic:L[I] }", "}"];
+    const library = generatedOrdinalProbe ? ["nui 1", ...ordinalProvider].join("\n") : namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/lib.nui","utf8") : layerViewProbe ? [
       "nui 1", "export module M(y: number) {", "  layer Guide",
       ...(layerRecoveryProbe ? ["  layer Hidden", "  line HiddenLine in Hidden = segment(start:(0,y+8),end:(10,y+8))"] : []),
       "  line Out in Guide = segment(start:(0,y), end:(10,y))",
@@ -2162,7 +2166,10 @@ describe("VS Code production document lifecycle", () => {
       : auditPolar === "local-complex-const-angle" ? "K+0" : literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)";
     const fixedDistanceText = modulePolar ? "K+5" : negativeFixed ? "-Guide#length" : zeroFixed ? "Guide#length-10" : auditPolar === "local-complex-distance" ? "B+5"
       : (auditPolar === "external-distance"||auditPolar === "external-dependent-distance"||auditPolar === "external-independent-distance") ? "N.Out#length" : constPolar ? "K" : "Guide#length";
-    const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe==="relative local module"?["nui 1","module Shape(X:number) {","point Start=coordinate(x:X,y:0)","point End=coordinate(x:X+100,y:0)","line Rail=segment(start:Start,end:End)","point Follow=onLine(from:Rail#start,ratio:0.5)","}","example {","instance A=Shape(X:0)","instance B=Shape(X:180)","}",""].join("\n"):lockedBezierProbe==="relative local joined"?["nui 1","line L=segment(start:(-100,0),end:(0,0))","arc A=arc(center:(0,10),radius:10,start:270,end:360,direction:@counterclockwise)","curve B=bezier(start:(10,10),startAngle:0,startLength:3,end:(20,10),endAngle:0,endLength:3)","line Rail=join(paths:[L,A,B],closed:false)","point Follow=onLine(from:Rail#start,ratio:0.5)",""].join("\n"):lockedBezierProbe==="relative local manual distance"?["nui 1","point A = coordinate(x: 0, y: 40)","point B = coordinate(x: 100, y: 40)","line Rail = segment(start: A, end: B)","point Slide = onLine(from: Rail#start, distance: 35)","","point C = coordinate(x: 0, y: 0)","point D = coordinate(x: 100, y: 0)","line Lower = segment(start: C, end: D)","point Middle = between(start: C, end: D, ratio: 0.6)",""].join("\n"):lockedBezierProbe?.startsWith("relative local")?["nui 1",...(lockedBezierProbe.endsWith("namespace")?["namespace NS {"]:[]),"point Start=coordinate(x:0,y:0)","point End=coordinate(x:100,y:0)","line Rail=segment(start:Start,end:End)",
+    const source = generatedOrdinalProbe ? ["nui 1",
+      ...(imported ? ['import "./library.nui" as lib'] : ordinalProvider),
+      "for k in range(min:0,max:2,step:1){", `instance A=${imported ? "lib::" : ""}M(I:k)`, "}"
+    ].join("\n") : namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe==="relative local module"?["nui 1","module Shape(X:number) {","point Start=coordinate(x:X,y:0)","point End=coordinate(x:X+100,y:0)","line Rail=segment(start:Start,end:End)","point Follow=onLine(from:Rail#start,ratio:0.5)","}","example {","instance A=Shape(X:0)","instance B=Shape(X:180)","}",""].join("\n"):lockedBezierProbe==="relative local joined"?["nui 1","line L=segment(start:(-100,0),end:(0,0))","arc A=arc(center:(0,10),radius:10,start:270,end:360,direction:@counterclockwise)","curve B=bezier(start:(10,10),startAngle:0,startLength:3,end:(20,10),endAngle:0,endLength:3)","line Rail=join(paths:[L,A,B],closed:false)","point Follow=onLine(from:Rail#start,ratio:0.5)",""].join("\n"):lockedBezierProbe==="relative local manual distance"?["nui 1","point A = coordinate(x: 0, y: 40)","point B = coordinate(x: 100, y: 40)","line Rail = segment(start: A, end: B)","point Slide = onLine(from: Rail#start, distance: 35)","","point C = coordinate(x: 0, y: 0)","point D = coordinate(x: 100, y: 0)","line Lower = segment(start: C, end: D)","point Middle = between(start: C, end: D, ratio: 0.6)",""].join("\n"):lockedBezierProbe?.startsWith("relative local")?["nui 1",...(lockedBezierProbe.endsWith("namespace")?["namespace NS {"]:[]),"point Start=coordinate(x:0,y:0)","point End=coordinate(x:100,y:0)","line Rail=segment(start:Start,end:End)",
       ...(lockedBezierProbe==="relative local reverse"?["reverse Rail()"]:[]),
       lockedBezierProbe==="relative local between distance"?"point Follow=between(start:Start,end:End,distance:50)":lockedBezierProbe.endsWith("between")?"point Follow=between(start:Start,end:End,ratio:0.5)":`point Follow=onLine(from:Rail#${lockedBezierProbe.endsWith(" end")?"end":"start"},${lockedBezierProbe.endsWith("distance")?"distance:50":"ratio:0.5"})`,
       ...(lockedBezierProbe==="relative local reverse after"?["reverse Rail()"]:[]),...(lockedBezierProbe.endsWith("namespace")?["}"]:[]),""].join("\n"):lockedBezierProbe ? [
@@ -2715,6 +2722,22 @@ describe("VS Code production document lifecycle", () => {
       }
       Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
+      if (generatedOrdinalProbe) {
+        const payload = await vi.waitFor(() => {
+          const response = toView.findLast((message): message is Response =>
+            message.type === "rustEvaluationResponse" &&
+            (message.payload as EvaluationPayload).computedGeometry.filter(shape => shape.name?.endsWith("Use")).length === 3);
+          if (!response || !toHost.some(message => message.type === "canvasFrameDrawn" && message.documentVersion === document.version)) {
+            throw Error("Missing registered ordinal Canvas frame");
+          }
+          return response.payload as EvaluationPayload;
+        }, { timeout: 10000 });
+        expect(payload.errors).toEqual([]);
+        expect(payload.computedGeometry.flatMap(shape => shape.kind === "line" && shape.name?.endsWith("Use") ? [shape.start.x] : [])).toEqual([0,110,220]);
+        expect(payload.computedGeometry.flatMap(shape => shape.kind === "point" && shape.name?.endsWith("Measure") ? [shape.x] : [])).toEqual([10,111,212]);
+        expect(document.getText()).toBe(source);
+        return;
+      }
       if (layerViewProbe) {
         const shapes = await vi.waitFor(() => {
           const response = toView.findLast((message): message is Response =>
