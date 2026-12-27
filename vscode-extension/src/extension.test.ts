@@ -15337,7 +15337,10 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 30_000);
 
-  it.each(["svg", "pdf"] as const)("#2768 exports exact named ordinary and generated layers of two placed Groups as real %s", async format => {
+  it.each(["svg", "pdf", "pdf-calibrated"] as const)("#2768/#1786 exports exact named ordinary and generated layers of two placed Groups as real %s", async variant => {
+    const format=variant==="svg"?"svg":"pdf";
+    const calibrated=variant==="pdf-calibrated";
+    const factors={x:180/179.2,y:180/180.2};
     const directory = await mkdtemp(join(realpathSync(tmpdir()), "nui-2768-"));
     const rootPath = join(directory, "root.nui");
     const target = join(directory, `result.${format}`);
@@ -15385,6 +15388,12 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       mocks.evaluateRust = rust.evaluateInput;
       setup(false, editor, [document], undefined, () => host.start());
+      if(calibrated){
+        mocks.globalStateValues["nuinuiCAD.localPrintCalibration.v1"]={version:1,profiles:[{
+          id:"printer",name:"Brother 自宅",measurements:{targetMm:180,measuredXmm:179.2,measuredYmm:180.2},factors
+        }],defaultProfileId:"printer"};
+        mocks.showQuickPick.mockImplementationOnce(async items=>(await items).find((item:{calibrationAction?:string})=>item.calibrationAction==="profile"));
+      }
       const panel = openOutputPreviewPanelFor(editor);
       const replies: ExtensionToVscodeMessage[] = [];
       const api: VscodeWebviewApi = { postMessage: message => {
@@ -15422,7 +15431,11 @@ describe("VS Code production document lifecycle", () => {
       await waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
         type: "outputPreviewExportResult", status: "saved"
       })));
-      expect(mocks.rustProcesses[0]!.exportOutput).toHaveBeenCalledExactlyOnceWith({ path: target, payload: result.plan.rustPayload });
+      expect(mocks.rustProcesses[0]!.exportOutput).toHaveBeenCalledExactlyOnceWith({ path: target, payload: result.plan.rustPayload,
+        ...(calibrated?{pdfCalibration:factors}:{}) });
+      if(calibrated)expect(mocks.showSaveDialog).toHaveBeenCalledWith(expect.objectContaining({
+        defaultUri:expect.objectContaining({fsPath:join(directory,"root_Probe__補正-Brother 自宅.pdf")})
+      }));
       const artifact = await readFile(target);
       if (format === "svg") {
         const svg = new DOMParser().parseFromString(artifact.toString(), "image/svg+xml");
@@ -15433,6 +15446,9 @@ describe("VS Code production document lifecycle", () => {
         const pdf = parsePdf(artifact);
         expect(pdf.pages).toHaveLength(1);
         expect(pdf.pages[0]!.ops.filter(operation => operation.op === "S")).toHaveLength(18);
+        const matrix=pdf.pages[0]!.ops.filter(operation=>operation.op==="cm"&&operation.args[0]===factors.x&&operation.args[3]===factors.y);
+        expect(matrix).toHaveLength(calibrated?1:0);
+        expect(pdf.pages[0]!.box).toEqual([0,0,595.276,841.89]);
       }
       expect(await readFile(rootPath, "utf8")).toBe(source);
       expect(errors).toEqual([]);

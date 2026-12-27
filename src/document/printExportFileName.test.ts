@@ -29,6 +29,7 @@ describe("output export file names", () => {
     expect(defaultOutputExportPath({...input,calibrationProfileName:"../folder:ABC"})).toBe("/tmp/normal_print_A4__補正-.._folder_ABC.pdf");
     expect(defaultOutputExportPath({...input,calibrationProfileName:"/\\:*"})).toBe("/tmp/normal_print_A4__補正-プロファイル.pdf");
     expect(defaultOutputExportPath({...input,extension:"svg",calibrationProfileName:"Brother"})).toBe("/tmp/normal_print_A4.svg");
+    expect(defaultOutputExportPath({...input,calibrationProfileName:"プリンター".repeat(100)})).toBe("/tmp/normal_print_A4__補正-プロファイル.pdf");
   });
   it("uses stable fallbacks and appends only a missing extension", () => {
     expect(defaultOutputExportFileName({ outputName: " ", documentPath: null, extension: "svg" }))
