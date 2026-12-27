@@ -1,4 +1,3 @@
-import { namespaceMoveInsertionBoundaries,prepareNamespaceMoveAtBoundary } from "../../packages/nui-language/src/dsl/dslMoveElementToGroup";
 
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -9,6 +8,8 @@ import {
   parseDslSnapshot,
   planMoveElementReferenceProof,
   queryMoveElementDestinations,
+  namespaceMoveInsertionBoundaries,
+  prepareNamespaceMoveAtBoundary,
   queryMoveElementSource
 } from "@nuinuicad/nui-language";
 import {
