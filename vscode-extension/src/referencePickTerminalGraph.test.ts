@@ -144,3 +144,62 @@ describe("#1897 private temporary Extract graph", () => {
     expect(referencePickGraphFreshness({ ...request, graphSnapshot:snapshot! }, text, {...context,graphRevision:6})).toBe("stale");
   });
 });
+
+describe("#3242 exact Module occurrence proof for a temporary Extract", () => {
+  const moduleSource = (calls: string[] = ["instance A=Shape(dx:0)", "instance B=Shape(dx:300)"], extra: string[] = []) => [
+    "nui 1", "module Shape(dx:number) {",
+    "line Base=segment(start:(dx,0),end:(dx+200,0))",
+    "point Cut=coordinate(x:dx+40,y:0)",
+    "point Other=coordinate(x:dx+100,y:0)",
+    ...extra,
+    "extract E(source:Base,parts:[a:start..Cut,b:Cut..,])",
+    "move E.b(from:(0,0),to:(0,3))", "path Dependent=from(source:E.b)",
+    "}", ...(calls.length?["example {",...calls,"}"]:[])
+  ].join("\n");
+  const privateCandidate=async(text:string)=>{
+    const input=await fixture(text), offset=text.indexOf("Cut..,")+"Cut..".length;
+    const projection=await buildTemporaryExtractReferencePickGraph({...input,normalizedSourceOffset:offset});
+    if(!projection)throw Error("Missing private Extract projection");
+    const graph=projection.candidateGraph, artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
+    const candidate=compileDslDocument(graph.rootSource.normalizedSource,{preparsed:artifact.parsed,
+      sourceRevision:graph.rootSource.sourceRevision,assignedStatementIds:artifact.statementIdByStatementIndex,
+      moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph))});
+    const proof=(compiled= candidate)=>proveTemporarilyCompletedExtract({
+      target:projection.target,currentCompiled:projection.compiled,
+      canvasSnapshot:{source:graph.rootSource,compiled},
+      graphEvidence:{originalGraph:input.originalGraph,candidateGraph:graph}
+    });
+    return {candidate,proof,projection};
+  };
+  it("requires the full independent occurrence census, without accepting a forged inverse or origin",async()=>{
+    const {candidate,proof}=await privateCandidate(moduleSource());
+    expect(proof()).not.toBeNull();
+    const map=candidate.moduleMaterialization!;
+    const otherIndex=candidate.statements.findIndex(s=>s.kind==="element"&&s.name==="Other");
+    const matching=map.executionStatements.filter(row=>row.sourceStatementIndex===otherIndex);
+    expect(matching).toHaveLength(2);
+    const first=matching[0]!,second=matching[1]!;
+    // Deleting both forward and reverse rows is still invalid: the authored
+    // static-call census requires both materializations.
+    const withoutOrigin=new Map(map.originByRuntimeElementId);withoutOrigin.delete(second.runtimeElementId);
+    expect(proof({...candidate,moduleMaterialization:{...map,originByRuntimeElementId:withoutOrigin,
+      executionStatements:map.executionStatements.filter(row=>row!==second)}})).toBeNull();
+    expect(proof({...candidate,moduleMaterialization:{...map,
+      executionStatements:[...map.executionStatements,first]}})).toBeNull();
+    expect(proof({...candidate,moduleMaterialization:{...map,
+      executionStatements:map.executionStatements.map(row=>row===first?{...row,runtimeInstancePath:second.runtimeInstancePath}:row)}})).toBeNull();
+    const statementMap=candidate.statementMap!;
+    const wrongInverse=new Map(statementMap.byElementId);
+    wrongInverse.set("forged-root", {...statementMap.byElementId.values().next().value, statementIndex:otherIndex} as never);
+    expect(proof({...candidate,statementMap:{...statementMap,byElementId:wrongInverse}})).toBeNull();
+  });
+  it("rejects an unmaterialized definition rather than claiming a root candidate",async()=>{
+    const {proof}=await privateCandidate(moduleSource([]));
+    expect(proof()).toBeNull();
+  });
+  it("does not fill a second syntax hole while proving the requested right-boundary",async()=>{
+    const {proof,candidate}=await privateCandidate(moduleSource(undefined,["point Unrelated=from(source: <?>)"]));
+    expect(candidate.diagnostics.some(d=>d.severity==="error")).toBe(true);
+    expect(proof()).toBeNull();
+  });
+});
