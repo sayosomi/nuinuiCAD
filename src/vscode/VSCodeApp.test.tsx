@@ -6325,7 +6325,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     });
   });
 
-  it.each(["off", "off-no-regrip", "delayed-release", "deferred-stale", "wheel", "deferred-wheel", "toggle-fills", "on", "on-mixed", "on-mixed-short", "on-mixed-line", "single", "unselected", "fixed", "writable-derived", "ordinary-fixed-menu", "short", "later-selection", "dependency", "document"] as const)(
+  it.each(["off", "off-repeat", "delayed-release", "deferred-stale", "wheel", "deferred-wheel", "toggle-fills", "on", "on-mixed", "on-mixed-short", "on-mixed-line", "single", "unselected", "fixed", "writable-derived", "ordinary-fixed-menu", "short", "later-selection", "dependency", "document"] as const)(
     "#2648 carries only an explicit writable overlap choice into the next drag (%s)", async (mode) => {
       act(() => {
         useCadUiStore.setState(initialCadUiState());
@@ -6533,7 +6533,7 @@ export module Anchor(base: point) {
         const deferred = mode === "delayed-release" || mode === "deferred-stale" || mode === "deferred-wheel";
         if (deferred) dragReleaseIntegration.holdPointerEvaluation = true;
         await act(async () => down(250, 1));
-        const movesWritable = mode === "off" || mode === "off-no-regrip" || mode === "delayed-release" || mode === "on" || mode === "on-mixed" || mode === "single" || mode === "dependency";
+        const movesWritable = mode === "off" || mode === "off-repeat" || mode === "delayed-release" || mode === "on" || mode === "on-mixed" || mode === "single" || mode === "dependency";
         if (movesWritable) expect(selected(), "pointerdown must keep the exact writable target").toBe(writable.id);
         if (!short) await act(async () => move(265, 1));
         if (mode === "dependency") await settle(await publicationFor(source, initialVersion, 42, true), 0);
@@ -6583,14 +6583,19 @@ export module Anchor(base: point) {
           await act(async () => fireEvent.pointerCancel(viewport, { pointerId: 2 }));
           expect(messages("canvasCommit")).toHaveLength(1);
         }
-        // A short click opens the same menu in both modes. An actual second
-        // movement without a fresh choice distinguishes OFF from ON.
-        if (mode === "off-no-regrip") {
+        // #3227: the successful explicit hidden grip refreshes exactly one
+        // subsequent operation, including when the marker display remains off.
+        if (mode === "off-repeat") {
           await act(async () => { down(265, 2); move(280, 2); });
-          expect(selected()).toBe(derived.id);
+          expect(selected()).toBe(writable.id);
+          expect(viewport).toHaveClass("is-point-dragging");
           await act(async () => up(280, 2));
-          expect(messages("canvasCommit")).toHaveLength(1);
-          expect(useCadDocumentStore.getState().sourceText).toBe(updated);
+          const twiceUpdated = source.replace("x: 0,", "x: 30,");
+          expect(messages("canvasCommit")).toHaveLength(2);
+          expect(messages("canvasCommit")[1]).toMatchObject({
+            sourceText: twiceUpdated, expectedDocumentVersion: 8,
+            graphAuthority: { rootDocumentId: rootUri, graphRevision: 42 }
+          });
           return;
         }
         expect(messages("canvasHistoryRequest")).toHaveLength(0);
