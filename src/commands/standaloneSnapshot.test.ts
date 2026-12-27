@@ -24,6 +24,13 @@ describe("standalone snapshot name allocation", () => {
     ]);
   });
 
+  it("keeps role-legal keywords that are drawable names and safely suffixes contextual clauses",()=>{
+    const shapes=[point("0","in",[]),point("1","in_2",[]),point("2","as",[]),point("3","in",["Side"])];
+    const generated=generateStandaloneSnapshot(shapes);
+    if(generated.status!=="generated")throw Error("snapshot rejected");
+    expect(generated.sourceText.match(/^point [^ ]+/gm)).toEqual(["point in_3","point in_2","point as","point Side_in"]);
+    expect(generateStandaloneSnapshot([...shapes].reverse())).toEqual(generated);
+  });
   it("rejects empty, repeated identities and nonfinite values atomically", () => {
     const valid = point("A", "A", []);
     expect(generateStandaloneSnapshot([])).toMatchObject({ status: "rejected" });

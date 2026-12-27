@@ -18,7 +18,7 @@ import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting"
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
 import { useCanvasOpenPhaseAwareRustTransport } from "./useCanvasOpenPhaseAwareRustTransport";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument, relativePathStationSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluationStateIsCurrentFor, useEvaluationEngine } from "../geometry/useEvaluationEngine";
 import {
   effectiveCompiledDocument,
@@ -724,9 +724,35 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     canvasOpenCaptureConfigRef,
     observeCurrentCanvasOpenRustRequest
   );
+  const [localNativeDragReceipt,setLocalNativeDragReceipt]=useState<{frame:{documentVersion:number;sourceRevision:number;graphRevision:null;evaluationRequestId:number};input:EvaluateDocumentInput}|null>(null);
+  const localNativeDragFrame=localNativeDragReceipt?.frame;
+  const localNativeDragSource=useRef<{documentVersion:number;hostDocumentUri:string;sourceRevision:number;incarnationId:string;
+    statementIds:readonly (readonly [number,string])[]}|null>(null);
+  const localRelativePathStationIds=useMemo(()=>{
+    if(activeMultiDocumentRuntimeSnapshot||!isLastGoodDslDocument(localEvaluationDocument))return undefined;
+    const proof=relativePathStationSourceProofFor(localEvaluationDocument);
+    const ids=localEvaluationDocument.document.elements.filter(proof).map(element=>element.id);
+    return ids.length?new Set(ids):undefined;
+  },[activeMultiDocumentRuntimeSnapshot,localEvaluationDocument]);
+  const localDragSourceIdentity=useMemo(()=>{
+  if(!authoringDraft&&!previewActive&&localRelativePathStationIds?.size&&authoritativeHostSourceSnapshot?.hostDocumentUri&&
+      authoritativeHostSourceSnapshot.documentVersion===latestHostDocumentVersion&&isLastGoodDslDocument(localEvaluationDocument)&&
+      localEvaluationDocument.spans.sourceMap.source===authoritativeHostSourceSnapshot.normalizedSource&&
+      localEvaluationDocument.statementMap.statementIdByStatementIndex){
+    return {documentVersion:authoritativeHostSourceSnapshot.documentVersion,
+      hostDocumentUri:authoritativeHostSourceSnapshot.hostDocumentUri,sourceRevision:localEvaluationDocument.spans.sourceMap.sourceRevision,
+      incarnationId:surfaceFeedbackIncarnationId,statementIds:[...localEvaluationDocument.statementMap.statementIdByStatementIndex]};
+  }
+  return null;
+  },[authoringDraft,previewActive,localRelativePathStationIds,authoritativeHostSourceSnapshot,latestHostDocumentVersion,localEvaluationDocument,surfaceFeedbackIncarnationId]);
+  useLayoutEffect(()=>{localNativeDragSource.current=localDragSourceIdentity;},[localDragSourceIdentity]);
   const localEvaluationTransport = useCallback((input: EvaluateDocumentInput) => {
+    const identity=localNativeDragSource.current;
+    if(identity)rustTransport.setCanvasLocalDragIdentityForInput(input,identity);
     const result = sourceEvaluationTransport(input);
     const requestId = rustTransport.requestIdForInput(input);
+    setLocalNativeDragReceipt(identity&&requestId!==null?{frame:{documentVersion:identity.documentVersion,sourceRevision:identity.sourceRevision,
+      graphRevision:null,evaluationRequestId:requestId},input}:null);
     const requestRevision = localEvaluationRequestRevisionRef.current;
     if (canvasOpenCaptureConfigRef.current && requestId !== null && requestRevision !== null) {
       setLocalRustRequestIdentity({ requestRevision, requestId });
@@ -4500,6 +4526,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         publishGeneratedSelection={benchmarkConfig ? undefined : publishGeneratedSelection}
         generatedLocalGraphIdentityOnly={multiDocumentGraphPublication?.status === "current" &&
           multiDocumentGraphPublication.canvasRuntime?.identityOnly === true}
+        localNativeDragFrame={!activeMultiDocumentRuntimeSnapshot&&localDragSourceIdentity&&
+          localNativeDragFrame?.documentVersion===localDragSourceIdentity.documentVersion&&
+          localNativeDragFrame.sourceRevision===localDragSourceIdentity.sourceRevision&&
+          evaluationStateIsCurrentFor(evaluationState,localEvaluationRevision)?localNativeDragFrame:null}
+        localRelativePathStationIds={localDragSourceIdentity?localRelativePathStationIds:undefined}
+        nativeDragInput={activeMultiDocumentRuntimeSnapshot?.preparedRustEvaluation.input??localNativeDragReceipt?.input}
         canvasReferenceCopyEvaluationRequestId={activeMultiDocumentRuntimeSnapshot &&
           evaluationStateIsCurrentFor(evaluationState, activeMultiDocumentRuntimeSnapshot.graphRevision)
           ? rustTransport.requestIdForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)

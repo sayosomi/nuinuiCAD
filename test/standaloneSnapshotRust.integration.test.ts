@@ -23,6 +23,25 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("standalone snapshot generation (#3221)", () => {
   let rust: ReturnType<typeof createRustStdioParityClient>;
+  it.each([
+    ["transformCopy C(startPoint:Base,parts:[in:Base])","in","in_2"],
+    ["extract E(source:Rail,parts:[in:start..end])","in","in_2"],
+    ["transformCopy C(startPoint:Base,parts:[as:Base])","as","as"]
+  ] as const)("serializes generated part names as legal standalone drawable heads: %s",async(declaration,name,expectedName)=>{
+    const fixture=fixtureFromSource(["nui 1","point Base=coordinate(x:0,y:0)","line Rail=segment(start:(0,0),end:(10,0))",declaration].join("\n"),true,true);
+    expect(fixture.compiled!.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+    const before=evaluationPayloadToResult(await rust.evaluate(fixture.elements,optionsFor(fixture)));
+    expect(before.errors).toEqual([]);
+    const geometry=[...before.computedGeometry.values()].filter(row=>row.name===name);
+    expect(geometry).toHaveLength(1);
+    const generated=generateStandaloneSnapshot(snapshotShapesFor(fixture.compiled!.doc,geometry));
+    if(generated.status!=="generated")throw Error("snapshot rejected");
+    const standalone=fixtureFromSource(generated.sourceText,true,true);
+    expect(standalone.compiled!.diagnostics.filter(d=>d.severity==="error"),generated.sourceText).toEqual([]);
+    const after=evaluationPayloadToResult(await rust.evaluate(standalone.elements,optionsFor(standalone)));
+    expect(after.errors).toEqual([]);expect([...after.computedGeometry.values()].map(row=>row.name)).toEqual([expectedName]);
+  });
+
   beforeAll(() => {
     const path = inject("rustStdioParityBinaryPath");
     if (typeof path !== "string" || !path) throw new Error("Expected exact production Rust stdio");
