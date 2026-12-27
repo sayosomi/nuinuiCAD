@@ -40,7 +40,7 @@ it("#3058 scalar candidate context matrix distinguishes operand, operator, label
   operator:{raw:head+"\nconst Target:number=RootCount ",marker:"RootCount ",allowed:[],excluded:["RootCount","Same","Flag"]},
   literalOnly:{raw:head+"\nconst Target:choice(left,right)=@le",marker:"@le",allowed:[],excluded:["Side","RootCount"]},
   condition:{raw:head+"\nif (Flag) {\npoint P=coordinate(x:0,y:0)\n}",marker:"if (",allowed:["Flag"],excluded:["RootCount","Label","Side"]},
-  template:{raw:head+'\ntext T=label(text:"${RootCount}",anchor:none,size:2)',marker:'"${',allowed:["Label","RootCount","Same"],excluded:["Flag","Side","Maybe"]},
+  template:{raw:head+'\ntext T=label(text:"${RootCount}",anchor:none,size:2)',marker:'"${',allowed:["Label","RootCount","Same","Flag"],excluded:["Side","Maybe"]},
   optional:{raw:head+"\nconst Target:number?=RootCount",marker:"const Target:number?=",allowed:["RootCount","Same"],excluded:["Flag","Label","Side"]}
  } as const;
  const visited=new Set<string>();

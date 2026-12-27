@@ -493,10 +493,10 @@ const scalarPropertyOrHoleCompletionContext = (
   const contentSpan = templateHoleContentSpanAt(code, span, pos);
   if (!contentSpan) return null;
   // rootType is irrelevant here - `from`/`to` never depend on it (only
-  // `expectedType` does); the real string/number candidate generation runs
+  // `expectedType` does); the real renderable-scalar candidate generation runs
   // downstream (typedValueCandidates.ts's templateHoleScalarCandidates),
-  // which tries both root types itself.
-  const positionSpan = scalarExpressionCompletionContextAt(code, pos, contentSpan, null);
+  // which tries each supported root type itself.
+  const positionSpan = scalarExpressionCompletionContextAt(code, pos, contentSpan, null, true);
   return positionSpan ? { kind: "templateHole", from: positionSpan.from, to: positionSpan.to, contentSpan } : null;
 };
 
