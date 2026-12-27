@@ -2584,6 +2584,18 @@ const compileDslDocumentCore = (
     earlyFatalDiagnostics.every((item) => projectedIndependentDiagnostics?.has(item) === true) &&
     canFinalizeModuleDiagnostics;
   const rejectPreflight = (independentDiagnostics: readonly DslDiagnostic[]=[]): CompiledDslDocument => {
+    // An incomplete Style value must not erase the owning Module's
+    // source-only declaration/type authority. This is a single semantic
+    // pass over the existing parsed snapshot, not candidate compilation
+    // or runtime evaluation. A saved graph retains its own authority.
+    const sourceStyleAnalysis=!diagnosticGraphRoot&&hasModuleStatements&&sourceLexicalNamespace&&stableStatementIdByIndex&&
+      parsed.statements.some(statement=>statement.kind==="modifierDefinition")
+      ?analyzeModuleSemantics({statements:parsed.statements,stableStatementIdByIndex,
+        sourceNamespace:sourceLexicalNamespace,spans,stagedRootScalarReferenceRoles:options.stagedRootScalarReferenceRoles,
+        logicalTextByStatementIndex:new Map(parsed.statements.flatMap((statement,index)=>{
+          const logical=parsed.logicalStatementByRangeFrom.get(statement.documentRange.from);
+          return logical?[[index,logical.logicalText] as const]:[];
+        }))}):undefined;
     return {
       document: null,
       ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
@@ -2601,7 +2613,8 @@ const compileDslDocumentCore = (
       ...(compiled.transformationRecipes ? { transformationRecipes: compiled.transformationRecipes } : {}),
       ...(compiled.runtimeTransformationRecipes ? { runtimeTransformationRecipes: compiled.runtimeTransformationRecipes } : {}),
       ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {}),
-      ...(diagnosticGraphRoot ? {moduleSemanticAnalysis:diagnosticGraphRoot.moduleSemanticAnalysis,moduleRuntimeContext:bindingGraphContext} : {})
+      ...(diagnosticGraphRoot ? {moduleSemanticAnalysis:diagnosticGraphRoot.moduleSemanticAnalysis,moduleRuntimeContext:bindingGraphContext} : {}),
+      ...(sourceStyleAnalysis?{sourceSemanticAnalysis:sourceStyleAnalysis}:{})
     };
   };
   if (earlyFatalDiagnostics.length > 0 && !canDeferIndependentFatal) return rejectPreflight();
