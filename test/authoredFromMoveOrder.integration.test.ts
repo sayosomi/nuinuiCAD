@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, proveStaticSiblingSegmentMovePreconditions } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost, SavedDocumentArtifactCache } from "@nuinuicad/nui-language/workspace";
-import { proveStaticSiblingSegmentMovePreconditions } from "../packages/nui-language/src/dsl/moduleSegmentMoveProof";
 import { proveStaticSegmentMoveRuntime } from "../src/geometry/staticSegmentMoveRuntimeProof";
 import { proveStaticSegmentMoveCanvasRank, proveStaticSegmentMoveSelectionAtPoint } from "../src/components/staticSegmentMoveCanvasOrderProof";
 import { canvasOverlayGeometries, canvasAuthoredPaintOrder } from "../src/components/canvasDrawOrder";
