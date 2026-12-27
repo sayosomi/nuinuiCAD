@@ -2142,6 +2142,7 @@ describe("VS Code production document lifecycle", () => {
     const groupPolar = auditPolar?.includes("group");
     const namespacePolar = auditPolar?.includes("namespace");
     const modulePolar = auditPolar?.startsWith("local-module-");
+    const moduleImmutablePolar = auditPolar === "local-module-immutable-angle";
     const polarScopes = auditPolar === "local-namespace-angle" ? ["NS"] : ["NS","A","B","C","D"];
     const literalPolar = auditPolar === "local-both-literals";
     const perpendicular = auditPolar === "local-zero-perpendicular-angle" || auditPolar === "local-negative-perpendicular-angle";
@@ -2153,16 +2154,19 @@ describe("VS Code production document lifecycle", () => {
       ? "curve Guide = bezier(start:(-20,20), end:(-10,20), startAngle:0, startLength:2, endAngle:0, endLength:2)"
       : "line Guide = segment(start:(-20,20),end:(-10,20))";
     const fullyBoundPolar = auditPolar === "local-both-bound";
-    const constPolar = auditPolar?.includes("const");
+    const obliquePolar = auditPolar === "local-oblique-overlap-angle";
+    const constPolar = auditPolar?.includes("const") || auditPolar === "local-immutable-zero-free-angle" || obliquePolar;
     const boundDistance = auditPolar?.endsWith("distance");
     const negativeFixed = auditPolar === "local-negative-fixed-distance";
     const zeroFixed = auditPolar === "local-zero-fixed-distance";
-    const negativeFree = auditPolar === "local-negative-free-angle" || auditPolar === "local-crossing-angle" || auditPolar === "local-negative-perpendicular-angle";
-    const zeroFree = auditPolar === "local-zero-free-angle" || auditPolar === "local-zero-perpendicular-angle";
+    const overlapPolar = obliquePolar || auditPolar === "local-negative-overlap-angle" || auditPolar === "local-negative-marker-overlap-angle";
+    const immutablePolar = auditPolar === "local-immutable-zero-free-angle";
+    const negativeFree = overlapPolar || auditPolar === "local-negative-free-angle" || auditPolar === "local-crossing-angle" || auditPolar === "local-negative-perpendicular-angle";
+    const zeroFree = immutablePolar || auditPolar === "local-zero-free-angle" || auditPolar === "local-zero-perpendicular-angle";
     const crossing = auditPolar === "local-crossing-angle";
-    const initialPolarDistance = negativeFixed || negativeFree ? -10 : zeroFixed || zeroFree ? 0 : 10;
+    const initialPolarDistance = obliquePolar ? -35 : negativeFixed || negativeFree ? -10 : zeroFixed || zeroFree ? 0 : 10;
 
-    const fixedAngleText = auditPolar === "local-module-dependent-angle" ? "(P#input#distance-10)*3" : modulePolar ? "K+0" : auditPolar === "local-dependent-angle" ? "(P#input#distance-10)*3" : auditPolar === "local-complex-angle" ? "angle(O, Heading)+0"
+    const fixedAngleText = obliquePolar ? "K+25" : auditPolar === "local-module-dependent-angle" ? "(P#input#distance-10)*3" : modulePolar ? "K+0" : auditPolar === "local-dependent-angle" ? "(P#input#distance-10)*3" : auditPolar === "local-complex-angle" ? "angle(O, Heading)+0"
       : auditPolar === "local-complex-const-angle" ? "K+0" : literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)";
     const fixedDistanceText = modulePolar ? "K+5" : negativeFixed ? "-Guide#length" : zeroFixed ? "Guide#length-10" : auditPolar === "local-complex-distance" ? "B+5"
       : (auditPolar === "external-distance"||auditPolar === "external-dependent-distance"||auditPolar === "external-independent-distance") ? "N.Out#length" : constPolar ? "K" : "Guide#length";
@@ -2182,7 +2186,7 @@ describe("VS Code production document lifecycle", () => {
       'text Caption=label(text: "length=${Bend#length}",anchor:Start,size:3)',
       "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
     ].join("\n") : modulePolar ? [
-      "nui 1","point Base=coordinate(x:0,y:0)","point Other=coordinate(x:60,y:0)",
+      "nui 1",moduleImmutablePolar?"const Base:point=coordinate(x:0,y:0)":"point Base=coordinate(x:0,y:0)","point Other=coordinate(x:60,y:0)",
       "module M(O:point) {",`const K:number=${boundDistance?5:0}`,"namespace NS {","namespace A {","namespace B {","namespace C {","namespace D {",
       boundDistance?`point P = polar(from: O, angle: 0, distance: ${fixedDistanceText}) // fixed bytes`:
         `point P = polar(from: O, angle: ${fixedAngleText}, distance: 10) // fixed bytes`,
@@ -2191,13 +2195,13 @@ describe("VS Code production document lifecycle", () => {
     ].join("\n") : auditPolar ? [
       "nui 1", ...(imported ? ['import "./library.nui" as lib', ...((auditPolar==="external-dependent-distance"||auditPolar==="external-independent-distance")?["const K:number=P#input#angle+10","instance N = lib::M(y:K)"]:["instance N = lib::M(y:70)"])] : []),
       ...(groupPolar ? ["namespace G {"] : namespacePolar ? polarScopes.map(name => `namespace ${name} {`) : []),
-      ...(zeroFree||zeroFixed?["layer Anchor","point O in Anchor = coordinate(x:0,y:0)"]:["point O = coordinate(x:0,y:0)"]), heading,
-      ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"]
+      ...(immutablePolar?["const O:point=coordinate(x:0,y:0)"]:zeroFree||zeroFixed?["layer Anchor","point O in Anchor = coordinate(x:0,y:0)"]:["point O = coordinate(x:0,y:0)"]), heading,
+      ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : obliquePolar ? "const K: number = 5" : "const K: number = 0"]
         : auditPolar === "local-complex-distance" ? ["const B: number = 5"] : boundDistance && auditPolar !== "external-distance" && auditPolar !== "external-dependent-distance" && auditPolar !== "external-independent-distance" ? [guide] : []),
       fullyBoundPolar ? "point P = polar(from: O, angle: A, distance: D) // fixed bytes" :
       boundDistance ? `point P = polar(from: O, angle: 0, distance: ${fixedDistanceText}) // fixed bytes`
       : `point P = polar(from: O, angle: ${fixedAngleText}, distance: ${initialPolarDistance}) // fixed bytes`,
-      "point Follower = offset(from: P, dx:23, dy:21)", ...(groupPolar ? ["}"] : namespacePolar ? polarScopes.map(() => "}") : []), ""].join("\n") : layerRecoveryProbe ? [
+      "point Follower = offset(from: P, dx:23, dy:21)", ...(overlapPolar ? ["line Arm=segment(start:O,end:P)", ...(obliquePolar?[]:["point Cover=from(source:P)"])] : []), ...(groupPolar ? ["}"] : namespacePolar ? polarScopes.map(() => "}") : []), ""].join("\n") : layerRecoveryProbe ? [
       "nui 1", 'import "./library.nui" as lib',
       "example {",
       "  instance A = lib::M(y:0)",
@@ -4584,9 +4588,11 @@ describe("VS Code production document lifecycle", () => {
         const geometry = (name: string, x = 10) => toView.filter(m => m.type === "rustEvaluationResponse")
           .flatMap(m => (m.payload as EvaluationPayload).computedGeometry)
           .findLast((g): g is RenderedPoint => g.kind === "point" && g.name === name && Math.abs(g.x - x) < 1e-8);
-        await vi.waitFor(() => expect(geometry("P", tiltedPolar ? 0 : initialPolarDistance)).toBeDefined(), { timeout: 3000 });
+        const obliqueCos = Math.cos(Math.PI/6), obliqueSin = Math.sin(Math.PI/6);
+        const initialX = obliquePolar ? initialPolarDistance*obliqueCos : tiltedPolar ? 0 : initialPolarDistance;
+        await vi.waitFor(() => expect(geometry("P", initialX)).toBeDefined(), { timeout: 3000 });
         await vi.waitFor(() => expect(toHost.some(m=>m.type==="canvasFrameDrawn")).toBe(true));
-        if (zeroFree || zeroFixed) {
+        if ((zeroFree || zeroFixed) && !immutablePolar) {
           const row=await screen.findByRole("checkbox",{name:/^Show (?:all layers named|layer) Anchor$/});
           await act(async()=>{fireEvent.click(row);await Promise.all([...pending]);});
           const origin=geometry("O",0);
@@ -4595,11 +4601,54 @@ describe("VS Code production document lifecycle", () => {
         }
         const screenFor = (x:number,y:number) => worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
         const center = auditPolar === "center-distance";
-        const start = tiltedPolar ? screenFor(0, initialPolarDistance * polarDirection) : screenFor(initialPolarDistance, 0);
-        const target = center ? screenFor(0, 0) : perpendicular ? screenFor(negativeFree?-19:19, 0) : screenFor(negativeFree&&!crossing?-19:19, 14 * polarDirection);
+        const start = obliquePolar ? screenFor(initialX, initialPolarDistance*obliqueSin) : tiltedPolar ? screenFor(0, initialPolarDistance * polarDirection) : screenFor(initialPolarDistance, 0);
+        const target = obliquePolar ? screenFor(-45*obliqueCos - 3*obliqueSin,-45*obliqueSin+3*obliqueCos) : center ? screenFor(0, 0) : perpendicular ? screenFor(negativeFree?-19:19, 0) : screenFor(negativeFree&&!crossing?-19:19, 14 * polarDirection);
+        if (overlapPolar || immutablePolar || moduleImmutablePolar) {
+          const p = geometry("P", initialX)!;
+          if (auditPolar === "local-negative-marker-overlap-angle" || immutablePolar || moduleImmutablePolar) {
+            await act(async () => { useCadUiStore.getState().setShowCanvasDraggableTargets(true); });
+            await vi.waitFor(() => expect(viewport.querySelector(`[data-draggable-point="${p.elementId}"]`)).not.toBeNull());
+          }
+          if (overlapPolar) {
+            await act(async () => {
+              fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2725});
+              fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:start.x,clientY:start.y,pointerId:2725});
+            });
+            const menu = await vi.waitFor(() => {
+              const value = viewport.querySelector(".canvas-overlap-candidate-menu--ordinary");
+              expect(value).not.toBeNull();return value!;
+            });
+            const row = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+              .find(option => option.querySelector("strong")?.textContent === "P");
+            expect(row).toBeDefined();
+            await act(async () => { fireEvent.click(row!); await Promise.all([...pending]); });
+            expect(useCadUiStore.getState().selectedElementId).toBe(p.elementId);
+          }
+        }
         await act(async () => { fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2726}); });
         await act(async () => { fireEvent.pointerMove(viewport,{button:0,buttons:1,clientX:target.x,clientY:target.y,pointerId:2726}); });
         expect(editor.edit).not.toHaveBeenCalled();
+        if (overlapPolar || immutablePolar || moduleImmutablePolar || auditPolar === "local-negative-fixed-distance" || auditPolar === "namespace-cancel-angle") {
+          const locus = viewport.querySelector("[data-mixed-polar-drag-guide]");
+          expect(locus?.getAttribute("data-mixed-polar-drag-guide")).toBe(boundDistance ? "circle" : "ray");
+          const center = screenFor(0,0);
+          if (boundDistance) {
+            const circle = locus!.querySelector("circle")!;
+            expect(Number(circle.getAttribute("cx"))).toBeCloseTo(center.x,8);
+            expect(Number(circle.getAttribute("cy"))).toBeCloseTo(center.y,8);
+            expect(Number(circle.getAttribute("r"))).toBeCloseTo(Math.abs(initialPolarDistance)*useCadUiStore.getState().canvasViewport.zoom,8);
+          } else {
+            const line = locus!.querySelector("line")!;
+            expect(Number(line.getAttribute("x1"))).toBeCloseTo(center.x,8);
+            expect(Number(line.getAttribute("y1"))).toBeCloseTo(center.y,8);
+            if (obliquePolar) {
+              const dx = Number(line.getAttribute("x2")) - center.x;
+              const dy = Number(line.getAttribute("y2")) - center.y;
+              expect(dy / dx).toBeCloseTo(-Math.tan(Math.PI/6), 8);
+            } else expect(Number(line.getAttribute("y2"))).toBeCloseTo(center.y,8);
+            expect((Number(line.getAttribute("x2")) - center.x) * (negativeFree ? -1 : 1)).toBeGreaterThan(0);
+          }
+        }
         if (auditPolar === "external-dependent-distance" || auditPolar === "local-dependent-angle" || auditPolar === "local-module-shared-angle" || auditPolar === "local-module-dependent-angle" || zeroFixed || perpendicular) {
           await act(async () => { fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:target.x,clientY:target.y,pointerId:2726}); });
           await settleDeliveredTransport();
@@ -4608,8 +4657,8 @@ describe("VS Code production document lifecycle", () => {
           expect(document.getText()).toBe(source);
           return;
         }
-        const x = tiltedPolar ? 0 : crossing ? initialPolarDistance : center || fullyBoundPolar ? 10 : boundDistance ? 190/Math.hypot(19,14) : negativeFree ? -19 : 19;
-        const y = tiltedPolar || literalPolar ? 14 * polarDirection :
+        const x = obliquePolar ? -45*obliqueCos : tiltedPolar ? 0 : crossing ? initialPolarDistance : center || fullyBoundPolar ? 10 : boundDistance ? 190/Math.hypot(19,14) : negativeFree ? -19 : 19;
+        const y = obliquePolar ? -45*obliqueSin : tiltedPolar || literalPolar ? 14 * polarDirection :
           center || fullyBoundPolar ? 0 : boundDistance ? 140 / Math.hypot(19, 14) : 0;
         const expectedPreview = screenFor(x,y);
         await vi.waitFor(() => {
@@ -4622,6 +4671,7 @@ describe("VS Code production document lifecycle", () => {
         if (auditPolar === "namespace-cancel-angle") {
           await act(async () => { fireEvent.pointerCancel(viewport,{pointerId:2726}); });
           await settleDeliveredTransport();
+          expect(viewport.querySelector("[data-mixed-polar-drag-guide]")).toBeNull();
           expect(editor.edit).not.toHaveBeenCalled();
           expect(toHost.some(m=>m.type==="canvasCommit")).toBe(false);
           expect(document.getText()).toBe(source);
@@ -4633,6 +4683,7 @@ describe("VS Code production document lifecycle", () => {
         }
         await act(async () => { fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:target.x,clientY:target.y,pointerId:2726}); });
         await settleDeliveredTransport();
+        expect(viewport.querySelector("[data-mixed-polar-drag-guide]")).toBeNull();
         if (auditPolar === "stale-dependency-angle") {
           await vi.waitFor(() => expect(document.getText()).toBe(source));
           expect(editor.edit).not.toHaveBeenCalled();
@@ -4662,7 +4713,7 @@ describe("VS Code production document lifecycle", () => {
           expect(values.distance).toBeCloseTo(Math.hypot(19, 14), 9);
         } else {
           const token = actual.match(/distance: ([-.0-9]+)\)/)?.[1];
-          expect(Number(token)).toBeCloseTo(tiltedPolar ? 14 : negativeFree ? -19 : 19, 9);
+          expect(Number(token)).toBeCloseTo(obliquePolar ? -45 : tiltedPolar ? 14 : negativeFree ? -19 : 19, 9);
           expect(actual).toBe(source.replace(`distance: ${initialPolarDistance})`, `distance: ${token})`));
         }
         await vi.waitFor(() => expect(geometry("P",x)?.y).toBeCloseTo(y,9));

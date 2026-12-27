@@ -1677,7 +1677,8 @@ textarea {
   pointer-events: none;
 }
 
-.point-drag-axis-lock-guides line {
+.point-drag-axis-lock-guides line,
+.point-drag-axis-lock-guides circle {
   stroke: var(--canvas-accent);
   stroke-dasharray: 7 5;
   stroke-width: 1;
