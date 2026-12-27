@@ -633,6 +633,50 @@ impl GeneratedOccurrenceInputInspection {
         let id = serde_json::to_string(&(address.consumer_template_id.as_str(), ordinals)).ok()?;
         Some((id, path))
     }
+    /// The scheduler explicitly withdrew an entire top-level loop attempt
+    /// to resolve newly selected demand. Its scalar/Carry frame executions
+    /// were provisional, unlike already-materialized drawable rows that the
+    /// replay can retain. Keep the cumulative bounds and never clear a real
+    /// duplicate/overflow verdict; only reopen the exact retired roster.
+    pub(crate) fn retire_loop_attempt(&self, owner: &str) {
+        let mut capture = self.scalar_capture.borrow_mut();
+        if capture.overflow {
+            return;
+        }
+        for (ordinal, address) in self.selector.addresses.iter().enumerate() {
+            let top_owner = address
+                .carry_version
+                .as_ref()
+                .map(|carry| {
+                    carry
+                        .loop_owners
+                        .first()
+                        .map(|item| item.template_for_group_id.as_str())
+                        .unwrap_or(carry.owner_template_id.as_str())
+                })
+                .or_else(|| {
+                    address
+                        .scalar_version
+                        .as_ref()?
+                        .loop_owners
+                        .as_ref()?
+                        .first()
+                        .map(|item| item.template_for_group_id.as_str())
+                });
+            if top_owner != Some(owner) {
+                continue;
+            }
+            if let Some(roster) = capture.local_roster.remove(&ordinal) {
+                for (consumer, _) in roster {
+                    let key = (ordinal, consumer);
+                    capture.local_keys.remove(&key);
+                    capture.scoped_selected.remove(&key);
+                    capture.scoped_seen.remove(&key);
+                }
+            }
+        }
+    }
+
     pub(crate) fn register_local_frame(&self, frames: &[(&str, &str, usize)]) {
         let Some((scope, _, _)) = frames.last() else {
             return;

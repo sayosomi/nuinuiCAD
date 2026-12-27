@@ -6958,6 +6958,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         .as_ref()
                         .is_some_and(|demand| demand.has_frame_receipts())
                 {
+                    if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+                        request.retire_loop_attempt(&id);
+                    }
                     if let Some(journal) = state.schedule_journal.as_mut() {
                         journal.retire_demand_attempt(&id);
                     }
