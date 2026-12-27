@@ -1550,6 +1550,17 @@ fn target_point(
         return point_from_geometry_value(&value, None, state);
     }
     if let Some(binder_id) = &target.geometry_value_binder_id {
+        if let Some(GeometryInputTarget::GeometryValue { occurrence, .. }) =
+            state.geometry_value_binders.get(binder_id)
+        {
+            let occurrence = occurrence.clone();
+            super::scalar_expression_runtime::materialize_reached_geometry_value(
+                state,
+                resolver,
+                &occurrence,
+                source_order,
+            );
+        }
         let source = state.geometry_value_binders.get(binder_id)?;
         return point_from_input_target(
             source,
@@ -1559,6 +1570,12 @@ fn target_point(
         );
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
+        super::scalar_expression_runtime::materialize_reached_geometry_value(
+            state,
+            resolver,
+            occurrence,
+            source_order,
+        );
         let geometry = state.read_geometry_value(occurrence)?;
         return point_from_geometry_value(geometry, target.point_key.as_deref(), state);
     }
@@ -1726,6 +1743,17 @@ fn target_geometry(
         );
     }
     if let Some(binder_id) = &target.geometry_value_binder_id {
+        if let Some(GeometryInputTarget::GeometryValue { occurrence, .. }) =
+            state.geometry_value_binders.get(binder_id)
+        {
+            let occurrence = occurrence.clone();
+            super::scalar_expression_runtime::materialize_reached_geometry_value(
+                state,
+                resolver,
+                &occurrence,
+                source_order,
+            );
+        }
         let source = state.geometry_value_binders.get(binder_id)?;
         return match source {
             GeometryInputTarget::CapturedUnavailable { .. }
@@ -1753,6 +1781,12 @@ fn target_geometry(
         };
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
+        super::scalar_expression_runtime::materialize_reached_geometry_value(
+            state,
+            resolver,
+            occurrence,
+            source_order,
+        );
         state.read_geometry_value(occurrence).cloned()
     } else {
         super::selected_transformation_geometry(

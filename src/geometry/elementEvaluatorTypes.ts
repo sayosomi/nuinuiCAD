@@ -64,4 +64,5 @@ export type ElementEvaluationContext = {
   resolveScalarGeometryProperty?: ScalarEvaluationEnvironment["lookupGeometryProperty"];
   resolveScalarGeometryTarget?: ScalarEvaluationEnvironment["lookupGeometryTarget"];
   textTemplateCollectionLookups?: TextTemplateCollectionLookups;
+  serviceTextGeometryDemand?: import("../scalars/expressionEvaluator").GeometryMaterializationService;
 };

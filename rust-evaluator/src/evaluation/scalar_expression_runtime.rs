@@ -463,6 +463,21 @@ fn resolve_for_group_geometry_target_with_mode<'node>(
         }
         return resolve_target(state, current_source_order, &bound);
     }
+    if mode == geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument
+    {
+        let occurrence = target.geometry_value_occurrence.as_ref().or_else(|| {
+            let binder = target.geometry_value_binder_id.as_ref()?;
+            match state.geometry_value_binders.get(binder)? {
+                GeometryInputTarget::GeometryValue { occurrence, .. } => Some(occurrence),
+                _ => None,
+            }
+        });
+        if let Some(demand) = occurrence.and_then(|occurrence| {
+            lazy_geometry_value_demand(state, occurrence, current_source_order)
+        }) {
+            return Err(GeometryBuiltinRuntimeError::MaterializationDemand(demand));
+        }
+    }
     if let Some(observed) = observed_target {
         if state.schedule_journal.is_some() {
             *observed = Some(super::schedule_journal::resolved_geometry_target_receipt(
@@ -851,8 +866,68 @@ pub(crate) fn lookup_geometry_collection_length(
     }
 }
 
+// Demand the same whole immutable occurrence for either a property or a
+// geometry argument. Its declared interface comes from the compiler-owned
+// lazy program; the materializer uses the currently running scalar frame.
+fn lazy_geometry_value_demand(
+    state: &EvaluationState,
+    occurrence: &GeometryValueOccurrence,
+    source_order: f64,
+) -> Option<super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand> {
+    if state.computed_geometry_values.contains_key(occurrence)
+        || state.explicit_none_geometry_values.contains(occurrence)
+        || state
+            .geometry_value_errors
+            .iter()
+            .any(|error| error.occurrence == *occurrence)
+    {
+        return None;
+    }
+    let geometry_type = state
+        .lazy_geometry_value_programs
+        .get(occurrence)?
+        .get("declaredInterfaceType")?
+        .as_str()?
+        .to_owned();
+    Some(
+        super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand {
+            target: std::sync::Arc::new(GeometryInputTarget::GeometryValue {
+                occurrence: occurrence.clone(),
+                geometry_type,
+                point_key: None,
+                stage_path: None,
+            }),
+            source_order,
+            captured_bindings: vec![],
+        },
+    )
+}
+
+// A direct construction operand has no suspended scalar expression. Use
+// the existing resolver's per-frame request guard before entering the
+// immutable materializer, so cycles and failures do not recurse indefinitely.
+pub(crate) fn materialize_reached_geometry_value(
+    state: &mut EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    occurrence: &GeometryValueOccurrence,
+    source_order: f64,
+) {
+    if let Some(demand) = lazy_geometry_value_demand(state, occurrence, source_order) {
+        resolver.defer_geometry_materialization(demand);
+        if let Some(demand) = resolver.take_geometry_materialization_demand() {
+            with_lexical_geometry_bindings(state, demand.captured_bindings, |state| {
+                let _ = super::line_geometry_input::materialize_geometry_input_target_for_geometry_value(
+                    demand.target.as_ref(), resolver, state, demand.source_order,
+                );
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // Matches the typed property read address plus its demand owner.
 pub(crate) fn lookup_geometry_value_property(
     state: &EvaluationState,
+    resolver: Option<&dyn ScalarDocumentBindingResolver>,
     occurrence: &GeometryValueOccurrence,
     point_key: Option<&str>,
     property: &str,
@@ -865,6 +940,11 @@ pub(crate) fn lookup_geometry_value_property(
     // gap, while the scalar resolver's current position is statement-based.
     let _ = (target_source_order, current_source_order);
     let Some(geometry) = state.read_geometry_value(occurrence) else {
+        if let (Some(resolver), Some(order)) = (resolver, current_source_order) {
+            if let Some(demand) = lazy_geometry_value_demand(state, occurrence, order) {
+                resolver.defer_geometry_materialization(demand);
+            }
+        }
         return unavailable_geometry_property(property_type);
     };
     let value = if let Some(point_key) = point_key {
@@ -891,8 +971,10 @@ pub(crate) fn lookup_geometry_value_property(
         .unwrap_or_else(|| unavailable_geometry_property(property_type))
 }
 
+#[allow(clippy::too_many_arguments)] // Binder resolution preserves the complete property read address.
 pub(crate) fn lookup_geometry_value_binder_property(
     state: &EvaluationState,
+    resolver: Option<&dyn ScalarDocumentBindingResolver>,
     binder_id: &str,
     point_key: Option<&str>,
     property: &str,
@@ -917,6 +999,7 @@ pub(crate) fn lookup_geometry_value_binder_property(
         ),
         GeometryInputTarget::GeometryValue { occurrence, .. } => lookup_geometry_value_property(
             state,
+            resolver,
             occurrence,
             point_key,
             property,
@@ -1497,6 +1580,7 @@ pub(crate) fn lookup_optional_geometry_property_with_captures(
             ..
         } => lookup_geometry_value_property(
             state,
+            Some(resolver),
             occurrence,
             point_key.as_deref(),
             property,
@@ -1513,6 +1597,7 @@ pub(crate) fn lookup_optional_geometry_property_with_captures(
             ..
         } => lookup_geometry_value_binder_property(
             state,
+            Some(resolver),
             binder_id,
             point_key.as_deref(),
             property,
@@ -1736,6 +1821,7 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
     ) -> ScalarEvaluation {
         lookup_geometry_value_property(
             self.state,
+            Some(self.resolver),
             occurrence,
             point_key,
             property,
@@ -1755,6 +1841,7 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
     ) -> ScalarEvaluation {
         lookup_geometry_value_binder_property(
             self.state,
+            Some(self.resolver),
             binder_id,
             point_key,
             property,

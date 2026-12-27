@@ -34,7 +34,7 @@ import type {
   ModuleSemanticAnalysis
 } from "../dsl/moduleSemanticTypes";
 import { rootAuthoredScalarExpressionSites, geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
-import { captureGeometryCarryProgram, isLoopLocalGeometryValue } from "../dsl/geometryCarryProgramCapture";
+import { captureGeometryCarryProgram } from "../dsl/geometryCarryProgramCapture";
 import {
   isModuleGeometryInterfaceAssignable,
   moduleGeometryInterfaceTypeOf,
@@ -11006,22 +11006,12 @@ export const compileModuleScalarRuntime = ({
     conditionalOwnerStatementIdByElementId,
     forGroupMutationOwnerByElementId,
     geometryValueProgram: geometryValueProgram.map(entry => {
-      let context = contextsByKey.get(pathKey(entry.occurrence.instancePath));
-      const declarationStatements = moduleRuntimeContext?.documentFor(context?.definitionDocumentId)?.statements ?? statements;
-      const control=geometryFrameOwnersFor(entry.sourceStatementIndex,entry.occurrence.instancePath);
+      const control = geometryFrameOwnersFor(entry.sourceStatementIndex, entry.occurrence.instancePath);
       const frameOwnerIds = control?.ownerChain.filter(owner => owner.kind === "forGroup").map(owner => owner.ownerStatementId) ?? [];
-      // A conditional scope's immutable geometry values must only be
-      // demanded by active consumers. This applies to aliases and authored
-      // constructors alike, not merely the shared value of a named copy.
+      // The canonical execution chain includes both lexical owners and every
+      // materialized caller's owners, for every immutable construction kind.
+      const frameLocal = frameOwnerIds.length > 0;
       const conditionalLocal = control?.ownerChain.some(owner => owner.kind === "conditionalBranch");
-      let frameLocal = isLoopLocalGeometryValue(entry, declarationStatements);
-      // Transparent reference exports inherit the caller's generated frame.
-      // Their resolved leaf is already transported to every consuming target.
-      while (!frameLocal && context && entry.construction.kind === "reference") {
-        frameLocal = isLoopLocalGeometryValue({ ...entry, sourceStatementIndex: context.instance.statementIndex },
-          moduleRuntimeContext?.documentFor(context.instanceDocumentId)?.statements ?? statements);
-        context = context.parentKey ? contextsByKey.get(context.parentKey) : undefined;
-      }
       return capturedCarryGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence)) || frameLocal || conditionalLocal
         ? { ...entry, lazy: true, ...(frameOwnerIds.length ? { frameOwnerIds } : {}) } : entry;
     }),
