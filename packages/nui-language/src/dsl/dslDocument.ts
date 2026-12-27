@@ -7404,7 +7404,7 @@ const compileDslDocumentCore = (
       const carryBindings=new Set(plan.carries.flatMap(carry=>[carry.bindingId,carry.nextBindingId].filter((id):id is string=>!!id)));
       const readBindings=new Set(scalarAnalysis?.bindingAnalysis.initializerReferences.flatMap(reference=>
         carryBindings.has(reference.fromBindingId)&&reference.resolution.kind==="resolved"?[reference.resolution.binding.id]:[])??[]);
-      const loops=control.ownerChain.filter(owner=>owner.kind==="forGroup");
+      const loops:Extract<import("../scalars/bindingVersions").BindingControlOwner,{kind:"forGroup"}>[] = control.ownerChain.filter((owner:import("../scalars/bindingVersions").BindingControlOwner)=>owner.kind==="forGroup");
       const first=loops.findIndex(owner=>readBindings.has(owner.iterationBindingId??`binding:iteration:${owner.ownerStatementId}`));
       // Leave the established generic outer dispatcher alone when the
       // carry's own seed/next doesn't read an ancestor binder (#2556).
