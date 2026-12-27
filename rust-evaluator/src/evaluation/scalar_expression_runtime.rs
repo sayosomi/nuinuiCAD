@@ -1429,42 +1429,11 @@ pub(crate) fn lookup_optional_geometry_property_with_captures(
     captures: &[(String, ScalarEvaluation)],
 ) -> ScalarEvaluation {
     if let ScalarExpressionResolvedOptionalMemberTarget::GeometryPresence { target } = target {
-        if let (Some(order), Some(occurrence)) = (
-            current_source_order,
-            target.geometry_value_occurrence.as_ref(),
-        ) {
-            if state.lazy_geometry_value_programs.contains_key(occurrence)
-                && !state.computed_geometry_values.contains_key(occurrence)
-                && !state.explicit_none_geometry_values.contains(occurrence)
-                && !state
-                    .geometry_value_errors
-                    .iter()
-                    .any(|error| error.occurrence == *occurrence)
-            {
-                let geometry_type = match target.geometry_type {
-                    super::scalars::GeometryInterfaceType::Point => "point",
-                    super::scalars::GeometryInterfaceType::Line => "line",
-                    super::scalars::GeometryInterfaceType::Path => "path",
-                }
-                .to_owned();
-                resolver.defer_geometry_materialization(
-                    super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand {
-                        target: std::sync::Arc::new(GeometryInputTarget::GeometryValue {
-                            occurrence: occurrence.clone(),
-                            geometry_type,
-                            point_key: target.point_key.clone(),
-                            stage_path: target.stage_path.clone(),
-                        }),
-                        source_order: order,
-                        captured_bindings: captures.to_vec(),
-                    },
-                );
-                return unavailable_geometry_property(r#type);
-            }
-        }
         let result = current_source_order
             .ok_or(GeometryBuiltinRuntimeError::Unavailable)
-            .and_then(|order| optional_geometry_target_present(state, resolver, order, target));
+            .and_then(|order| {
+                optional_geometry_target_present(state, resolver, order, target, captures)
+            });
         return match result {
             Ok(present) if matches!(r#type, ScalarType::Optional { value_type } if value_type.as_ref() == &ScalarType::Boolean) => {
                 ScalarEvaluation::Ok {
@@ -1512,7 +1481,13 @@ pub(crate) fn lookup_optional_geometry_property_with_captures(
             .resolve_collection_length(collection_value_id, state, &mut HashSet::new())
             .is_some(),
         ScalarExpressionOptionalMemberReceiver::GeometryValue(target) => {
-            match optional_geometry_target_present(state, resolver, current_source_order, target) {
+            match optional_geometry_target_present(
+                state,
+                resolver,
+                current_source_order,
+                target,
+                captures,
+            ) {
                 Ok(present) => present,
                 Err(_) => {
                     return ScalarEvaluation::Error {
@@ -1649,13 +1624,23 @@ pub(crate) fn lookup_optional_geometry_property_with_captures(
 /// are not valid arguments for every geometry builtin.
 fn optional_geometry_value_present(
     state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
     occurrence: &GeometryValueOccurrence,
+    source_order: f64,
+    captures: &[(String, ScalarEvaluation)],
 ) -> Result<bool, GeometryBuiltinRuntimeError> {
     if state.computed_geometry_values.contains_key(occurrence) {
         Ok(true)
     } else if state.explicit_none_geometry_values.contains(occurrence) {
         Ok(false)
     } else {
+        // Presence and property access share the exact reached receiver demand.
+        // Until the resumed expression sees its value or explicit none, this
+        // is unavailable (never absent); a failed construction stays failed.
+        if let Some(mut demand) = lazy_geometry_value_demand(state, occurrence, source_order) {
+            demand.captured_bindings = captures.to_vec();
+            resolver.defer_geometry_materialization(demand);
+        }
         Err(GeometryBuiltinRuntimeError::EvaluationIssue(
             "evaluation-geometry-property-unavailable".to_owned(),
         ))
@@ -1667,6 +1652,7 @@ fn optional_geometry_target_present(
     resolver: &dyn ScalarDocumentBindingResolver,
     current_source_order: f64,
     target: &super::scalars::ScalarExpressionResolvedGeometryTarget,
+    captures: &[(String, ScalarEvaluation)],
 ) -> Result<bool, GeometryBuiltinRuntimeError> {
     if let Some(binder_id) = &target.geometry_value_binder_id {
         let Some(source) = state.geometry_value_binders.get(binder_id) else {
@@ -1683,11 +1669,23 @@ fn optional_geometry_target_present(
                 bound.geometry_value_occurrence = None;
                 bound.statement_id = element_id.clone();
                 bound.statement_index = -1.0;
-                optional_geometry_target_present(state, resolver, current_source_order, &bound)
+                optional_geometry_target_present(
+                    state,
+                    resolver,
+                    current_source_order,
+                    &bound,
+                    captures,
+                )
             }
             GeometryInputTarget::GeometryValue { occurrence, .. }
             | GeometryInputTarget::GeometryValueMap { occurrence, .. } => {
-                optional_geometry_value_present(state, occurrence)
+                optional_geometry_value_present(
+                    state,
+                    resolver,
+                    occurrence,
+                    current_source_order,
+                    captures,
+                )
             }
             GeometryInputTarget::Coordinate { .. } => Ok(true),
             GeometryInputTarget::ForGroupOccurrence { .. }
@@ -1696,7 +1694,13 @@ fn optional_geometry_target_present(
         };
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
-        return optional_geometry_value_present(state, occurrence);
+        return optional_geometry_value_present(
+            state,
+            resolver,
+            occurrence,
+            current_source_order,
+            captures,
+        );
     }
     if let Some(template_element_id) = target.for_group_template_element_id.as_deref() {
         let generated_id = for_group_occurrence_element_id(

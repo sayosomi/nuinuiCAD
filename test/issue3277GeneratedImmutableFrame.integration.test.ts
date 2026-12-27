@@ -38,12 +38,18 @@ const cases = [
   {kind:"binding", statements:["const Guide:point=coordinate(x:I+1,y:0)","const Value:number=Guide#x","point Force=coordinate(x:Value,y:1)"], expected:[1,2,3]},
   {kind:"unused poison", statements:["const Bad:point=coordinate(x:1/0,y:0)","const Guide:point=coordinate(x:I+1,y:0)","point Force=coordinate(x:Guide#x,y:1)"], expected:[1,2,3]},
   {kind:"conditional consumer", statements:["const Guide:point=coordinate(x:I+1,y:0)","if(Guide#x>1){","point Force=coordinate(x:I+1,y:1)","}"], expected:[2,3]},
+  {kind:"optional property", statements:["const Maybe:point?=if(I>0){coordinate(x:I,y:0)}else{none}","point Force=coordinate(x:Maybe?#x ?? -1,y:1)"], expected:[-1,1,2]},
+  {kind:"optional match presence", statements:["const Maybe:point?=if(I>0){coordinate(x:I,y:0)}else{none}","const Value:number=match Maybe {none=>-1 some G=>G#x}","point Force=coordinate(x:Value,y:1)"], expected:[-1,1,2]},
+  {kind:"optional unselected poison", statements:["const Maybe:point?=if(I>0){coordinate(x:1/I,y:0)}else{none}","point Force=coordinate(x:Maybe?#x ?? -1,y:1)"], expected:[-1,1,.5]},
+  {kind:"optional path receiver", statements:["const Maybe:path?=if(I>0){segment(start:(I,0),end:(I,10))}else{none}","point Force=coordinate(x:Maybe?#length ?? -1,y:1)"], expected:[-1,10,10]},
+  {kind:"optional short circuit", statements:["const Maybe:point?=if(I>0){coordinate(x:I,y:0)}else{coordinate(x:1/0,y:0)}","point Force=coordinate(x:if(I>0){Maybe?#x ?? -1}else{0},y:1)"], expected:[0,1,2]},
   {kind:"inactive and frame error", statements:["const Guide:point=coordinate(x:1/I,y:0)","if(I>0){","point Force=coordinate(x:Guide#x,y:1)","}"], expected:[1,0.5]},
 ] as const;
-it.each(cases.flatMap(c=>["local","saved","nested"].map(scope=>({scope,...c}))))("#3277 $scope $kind",async({scope,statements,expected})=>{
+it.each(cases.flatMap(c=>["local","saved","nested",...(c.kind==="optional property"||c.kind==="optional match presence"||c.kind==="optional unselected poison"?["static"]:[])].map(scope=>({scope,...c}))))("#3277 $scope $kind",async({scope,statements,expected})=>{
   const provider=["export module M(I:number){",...statements,"}",...(scope==="nested"?["export module Outer(J:number){","instance Inner=M(I:J)","}"]:[])];
   const body=[...(scope==="saved"?['import "./provider.nui" as p']:provider),
-    "for k in range(min:0,max:2,step:1){",scope==="saved"?"instance A=p::M(I:k)":scope==="nested"?"instance A=Outer(J:k)":"instance A=M(I:k)","}"];
+    ...(scope==="static"?["instance A=M(I:0)","instance B=M(I:1)","instance C=M(I:2)"]:
+    ["for k in range(min:0,max:2,step:1){",scope==="saved"?"instance A=p::M(I:k)":scope==="nested"?"instance A=Outer(J:k)":"instance A=M(I:k)","}"])];
   for(const [index,result] of (await evaluate(body,scope==="saved"?provider:undefined)).entries()){
     expect(result.errors, index?"native":"reference").toEqual([]);
     expect(result.geometryValueErrors??[],index?"native const":"reference const").toEqual([]);
@@ -96,5 +102,13 @@ it("inactive invocation does not suppress later active invocation consts",async(
     expect(result.errors,index?"native":"reference").toEqual([]);
     expect(result.geometryValueErrors??[]).toEqual([]);
     expect(result.computedGeometry.filter(r=>r.kind==="point"&&r.name?.endsWith("Force")).map(r=>r.kind==="point"?r.x:0)).toEqual([1,.5]);
+  }
+});
+it("a failed optional receiver is not explicit none and cannot choose the fallback",async()=>{
+  const body=["module M(I:number){","const Maybe:point?=if(I>0){coordinate(x:I,y:0)}else{coordinate(x:1/0,y:0)}","point Force=coordinate(x:Maybe?#x ?? -1,y:1)","}","for k in range(min:0,max:2,step:1){","instance A=M(I:k)","}"];
+  for(const [index,result] of (await evaluate(body)).entries()){
+    expect(result.errors,index?"native":"reference").toHaveLength(1);
+    expect(result.errors[0]?.elementName).toBe("[k=0] Force");
+    expect(result.computedGeometry.filter(r=>r.kind==="point"&&r.name?.endsWith("Force"))).toEqual([]);
   }
 });
