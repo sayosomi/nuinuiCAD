@@ -114,3 +114,74 @@ it.each(["iteration","incoming"] as const)("ordinary carry activates the exact s
     expect(payload.computedGeometry.filter(g=>g.kind==="line").map(g=>g.length)).toEqual([11]);
   }
 });
+
+it.each(["root","example","module"] as const)("ordinary nested carry has actual %s parent occurrence even without outer carry",async scope=>{
+  const body=["const instance A=M(I:1)","for k in range(min:0,max:1,step:1){",
+    "for j in range(min:0,max:1,step:1) carry Total:number=k+A.Dynamic#length {","next Total=Total","}",
+    "point Read=coordinate(x:Total,y:900)","}"];
+  const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L[I] }","}",
+    ...(scope==="root"?body:[scope==="module"?"module Caller(){":"example {",...body,"}",...(scope==="module"?["instance Use=Caller()"]:[])])].join("\n");
+  const compiled=compileFreshCanonicalText(source,true,true).doc;
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled document");
+  const opts=buildEvaluationOptions({compiledDocument:compiled});
+  for(const payload of [evaluateElementsReferencePayload(compiled.document.elements,opts),await rust.evaluate(compiled.document.elements,opts)]){
+    expect(payload.errors).toEqual([]);
+    expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.endsWith("Read")?[g.x]:[])).toEqual([11,12]);
+  }
+});
+it("ordinary Module caller carries a sparse inner instance value",async()=>{
+  const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L[I] }","}",
+    "module Caller(){","const instance A=M(I:1)","for k in range(min:0,max:1,step:1) carry Total:number=A.Dynamic#length {",
+    "next Total=Total+A.Dynamic#length","}","point Read=coordinate(x:Total,y:900)","}","instance Use=Caller()"].join("\n");
+  const compiled=compileFreshCanonicalText(source,true,true).doc;
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled document");
+  const opts=buildEvaluationOptions({compiledDocument:compiled});
+  const prepared=prepareRustEvaluation(compiled.document.elements,opts);
+  const phase=prepared.input.scalarExpressionPayload!.conditionalDependencyGraph!.moduleDemand!.carryPhases.find(row=>row.scalarCarry)!;
+  expect(phase.instanceId).not.toBeNull();
+  for(const change of [{instanceId:null},{instanceId:"wrong"},{scalarCarry:undefined}]){
+    const forged=structuredClone(prepared.input);
+    const wire=forged.scalarExpressionPayload!.conditionalDependencyGraph!.moduleDemand!;
+    wire.carryPhases=wire.carryPhases.map(row=>row.bindingId===phase.bindingId?{...row,...change}:row);
+    await expect(rust.evaluateInput(forged)).rejects.toThrow(/carry phase/);
+  }
+  for(const payload of [evaluateElementsReferencePayload(compiled.document.elements,opts),await rust.evaluate(compiled.document.elements,opts)]){
+    expect(payload.errors).toEqual([]);
+    expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="Read")).toMatchObject({x:33,y:900});
+  }
+});
+
+it.each(["root","example","module"] as const)("ordinary %s carry follows a lazy geometry alias to the selected sparse provider",async scope=>{
+  const body=["const instance A=M(I:1)","const Local:line=A.Dynamic","for j in range(min:0,max:1,step:1) carry Total:number=Local#length {",
+    "next Total=Total+Local#length","}","point Read=coordinate(x:Total,y:900)"];
+  const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L[I] }","}",
+    ...(scope==="root"?body:[scope==="module"?"module Caller(){":"example {",...body,"}",...(scope==="module"?["instance Use=Caller()"]:[])])].join("\n");
+  const compiled=compileFreshCanonicalText(source,true,true).doc;
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled document");
+  const opts=buildEvaluationOptions({compiledDocument:compiled});
+  for(const payload of [evaluateElementsReferencePayload(compiled.document.elements,opts),await rust.evaluate(compiled.document.elements,opts)]){
+    expect(payload.errors).toEqual([]);
+    expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="Read")).toMatchObject({x:33,y:900});
+    expect(payload.computedGeometry.filter(g=>g.kind==="line").map(g=>g.length)).toEqual([11]);
+  }
+});
+
+it("unproved alias selector cannot spin an ordinary carry scheduler or admit an unselected provider",async()=>{
+  const compiled=compileFreshCanonicalText(["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L[I] }","}",
+    "const instance A=M(I:5)","const Local:line=A.Dynamic","for j in range(min:0,max:1,step:1) carry Total:number=Local#length {",
+    "next Total=Total+Local#length","}","point Read=coordinate(x:Total,y:900)"].join("\n"),true,true).doc;
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled document");
+  const opts=buildEvaluationOptions({compiledDocument:compiled});
+  for(const payload of [evaluateElementsReferencePayload(compiled.document.elements,opts),await rust.evaluate(compiled.document.elements,opts)]){
+    expect(payload.errors.length).toBeGreaterThan(0);
+    expect(payload.computedGeometry.filter(g=>g.kind==="line"||g.name==="Read")).toEqual([]);
+  }
+});

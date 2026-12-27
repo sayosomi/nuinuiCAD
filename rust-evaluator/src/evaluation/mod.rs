@@ -6779,8 +6779,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .iter()
                     .copied()
                     .filter(|index| {
-                        element_id(&state.elements[*index])
-                            .is_some_and(|id| prerequisites.contains(&id))
+                        element_id(&state.elements[*index]).is_some_and(|id| {
+                            prerequisites.contains(&id)
+                                && module_demand_execution
+                                    .as_ref()
+                                    .is_some_and(|d| d.allows_element(&id))
+                        })
                     })
                     .collect::<Vec<_>>();
                 if !ready.is_empty() {

@@ -63,7 +63,7 @@ export const moduleDemandWireFor = (
 ): ModuleDemandWire | null => {
   const sparse=moduleDemandScope(snapshots,calculationOnlyIds);
   if(!sparse)return null;
-  return {sparseInstanceIds:[...sparse],carryPhases:(graph.moduleCarryPhases??[]).filter(phase=>phase.instanceId===null||sparse.has(phase.instanceId)),
+  return {sparseInstanceIds:[...sparse],carryPhases:(graph.moduleCarryPhases??[]).filter(phase=>phase.scalarCarry||phase.instanceId!==null&&sparse.has(phase.instanceId)),
     bindingOwners:[...(graph.moduleBindingOwnerById??[])].flatMap(([bindingId,instanceId])=>
       sparse.has(instanceId)?[{bindingId,instanceId}]:[])};
 };

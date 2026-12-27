@@ -3454,7 +3454,7 @@ export const evaluateElements = (
       }
       if(moduleDemand&&!ancestorOccurrencePath.length){
         const prereq=moduleDemand.carrySeedPrerequisites(carryRuntimeOwner);
-        const earlier=pendingElements.filter(candidate=>prereq.has(candidate.id));
+        const earlier=pendingElements.filter(candidate=>prereq.has(candidate.id)&&moduleDemand.allowsElement(candidate.id));
         if(earlier.length){
           const ids=new Set(earlier.map(candidate=>candidate.id));
           const remainder=pendingElements.filter(candidate=>!ids.has(candidate.id));
@@ -4483,7 +4483,7 @@ export const evaluateElements = (
           localLoopInspectionResult = localLoopCapture.finish(completion);
         }
         if (outcome === "stopped") {
-          if(moduleDemand?.isSparseTemplate(sourceForGroup.id)){
+          if(moduleDemand&&(moduleDemand.isSparseTemplate(sourceForGroup.id)||moduleDemand.hasOrdinaryCarryPhases(sourceForGroup.id))){
             nestedCarryReplayRequested=true;deferredCarryOwners.add(element.id);
             if(!ancestorOccurrencePath.length){pendingElements.unshift(element);nestedCarryReplayRequested=false;}
           }
