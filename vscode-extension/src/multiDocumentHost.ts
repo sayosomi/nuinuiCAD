@@ -13,7 +13,7 @@ import { referencePickCandidates } from "../../src/model/referencePickCandidates
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
 import { isStaticNamedAuthoredScope,isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
-import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnersForReplacement, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
+import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnersForReplacement, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches,retainedDraftSlotRoster } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicCopyLeaves, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -122,7 +122,7 @@ import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "
 import { createOpenDocumentAnalysisRegistry, type OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
 import { buildTerminalReferencePickGraph, buildTemporaryExtractReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
-import { proveTemporarilyCompletedExtract } from "../../src/vscode/referencePickExtractProjectionProof";
+import { proveTemporarilyCompletedExtract,proveTemporaryExtractResidualCompletion } from "../../src/vscode/referencePickExtractProjectionProof";
 
 const currentCompiledFor = (
   session: NuiLanguageAnalysisSession,
@@ -1473,18 +1473,23 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const projection = await buildTerminalReferencePickGraph(input) ??
       await buildTemporaryExtractReferencePickGraph(input);
     if (!projection || !(await verify())) return null;
-    const candidate = this.options.semanticRootCompiler(projection.candidateGraph);
-    if (!candidate || !isLastGoodDslDocument(candidate) || candidate.moduleRuntimeContext?.graph !== projection.candidateGraph ||
-        [...candidate.diagnostics, ...(candidate.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error")) return null;
-    const temporaryExtractGraphEvidence = projection.kind === "temporary-extract"
-      ? { originalGraph: current.graph, candidateGraph: projection.candidateGraph } : undefined;
+    const authoredCandidate=this.options.semanticRootCompiler(projection.candidateGraph);
+    if(!authoredCandidate||authoredCandidate.moduleRuntimeContext?.graph!==projection.candidateGraph)return null;
+    const draft=projection.kind==="temporary-extract"?authoredCandidate.unassignedReferenceDraft:undefined;
+    const candidate=draft?.compiled??authoredCandidate;
+    if(!isLastGoodDslDocument(candidate)||!candidate.moduleRuntimeContext||
+        [...candidate.diagnostics,...candidate.bindingIssueDiagnostics??[]].some(diagnostic=>diagnostic.severity==="error")||
+        (!draft&&candidate.moduleRuntimeContext.graph!==projection.candidateGraph))return null;
+    const temporaryExtractGraphEvidence=projection.kind==="temporary-extract"
+      ?{originalGraph:current.graph,candidateGraph:projection.candidateGraph,...(draft?{authoredCandidate}:{})}:undefined;
     if (temporaryExtractGraphEvidence && !proveTemporarilyCompletedExtract({
       target: projection.target, currentCompiled: projection.compiled,
       canvasSnapshot: { source: projection.candidateGraph.rootSource, compiled: candidate },
       graphEvidence: temporaryExtractGraphEvidence
     })) return null;
     const runtime = this.options.canvasRuntimeProjector({
-      graph: projection.candidateGraph, compiled: candidate, graphRevision: current.graphRevision,
+      graph: candidate.moduleRuntimeContext.graph, compiled: candidate, graphRevision: current.graphRevision,
+      ...(draft?{unassignedDraft:true}:{}),
       ...(temporaryExtractGraphEvidence ? { privatePickRecovery: true as const } : {})
     });
     if (!runtime?.preparedRustEvaluation.rustEligible || !isCurrent()) return null;
@@ -1494,8 +1499,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!isCurrent()) return false;
       const graph = await projection.complete(replacement);
       const completed = graph && this.options.semanticRootCompiler?.(graph);
-      if (!graph || !completed || !isLastGoodDslDocument(completed) || completed.moduleRuntimeContext?.graph !== graph ||
-          [...completed.diagnostics, ...(completed.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error")) return false;
+      if(!graph||!completed||completed.moduleRuntimeContext?.graph!==graph)return false;
+      const completedExecution=draft?completed.unassignedReferenceDraft?.compiled:completed;
+      if(!completedExecution||!isLastGoodDslDocument(completedExecution)||
+          [...completedExecution.diagnostics,...completedExecution.bindingIssueDiagnostics??[]].some(diagnostic=>diagnostic.severity==="error"))return false;
+      if(draft&&!proveTemporaryExtractResidualCompletion(authoredCandidate,completed,{range:{
+        from:projection.target.range.from,to:projection.target.range.from+3},replacement}))return false;
       if (projection.kind === "temporary-extract") {
         const nextTarget = queryDslReferencePickTarget({ source: graph.rootSource, position: projection.target.range.from,
           semantic: { compiled: completed, sourceRevision: graph.rootSource.sourceRevision } });
@@ -1505,8 +1514,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           recordNativeFence?.(isCurrent);
           return isCurrent();
         }
-        const prepared = prepareRustEvaluation(completed.document.elements, buildEvaluationOptions({
-          compiledDocument: completed, evaluationLimitIndex: undefined, purpose: "canvas-authoring"
+        const prepared = prepareRustEvaluation(completedExecution.document.elements, buildEvaluationOptions({
+          compiledDocument: completedExecution, evaluationLimitIndex: undefined, purpose: "canvas-authoring"
         }));
         return prepared.rustEligible && (await evaluate(prepared)).errors.length === 0 && await verify();
       }
@@ -1531,7 +1540,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       ...(projection.kind === "terminal-prefix"
         ? { kind: projection.kind, evidence: projection.evidence }
         : { kind: projection.kind, temporaryExtractGraphEvidence }),
-      acquireNativeOpening:(process:RustEvaluationProcess)=>this.acquireNativePickOpening(candidate,candidate,runtime.preparedRustEvaluation,process,isCurrent)
+      acquireNativeOpening:(process:RustEvaluationProcess)=>this.acquireNativePickOpening(authoredCandidate,candidate,runtime.preparedRustEvaluation,process,isCurrent)
     };
   }
 
@@ -3080,15 +3089,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       artifact.statementIdByStatementIndex);
     if (!next || !current.isCurrent() || !valid()) return false;
     const completed = this.options.semanticRootCompiler(next,{counterfactual:{previous:compiled,edit}});
-    const remainingMarkers = (document: CompiledDslDocument, beforeEdit = false) =>
-      [...(document.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) =>
-        slots.filter(slot => !beforeEdit || slot.range.from !== edit.range.from || slot.range.to !== edit.range.to).map(slot => {
-          const shift = beforeEdit && slot.range.from >= edit.range.to
-            ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
-          return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.multiplicity, slot.moduleArrayMemberIndex, slot.pureConstruction, slot.numericVacancy, slot.exampleInstanceIds, slot.exampleRuntimePaths, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
-            slot.range.from + shift, slot.range.to + shift]);
-        })).sort();
+    const remainingMarkers=(document:CompiledDslDocument,beforeEdit=false)=>retainedDraftSlotRoster(document,beforeEdit?edit:undefined);
     const remaining = remainingMarkers(compiled, true);
     if (!completed || completed.moduleRuntimeContext?.graph !== next ||
         !(remaining.length === 0 ? completed.document && !completed.diagnostics.some(item => item.severity === "error")

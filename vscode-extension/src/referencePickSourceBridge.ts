@@ -1,3 +1,4 @@
+import type {TemporaryExtractGraphEvidence} from "../../src/vscode/referencePickExtractProjectionProof";
 import type { TerminalGeometryHoleParserEvidence } from "../../src/vscode/referencePickTerminalGeometryHole";
 import * as vscode from "vscode";
 import { canonicalVscodeDocumentId } from "./multiDocumentHost";
@@ -102,6 +103,7 @@ export const createVscodeReferencePickSourceBridge = ({
   verifiedRetainedReferencesForStart,
   verifiedOrderedOccurrencesForStart,
   terminalGraphRoot,
+  temporaryExtractRecovery,
   postMessage
 }: {
   editor: vscode.TextEditor;
@@ -122,6 +124,7 @@ export const createVscodeReferencePickSourceBridge = ({
   verifiedRetainedReferencesForStart?:()=>readonly CanonicalGeometrySourceReference[]|undefined;
   verifiedOrderedOccurrencesForStart?:()=>VscodeReferencePickStartedResult["orderedOccurrences"];
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
+  temporaryExtractRecovery?:{candidate:import("@nuinuicad/nui-language").CompiledDslDocument;evidence:TemporaryExtractGraphEvidence};
   postMessage: (message: VscodeReferencePickStartRequest | VscodeReferencePickCancelRequest) => unknown;
 }): VscodeReferencePickSourceBridge => {
   const document = editor.document;
@@ -339,6 +342,7 @@ export const createVscodeReferencePickSourceBridge = ({
       retainedImmutableReferences: current.retainedImmutableReferences,
       ...(validateGraphDraftEdit ? { requiresGraphDraftValidation: true } : {}),
       ...(terminalGraphRoot ? { terminalGraphRoot } : {}),
+      ...(temporaryExtractRecovery?{temporaryExtractRecovery}:{}),
       ...(numericProperty ? { numericProperty } : {}),
       ...(current.allowedNumericCandidates ? { allowedNumericCandidates: current.allowedNumericCandidates } : {})
     });

@@ -1,3 +1,4 @@
+import {proveTemporarilyCompletedExtract,type TemporaryExtractGraphEvidence} from "./referencePickExtractProjectionProof";
 import { orderedConstructionReferenceSelectionCount, wholeMeasurementCheckedSourceAtTarget, wholeMeasurementDraftSourceAtTarget } from "@nuinuicad/nui-language";
 import { shadowedModuleLinePickScope } from "../model/sourceAnchoredModuleSemanticCandidate";
 import { candidateReferenceForSeed, retainedReferenceForSeed } from "./referencePickSeedIdentity";
@@ -329,6 +330,7 @@ export const planVscodeReferencePickSourceEdit = ({
   numericProperty,
   allowedNumericCandidates,
   terminalGraphRoot,
+  temporaryExtractRecovery,
   requiresGraphDraftValidation = false
 }: {
   source: SourceSnapshot;
@@ -342,6 +344,7 @@ export const planVscodeReferencePickSourceEdit = ({
   numericProperty?: VscodeReferencePickNumericPropertyDraft;
   allowedNumericCandidates?: readonly VscodeReferencePickNumericCandidate[];
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
+  temporaryExtractRecovery?:{candidate:CompiledDslDocument;evidence:TemporaryExtractGraphEvidence};
   requiresGraphDraftValidation?: boolean;
 }): VscodeReferencePickSourceEditPlan | null => {
   const target = queryDslReferencePickTarget({
@@ -473,7 +476,11 @@ export const planVscodeReferencePickSourceEdit = ({
   const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
     compiled.graphUnassignedReferenceTargets && (target.multiplicity === "single"||!!moduleArgumentDraftSourceAt(compiled,target)||!!pureConstructionDraftSourceAt(compiled,target)||!!ordinaryConstructionDraftSource(compiled,target)) &&
     (target.syntax !== "transformationTarget" || stageSlot?.phase === "stageHeader");
-  if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
+  const privateExtract=temporaryExtractRecovery&&requiresGraphDraftValidation&&proveTemporarilyCompletedExtract({
+    target,currentCompiled:compiled,canvasSnapshot:{compiled:temporaryExtractRecovery.candidate,
+      source:temporaryExtractRecovery.evidence.candidateGraph.rootSource},graphEvidence:temporaryExtractRecovery.evidence});
+  if(temporaryExtractRecovery&&!privateExtract)return null;
+  if (!exactGraphDraftSlot && !privateExtract && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
   if (terminalGraphRoot && !terminalHole) return null;
   if (terminalHole && !terminalGraphRoot && !compiled.statements.some(statement => statement.kind === "import") &&
