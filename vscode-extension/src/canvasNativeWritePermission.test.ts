@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { configuredCanvasReadonly } from "./canvasNativeWritePermission";
 import { isNativeCanvasFileWritable } from "./canvasNativeFileAccess";
 
@@ -18,6 +18,12 @@ describe("#3147 hidden native Source write permission", () => {
       expect(isNativeCanvasFileWritable(join(root, "absent.nui"))).toBe(false);
       expect(isNativeCanvasFileWritable(root)).toBe(false);
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("does not normalize a literal POSIX backslash into an exclusion", () => {
+    if (sep === "\\") return;
+    expect(configuredCanvasReadonly("/root/foo\\a.nui", "foo\\a.nui", {"**/*.nui":true}, {"foo/a.nui":true})).toBe(true);
+    expect(configuredCanvasReadonly("/root/a\n.nui", "a\n.nui", {"**/*.nui":true}, {"**/*.nui":true})).toBe(true);
   });
 
   it.each([

@@ -1,4 +1,4 @@
-import { relative } from "node:path";
+import { relative, sep } from "node:path";
 import * as vscode from "vscode";
 import { isNativeCanvasFileWritable } from "./canvasNativeFileAccess";
 
@@ -42,6 +42,11 @@ export const configuredCanvasReadonly = (
   include: ReadonlyGlobs,
   exclude: ReadonlyGlobs
 ): boolean => {
+  if(!Object.values(include).some(Boolean))return false;
+  // A backslash can be a literal filename character on POSIX, not a
+  // separator. Do not infer a writable exclusion after normalizing it.
+  const paths=[filePath,...(relativeFilePath===undefined?[]:[relativeFilePath])];
+  if(paths.some(path=>/[\r\n\t]/.test(path)||(sep!=="\\"&&path.includes("\\"))))return true;
   const absolute = normalizedPath(filePath);
   const relative = relativeFilePath === undefined ? undefined : normalizedPath(relativeFilePath);
   const fileName = absolute.split("/").at(-1)!;
