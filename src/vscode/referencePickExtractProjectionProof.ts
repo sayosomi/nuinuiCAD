@@ -1,5 +1,7 @@
 import {
   physicalToLogicalOffset,
+  authoredReferenceSlotOwnerFor, createAuthoredRuntimeSourceOccurrencesLookup,
+  createExactAuthoredRuntimeSourceOccurrenceLookup, staticModuleOccurrencesFor,
   referencePickStatementIdentityAt,
   type CompiledDslDocument,
   type DslReferencePickTarget,
@@ -92,6 +94,58 @@ const sameEnclosingStatement = (
   : after.enclosing !== null && before.enclosing.statementIndex === after.enclosing.statementIndex &&
     before.enclosing.branch === after.enclosing.branch;
 
+// Extract-part statements share their Extract declaration's authored scope.
+const extractFieldScopeFor = (compiled: CompiledDslDocument, index: number, stableControl = false) => {
+  const statement = compiled.statements[index];
+  if (!statement) return null;
+  const authored = statement.kind === "element" && statement.extractPart
+    ? compiled.statements[statement.extractPart.declarationIndex] : statement;
+  if (!authored || (statement.kind === "element" && statement.extractPart && authored.kind !== "extract")) return null;
+  return authoredReferenceSlotOwnerFor(compiled.statements, authored, stableControl);
+};
+
+const pathKey = (sourcePath: readonly string[], runtimePath: readonly string[]) =>
+  JSON.stringify([sourcePath, runtimePath]);
+
+/** Module declarations own a roster of runtime elements, not a direct root
+ * element-map entry. Check both the compiler's exact roster and an independent
+ * authored static-call census; an empty/partial/foreign roster proves nothing
+ * about a target call. The lookup is private to this completed candidate. */
+const moduleExtractOccurrenceLookup = (compiled: CompiledDslDocument) => {
+  const context = compiled.moduleRuntimeContext;
+  if (!context?.valid || !compiled.statementMap || !compiled.moduleMaterialization) return null;
+  const occurrences = createAuthoredRuntimeSourceOccurrencesLookup({ ...compiled, statementMap: compiled.statementMap });
+  const directRootIndexes = new Set([...compiled.statementMap.byElementId.values()].map(info=>info.statementIndex));
+  const callsByDefinition = new Map<string, ReturnType<typeof staticModuleOccurrencesFor>>();
+  const callsFor = (definitionIndex: number) => {
+    const definitionId = referencePickStatementIdentityAt(compiled, definitionIndex);
+    if (!definitionId) return null;
+    let calls = callsByDefinition.get(definitionId);
+    if (!calls) {
+      calls = staticModuleOccurrencesFor(context, { documentId: context.rootDocumentId, localIdentity: definitionId });
+      callsByDefinition.set(definitionId, calls);
+    }
+    return calls;
+  };
+  const rowsFor = (index: number, definitionIndex: number) => {
+    const calls = callsFor(definitionIndex);
+    const rows = occurrences(index, context.rootDocumentId);
+    const id = referencePickStatementIdentityAt(compiled, index);
+    if (!calls || !rows || !id || rows.length !== calls.length ||
+        compiled.statementMap!.elementIdByStatementIndex.has(index) ||
+        compiled.statementMap!.byElementId.has(id) || directRootIndexes.has(index)) return null;
+    const expected = new Set(calls.map(call => pathKey(call.sourceInstancePath, call.runtimeInstancePath)));
+    if (expected.size !== calls.length) return null;
+    for (const row of rows) {
+      if (row.owner.kind !== "moduleBody" || row.owner.sourceDocumentId !== context.rootDocumentId ||
+          row.owner.sourceStatementId !== id || row.owner.sourceStatementIndex !== index ||
+          !expected.delete(pathKey(row.sourceInstancePath, row.runtimeInstancePath))) return null;
+    }
+    return expected.size === 0 ? rows : null;
+  };
+  return { callsFor, rowsFor };
+};
+
 export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: current, canvasSnapshot: snapshot, graphEvidence }: {
   target: DslReferencePickTarget;
   currentCompiled: CompiledDslDocument;
@@ -117,6 +171,12 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
     referencePickStatementIdentityAt(current, headIndex) !== target.sourceAnchor.statementId ||
     current.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(headIndex) !== target.sourceAnchor.scopeId ||
     head.parts.length !== completed.parts.length) return null;
+  const moduleLookup = moduleExtractOccurrenceLookup(candidate);
+  const headScope = extractFieldScopeFor(candidate, headIndex);
+  if (headScope?.kind === "module") {
+    const calls = moduleLookup?.callsFor(headScope.definitionIndex);
+    if (!calls?.some(call => call.rootScope === "example")) return null;
+  }
   const seen = new Set<string>();
   const parts = new Set<number>();
   const currentInverseIndexes = new Set(current.statementMap?.statementIndexByStatementId?.values() ?? []);
@@ -152,7 +212,11 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
       // non-null reconciler identity above must become the candidate element ID.
       const draftRuntimeMap = current.document === null && current.statementMap!.elementIdByStatementIndex.size === 0 &&
         current.statementMap!.byElementId.size === 0;
-      if (!nextElementId || nextElementId !== id ||
+      const scope = extractFieldScopeFor(candidate, index, true);
+      if (scope?.kind === "module") {
+        if (elementId !== undefined || nextElementId !== undefined || !id || !draftRuntimeMap ||
+            !moduleLookup?.rowsFor(index, scope.definitionIndex)) return null;
+      } else if (!nextElementId || nextElementId !== id ||
         (!draftRuntimeMap && (elementId !== nextElementId || current.statementMap!.byElementId.get(nextElementId)?.statementIndex !== index)) ||
         candidate.statementMap!.byElementId.get(nextElementId)?.statementIndex !== index ||
         [...candidate.statementMap!.elementIdByStatementIndex.values()].filter(value => value === nextElementId).length !== 1) return null;
@@ -181,24 +245,57 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
   return { ...target, sourceAnchor: { ...target.sourceAnchor, sourceRevision: snapshot.source.sourceRevision } };
 };
 
-/** Seed only this extract's compiler-owned parts, then follow typed reverse
- * dependencies. Unknown materialized owners are never trusted by this route. */
-export const temporaryExtractExcludedElements = (compiled: CompiledDslDocument, target: DslReferencePickTarget): Set<string> => {
+/** Exact candidate authority for the completed private snapshot. All parts in
+ * all proved calls seed the typed reverse closure. The original Source is
+ * still the edit authority; a generated body must never be admitted because
+ * of the same-spelled name in a different call. */
+export const temporaryExtractCandidateAuthority = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+  if (!compiled.statementMap || !compiled.typedDependencyGraph) return null;
+  const head = compiled.statements[target.sourceAnchor.statementIndex];
+  if (head?.kind !== "extract") return null;
+  const scope = extractFieldScopeFor(compiled, target.sourceAnchor.statementIndex);
+  const lookup = moduleExtractOccurrenceLookup(compiled);
+  const calls = scope?.kind === "module" ? lookup?.callsFor(scope.definitionIndex) : undefined;
+  if (scope?.kind === "module" && !calls?.some(call => call.rootScope === "example")) return null;
   const reached = new Set<string>();
+  const seenParts = new Set<number>();
   for (const [index, statement] of compiled.statements.entries()) {
-    if (statement.kind === 'element' && statement.extractPart?.declarationIndex === target.sourceAnchor.statementIndex) {
-      const id = compiled.statementMap?.elementIdByStatementIndex.get(index);
-      if (id) reached.add(`element:${id}`);
+    if (statement.kind !== "element" || statement.extractPart?.declarationIndex !== target.sourceAnchor.statementIndex) continue;
+    const part = statement.extractPart.partIndex;
+    if (seenParts.has(part)) return null;
+    seenParts.add(part);
+    if (scope?.kind === "module") {
+      const rows = lookup?.rowsFor(index, scope.definitionIndex);
+      if (!rows?.length) return null;
+      for (const row of rows) reached.add(`element:${row.owner.runtimeElementId}`);
+    } else {
+      const id = compiled.statementMap.elementIdByStatementIndex.get(index);
+      if (!id) return null;
+      reached.add(`element:${id}`);
     }
   }
+  if (seenParts.size !== head.parts.length) return null;
   const reverse = new Map<string, string[]>();
-  for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
-    const key = `${edge.to.kind}:${edge.to.id}`;
-    reverse.set(key, [...reverse.get(key) ?? [], `${edge.from.kind}:${edge.from.id}`]);
+  const endpointOwners = new Map<string, string>();
+  for (const edge of compiled.typedDependencyGraph.edges) {
+    const key = `${edge.to.kind}:${edge.to.id}`, from = `${edge.from.kind}:${edge.from.id}`;
+    reverse.set(key, [...reverse.get(key) ?? [], from]);
+    for (const endpoint of [edge.to, edge.from]) {
+      if (endpoint.kind === "geometry-stage" || endpoint.kind === "transformation-recipe")
+        endpointOwners.set(`${endpoint.kind}:${endpoint.id}`, endpoint.ownerId);
+    }
   }
   const queue = [...reached];
   for (let i = 0; i < queue.length; i++) for (const id of reverse.get(queue[i]!) ?? []) {
     if (!reached.has(id)) { reached.add(id); queue.push(id); }
   }
-  return new Set([...reached].filter(id => id.startsWith('element:')).map(id => id.slice(8)));
+  const excluded = new Set([...reached].flatMap(id => id.startsWith("element:") ? [id.slice(8)] :
+    calls && endpointOwners.has(id) ? [endpointOwners.get(id)!] : []));
+  const exactOccurrence = calls && createExactAuthoredRuntimeSourceOccurrenceLookup({ ...compiled, statementMap: compiled.statementMap });
+  return {
+    calls,
+    permits: (elementId: string) => !excluded.has(elementId) && (exactOccurrence
+      ? exactOccurrence(elementId) !== null
+      : compiled.statementMap!.byElementId.has(elementId) && !compiled.moduleMaterialization?.originByRuntimeElementId.has(elementId))
+  };
 };
