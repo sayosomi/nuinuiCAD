@@ -647,3 +647,17 @@ it.each(["forward","backward"] as const)("#2714 stage5 nonadjacent branch %s is 
  const execution=(document:typeof compiled)=>document.moduleMaterialization!.executionStatements.map(row=>[row.runtimeElementId,row.sourceStatementId,row.parentGroupId,row.sourceBlockChild,document.moduleMaterialization!.sourceExecutionPositionByRuntimeElementId.get(row.runtimeElementId)]);
  expect(execution(plan.candidate)).toEqual(execution(compiled));
 });
+
+
+it("#2714 stage2 excludes projected declaration boundaries inside one direct authored export envelope",async()=>{
+  const {source,compiled,target}=await contiguousNamespaceFixture([
+    "  namespace Outer {","    namespace Moved {","      point P=offset(from:Base,dx:2,dy:0)","    }","  }",
+    "  export {","    const A:number=1,","    const B:point=coordinate(x:2,y:3)","  }",
+    "  point Later=coordinate(x:4,y:0)"
+  ]);
+  const lines=source.normalizedSource.split("\n"),at=(s:string)=>lines.findIndex(line=>line.includes(s));
+  const boundaries=namespaceMoveInsertionBoundaries(compiled,target,null);
+  expect(boundaries).toContain(at("export {"));
+  expect(boundaries).toContain(at("point Later"));
+  expect(boundaries.filter(line=>line>at("export {")&&line<at("point Later"))).toEqual([]);
+});

@@ -513,10 +513,14 @@ const namespaceMoveInsertionBoundariesForCurrent=(compiled:CompiledDslDocument,t
   const localDirect=compiled.statements.flatMap((child,index)=>isDirect(child)?[index]:[]);
   if(authoredDirect.length!==localDirect.length||authoredDirect.some((index,i)=>index!==localDirect[i]))return [];
   const canonicalClosers=new Map(authored.statements.flatMap((child,index)=>child.kind==="blockEnd"?[[child.line,index] as const]:[]));
+  const authoredExtents:Array<{start:number;end:number}>=[];
   for(const index of authoredDirect){
     if(!moveGraphStatementExtentMatches(compiled,authored,index))return [];
     const child=authored.statements[index]!,entry=authored.statementMap.statements[index]!;
     if(namespace.scopeIndex.scopeOfStatement.get(index)!==scope.id||entry.line<=headEnd||entry.line>=close||entry.line!==child.documentRange.startLine||entry.endLine!==child.documentRange.endLine)return [];
+    const extentEnd=child.opensBlock?entry.range.endLine:entry.endLine;
+    if(extentEnd<entry.endLine||extentEnd>=close)return [];
+    authoredExtents.push({start:entry.line-1,end:extentEnd});
     boundaries.add(entry.line-1);
     if(!child.opensBlock){boundaries.add(entry.endLine);continue;}
     const childClose=entry.closeBraceLine;
@@ -526,7 +530,11 @@ const namespaceMoveInsertionBoundariesForCurrent=(compiled:CompiledDslDocument,t
       boundaries.add(childClose);
     }
   }
-  return [...boundaries].filter(line=>line>=first&&line<=last&&(line<moving.line-1||line>movingEnd)).sort((a,b)=>a-b);
+  // Semantic projections may share this direct lexical owner while their
+  // physical lines are inside one larger authored statement (e.g. exported
+  // const fields). They are not independent source insertion boundaries.
+  return [...boundaries].filter(line=>line>=first&&line<=last&&(line<moving.line-1||line>movingEnd)&&
+    !authoredExtents.some(extent=>extent.start<line&&line<extent.end)).sort((a,b)=>a-b);
 };
 
 /** The public structural query validates the exact captured Source target. */
