@@ -35,8 +35,10 @@ describe("Canvas mixed polar drag angle authority", () => {
     {expr:"angle: K+330, distance: 10",constant:120,angleDeg:450,distance:10,admitted:true},
     {expr:"angle: (K +\n  330), distance: 10",constant:120,angleDeg:450,distance:10,admitted:true},
     {expr:"angle: 0, distance: K+5",constant:5,angleDeg:0,distance:10,admitted:true},
-    {expr:"angle: K+330, distance: 0",constant:120,angleDeg:450,distance:0,admitted:false},
-    {expr:"angle: 90, distance: K-15",constant:5,angleDeg:90,distance:-10,admitted:false}
+    {expr:"angle: K+330, distance: 0",constant:120,angleDeg:450,distance:0,admitted:true},
+    {expr:"angle: 90, distance: K-15",constant:5,angleDeg:90,distance:-10,admitted:true},
+    {expr:"angle: K+330, distance: -10",constant:120,angleDeg:450,distance:-10,admitted:true},
+    {expr:"angle: 90, distance: K-5",constant:5,angleDeg:90,distance:0,admitted:false}
   ])("publishes actual fixed input even when final geometry alone loses it: $expr",async({expr,constant,angleDeg,distance,admitted})=>{
     const source=["nui 1","point O = coordinate(x: 3, y: 4)",`const K: number = ${constant}`,
       `point P = polar(from: O, ${expr})`].join("\n");

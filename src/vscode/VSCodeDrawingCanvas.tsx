@@ -2272,7 +2272,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return (element: CadElement) => {
         if (element.type !== "polarOffsetPoint" ||
             (typeof element.angleDeg === "number" && typeof element.distance === "number")) return undefined;
-        if (canvasGridSettings.snapEnabled || canvasModalMode || !mixedPolarCompiled ||
+        if (canvasModalMode || !mixedPolarCompiled ||
             compilerEditingBlocked || graphFramePinned || runtimeOnlyElementIds.has(element.id) ||
             suppressUnverifiedGeometry || !canvasPresentation.hasCoherentSnapshot ||
             (runtimePresentation && !graphSourceEditingIsCurrent) ||
@@ -2291,7 +2291,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
         return cache.get(element.id);
       };
-    }, [canvasGridSettings.snapEnabled, canvasModalMode, canvasPresentation.hasCoherentSnapshot, canvasPresentation.renderEvaluation,
+    }, [canvasModalMode, canvasPresentation.hasCoherentSnapshot, canvasPresentation.renderEvaluation,
       canvasPresentation.renderEvaluationState, compiledDocumentRevision, compilerEditingBlocked, graphFramePinned,
       graphSourceEditingIsCurrent, mixedPolarCompiled, runtimeOnlyElementIds, runtimePresentation, suppressUnverifiedGeometry]);
 

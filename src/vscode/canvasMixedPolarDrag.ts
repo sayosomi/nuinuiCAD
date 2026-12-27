@@ -71,7 +71,7 @@ export const mixedPolarDragConstraintFor = (
   const initialValue = point[freeKey];
   const fixedInput = point[fixedKey];
   const fixedText = attr(fixed);
-  if (typeof initialValue !== "number" || !Number.isFinite(initialValue) || fixed === "angle" && initialValue <= 0 ||
+  if (typeof initialValue !== "number" || !Number.isFinite(initialValue) ||
       !attr(fixed === "angle" ? "distance" : "angle") ||
       !geometryDragSourceProofFor(compiled, "module")(point, [freeKey]) ||
       typeof fixedInput !== "object" || fixedInput.kind !== "expression" || !fixedText) return null;
@@ -97,14 +97,13 @@ export const mixedPolarDragConstraintFor = (
   const originalPoint = evaluation.preMutationGeometry?.get(point.id);
   if (processed || (originalPoint && (originalPoint.kind !== "point" || originalPoint.x !== start.x || originalPoint.y !== start.y))) return null;
   const boundValue = fixed === "angle" ? receipt.angleDeg : receipt.distance;
-  if (fixed === "distance" && boundValue <= 0) return null;
+  if (fixed === "distance" && boundValue === 0) return null;
 
   const distance = fixed === "distance" ? boundValue : initialValue;
   const angle = fixed === "angle" ? boundValue : initialValue;
   const expected = polarPointGeometryKernel(origin, angle, distance);
   if (!Number.isFinite(expected.x) || !Number.isFinite(expected.y) ||
-      Math.hypot(expected.x - start.x, expected.y - start.y) > distance * 1e-10 ||
-      (start.x === origin.x && start.y === origin.y)) return null;
+      Math.hypot(expected.x - start.x, expected.y - start.y) > Math.abs(distance) * 1e-10) return null;
   return fixed === "angle" ? { fixed, angleDeg: angle, origin, start, initialValue } :
     { fixed, distance, origin, start, initialValue };
 };

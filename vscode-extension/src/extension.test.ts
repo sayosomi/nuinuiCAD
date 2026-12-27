@@ -4574,14 +4574,6 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2726}); });
         await act(async () => { fireEvent.pointerMove(viewport,{button:0,buttons:1,clientX:target.x,clientY:target.y,pointerId:2726}); });
         expect(editor.edit).not.toHaveBeenCalled();
-        if (auditPolar === "local-snap-angle") {
-          await act(async () => { fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:target.x,clientY:target.y,pointerId:2726}); });
-          await settleDeliveredTransport();
-          expect(editor.edit).not.toHaveBeenCalled();
-          expect(toHost.some(m => m.type === "canvasCommit")).toBe(false);
-          expect(document.getText()).toBe(source);
-          return;
-        }
         const x = tiltedPolar ? 0 : center || fullyBoundPolar ? 10 : boundDistance ? 190/Math.hypot(19,14) : 19;
         const y = tiltedPolar || literalPolar ? 14 * polarDirection :
           center || fullyBoundPolar ? 0 : boundDistance ? 140 / Math.hypot(19, 14) : 0;
