@@ -1117,7 +1117,10 @@ const qualifiedModuleRecordExportAt = (
   addGeometry?: (reference: ModuleGeometryOccurrenceInput) => void
 ) => {
   if (reference.target) {
-    addModuleRecordTarget(compiled, add, statementIndex, reference.target, reference.span);
+    addModuleRecordTarget(compiled, add, statementIndex, reference.target, reference.fieldProjection?.receiverSpan ?? reference.span);
+    for (const field of reference.fieldProjection?.fields ?? []) {
+      addPhysicalOccurrence(add, compiled, statementIndex, field.span, recordFieldIdentityOccurrence(field.identity), "reference");
+    }
   }
   if (reference.constructor) addRecordConstructorOccurrences(compiled, add, statementIndex, reference.constructor);
   for (const field of reference.constructor?.fields ?? []) {
@@ -1981,11 +1984,16 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (record.kind === "deferredModuleRecordExport" && (!exportMember || exportMember.to >= physical.to)) return;
     const parsed = parseDslSourceReferenceAt(source, physical.from, physical.to, {rolePostfix:true});
     if (parsed.kind !== "valid" || parsed.end !== physical.to) return;
-    const fields = parsed.reference.postfix?.filter(selector =>
+    const members = parsed.reference.postfix?.filter(selector =>
       selector.kind === "member" && !selector.optional &&
       (!exportMember || selector.nameRange.start >= exportMember.to)) ?? [];
     const fieldPath = reference.target.fieldPath ?? [reference.target.field];
-    if (fields.length !== fieldPath.length || fields.some(field => field.kind !== "member")) return;
+    const fields = members.slice(0,fieldPath.length);
+    const trailing = members.slice(fieldPath.length);
+    // A proven property of the field (e.g. array .length) is not itself a
+    // nominal Record field. Keep the exact field/receiver occurrences.
+    if (fields.length !== fieldPath.length || fields.some(field => field.kind !== "member") ||
+        (trailing.length > 0 && trailing.map(member=>member.kind==="member"?member.name:"").join(".") !== reference.target.property)) return;
     const first = fields[0];
     if (!first || first.kind !== "member") return;
     const receiverSpan = {
@@ -2183,6 +2191,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const addCollectionSource = (sourceSpan: DslSpan, targetValueId: string) => {
       if (!readValueMatchSite(targetValueId,sourceSpan)) addResolvedCollectionSource(compiled,add,statementIndex,sourceSpan,targetValueId);
     };
+    if (value.kind === "map" && value.sourceValueId) {
+      // The map source belongs to the surrounding match arm, not the
+      // map's own binder. Join its exact resolved identity to that arm.
+      readValueMatchSite(value.sourceValueId, value.sourceSpan);
+    }
     if (value.kind === "map" && "type" in value && (value.rangeBounds || activeValueMatchSites.size)) {
       if (value.rangeBounds) for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
       if (value.body) {
@@ -2326,6 +2339,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === undefined) continue;
     for (const { expression } of sites) {
+      for (const reference of expression.references) {
+        if (reference.resolution === "resolved" && reference.target?.kind === "recordField") {
+          addRecordFieldReference(statementIndex,{nameSpan:reference.nameSpan,target:reference.target});
+        }
+      }
       for (const reference of expression.geometryProperties) {
         if (reference.resolution === "resolved" ||
             (reference.authoredModuleMember && reference.resolution === "deferred" &&
@@ -2378,9 +2396,14 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       undefined,(id,name,span,body,visit)=>withValueMatchSite(value.statementIndex,id,name,span,body,visit)
     );
   }
-  for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
-    const statementIndex = statementIndexForId(compiled, statementId);
-    if (statementIndex === undefined) continue;
+  const rootScalarSites = [
+    ...[...analysis.rootScalarExpressionsByStatementId].flatMap(([statementId, site]) => {
+      const statementIndex = statementIndexForId(compiled, statementId);
+      return statementIndex === undefined ? [] : [[statementIndex, site] as const];
+    }),
+    ...analysis.rootNonDeclarationScalarExpressionsByStatementIndex ?? []
+  ];
+  for (const [statementIndex, site] of rootScalarSites) {
     for (const reference of site.expression.references) {
       if (reference.target?.kind === "recordField") {
         addRecordFieldReference(statementIndex, { nameSpan: reference.nameSpan, target: reference.target });
