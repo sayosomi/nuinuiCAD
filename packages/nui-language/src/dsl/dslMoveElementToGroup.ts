@@ -470,6 +470,48 @@ const contiguousNamespacePredecessor=(compiled:CompiledDslDocument,target:MoveEl
   return !target.subtreeStatementIndices?.includes(destinationIndex);
 };
 
+/** Candidate physical boundaries in one exact static destination scope.
+ * No execution equivalence is asserted here. The full move proof is the
+ * only authority allowed to publish or apply a candidate. Lines are
+ * zero-based insertion offsets between whole physical lines. */
+export const namespaceMoveInsertionBoundaries=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null):readonly number[]=>{
+  if(!namespaceSubtreeMove(compiled,target)||!target.module)return [];
+  const map=compiled.statementMap,namespace=compiled.sourceLexicalNamespace;
+  const revision=map?.sourceRevision;
+  if(!map||!namespace||revision===undefined)return [];
+  const source={normalizedSource:compiled.spans.sourceMap.source,sourceRevision:revision};
+  const current=exactMoveSourceAt(source,compiled,target.statementIndex);
+  if(!current||!sameMoveSource(current,target))return [];
+  if(destinationId===target.groups.at(-1)?.id||destinationId===null&&!target.groups.length)return [];
+  const destination=destinationId===null?target.module.statementIndex:map.statementIndexByStatementId?.get(destinationId);
+  if(destination===undefined||target.subtreeStatementIndices?.includes(destination))return [];
+  const statement=compiled.statements[destination],owner=ordinaryOwner(compiled,destination),info=map.statements[destination];
+  const close=staticScopeCloseLine(compiled,destination);
+  if(!info||close===undefined||(destinationId===null?statement?.kind!=="moduleDefinition":statement?.kind!=="namespace"||owner?.module?.id!==target.module.id))return [];
+  // The Module-body root is a verified definition rather than an ordinary
+  // namespace child. The same stable statement and parsed brace are required.
+  const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,source):undefined;
+  if(authority?.status!=="ready"||moveStatementIdentity(source,compiled,destination,createAuthoredStatementIdentityLookup(compiled),authority.rootDocument)!==(destinationId??target.module.id))return [];
+  const headEnd=info.openBraceLine??info.endLine,first=headEnd,last=close-1;
+  if(first>last||!compiled.spans.sourceMap.lexicalLines[headEnd-1]?.code.trimEnd().endsWith("{"))return [];
+  const moving=map.statements[target.statementIndex],movingEnd=staticScopeCloseLine(compiled,target.statementIndex);
+  if(!moving||movingEnd===undefined)return [];
+  const boundaries=new Set<number>([first,last]);
+  const lexical=compiled.spans.sourceMap.lexicalLines;
+  const scope=namespace.scopeIndex.scopes.get(`${destinationId===null?"module":"namespace"}:${destinationId??target.module.id}`);
+  if(!scope||scope.openingStatementIndex!==destination)return [];
+  for(const [index,child] of compiled.statements.entries()){
+    if(child.enclosing?.statementIndex!==destination||child.enclosing.branch!=="then"||child.kind==="blockEnd"||child.kind==="blockElse"||namespace.scopeIndex.scopeOfStatement.get(index)!==scope.id)continue;
+    const entry=map.statements[index];
+    if(!entry||entry.line<=headEnd||entry.line>=close||entry.line!==child.documentRange.startLine||entry.endLine!==child.documentRange.endLine)continue;
+    boundaries.add(entry.line-1);
+    if(!child.opensBlock){boundaries.add(entry.endLine);continue;}
+    const childClose=entry.closeBraceLine;
+    if(childClose!==undefined&&childClose<close&&lexical[childClose-1]?.code.trim()==="}"&&compiled.statements.some(row=>row.kind==="blockEnd"&&row.line===childClose&&row.enclosing?.statementIndex===index))boundaries.add(childClose);
+  }
+  return [...boundaries].filter(line=>line>=first&&line<=last&&(line<moving.line-1||line>movingEnd)).sort((a,b)=>a-b);
+};
+
 /** Preserve the historical single-sibling candidate/refusal flow. New
  * contiguous positions (including trivia between siblings) are offered only
  * after the complete common move plan proves them. */
@@ -597,7 +639,7 @@ const projectMove = (
   if (destinationId === null && target.subtreeStatementIndices && !lift) return null;
   const insertion = lift?.lineAfterParent ?? (destinationId === null ? outerInfo?.closeBraceLine :
     groupInfo?.closeBraceLine === undefined ? undefined : groupInfo.closeBraceLine - 1);
-  if (insertion === undefined || (start <= insertion && insertion <= end)) return null;
+  if (insertion === undefined || (start <= insertion && insertion <= end) || pureNamespace&&!namespaceMoveInsertionBoundaries(compiled,target,destinationId).includes(insertion)) return null;
   const moduleInfo = target.module && map.statements[target.module.statementIndex];
   const moduleBodyIndent = moduleInfo
     ? (original[moduleInfo.line - 1]?.match(/^[ \t]*/)?.[0] ?? "") + DSL_INDENT : "";

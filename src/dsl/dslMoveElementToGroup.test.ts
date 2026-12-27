@@ -1,3 +1,5 @@
+import { namespaceMoveInsertionBoundaries } from "../../packages/nui-language/src/dsl/dslMoveElementToGroup";
+
 import { describe, expect, it, vi } from "vitest";
 import {
   authoredDrawableGroupMoveOfferAt,
@@ -557,4 +559,30 @@ it("#2714 stage1 new trivia-separated sibling is offered only with complete coll
  ]);
  const exact=queryMoveElementSource(collision.source,collision.compiled,collision.source.normalizedSource.lastIndexOf("namespace Moved")+10)!;
  expect(queryMoveElementDestinations(collision.compiled,exact).map(row=>row.path.join("::"))).toEqual(["Dest::Moved"]);
+});
+it("#2714 stage2 enumerates only exact whole-statement boundaries in static destination, never nested body lines",async()=>{
+ const {source,compiled,target}=await contiguousNamespaceFixture([
+  "  namespace Dest {", "    point First=coordinate(x:X,y:1)","    namespace Child {","      point Nested=coordinate(x:X,y:2)","    } // child","    point Last=coordinate(x:X,y:3)","  }",
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }",
+  "  namespace After {","    point A=coordinate(x:X,y:4)","    point B=coordinate(x:X,y:5)","  }"
+ ]);
+ const byName=(name:string)=>compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name===name)!.statementId;
+ const lines=source.normalizedSource.split("\n"),at=(text:string)=>lines.findIndex(line=>line.includes(text));
+ expect(namespaceMoveInsertionBoundaries(compiled,target,byName("Dest"))).toEqual([at("point First"),at("namespace Child"),at("point Last"),at("  namespace Moved")-1]);
+ expect(namespaceMoveInsertionBoundaries(compiled,target,byName("After"))).toEqual([at("point A="),at("point B="),at("point B=")+1]);
+ expect(namespaceMoveInsertionBoundaries(compiled,target,byName("Moved"))).toEqual([]);
+ expect(namespaceMoveInsertionBoundaries(compiled,target,null)).toEqual([]);
+ expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["Dest"]);
+});
+it("#2714 stage2 control boundaries remain outside dynamic bodies and reject forged destination ownership",async()=>{
+ const {source,compiled,target}=await contiguousNamespaceFixture([
+  "  namespace Dest {","    for i in range(min:0,max:2,step:1) {","      point Item=coordinate(x:i,y:X)","    }","    point AfterLoop=coordinate(x:X,y:2)","  }",
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }"
+ ]);
+ const declaration=compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name==="Dest")!;
+ const lines=source.normalizedSource.split("\n"),at=(text:string)=>lines.findIndex(line=>line.includes(text));
+ expect(namespaceMoveInsertionBoundaries(compiled,target,declaration.statementId)).toEqual([at("for i"),at("point AfterLoop"),at("point AfterLoop")+1]);
+ const map=compiled.statementMap!,forged={...compiled,statementMap:{...map,statements:map.statements.map((info,index)=>index===declaration.statementIndex?{...info,closeBraceLine:info.line+1}:info)}};
+ expect(namespaceMoveInsertionBoundaries(forged,target,declaration.statementId)).toEqual([]);
+ expect(namespaceMoveInsertionBoundaries(compiled,{...target,runtimeElementIds:[]},declaration.statementId)).toEqual([]);
 });
