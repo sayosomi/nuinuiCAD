@@ -106,4 +106,23 @@ describe("#3179 selected Record field contents",()=>{
    }
  });
 
+ for(const scope of ["root","example","module"] as const) for(const index of ["J + 1","J+1","(J+1)*1"] as const)it(`${scope} authored singleton field arithmetic ${index}`,async()=>{
+   const body=["const Items:Pack[]=[Pack(xs:[3,4],value:5)]","const K:number?=7","const Choice:Pack[]=match K {none=>Items some N=>[Pack(xs:[N,N+1],value:N)]}","const J:number=0","const Selected:Pack=Choice[0]",`point SelectedPoint=coordinate(x:Selected.value,y:Selected.xs[${index}])`,`point DirectPoint=coordinate(x:Choice[0].value,y:Choice[0].xs[${index}])`];
+   const source=[...header,...(scope==="root"?body:[scope==="example"?"example {":"module Scan(){",...body,"}",...(scope==="module"?["instance One=Scan()"]:[])])].join("\n");
+   const f=fixtureFromSource(source,true,true),opts=optionsFor(f);
+   for(const value of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+     expect(value.errors).toEqual([]);expect(value.computedGeometry.flatMap(g=>g.kind==="point"?[[g.x,g.y]]:[])).toEqual([[7,8],[7,8]]);
+   }
+ });
+
+ it("saved singleton arithmetic field reads independently select each instance",async()=>{
+   const lib=[...header,"export module Scan(arg:number?){",...lines("param","conditional","I - 1","J + 0",true),"export {Result,Length}","}"].join("\n");
+   const root=["nui 1",'import "./lib.nui" as lib',"instance First=lib::Scan(arg:7)","instance Second=lib::Scan(arg:11)","instance Third=lib::Scan(arg:none)"].join("\n");
+   const {compiled,errors}=await buildRecordImport(root,{"lib.nui":lib},undefined,true);expect(errors).toEqual([]);if(!isLastGoodDslDocument(compiled))throw Error("missing saved graph");
+   const elements=compiled.document.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+   for(const value of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+     expect(value.errors).toEqual([]);expect(value.computedGeometry.flatMap(g=>g.kind==="point"?[[g.x,g.y]]:[])).toEqual([[7,8],[2,0],[11,12],[2,0],[3,3],[2,0]]);
+   }
+ });
+
 });
