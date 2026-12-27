@@ -1437,8 +1437,8 @@ or negative radius produces a deterministic geometry evaluation error and does
 not materialize computed geometry, so runtime geometry-property reads for that
 arc are unavailable.
 
-`through(...)` and `corner(...)` do not gain a `direction` argument. Duplicate
-as Snapshot may materialize a non-zero evaluated arc exactly when the directed
+`through(...)` and `corner(...)` do not gain a `direction` argument. Save Snapshot
+to New File may materialize a non-zero evaluated arc exactly when the directed
 sweep recomputed from its start angle, end angle, and sign equals the evaluated
 signed sweep; a
 positive sweep serializes as `@counterclockwise` and a negative sweep as
