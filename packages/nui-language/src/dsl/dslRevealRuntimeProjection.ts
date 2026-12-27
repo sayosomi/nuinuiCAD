@@ -201,13 +201,17 @@ export const projectDslRevealImmutableGeometry = (
   if(candidates.length!==1||!only||only.stagePath&&!(only.stagePath.length===1&&only.stagePath[0]==="final"))return null;
   const key=geometryValueOccurrenceKey(only.occurrence);
   const origins=compiled.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===key)??[];
-  if(origins.length>1||origins[0]?.frameOwnerIds?.length||("declared" in only&&only.declared&&origins.length!==1))return null;
-  // Frame-local template values deliberately reuse a storage occurrence.
-  // Without an exact runtime member identity a declaration cannot choose
-  // one iteration's last computed value as its Reveal target.
+  if(origins.length>1||("declared" in only&&only.declared&&origins.length!==1))return null;
+  const display = origins[0] && immutableRevealDisplayName(compiled, origins[0], only.pointKey);
+  // Caller-generated Module instances now have their canonical frame owners
+  // even for authored constructors. Keep their existing Reveal projection:
+  // the current publication supplies the shape and the actual generated
+  // roster proves whether its display name is unambiguous. A declaration
+  // inside a lexical loop is not a Module-instance display address and must
+  // still not select a template slot as a concrete member.
+  if(origins[0]?.frameOwnerIds?.length&&!display?.generatedDisplayName)return null;
   const interfaceType=origins[0]?.declaredInterfaceType??only.fallbackType;
   if(!interfaceType)return null;
-  const display = origins[0] && immutableRevealDisplayName(compiled, origins[0], only.pointKey);
   return {occurrence:only.occurrence,interfaceType,...(only.pointKey?{pointKey:only.pointKey}:{}), ...display};
 };
 
