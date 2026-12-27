@@ -10277,30 +10277,44 @@ export const compileModuleScalarRuntime = ({
           exitSourceOrder: scopeExitOrderById.get(moduleScopeIdFor(path, owner.scopeId)) ?? owner.exitSourceOrder
         };
   };
-  const controlForContextScope = (context: InstanceContext, sourceScopeId: string): BindingControlMetadata => {
-    const definitionSourceControls = sourceControlsForDocument(context.definitionDocumentId);
-    const sourceControl = definitionSourceControls.get(sourceScopeId);
-    if (!sourceControl) {
-      return { scopeId: moduleScopeIdFor(context.path, sourceScopeId), scopeExitSourceOrder: events.length, ownerChain: [], kind: "linear" };
+  // A concrete Module invocation inherits the entire caller execution
+  // chain, not just the immediate call site's lexical owners. Cache by
+  // materialized path so arbitrarily nested definitions share the same
+  // canonical outer-to-inner composition without requalifying ancestors.
+  const invocationControls=new Map<string,readonly BindingControlOwner[]>();
+  const invocationOwnerChainFor=(context:InstanceContext):readonly BindingControlOwner[]=>{
+    const pending:InstanceContext[]=[];
+    const seen=new Set<string>();
+    let current:InstanceContext|undefined=context;
+    while(current&&!invocationControls.has(current.key)){
+      if(seen.has(current.key))throw Error("moduleScalarRuntime: cyclic materialized invocation control");
+      seen.add(current.key);
+      pending.push(current);
+      current=current.parentKey?contextsByKey.get(current.parentKey):undefined;
     }
-    const parentContext = context.parentKey ? contextsByKey.get(context.parentKey) : undefined;
-    const instanceSourceControls = sourceControlsForDocument(context.instanceDocumentId);
-    const callSiteOwnerChain = sourceScopeOfInstance(context)
-      ? instanceSourceControls.get(sourceScopeOfInstance(context)!)?.ownerChain ?? []
-      : [];
-    const inherited = parentContext
-      ? callSiteOwnerChain.map((owner) => qualifyOwner(owner, parentContext.path, parentContext.iterations, true))
-      : callSiteOwnerChain;
-    const ownerChain = [
-      ...inherited,
-      ...sourceControl.ownerChain.map((owner) => qualifyOwner(owner, context.path, context.iterations, true))
+    let inherited=current?invocationControls.get(current.key)!:[];
+    for(const call of pending.reverse()){
+      const parent=call.parentKey?contextsByKey.get(call.parentKey):undefined;
+      const sourceScope=sourceScopeOfInstance(call);
+      const local=sourceScope?sourceControlsForDocument(call.instanceDocumentId).get(sourceScope)?.ownerChain??[]:[];
+      inherited=[...inherited,...(parent?local.map(owner=>qualifyOwner(owner,parent.path,parent.iterations,true)):local)];
+      invocationControls.set(call.key,inherited);
+    }
+    return inherited;
+  };
+  const controlForContextScope = (context: InstanceContext, sourceScopeId: string): BindingControlMetadata => {
+    const sourceControl=sourceControlsForDocument(context.definitionDocumentId).get(sourceScopeId);
+    const ownerChain=[
+      ...invocationOwnerChainFor(context),
+      ...(sourceControl?.ownerChain??[]).map(owner=>qualifyOwner(owner,context.path,context.iterations,true))
     ];
-    const owner = ownerChain.at(-1);
+    const owner=ownerChain.at(-1);
+    const scopeId=moduleScopeIdFor(context.path,sourceScopeId);
     return {
-      scopeId: moduleScopeIdFor(context.path, sourceScopeId),
-      scopeExitSourceOrder: scopeExitOrderById.get(moduleScopeIdFor(context.path, sourceScopeId)) ?? sourceControl.scopeExitSourceOrder,
+      scopeId,
+      scopeExitSourceOrder:scopeExitOrderById.get(scopeId)??sourceControl?.scopeExitSourceOrder??events.length,
       ownerChain,
-      kind: owner?.kind ?? "linear"
+      kind:owner?.kind??"linear"
     };
   };
   // Every module binding uses its source lexical scope qualified by the call
@@ -10313,11 +10327,12 @@ export const compileModuleScalarRuntime = ({
     }
     const rootExit = scopeExitOrderById.get(context.scopeId) ?? events.length;
     if (!controlByScopeId.has(context.scopeId)) {
+      const ownerChain=invocationOwnerChainFor(context);
       controlByScopeId.set(context.scopeId, {
         scopeId: context.scopeId,
         scopeExitSourceOrder: rootExit,
-        ownerChain: [],
-        kind: "linear"
+        ownerChain,
+        kind: ownerChain.at(-1)?.kind??"linear"
       });
     }
   }
