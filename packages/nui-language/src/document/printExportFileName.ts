@@ -4,6 +4,7 @@ type PrintExportFileNameInput = {
   outputName: string;
   documentPath: string | null;
   extension: "pdf" | "svg";
+  calibrationProfileName?: string;
 };
 
 const sanitizeExportBaseName = (name: string, fallback: string) => {
@@ -36,9 +37,32 @@ const directoryName = (path: string | null) => {
 export const defaultOutputExportFileName = ({
   outputName,
   documentPath,
-  extension
-}: PrintExportFileNameInput) =>
-  `${documentBaseName(documentPath)}_${outputBaseName(outputName)}.${extension}`;
+  extension,
+  calibrationProfileName
+}: PrintExportFileNameInput) => {
+  const hasCalibration = extension === "pdf" && calibrationProfileName !== undefined;
+  const safeName = hasCalibration && Array.from(calibrationProfileName.trim()).some(character =>
+    character.charCodeAt(0) >= 32 && !/[<>:"/\\|?*]/.test(character))
+    ? sanitizeExportBaseName(calibrationProfileName, "プロファイル") : "プロファイル";
+  const base = `${documentBaseName(documentPath)}_${outputBaseName(outputName)}`;
+  if (!hasCalibration) return `${base}.${extension}`;
+  // Preserve the standard naming rule. If a corrected component would
+  // exceed the common UTF-8 filename limit, retain a neutral correction
+  // marker and as much of the original base as fits at code-point boundaries.
+  const encoder = new TextEncoder();
+  const corrected = `${base}__補正-${safeName}.${extension}`;
+  if (encoder.encode(corrected).length <= 255) return corrected;
+  const neutralSuffix = `__補正-プロファイル.${extension}`;
+  const budget = 255 - encoder.encode(neutralSuffix).length;
+  let prefix = "", bytes = 0;
+  for (const character of base) {
+    const width = encoder.encode(character).length;
+    if (bytes + width > budget) break;
+    prefix += character;
+    bytes += width;
+  }
+  return `${prefix}${neutralSuffix}`;
+};
 
 export const defaultOutputExportPath = (input: PrintExportFileNameInput) => {
   const fileName = defaultOutputExportFileName(input);
