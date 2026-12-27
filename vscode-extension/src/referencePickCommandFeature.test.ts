@@ -1615,7 +1615,7 @@ namespace Outer {
       }
       expect(result.candidateReferences.map(reference => reference.base).sort()).toEqual(["L", "Path"]);
       await emit(result);
-      await vi.waitFor(() => expect(panel.reveal).toHaveBeenCalledWith(2, false));
+      await vi.waitFor(() => expect(panel.reveal).toHaveBeenCalledWith(undefined, false));
       return result;
     };
     try {
@@ -1941,7 +1941,7 @@ namespace Outer {
       preview: false,
       selection: editor.selection
     }));
-    expect(panel.reveal).toHaveBeenCalledWith(2, true);
+    expect(panel.reveal).toHaveBeenCalledWith(undefined, true);
     expect(mocks.bridgeFactory).not.toHaveBeenCalled();
 
     ready = true;
@@ -1959,7 +1959,7 @@ namespace Outer {
     }
     await flush();
     expect(bridge.handleResult).toHaveBeenCalledTimes(1);
-    expect(panel.reveal).toHaveBeenLastCalledWith(2, false);
+    expect(panel.reveal).toHaveBeenLastCalledWith(undefined, false);
 
     feature.dispose();
   });
@@ -2552,7 +2552,7 @@ const confirmRegisteredGraphPick = async (original: string, position: number, ba
       return found;
     });
     for (const listener of [...webviewListeners]) listener(started);
-    await vi.waitFor(() => expect(panel.reveal).toHaveBeenLastCalledWith(2, false));
+    await vi.waitFor(() => expect(panel.reveal).toHaveBeenLastCalledWith(undefined, false));
     for (const listener of [...webviewListeners]) listener({
       ...started, status: "confirmed", resultKind: "geometry", references: picks
     });
@@ -2845,7 +2845,7 @@ it.each([
       properties: expect.arrayContaining(["startAngleDeg"])
     });
     emit(started);
-    await vi.waitFor(() => expect(panel.reveal).toHaveBeenCalledWith(2, false));
+    await vi.waitFor(() => expect(panel.reveal).toHaveBeenCalledWith(undefined, false));
     return started;
   };
   const confirm = (started: VscodeReferencePickStartedResult, base = "Alt") => emit({

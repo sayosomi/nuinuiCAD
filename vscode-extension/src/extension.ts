@@ -1,3 +1,4 @@
+import { createCanvasCustomEditorLifecycle, revealExistingCanvas } from "./canvasCustomEditorLifecycle";
 import { saveStandaloneSnapshot } from "./standaloneSnapshotSave";
 import {resolveCalculationOnlyReveal} from "../../src/vscode/calculationOnlyReveal";
 import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
@@ -54,6 +55,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import * as vscode from "vscode";
+import { nativeCanvasWritePermission, nativeCanvasWritePermissionIsCurrent } from "./canvasNativeWritePermission";
 import { applyLineSplices, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   outputPreviewLayoutSourceRangeFor,
@@ -318,7 +320,6 @@ type DocumentSession = VscodeWebviewSessionBase & {
   referencePickGraphReuse?: ReferencePickGraphEvaluationReuse;
   referenceCopy?: ReturnType<typeof createCanvasReferenceCopyFeature>;
   disposables: vscode.Disposable[];
-  inFlightCanvasHistory: Extract<VscodeToExtensionMessage, { type: "canvasHistoryRequest" }> | null;
   lastCanvasHistoryRequest?: { incarnationId: string; requestId: number };
   webviewReady: boolean;
   authoritativeDocumentVersion: number | null;
@@ -661,19 +662,16 @@ const activeEditorTabInput = (): vscode.Tab["input"] | undefined =>
   vscode.window.tabGroups.activeTabGroup.activeTab?.input;
 
 const nuiCanvasViewType = "nuinuiCAD.canvas";
-const dynamicNuiCanvasViewType = `mainThreadWebview-${nuiCanvasViewType}`;
 const nuiOutputPreviewViewType = "nuinuiCAD.outputPreview";
 const dynamicNuiOutputPreviewViewType = `mainThreadWebview-${nuiOutputPreviewViewType}`;
 
 const providerViewTypeForTabInput = (viewType: string): string =>
-  viewType === dynamicNuiCanvasViewType
-    ? nuiCanvasViewType
-    : viewType === dynamicNuiOutputPreviewViewType
-      ? nuiOutputPreviewViewType
-      : viewType;
+  viewType === dynamicNuiOutputPreviewViewType ? nuiOutputPreviewViewType : viewType;
 
-const isNuiCanvasTab = (input: vscode.Tab["input"] | undefined): input is vscode.TabInputWebview =>
-  input instanceof vscode.TabInputWebview && providerViewTypeForTabInput(input.viewType) === nuiCanvasViewType;
+const isNuiCanvasTab = (input: vscode.Tab["input"] | undefined): input is vscode.TabInputCustom =>
+  input instanceof vscode.TabInputCustom && input.viewType === nuiCanvasViewType;
+const canvasTabForDocument = (input: vscode.Tab["input"] | undefined, document: vscode.TextDocument): boolean =>
+  isNuiCanvasTab(input) && input.uri.toString() === document.uri.toString();
 
 const isNuiOutputPreviewTab = (input: vscode.Tab["input"] | undefined): input is vscode.TabInputWebview =>
   input instanceof vscode.TabInputWebview && providerViewTypeForTabInput(input.viewType) === nuiOutputPreviewViewType;
@@ -956,7 +954,6 @@ export const activate = (
   const activeCanvasTabContextKey = "nuinuiCAD.activeCanvasTab";
   const canvasCoordinatePointCreationContextKey = "nuinuiCAD.canvasCoordinatePointCreationActive";
   const canvasCoordinatePointCreationAvailabilityContextKey = "nuinuiCAD.canvasCoordinatePointCreationAvailable";
-  let canvasSourceHandoffSession: DocumentSession | null = null;
   let lastActiveCanvasSession: DocumentSession | null = null;
   let definitionShortcutProbeSequence = 0;
   let pendingDefinitionShortcut: {
@@ -998,6 +995,14 @@ export const activate = (
   const dispatchedDragSourceObservers = new WeakMap<DocumentSession, Set<(document: vscode.TextDocument) => void>>();
   const currentDragAttempts = new WeakMap<DocumentSession, DragAttempt>();
   const canvasCommitsInFlight = new WeakMap<DocumentSession, number>();
+  const nativeEditFenceBySession = new WeakMap<DocumentSession,boolean>();
+  const updateNativeEditFenceContext=()=>{
+    const active=sessions.valuesForSurface("canvas").find(session=>session.panel.active&&canvasTabForDocument(activeEditorTabInput(),session.document));
+    void vscode.commands.executeCommand("setContext","nuinuiCAD.canvasNativeEditPending",
+      Boolean(active&&(canvasCommitsInFlight.has(active)||nativeEditFenceBySession.get(active))));
+  };
+  const reportNativeEditBusy=()=>void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.nativeEditBusy",extensionDisplayLanguage()));
+
   let generatedDefinitionSession: DocumentSession | undefined;
   let definitionNoticeFocus: ReturnType<typeof generatedDefinitionFocusFor>;
   let inactiveDefinitionTransfer: { requestId: number; focus: NonNullable<typeof definitionNoticeFocus> } | undefined;
@@ -1313,7 +1318,7 @@ export const activate = (
 
   const activeCanvasTabContextAvailable = (): boolean =>
     isNuiCanvasTab(activeEditorTabInput()) && sessions.valuesForSurface("canvas").some((session) =>
-      sessions.get(session.documentUri, "canvas") === session && session.panel.visible
+      sessions.get(session.documentUri, "canvas") === session && session.panel.visible && canvasTabForDocument(activeEditorTabInput(), session.document)
     );
 
   const canvasMissingDefinitionFor = (session: DocumentSession) => {
@@ -1322,7 +1327,7 @@ export const activate = (
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
     if (!offer || !display || !session.panel.visible || !session.panel.active ||
         canvasSessionForCommand() !== session || canvasRefusalEditableSessions.has(session) ||
-        session.inFlightCanvasHistory || canvasSourceHandoffSession || !isOpenDocument(session.document) ||
+        canvasCommitsInFlight.has(session) || !isOpenDocument(session.document) ||
         session.document.version !== offer.documentVersion ||
         session.authoritativeDocumentVersion !== offer.documentVersion ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, offer.incarnationId) ||
@@ -1339,8 +1344,7 @@ export const activate = (
     const display = offer?.display;
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
     return offer && display && vscode.window.state.focused && session.panel.active && session.panel.visible &&
-      !session.inFlightCanvasHistory && !canvasSourceHandoffSession &&
-      !canvasRefusalEditableSessions.has(session) && isOpenDocument(session.document) &&
+      !canvasCommitsInFlight.has(session) && !canvasRefusalEditableSessions.has(session) && isOpenDocument(session.document) &&
       session.authoritativeDocumentVersion === offer.documentVersion && session.document.version === offer.documentVersion &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, offer.incarnationId) &&
       display.hostDocumentUri === session.hostDocumentUri &&
@@ -1355,8 +1359,7 @@ export const activate = (
     const snapshot = ordinaryDefinitionObservation(session);
     const selection = snapshot?.nativeSelection;
     if (benchmarkConfig || !vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
-        canvasRefusalEditableSessions.has(session) || session.inFlightCanvasHistory || canvasSourceHandoffSession ||
-        !isOpenDocument(session.document) || session.authoritativeDocumentVersion !== session.document.version ||
+        canvasRefusalEditableSessions.has(session) || canvasCommitsInFlight.has(session) || !isOpenDocument(session.document) || session.authoritativeDocumentVersion !== session.document.version ||
         !surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession) ||
         publication?.status !== "current" || !publication.graph.valid ||
         publication.documentVersion !== session.document.version || publication.hostDocumentUri !== session.hostDocumentUri ||
@@ -1396,7 +1399,7 @@ export const activate = (
     const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
     const documentVersion = session.document.version;
     if (gate === undefined || !incarnationId || !session.panel.active || !session.panel.visible ||
-        canvasRefusalEditableSessions.has(session) || !isOpenDocument(session.document) || session.inFlightCanvasHistory || session.authoritativeDocumentVersion !== documentVersion) return false;
+        canvasRefusalEditableSessions.has(session) || !isOpenDocument(session.document) || canvasCommitsInFlight.has(session) || session.authoritativeDocumentVersion !== documentVersion) return false;
     const requests = canvasRefusalRequests.get(session) ?? new Map<number, CanvasRefusalRequest>();
     canvasRefusalRequests.set(session, requests);
     for (const [id, request] of requests) {
@@ -1520,6 +1523,7 @@ export const activate = (
   };
 
   const updateActiveCanvasTabContext = (): void => {
+    updateNativeEditFenceContext();
     updateCanvasReferenceCopyContext();
     updateCanvasMissingDefinitionContext();
     updateGeneratedSelectionContext();
@@ -1530,22 +1534,16 @@ export const activate = (
     );
   };
 
-  const releaseSettledCanvasSourceHandoff = (session: DocumentSession): void => {
-    if (canvasSourceHandoffSession !== session) return;
-    canvasSourceHandoffSession = null;
-    updateCoordinatePointCreationContext();
-  };
-
   const canvasSessionForCommand = (): DocumentSession | null => {
     if (!isNuiCanvasTab(activeEditorTabInput())) return null;
-    const activeSession = sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active);
+    const activeSession = sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active && canvasTabForDocument(activeEditorTabInput(), candidate.document));
     if (activeSession) {
       lastActiveCanvasSession = activeSession;
       return activeSession;
     }
     const remembered = lastActiveCanvasSession;
-    return remembered && sessions.get(remembered.documentUri, "canvas") === remembered && remembered.panel.visible
-      ? remembered
+    return remembered && sessions.get(remembered.documentUri, "canvas") === remembered && remembered.panel.visible &&
+      canvasTabForDocument(activeEditorTabInput(), remembered.document) ? remembered
       : null;
   };
 
@@ -1584,15 +1582,14 @@ export const activate = (
 
   updateCoordinatePointCreationContext = (): void => {
     const activeSession = isNuiCanvasTab(activeEditorTabInput())
-      ? sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active) ?? null
+      ? sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active && canvasTabForDocument(activeEditorTabInput(), candidate.document)) ?? null
       : null;
     const active = activeSession !== null && coordinatePointCreationModeRuns.has(activeSession);
     const available = activeSession !== null &&
       sessions.get(activeSession.documentUri, "canvas") === activeSession &&
       isOpenDocument(activeSession.document) &&
       activeSession.webviewReady &&
-      canvasSourceHandoffSession === null &&
-      activeSession.inFlightCanvasHistory === null &&
+      !canvasCommitsInFlight.has(activeSession) &&
       activeSession.authoritativeDocumentVersion === activeSession.document.version;
     void vscode.commands.executeCommand("setContext", canvasCoordinatePointCreationContextKey, active);
     void vscode.commands.executeCommand("setContext", canvasCoordinatePointCreationAvailabilityContextKey, available);
@@ -1600,7 +1597,7 @@ export const activate = (
 
   const activeCanvasSessionForOpenCommand = (): DocumentSession | null => {
     if (!isNuiCanvasTab(activeEditorTabInput())) return null;
-    return sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active) ?? null;
+    return sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active && canvasTabForDocument(activeEditorTabInput(), candidate.document)) ?? null;
   };
 
   const normalizedPositionAt = (source: string, offset: number): vscode.Position => {
@@ -2361,7 +2358,7 @@ export const activate = (
     const proof = session.generatedSelection;
     if (!proof || !session.webviewReady || !session.panel.visible ||
         sessions.get(session.documentUri, "canvas") !== session || !isOpenDocument(session.document) ||
-        session.inFlightCanvasHistory !== null ||
+        canvasCommitsInFlight.has(session) ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, proof.incarnationId) ||
         session.hostDocumentUri !== proof.hostDocumentUri || session.document.version !== proof.documentVersion ||
         session.authoritativeDocumentVersion !== proof.documentVersion ||
@@ -2428,7 +2425,7 @@ export const activate = (
     if (!validCanvasReferenceCopyGeneratedIdentity(identity) ||
       !session.webviewReady || !session.panel.visible ||
       sessions.get(session.documentUri, "canvas") !== session ||
-      !isOpenDocument(session.document) || session.inFlightCanvasHistory ||
+      !isOpenDocument(session.document) || canvasCommitsInFlight.has(session) ||
       !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, identity.incarnationId) ||
       session.hostDocumentUri !== identity.hostDocumentUri ||
       session.document.version !== identity.documentVersion ||
@@ -3101,7 +3098,7 @@ export const activate = (
     // VS Code can update panel.visible in reveal() before delivering view-state
     // events. Record the actual hidden state first so old ACKs cannot be reused.
     syncCanvasVisibility(session);
-    session.panel.reveal(vscode.ViewColumn.Beside, true);
+    revealExistingCanvas(session.panel, true);
     syncCanvasVisibility(session);
   };
   const postCanvasCompilerFailure = (session: DocumentSession): void => {
@@ -3699,8 +3696,7 @@ export const activate = (
     }
     if (
       !canvasNavigationSourceReady(session) ||
-      session.inFlightCanvasHistory !== null ||
-      canvasSourceHandoffSession !== null
+      canvasCommitsInFlight.has(session)
     ) return;
     session.pendingCanvasNavigation = null;
     session.pendingCanvasFocus = null;
@@ -3753,7 +3749,7 @@ export const activate = (
     pending.received = true;
     const requestIsCurrent = () => session.pendingSourceDefinitionRequest === pending &&
       session.generatedSelection === proof && nextNavigationRequestId === message.requestId + 1 &&
-      canvasSourceHandoffSession === null && currentNativeGeneratedSelection(session) === proof;
+      currentNativeGeneratedSelection(session) === proof;
     const host = activeVscodeMultiDocumentHost();
     const beforeNativeFocus = focus.observe;
     if (!requestIsCurrent() || !beforeNativeFocus()) return;
@@ -3873,8 +3869,7 @@ export const activate = (
     if (
       session.pendingSourceDefinitionRequest?.requestId !== message.requestId ||
       !session.panel.active ||
-      session.inFlightCanvasHistory !== null ||
-      canvasSourceHandoffSession !== null
+      canvasCommitsInFlight.has(session)
     ) return;
     const pending = session.pendingSourceDefinitionRequest;
     if (pending.generated) {
@@ -3892,7 +3887,7 @@ export const activate = (
       pending.ordinarySelectionIsCurrent?.() === true && nextNavigationRequestId === message.requestId + 1 &&
       sessions.get(session.documentUri, "canvas") === session &&
       session.document.version === message.documentVersion &&
-      session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null;
+      !canvasCommitsInFlight.has(session);
     if (!sourceDefinitionRequestIsCurrent()) return;
     const beginInactiveTransfer = (document: vscode.TextDocument, placement: CanvasDefinitionPlacement) => {
       // A delayed Host lookup must not open Source or replace a newer focus guard.
@@ -4098,8 +4093,7 @@ export const activate = (
     if (message.status === "resolved") {
       if (
         session.document.version !== inFlight.documentVersion ||
-        session.inFlightCanvasHistory !== null ||
-        canvasSourceHandoffSession !== null
+        canvasCommitsInFlight.has(session)
       ) {
         session.pendingCanvasFocus = null;
         session.inFlightCanvasNavigation = null;
@@ -4108,7 +4102,7 @@ export const activate = (
       presentRevealInCanvasOutcome({ status: "resolved", degradations: message.degradations });
       if (inFlight.focusSent) return;
       session.pendingCanvasFocus = { requestId: message.requestId };
-      session.panel.reveal(vscode.ViewColumn.Beside, false);
+      revealExistingCanvas(session.panel, false);
       flushPendingCanvasFocus(session);
       return;
     }
@@ -4122,8 +4116,7 @@ export const activate = (
     const currentGraph = message.hiddenLayers && inFlight.graphRevision !== undefined
       ? latestVscodeMultiDocumentGraphPublicationFor(session.documentUri) : undefined;
     const layerEvidenceCurrent = session.document.version === inFlight.documentVersion &&
-      session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null &&
-      (inFlight.graphRevision === undefined ||
+      !canvasCommitsInFlight.has(session) && (inFlight.graphRevision === undefined ||
         (currentGraph?.status === "current" && currentGraph.graph.revision === inFlight.graphRevision));
     if (!message.hiddenLayers || layerEvidenceCurrent) {
       presentRevealInCanvasOutcome({
@@ -4168,47 +4161,23 @@ export const activate = (
     } satisfies ExtensionToVscodeMessage);
   };
 
+  // When Canvas owns the only open editor, no hidden Source tab is needed.
+  // Observe the exact active native custom editor, including focus ABA, until
+  // the versioned document edit has been dispatched.
   const captureHiddenDragPlacement = (session: DocumentSession, document: vscode.TextDocument) => {
     const tabs = vscode.window.tabGroups;
-    const canvasGroup = tabs.activeTabGroup;
-    const canvasTab = canvasGroup.activeTab;
-    const canvasColumn = canvasGroup.viewColumn;
-    const groups = [...tabs.all];
-    if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
-        !canvasTab || !isNuiCanvasTab(canvasTab.input) ||
-        !groups.includes(canvasGroup) || !canvasGroup.tabs.includes(canvasTab)) return undefined;
-    const uri = documentKey(document);
-    const placement = groups.flatMap(group => {
-      const column = group.viewColumn;
-      if (group === canvasGroup || column === canvasColumn || !Number.isSafeInteger(column) || column < 1) return [];
-      const tab = group.tabs.find(item => item.input instanceof vscode.TabInputText && documentKey(document) === item.input.uri.toString());
-      return tab ? [{ group, tab, column }] : [];
-    })[0];
-    if (!placement || groups.filter(group => group.viewColumn === placement.column).length !== 1) return undefined;
-    const { group, tab, column } = placement;
-    const preview = tab.isPreview;
-    const layout = groups.map(item => ({ item, column: item.viewColumn, tabs: [...item.tabs] }));
+    const group = tabs.activeTabGroup;
+    const tab = group.activeTab;
     let retired = false;
-    let targetActivated = group.activeTab === tab;
     const retire = () => { retired = true; };
     const observe = () => {
-      if (retired) return false;
-      const targetIsActive = group.activeTab === tab;
-      if (targetActivated && !targetIsActive) {
-        retire();
-        return false;
-      }
-      targetActivated ||= targetIsActive;
-      const live = tabs.all;
-      if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
-          tabs.activeTabGroup !== canvasGroup || canvasGroup.activeTab !== canvasTab ||
-          live.length !== layout.length ||
-          layout.some((entry, index) => live[index] !== entry.item || entry.item.viewColumn !== entry.column ||
-            entry.item.tabs.length !== entry.tabs.length || entry.item.tabs.some((item, index) => item !== entry.tabs[index])) ||
-          !(tab.input instanceof vscode.TabInputText) || tab.input.uri.toString() !== uri || tab.isPreview !== preview) retire();
+      if (retired || !vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
+          !tab || !canvasTabForDocument(tab.input,document) || tabs.activeTabGroup !== group ||
+          group.activeTab !== tab || !tabs.all.includes(group) || !group.tabs.includes(tab) ||
+          !vscode.workspace.textDocuments.includes(document)) retire();
       return !retired;
     };
-    return { observe, retire, group, tab, column, preview };
+    return observe()?{observe,retire}:undefined;
   };
 
   const applyCanvasCommitWithPlacement = async (
@@ -4238,11 +4207,12 @@ export const activate = (
     };
     const nativeTimeline = nativeReleaseHostTimelines.get(session);
     const canvasSessionAndDocumentAreCurrent = (): boolean =>
-      (!candidateIsCurrent || candidateIsCurrent()) && !canvasSourceHandoffSession && sessions.get(session.documentUri, "canvas") === session &&
+      (!candidateIsCurrent || candidateIsCurrent()) && sessions.get(session.documentUri, "canvas") === session &&
       session.document === document &&
       session.documentUri === documentUri &&
       document.uri.toString() === documentUri &&
-      isOpenDocument(document) &&
+      vscode.workspace.textDocuments.includes(document) && !document.isClosed &&
+      isSupportedNuiDocument(document) && vscode.workspace.fs.isWritableFileSystem(document.uri.scheme)!==false &&
       document.version === message.expectedDocumentVersion &&
       document.getText() === sourceText;
 
@@ -4272,11 +4242,13 @@ export const activate = (
 
     const pointPlacement=pointPlacementForCommit();
     if(pointCreation&&!pointPlacement){reject();return;}
-    let editor = pointCreation?vscode.window.visibleTextEditors.find(editor=>editor.document===document):visibleEditorFor(session.document);
-    if (!editor && pointPlacement!=="hidden" && (!placement || !placement.observe())) {
+    const editor = vscode.window.visibleTextEditors.find(editor=>editor.document===document);
+    const nativeWorkspaceWrite = pointPlacement==="hidden" || Boolean(drag && !editor && placement?.observe());
+    if (!editor && !nativeWorkspaceWrite) {
       reject();
       return;
     }
+    if (nativeWorkspaceWrite && !await nativeCanvasWritePermission(document)) { reject("canvas.dragSourceEdit"); return; }
 
     const lineEdits: Array<{ range: vscode.Range; replacement: string }> = [];
     let textInsertionEdit: { position: vscode.Position; insertedText: string } | null = null;
@@ -4340,41 +4312,8 @@ export const activate = (
         return;
       }
     }
-    if (placement) {
-      const placementIsCurrent = () => placement.observe() && dragIsCurrent() &&
-        canvasSessionAndDocumentAreCurrent() && vscode.workspace.textDocuments.includes(document);
-      if (!placementIsCurrent()) {
-        reject();
-        return;
-      }
-      try {
-        editor = await vscode.window.showTextDocument(document, {
-          viewColumn: placement.column, preserveFocus: true, preview: placement.preview
-        });
-        if (!placementIsCurrent() || placement.group.activeTab !== placement.tab) {
-          reject();
-          return;
-        }
-        const host = activeVscodeMultiDocumentHost();
-        const authorityCurrent = message.graphAuthority
-          ? await host?.isCanvasGraphCommitAuthorityCurrent(document, message.graphAuthority)
-          : !await host?.isCanvasEvaluationOnlyFor?.(document);
-        if (!authorityCurrent) {
-          reject();
-          return;
-        }
-      } catch {
-        reject();
-        return;
-      }
-      if (!placementIsCurrent() || editor.document !== document || editor.viewColumn !== placement.column ||
-          placement.group.activeTab !== placement.tab || !vscode.window.visibleTextEditors.includes(editor)) {
-        reject();
-        return;
-      }
-    }
-    if ((!editor && pointPlacement!=="hidden") || (drag && (!editor || editor.document !== document || !dragIsCurrent() ||
-        !vscode.workspace.textDocuments.includes(document) || !vscode.window.visibleTextEditors.includes(editor)))) {
+    if ((placement && (!placement.observe() || !dragIsCurrent())) ||
+        (drag && (!dragIsCurrent() || (!nativeWorkspaceWrite && (!editor || !vscode.window.visibleTextEditors.includes(editor)))))) {
       reject();
       return;
     }
@@ -4397,6 +4336,9 @@ export const activate = (
     }
     if ((candidateIsCurrent||message.coordinatePointConversionRequestId!==undefined) && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
     if(pointCreation&&(!canvasSessionAndDocumentAreCurrent()||pointPlacementForCommit()!==pointPlacement)){reject();return;}
+    if (nativeWorkspaceWrite && !nativeCanvasWritePermissionIsCurrent(document)) { reject("canvas.dragSourceEdit"); return; }
+    if(!canvasSessionAndDocumentAreCurrent() || (placement&&!placement.observe()) ||
+        (pointCreation && pointPlacementForCommit()!==pointPlacement)){reject();return;}
     let appliedVersion: number | undefined;
     const observeAppliedSource = (changed: vscode.TextDocument) => {
       if (appliedVersion === undefined && changed === document &&
@@ -4422,24 +4364,31 @@ export const activate = (
           if (!active.size) dispatchedDragSourceObservers.delete(session);
         };
       }
-      if(pointPlacement==="hidden"){
-        if(!textInsertionEdit){reject();return;}
+      if(nativeWorkspaceWrite){
         const edit=new vscode.WorkspaceEdit();
-        edit.replace(document.uri,new vscode.Range(textInsertionEdit.position,textInsertionEdit.position),textInsertionEdit.insertedText);
+        if(message.mutationKind==="model-patch"){
+          for(const change of lineEdits)edit.replace(document.uri,change.range,change.replacement);
+        }else if(message.mutationKind==="text-insertion"&&textInsertionEdit){
+          edit.replace(document.uri,new vscode.Range(textInsertionEdit.position,textInsertionEdit.position),textInsertionEdit.insertedText);
+        }else{
+          reject();return;
+        }
+        // Text-only workspace edits address the actual live TextDocument;
+        // the native extension host captures the version at dispatch.
         editResult=vscode.workspace.applyEdit(edit);
       }else{
-      if(!editor){reject();return;}
-      editResult = editor.edit((editBuilder) => {
-        if (message.mutationKind === "model-patch") {
-          for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
-          return;
-        }
-        if (message.mutationKind === "text-insertion" && textInsertionEdit) {
-          editBuilder.insert(textInsertionEdit.position, textInsertionEdit.insertedText);
-          return;
-        }
-        editBuilder.replace(fullDocumentRange(session.document), message.sourceText);
-      }, { undoStopBefore: true, undoStopAfter: true });
+        if(!editor){reject();return;}
+        editResult = editor.edit((editBuilder) => {
+          if (message.mutationKind === "model-patch") {
+            for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
+            return;
+          }
+          if (message.mutationKind === "text-insertion" && textInsertionEdit) {
+            editBuilder.insert(textInsertionEdit.position, textInsertionEdit.insertedText);
+            return;
+          }
+          editBuilder.replace(fullDocumentRange(session.document), message.sourceText);
+        }, { undoStopBefore: true, undoStopAfter: true });
       }
     } catch {
       reject("canvas.dragSourceEdit");
@@ -4470,15 +4419,18 @@ export const activate = (
     const attempt: DragAttempt | undefined = message.dragOrigin ? {} : undefined;
     if (attempt) currentDragAttempts.set(session, attempt);
     else currentDragAttempts.delete(session);
-    const placement = attempt && !visibleEditorFor(session.document) ? captureHiddenDragPlacement(session, session.document) : undefined;
+    const placement = attempt && !vscode.window.visibleTextEditors.some(editor=>editor.document===session.document)
+      ? captureHiddenDragPlacement(session,session.document) : undefined;
     if (placement) hiddenDragObservers.add(placement);
     canvasCommitsInFlight.set(session, (canvasCommitsInFlight.get(session) ?? 0) + 1);
+    updateNativeEditFenceContext();
     try {
       return await applyCanvasCommitWithPlacement(session, message, placement, attempt, candidateIsCurrent);
     } finally {
       const remaining = (canvasCommitsInFlight.get(session) ?? 1) - 1;
       if (remaining > 0) canvasCommitsInFlight.set(session, remaining);
       else canvasCommitsInFlight.delete(session);
+      updateNativeEditFenceContext();
       if (placement) hiddenDragObservers.delete(placement);
       attempt?.stopObservingSource?.();
       if (attempt && currentDragAttempts.get(session) === attempt) currentDragAttempts.delete(session);
@@ -4616,205 +4568,19 @@ export const activate = (
     } catch { reject(); }
   };
 
-  type CanvasSourceHandoffResult = "handed-off" | "busy" | "unavailable" | "read-only" | "no-source-tab" | "failed";
-  const handoffToExistingCanvasSource = async (
-    session: DocumentSession,
-    expectedDocumentVersion: number,
-    isCurrentIncarnation: () => boolean,
-    extraAuthority: () => boolean,
-    onComplete: (result: CanvasSourceHandoffResult) => void,
-    options: { onDispatch?: () => void } = {}
-  ): Promise<void> => {
-    if (canvasSourceHandoffSession) return onComplete("busy");
-    session.pendingCanvasFocus = null;
-    const doc = session.document;
-    const uri = documentKey(doc);
-    const rawSource = doc.getText();
-    const tabs = vscode.window.tabGroups;
-    const sourceFileSystemIsReadOnly = () => vscode.workspace.fs.isWritableFileSystem?.(doc.uri.scheme) === false;
-    const graphHost = activeVscodeMultiDocumentHost();
-    const graphState = graphHost?.diagnosticsStateFor(doc);
-    const graph = latestVscodeMultiDocumentGraphPublicationFor(uri);
-    const graphAuthorityIsCurrent = () => {
-      if (activeVscodeMultiDocumentHost() !== graphHost ||
-          latestVscodeMultiDocumentGraphPublicationFor(uri) !== graph) return false;
-      const live = graphHost?.diagnosticsStateFor(doc);
-      if (!graphState) return !live;
-      if (graphState.status !== "current" || live?.status !== "current" ||
-          live.owner !== graphState.owner || live.documentVersion !== expectedDocumentVersion ||
-          live.rootGeneration !== graphState.rootGeneration) return false;
-      return live.owner === "local" || (graphState.owner === "multi-document" &&
-        live.snapshot.graphRevision === graphState.snapshot.graphRevision &&
-        live.snapshot.graph.rootSource.sourceRevision === graphState.snapshot.graph.rootSource.sourceRevision);
-    };
-    const authorityIsCurrent = () => isCurrentIncarnation() && session.webviewReady &&
-      vscode.workspace.textDocuments.includes(doc) && session.document === doc && documentKey(doc) === uri &&
-      doc.version === expectedDocumentVersion && session.authoritativeDocumentVersion === expectedDocumentVersion &&
-      !canvasCommitsInFlight.has(session) && doc.getText() === rawSource && graphAuthorityIsCurrent() &&
-      extraAuthority();
-
-    const canvasGroup = tabs.activeTabGroup;
-    const canvasTab = canvasGroup.activeTab;
-    const canvasAtOrigin = () => vscode.window.state.focused && session.panel.active && session.panel.visible &&
-      tabs.activeTabGroup === canvasGroup && canvasGroup.activeTab === canvasTab;
-    if (!authorityIsCurrent() || !canvasTab || !isNuiCanvasTab(canvasTab.input) ||
-        !canvasGroup.tabs.includes(canvasTab) || !tabs.all.includes(canvasGroup) || !canvasAtOrigin()) {
-      return onComplete("unavailable");
-    }
-    if (sourceFileSystemIsReadOnly()) {
-      return onComplete("read-only");
-    }
-
-    const groups = [...tabs.all];
-    const exactSourceTab = (tab: vscode.Tab) =>
-      tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === uri;
-    const candidates = groups.flatMap(group => {
-      const column = group.viewColumn;
-      if (group === canvasGroup || !Number.isSafeInteger(column) || column < 1 ||
-          groups.filter(item => item.viewColumn === column).length !== 1) return [];
-      return group.tabs.filter(exactSourceTab).map(tab => ({ group, column, tab }));
-    });
-    const target = candidates.find(({ group, column, tab }) =>
-      group.activeTab === tab && vscode.window.visibleTextEditors.some(editor =>
-        editor.document === doc && editor.viewColumn === column)) ?? candidates[0];
-    if (!target) {
-      return onComplete("no-source-tab");
-    }
-
-    const { group, tab, column } = target;
-    const preview = tab.isPreview;
-    const pinned = tab.isPinned;
-    const layout = groups.map(item => ({ item, column: item.viewColumn, tabs: [...item.tabs] }));
-    const layoutIsCurrent = () => tabs.all.length === layout.length &&
-      layout.every((entry, index) => tabs.all[index] === entry.item && entry.item.viewColumn === entry.column &&
-        entry.item.tabs.length === entry.tabs.length && entry.item.tabs.every((item, at) => item === entry.tabs[at])) &&
-      exactSourceTab(tab) && tab.isPreview === preview && tab.isPinned === pinned;
-    const initialEditor = vscode.window.activeTextEditor;
-    const initialTargetTab = group.activeTab;
-    let targetTabActivated = initialTargetTab === tab;
-    let transferStarted = false;
-    let sourceEditorActivated = false;
-    let canvasDeactivated = false;
-    let retired = false;
-    const exactEditor = (editor: vscode.TextEditor | undefined) =>
-      editor?.document === doc && editor.viewColumn === column;
-    const observe = () => {
-      if (retired || !isCurrentIncarnation()) {
-        retired = true;
-        return false;
-      }
-      const activeEditor = vscode.window.activeTextEditor;
-      const activeGroup = tabs.activeTabGroup;
-      // VS Code publishes the editor, panel and tab transitions separately.
-      // Once the target group or editor has appeared, leaving it retires this attempt.
-      const expectedDestination = activeGroup === group && group.activeTab === tab;
-      const targetTabIsValid = group.activeTab === tab || (!targetTabActivated && group.activeTab === initialTargetTab);
-      targetTabActivated ||= group.activeTab === tab;
-      sourceEditorActivated ||= exactEditor(activeEditor);
-      canvasDeactivated ||= !session.panel.active;
-      if (!vscode.window.state.focused || !session.panel.visible || !authorityIsCurrent() || !layoutIsCurrent() || !targetTabIsValid ||
-          canvasGroup.activeTab !== canvasTab ||
-          (activeGroup !== canvasGroup && !expectedDestination) ||
-          (transferStarted && !expectedDestination) ||
-          (canvasDeactivated && session.panel.active) ||
-          (sourceEditorActivated && !exactEditor(activeEditor)) ||
-          (activeEditor !== undefined && activeEditor !== initialEditor && !exactEditor(activeEditor))) retired = true;
-      transferStarted ||= expectedDestination;
-      return !retired;
-    };
-
-    options.onDispatch?.();
-    canvasSourceHandoffSession = session;
-    updateCoordinatePointCreationContext();
-    const observers: vscode.Disposable[] = [];
-    let result: CanvasSourceHandoffResult = "failed";
-    try {
-      observers.push(tabs.onDidChangeTabs(observe));
-      observers.push(tabs.onDidChangeTabGroups(observe));
-      observers.push(vscode.window.onDidChangeActiveTextEditor(observe));
-      observers.push(vscode.window.onDidChangeWindowState(observe));
-      observers.push(session.panel.onDidChangeViewState(observe));
-      if (canvasAtOrigin() && observe()) {
-        if (sourceFileSystemIsReadOnly()) result = "failed";
-        else {
-          const editor = await vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview });
-          if (observe() && transferStarted && !session.panel.active && session.panel.visible &&
-              exactEditor(editor) && vscode.window.activeTextEditor === editor) result = "handed-off";
-        }
-      }
-    } catch {
-      // A failed native show is not retried and has no compensating focus action.
-    } finally {
-      for (const observer of observers) observer.dispose();
-      // Retiring a renderer cannot cancel an already dispatched native show.
-      // Release the shared guard only after the owner's native operation settles.
-      releaseSettledCanvasSourceHandoff(session);
-    }
-    onComplete(result);
-  };
-
-  const applyCanvasHistory = async (
-    session: DocumentSession,
-    message: Extract<VscodeToExtensionMessage, { type: "canvasHistoryRequest" }>
-  ): Promise<void> => {
-    const { requestId, incarnationId, direction, expectedDocumentVersion } = message;
-    const isCurrentIncarnation = () =>
-      sessions.get(session.documentUri, "canvas") === session &&
-      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
-    if (!Number.isSafeInteger(requestId) || requestId < 1 || !isCurrentIncarnation()) return;
-    const previous = session.lastCanvasHistoryRequest;
-    if (previous?.incarnationId === incarnationId && requestId <= previous.requestId) return;
-    session.lastCanvasHistoryRequest = { incarnationId, requestId };
-
-    const reply = (
-      status: Extract<ExtensionToVscodeMessage, { type: "canvasHistoryResult" }>["status"],
-      notice: Parameters<typeof canvasPresentationTextFor>[0],
-      shouldResync = false
-    ) => {
-      if (!isCurrentIncarnation()) return;
-      if (shouldResync) resync(session);
-      void session.panel.webview.postMessage({
-        type: "canvasHistoryResult", requestId, incarnationId, direction, expectedDocumentVersion, status
-      } satisfies ExtensionToVscodeMessage);
-      void vscode.window.showInformationMessage(canvasPresentationTextFor(notice, extensionDisplayLanguage()));
-    };
-    if (session.inFlightCanvasHistory || canvasSourceHandoffSession) {
-      reply("refused", "canvas.history.unavailable");
-      return;
-    }
-
-    let dispatched = false;
-    await handoffToExistingCanvasSource(session, expectedDocumentVersion, isCurrentIncarnation, () => true, result => {
-      if (dispatched) {
-        if (session.inFlightCanvasHistory !== message) return;
-        session.inFlightCanvasHistory = null;
-      }
-      if (result === "handed-off") {
-        reply("handed-off", direction === "undo" ? "canvas.history.undoSource" : "canvas.history.redoSource");
-      } else {
-        reply(result === "failed" ? "failed" : "refused",
-          result === "read-only" ? "canvas.history.readOnly" :
-            result === "no-source-tab" ? "canvas.history.noSourceTab" : "canvas.history.unavailable",
-          result !== "busy");
-      }
-    }, { onDispatch: () => {
-      dispatched = true;
-      session.inFlightCanvasHistory = message;
-    } });
-  };
-
   const disposeCanvasSession = (session: DocumentSession, panelClosed = false): void => {
     if (sessions.get(session.documentUri, "canvas") !== session) return;
     // Native onDidDispose can run while the tab still denotes this Canvas.
     // Retire exact registry and remembered ownership before any callbacks.
     sessions.delete(session.documentUri, "canvas");
+    canvasLifecycle.retireDocument(session.document);
+    nativeEditFenceBySession.delete(session);
     const snapshotSave = pendingSnapshotSaves.get(session);
     if (snapshotSave?.saving) {
       snapshotSave.interrupted = true;
       snapshotSave.validation?.resolve(false);
     } else if (snapshotSave) finishUnplannedSnapshotSave(session, snapshotSave.requestId);
     if (lastActiveCanvasSession === session) lastActiveCanvasSession = null;
-    session.inFlightCanvasHistory = null;
     session.pendingCanvasFocus = null;
     session.pendingCanvasNavigation = null;
     session.inFlightCanvasNavigation = null;
@@ -4891,38 +4657,22 @@ export const activate = (
     status: Extract<VscodeToExtensionMessage, { type: "canvasOpenFrameStatus" }>
   ) => void = () => undefined;
 
-  const createCanvasPanel = (
+  const initializeCanvasPanel = (
     document: vscode.TextDocument,
-    preserveFocus = false,
+    panel: vscode.WebviewPanel,
     canvasOpenPanelConfig?: CanvasOpenPanelConfig
   ): DocumentSession | undefined => {
     const documentUri = documentKey(document);
-    const existing = sessions.get(documentUri, "canvas");
-    if (existing) {
-      if (canvasOpenPanelConfig) {
-        failCanvasOpenRun("panel-already-open", { phase: canvasOpenPanelConfig.phase, sampleIndex: canvasOpenPanelConfig.sampleIndex });
-        return undefined;
-      }
-      if (preserveFocus) existing.panel.reveal(vscode.ViewColumn.Beside, true);
-      else existing.panel.reveal(vscode.ViewColumn.Beside);
-      return existing;
-    }
-
+    if (sessions.get(documentUri, "canvas") || !isSupportedNuiDocument(document) ||
+        !vscode.workspace.textDocuments.includes(document)) return undefined;
     const graphAuthorityAtPanelOpen = canvasOpenPanelConfig
       ? activeVscodeMultiDocumentHost()?.canvasOpenMeasurementAuthorityFor(document) ?? null
       : null;
     const canvasOpenStartedAt = canvasOpenPanelConfig ? performance.now() : null;
-    const panel = vscode.window.createWebviewPanel(
-      "nuinuiCAD.canvas",
-      `${basename(document.fileName)} — nuinuiCAD`,
-      preserveFocus
-        ? { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }
-        : vscode.ViewColumn.Beside,
-      {
-        enableScripts: true,
-        localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, "dist")]
-      }
-    );
+    panel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, "dist")]
+    };
     const configuration = canvasConfiguration();
     const initialDisplay = resolveCanvasDisplayDefaults(setting => configuration?.get<unknown>(setting));
     panel.webview.html = webviewHtml(panel, context, "canvas", initialDisplay);
@@ -4937,7 +4687,6 @@ export const activate = (
       canvasGraphUpdateDocumentVersion: undefined,
       canvasCurrentGraphIdentityKey: undefined,
       disposables: [],
-      inFlightCanvasHistory: null,
       webviewReady: false,
       authoritativeDocumentVersion: null,
       pendingCanvasNavigation: null,
@@ -5235,7 +4984,7 @@ export const activate = (
             request.incarnationId !== message.incarnationId || request.documentVersion !== message.documentVersion) return;
         const isCurrent = () => session.panel.active && session.panel.visible &&
           !canvasRefusalEditableSessions.has(session) && isOpenDocument(session.document) &&
-          canvasSessionForCommand() === session && !session.inFlightCanvasHistory &&
+          canvasSessionForCommand() === session && !canvasCommitsInFlight.has(session) &&
           session.document.version === request.documentVersion && session.authoritativeDocumentVersion === request.documentVersion &&
           surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, request.incarnationId) &&
           canvasRefusalGateFor(session, request.reason) === request.gate &&
@@ -5327,10 +5076,12 @@ export const activate = (
         return;
       }
       if (isVscodeSurfaceFeedbackIncarnationAcknowledgement(message)) {
-        if (sessions.get(session.documentUri, "canvas") !== session || !openDocumentAnalysis.isOpen(session.document) || !panel.visible ||
-            !surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message)) return;
-        if (session.inFlightCanvasHistory && session.inFlightCanvasHistory.incarnationId !== message.incarnationId) {
-          session.inFlightCanvasHistory = null;
+        if (sessions.get(session.documentUri, "canvas") !== session || !openDocumentAnalysis.isOpen(session.document) || !panel.visible) return;
+        const confirmation=surfaceFeedbackDiagnostics.confirmIncarnation(session.surfaceFeedbackSession, message);
+        if(!confirmation)return;
+        if(confirmation==="new"){
+          nativeEditFenceBySession.delete(session);
+          updateNativeEditFenceContext();
         }
         session.referencePickGraphReuse?.invalidateDelivery();
         clearCanvasReferenceCopy(session);
@@ -5509,8 +5260,7 @@ export const activate = (
                 pending.documentVersion !== session.document.version || session.authoritativeDocumentVersion !== pending.documentVersion ||
                 !session.panel.active || !session.panel.visible || canvasSessionForCommand() !== session ||
                 !vscode.window.state.focused || canvasRefusalEditableSessions.has(session) ||
-                session.inFlightCanvasHistory || canvasSourceHandoffSession ||
-                referencePickFeature.currentDraftDefinitionPickRequestFor(session.document, session.panel) !== activePick.requestId) return null;
+                canvasCommitsInFlight.has(session) || referencePickFeature.currentDraftDefinitionPickRequestFor(session.document, session.panel) !== activePick.requestId) return null;
             const state = host.diagnosticsStateFor(session.document);
             const accepted = currentCanvasReferenceCopyGraph(session, { graph: activePick.frame });
             return state.status === "current" && state.owner === "multi-document" &&
@@ -5873,6 +5623,14 @@ export const activate = (
         return;
       }
 
+      if (message.type === "canvasNativeEditFence" || message.type === "canvasNativeEditBusy") {
+        if (!surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession,message.incarnationId)) return;
+        if(message.type==="canvasNativeEditFence"){
+          nativeEditFenceBySession.set(session,message.busy===true);
+          updateNativeEditFenceContext();
+        }else if(canvasSessionForCommand()===session)reportNativeEditBusy();
+        return;
+      }
       if (message.type === "canvasSnapshotSaveRejected") {
         const pending = pendingSnapshotSaves.get(session);
         if (pending?.requestId === message.requestId && pending.incarnationId === message.incarnationId &&
@@ -5916,11 +5674,6 @@ export const activate = (
           nativeReleaseHostTimelines.delete(session);
         }
         await applyCanvasCommit(session, message);
-        return;
-      }
-      if (message.type === "canvasHistoryRequest") {
-        if (benchmarkConfig) return;
-        await applyCanvasHistory(session, message);
         return;
       }
       if (message.type === "canvasReferenceCopyProof" || message.type === "canvasReferenceCopyBatchProof" ||
@@ -6207,6 +5960,26 @@ export const activate = (
     return session;
   };
 
+  const canvasLifecycle = createCanvasCustomEditorLifecycle<
+    vscode.TextDocument, vscode.WebviewPanel, DocumentSession, CanvasOpenPanelConfig
+  >({
+    key: documentKey,
+    isLiveDocument: document => isSupportedNuiDocument(document) && vscode.workspace.textDocuments.includes(document),
+    currentSession: key => sessions.get(key, "canvas"),
+    documentForSession: session => session.document,
+    openNative: (document, preserveFocus) => vscode.commands.executeCommand("vscode.openWith",
+      document.uri, nuiCanvasViewType, { viewColumn: vscode.ViewColumn.Beside, preserveFocus, preview:false }),
+    reveal: (session, preserveFocus) => revealExistingCanvas(session.panel,preserveFocus),
+    initialize: initializeCanvasPanel,
+    disposePanel: panel => panel.dispose()
+  });
+  const canvasProvider = vscode.window.registerCustomEditorProvider(nuiCanvasViewType, {
+    resolveCustomTextEditor(document, panel, token) {
+      canvasLifecycle.resolve(document, panel, token.isCancellationRequested);
+    }
+  });
+  const createCanvasPanel = canvasLifecycle.open;
+
   const writeCanvasOpenStatus = (status: Record<string, unknown>): void => {
     const run = canvasOpenRun;
     if (!run) return;
@@ -6270,7 +6043,9 @@ export const activate = (
       expectedDocumentVersion: document.version,
       fixture: run.config.fixture
     };
-    createCanvasPanel(document, false, panelConfig);
+    void createCanvasPanel(document, false, panelConfig).then(session => {
+      if (!session) failCanvasOpenRun("canvas-provider-open-unavailable", { phase, sampleIndex });
+    });
   };
   openNextCanvasPanel = startCanvasOpenPanel;
 
@@ -6511,8 +6286,7 @@ export const activate = (
         !session.webviewReady ||
         !isOpenDocument(session.document) ||
         sessions.get(session.documentUri, "canvas") !== session ||
-        canvasSourceHandoffSession !== null ||
-        session.inFlightCanvasHistory !== null
+        canvasCommitsInFlight.has(session)
       ) return null;
       return {
         document: session.document,
@@ -6522,11 +6296,10 @@ export const activate = (
           return current && !current.containsGenerated && !current.containsReadOnlyOrdinary ? current.generation : null;
         },
         isAuthoritativeReady: () =>
-          canvasSourceHandoffSession === null &&
           sessions.get(session.documentUri, "canvas") === session &&
           session.webviewReady &&
           session.authoritativeDocumentVersion === session.document.version &&
-          session.inFlightCanvasHistory === null
+          !canvasCommitsInFlight.has(session)
       };
     },
     applySourceLineSplices
@@ -6548,18 +6321,16 @@ export const activate = (
         !session.webviewReady ||
         !isOpenDocument(session.document) ||
         sessions.get(session.documentUri, "canvas") !== session ||
-        canvasSourceHandoffSession !== null ||
-        session.inFlightCanvasHistory !== null
+        canvasCommitsInFlight.has(session)
       ) return null;
       return {
         document: session.document,
         panel: session.panel,
         isAuthoritativeReady: () =>
-          canvasSourceHandoffSession === null &&
           sessions.get(session.documentUri, "canvas") === session &&
           session.webviewReady &&
           session.authoritativeDocumentVersion === session.document.version &&
-          session.inFlightCanvasHistory === null,
+          !canvasCommitsInFlight.has(session),
         observation: () => {
           const snapshot = vscodeObservationState.canvasContextSnapshot();
           return snapshot.documents.find((document) =>
@@ -6577,8 +6348,7 @@ export const activate = (
       if (
         canvasSessionForCommand() !== session ||
         !session.webviewReady ||
-        session.inFlightCanvasHistory !== null ||
-        canvasSourceHandoffSession !== null
+        canvasCommitsInFlight.has(session)
       ) return { accepted: false, retryable: true } satisfies CanvasNavigationHandoffResult;
       const requestId = nextNavigationRequestId++;
       session.pendingCanvasNavigation = { request: {
@@ -6686,22 +6456,20 @@ export const activate = (
     sourceToPolar: coordinateOffsetConversionFeature.sourceToPolar,
     languageAnalysisSessionFor,
     rustProcessOwner,
-    ensureCanvas: (document): CoordinatePointConversionCanvasEndpoint | null => {
+    ensureCanvas: async (document): Promise<CoordinatePointConversionCanvasEndpoint | null> => {
       const key = documentKey(document);
       let session = sessions.get(key, "canvas");
-      if (canvasSourceHandoffSession !== null || (session && session.inFlightCanvasHistory !== null)) return null;
-      if (!session) session = createCanvasPanel(document, true);
-      if (!session || !sameDocument(session.document, document)) return null;
+      if ((session && canvasCommitsInFlight.has(session))) return null;
+      if (!session) session = await createCanvasPanel(document, true);
+      if (!session || session.document !== document || canvasCommitsInFlight.has(session)) return null;
       const matchingSession = session;
       return {
         document: matchingSession.document,
         panel: matchingSession.panel,
         isAuthoritativeReady: () =>
-          canvasSourceHandoffSession === null &&
           sessions.get(key, "canvas") === matchingSession &&
           matchingSession.webviewReady &&
-          matchingSession.authoritativeDocumentVersion === matchingSession.document.version &&
-          matchingSession.inFlightCanvasHistory === null,
+          matchingSession.authoritativeDocumentVersion === matchingSession.document.version,
         targetSources: () => []
       };
     },
@@ -6711,14 +6479,14 @@ export const activate = (
       // proofless Canvas invocation must not fall back to the Source caret.
       if (!session || !isOpenDocument(session.document) ||
           sessions.get(session.documentUri, "canvas") !== session) return null;
-      const captured = ordinaryDefinitionObservation(session);
+      const busyAtCapture = canvasCommitsInFlight.has(session);
+      const captured = busyAtCapture ? undefined : ordinaryDefinitionObservation(session);
       const generation = coordinatePointConversionCanvasSelectionGenerationFor(captured);
       const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
       const isAuthoritativeReady = () =>
         sessions.get(session.documentUri, "canvas") === session &&
         isOpenDocument(session.document) && session.webviewReady &&
-        session.authoritativeDocumentVersion === session.document.version &&
-        canvasSourceHandoffSession === null && session.inFlightCanvasHistory === null;
+        session.authoritativeDocumentVersion === session.document.version && !busyAtCapture;
       return {
         document: session.document,
         selectionGeneration: generation,
@@ -6749,12 +6517,12 @@ export const activate = (
     languageAnalysisSessionFor,
     rustTransport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
     nativeProcess:()=>rustProcessOwner.get(),
-    ensureCanvas: (document): VscodeReferencePickCanvasEndpoint | null => {
+    ensureCanvas: async (document): Promise<VscodeReferencePickCanvasEndpoint | null> => {
       const key = documentKey(document);
       let session = sessions.get(key, "canvas");
-      if (canvasSourceHandoffSession !== null || (session && session.inFlightCanvasHistory !== null)) return null;
-      if (!session) session = createCanvasPanel(document, true);
-      if (!session || !sameDocument(session.document, document)) return null;
+      if ((session && canvasCommitsInFlight.has(session))) return null;
+      if (!session) session = await createCanvasPanel(document, true);
+      if (!session || session.document !== document || canvasCommitsInFlight.has(session)) return null;
       const matchingSession = session;
       return {
         document: matchingSession.document,
@@ -6770,7 +6538,7 @@ export const activate = (
               publication.graph.rootSource.sourceRevision !== semantic.sourceRevision ||
               publication.graph.rootSource.normalizedSource !== semantic.sourceText) return null;
           return () => sessions.get(key, "canvas") === matchingSession && matchingSession.document === doc &&
-            matchingSession.inFlightCanvasHistory === null &&
+            !canvasCommitsInFlight.has(matchingSession) &&
             surfaceFeedbackDiagnostics.isConfirmedIncarnation(matchingSession.surfaceFeedbackSession, incarnationId) &&
             currentCanvasGraphRuntimePublicationFor(doc) === publication;
         },
@@ -6830,11 +6598,10 @@ export const activate = (
           return reuse.decoded(entry);
         },
         isAuthoritativeReady: () =>
-          canvasSourceHandoffSession === null &&
           sessions.get(key, "canvas") === matchingSession &&
           matchingSession.webviewReady &&
           matchingSession.authoritativeDocumentVersion === matchingSession.document.version &&
-          matchingSession.inFlightCanvasHistory === null
+          !canvasCommitsInFlight.has(matchingSession)
       };
     }
   });
@@ -6852,13 +6619,13 @@ export const activate = (
       );
       const hasSource = () => isSourceCurrent() && isOpenDocument(document) && authority?.isCurrent() === true;
       if (!authority || !hasSource() || !await authority.savedDependenciesAreCurrent() ||
-          !hasSource() || canvasSourceHandoffSession !== null) {
+          !hasSource()) {
         unavailable();
         return null;
       }
       const existing = sessions.get(key, "canvas");
-      const session = existing ?? createCanvasPanel(document, true);
-      if (!session || session.document !== document || session.inFlightCanvasHistory !== null) {
+      const session = existing ?? await createCanvasPanel(document, true);
+      if (!session || session.document !== document || canvasCommitsInFlight.has(session)) {
         unavailable();
         return null;
       }
@@ -6878,7 +6645,7 @@ export const activate = (
         let incarnationId: string | undefined;
         const listeners: vscode.Disposable[] = [];
         const current = () => hasSource() && sessions.get(key, "canvas") === session &&
-          panel.visible && session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null;
+          panel.visible && !canvasCommitsInFlight.has(session);
         const ready = () => current() && session.webviewReady &&
           session.authoritativeDocumentVersion === documentVersion &&
           surfaceFeedbackDiagnostics.currentCanvasUpdate(session.surfaceFeedbackSession) === null;
@@ -6962,7 +6729,7 @@ export const activate = (
             admittedCanvasIndexes = new Set(indexes);
             started = true;
             clearTimeout(timer);
-            panel.reveal(vscode.ViewColumn.Beside, false);
+            revealExistingCanvas(panel, false);
           } else if (message.status === "confirmationRequested" && started && panel.active && ownsFrame() &&
                      admittedCanvasIndexes.has(message.candidateIndex)) {
             if (pendingConfirmation || settling) return;
@@ -6995,7 +6762,7 @@ export const activate = (
         }), vscode.workspace.onDidCloseTextDocument(closed => {
           if (closed === document) cancel();
         }));
-        if (existing && !panel.visible) panel.reveal(vscode.ViewColumn.Beside, true);
+        if (existing && !panel.visible) revealExistingCanvas(panel, true);
         tryStart();
       });
     }
@@ -7083,7 +6850,7 @@ export const activate = (
         return Boolean((fromMenu?canvasSnapshotMenuSessionFor(context)===session:canvasSessionForCommand()===session)&&sessions.get(session.documentUri,"canvas")===session&&
           isOpenDocument(session.document)&&session.webviewReady&&session.authoritativeDocumentVersion===version&&
           session.document.version===version&&session.document.getText()===raw&&
-          canvasSourceHandoffSession===null&&session.inFlightCanvasHistory===null&&
+          !canvasCommitsInFlight.has(session)&&
           !referencePickFeature.isActiveFor(session.document)&&!canvasRefusalEditableSessions.has(session)&&canvasRefusalGateFor(session,"overlap")===undefined&&
           surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession,incarnation)&&authority.isCurrent()&&
           live&&live.documentVersion===captured.documentVersion&&live.documentVersion===version&&
@@ -7107,8 +6874,7 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     languageAnalysisSessionFor,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
-    canProveCanvasOrder: document => canvasSourceHandoffSession === null &&
-      !referencePickFeature.isActiveFor(document) &&
+    canProveCanvasOrder: document => !referencePickFeature.isActiveFor(document) &&
       !referencePickFeature.currentDraftEscapeFor(document),
     readModuleAuthority: async document => {
       const host = activeVscodeMultiDocumentHost();
@@ -7246,8 +7012,7 @@ export const activate = (
       isCurrent,
       isAuthoritativeReady: () =>
         isCurrent() &&
-        canvasSourceHandoffSession === null &&
-        session.inFlightCanvasHistory === null &&
+        !canvasCommitsInFlight.has(session) &&
         session.authoritativeDocumentVersion === session.document.version,
       isCoordinatePointCreationActive: () => coordinatePointCreationModeRuns.has(session),
       lastCanvasPointer: () => session.lastCanvasPointer,
@@ -7308,8 +7073,7 @@ export const activate = (
       if (!session.webviewReady || !isOpenDocument(session.document) ||
           sessions.get(session.documentUri, "canvas") !== session ||
           session.authoritativeDocumentVersion !== session.document.version ||
-          session.inFlightCanvasHistory !== null || canvasSourceHandoffSession !== null ||
-          observation?.documentVersion !== session.document.version || !incarnationId ||
+          canvasCommitsInFlight.has(session) || observation?.documentVersion !== session.document.version || !incarnationId ||
           !observation.isCurrent || observation.isStale || observation.previewActive ||
           !selected || !Number.isSafeInteger(selected.generation) || selected.count < 1 ||
           selected.containsGenerated || selected.containsReadOnlyOrdinary ||
@@ -7344,8 +7108,7 @@ export const activate = (
               sessions.get(session.documentUri, "canvas") === session && session.document === document &&
               session.panel.visible && isOpenDocument(document) && document.version === expectedVersion &&
               document.getText() === exactSource && session.authoritativeDocumentVersion === expectedVersion &&
-              session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null &&
-              surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
+              !canvasCommitsInFlight.has(session) && surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
               canvasRefusalGateFor(session, "overlap") === undefined &&
               currentCanvasGraphRuntimePublicationFor(document) === graphPublication &&
               live?.documentVersion === expectedVersion && live.isCurrent && !live.isStale && !live.previewActive &&
@@ -7477,8 +7240,7 @@ export const activate = (
     const session = canvasSessionForCommand();
     if (
       !session ||
-      session.inFlightCanvasHistory !== null ||
-      canvasSourceHandoffSession !== null
+      canvasCommitsInFlight.has(session)
     ) return;
     if (canvasRefusalGateFor(session, "overlap") !== undefined) {
       // The provisional menu owns this invocation even if focus or Source
@@ -7579,7 +7341,7 @@ export const activate = (
         nextNavigationRequestId === requestId + 1 && session.panel.visible &&
         !canvasRefusalEditableSessions.has(session) && canvasRefusalGateFor(session, "overlap") === undefined &&
         sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
-        canvasSourceHandoffSession === null && session.inFlightCanvasHistory === null &&
+        !canvasCommitsInFlight.has(session) &&
         version === documentVersion && version === session.document.version && version === session.authoritativeDocumentVersion &&
         incarnationId && surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
         (generated ? currentNativeGeneratedSelection(session) === generated
@@ -7607,8 +7369,7 @@ export const activate = (
     const { session, documentVersion, selection } = ticket;
     if (!session.panel.visible || sessions.get(session.documentUri, "canvas") !== session ||
         session.document.version !== documentVersion || session.authoritativeDocumentVersion !== documentVersion ||
-        session.inFlightCanvasHistory !== null || canvasSourceHandoffSession !== null ||
-        canvasRefusalGateFor(session, "overlap") !== undefined) {
+        canvasCommitsInFlight.has(session) || canvasRefusalGateFor(session, "overlap") !== undefined) {
       pendingDefinitionShortcut = null;
       return;
     }
@@ -7738,12 +7499,12 @@ export const activate = (
       }
       if(!targetCurrent())return;
       let session = sessions.get(key, "canvas");
-      if (canvasSourceHandoffSession !== null || (session !== undefined && session.inFlightCanvasHistory !== null)) {
+      if ((session !== undefined && canvasCommitsInFlight.has(session))) {
         presentRevealInCanvasOutcome({ status: "failed", reason: "canvas-history-busy" });
         return;
       }
-      if (!session) session = createCanvasPanel(editor.document, true);
-      if (!session) return;
+      if (!session) session = await createCanvasPanel(editor.document, true);
+      if (!session || !targetCurrent() || session.document !== document || canvasCommitsInFlight.has(session)) return;
 
       const baseRequest = {
         type: "canvasNavigationRequest" as const,
@@ -7800,7 +7561,7 @@ export const activate = (
     benchmarkStarted = true;
     benchmarkEditorListener?.dispose();
     benchmarkEditorListener = null;
-    createCanvasPanel(editor.document);
+    void createCanvasPanel(editor.document);
   };
 
   const startCanvasOpenBenchmark = (editor: vscode.TextEditor): void => {
@@ -7816,10 +7577,11 @@ export const activate = (
     );
   };
 
-  const command = vscode.commands.registerCommand("nuinuiCAD.openCanvas", () => {
+  const command = vscode.commands.registerCommand("nuinuiCAD.openCanvas", async () => {
     const outputPreviewSession = activeOutputPreviewSessionForOpenCommand();
     if (outputPreviewSession) {
-      createCanvasPanel(outputPreviewSession.document);
+      if (!await createCanvasPanel(outputPreviewSession.document))
+        void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas",extensionDisplayLanguage()));
       return;
     }
 
@@ -7838,7 +7600,8 @@ export const activate = (
         startBenchmark(editor);
         return;
       }
-      createCanvasPanel(editor.document);
+      if (!await createCanvasPanel(editor.document))
+        void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas",extensionDisplayLanguage()));
       return;
     }
 
@@ -7967,8 +7730,6 @@ export const activate = (
     text: (key, parameters) => canvasPresentationTextFor(key, extensionDisplayLanguage(), parameters)
   });
   const canvasCommandDisposables = [
-    ["nuinuiCAD.canvasUndo", "undo"],
-    ["nuinuiCAD.canvasRedo", "redo"],
     ["nuinuiCAD.clearCanvasSelection", "clearCanvasSelection"],
     ["nuinuiCAD.selectParentGroup", "selectParentGroup"],
     ["nuinuiCAD.selectInstance", "selectInstance"],
@@ -7990,6 +7751,7 @@ export const activate = (
   const webviewContextCommandAliases = registerWebviewContextCommandAliases();
 
   const closeDocumentListener = vscode.workspace.onDidCloseTextDocument((document) => {
+    canvasLifecycle.retireDocument(document);
     const key = documentKey(document);
     const reopened = vscode.workspace.textDocuments.some(candidate =>
       candidate !== document && documentKey(candidate) === key
@@ -8013,6 +7775,12 @@ export const activate = (
     dispose: () => rustProcessOwner.dispose()
   };
   context.subscriptions.push(
+    vscode.commands.registerCommand("nuinuiCAD.canvasNativeEditBusy",()=>{
+      const session=canvasSessionForCommand();
+      if(session&&(canvasCommitsInFlight.has(session)||nativeEditFenceBySession.get(session)))reportNativeEditBusy();
+      else void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.nativeEditShortcutSuperseded",extensionDisplayLanguage()));
+    }),
+    canvasProvider,
     command,
     outputPreviewFeature,
     coordinatePointConversionFeature,
