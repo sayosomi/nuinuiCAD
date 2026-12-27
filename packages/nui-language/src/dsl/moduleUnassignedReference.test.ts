@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost
@@ -179,4 +179,118 @@ it.each([
   const formal=compileDslDocument(normalizedSource,{...options,sourcePurpose:"formal-output"});
   expect(formal.document).toBeNull();
   expect(formal.unassignedReferenceDraft).toBeUndefined();
+});
+
+it.each(["root", "module", "saved"] as const)("#3250 canonical retained transformation distinguishes changed recipe or reader in %s", async mode => {
+  const { compileDslDocument } = await import("./dslDocument");
+  const { projectUnassignedAuthoredStatements } = await import("./dslUnassignedReferenceProjection");
+  const { projectAuthoringRootOnSavedGraph } = await import("../document/multiDocumentImportGraph");
+  const { projectStatementIndexMap } = await import("./exampleSourceProjection");
+  const { canonicalRetainedTransformationGraphMatches, canonicalTransformationStageIdentity } = await import("./moduleSegmentMoveProof");
+  const { transformationStageKey } = await import("./transformationRecipes");
+  const rootId = documentIdFromHost("file:///stage/main.nui");
+  const source = ["nui 1", ...(mode === "saved" ? ['import "./lib.nui" as lib'] : []),
+    ...(mode === "root" ? [] : ["module Shape(dx:number) {"]),
+    "line Base=segment(start:(0,0),end:(200,0))", "point Cut40=coordinate(x:40,y:0)",
+    "point Cut100=coordinate(x:100,y:0)", "point Unrelated=offset(from:Cut40,dx:1,dy:1)",
+    "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..Cut100,])", "move E.upper(from:(0,0),to:(0,10))",
+    "path Dependent=from(source:E.upper)", ...(mode === "root" ? [] : ["}","example {","instance One=Shape(dx:0)",
+      ...(mode === "saved" ? ["instance Other=lib::Mark()"] : []),"}"])].join("\n");
+  const compile = async (normalizedSource: string, revision: number, ids?: ReadonlyMap<number, string>) => {
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind:"root-current", documentId:rootId, sourceRevision:revision, normalizedSource },
+      declarationContributors:[moduleDeclarationContributor], stagedAuthoredEndpoint:true,
+      rootStatementIdByStatementIndex:ids,
+      loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",
+        documentId:documentIdFromHost("file:///stage/lib.nui"), savedSourceFingerprint:savedSourceFingerprintFromHost("lib-1"),
+        normalizedSource:"nui 1\nexport module Mark() {\npoint Fixed=coordinate(x:31,y:41)\n}"}})}
+    });
+    const artifact=graph.nodes.get(rootId)!.artifact;
+    const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+    const compiled=compileDslDocument(normalizedSource,{preparsed:artifact.parsed,sourceRevision:revision,
+      assignedStatementIds:artifact.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:context});
+    return {graph,artifact,compiled};
+  };
+  const {graph,artifact,compiled:before}=await compile(source,21);
+  expect(before.document).toBeTruthy();
+  const omittedIndex=artifact.parsed.statements.findIndex(statement=>statement.kind === "element" && statement.name === "Unrelated");
+  const omitted=artifact.statementIdByStatementIndex.get(omittedIndex)!;
+  const retained=projectUnassignedAuthoredStatements(artifact.parsed,artifact.statementIdByStatementIndex,new Set([omitted]))!;
+  const ids=projectStatementIndexMap(artifact.statementIdByStatementIndex,retained.indexes)!;
+  const projectedGraph=projectAuthoringRootOnSavedGraph(graph,retained.parsed,ids,[moduleDeclarationContributor])!;
+  const projectedContext=createModuleRuntimeContext(projectedGraph,analyzeMultiDocumentModuleSemantics(projectedGraph));
+  const after=compileDslDocument(source,{preparsed:retained.parsed,sourceRevision:21,assignedStatementIds:ids,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:projectedContext});
+  expect(after.document).toBeTruthy();
+  const priorRecipe=(before.runtimeTransformationRecipes??before.transformationRecipes)![0]!;
+  const nextRecipe=(after.runtimeTransformationRecipes??after.transformationRecipes)![0]!;
+  expect(priorRecipe.stageName).not.toBe(nextRecipe.stageName);
+  const stage=(compiled:typeof before,recipe:typeof priorRecipe)=>canonicalTransformationStageIdentity(compiled)?.get(
+    transformationStageKey(recipe.targets[0]!.ownerId,recipe.targets[0]!.occurrenceIndex,[recipe.stageName!]));
+  expect(stage(before,priorRecipe)).toBeDefined();
+  expect(stage(before,priorRecipe)).toEqual(stage(after,nextRecipe));
+  expect(canonicalRetainedTransformationGraphMatches(before,after)).toBe(true);
+  const retainedSource=source.split("\n").filter(line=>!line.startsWith("point Unrelated")).join("\n");
+  for(const changedSource of [retainedSource.replace("to:(0,10)","to:(0,20)"),
+    retainedSource.replace("move E.upper","move E.lower"),retainedSource.replace("source:E.upper","source:E.lower")]) {
+    const {compiled:changed}=await compile(changedSource,22,ids);
+    expect(changed.document).toBeTruthy();
+    expect(canonicalRetainedTransformationGraphMatches(before,changed)).toBe(false);
+  }
+  const forged={...after,typedDependencyGraph:{...after.typedDependencyGraph!,
+    transformationPlans:after.typedDependencyGraph!.transformationPlans.map(plan=>({...plan,recipeId:"forged"}))}};
+  expect(canonicalRetainedTransformationGraphMatches(before,forged)).toBe(false);
+  expect(canonicalTransformationStageIdentity(forged)).toBeNull();
+});
+
+
+it.each([false,true])("#3250 independent retained stage in a dormant or instantiated definition (%s)",async instantiated=>{
+  const {compileDslDocument}=await import("./dslDocument");
+  const source=["nui 1", "module Hole() {", "point A=coordinate(x:1,y:2)",
+    "point Unrelated=offset(from:<?>,dx:1,dy:1)", "}", "module Independent() {",
+    "line Base=segment(start:(0,0),end:(200,0))", "point Cut40=coordinate(x:40,y:0)", "point Cut100=coordinate(x:100,y:0)",
+    "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..Cut100,])", "move E.upper(from:(0,0),to:(0,10))",
+    "path Dependent=from(source:E.upper)", "}", "example {","instance One=Hole()",
+    ...(instantiated?["instance Two=Independent()"]:[]),"}"].join("\n");
+  const id=documentIdFromHost("file:///stage/dormant.nui");
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:21,normalizedSource:source},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:21,assignedStatementIds:artifact.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:context});
+  const draft=compiled.unassignedReferenceDraft?.compiled;
+  expect(draft?.document).toBeTruthy();
+  expect(draft?.document?.elements.filter(e=>e.name==="Dependent")).toHaveLength(instantiated?1:0);
+});
+
+it.each([1,2])("#3250 lost exact owner in one of %s live instances rejects", async count=>{
+  const {compileDslDocument}=await import("./dslDocument");
+  const ownership=await import("./sourceOwnership");
+  const source=["nui 1", "module Hole() {", "point A=coordinate(x:1,y:2)", "point Unrelated=offset(from:<?>,dx:1,dy:1)", "}",
+    "module Independent() {", "line Base=segment(start:(0,0),end:(200,0))", "point Cut40=coordinate(x:40,y:0)", "point Cut100=coordinate(x:100,y:0)",
+    "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..Cut100,])", "move E.upper(from:(0,0),to:(0,10))",
+    "path Dependent=from(source:E.upper)", "}", "example {","instance One=Hole()","instance Two=Independent()",...(count===2?["instance Three=Independent()"]:[]),"}"].join("\n");
+  const id=documentIdFromHost("file:///stage/main.nui");
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:21,normalizedSource:source},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  const options={preparsed:artifact.parsed,sourceRevision:21,assignedStatementIds:artifact.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true as const,moduleRuntimeContext:context};
+  expect(compileDslDocument(source,options).unassignedReferenceDraft?.compiled.document).toBeTruthy();
+  const original=ownership.authoredRuntimeSourceOccurrences;
+  let hits=0;
+  const spy=vi.spyOn(ownership,"authoredRuntimeSourceOccurrences").mockImplementation((document,index,documentId)=>{
+    const rows=original(document,index,documentId);
+    if(rows?.length!==count||!document.moduleMaterialization)return rows;
+    hits++;
+    const missing=rows[0]!.owner.runtimeElementId;
+    const originByRuntimeElementId=new Map(document.moduleMaterialization.originByRuntimeElementId);
+    originByRuntimeElementId.delete(missing);
+    return original({...document,moduleMaterialization:{...document.moduleMaterialization,originByRuntimeElementId,
+      executionStatements:document.moduleMaterialization.executionStatements.filter(row=>row.runtimeElementId!==missing)}},index,documentId);
+  });
+  try{
+    expect(compileDslDocument(source,options).unassignedReferenceDraft).toBeUndefined();
+    expect(hits).toBeGreaterThan(0);
+  }finally{spy.mockRestore();}
 });
