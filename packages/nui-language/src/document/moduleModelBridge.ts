@@ -1,3 +1,4 @@
+import { staticSourceOwnerForStatement } from "../dsl/sourceLexicalNamespaceIndex";
 import { currentRuntimeSourceValueOwnersFor } from "../dsl/dslSourceValueArgumentAuthority";
 import { authoredNumericLiteralParts } from "../dsl/dslNumericLiteralMetadata";
 import { argNameForParameter, constructionFor } from "../dsl/dslConstructions";
@@ -501,6 +502,41 @@ export const geometryDragSourceProofFor = (
         !singlePhysicalSegment(attribute.physicalSpan)||sourceMap.source.slice(site.from,site.to)!==attribute.value)return false;
       return authoredNumericLiteralParts(attribute.value)!==null;
     });
+  };
+};
+
+/** Exact editable token shared by relative between/onLine drag variants.
+ * The runtime owner is established by the common value-argument authority;
+ * this applies only the relative-station operation's explicit-literal gate. */
+export const relativePathStationSourceProofFor=(compiled:CompiledDslDocument)=>{
+  const owners=currentRuntimeSourceValueOwnersFor(compiled);
+  return (element:CadElement)=>{
+    if(element.type!=="divisionPoint"&&element.type!=="lineDivisionPoint")return null;
+    const current=owners(element);
+    const namespace=compiled.sourceLexicalNamespace;
+    if(!current||!namespace)return null;
+    const {owner,argument}=current;
+    const boundary=staticSourceOwnerForStatement(namespace,owner.sourceStatementIndex)?.boundary;
+    if(owner.kind==="ordinary"?boundary?.kind!=="root":owner.kind!=="moduleBody"||boundary?.kind!=="module")return null;
+    const statement=argument.statement;
+    const expected=element.type==="divisionPoint"?"between":"onLine";
+    if(statement.construction!==expected||!statement.name)return null;
+    const key=element.placement.kind;
+    const editable=argument.byParameter(key);
+    const site=editable?.segments.length===1?editable.segments[0]:undefined;
+    if(!site||!editable||argument.definitionFor(key)?.kind!=="number")return null;
+    const attributes=statement.attrs.filter(attr=>attr.key===editable.target.key);
+    const attribute=attributes.length===1?attributes[0]:undefined;
+    const map=compiled.spans.sourceMap;
+    if(!attribute||attribute.physicalSpan?.sourceRevision!==map.sourceRevision||
+        map.source.slice(site.from,site.to)!==attribute.value)return null;
+    const literal=authoredNumericLiteralParts(attribute.value);
+    const value=literal?Number(literal.raw):NaN;
+    if(!literal||!Number.isFinite(value)||typeof element.placement.value!=="number"||
+        value!==element.placement.value)return null;
+    return {sourceStatementId:owner.sourceStatementId,sourceStatementIndex:owner.sourceStatementIndex,
+      sourceRevision:map.sourceRevision,ownerKind:owner.kind,parameterKey:key,value,
+      tokenFrom:site.from,tokenTo:site.from+literal.raw.length};
   };
 };
 
