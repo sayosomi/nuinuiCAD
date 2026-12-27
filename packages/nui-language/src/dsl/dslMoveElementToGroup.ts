@@ -419,6 +419,66 @@ const moduleBodyLiftAnchor = (compiled: CompiledDslDocument, target: MoveElement
   return { lineAfterParent: parentClose, parentLine: parentStatement.documentRange.startLine };
 };
 
+/** Pure namespace reparenting may cross consecutive closing braces, but
+ * only when every boundary is the compiler-owned static lexical scope and
+ * there is no intervening authored execution or declaration. */
+const namespaceSubtreeMove=(compiled:CompiledDslDocument,target:MoveElementSource)=>
+  Boolean(target.module&&target.subtreeStatementIndices&&compiled.statements[target.statementIndex]?.kind==="namespace");
+
+const onlyPhysicalTriviaBetween=(compiled:CompiledDslDocument,previousClose:number,nextLine:number)=>{
+  const lines=compiled.spans.sourceMap.lexicalLines;
+  if(previousClose>=nextLine)return false;
+  for(let line=previousClose;line<nextLine-1;line++){
+    const lexical=lines[line];
+    if(!lexical||lexical.code.trim()||lexical.text.trim()&&!lexical.comments.length)return false;
+  }
+  return true;
+};
+
+const contiguousNamespaceLiftAnchor=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null)=>{
+  if(!namespaceSubtreeMove(compiled,target)||!target.module)return null;
+  const destination=destinationId===null?-1:target.groups.findIndex(group=>group.id===destinationId);
+  if(destinationId!==null&&destination<0||destination>=target.groups.length-1)return null;
+  const crossed=target.groups.slice(destination+1).reverse();
+  let childIndex=target.statementIndex,childClose=staticScopeCloseLine(compiled,childIndex);
+  if(childClose===undefined)return null;
+  for(const parent of crossed){
+    const child=compiled.statements[childIndex],statement=compiled.statements[parent.statementIndex],close=staticScopeCloseLine(compiled,parent.statementIndex);
+    if(child?.enclosing?.statementIndex!==parent.statementIndex||child.enclosing.branch!=="then"||statement?.kind!=="namespace"||close===undefined||
+      !onlyPhysicalTriviaBetween(compiled,childClose,close))return null;
+    childIndex=parent.statementIndex;childClose=close;
+  }
+  const outer=crossed.at(-1)!,limit=staticScopeCloseLine(compiled,destination<0?target.module.statementIndex:target.groups[destination]!.statementIndex);
+  if(limit===undefined||childClose>=limit)return null;
+  return {lineAfterParent:childClose,parentLine:compiled.statements[outer.statementIndex]!.documentRange.startLine,parentName:outer.name};
+};
+
+const contiguousNamespacePredecessor=(compiled:CompiledDslDocument,target:MoveElementSource,owner:{groups:readonly OrdinaryGroup[]},destinationIndex:number)=>{
+  if(!namespaceSubtreeMove(compiled,target)||owner.groups.length<target.groups.length||
+    target.groups.some((group,index)=>owner.groups[index]?.id!==group.id))return false;
+  if(compiled.statements[destinationIndex]?.kind!=="namespace")return false;
+  let childIndex=destinationIndex,close=staticScopeCloseLine(compiled,childIndex);
+  if(close===undefined)return false;
+  for(const parent of owner.groups.slice(target.groups.length).reverse()){
+    const child=compiled.statements[childIndex],parentClose=staticScopeCloseLine(compiled,parent.statementIndex);
+    if(child?.enclosing?.statementIndex!==parent.statementIndex||child.enclosing.branch!=="then"||
+      compiled.statements[parent.statementIndex]?.kind!=="namespace"||parentClose===undefined||!onlyPhysicalTriviaBetween(compiled,close,parentClose))return false;
+    close=parentClose;childIndex=parent.statementIndex;
+  }
+  const sourceLine=compiled.statementMap?.statements[target.statementIndex]?.line;
+  if(sourceLine===undefined||!onlyPhysicalTriviaBetween(compiled,close,sourceLine))return false;
+  return !target.subtreeStatementIndices?.includes(destinationIndex);
+};
+
+/** Preserve the historical single-sibling candidate/refusal flow. New
+ * contiguous positions (including trivia between siblings) are offered only
+ * after the complete common move plan proves them. */
+const legacyPrecedingSibling=(compiled:CompiledDslDocument,target:MoveElementSource,owner:{groups:readonly OrdinaryGroup[]},close:number)=>{
+  const start=compiled.statementMap?.statements[target.statementIndex]?.line;
+  return owner.groups.at(-1)?.id===target.groups.at(-1)?.id&&start!==undefined&&close<start&&
+    !compiled.sourceLines.slice(close,start-1).some(line=>line.trim());
+};
+
 const structuralMoveElementDestinations = (
   compiled: CompiledDslDocument,
   target: MoveElementSource
@@ -430,7 +490,8 @@ const structuralMoveElementDestinations = (
   const source={normalizedSource:compiled.spans.sourceMap.source,sourceRevision};
   const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,source):undefined;
   if(authority&&authority.status!=="ready")return [];
-  const lift = moduleBodyLiftAnchor(compiled, target);
+  const pureNamespace=namespaceSubtreeMove(compiled,target);
+  const lift = pureNamespace?contiguousNamespaceLiftAnchor(compiled,target,null):moduleBodyLiftAnchor(compiled, target);
   const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
   if (adjacentFrom && (!target.module ||
       !adjacentFromGeometryIsProved(compiled, target.statementIndex, target.statementId, target.module.id))) return [];
@@ -444,12 +505,13 @@ const structuralMoveElementDestinations = (
     const close=staticScopeCloseLine(compiled,declaration.statementIndex);
     if (!owner || owner.module?.id !== target.module?.id || close===undefined||
       moveStatementIdentity(source,compiled,declaration.statementIndex,identityAt,authority?.rootDocument)!==declaration.statementId) continue;
-    if (target.subtreeStatementIndices || adjacentFrom) {
-      const start = compiled.statementMap?.statements[target.statementIndex]?.line;
-      if (owner.groups.at(-1)?.id !== (currentId ?? undefined) || start === undefined ||
-          close >= start ||
-          (adjacentFrom && compiled.spans.sourceMap.lexicalLines[close - 1]?.code.trim() !== "}") ||
-          compiled.sourceLines.slice(close, start - 1).some(line => line.trim())) continue;
+    if(pureNamespace){
+      const promotion=contiguousNamespaceLiftAnchor(compiled,target,declaration.statementId);
+      if(promotion){destinations.push({id:declaration.statementId,path:[...owner.groups.map(group=>group.name),declaration.name],afterParent:promotion.parentName});continue;}
+      if(!contiguousNamespacePredecessor(compiled,target,owner,declaration.statementIndex))continue;
+    }else if (target.subtreeStatementIndices || adjacentFrom) {
+      if(!legacyPrecedingSibling(compiled,target,owner,close)||
+         adjacentFrom&&compiled.spans.sourceMap.lexicalLines[close-1]?.code.trim()!=="}")continue;
     }
     destinations.push({ id: declaration.statementId, path: [...owner.groups.map(group => group.name), declaration.name] });
   }
@@ -469,11 +531,15 @@ export const queryMoveElementDestinations = (
   if(!current||!sameMoveSource(current,target))return [];
   return structuralMoveElementDestinations(compiled, current).filter(destination => {
   const parent = destination.afterParent;
-  if (!parent && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
+  const destinationIndex=destination.id===null?undefined:compiled.statementMap?.statementIndexByStatementId?.get(destination.id);
+  const owner=destinationIndex===undefined?null:ordinaryOwner(compiled,destinationIndex);
+  const close=destinationIndex===undefined?undefined:staticScopeCloseLine(compiled,destinationIndex);
+  const newlyAdmittedNamespace=namespaceSubtreeMove(compiled,target)&&(!owner||close===undefined||!legacyPrecedingSibling(compiled,target,owner,close));
+  if (!parent && !newlyAdmittedNamespace && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
   const revision = compiled.statementMap?.sourceRevision;
   return revision !== undefined && planMoveElementReferenceProof(
     { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
-    (reason, detail) => { if (parent) onBodyLiftRefusal?.(parent, reason, detail); }
+    (reason, detail) => { if (parent&&destination.id===null) onBodyLiftRefusal?.(parent, reason, detail); }
   ) !== null;
   });
 };
@@ -525,16 +591,18 @@ const projectMove = (
   const groupInfo = destinationIndex == null ? undefined : map.statements[destinationIndex];
   const outer = target.groups[0];
   const outerInfo = outer && map.statements[outer.statementIndex];
-  const lift = destinationId === null && target.subtreeStatementIndices ? moduleBodyLiftAnchor(compiled, target) : null;
+  const pureNamespace=namespaceSubtreeMove(compiled,target);
+  const lift = pureNamespace?contiguousNamespaceLiftAnchor(compiled,target,destinationId):
+    destinationId === null && target.subtreeStatementIndices ? moduleBodyLiftAnchor(compiled, target) : null;
   if (destinationId === null && target.subtreeStatementIndices && !lift) return null;
-  const insertion = destinationId === null ? lift?.lineAfterParent ?? outerInfo?.closeBraceLine :
-    groupInfo?.closeBraceLine === undefined ? undefined : groupInfo.closeBraceLine - 1;
+  const insertion = lift?.lineAfterParent ?? (destinationId === null ? outerInfo?.closeBraceLine :
+    groupInfo?.closeBraceLine === undefined ? undefined : groupInfo.closeBraceLine - 1);
   if (insertion === undefined || (start <= insertion && insertion <= end)) return null;
   const moduleInfo = target.module && map.statements[target.module.statementIndex];
   const moduleBodyIndent = moduleInfo
     ? (original[moduleInfo.line - 1]?.match(/^[ \t]*/)?.[0] ?? "") + DSL_INDENT : "";
-  const destinationIndent = destinationId === null
-    ? lift ? (original[lift.parentLine - 1]?.match(/^[ \t]*/)?.[0] ?? moduleBodyIndent) : moduleBodyIndent :
+  const destinationIndent = lift ? (original[lift.parentLine - 1]?.match(/^[ \t]*/)?.[0] ?? moduleBodyIndent) : destinationId === null
+    ? moduleBodyIndent :
     (original[(groupInfo?.line ?? 0) - 1]?.match(/^[ \t]*/)?.[0] ?? "") + DSL_INDENT;
 
   const oldStarts = lineOffsets(original);
