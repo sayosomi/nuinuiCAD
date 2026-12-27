@@ -102,7 +102,9 @@ export const proveGeneratedOccurrenceInputSite = (
        siteKey!==JSON.stringify([key,targetMemberIndex])||!Number.isSafeInteger(targetMemberIndex)||targetMemberIndex<0||
        targetMemberIndex>=expectedParameterTargets.length))return null;
     const actual=singletonGeneratedTarget(expectedParameterTargets?.[targetMemberIndex]??raw);
-    if(!actual)return null;
+    if(!actual||!proof.loweredTarget||
+        JSON.stringify(withoutSourceText(actual))!==JSON.stringify(withoutSourceText(proof.loweredTarget))||
+        JSON.stringify(expectedParameterTargets)!==JSON.stringify(proof.loweredParameterTargets?.map(withoutSourceText)))return null;
     const producer=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},actual.templateElementId);
     if(!producer||producer.sourceStatementId!==proof.targetStatementId)return null;
     const ownerPath=owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[];

@@ -9766,7 +9766,7 @@ export const compileModuleScalarRuntime = ({
           targets.set(parameterKey, lowered);
           for(const [index,item] of source.entries()){
             if(item.kind==="forGroupOccurrenceSource"&&item.authoredSite&&lowered[index]?.kind==="forGroupOccurrence"){
-              authoredOccurrenceSites.set(JSON.stringify([parameterKey,index]),{...item.authoredSite,wireMember:{parameterKey,index}});
+              authoredOccurrenceSites.set(JSON.stringify([parameterKey,index]),{...item.authoredSite,wireMember:{parameterKey,index},loweredTarget:lowered[index],loweredParameterTargets:lowered});
             }
           }
         }
@@ -9778,7 +9778,7 @@ export const compileModuleScalarRuntime = ({
           // a list requires a separate complete member map, never a guess at
           // its ordinal after filtering or expansion.
           if (source.kind === "forGroupOccurrenceSource" && source.authoredSite && lowered.kind === "forGroupOccurrence") {
-            authoredOccurrenceSites.set(parameterKey, source.authoredSite);
+            authoredOccurrenceSites.set(parameterKey, {...source.authoredSite,loweredTarget:lowered});
           }
         }
       }

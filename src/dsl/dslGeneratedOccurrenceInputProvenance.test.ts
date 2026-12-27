@@ -160,8 +160,8 @@ it.each(["root","module"] as const)("records repeated aggregate operands by actu
 
 it("proves qualified generated export consumers by exact caller and public identity",()=>{
   const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
-    "line L=segment(start:(i*10,0),end:(i*10,10))","}","export { Dynamic:L[I] }","}",
-    "instance A=M(I:1)","instance B=M(I:2)","line UseA=from(source:A.Dynamic)","line UseB=from(source:B.Dynamic)"].join("\n");
+    "line L=segment(start:(i*10,0),end:(i*10,10))","}","export { Dynamic:L[I], Fixed:L[2] }","}",
+    "instance A=M(I:1)","instance B=M(I:2)","line UseA=from(source:A.Dynamic)","line UseB=from(source:B.Dynamic)","line UseFixed=from(source:A.Fixed)"].join("\n");
   const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
   const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"public-slot:"+i])),stagedRootScalarReferenceRoles:true});
   if(!isLastGoodDslDocument(compiled))throw Error("Missing qualified document");
@@ -173,6 +173,15 @@ it("proves qualified generated export consumers by exact caller and public ident
   expect(proofA?.addresses).toHaveLength(1);expect(proofB?.addresses).toHaveLength(1);
   const addressA=proofA!.addresses[0]!,addressB=proofB!.addresses[0]!;
   expect(addressA.targetTemplateId).not.toBe(addressB.targetTemplateId);
+  const fixed=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("A.Fixed")+2});
+  if(fixed.status!=="resolved")throw Error("Missing fixed public site");
+  const fixedProof=proveGeneratedOccurrenceInputSite(snapshot,compiled,fixed.target);
+  const fixedAddress=fixedProof!.addresses[0]!;
+  expect(fixedAddress.targetTemplateId).toEqual(addressA.targetTemplateId);
+  const sameTemplateTamper=new Map(compiled.moduleGeometryRuntime!.geometryInputTargetsByRuntimeElementId);
+  sameTemplateTamper.set(addressA.consumerTemplateId,new Map([[addressA.parameterKey,fixedAddress.expectedTarget]]));
+  expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...compiled.moduleGeometryRuntime!,
+    geometryInputTargetsByRuntimeElementId:sameTemplateTamper}},a.target)).toBeNull();
   const runtime=compiled.moduleGeometryRuntime!;
   const sources=new Map(runtime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId);
   const sites=new Map(sources.get(addressA.consumerTemplateId));

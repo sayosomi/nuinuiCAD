@@ -103,6 +103,10 @@ export type ForGroupOccurrenceInputTargetSource = {
 export type GeneratedOccurrenceAuthoredInputSite = {
   /** Actual pre-expansion list member, only when the complete list lowers. */
   wireMember?: {parameterKey:string;index:number};
+  /** Same lowering result carried through the source-order remap, not
+   * reconstructed from the final overlay or from a later source read. */
+  loweredTarget?:GeometryInputTarget;
+  loweredParameterTargets?:readonly GeometryInputTarget[];
   statementIndex: number;
   parameterKey: string;
   span: DslSpan;
