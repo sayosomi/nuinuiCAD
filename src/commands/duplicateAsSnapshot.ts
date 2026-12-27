@@ -21,6 +21,7 @@ import type {
 } from "./commandTypes";
 import {
   primitivesForGeometry,
+  finitePrimitive, finiteSnapshotElement, elementTypeForPrimitive,
   primitiveToElement,
   serializedPrimitiveLines,
   type GeometryPrimitive
@@ -55,23 +56,6 @@ const reject = (targetId: ElementId | null, reason: string): DuplicateAsSnapshot
   status: "rejected",
   failure: { targetId, reason }
 });
-
-const finitePoint = (point: { x: number; y: number }) =>
-  Number.isFinite(point.x) && Number.isFinite(point.y);
-const finiteCoordinateAnchor = (anchor: { mode: string; x?: unknown; y?: unknown }) =>
-  anchor.mode === "coordinate" && typeof anchor.x === "number" && Number.isFinite(anchor.x) &&
-  typeof anchor.y === "number" && Number.isFinite(anchor.y);
-
-const finitePrimitive = (primitive: GeometryPrimitive) => {
-  switch (primitive.kind) {
-    case "point": return finitePoint(primitive.point);
-    case "line": return finitePoint(primitive.start) && finitePoint(primitive.end);
-    case "arc": return finitePoint(primitive.center) && Number.isFinite(primitive.radius) &&
-      primitive.radius > 0 && Number.isFinite(primitive.startAngleDeg) && Number.isFinite(primitive.endAngleDeg);
-    case "bezier": return finitePoint(primitive.start) && finitePoint(primitive.control1) &&
-      finitePoint(primitive.control2) && finitePoint(primitive.end);
-  }
-};
 
 const sourceIdentityEqual = (
   left: DuplicateSnapshotDocumentSourceIdentity | undefined,
@@ -211,21 +195,6 @@ const exactSourceOwner = (
   // sourceOwnerForRuntimeElementId validates document identity, saved/current revision,
   // statement range, and sourceLocation for materialized module-body drawables.
   return Boolean(owner.sourceDocumentId && owner.sourceIdentity && owner.source && owner.sourceLocation);
-};
-
-const elementTypeForPrimitive = (primitive: GeometryPrimitive): CadElement["type"] =>
-  primitive.kind === "point" ? "freePoint" : primitive.kind === "line" ? "line" :
-    primitive.kind === "arc" ? "arcLine" : "bezierCurve";
-
-const finiteSnapshotElement = (element: CadElement) => {
-  if (element.type === "freePoint") return Number.isFinite(element.x) && Number.isFinite(element.y);
-  if (element.type === "line") return finiteCoordinateAnchor(element.startPoint) && finiteCoordinateAnchor(element.endPoint);
-  if (element.type === "arcLine") return finiteCoordinateAnchor(element.centerPoint) &&
-    Number.isFinite(element.radius) && Number.isFinite(element.startAngleDeg) && Number.isFinite(element.endAngleDeg);
-  if (element.type === "bezierCurve") return finiteCoordinateAnchor(element.startPoint) && finiteCoordinateAnchor(element.endPoint) &&
-    Number.isFinite(element.startHandleAngleDeg) && Number.isFinite(element.startHandleLength) &&
-    Number.isFinite(element.endHandleAngleDeg) && Number.isFinite(element.endHandleLength);
-  return false;
 };
 
 const snapshotInsertionError =
