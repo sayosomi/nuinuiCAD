@@ -3,7 +3,7 @@ import { canvasIdentityOwnerCaptionsFor,canvasIdentityOwnerPathsFromCaptions } f
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
 import { createCanvasExampleCopyOccurrenceLookup, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
-import { lockedBezierStartLengthSourceProof, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { lockedBezierStartLengthSourceProof, relativePathStationSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import { documentIdFromHost } from "@nuinuicad/nui-language/workspace";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -156,6 +156,7 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     directExternalMirrorNavigationIds?: readonly ElementId[];
     /** Host-proven current local authored expression/length sites. */
     lockedBezierStartLengthIds?: readonly ElementId[];
+    relativePathStationIds?: readonly ElementId[];
   };
 };
 
@@ -189,6 +190,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   sourceEditing?: VscodeMultiDocumentCanvasSourceEditingDocument;
   polarNumericBindings?: readonly NumericBindingRuntimeEntry[];
   lockedBezierStartLengthIds?: ReadonlySet<ElementId>;
+  relativePathStationIds?: ReadonlySet<ElementId>;
   savedDependencyCount?: number;
   generatedReferenceRoots?: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>;
   identityOwnerPaths?: ReadonlyMap<ElementId,string>;
@@ -668,6 +670,9 @@ const projectCanvasRuntime = ({
   const lockedBezierStartLengthIds = !evaluationOnly && !provenMissingSegmentEndpoints?.size && graph.dependencyFingerprints.size > 0
     ? document.document.elements.filter(element => lockedBezierStartLengthSourceProof(document, element)).map(element => element.id)
     : [];
+  const stationProof=relativePathStationSourceProofFor(document);
+  const relativePathStationIds=!evaluationOnly&&!provenMissingSegmentEndpoints?.size
+    ?document.document.elements.filter(element=>stationProof(element)).map(element=>element.id):[];
   const generatedReferenceRoots = !evaluationOnly && !provenMissingSegmentEndpoints?.size
     ? [...generatedCanvasReferenceRoots(document)]
     : [];
@@ -745,6 +750,7 @@ const projectCanvasRuntime = ({
       ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
       sourceOwnership,
       ...(lockedBezierStartLengthIds.length ? { lockedBezierStartLengthIds } : {}),
+      ...(relativePathStationIds.length ? {relativePathStationIds}:{}),
       ...(directExternalMirrorNavigationIds.length ? { directExternalMirrorNavigationIds } : {}),
       revealMaterialization: {
         executionStatements: materialization.executionStatements,
@@ -899,6 +905,8 @@ export const canvasRuntimePresentationFor = (
     ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
         snapshot.modulePresentation.lockedBezierStartLengthIds?.length
       ? { lockedBezierStartLengthIds: new Set(snapshot.modulePresentation.lockedBezierStartLengthIds) } : {}),
+    ...(!snapshot.identityOnly&&!snapshot.evaluationOnly&&!snapshot.partialEvaluation&&snapshot.modulePresentation.relativePathStationIds?.length
+      ?{relativePathStationIds:new Set(snapshot.modulePresentation.relativePathStationIds)}:{}),
     ...(savedDependencyCount !== undefined ? { savedDependencyCount } : {}),
     evaluationLimitIndex: snapshot.preparedRustEvaluation.input.evaluationLimitIndex,
     layerSourceDocuments: [...snapshot.modulePresentation.layerSourceDocuments],
