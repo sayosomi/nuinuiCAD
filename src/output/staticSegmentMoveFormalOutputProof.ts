@@ -80,3 +80,35 @@ export const proveStaticSegmentMoveFormalOutputOrder = (
     return null;
   }
 };
+
+
+/** A separately proved stage-reading change may alter dependent drawable
+ * geometry and derived output extents/pages. The layout/placement sources,
+ * paint occurrence roster and unrelated drawable descriptors stay exact. */
+export const proveStaticStageReadMoveFormalOutput = (
+  before: FormalOutputSnapshot, after: FormalOutputSnapshot, affected: ReadonlySet<ElementId>
+): boolean => {
+  if ([before, after].some(({evaluation}) => evaluation.errors.length || evaluation.warnings.length || evaluation.geometryValueErrors?.length)) return false;
+  try {
+    const a = plans(before), b = plans(after);
+    const configuration = (plan: OutputPlan) => ({
+      outputId:plan.outputId, outputName:plan.outputName, kind:plan.kind, layoutId:plan.layoutId,
+      labelFont:plan.labelFont, marginMm:plan.marginMm, empty:plan.empty, generatedTemplateEntries:plan.generatedTemplateEntries,
+      placements:plan.placements.map(placement=>withoutFields(placement,"drawables")),
+      print:plan.print && withoutFields(plan.print,"columns","rows","pages","warning")
+    });
+    const sameDrawables = (left: readonly OutputDrawable[], right: readonly OutputDrawable[]) =>
+      left.length === right.length && left.every((row,i)=>{
+        const other=right[i]!;
+        return row.elementId===other.elementId && row.kind===other.kind && row.name===other.name &&
+          (affected.has(row.elementId) ? equalFinite(row,row)&&equalFinite(other,other) : equalFinite(row,other));
+      });
+    return a.length===b.length && a.every((plan,i)=>{
+      const next=b[i]!;
+      return equalFinite(configuration(plan),configuration(next)) &&
+        equalFinite(plan.drawables,plan.rustPayload.drawables) && equalFinite(next.drawables,next.rustPayload.drawables) &&
+        sameDrawables(plan.drawables,next.drawables) &&
+        plan.placements.every((placement,index)=>sameDrawables(placement.drawables,next.placements[index]!.drawables));
+    });
+  } catch { return false; }
+};

@@ -1,4 +1,5 @@
-import type { CompiledDslDocument } from "@nuinuicad/nui-language";
+import { checkRuntimeDependencyActivationSelections, moduleDemandGraphWithTemporal, typedRuntimeImpactClosure,
+  type AuthoredFromStageReadChange, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   projectCanvasLayerPresentation,
@@ -13,13 +14,18 @@ import { equalFinite } from "./runtimePublicationEquality";
 import { retainUnrelatedRuntimeDiagnostics } from "./runtimeDiagnosticRetention";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { inspectRuntimePublication } from "./runtimePublicationEvidence";
-import { prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
+import { runtimeDrawableAtStage } from "./runtimeDrawablePublication";
+import { derivedPoint } from "../model/pointAnchorsRuntime";
+import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus } from "./runtimePublicationCensus";
+import { verifyRuntimeRetention } from "./runtimeTransition";
+import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
 
 /** Private bridge shape for the eventual adapter, not a public Language
  * Core API or a receipt allowing Source changes. */
 type CompilerRuntimeCorrespondence = {
   kind: "requires-runtime-proof";
   moved: readonly ElementId[];
+  stageReadChanges?: readonly AuthoredFromStageReadChange[];
   snapshots: { before: CompiledDslDocument; after: CompiledDslDocument };
   stageIdentity: {
     before: ReadonlyMap<string, string>;
@@ -37,6 +43,7 @@ type RuntimeMoveProof =
       kind: "requires-order-proof";
       runtime: Comparison<EvaluationResult>;
       layers: Comparison<CanvasLayerPresentation>;
+      stageAffectedIds?: ReadonlySet<ElementId>;
     };
 
 const stagesBySemanticIdentity = (
@@ -108,19 +115,20 @@ export const proveStaticSegmentMoveRuntime = async (
     }));
     if(!prepared.rustEligible)return null;
     const publication=inspectRuntimePublication(await transport(prepared.input));
-    return publication.status==="decoded"?publication.result:null;
+    return publication.status==="decoded"?{ prepared, result: publication.result }:null;
   };
-  let before: EvaluationResult | null, after: EvaluationResult | null;
+  let beforeFrame: {prepared:PreparedRustEvaluation;result:EvaluationResult}|null, afterFrame: {prepared:PreparedRustEvaluation;result:EvaluationResult}|null;
   try {
-    before = await evaluate(source.before);
+    beforeFrame = await evaluate(source.before);
     if (!isCurrent()) return reject("stale");
-    if (!before) return reject("rust-unavailable");
-    after = await evaluate(source.after);
+    if (!beforeFrame) return reject("rust-unavailable");
+    afterFrame = await evaluate(source.after);
   } catch {
     return reject(isCurrent() ? "rust-unavailable" : "stale");
   }
   if (!isCurrent()) return reject("stale");
-  if (!after) return reject("rust-unavailable");
+  if (!afterFrame) return reject("rust-unavailable");
+  const before=beforeFrame.result, after=afterFrame.result;
 
   const runtime = { before, after };
   if (purpose==="canvas-authoring"
@@ -138,20 +146,58 @@ export const proveStaticSegmentMoveRuntime = async (
     return element?.type==="materializedPath"&&["line","polyline","arcLine","bezierCurve","offsetLine","joinedPath"].includes(a.kind);
   };
   if (moved.size !== core.moved.length || [...moved].some(id=>!kindMatches(id))) return reject("runtime-result");
-  // Each of these is checked separately with the appropriate ordered stage,
-  // instance, or presentation identity; compare every other runtime field.
-  const separatelyProven = new Set([
-    "transformationStageGeometry", "instanceBaseGeometry",
-    "effectiveDrawingModifierStrokes", "effectiveDrawingModifierResolutions"
-  ]);
-  const comparable = (value: EvaluationResultWithDrawingModifierInspection) => Object.fromEntries(
-    Object.entries(value).filter(([field]) => !separatelyProven.has(field)));
-  if (!equalFinite(comparable(before), comparable(after)) || !baseGeometryMatches(runtime, moved))
-    return reject("runtime-result");
-
-  const beforeStages = stagesBySemanticIdentity(before, core.stageIdentity.before);
-  const afterStages = stagesBySemanticIdentity(after, core.stageIdentity.after);
-  if (!beforeStages || !afterStages || !equalFinite(beforeStages, afterStages)) return reject("runtime-stage");
+  let stageAffectedIds: ReadonlySet<ElementId> | undefined;
+  if (core.stageReadChanges) {
+    // An authorized operand-stage change affects only the compiler-proved
+    // dependents of the moved reader. Keep every other publication, roster,
+    // stage producer, visibility, style and diagnostic exact.
+    const actualRead = (result: EvaluationResult, change: AuthoredFromStageReadChange, stage: readonly string[]) => {
+      const point = runtimeDrawableAtStage(result, change.readerId);
+      const provider = runtimeDrawableAtStage(result, change.ownerId, stage);
+      const expected = provider && derivedPoint(provider, change.pointKey);
+      return point?.kind === "point" && expected && equalFinite([point.x, point.y], [expected.x, expected.y]);
+    };
+    if (core.stageReadChanges.length !== moved.size || new Set(core.stageReadChanges.map(change=>change.readerId)).size!==moved.size || core.stageReadChanges.some(change =>
+      !moved.has(change.readerId) || !actualRead(before, change, change.beforeStage) ||
+      !actualRead(after, change, change.afterStage))) return reject("runtime-stage");
+    const impact = (compiled: LastGoodDslDocument, frame: {prepared:PreparedRustEvaluation;result:EvaluationResult}) => {
+      const graph = compiled.typedDependencyGraph && moduleDemandGraphWithTemporal(compiled.typedDependencyGraph);
+      if (!graph) return null;
+      const selections = checkRuntimeDependencyActivationSelections(graph, frame.result.dependencyActivationSelections ?? new Map());
+      if (selections.status !== "activation-census") return null;
+      const projected = typedRuntimeImpactClosure(graph, {elements: [...moved]}, selections.selections);
+      return projected.status === "impact" ? { compiled, ...frame, closure: projected.closure } : null;
+    };
+    // Mutual equality/retention cannot prove complete publication: the
+    // same missing drawable in both frames would otherwise be invisible.
+    // Admit this static lane only with independent compiler census on each.
+    for (const [compiled, frame] of [[source.before,beforeFrame],[source.after,afterFrame]] as const) {
+      const census=staticRuntimePublicationCensus(compiled,frame.prepared,purpose);
+      if(census.status!=="static-census" ||
+        verifyStaticRuntimePublicationCensus(census.census,frame.result).status!=="static-census-matches") return reject("runtime-result");
+    }
+    const a = impact(source.before, beforeFrame), b = impact(source.after, afterFrame);
+    if (!a || !b || !equalFinite(a.closure.elements,b.closure.elements) ||
+        !equalFinite(a.closure.values,b.closure.values) || !equalFinite(a.closure.bindings,b.closure.bindings) ||
+        verifyRuntimeRetention(a,b,new Set(),{},{
+          attributeOwners:new Set(),stageIdentity:core.stageIdentity
+        }).status !== "unrelated-publications-retained") return reject("runtime-result");
+    stageAffectedIds = a.closure.elements;
+  } else {
+    // Each of these is checked separately with the appropriate ordered stage,
+    // instance, or presentation identity; compare every other runtime field.
+    const separatelyProven = new Set([
+      "transformationStageGeometry", "instanceBaseGeometry",
+      "effectiveDrawingModifierStrokes", "effectiveDrawingModifierResolutions"
+    ]);
+    const comparable = (value: EvaluationResultWithDrawingModifierInspection) => Object.fromEntries(
+      Object.entries(value).filter(([field]) => !separatelyProven.has(field)));
+    if (!equalFinite(comparable(before), comparable(after)) || !baseGeometryMatches(runtime, moved))
+      return reject("runtime-result");
+    const beforeStages = stagesBySemanticIdentity(before, core.stageIdentity.before);
+    const afterStages = stagesBySemanticIdentity(after, core.stageIdentity.after);
+    if (!beforeStages || !afterStages || !equalFinite(beforeStages, afterStages)) return reject("runtime-stage");
+  }
 
   let layers: Comparison<CanvasLayerPresentation>;
   try {
@@ -166,5 +212,5 @@ export const proveStaticSegmentMoveRuntime = async (
   } catch {
     return reject("presentation");
   }
-  return isCurrent() ? { kind: "requires-order-proof", runtime, layers } : reject("stale");
+  return isCurrent() ? { kind: "requires-order-proof", runtime, layers, ...(stageAffectedIds ? {stageAffectedIds}: {}) } : reject("stale");
 };
