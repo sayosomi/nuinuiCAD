@@ -607,6 +607,7 @@ export type ExtensionToVscodeMessage =
   | { type: "canvasCoordinatePointCreationAbort"; modeRunId: number }
   | { type: "replaceTextDocument"; sourceText: string; documentVersion: number; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
+  | { type: "canvasImageResources"; sourceText: string; documentVersion: number; hostDocumentUri: string; imageResources: VscodeCanvasImageResources }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
   | GeometryReferenceRetargetCanvasStart
