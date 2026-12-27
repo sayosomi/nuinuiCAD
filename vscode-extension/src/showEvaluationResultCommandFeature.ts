@@ -13,6 +13,7 @@ import {
   queryDslTransformationNumericEvaluationResult,
   queryDslEvaluationResult,
   queryDslGraphExampleEvaluationResult,
+  queryDslGraphPublicValueEvaluationResult,
   queryDslGeneratedOuterConstEvaluationResult,
   queryDslLocalRangeInspectionSite,
   queryDslDrawableEvaluationResult,
@@ -579,8 +580,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const batch = moduleSites && parseModuleLoopInspectionBatchSelector({
       kind:"module-instances", instances:moduleSites.map(localLoopInspectionSelectorFor)
     }) || undefined;
-    const exampleTarget = graph && !selectedRoot ? queryDslGraphExampleEvaluationResult(semantic, caret) : null;
-    const higherPriorityTarget = exampleTarget ? {kind: "graphExample" as const, value: exampleTarget}
+    const publicationTarget = graph && !selectedRoot ? queryDslGraphExampleEvaluationResult(semantic, caret) ?? queryDslGraphPublicValueEvaluationResult(semantic, caret) : null;
+    const higherPriorityTarget = publicationTarget ? {kind: "graphPublication" as const, value: publicationTarget}
       : local ? { kind: "localRange" as const, value: local }
       : batch ? {kind:"moduleLoopBatch" as const, expression:moduleSites![0]!.expression}
       : geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
@@ -617,10 +618,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
     const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" &&
       target.kind !== "drawableLegacyNumeric" && target.kind !== "generatedOuterConst" && !generatedSelector && !loop && !batch;
-    const selector = geometryTarget || target.kind === "graphExample" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
+    const selector = geometryTarget || target.kind === "graphPublication" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
-    const calculationOnlyQueryEndpointId=target.kind==="graphExample"
+    const calculationOnlyQueryEndpointId=target.kind==="graphPublication"
       ? undefined
       : target.kind==="immutablePoint"
       ?calculationOnlyQueryEndpointFor(semantic,{kind:"geometry-value",occurrence:target.value.occurrence})
@@ -630,7 +631,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
           ?calculationOnlyQueryEndpointFor(semantic,{kind:"binding",bindingId:(target.value.moduleExport??target.value.reference??target.value.owner).bindingId})
           :undefined);
 
-    const requireNativeWireReceipt = target.kind === "graphExample";
+    const requireNativeWireReceipt = target.kind === "graphPublication";
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
       flight.allowRustFallback !== allowRustFallback || flight.requireNativeWireReceipt !== requireNativeWireReceipt || flight.calculationOnlyQueryEndpointId!==calculationOnlyQueryEndpointId || !sameScalarInspectionSelector(flight.selector, selector) ||
       !sameLocalLoopInspectionSelector(flight.loop, loop) ||
@@ -656,18 +657,20 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
-    if (target.kind === "graphExample") {
+    if (target.kind === "graphPublication") {
       const result = evaluated.evaluation;
       const selected = target.value;
-      if (evaluated.source !== "rust" || result.errors.length ||
+      const publicLength=selected.kind==="scalar" && selected.target.graphPublicLengthRead;
+      if (evaluated.source !== "rust" || (!publicLength && result.errors.length) ||
           !result.instanceBaseGeometry?.has(selected.instanceId) ||
           !result.evaluatedElementIds?.has(selected.instanceId) ||
           !result.effectiveEnabledElementIds?.has(selected.instanceId) ||
           (!result.conditionInactiveElementIds || result.conditionInactiveElementIds.has(selected.instanceId))) return setReason(text.noValue);
       if (selected.kind === "scalar") {
         const value = readDslEvaluationResult(selected.target, result);
-        return value?.kind === "number" ? setResults([successRowFor(value, {expression: selected.target.expression})])
-          : setReason(text.noValue);
+        return value?.kind === "number" ? setResults([publicLength
+          ? successRowForLength(value.value,"line",locale,selected.target.expression)
+          : successRowFor(value, {expression: selected.target.expression})]) : setReason(text.noValue);
       }
       if (selected.kind === "bezierAngle") {
         const angle = graphExampleBezierStartAngle(result, selected.elementId);

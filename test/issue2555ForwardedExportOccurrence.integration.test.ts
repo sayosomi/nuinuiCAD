@@ -113,4 +113,27 @@ describe("#2555 public instance occurrence and its backing geometry",()=>{
   expect(actual[0]).not.toEqual(actual[1]);
   expect(actual).toEqual(expect.arrayContaining(entries.map(entry=>entry.occurrence)));
  });
+ for(const kind of ["alias","direct"] as const)it(`${kind} uses the same occurrence for required point coordinate and line endpoint properties`,async()=>{
+  for(const geometry of ["point","line"] as const){
+   const library=["nui 1",`export module Provider(incoming: ${geometry}, denom: number) {`,
+    ...(kind==="alias"?[`const Forwarded: ${geometry} = incoming`]:[]),
+    "point Bad = coordinate(x: 1 / denom, y: 0)",`export { B: ${kind==="alias"?"Forwarded":"incoming"}, Bad }`,"}"].join("\n");
+   const property=geometry==="point"?"#x":"#start#x";
+   const source=["nui 1",'import "./provider.nui" as defs',
+    geometry==="point"?"point Backing = coordinate(x: 2,y: 3)":"line Backing = segment(start: (2,3), end: (2,8))",
+    "instance First = defs::Provider(incoming: Backing, denom: 1)",
+    "instance Second = defs::Provider(incoming: Backing, denom: 0)",
+    `const FirstRead:number = First.B${property}`,`const SecondRead:number = Second.B${property}`,
+    "point FirstProbe = coordinate(x: FirstRead,y:0)","point SecondProbe = coordinate(x: SecondRead,y:0)"].join("\n");
+   const {compiled,errors}=await buildRecordImport(source,{"provider.nui":library},undefined,true);
+   expect(errors).toEqual([]);
+   if(!isLastGoodDslDocument(compiled))throw Error("invalid typed public property");
+   const elements=compiled.document.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+   for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+    expect(payload.computedGeometry.find(row=>row.name==="FirstProbe")).toMatchObject({kind:"point",x:2,y:0});
+    expect(payload.computedGeometry.find(row=>row.name==="SecondProbe")).toBeUndefined();
+   }
+  }
+ });
+
 });
