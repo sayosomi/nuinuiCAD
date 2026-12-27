@@ -1888,7 +1888,7 @@ impl GeneratedOccurrenceInputInspection {
         if capture.overflow {
             return None;
         }
-        let previous = std::mem::replace(&mut capture.current_consumer, Some(id.to_owned()));
+        let previous = capture.current_consumer.replace(id.to_owned());
         Some(GeometryConsumerScope {
             capture: Rc::clone(&self.geometry_capture),
             previous,

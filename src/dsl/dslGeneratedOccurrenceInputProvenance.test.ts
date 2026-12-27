@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { compileDslDocument, parseDslSnapshot, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
+import { compileDslDocument, moduleParameterScalarBindingIdFor, parseDslSnapshot, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -319,11 +319,21 @@ it.each(["1","I"] as const)("immutable public alias proves only canonical lowere
   expect(query.status).toBe("resolved");
   if(query.status!=="resolved")return;
   const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
-  if(index==="I"){expect(proof).toBeNull();return;}
   expect(proof?.addresses).toHaveLength(1);
   expect(proof?.addresses[0]?.parameterKey).toBe(JSON.stringify(["target","index"]));
   expect(proof?.addresses[0]?.expectedGeometryValueEntry?.occurrence.instancePath).toEqual([]);
-  expect(proof?.addresses[0]?.expectedTarget.index?.kind).toBe("numberLiteral");
+  expect(proof?.addresses[0]?.expectedTarget.index?.kind).toBe(index==="I"?"reference":"numberLiteral");
+  if(index==="I"){
+    const address=proof?.addresses[0];
+    expect(address?.expectedTarget.index).toMatchObject({kind:"reference",bindingId:moduleParameterScalarBindingIdFor(["geometry-value-public:8"],"geometry-value-public:1","0")});
+    const forgedCompiled={...compiled,geometryValueProgram:compiled.geometryValueProgram?.map(entry=>{
+      if(entry.sourceStatementId!==address?.expectedGeometryValueEntry?.sourceStatementId||entry.construction.kind!=="reference"||entry.construction.target.kind!=="forGroupOccurrence")return entry;
+      const target=entry.construction.target;
+      if(target.index?.kind!=="reference")return entry;
+      return {...entry,construction:{...entry.construction,target:{...target,index:{...target.index,bindingId:moduleParameterScalarBindingIdFor(["geometry-value-public:7"],"geometry-value-public:1","0")}}}};
+    })};
+    expect(proveGeneratedOccurrenceInputSite(snapshot,forgedCompiled,query.target)).toBeNull();
+  }
 });
 
 it.each(["root","module","generated-module"] as const)("frame-local immutable alias proofs follow actual transparent consumer slots (%s)",scope=>{

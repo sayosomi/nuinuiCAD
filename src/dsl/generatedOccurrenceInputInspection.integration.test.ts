@@ -1062,7 +1062,8 @@ it.each(["local","saved"] as const)("#2056 identical provider index ASTs retain 
   const source=["nui 1",...(mode==="saved"?['import "./lib.nui" as lib']:provider),
     `instance A=${mode==="saved"?"lib::":""}M(I:2)`,
     "const V:point=coordinate(x:distance(A.Dynamic#start,A.Dynamic#end),y:0)",
-    "point Use=coordinate(x:V#x,y:V#y)"].join("\n");
+    "point Use=coordinate(x:V#x,y:V#y)",
+    "const W:point=onLine(from:A.Dynamic#start,ratio:0.5)","point Read=coordinate(x:W#x,y:W#y)"].join("\n");
   const id=documentIdFromHost("file:///native/immutable-measure/main.nui");
   const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:9,normalizedSource:source},
     stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>mode==="saved"?({status:"loaded",snapshot:{
@@ -1080,8 +1081,8 @@ it.each(["local","saved"] as const)("#2056 identical provider index ASTs retain 
     const ordinary=await native.evaluateInput(prepared.input);
     expect(ordinary.errors).toEqual([]);
     const keys:string[]=[];
-    for(const token of ["A.Dynamic#start","A.Dynamic#end"]){
-      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(token)+2});
+    for(const token of ["A.Dynamic#start","A.Dynamic#end","from:A.Dynamic#start"]){
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(token)+(token.startsWith("from:")?7:2)});
       if(query.status!=="resolved")throw Error("Missing operand "+token);
       const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
       if(!proof)throw Error("Missing immutable operand proof "+token);
@@ -1106,10 +1107,9 @@ it.each(["local","saved"] as const)("#2056 identical provider index ASTs retain 
 it.each((["local","saved"] as const).flatMap(origin=>[false,true].map(nested=>({origin,nested}))))("#2056 immutable public alias uses exact consumed slot $origin nested=$nested",async({origin,nested})=>{
   const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}=await import("@nuinuicad/nui-language/workspace");
   const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
-  // Nested fixed-index is an ordinary published-geometry control. Dynamic
-  // public value lowering for nested aliases is independently tracked #3281.
+  // #3281 provides the ordinary bound value for the dynamic nested alias.
   const provider=[origin==="saved"?"export module M(I:number){":"module M(I:number){","for n in range(min:0,max:2,step:1){",
-    "line L=segment(start:(10+n*10,0),end:(10+n*10,10+n))","}",nested?"export { Dynamic:L[1] }":"export { Dynamic:L[I] }","}"];
+    "line L=segment(start:(10+n*10,0),end:(10+n*10,10+n))","}","export { Dynamic:L[I] }","}"];
   const body=[`instance A=${origin==="saved"?"lib::":""}M(I:${nested?"I":"2"})`,
     "const V:line=A.Dynamic","const W:line=V","line Read=from(source:W)","line Decoy=from(source:A.Dynamic)"];
   const source=["nui 1",...(origin==="saved"?['import "./lib.nui" as lib']:provider),
@@ -1146,7 +1146,7 @@ it.each((["local","saved"] as const).flatMap(origin=>[false,true].map(nested=>({
       if(r.status!=="resolved")return [];
       const g=evaluation.computedGeometry.get(r.generatedElementId);
       return g?.kind==="line"?[g.start.x]:[];
-    })).toEqual(nested?[20,20]:[30]);
+    })).toEqual(nested?[10,30]:[30]);
     if(!result)throw Error("Missing receipt");
     const frame={},selectionIndex=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame});
     const eligibility=new Map([...selectionIndex].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
