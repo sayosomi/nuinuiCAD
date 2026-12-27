@@ -157,11 +157,11 @@ fn for_group_occurrence_row<'a, 'node>(
     current_source_order: Option<f64>,
     observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> Result<(&'a super::types::ForGroupGeneratedRow, usize), String> {
-    let rows = state
-        .for_group_generated_rows
-        .iter()
-        .filter(|row| row.template_element_id == template_element_id)
-        .collect::<Vec<_>>();
+    let rows = super::generated_ordinal_rows::generated_ordinal_rows(
+        state,
+        resolver,
+        template_element_id,
+    )?;
     let ordinal = if let Some(index) = index {
         let evaluation = if let Some(observer) = observer {
             evaluate_typed_expression_internal(
