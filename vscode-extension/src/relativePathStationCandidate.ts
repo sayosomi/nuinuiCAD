@@ -1,4 +1,4 @@
-import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { compileDslDocument, sourceInterpretationFor, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { applyLineSplices, buildExactRenameSplices, compileSameGraphSourceCandidate,
   isLastGoodDslDocument, relativePathStationSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
@@ -8,9 +8,55 @@ import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { stepRelativePathStationDrag, type RelativePathStationDragState } from "../../src/model/relativePathStationDrag";
+import { referencePickEvaluationWire } from "./referencePickGraphEvaluationReuse";
+import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
 import { normalizedSourceFor, rawOffsetFromNormalized } from "./sourceOffsetAdapter";
 
 export type RelativePathStationSample={dx:number;dy:number};
+
+/** The local Webview and language service assign distinct stable IDs. Rebind
+ * the exact current authored program to the formal request's identity table,
+ * then compare the entire ordinary native input. Never infer correspondence
+ * from names or positions of evaluated shapes. Only the drag opening pays
+ * this compile; no second evaluation is needed. */
+export const proveLocalRelativePathFormalInput=(args:{
+  authority:LastGoodDslDocument; rawSource:string; sourceRevision:number;
+  statementIds:readonly (readonly [number,string])[]; formalInput:unknown;formalPayload?:EvaluationPayload;
+})=>{
+  const {authority,rawSource,sourceRevision,statementIds,formalInput,formalPayload}=args;
+  const source=normalizedSourceFor(rawSource);
+  if(authority.spans.sourceMap.source!==source||!Number.isSafeInteger(sourceRevision)||sourceRevision<0||
+     authority.statements.some(statement=>statement.kind==="import"||statement.kind==="fileReExport")||
+     !Array.isArray(statementIds)||statementIds.length!==authority.statementMap.statementIdByStatementIndex?.size)return null;
+  const ids=new Map<number,string>();
+  const distinct=new Set<string>();
+  for(const pair of statementIds){
+    if(!Array.isArray(pair)||pair.length!==2||!Number.isSafeInteger(pair[0])||typeof pair[1]!=="string"||!pair[1]||
+       !authority.statementMap.statementIdByStatementIndex?.has(pair[0])||ids.has(pair[0])||distinct.has(pair[1]))return null;
+    ids.set(pair[0],pair[1]);distinct.add(pair[1]);
+  }
+  const wire=referencePickEvaluationWire(formalInput);
+  if(wire===null)return null;
+  const match=(compiled:ReturnType<typeof compileDslDocument>|null)=>{
+    if(!compiled||!isLastGoodDslDocument(compiled)||compiled.diagnostics.some(d=>d.severity==="error"))return null;
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({
+      compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex,purpose:"canvas-authoring"
+    }));
+    if(!prepared.rustEligible)return null;
+    const exact=referencePickEvaluationWire(prepared.input)===wire;
+    if(!exact&&(!formalPayload||!successfulFormalFrameMatchesAuthoring(formalInput as EvaluateDocumentInput,prepared.input,formalPayload)))return null;
+    return {compiled,input:formalInput as EvaluateDocumentInput};
+  };
+  // A local Module's ordinary authoring compilation may use a root-only
+  // semantic graph. Rebind that exact graph rather than falling back to a
+  // graphless document, retaining its semantic context and no saved deps.
+  if(authority.moduleRuntimeContext?.graph.dependencyFingerprints.size===0){
+    const projected=compileSameGraphSourceCandidate(source,{...authority,statementMap:{...authority.statementMap,statementIdByStatementIndex:ids}});
+    const matched=match(projected);
+    if(matched)return matched;
+  }
+  return match(compileDslDocument(source,{...sourceInterpretationFor(authority),sourceRevision,assignedStatementIds:ids}));
+};
 
 /** Source mutation and evaluation are deliberately separate. The Host proves
  * freshness of the exact opening input/payload before passing it here, and

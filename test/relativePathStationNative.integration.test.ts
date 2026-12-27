@@ -4,7 +4,7 @@ import {prepareRustEvaluation} from "../src/geometry/rustEvaluationRunner";
 import {evaluationPayloadToResult} from "../src/geometry/evaluationPayload";
 import {relativePathStationSourceProofFor} from "@nuinuicad/nui-language/document";
 import {resolveRelativePathStation} from "../src/geometry/relativePathStationInput";
-import {prepareRelativePathStationCandidate,relativePathStationCandidateMatches} from "../vscode-extension/src/relativePathStationCandidate";
+import {proveLocalRelativePathFormalInput,prepareRelativePathStationCandidate,relativePathStationCandidateMatches} from "../vscode-extension/src/relativePathStationCandidate";
 import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 
 it("resolves relative station inputs from the exact ordinary Rust publication",async()=>{
@@ -115,4 +115,19 @@ instance Two=Piece(n:30)
     expect(preview.computedGeometry.filter(row=>row.kind==="point"&&row.name==="Along").map(row=>row.kind==="point"?row.x:null)).toEqual([0,0]);
     expect(preview.computedGeometry.filter(row=>row.kind==="point"&&row.name==="Dep").map(row=>row.kind==="point"?row.x:null)).toEqual([1,1]);
   }finally{client.dispose();}
+});
+
+
+it("rebinds a local formal request by exact source IDs and full native input, not geometry names",()=>{
+ const source="nui 1\npoint Start=coordinate(x:0,y:0)\npoint End=coordinate(x:100,y:0)\nline Rail=segment(start:Start,end:End)\npoint Follow=onLine(from:Rail#start,ratio:0.5)\n";
+ const a=fixtureFromSource(source,true,true),b=fixtureFromSource(source,true,true);
+ const authority=a.compiled!.doc,local=b.compiled!.doc;
+ if(!isLastGoodDslDocument(authority)||!isLastGoodDslDocument(local))throw Error("Missing source");
+ const ids=[...local.statementMap.statementIdByStatementIndex!];
+ const formalInput=prepareRustEvaluation(local.document.elements,optionsFor(b)).input;
+ const args={authority,rawSource:source,sourceRevision:local.spans.sourceMap.sourceRevision,statementIds:ids,formalInput};
+ expect(proveLocalRelativePathFormalInput(args)?.compiled.document.elements.map(g=>g.id)).toEqual(local.document.elements.map(g=>g.id));
+ expect(proveLocalRelativePathFormalInput({...args,formalInput:{...formalInput,elements:formalInput.elements.slice(1)}})).toBeNull();
+ expect(proveLocalRelativePathFormalInput({...args,statementIds:ids.map(([index,id],i)=>[index,i===1?ids[0]![1]:id] as const)})).toBeNull();
+ expect(proveLocalRelativePathFormalInput({...args,rawSource:source+"// stale"})).toBeNull();
 });

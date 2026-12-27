@@ -72,9 +72,12 @@ export const resolveRelativePathStation=(input:EvaluateDocumentInput,result:Eval
       ratioLength:traversal.length};
   }
   const target=slot("endpoint");
-  if(!target)return null;
-  if(target.kind==="drawable"&&target.elementId!==element.endpoint.lineId)return null;
-  const value=valueFor(target);
+  if(target?.kind==="drawable"&&target.elementId!==element.endpoint.lineId)return null;
+  // The ordinary native wire stores an unmutated drawable's exact endpoint
+  // ID directly, without a separate slot table. This is not a fallback for
+  // missing entries within an explicit table or a path with stage mutations.
+  const value=target?valueFor(target):input.geometryInputTargets===undefined
+    ?drawableFor(element.endpoint.lineId):undefined;
   if(!isLineLikeGeometryInput(value))return null;
   const traversal=orderedPathStationFor(value,element.endpoint.endpointKey);
   if(!traversal)return null;

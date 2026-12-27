@@ -17,7 +17,7 @@ export type LockedBezierStartLengthRequest = {
   relativePathSamples?: readonly {dx:number;dy:number}[];
   frame: {
     documentVersion: number;
-    graphRevision: number;
+    graphRevision: number|null;
     sourceRevision: number;
     evaluationRequestId: number;
   };

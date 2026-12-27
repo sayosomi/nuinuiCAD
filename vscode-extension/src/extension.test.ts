@@ -2149,7 +2149,10 @@ describe("VS Code production document lifecycle", () => {
     const fullyBoundPolar = auditPolar === "local-both-bound";
     const constPolar = auditPolar?.includes("const");
     const boundDistance = auditPolar?.endsWith("distance");
-    const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe ? [
+    const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe==="relative local module"?["nui 1","module Shape(X:number) {","point Start=coordinate(x:X,y:0)","point End=coordinate(x:X+100,y:0)","line Rail=segment(start:Start,end:End)","point Follow=onLine(from:Rail#start,ratio:0.5)","}","example {","instance A=Shape(X:0)","instance B=Shape(X:180)","}",""].join("\n"):lockedBezierProbe?.startsWith("relative local")?["nui 1",...(lockedBezierProbe.endsWith("namespace")?["namespace NS {"]:[]),"point Start=coordinate(x:0,y:0)","point End=coordinate(x:100,y:0)","line Rail=segment(start:Start,end:End)",
+      ...(lockedBezierProbe==="relative local reverse"?["reverse Rail()"]:[]),
+      lockedBezierProbe.endsWith("between")?"point Follow=between(start:Start,end:End,ratio:0.5)":`point Follow=onLine(from:Rail#${lockedBezierProbe.endsWith(" end")?"end":"start"},${lockedBezierProbe.endsWith("distance")?"distance:50":"ratio:0.5"})`,
+      ...(lockedBezierProbe==="relative local reverse after"?["reverse Rail()"]:[]),...(lockedBezierProbe.endsWith("namespace")?["}"]:[]),""].join("\n"):lockedBezierProbe ? [
       "nui 1", 'import "./library.nui" as lib', "module Shape(X:number) {",
       "point Start=coordinate(x:X,y:0)", "point End=coordinate(x:X+100,y:0)", "const Theta:number=15",
       lockedBezierProbe === "ordinary editable"
@@ -4124,17 +4127,24 @@ describe("VS Code production document lifecycle", () => {
         }
         return;
       }
-      if(lockedBezierProbe==="relative onLine"||lockedBezierProbe==="relative between"){
+      if(lockedBezierProbe?.startsWith("relative")){
+        const count=lockedBezierProbe.startsWith("relative local")&&!lockedBezierProbe.endsWith("module")?1:2;
         const opening=await vi.waitFor(()=>{
-          const response=toView.findLast(m=>m.type==="rustEvaluationResponse"&&m.payload.computedGeometry.filter(g=>g.kind==="point"&&g.name==="Follow").length===2);
+          const response=toView.findLast(m=>m.type==="rustEvaluationResponse"&&(m.payload as EvaluationPayload).computedGeometry.filter(g=>g.kind==="point"&&g.name==="Follow").length===count);
           if(response?.type!=="rustEvaluationResponse"||!toHost.some(m=>m.type==="canvasFrameDrawn"&&m.documentVersion===document.version))throw Error("No current native drawing");
-          return response.payload;
+          return response.payload as EvaluationPayload;
         },{timeout:10000});
         const point=opening.computedGeometry.find(g=>g.kind==="point"&&g.name==="Follow"&&g.x<100);
         if(point?.kind!=="point")throw Error("Missing Follow");
-        const pos=worldToScreen(point,{width:500,height:400},useCadUiStore.getState().canvasViewport);
+        await act(async()=>{useCadUiStore.getState().setShowCanvasPoints(false);useCadUiStore.getState().setShowCanvasDraggableTargets(true);});
+        const ring=await vi.waitFor(()=>{
+          const marker=viewport.querySelector(`[data-draggable-point="${point.elementId}"]`);
+          expect(marker).toBeInTheDocument();return marker!;
+        });
+        const pos={x:Number(ring.getAttribute("cx")),y:Number(ring.getAttribute("cy"))};
         const pointer={pointerId:2771,button:0,clientX:pos.x,clientY:pos.y};
-        await act(async()=>{fireEvent.pointerDown(viewport,{...pointer,buttons:1});fireEvent.pointerMove(viewport,{...pointer,clientX:pos.x+16,clientY:pos.y+4,buttons:1});});
+        const dx=lockedBezierProbe==="relative local reverse"||lockedBezierProbe==="relative local end"?-16:16;
+        await act(async()=>{fireEvent.pointerDown(viewport,{...pointer,buttons:1});fireEvent.pointerMove(viewport,{...pointer,clientX:pos.x+dx,clientY:pos.y+4,buttons:1});});
         const preview=await vi.waitFor(()=>{
           const response=toView.findLast(m=>m.type==="lockedBezierStartLengthResult"&&m.status==="candidate");
           if(response?.type!=="lockedBezierStartLengthResult"||response.status!=="candidate")throw Error("No native station preview "+JSON.stringify(toHost.filter(m=>m.type==="lockedBezierStartLengthRequest")));
@@ -4142,19 +4152,49 @@ describe("VS Code production document lifecycle", () => {
         },{timeout:10000});
         expect(document.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
         for(const g of preview.computedGeometry.filter(g=>g.name==="Follow"))expect(g).not.toEqual(opening.computedGeometry.find(before=>before.elementId===g.elementId));
-        expect(preview.computedGeometry.filter(g=>g.name==="Follow")).toHaveLength(2);
-        await act(async()=>{fireEvent.pointerUp(viewport,{...pointer,clientX:pos.x+16,clientY:pos.y+4,buttons:0});});
+        expect(preview.computedGeometry.filter(g=>g.name==="Follow")).toHaveLength(count);
+        if(lockedBezierProbe==="relative local cancel"||lockedBezierProbe==="relative local stale"){
+          if(lockedBezierProbe.endsWith("stale")){
+            await act(async()=>{document.setSourceText(source+"// changed\n");document.version++;emitDocumentChange(document);});
+            await act(async()=>{fireEvent.pointerUp(viewport,{...pointer,clientX:pos.x+dx,clientY:pos.y+4,buttons:0});});
+          }else await act(async()=>{fireEvent.pointerCancel(viewport,{pointerId:pointer.pointerId});});
+          await settleDeliveredTransport();
+          expect(document.getText()).toBe(lockedBezierProbe.endsWith("stale")?source+"// changed\n":source);expect(editor.edit).not.toHaveBeenCalled();return;
+        }
+        await act(async()=>{fireEvent.pointerUp(viewport,{...pointer,clientX:pos.x+dx,clientY:pos.y+4,buttons:0});});
         await settleDeliveredTransport();
         await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:10000});
-        const actual=document.getText();const literal=actual.match(/ratio:([^)]*)\)/)?.[1];
-        expect(Number(literal)).toBeGreaterThan(0.5);
-        expect(actual.replace("ratio:"+literal+")","ratio:0.5)")).toBe(source);
+        const actual=document.getText();const key=lockedBezierProbe.endsWith("distance")?"distance":"ratio";
+        const literal=actual.match(new RegExp(key+":([^)]*)[)]"))?.[1];
+        const initial=key==="distance"?50:0.5;
+        expect(Number(literal)).toBeGreaterThan(initial);
+        expect(actual.replace(key+":"+literal+")",key+":"+initial+")")).toBe(source);
         expect(editor.edit.mock.calls[0]?.[1]).toEqual({undoStopBefore:true,undoStopAfter:true});
         await vi.waitFor(()=>{
           const reply=toView.findLast(m=>m.type==="rustEvaluationResponse");
           if(reply?.type!=="rustEvaluationResponse")throw Error("No formal result");
-          expect(reply.payload.computedGeometry).toEqual(preview.computedGeometry);
+          expect((reply.payload as EvaluationPayload).computedGeometry).toEqual(preview.computedGeometry);
         },{timeout:10000});
+        if(lockedBezierProbe==="relative local distance"||lockedBezierProbe==="relative between"){
+          await vi.waitFor(()=>expect(toHost.some(m=>m.type==="webviewAuthoritativeDocumentReady"&&m.documentVersion===document.version)).toBe(true));
+          await settleDeliveredTransport();
+          const canvasInput=mocks.activeTabInput;editor.viewColumn=2;
+          const canvasTab={input:canvasInput,isActive:true};
+          const sourceTab={input:new mocks.TabInputText(document.uri),isPreview:false,isActive:true};
+          const canvasGroup={viewColumn:1,tabs:[canvasTab],activeTab:canvasTab};
+          const sourceGroup={viewColumn:2,tabs:[sourceTab],activeTab:sourceTab};
+          mocks.tabGroupsForDefinition=[canvasGroup,sourceGroup];mocks.historyActiveGroupOverride=canvasGroup;
+          mocks.showTextDocument.mockImplementation(async(target,options)=>{
+            expect(target).toBe(document);expect(options).toMatchObject({viewColumn:2,preserveFocus:false,preview:false});
+            mocks.historyActiveGroupOverride=sourceGroup;mocks.activeTabInput=sourceTab.input;mocks.activeTextEditor=editor;mocks.visibleTextEditors=[editor];
+            panel!.active=false;emitTabsChange();emitActiveEditorChange(editor);emitPanelViewState(panel!);return editor;
+          });
+          await act(async()=>{postToView({type:"canvasCommand",commandId:"undo"});});await settleDeliveredTransport();
+          expect(toView.findLast(m=>m.type==="canvasHistoryResult")).toMatchObject({status:"handed-off",direction:"undo"});
+          await act(async()=>{await vscode.commands.executeCommand("undo");});
+          expect(lockedUndoStack).toEqual([]);await vi.waitFor(()=>expect(useCadDocumentStore.getState().sourceText).toBe(source));
+          expect(editor.edit).toHaveBeenCalledTimes(1);
+        }
         return;
       }
       if (lockedBezierProbe) {
