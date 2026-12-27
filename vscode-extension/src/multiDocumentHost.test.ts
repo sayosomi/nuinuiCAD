@@ -9492,7 +9492,7 @@ it.each(proof2350Cases)("#2350 authored proof probe host %s", async (name, initi
       if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing host diagnostics");
       const expectedAliases = [
         ...(mode === "saved" ? ["importerUnused"] : []),
-        ...(name === "coalesce" ? [] : name === "unused-constructor" ? ["ctorLib", "unusedLib"] : ["unusedLib"])
+        ...(name === "unused-constructor" ? ["ctorLib", "unusedLib"] : ["unusedLib"])
       ];
       const assertWarnings = (snapshot: typeof state.snapshot, graph: typeof state.snapshot.graph) => {
         expect(snapshot.graph).toBe(graph);
@@ -9541,9 +9541,17 @@ it.each(proof2350Cases)("#2350 authored proof probe host %s", async (name, initi
           .filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
         const semantic = analyzeMultiDocumentModuleSemantics(graph);
         expect(semantic.valid).toBe(true);
-        expect(semantic.analysesByDocument.get(normal.documentId)?.mappedRecordCollectionBodies).toHaveLength(
-          !presented || name === "coalesce" ? 0 : name === "two-branches" ? 2 : 1
-        );
+        const checked = semantic.analysesByDocument.get(normal.documentId)?.mappedRecordCollectionBodies;
+        expect(checked).toHaveLength(!presented ? 0 : name === "two-branches" ? 2 : 1);
+        if (presented && name === "coalesce") {
+          const raw = normal.artifact.parsed.statements.findIndex(statement => statement.name === "mapped");
+          const ownerId = normal.artifact.statementIdByStatementIndex.get(raw);
+          expect(ownerId).toBeTruthy();
+          expect(checked![0]).toMatchObject({ statementId: ownerId, statementIndex: raw,
+            expression: { kind: "constructor", constructor: { name: "ctorLib::Pair",
+              targetTypeIdentity: checked![0]!.resultTypeIdentity } } });
+          expect(checked![0]!.resultTypeIdentity).toBe(checked![0]!.sourceTypeIdentity);
+        }
       }
     } finally { host.dispose(); compile.mockRestore(); activate.mockRestore(); }
   }
