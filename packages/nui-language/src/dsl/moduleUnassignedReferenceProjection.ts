@@ -27,7 +27,7 @@ import { createModuleRuntimeContext, type ModuleRuntimeContext, type ModuleRunti
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
-import { authoredRuntimeSourceOccurrences, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { authoredRuntimeSourceOccurrences, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { typedDependencyEndpointId, type TypedDependencyEdge, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -46,7 +46,7 @@ type AuthoredAnonymousStage = {
   identity: readonly unknown[];
 };
 
-const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
+const authoredGeometryEdges = (context: ModuleRuntimeContext, proveAnonymous = false) => {
   const root = context.documentFor(context.rootDocumentId);
   if (!root) return [];
   const parsed = context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
@@ -100,7 +100,7 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
         ? exactPhysicalSpan({ sourceMap: parsed.sourceMap, logicalStatementByRangeFrom: parsed.logicalStatementByRangeFrom },
           consumerStatement, site.reference.nameSpan) : undefined;
       if (rejected && !rejectedTypeSpan) continue;
-      const anonymousStage = target.kind === "sourceGeometry" && !rejected
+      const anonymousStage = proveAnonymous && target.kind === "sourceGeometry" && !rejected
         ? anonymousStageFor(producer, target.statementIndex, target.stagePath) : undefined;
       const keyFor = (stage: unknown) => JSON.stringify([consumer, producer, site.parameterKey, site.span,
         target.kind === "sourceGeometry" ? target.category : target.declaredInterfaceType, stage, resolved.pointKey,
@@ -761,7 +761,11 @@ export const projectGraphUnassignedReferenceDraft = (
   const edgeKeysEqual = (key: "key" | "canonicalKey") => JSON.stringify(projectedAuthoredEdges.map(edge => edge[key]).sort()) ===
     JSON.stringify(retainedAuthoredEdges.map(edge => edge[key]).sort());
   const movedAnonymousStages = edgeKeysEqual("key") ? [] : (() => {
-    if (!edgeKeysEqual("canonicalKey")) return null;
+    // The ordinary raw-equality path does not rebuild the prefix inventory.
+    const beforeProven=authoredGeometryEdges(context,true).filter(edge=>!excluded.has(edge.consumer));
+    const afterProven=authoredGeometryEdges(projectedContext,true);
+    if (JSON.stringify(beforeProven.map(edge=>edge.canonicalKey).sort())!==
+        JSON.stringify(afterProven.map(edge=>edge.canonicalKey).sort())) return null;
     const group = (edges: typeof projectedAuthoredEdges) => {
       const grouped = new Map<string, typeof edges>();
       for (const edge of edges) {
@@ -771,9 +775,9 @@ export const projectGraphUnassignedReferenceDraft = (
       }
       return grouped;
     };
-    const beforeByCanonical = group(retainedAuthoredEdges);
+    const beforeByCanonical = group(beforeProven);
     const changed = new Map<string, AuthoredAnonymousStage>();
-    for (const [key, after] of group(projectedAuthoredEdges)) {
+    for (const [key, after] of group(afterProven)) {
       const before = beforeByCanonical.get(key);
       if (!before) return null;
       if (JSON.stringify(before.map(edge => edge.key).sort()) === JSON.stringify(after.map(edge => edge.key).sort())) continue;
@@ -819,7 +823,18 @@ export const projectGraphUnassignedReferenceDraft = (
     for (const stage of movedAnonymousStages) {
       const owners = authoredRuntimeSourceOccurrences({ ...projected, statementMap: projected.statementMap },
         stage.ownerIndex, stage.documentId);
-      if (!owners?.length) return;
+      if (!owners) return;
+      if (!owners.length) {
+        // A dormant definition has an authored stage, but no runtime
+        // publication. Only an exact empty definition-instance roster can
+        // justify that absence; a lost owner in a live instance cannot.
+        if (!stage.definitionId || !projected.moduleMaterialization) return;
+        const instances=exactMaterializedExecutionRoster(projected.moduleMaterialization,origin=>
+          origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===stage.documentId&&
+          origin.moduleDefinitionIdentity.localIdentity===stage.definitionId);
+        if (!instances || instances.length) return;
+        continue;
+      }
       for (const { owner, runtimeInstancePath } of owners) {
         if (owner.sourceStatementId !== stage.ownerId ||
             (owner.origin?.kind === "moduleBody" ? owner.origin.moduleDefinitionStatementId : null) !== stage.definitionId ||

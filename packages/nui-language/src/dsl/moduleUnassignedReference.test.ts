@@ -242,3 +242,23 @@ it.each(["root", "module", "saved"] as const)("#3250 canonical retained transfor
   expect(canonicalRetainedTransformationGraphMatches(before,forged)).toBe(false);
   expect(canonicalTransformationStageIdentity(forged)).toBeNull();
 });
+
+
+it.each([false,true])("#3250 independent retained stage in a dormant or instantiated definition (%s)",async instantiated=>{
+  const {compileDslDocument}=await import("./dslDocument");
+  const source=["nui 1", "module Hole() {", "point A=coordinate(x:1,y:2)",
+    "point Unrelated=offset(from:<?>,dx:1,dy:1)", "}", "module Independent() {",
+    "line Base=segment(start:(0,0),end:(200,0))", "point Cut40=coordinate(x:40,y:0)", "point Cut100=coordinate(x:100,y:0)",
+    "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..Cut100,])", "move E.upper(from:(0,0),to:(0,10))",
+    "path Dependent=from(source:E.upper)", "}", "example {","instance One=Hole()",
+    ...(instantiated?["instance Two=Independent()"]:[]),"}"].join("\n");
+  const id=documentIdFromHost("file:///stage/dormant.nui");
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:21,normalizedSource:source},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:21,assignedStatementIds:artifact.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:context});
+  const draft=compiled.unassignedReferenceDraft?.compiled;
+  expect(draft?.document).toBeTruthy();
+  expect(draft?.document?.elements.filter(e=>e.name==="Dependent")).toHaveLength(instantiated?1:0);
+});
