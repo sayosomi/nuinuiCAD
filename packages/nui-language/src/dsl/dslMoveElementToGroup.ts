@@ -116,6 +116,21 @@ export type MoveElementSource = {
 const authoredStaticGroup = (statement: CompiledDslDocument["statements"][number]) =>
   (statement.kind === "namespace" || statement.kind === "group") && !!statement.name;
 
+const moveGraphStatementExtentMatches=(compiled:CompiledDslDocument,authored:Extract<ReturnType<typeof sourceOperationGraphRootForSnapshot>,{status:"ready"}>["rootDocument"],index:number):boolean=>{
+    const map=compiled.statementMap;if(!map)return false;
+    const child=compiled.statements[index],canonical=authored.statements[index],local=map.statements[index],author=authored.statementMap.statements[index];
+    return !!child&&!!canonical&&!!local&&!!author&&child.kind===canonical.kind&&child.opensBlock===canonical.opensBlock&&
+      child.enclosing?.statementIndex===canonical.enclosing?.statementIndex&&child.enclosing?.branch===canonical.enclosing?.branch&&
+      child.documentRange.from===canonical.documentRange.from&&child.documentRange.to===canonical.documentRange.to&&
+      child.documentRange.startLine===canonical.documentRange.startLine&&child.documentRange.endLine===canonical.documentRange.endLine&&
+      child.line===canonical.line&&child.endLine===canonical.endLine&&
+      child.physicalSpan?.segments.length===canonical.physicalSpan?.segments.length&&
+      (child.physicalSpan?.segments.every((segment,i)=>segment.from===canonical.physicalSpan?.segments[i]?.from&&segment.to===canonical.physicalSpan?.segments[i]?.to)??true)&&
+      local.line===author.line&&local.endLine===author.endLine&&local.openBraceLine===author.openBraceLine&&local.closeBraceLine===author.closeBraceLine&&
+      local.range.startLine===author.range.startLine&&local.range.endLine===author.range.endLine&&local.enclosing?.statementIndex===author.enclosing?.statementIndex&&local.enclosing?.branch===author.enclosing?.branch&&
+      map.statementIdByStatementIndex?.get(index)===authored.statementIdByStatementIndex.get(index);
+};
+
 /** Whole-statement moves must own the whole current logical declaration,
  * unlike member operations that legitimately own a subrange. */
 const moveStatementIdentity=(source:SourceSnapshot,compiled:CompiledDslDocument,index:number,identityAt:ReturnType<typeof createAuthoredStatementIdentityLookup>,graphRoot?:Extract<ReturnType<typeof sourceOperationGraphRootForSnapshot>,{status:"ready"}>["rootDocument"])=>{
@@ -139,13 +154,7 @@ const moveStatementIdentity=(source:SourceSnapshot,compiled:CompiledDslDocument,
       info.closeBraceLine!==undefined||info.range.endLine!==info.line))return null;
   if(graphRoot){
     const authored=graphRoot.statements[index];
-    const graphInfo=graphRoot.statementMap.statements[index];
-    if(!graphInfo||graphInfo.line!==info.line||graphInfo.endLine!==info.endLine||
-      graphInfo.openBraceLine!==info.openBraceLine||graphInfo.closeBraceLine!==info.closeBraceLine||
-      graphInfo.range.startLine!==info.range.startLine||graphInfo.range.endLine!==info.range.endLine)return null;
-    if(graphRoot.statementIdByStatementIndex.get(index)!==identity.statementId||!authored||
-      authored.enclosing?.statementIndex!==statement.enclosing?.statementIndex||authored.enclosing?.branch!==statement.enclosing?.branch||
-      authored.documentRange.from!==envelope.statement.documentRange.from||authored.documentRange.to!==envelope.statement.documentRange.to||
+    if(!moveGraphStatementExtentMatches(compiled,graphRoot,index)||graphRoot.statementIdByStatementIndex.get(index)!==identity.statementId||!authored||
       authored.physicalSpan?.segments.length!==envelope.segments.length||
       envelope.segments.some((segment,i)=>segment.from!==authored.physicalSpan?.segments[i]?.from||segment.to!==authored.physicalSpan?.segments[i]?.to))return null;
   }
@@ -500,14 +509,24 @@ export const namespaceMoveInsertionBoundaries=(compiled:CompiledDslDocument,targ
   const lexical=compiled.spans.sourceMap.lexicalLines;
   const scope=namespace.scopeIndex.scopes.get(`${destinationId===null?"module":"namespace"}:${destinationId??target.module.id}`);
   if(!scope||scope.openingStatementIndex!==destination)return [];
-  for(const [index,child] of compiled.statements.entries()){
-    if(child.enclosing?.statementIndex!==destination||child.enclosing.branch!=="then"||child.kind==="blockEnd"||child.kind==="blockElse"||namespace.scopeIndex.scopeOfStatement.get(index)!==scope.id)continue;
-    const entry=map.statements[index];
-    if(!entry||entry.line<=headEnd||entry.line>=close||entry.line!==child.documentRange.startLine||entry.endLine!==child.documentRange.endLine)continue;
+  const authored=authority.rootDocument;
+  const isDirect=(child:CompiledDslDocument["statements"][number]|undefined)=>child?.enclosing?.statementIndex===destination&&child.enclosing.branch==="then"&&child.kind!=="blockEnd"&&child.kind!=="blockElse";
+  const authoredDirect=authored.statements.flatMap((child,index)=>isDirect(child)?[index]:[]);
+  const localDirect=compiled.statements.flatMap((child,index)=>isDirect(child)?[index]:[]);
+  if(authoredDirect.length!==localDirect.length||authoredDirect.some((index,i)=>index!==localDirect[i]))return [];
+  const canonicalClosers=new Map(authored.statements.flatMap((child,index)=>child.kind==="blockEnd"?[[child.line,index] as const]:[]));
+  for(const index of authoredDirect){
+    if(!moveGraphStatementExtentMatches(compiled,authored,index))return [];
+    const child=authored.statements[index]!,entry=authored.statementMap.statements[index]!;
+    if(namespace.scopeIndex.scopeOfStatement.get(index)!==scope.id||entry.line<=headEnd||entry.line>=close||entry.line!==child.documentRange.startLine||entry.endLine!==child.documentRange.endLine)return [];
     boundaries.add(entry.line-1);
     if(!child.opensBlock){boundaries.add(entry.endLine);continue;}
     const childClose=entry.closeBraceLine;
-    if(childClose!==undefined&&childClose<close&&lexical[childClose-1]?.code.trim()==="}"&&compiled.statements.some(row=>row.kind==="blockEnd"&&row.line===childClose&&row.enclosing?.statementIndex===index))boundaries.add(childClose);
+    const closerIndex=childClose===undefined?undefined:canonicalClosers.get(childClose);
+    if(childClose!==undefined&&childClose<close&&lexical[childClose-1]?.code.trim()==="}"&&closerIndex!==undefined&&authored.statements[closerIndex]?.enclosing?.statementIndex===index){
+      if(!moveGraphStatementExtentMatches(compiled,authored,closerIndex))return [];
+      boundaries.add(childClose);
+    }
   }
   return [...boundaries].filter(line=>line>=first&&line<=last&&(line<moving.line-1||line>movingEnd)).sort((a,b)=>a-b);
 };
