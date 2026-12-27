@@ -604,3 +604,91 @@ it.each(["root-next","module-next","root-const","module-const","root-numeric","m
     }finally{native.dispose();}
   }
 );
+
+it.each(["const","numeric","seed","next","const-builtin","numeric-builtin","seed-builtin","next-builtin"].flatMap(lane=>
+  ["instance","const instance"].map(instanceKind=>({lane,instanceKind}))))("public generated scalar uses the $instanceKind provider index and actual $lane consumer",async ({lane,instanceKind})=>{
+  const mode=lane.replace("-builtin","");
+  const builtin=lane.endsWith("-builtin");
+  const operand=builtin?"distance(A.Dynamic#start,A.Dynamic#end)":"A.Dynamic#length";
+  const selectedToken=builtin?"A.Dynamic#start":operand;
+  const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L[I] }","}",
+    `${instanceKind} A=M(I:1)`,...(mode==="const"?[`const Read:number=${operand}`,"point Visible=coordinate(x:Read,y:0)"]:
+      mode==="numeric"?[`point Visible=coordinate(x:${operand},y:0)`]:
+      [`for j in range(min:0,max:1,step:1) carry Total:number=${mode==="seed"?operand:"0"} {`,
+        `next Total=${mode==="seed"?"Total":operand}`,"}","point Visible=coordinate(x:Total,y:0)"])].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"public-scalar:"+i])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(selectedToken)+2});
+  if(query.status!=="resolved")throw Error("No source site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses).toHaveLength(1);
+  if(!proof)throw Error("No public scalar proof");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("No native proof");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const actual=await native.evaluateInput(selected);
+    expect(actual.errors).toEqual([]);
+    const receipt=parseGeneratedOccurrenceInputInspectionResult(actual.generatedOccurrenceInputInspectionResult);
+    expect(receipt?.status).toBe("complete");
+    expect(receipt?.rows.length).toBe(mode==="next"?2:1);
+    const geometry=evaluationPayloadToResult(actual).computedGeometry;
+    for(const row of receipt?.rows??[]){
+      if(row.status!=="resolved")throw Error("Generated read unavailable");
+      expect(geometry.get(row.generatedElementId)).toMatchObject({kind:"line",start:{x:10,y:0},end:{x:10,y:11}});
+    }
+  }finally{native.dispose();}
+});
+
+it("public generated property proves the saved provider per concrete caller, not by shared names",async()=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}
+    =await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  const id=documentIdFromHost("file:///native/main.nui");
+  const operand="Provider.Dynamic#length";
+  const source=["nui 1",'import "./lib.nui" as lib',"module Caller(I:number) {","instance Provider=lib::M(I:I)",
+    `const Read:number=${operand}`,"point Visible=coordinate(x:Read,y:0)","}",
+    "instance A=Caller(I:0)","instance B=Caller(I:2)"].join("\n");
+  const saved=["nui 1","export module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L[I] }","}"].join("\n");
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:9,normalizedSource:source},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{
+      kind:"dependency-saved",documentId:documentIdFromHost("file:///native/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("lib:1"),
+      normalizedSource:saved}})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No saved graph");
+  const snapshot={normalizedSource:source,sourceRevision:9};
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(operand)+2});
+  if(query.status!=="resolved")throw Error("No source site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses).toHaveLength(2);
+  if(!proof)throw Error("No public scalar proof");
+  expect(new Set(proof.addresses.map(a=>a.targetTemplateId)).size).toBe(2);
+  expect(new Set(proof.addresses.map(a=>a.consumerTemplateId)).size).toBe(2);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("No native proof");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const actual=await native.evaluateInput(selected);
+    expect(actual.errors).toEqual([]);
+    const receipt=parseGeneratedOccurrenceInputInspectionResult(actual.generatedOccurrenceInputInspectionResult);
+    expect(receipt?.status).toBe("complete");
+    expect(receipt?.rows.length).toBe(2);
+    const geometry=evaluationPayloadToResult(actual).computedGeometry;
+    const x=receipt?.rows.map(row=>{
+      if(row.status!=="resolved")throw Error("Generated read unavailable");
+      const line=geometry.get(row.generatedElementId);
+      if(line?.kind!=="line")throw Error("Missing generated line");
+      return line.start.x;
+    }).sort((a,b)=>a-b);
+    expect(x).toEqual([0,20]);
+  }finally{native.dispose();}
+});

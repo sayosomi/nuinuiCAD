@@ -1,3 +1,4 @@
+import { isGeneratedPublicScalarOperand } from "./dslRevealOccurrencePaths";
 import { parseDslSourceReference,parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
@@ -660,9 +661,10 @@ export const authoredGeometrySemanticCandidates = (
       for (const site of sites) {
         const numeric: SemanticCandidate[] = [];
         addExpressionCandidates(source, compiled, numeric, statementIndex, site.expression, false);
-        result.push(...numeric.filter(candidate => candidate.kind === "geometry-property"
+        result.push(...numeric.filter(candidate => (candidate.kind === "geometry-property"
           ? candidate.reference.target?.kind === "forGroupOccurrenceProperty"
-          : candidate.reference.target?.kind === "forGroupOccurrence"));
+          : candidate.reference.target?.kind === "forGroupOccurrence") ||
+          isGeneratedPublicScalarOperand(compiled,statementIndex,candidate.reference.target)));
       }
     }
   }
@@ -670,8 +672,9 @@ export const authoredGeometrySemanticCandidates = (
     for(const carry of authoredCarryScalarSites(compiled,analysis)){
       const candidates:SemanticCandidate[]=[];
       addExpressionCandidates(source,compiled,candidates,carry.sourceIndex,carry.expression,false);
-      result.push(...candidates.filter(candidate=>candidate.kind==="geometry-property"?
-        candidate.reference.target?.kind==="forGroupOccurrenceProperty":candidate.reference.target?.kind==="forGroupOccurrence"));
+      result.push(...candidates.filter(candidate=>(candidate.kind==="geometry-property"?
+        candidate.reference.target?.kind==="forGroupOccurrenceProperty":candidate.reference.target?.kind==="forGroupOccurrence")||
+        isGeneratedPublicScalarOperand(compiled,carry.sourceIndex,candidate.reference.target)));
     }
   }
   addRootCompiledGeometryPropertyCandidates(source, compiled, result);

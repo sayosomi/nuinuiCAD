@@ -3,9 +3,10 @@ import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import type { ElementId, CadElement } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
-import { authoredRuntimeSourceOccurrences,exactModuleDefinitionRuntimePaths,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { authoredRuntimeSourceOccurrences,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
+import { semanticInstancePaths,type RevealOccurrencePath } from "./dslRevealOccurrencePaths";
 import { authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
 import { sourcePresentationNamedScopePath } from "./sourceLexicalNamespaceIndex";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
@@ -55,53 +56,6 @@ export const isDslRevealRuntimeSemanticProjection = (
 
 const sameInstancePath = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((identity, index) => identity === right[index]);
-
-const uniquePaths = (paths: readonly (readonly string[])[]) => {
-  const seen = new Set<string>();
-  const result: string[][] = [];
-  for (const path of paths) {
-    const key = JSON.stringify(path);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push([...path]);
-  }
-  return result;
-};
-
-type RevealOccurrencePath={source:readonly string[];runtime:readonly string[]};
-const semanticInstancePaths = (
-  compiled: DslRevealRuntimeProjectionInput["compiled"],
-  sourceStatementIndex: number,
-  exact = false
-): readonly RevealOccurrencePath[] | null => {
-  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  const context=compiled.moduleRuntimeContext;
-  const definitions = analysis?.definitions.filter((candidate) =>
-    candidate.bodyStatements.some((body) => body.statementIndex === sourceStatementIndex) ||
-    candidate.sourceExportEntries?.some(slot => slot.blockStatementIndex === sourceStatementIndex))??[];
-  if(definitions.length>1)return null;
-  const definition=definitions[0];
-  if (!definition) return [{source:[],runtime:[]}];
-
-  if(context){
-    if(!context.valid||context.analysis.graph!==context.graph||
-       definition.identity?.documentId!==context.rootDocumentId||definition.identity.localIdentity!==definition.statementId||
-       !compiled.statementMap||compiled.moduleMaterialization?.rootDocumentId!==context.rootDocumentId)return null;
-    const ownership={statementMap:compiled.statementMap,moduleMaterialization:compiled.moduleMaterialization,
-      moduleRuntimeContext:context,statements:compiled.statements};
-    return exactModuleDefinitionRuntimePaths(ownership,definition.identity);
-  }
-  const paths = compiled.moduleMaterialization?.executionStatements
-    .filter((entry) =>
-      entry.type === "moduleInstance" &&
-      entry.origin?.moduleDefinitionStatementId === definition.statementId &&
-      (!exact || (definition.identity
-        ? entry.origin.moduleDefinitionIdentity?.documentId === definition.identity.documentId &&
-          entry.origin.moduleDefinitionIdentity.localIdentity === definition.identity.localIdentity
-        : analysis?.documentId === undefined || entry.origin.moduleDefinitionDocumentId === analysis.documentId)))
-    .map((entry) => entry.instancePath) ?? [];
-  return uniquePaths(paths).map(path=>({source:path,runtime:path}));
-};
 
 export type DslRevealImmutableGeometryTarget = {
   occurrence:GeometryValueOccurrence;
