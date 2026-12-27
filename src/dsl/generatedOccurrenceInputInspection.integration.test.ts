@@ -891,3 +891,165 @@ it.each([
     }
   }finally{native.dispose();}
 });
+
+it.each([
+  ["point alias","const V:point=P[1]","P[1]","point Use=coordinate(x:V#x,y:9)",[20]],
+  ["line alias","const V:line=L[1]","L[1]","line Use=from(source:V)",[20]],
+  ["offset","const V:point=offset(from:P[1],dx:0,dy:2)","P[1]","point Use=coordinate(x:V#x,y:9)",[20]],
+  ["segment second","const V:line=segment(start:P[1],end:P[2])","P[2]","line Use=from(source:V)",[30]],
+  ["conditional active","const V:line=if(true){L[1]}else{L[2]}","L[1]","line Use=from(source:V)",[20]],
+  ["conditional inactive","const V:line=if(true){L[1]}else{L[2]}","L[2]","line Use=from(source:V)",[]],
+  ["property","const V:point=coordinate(x:L[1]#length,y:2)","L[1]#length","point Use=coordinate(x:V#x,y:9)",[20]],
+  ["measurement","const V:point=coordinate(x:distance(P[1],P[2]),y:0)","P[2]","point Use=coordinate(x:V#x,y:9)",[30]],
+] as const)("#2056 immutable geometry carrier %s",async(label,decl,token,use,expected)=>{
+  const source=["nui 1","for n in range(min:0,max:2,step:1){","point P=coordinate(x:10+n*10,y:20)",
+    "line L=segment(start:(10+n*10,0),end:(10+n*10,10+n))","}",decl,use].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"value:"+i])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing geometry const");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(token)+1});
+  if(query.status!=="resolved")throw Error("Missing authored site "+label);
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses.every(a=>a.geometryValue)).toBe(true);
+  if(!proof)throw Error("Missing exact value proof "+label);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("Missing native admission "+label);
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);
+    expect(actual.errors).toEqual([]);
+    const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+    expect(result?.status).toBe(expected.length?"complete":"unavailable");
+    const evaluation=evaluationPayloadToResult(ordinary);
+    expect(result?.rows.flatMap(r=>{
+      if(r.status!=="resolved")return [];
+      const g=evaluation.computedGeometry.get(r.generatedElementId);
+      return g?.kind==="point"?[g.x]:g?.kind==="line"?[g.start.x]:[];
+    })).toEqual(expected);
+    if(!result)throw Error("Missing receipt");
+    const frame={},selectionIndex=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame});
+    const eligibility=new Map([...selectionIndex].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    const resolved=resolveGeneratedOccurrenceReveal({receipt:{proof,native:result},input:prepared.input,evaluation,index:selectionIndex,eligibility}).result;
+    expect(resolved.status).toBe(expected.length?"resolved":"failed");
+    // Stale prepared immutable program cannot authorize a selected address.
+    expect(prepareGeneratedOccurrenceInputInspection(proof,{...prepared.input,geometryValueProgram:[]})).toBeNull();
+  }finally{native.dispose();}
+});
+
+it.each(["root","module","generated-module"] as const)("#2056 immutable generated const uses each actual frame: %s",async mode=>{
+  const body=["for n in range(min:0,max:2,step:1){","point P=coordinate(x:10+n*10,y:20)","}",
+    "for j in range(min:0,max:2,step:1){","const V:point=P[j]","line Use=segment(start:V,end:(80,0))","}"];
+  const source=["nui 1",...(mode==="root"?body:["module M(){",...body,"}",...(mode==="module"?["instance A=M()","instance B=M()"]:["for k in range(min:0,max:1,step:1){","instance A=M()","}"])])].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"frame:"+i])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing frame const");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("P[j]")+1});
+  if(query.status!=="resolved")throw Error("Missing frame site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  if(!proof)throw Error("Missing frame proof");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("Missing frame admission");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);
+    expect(actual.errors).toEqual([]);
+    const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+    expect(result?.status).toBe("complete");
+    const evaluation=evaluationPayloadToResult(ordinary);
+    expect(result?.rows.flatMap(r=>{
+      if(r.status!=="resolved")return [];
+      const g=evaluation.computedGeometry.get(r.generatedElementId);
+      return g?.kind==="point"?[g.x]:[];
+    })).toEqual(mode==="root"?[10,20,30]:[10,20,30,10,20,30]);
+    if(!result)throw Error("Missing frame receipt");
+    const frame={},selectionIndex=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame});
+    const eligibility=new Map([...selectionIndex].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    expect(resolveGeneratedOccurrenceReveal({receipt:{proof,native:result},input:prepared.input,evaluation,index:selectionIndex,eligibility}).result.status).toBe("resolved");
+  }finally{native.dispose();}
+});
+
+it("#2056 immutable Module const selects different actual generated rows in each concrete instance",async()=>{
+  const source=["nui 1","module M(I:number){","for n in range(min:0,max:2,step:1){",
+    "line L=segment(start:(10+n*10,0),end:(10+n*10,10+n))","}",
+    "const V:line=L[I]","line Use=from(source:V)","}","instance A=M(I:0)","instance B=M(I:2)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"value-module:"+i])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing Module");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("L[I]")+1});
+  if(query.status!=="resolved")throw Error("Missing source target");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  if(!proof)throw Error("Missing proof");
+  expect(proof.addresses).toHaveLength(2);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("Missing admission");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);
+    const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+    expect(result?.status).toBe("complete");
+    const evaluation=evaluationPayloadToResult(ordinary);
+    expect(result?.rows.flatMap(r=>{
+      if(r.status!=="resolved")return [];
+      const g=evaluation.computedGeometry.get(r.generatedElementId);
+      return g?.kind==="line"?[g.start.x]:[];
+    })).toEqual([10,30]);
+    if(!result)throw Error("Missing native receipt");
+    const frame={},selectionIndex=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame});
+    const eligibility=new Map([...selectionIndex].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    expect(resolveGeneratedOccurrenceReveal({receipt:{proof,native:result},input:prepared.input,evaluation,index:selectionIndex,eligibility}).result.status).toBe("resolved");
+    // A selected proof forged to reference another concrete instance is refused.
+    const selector=selected.inspectionSelector;
+    if(selector?.mode!=="generatedOccurrenceInputs")throw Error("Missing selector");
+    const [left,right]=selector.selector.addresses;
+    if(!left?.geometryValue||!right?.geometryValue)throw Error("Missing immutable addresses");
+    const forged={...selected,inspectionSelector:{...selector,selector:{addresses:[{...left,geometryValue:right.geometryValue}]}}};
+    expect((await native.evaluateInput(forged)).generatedOccurrenceInputInspectionResult).toBeUndefined();
+  }finally{native.dispose();}
+});
+
+it("#2056 generated Module immutable construction records its own actual caller frame",async()=>{
+  const source=["nui 1","module M(I:number){","for n in range(min:0,max:2,step:1){",
+    "point P=coordinate(x:10+n*10,y:20)","}","const V:point=offset(from:P[I],dx:0,dy:2)",
+    "line Use=segment(start:V,end:(80,0))","}","for k in range(min:0,max:2,step:1){","instance A=M(I:k)","}"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"generated-value:"+i])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing generated Module");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("P[I]")+1});
+  if(query.status!=="resolved")throw Error("Missing generated const site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  if(!proof)throw Error("Missing generated const proof");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("Missing generated const admission");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);
+    const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+    expect(result?.status).toBe("complete");
+    const evaluation=evaluationPayloadToResult(ordinary);
+    expect(result?.rows.flatMap(r=>{
+      if(r.status!=="resolved")return [];
+      const g=evaluation.computedGeometry.get(r.generatedElementId);
+      return g?.kind==="point"?[g.x]:[];
+    })).toEqual([10,20,30]);
+    if(!result)throw Error("Missing native receipt");
+    const frame={},selectionIndex=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame});
+    const eligibility=new Map([...selectionIndex].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    expect(resolveGeneratedOccurrenceReveal({receipt:{proof,native:result},input:prepared.input,evaluation,index:selectionIndex,eligibility}).result.status).toBe("resolved");
+  }finally{native.dispose();}
+});

@@ -194,7 +194,7 @@ export const resolveGeneratedOccurrenceReveal = ({
   for(const [addressIndex,address] of receipt.proof.addresses.entries()){
     const addressWire=prepared.inspectionSelector.selector.addresses[addressIndex];
     const carry=addressWire?.carryVersion;
-    const owners=carry?.loopOwners??addressWire?.scalarVersion?.loopOwners;
+    const owners=carry?.loopOwners??addressWire?.scalarVersion?.loopOwners??addressWire?.geometryValue?.frameOwners.map(templateForGroupId=>({templateForGroupId}));
     if(owners&&(carry||owners.length)){
       localAddressIndexes.add(addressIndex);
       // Actual native frame census, including scalar-only iterations. The
@@ -215,7 +215,7 @@ export const resolveGeneratedOccurrenceReveal = ({
       if(expected.size>20_000)return reject();
       continue;
     }
-    const consumers=address.scalarVersion?undefined:contexts.get(address.consumerTemplateId);
+    const consumers=address.scalarVersion||address.geometryValue?undefined:contexts.get(address.consumerTemplateId);
     if(consumers?.length){
       for(const row of consumers)expected.set(JSON.stringify([addressIndex,row.generatedElementId]),row.occurrencePath);
     }else expected.set(JSON.stringify([addressIndex,address.consumerTemplateId]),[]);
@@ -231,7 +231,9 @@ export const resolveGeneratedOccurrenceReveal = ({
     expected.delete(key);
     if(item.status==="unavailable"){omitted++;continue;}
     const target=byId.get(item.generatedElementId);
-    const consumerReady=address.publicExport
+    const consumerReady=address.geometryValue
+      ? localAddressIndexes.has(item.addressIndex)||evaluation.computedGeometryValues?.has(address.consumerTemplateId as import("@nuinuicad/nui-language").GeometryValueOccurrenceKey)
+      : address.publicExport
       ? evaluation.instanceBaseGeometry?.get(address.consumerTemplateId)?.some(geometry=>geometry.elementId===item.generatedElementId)&&
         !!target&&target.occurrencePath.length>=path.length&&path.every((step,i)=>equalFinite(step,target.occurrencePath[i]))
       : localAddressIndexes.has(item.addressIndex)?true:address.scalarVersion

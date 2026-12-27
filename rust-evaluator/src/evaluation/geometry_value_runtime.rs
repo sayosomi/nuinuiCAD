@@ -2628,6 +2628,10 @@ pub(crate) fn evaluate_geometry_value_program_parts(
         declared_interface_type,
         occurrence,
     };
+    let mut selected_occurrence = state
+        .generated_occurrence_input_inspection
+        .as_ref()
+        .and_then(|inspection| inspection.geometry_scope(occurrence, construction));
     evaluate_geometry_value_observed(
         construction,
         &entry,
@@ -2637,6 +2641,11 @@ pub(crate) fn evaluate_geometry_value_program_parts(
         &[],
         "evaluated",
     );
+    if state.computed_geometry_values.contains_key(occurrence) {
+        if let Some(scope) = selected_occurrence.as_mut() {
+            scope.commit();
+        }
+    }
 }
 
 pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(

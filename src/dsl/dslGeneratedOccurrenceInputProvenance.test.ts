@@ -4,7 +4,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import {prepareGeneratedOccurrenceInputInspection} from "../geometry/generatedOccurrenceInputInspection";
-import { proveGeneratedOccurrenceInputSite } from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
+import { proveGeneratedOccurrenceInputSite,selectedGeometryValueGeneratedIndexAtPath } from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
 
 it.each(["root", "module"] as const)("preserves the exact authored index position of repeated generated operands in %s wire slots", scope => {
   const index = scope === "root" ? "1" : "I";
@@ -264,4 +264,116 @@ it("refuses malformed scalar child-path ordinals before sending an inspection",(
   for(const ordinal of ["","00","-0","0.0","0e0","+0","999999999999999999999"]){
     expect(prepareGeneratedOccurrenceInputInspection({...proof!,addresses:proof!.addresses.map(a=>({...a,parameterKey:JSON.stringify(["arg",ordinal,"property"])}))},prepared.input)).toBeNull();
   }
+});
+
+it.each(["root","module"] as const)("immutable geometry construction exact generated source paths (%s)",scope=>{
+  const index=scope==="root"?"1":"I";
+  const body=["for n in range(min:0,max:2,step:1){","point P=coordinate(x:n*10,y:20)","line L=segment(start:(n*10,0),end:(n*10,10+n))","}",
+    `const A:line=L[${index}]`,`const B:point=P[${index}]`,`const C:point=offset(from:P[${index}],dx:1,dy:2)`,
+    `const D:line=segment(start:P[${index}],end:P[2])`,`const E:line=if(true){L[${index}]}else{L[2]}`,
+    `const F:point=coordinate(x:L[${index}]#length,y:distance(P[${index}],P[2]))`,
+    `const G:point=coordinate(x:L[L[${index}]#length-10]#length,y:0)`,
+    `const J:path=polyline(points:[P[${index}],P[2]],closed:false)`];
+  const source=["nui 1",...(scope==="module"?["module M(I:number){",...body,"}","instance X=M(I:0)","instance Y=M(I:1)"]:body)].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:11};
+  const parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`geometry-value:${i}`])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing document");
+  const paths=[
+    [["target","index"]],[["target","index"]],[["from","target","index"]],
+    [["start","target","index"],["end","target","index"]],
+    [["thenBranch","target","index"],["elseBranch","target","index"]],
+    [["x","forGroupOccurrenceIndex"],["y","args","0","target","index"],["y","args","1","target","index"]],
+    [["x","forGroupOccurrenceIndex"],["x","forGroupOccurrenceIndex","left","forGroupOccurrenceIndex"]],
+    [["points","0","target","index"],["points","1","target","index"]]
+  ];
+  for(const [i,line] of body.slice(4).entries()){
+    const tokens=[...line.matchAll(/(?:L|P)\[/g)];
+    for(const [j,token] of tokens.entries()){
+      const position=source.indexOf(line)+token.index!;
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position});
+      expect(query.status,`${scope}/${line}/${j}`).toBe("resolved");
+      if(query.status!=="resolved")throw Error("Missing semantic selection");
+      const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+      expect(proof?.addresses.length,`${scope}/${line}/${j}`).toBe(scope==="module"?2:1);
+      expect(proof?.addresses.map(address=>JSON.parse(address.parameterKey))).toEqual(Array(scope==="module"?2:1).fill(paths[i]![j]));
+      expect(proof?.addresses.every(address=>!!address.geometryValue&&!!address.expectedGeometryValueEntry)).toBe(true);
+      for(const address of proof?.addresses??[]){
+        const node=address.expectedGeometryValueEntry!.construction;
+        expect(selectedGeometryValueGeneratedIndexAtPath(node,address.parameterKey)).toEqual({template:address.targetTemplateId,index:address.expectedTarget.index,sourceOrder:address.expectedTarget.targetSourceOrder});
+        expect(selectedGeometryValueGeneratedIndexAtPath(node,JSON.stringify([...JSON.parse(address.parameterKey),"bogus"]))).toBeNull();
+        expect(selectedGeometryValueGeneratedIndexAtPath(node,'["__proto__","index"]')).toBeNull();
+      }
+      expect(proveGeneratedOccurrenceInputSite({...snapshot,sourceRevision:12},compiled,query.target)).toBeNull();
+    }
+  }
+});
+
+it.each(["1","I"] as const)("immutable public alias proves only canonical lowered index (%s)",index=>{
+  const source=["nui 1","module M(I:number){","for n in range(min:0,max:2,step:1){","line L=segment(start:(n*10,0),end:(n*10,10+n))","}",`export { Dynamic:L[${index}] }`,"}","instance A=M(I:1)","instance B=M(I:2)","const Alias:line=B.Dynamic"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:11},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`geometry-value-public:${i}`])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("B.Dynamic")+2});
+  expect(query.status).toBe("resolved");
+  if(query.status!=="resolved")return;
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  if(index==="I"){expect(proof).toBeNull();return;}
+  expect(proof?.addresses).toHaveLength(1);
+  expect(proof?.addresses[0]?.parameterKey).toBe(JSON.stringify(["target","index"]));
+  expect(proof?.addresses[0]?.expectedGeometryValueEntry?.occurrence.instancePath).toEqual([]);
+  expect(proof?.addresses[0]?.expectedTarget.index?.kind).toBe("numberLiteral");
+});
+
+it.each(["root","module","generated-module"] as const)("frame-local immutable alias proofs follow actual transparent consumer slots (%s)",scope=>{
+  const body=["for n in range(min:0,max:2,step:1){","point P=coordinate(x:n*10,y:20)","}",
+    "for j in range(min:0,max:1,step:1){","const V:point=P[j]","const W:point=V","line Use=segment(start:W,end:(80,0))","line Decoy=segment(start:P[j],end:(81,0))","}"];
+  const source=["nui 1",...(scope==="root"?body:["module M(I:number){",...body,"}",...(scope==="module"?["instance X=M(I:0)","instance Y=M(I:1)"]:["for k in range(min:0,max:1,step:1){","instance X=M(I:k)","}"])])].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:11},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`geometry-value-frame:${i}`])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("P[j]")});
+  expect(query.status).toBe("resolved");
+  if(query.status!=="resolved")return;
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses).toHaveLength(scope==="module"?2:1);
+  const owners=proof?.addresses.map(a=>compiled.document.elements.find(e=>e.id===a.consumerTemplateId)?.name);
+  expect(owners?.every(name=>name?.endsWith("Use"))).toBe(true);
+  expect(proof?.addresses.every(a=>a.geometryValue===undefined&&a.parameterKey==="startPoint")).toBe(true);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepareGeneratedOccurrenceInputInspection(proof!,prepared.input)).not.toBeNull();
+  const runtime=compiled.moduleGeometryRuntime!;
+  const removed=new Map(runtime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId);
+  for(const a of proof?.addresses??[])removed.delete(a.consumerTemplateId);
+  const forged=proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...runtime,geometryInputAuthoredOccurrenceSitesByRuntimeElementId:removed}},query.target);
+  expect(forged?.addresses.every(a=>a.geometryValue!==undefined)).toBe(true);
+  const original=runtime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId!;
+  const altered=new Map(original);
+  const first=proof!.addresses[0]!,sourceReceipt=original.get(first.consumerTemplateId)?.get(first.parameterKey);
+  const decoy=compiled.document.elements.find(e=>e.name?.endsWith("Decoy"))!;
+  const decoyReceipts=new Map(original.get(decoy.id));
+  const decoyReceipt=decoyReceipts.get("startPoint")!;
+  if(sourceReceipt?.immutableAliasOrigins){
+    decoyReceipts.set("startPoint",{...decoyReceipt,immutableAliasOrigins:sourceReceipt.immutableAliasOrigins});
+    altered.set(decoy.id,decoyReceipts);
+    expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...runtime,geometryInputAuthoredOccurrenceSitesByRuntimeElementId:altered}},query.target)).toBeNull();
+  }
+});
+
+it("conditional frame alias records both exact ordinary consumer slots, not an unexecuted synthetic value",()=>{
+ const source=["nui 1","for n in range(min:0,max:2,step:1){","point P=coordinate(x:n*10,y:20)","}",
+   "for j in range(min:0,max:1,step:1){","if(j>0){","const V:point=P[j]","line Use=segment(start:V,end:(80,0))","line Other=segment(start:V,end:(90,0))","}","}"].join("\n");
+ const snapshot={normalizedSource:source,sourceRevision:11},parsed=parseDslSnapshot(snapshot,true);
+ const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`geometry-value-conditional:${i}`])),stagedRootScalarReferenceRoles:true});
+ expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+ if(!isLastGoodDslDocument(compiled))throw Error("Missing document");
+ const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("P[j]")});
+ expect(query.status).toBe("resolved");
+ if(query.status!=="resolved")return;
+ const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+ expect(proof?.addresses).toHaveLength(2);
+ expect(proof?.addresses.every(a=>a.geometryValue===undefined&&a.parameterKey==="startPoint")).toBe(true);
+ expect(new Set(proof?.addresses.map(a=>a.consumerTemplateId)).size).toBe(2);
 });

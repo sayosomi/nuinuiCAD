@@ -10409,6 +10409,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     " }",
     " line UseInside=from(source:L[I])",
     " const BodyLength:number=L[I]#length",
+    " const BodyValue:line=L[I]",
+    " line BodyValueUse=from(source:BodyValue)",
     " point NumericBody=coordinate(x:L[I]#length,y:N+800)",
     " for k in range(min:0,max:1,step:1){",
     "  const LocalLength:number=L[k]#length",
@@ -10442,6 +10444,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     " }",
     "}",
     "line UseLocal=from(source:L[3])",
+    "const RootValue:line=L[1]",
+    "line RootValueUse=from(source:RootValue)",
+    "const RootGeometryMeasure:point=coordinate(x:L[2]#length,y:980)",
+    "line RootGeometryUse=segment(start:RootGeometryMeasure,end:(80,981))",
     "for k in range(min:0,max:1,step:1) carry RootCarry:number=L[2]#length carry RootAngle:number=lineAngle(L[1]#start,L[2]#end) {",
     " next RootCarry=RootCarry+L[k]#length",
     " next RootAngle=RootAngle",
@@ -10462,6 +10468,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     " line UseGenerated=segment(start:P[k],end:(92,92))",
     " point NumericGenerated=coordinate(x:L[k]#length,y:800+k)",
     " const RootLocalLength:number=L[k]#length",
+    " const RootLocalValue:point=P[k]",
+    " line RootLocalValueUse=segment(start:RootLocalValue,end:(93,93))",
     " point RootLocalRead=coordinate(x:RootLocalLength,y:900+k)",
     "}",
     ...(scenario==="nested-root"?[]:[
@@ -10665,6 +10673,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       expect((await probe("next BodyCarry=BodyCarry+L[k]#length",27,[100,101,200,201].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
       expect((await probe("L[3-k]#end",2,[110,111,210,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
     }
+    expect((await probe("const RootValue:line=L[1]",22,[expectedRoot[1]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("const RootGeometryMeasure:point=coordinate(x:L[2]#length",46,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("const RootLocalValue:point=P[k]",28,pointRows.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
+    if(localModule)expect((await probe("const BodyValue:line=L[I]",22,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
     const pointOwner=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===11&&g.start.y===30&&g.end.x===90&&g.end.y===90)![0];
     await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
     const ownerFallback=await probe("start:P[1]",6,[pointOwner]);

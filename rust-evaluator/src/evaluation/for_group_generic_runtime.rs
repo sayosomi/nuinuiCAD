@@ -261,6 +261,17 @@ impl<'a> GenericForGroupRuntime<'a> {
             None
         };
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            let _selected_geometry_frame = state
+                .generated_occurrence_input_inspection
+                .as_ref()
+                .and_then(|request| {
+                    request.geometry_frame_scope(
+                        ancestor_occurrence_path,
+                        &template_for_group_id,
+                        iteration_index,
+                    )
+                });
+
             state
                 .actual_reads
                 .bind_member(&iteration_binding_id, &member_reads, iteration_index);

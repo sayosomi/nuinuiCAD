@@ -20,7 +20,7 @@ use super::scalars::{
 };
 use super::types::{
     element_id, element_type, parent_group_id, EvaluationState, ForGroupGeneratedOccurrenceStep,
-    GeometryInputTarget, ModuleMaterializationInput,
+    GeometryInputTarget, GeometryValueOccurrence, ModuleMaterializationInput,
 };
 
 const MAX_BYTES: usize = 1_048_576;
@@ -42,6 +42,14 @@ struct Address {
     carry_version: Option<CarryVersionAddress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_export: Option<PublicExportAddress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geometry_value: Option<GeometryValueAddress>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GeometryValueAddress {
+    occurrence: Value,
+    frame_owners: Vec<String>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -123,7 +131,70 @@ pub(crate) struct GeneratedOccurrenceInputInspection {
     public_frame_work: Cell<usize>,
     public_frame_overflow: Cell<bool>,
     scalar_capture: Rc<RefCell<ScalarCapture>>,
+    geometry_value_indices: HashMap<GeometryValueOccurrence, (usize, Rc<Node>)>,
+    geometry_frame_addresses: HashMap<String, Vec<usize>>,
+    geometry_capture: Rc<RefCell<GeometryCapture>>,
 }
+#[derive(Default)]
+struct GeometryCapture {
+    active: Option<GeometryAttempt>,
+    selected: HashMap<(usize, String), Option<String>>,
+    frame_path: Vec<ForGroupGeneratedOccurrenceStep>,
+    roster: HashMap<usize, Vec<(String, Vec<ForGroupGeneratedOccurrenceStep>)>>,
+    frame_keys: HashSet<(usize, String)>,
+    roster_bytes: usize,
+    overflow: bool,
+    work: usize,
+}
+pub(crate) struct GeometryFrameScope {
+    capture: Rc<RefCell<GeometryCapture>>,
+    previous: Vec<ForGroupGeneratedOccurrenceStep>,
+}
+impl Drop for GeometryFrameScope {
+    fn drop(&mut self) {
+        self.capture.borrow_mut().frame_path = std::mem::take(&mut self.previous);
+    }
+}
+struct GeometryAttempt {
+    ordinal: usize,
+    consumer: String,
+    selected_node: usize,
+    observed: Option<Option<String>>,
+}
+pub(crate) struct GeometryOccurrenceScope {
+    capture: Rc<RefCell<GeometryCapture>>,
+    previous: Option<GeometryAttempt>,
+    committed: bool,
+}
+impl GeometryOccurrenceScope {
+    pub(crate) fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+impl Drop for GeometryOccurrenceScope {
+    fn drop(&mut self) {
+        let mut capture = self.capture.borrow_mut();
+        let active = capture.active.take();
+        if let Some(attempt) = active {
+            let chosen = if self.committed {
+                attempt.observed.flatten()
+            } else {
+                None
+            };
+            capture
+                .selected
+                .entry((attempt.ordinal, attempt.consumer))
+                .and_modify(|old| {
+                    if *old != chosen {
+                        *old = None;
+                    }
+                })
+                .or_insert(chosen);
+        }
+        capture.active = self.previous.take();
+    }
+}
+
 struct PublicFrameReceipt {
     path: Vec<ForGroupGeneratedOccurrenceStep>,
     generated_id: Option<String>,
@@ -300,6 +371,557 @@ fn selected_index<'a>(mut node: &'a Node, address: &Address) -> Option<&'a Node>
     None
 }
 
+// Select an actual typed index in the validated immutable geometry wire.
+// Match the immediate semantic receiver, not any same-shaped scalar.
+fn geometry_index_parent<'a>(
+    entry: &'a Value,
+    path: &[String],
+    template: &str,
+) -> Option<(&'a Value, &'a Value)> {
+    let (last, parent_path) = path.split_last()?;
+    if path.len() > 256 {
+        return None;
+    }
+    let mut parent = entry.get("construction")?;
+    for step in parent_path {
+        parent = if parent.is_array() {
+            parent.get(canonical_ordinal(step)?)?
+        } else {
+            parent.get(step)?
+        };
+    }
+    let kind = parent.get("kind")?.as_str()?;
+    let correct = (kind == "forGroupOccurrence"
+        && last == "index"
+        && parent.get("templateElementId")?.as_str()? == template)
+        || (kind == "geometryProperty"
+            && last == "forGroupOccurrenceIndex"
+            && parent
+                .get("forGroupOccurrenceTemplateElementId")?
+                .as_str()?
+                == template);
+    if !correct {
+        return None;
+    }
+    Some((parent, parent.get(last)?))
+}
+fn unique_geometry_index(
+    construction: &Value,
+    template: &str,
+    index: &Value,
+    work: &mut usize,
+) -> Option<()> {
+    let mut stack = vec![construction];
+    let mut matches = 0;
+    while let Some(node) = stack.pop() {
+        *work = work.checked_add(1)?;
+        if *work > MAX_WORK {
+            return None;
+        }
+        if let Some(object) = node.as_object() {
+            let kind = node.get("kind").and_then(Value::as_str);
+            if (kind == Some("forGroupOccurrence")
+                && node.get("templateElementId").and_then(Value::as_str) == Some(template)
+                && node.get("index") == Some(index))
+                || (kind == Some("geometryProperty")
+                    && node
+                        .get("forGroupOccurrenceTemplateElementId")
+                        .and_then(Value::as_str)
+                        == Some(template)
+                    && node.get("forGroupOccurrenceIndex") == Some(index))
+            {
+                matches += 1;
+            }
+            stack.extend(object.values());
+        } else if let Some(items) = node.as_array() {
+            stack.extend(items);
+        }
+    }
+    (matches == 1).then_some(())
+}
+
+// Resolve the selected node to the actual decoded allocation at execution.
+// A structurally identical index in a nested scalar/binding is not evidence.
+fn find_geometry_index_pointer(
+    construction: &super::geometry_value_runtime::GeometryValueConstruction,
+    expected: &Node,
+    template: &str,
+    work: &mut usize,
+) -> Option<usize> {
+    use super::geometry_value_runtime::{
+        GeometryValueConstruction as C, GeometryValueExtractBound as B,
+        GeometryValuePlacement as V, GeometryValuePoint as P, GeometryValueProgramTarget as T,
+    };
+    use super::types::{GeometryInputCollectionNode as L, GeometryInputCollectionSource as S};
+    enum Item<'a> {
+        Construction(&'a C),
+        Scalar(&'a Node),
+        Point(&'a P),
+        Target(&'a T),
+        Resolved(&'a super::scalars::ScalarExpressionResolvedGeometryTarget),
+        Placement(&'a V),
+        Bound(&'a B),
+        Input(&'a GeometryInputTarget),
+        Collection(&'a L),
+        Arg(&'a TypedBuiltinArgument),
+    }
+    let mut stack = vec![Item::Construction(construction)];
+    let mut matches = Vec::new();
+    let mut add = |id: Option<&str>, node: Option<&Node>| {
+        if let Some(node) = node {
+            if id == Some(template) && node == expected {
+                matches.push(node as *const Node as usize);
+            }
+        }
+    };
+    while let Some(item) = stack.pop() {
+        *work = work.checked_add(1)?;
+        if *work > MAX_WORK {
+            return None;
+        }
+        macro_rules! push { ($($kind:ident($value:expr)),* $(,)?) => { $(stack.push(Item::$kind($value));)* } }
+        match item {
+            Item::Construction(c) => match c {
+                C::None => {}
+                C::Reference { target } => {
+                    push!(Target(target));
+                }
+                C::Coalesce { left, right } => {
+                    push!(Construction(left), Construction(right));
+                }
+                C::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => {
+                    push!(
+                        Scalar(condition),
+                        Construction(then_branch),
+                        Construction(else_branch)
+                    );
+                }
+                C::Match { scrutinee, arms } => {
+                    push!(Scalar(scrutinee));
+                    for arm in arms {
+                        push!(Construction(&arm.expression));
+                    }
+                }
+                C::Coordinate { x, y } => {
+                    push!(Scalar(x), Scalar(y));
+                }
+                C::OffsetPoint { from, dx, dy } => {
+                    push!(Point(from), Scalar(dx), Scalar(dy));
+                }
+                C::PolarPoint {
+                    from,
+                    angle_deg,
+                    distance,
+                } => {
+                    push!(Point(from), Scalar(angle_deg), Scalar(distance));
+                }
+                C::Between {
+                    start,
+                    end,
+                    placement,
+                } => {
+                    push!(Point(start), Point(end), Placement(placement));
+                }
+                C::OnLine {
+                    line, placement, ..
+                } => {
+                    push!(Target(line), Placement(placement));
+                }
+                C::Intersection {
+                    line1,
+                    line2,
+                    index,
+                    extensions,
+                } => {
+                    push!(
+                        Target(line1),
+                        Target(line2),
+                        Scalar(index),
+                        Scalar(extensions)
+                    );
+                }
+                C::CommonTangent {
+                    first,
+                    second,
+                    tangent_kind,
+                    side,
+                } => {
+                    push!(
+                        Target(first),
+                        Target(second),
+                        Scalar(tangent_kind),
+                        Scalar(side)
+                    );
+                }
+                C::TangentOffset {
+                    line,
+                    base,
+                    angle_deg,
+                    curve_side,
+                    distance,
+                } => {
+                    push!(Target(line), Point(base), Scalar(distance));
+                    if let Some(e) = angle_deg {
+                        push!(Scalar(e));
+                    }
+                    if let Some(e) = curve_side {
+                        push!(Scalar(e));
+                    }
+                }
+                C::BezierExtremePoint {
+                    source,
+                    segment_index,
+                    direction,
+                } => {
+                    push!(Target(source), Scalar(segment_index), Scalar(direction));
+                }
+                C::BezierBulgePoint {
+                    source,
+                    segment_index,
+                } => {
+                    push!(Target(source), Scalar(segment_index));
+                }
+                C::Segment { start, end } => {
+                    push!(Point(start), Point(end));
+                }
+                C::PolarLine {
+                    start,
+                    angle_deg,
+                    length,
+                } => {
+                    push!(Point(start), Scalar(angle_deg), Scalar(length));
+                }
+                C::Arc {
+                    center,
+                    radius,
+                    start_angle_deg,
+                    end_angle_deg,
+                    direction,
+                } => {
+                    push!(
+                        Point(center),
+                        Scalar(radius),
+                        Scalar(start_angle_deg),
+                        Scalar(end_angle_deg),
+                        Scalar(direction)
+                    );
+                }
+                C::Through {
+                    point1,
+                    point2,
+                    point3,
+                    start_angle_deg,
+                    end_angle_deg,
+                } => {
+                    push!(
+                        Point(point1),
+                        Point(point2),
+                        Point(point3),
+                        Scalar(start_angle_deg),
+                        Scalar(end_angle_deg)
+                    );
+                }
+                C::Bezier {
+                    start,
+                    end,
+                    start_angle_deg,
+                    start_length,
+                    end_angle_deg,
+                    end_length,
+                    intermediates,
+                } => {
+                    push!(
+                        Point(start),
+                        Point(end),
+                        Scalar(start_angle_deg),
+                        Scalar(start_length),
+                        Scalar(end_angle_deg),
+                        Scalar(end_length)
+                    );
+                    for i in intermediates {
+                        push!(
+                            Point(&i.point),
+                            Scalar(&i.angle_deg),
+                            Scalar(&i.incoming_length),
+                            Scalar(&i.outgoing_length)
+                        );
+                    }
+                }
+                C::Polyline {
+                    points,
+                    collection,
+                    closed,
+                } => {
+                    push!(Scalar(closed));
+                    for point in points {
+                        push!(Point(point));
+                    }
+                    if let Some(c) = collection {
+                        push!(Collection(c));
+                    }
+                }
+                C::OffsetPath {
+                    sources,
+                    collection,
+                    distance,
+                    side,
+                    closed,
+                    suppress_trim_warnings,
+                } => {
+                    push!(
+                        Scalar(distance),
+                        Scalar(side),
+                        Scalar(closed),
+                        Scalar(suppress_trim_warnings)
+                    );
+                    for src in sources {
+                        push!(Target(src));
+                    }
+                    if let Some(c) = collection {
+                        push!(Collection(c));
+                    }
+                }
+                C::ExtractInterval {
+                    source,
+                    left,
+                    right,
+                } => {
+                    push!(Target(source), Bound(left), Bound(right));
+                }
+                C::JoinedPath {
+                    paths,
+                    collection,
+                    closed,
+                } => {
+                    push!(Scalar(closed));
+                    for path in paths {
+                        push!(Target(path));
+                    }
+                    if let Some(c) = collection {
+                        push!(Collection(c));
+                    }
+                }
+                C::TransformCopy {
+                    start_point,
+                    end_point,
+                    scale,
+                    angle_deg,
+                    mirror_x,
+                    source,
+                } => {
+                    push!(
+                        Point(start_point),
+                        Scalar(scale),
+                        Scalar(angle_deg),
+                        Scalar(mirror_x),
+                        Target(source)
+                    );
+                    if let Some(p) = end_point {
+                        push!(Point(p));
+                    }
+                }
+                C::MirrorCopy {
+                    axis1,
+                    axis2,
+                    base_lines,
+                } => {
+                    push!(Point(axis1), Point(axis2));
+                    for line in base_lines {
+                        push!(Target(line));
+                    }
+                }
+            },
+            Item::Point(P::Coordinate { x, y }) => {
+                push!(Scalar(x), Scalar(y));
+            }
+            Item::Point(P::Target(target)) => {
+                push!(Target(target));
+            }
+            Item::Target(T::Resolved(target)) => {
+                push!(Resolved(target));
+            }
+            Item::Target(T::CollectionIndex { target, .. }) => {
+                push!(Input(target));
+            }
+            Item::Resolved(target) => {
+                add(
+                    target.for_group_template_element_id.as_deref(),
+                    target.for_group_index.as_deref(),
+                );
+                if let Some(index) = target.for_group_index.as_deref() {
+                    push!(Scalar(index));
+                }
+            }
+            Item::Placement(V::Distance(n) | V::Ratio(n)) => {
+                push!(Scalar(n));
+            }
+            Item::Bound(B::Point(p)) => {
+                push!(Point(p));
+            }
+            Item::Bound(_) => {}
+            Item::Scalar(node) => match node {
+                Node::GeometryProperty {
+                    for_group_template_element_id,
+                    for_group_index,
+                    geometry_collection_property_argument,
+                    ..
+                } => {
+                    add(
+                        for_group_template_element_id.as_deref(),
+                        for_group_index.as_deref(),
+                    );
+                    if let Some(index) = for_group_index.as_deref() {
+                        push!(Scalar(index));
+                    }
+                    if let Some(arg) = geometry_collection_property_argument {
+                        push!(Arg(arg));
+                    }
+                }
+                Node::CollectionIndex {
+                    index,
+                    collection_selection,
+                    ..
+                } => {
+                    push!(Scalar(index));
+                    if let Some((expr, _)) = collection_selection {
+                        push!(Scalar(expr));
+                    }
+                }
+                Node::Unary { operand, .. } => {
+                    push!(Scalar(operand));
+                }
+                Node::Group { expression, .. } => {
+                    push!(Scalar(expression));
+                }
+                Node::Binary { left, right, .. } => {
+                    push!(Scalar(left), Scalar(right));
+                }
+                Node::ValueIf {
+                    condition,
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    push!(Scalar(condition), Scalar(then_branch), Scalar(else_branch));
+                }
+                Node::ValueMatch {
+                    scrutinee, arms, ..
+                } => {
+                    push!(Scalar(scrutinee));
+                    for arm in arms {
+                        push!(Scalar(&arm.expression));
+                    }
+                }
+                Node::Call { args, .. } => {
+                    for arg in args {
+                        push!(Arg(arg));
+                    }
+                }
+                _ => {}
+            },
+            Item::Arg(TypedBuiltinArgument::Scalar { expression }) => {
+                push!(Scalar(expression));
+            }
+            Item::Arg(
+                TypedBuiltinArgument::GeometryReference { target, .. }
+                | TypedBuiltinArgument::GeometryEndpoint { target, .. },
+            ) => {
+                if let Some(target) = target {
+                    push!(Resolved(target));
+                }
+            }
+            Item::Arg(TypedBuiltinArgument::GeometryCollectionArgument { index, .. }) => {
+                push!(Scalar(index));
+            }
+            Item::Input(GeometryInputTarget::ForGroupOccurrence {
+                template_element_id,
+                index,
+                ..
+            }) => {
+                add(Some(template_element_id), index.as_deref());
+                if let Some(index) = index {
+                    push!(Scalar(index));
+                }
+            }
+            Item::Input(GeometryInputTarget::CollectionIndex {
+                index,
+                members,
+                value,
+                ..
+            }) => {
+                push!(Scalar(index));
+                for m in members {
+                    push!(Input(m));
+                }
+                if let Some(v) = value {
+                    push!(Collection(v));
+                }
+            }
+            Item::Input(GeometryInputTarget::CollectionValue { value, .. }) => {
+                push!(Collection(value));
+            }
+            Item::Input(GeometryInputTarget::GeometryValueMap {
+                source, program, ..
+            }) => {
+                push!(Input(source), Construction(program));
+            }
+            Item::Input(_) => {}
+            Item::Collection(L::Leaf { targets: members }) => {
+                for m in members {
+                    push!(Input(m));
+                }
+            }
+            Item::Collection(L::GeometryValueMap {
+                source, program, ..
+            }) => {
+                push!(Construction(program));
+                if let S::Node(n) = source {
+                    push!(Collection(n));
+                }
+            }
+            Item::Collection(L::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            }) => {
+                push!(
+                    Scalar(condition),
+                    Collection(then_branch),
+                    Collection(else_branch)
+                );
+            }
+            Item::Collection(L::Match {
+                scrutinee, arms, ..
+            }) => {
+                push!(Scalar(scrutinee));
+                for (_, arm) in arms {
+                    push!(Collection(arm));
+                }
+            }
+            Item::Collection(L::Coalesce {
+                left_branch,
+                right_branch,
+            }) => {
+                push!(Collection(left_branch), Collection(right_branch));
+            }
+            Item::Collection(L::CapturedMatch { branch, .. }) => {
+                push!(Collection(branch));
+            }
+            Item::Collection(_) => {}
+        }
+    }
+    if matches.len() == 1 {
+        matches.pop()
+    } else {
+        None
+    }
+}
+
 impl GeneratedOccurrenceInputInspection {
     pub(super) fn parse(
         packet: &Value,
@@ -308,6 +930,7 @@ impl GeneratedOccurrenceInputInspection {
         binding_versions: Option<&ValidatedBindingVersions>,
         numeric_bindings: Option<&[ValidatedNumericBinding]>,
         materialization: Option<&ModuleMaterializationInput>,
+        geometry_program: Option<&Value>,
     ) -> Option<Self> {
         let packet = packet.as_object()?;
         if packet.len() != 2 || packet.get("mode")?.as_str()? != "generatedOccurrenceInputs" {
@@ -336,6 +959,30 @@ impl GeneratedOccurrenceInputInspection {
         let mut local_by_scope: HashMap<String, Vec<usize>> = HashMap::new();
         let mut carry_by_phase = HashMap::new();
         let mut public_export_targets = HashMap::new();
+        let mut geometry_value_indices = HashMap::new();
+        let mut geometry_frame_addresses = HashMap::<String, Vec<usize>>::new();
+        let mut geometry_work = 0usize;
+        let mut geometry_entries = HashMap::new();
+        if selector
+            .addresses
+            .iter()
+            .any(|a| a.geometry_value.is_some())
+        {
+            let entries = geometry_program?.as_array()?;
+            if entries.len() > MAX_WORK {
+                return None;
+            }
+            for entry in entries {
+                let occurrence =
+                    super::geometry_value_runtime::decode_geometry_value_occurrence_payload(
+                        entry.get("occurrence")?,
+                    )
+                    .ok()?;
+                if geometry_entries.insert(occurrence, entry).is_some() {
+                    return None;
+                }
+            }
+        }
         let mut public_exports_by_frame_owner = HashMap::<String, Vec<usize>>::new();
         let element_index = elements
             .iter()
@@ -392,6 +1039,83 @@ impl GeneratedOccurrenceInputInspection {
                 || !element_ids.contains(&address.target_template_id)
             {
                 return None;
+            }
+            if let Some(raw) = address.geometry_value.as_ref() {
+                if address.scalar_version.is_some()
+                    || address.numeric_parameter.is_some()
+                    || address.carry_version.is_some()
+                    || address.public_export.is_some()
+                    || address.target_member_index != 0
+                {
+                    return None;
+                }
+                let occurrence =
+                    super::geometry_value_runtime::decode_geometry_value_occurrence_payload(
+                        &raw.occurrence,
+                    )
+                    .ok()?;
+                if occurrence.mapped_member_index.is_some()
+                    || occurrence.runtime_generation.is_some()
+                {
+                    return None;
+                }
+                let mut identity = vec![
+                    "geometry-value".to_owned(),
+                    occurrence.source_statement_id.clone(),
+                ];
+                identity.extend(occurrence.instance_path.iter().cloned());
+                if super::conditional_dependency_runtime::encode_identity_tuple(&identity)
+                    != address.consumer_template_id
+                {
+                    return None;
+                }
+                let entry = geometry_entries.get(&occurrence)?;
+                let owners = entry
+                    .get("frameOwnerIds")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if owners.len() != raw.frame_owners.len() || owners.len() > 256 {
+                    return None;
+                }
+                let mut seen = HashSet::new();
+                for (owner, template) in owners.iter().zip(&raw.frame_owners) {
+                    let owner = owner.as_str()?;
+                    if !seen.insert(template)
+                        || element_index.get(template).and_then(|e| element_type(e))
+                            != Some("forGroup")
+                    {
+                        return None;
+                    }
+                    let ordered = binding_versions
+                        .and_then(|versions| versions.for_group_owners_by_element_id.get(template));
+                    if ordered.map_or(owner != template, |entry| entry.owner_statement_id != owner)
+                    {
+                        return None;
+                    }
+                }
+                if let Some(owner) = raw.frame_owners.last() {
+                    geometry_frame_addresses
+                        .entry(owner.clone())
+                        .or_default()
+                        .push(ordinal);
+                }
+                let path: Vec<String> = serde_json::from_str(&address.parameter_key).ok()?;
+                let (_, index) = geometry_index_parent(entry, &path, &address.target_template_id)?;
+                unique_geometry_index(
+                    entry.get("construction")?,
+                    &address.target_template_id,
+                    index,
+                    &mut geometry_work,
+                )?;
+                let decoded = super::scalars::validate_typed_expression_payload(index).ok()?;
+                if geometry_value_indices
+                    .insert(occurrence, (ordinal, Rc::new(decoded)))
+                    .is_some()
+                {
+                    return None;
+                }
+                continue;
             }
             if let Some(raw) = address.public_export.as_ref() {
                 if address.scalar_version.is_some()
@@ -741,6 +1465,9 @@ impl GeneratedOccurrenceInputInspection {
             public_frame_work: Cell::new(0),
             public_frame_overflow: Cell::new(false),
             scalar_capture: Rc::new(RefCell::new(ScalarCapture::default())),
+            geometry_value_indices,
+            geometry_frame_addresses,
+            geometry_capture: Rc::new(RefCell::new(GeometryCapture::default())),
         })
     }
     /// Keep actual successful static conditional version values only for
@@ -1176,7 +1903,171 @@ impl GeneratedOccurrenceInputInspection {
             });
         self.scoped_capture(selected)
     }
+    // A selected immutable slot may be evaluated repeatedly inside the real
+    // loop runtime. Register that runtime's exact frame, not binder values or
+    // a guessed generated ID. This is entirely inspection-local.
+    pub(crate) fn geometry_frame_scope(
+        &self,
+        ancestors: &[ForGroupGeneratedOccurrenceStep],
+        template: &str,
+        ordinal: usize,
+    ) -> Option<GeometryFrameScope> {
+        if self.geometry_frame_addresses.is_empty() {
+            return None;
+        }
+        let mut capture = self.geometry_capture.borrow_mut();
+        if capture.overflow {
+            return None;
+        }
+        capture.work = capture.work.saturating_add(ancestors.len() + 1);
+        if capture.work > MAX_WORK || ancestors.len() >= 256 {
+            capture.overflow = true;
+            return None;
+        }
+        let mut path = ancestors.to_vec();
+        path.push(ForGroupGeneratedOccurrenceStep {
+            template_for_group_id: template.to_owned(),
+            iteration_index: ordinal,
+        });
+        for &address_index in self
+            .geometry_frame_addresses
+            .get(template)
+            .into_iter()
+            .flatten()
+        {
+            let address = &self.selector.addresses[address_index];
+            let Some(value) = address.geometry_value.as_ref() else {
+                continue;
+            };
+            capture.work = capture.work.saturating_add(path.len() + 1);
+            if capture.work > MAX_WORK {
+                capture.overflow = true;
+                break;
+            }
+            if value.frame_owners.is_empty()
+                || value.frame_owners.len() != path.len()
+                || !value
+                    .frame_owners
+                    .iter()
+                    .zip(&path)
+                    .all(|(owner, step)| owner == &step.template_for_group_id)
+            {
+                continue;
+            }
+            let consumer = json!([
+                address.consumer_template_id,
+                path.iter()
+                    .map(|step| step.iteration_index)
+                    .collect::<Vec<_>>()
+            ])
+            .to_string();
+            if !capture
+                .frame_keys
+                .contains(&(address_index, consumer.clone()))
+            {
+                let receipt = json!({"runtimeConsumerId":consumer,"path":path});
+                let Some(bytes) =
+                    bounded_json_bytes(&receipt, MAX_BYTES.saturating_sub(capture.roster_bytes))
+                else {
+                    capture.overflow = true;
+                    break;
+                };
+                capture.roster_bytes = capture.roster_bytes.saturating_add(bytes);
+                capture.frame_keys.insert((address_index, consumer.clone()));
+                capture
+                    .roster
+                    .entry(address_index)
+                    .or_default()
+                    .push((consumer, path.clone()));
+            }
+        }
+        let previous = std::mem::replace(&mut capture.frame_path, path);
+        Some(GeometryFrameScope {
+            capture: Rc::clone(&self.geometry_capture),
+            previous,
+        })
+    }
+    pub(crate) fn geometry_scope(
+        &self,
+        occurrence: &GeometryValueOccurrence,
+        construction: &super::geometry_value_runtime::GeometryValueConstruction,
+    ) -> Option<GeometryOccurrenceScope> {
+        if self.geometry_value_indices.is_empty() {
+            return None;
+        }
+        let mut capture = self.geometry_capture.borrow_mut();
+        let next = self
+            .geometry_value_indices
+            .get(occurrence)
+            .and_then(|(ordinal, index)| {
+                let address = &self.selector.addresses[*ordinal];
+                let owners = &address.geometry_value.as_ref()?.frame_owners;
+                let consumer = if owners.is_empty() {
+                    address.consumer_template_id.clone()
+                } else {
+                    if owners.len() > capture.frame_path.len()
+                        || !owners
+                            .iter()
+                            .zip(&capture.frame_path)
+                            .all(|(owner, step)| owner == &step.template_for_group_id)
+                    {
+                        return None;
+                    }
+                    let consumer = json!([
+                        address.consumer_template_id,
+                        capture.frame_path[..owners.len()]
+                            .iter()
+                            .map(|step| step.iteration_index)
+                            .collect::<Vec<_>>()
+                    ])
+                    .to_string();
+                    if !capture.frame_keys.contains(&(*ordinal, consumer.clone())) {
+                        return None;
+                    }
+                    consumer
+                };
+                let selected_node = find_geometry_index_pointer(
+                    construction,
+                    index,
+                    self.selector.addresses[*ordinal]
+                        .target_template_id
+                        .as_str(),
+                    &mut capture.work,
+                )?;
+                Some(GeometryAttempt {
+                    ordinal: *ordinal,
+                    consumer,
+                    selected_node,
+                    observed: None,
+                })
+            });
+        let previous = std::mem::replace(&mut capture.active, next);
+        Some(GeometryOccurrenceScope {
+            capture: Rc::clone(&self.geometry_capture),
+            previous,
+            committed: false,
+        })
+    }
     pub(crate) fn observe_scalar(&self, index: &Node, template: &str, generated_id: &str) {
+        if !self.geometry_value_indices.is_empty() {
+            let mut geometry = self.geometry_capture.borrow_mut();
+            if geometry.active.as_ref().is_some_and(|a| {
+                a.selected_node == index as *const Node as usize
+                    && self.selector.addresses[a.ordinal].target_template_id == template
+            }) {
+                geometry.work += 1;
+                if geometry.work > MAX_WORK {
+                    geometry.overflow = true;
+                } else if let Some(active) = geometry.active.as_mut() {
+                    let chosen = Some(generated_id.to_owned());
+                    match &mut active.observed {
+                        None => active.observed = Some(chosen),
+                        Some(old) if *old != chosen => *old = None,
+                        _ => {}
+                    }
+                }
+            }
+        }
         let mut capture = self.scalar_capture.borrow_mut();
         let Some((ordinal, selected_node, runtime_consumer)) = capture.active.as_ref() else {
             return;
@@ -1260,8 +2151,10 @@ impl GeneratedOccurrenceInputInspection {
     ) -> Value {
         let unavailable = || json!({"selector":self.selector,"status":"unavailable","rows":[]});
         let scalar = self.scalar_capture.borrow();
+        let geometry_capture = self.geometry_capture.borrow();
         if self.overflow
             || scalar.overflow
+            || geometry_capture.overflow
             || self.static_binding_overflow.get()
             || self.public_frame_overflow.get()
             || state
@@ -1308,7 +2201,8 @@ impl GeneratedOccurrenceInputInspection {
             .saturating_add(self.work)
             .saturating_add(scalar.work)
             .saturating_add(scalar.scoped_seen.len())
-            .saturating_add(self.public_frame_work.get());
+            .saturating_add(self.public_frame_work.get())
+            .saturating_add(geometry_capture.work);
         let executed_versions: HashSet<&str> = if self.scalar_by_version.is_empty() {
             HashSet::new()
         } else {
@@ -1404,7 +2298,12 @@ impl GeneratedOccurrenceInputInspection {
                         .as_ref()
                         .and_then(|v| v.loop_owners.as_ref())
                         .is_some_and(|owners| !owners.is_empty());
-                let target = if address.public_export.is_some() {
+                let target = if address.geometry_value.is_some() {
+                    geometry_capture
+                        .selected
+                        .get(&(ordinal, consumer.to_owned()))
+                        .and_then(|id| id.as_ref())
+                } else if address.public_export.is_some() {
                     if consumer == address.consumer_template_id {
                         public_target
                     } else {
@@ -1433,7 +2332,21 @@ impl GeneratedOccurrenceInputInspection {
                                 .contains_key(&row.generated_element_id)
                     });
                 let row = target_row.filter(|row| {
-                    if address.public_export.is_some() {
+                    if let Some(raw) = address.geometry_value.as_ref() {
+                        if raw.frame_owners.is_empty() {
+                            super::geometry_value_runtime::decode_geometry_value_occurrence_payload(
+                                &raw.occurrence,
+                            )
+                            .ok()
+                            .is_some_and(|occurrence| {
+                                state.computed_geometry_values.contains_key(&occurrence)
+                            })
+                        } else {
+                            geometry_capture
+                                .frame_keys
+                                .contains(&(ordinal, consumer.to_owned()))
+                        }
+                    } else if address.public_export.is_some() {
                         let in_snapshot = state
                             .instance_base_geometry
                             .get(&address.consumer_template_id)
@@ -1491,7 +2404,22 @@ impl GeneratedOccurrenceInputInspection {
                 rows.push(value);
                 true
             };
-            if address.carry_version.is_some()
+            if address
+                .geometry_value
+                .as_ref()
+                .is_some_and(|v| !v.frame_owners.is_empty())
+            {
+                if let Some(frames) = geometry_capture.roster.get(&ordinal) {
+                    for (consumer, path) in frames {
+                        execution_contexts.push(json!({"addressIndex":ordinal,"runtimeConsumerId":consumer,"consumerOccurrencePath":path}));
+                        if !publish(consumer, json!(path)) {
+                            return unavailable();
+                        }
+                    }
+                } else {
+                    unavailable_addresses.push(ordinal);
+                }
+            } else if address.carry_version.is_some()
                 || address
                     .scalar_version
                     .as_ref()

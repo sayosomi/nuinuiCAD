@@ -1283,6 +1283,17 @@ impl ScalarMutationResolver<'_> {
         let mut previous_geometry_binder: Option<(String, Option<GeometryInputTarget>, bool)> =
             None;
         let outcome = environment.run(&plan, |environment, context| {
+            let _selected_geometry_frame = state
+                .generated_occurrence_input_inspection
+                .as_ref()
+                .and_then(|request| {
+                    request.geometry_frame_scope(
+                        ancestor_occurrence_path,
+                        element_id,
+                        context.iteration_index,
+                    )
+                });
+
             if active_geometry_iteration != Some(context.iteration_index) {
                 if let Some((binding_id, previous, previous_none)) = previous_geometry_binder.take()
                 {

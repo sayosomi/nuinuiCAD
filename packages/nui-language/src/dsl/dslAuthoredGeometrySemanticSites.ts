@@ -245,6 +245,44 @@ export const exactAuthoredGeometryRange = (
 const statementIndexForId = (compiled: CompiledDslDocument, statementId: string): number | null =>
   compiled.statementMap?.statementIndexByStatementId?.get(statementId) ?? null;
 
+/** Authored immutable geometry operands belong to the semantic construction,
+ * not the drawable/scalar initializer catalogs. Walk its retained structural
+ * values only, stopping at compiler-owned operand records. */
+export const authoredGeometryValueOperands=(analysis:ModuleSemanticAnalysis,index:number)=>{
+  const value=analysis.geometryValuesByStatementIndex.get(index);
+  if(!value||value.statementIndex!==index)return null;
+  const references:ModuleGeometryReferenceSemantic[]=[];
+  const scalars:ModuleScalarExpressionSemantic[]=[];
+  const work:unknown[]=[value.valueExpression??value.initializer??value.construction];
+  const visited=new Set<object>();
+  let remaining=20_000;
+  const nested=(target:unknown)=>{
+    if(target&&typeof target==="object"&&"kind" in target&&
+      (target.kind==="forGroupOccurrence"||target.kind==="forGroupOccurrenceProperty")&&"index" in target)work.push(target.index);
+  };
+  while(work.length){
+    if(--remaining<0)return null;
+    const row=work.pop();
+    if(!row||typeof row!=="object"||visited.has(row))continue;
+    visited.add(row);
+    if("ast" in row&&"references" in row&&"geometryProperties" in row&&"geometryBuiltinArguments" in row){
+      const expr=row as ModuleScalarExpressionSemantic;
+      scalars.push(expr);
+      for(const property of expr.geometryProperties)nested(property.target);
+      for(const argument of expr.geometryBuiltinArguments)nested(argument.reference.target);
+      continue;
+    }
+    if("source" in row&&"expectedGeometryKind" in row&&"resolution" in row&&"span" in row){
+      const reference=row as ModuleGeometryReferenceSemantic;
+      references.push(reference);nested(reference.target);
+      if(reference.coordinate)work.push(reference.coordinate);
+      continue;
+    }
+    for(const child of Object.values(row))if(child&&typeof child==="object")work.push(child);
+  }
+  return {value,references,scalars};
+};
+
 const addExpressionCandidates = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
@@ -669,6 +707,16 @@ export const authoredGeometrySemanticCandidates = (
     }
   }
   if(selection==="reveal"&&includeExactSites){
+    for(const [index,value] of analysis.geometryValuesByStatementIndex){
+      if(compiled.statements[index]?.kind!=="typedDeclaration"||value.statementId!==compiled.statementMap?.statementIdByStatementIndex?.get(index))continue;
+      const operands=authoredGeometryValueOperands(analysis,index);
+      if(!operands)continue;
+      const candidates:SemanticCandidate[]=[];
+      for(const expr of operands.scalars)addExpressionCandidates(source,compiled,candidates,index,expr,false);
+      result.push(...candidates.filter(candidate=>(candidate.kind==="geometry-property"?
+        candidate.reference.target?.kind==="forGroupOccurrenceProperty":candidate.reference.target?.kind==="forGroupOccurrence")||
+        isGeneratedPublicScalarOperand(compiled,index,candidate.reference.target)));
+    }
     for(const carry of authoredCarryScalarSites(compiled,analysis)){
       const candidates:SemanticCandidate[]=[];
       addExpressionCandidates(source,compiled,candidates,carry.sourceIndex,carry.expression,false);
