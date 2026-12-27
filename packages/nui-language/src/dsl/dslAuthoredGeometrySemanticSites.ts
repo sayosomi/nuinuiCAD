@@ -490,6 +490,31 @@ const authoredGeneratedInputReferences = (compiled:CompiledDslDocument,analysis:
   return result;
 };
 
+/** The real authored scalar carry cells, not inferred from a runtime name.
+ * Module seed/next semantics come from the same immutable carry plan as
+ * evaluation; root next already owns a non-declaration scalar site. */
+export const authoredCarryScalarSites=(compiled:CompiledDslDocument,analysis:ModuleSemanticAnalysis)=>{
+  const rows:{ownerIndex:number;carryIndex:number;sourceIndex:number;phase:"seed"|"next";expression:ModuleScalarExpressionSemantic;definition?:ModuleSemanticAnalysis["definitions"][number];bindingId?:string}[]=[];
+  for(const definition of analysis.definitions){
+    for(const carry of definition.immutableCarries??[]){
+      if(!carry.type)continue;
+      if(carry.initializer)rows.push({ownerIndex:carry.statementIndex,carryIndex:carry.carryIndex,sourceIndex:carry.statementIndex,phase:"seed",
+        expression:carry.initializer,definition,bindingId:carry.bindingId});
+      if(carry.next)rows.push({ownerIndex:carry.statementIndex,carryIndex:carry.carryIndex,sourceIndex:carry.nextStatementIndex,phase:"next",
+        expression:carry.next,definition,bindingId:carry.bindingId});
+    }
+  }
+  for(const [sourceIndex,site] of analysis.rootNonDeclarationScalarExpressionsByStatementIndex??[]){
+    const statement=compiled.statements[sourceIndex],ownerIndex=statement?.enclosing?.statementIndex;
+    const owner=ownerIndex===undefined?undefined:compiled.statements[ownerIndex];
+    if(statement?.kind!=="next"||ownerIndex===undefined||owner?.kind!=="element"||owner.type!=="forGroup"||statement.enclosing?.branch!=="then")continue;
+    const carries=owner.forCarries?.flatMap((carry,carryIndex)=>carry.name===statement.name?[carryIndex]:[])??[];
+    if(carries.length!==1)continue;
+    rows.push({ownerIndex,carryIndex:carries[0]!,sourceIndex,phase:"next",expression:site.expression});
+  }
+  return rows;
+};
+
 export const authoredGeometrySemanticCandidates = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
@@ -627,6 +652,14 @@ export const authoredGeometrySemanticCandidates = (
           ? candidate.reference.target?.kind === "forGroupOccurrenceProperty"
           : candidate.reference.target?.kind === "forGroupOccurrence"));
       }
+    }
+  }
+  if(selection==="reveal"&&includeExactSites){
+    for(const carry of authoredCarryScalarSites(compiled,analysis)){
+      const candidates:SemanticCandidate[]=[];
+      addExpressionCandidates(source,compiled,candidates,carry.sourceIndex,carry.expression,false);
+      result.push(...candidates.filter(candidate=>candidate.kind==="geometry-property"?
+        candidate.reference.target?.kind==="forGroupOccurrenceProperty":candidate.reference.target?.kind==="forGroupOccurrence"));
     }
   }
   addRootCompiledGeometryPropertyCandidates(source, compiled, result);

@@ -2,11 +2,14 @@ import type { GeometryInputTarget } from "../model/cadDocumentTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { DslCanvasRevealSourceTarget } from "./dslCanvasRevealQuery";
-import { authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner } from "./dslAuthoredGeometrySemanticSites";
+import { authoredCarryScalarSites, authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner } from "./dslAuthoredGeometrySemanticSites";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { projectDslRevealRuntimeStatementOwner, isGeneratedRevealDeclaration } from "./dslRevealRuntimeProjection";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import {moduleParameterScalarBindingIdFor,moduleScalarBindingIdFor,moduleScalarDeclarationVersionIdFor,moduleIterationIdFor} from "../scalars/moduleScalarRuntime";
+import {sourceCarryStatementIdFor} from "../scalars/immutableCarryIdentity";
+import {moduleOwnerIdFor} from "./moduleMaterialization";
+import {moduleCarryBindingIdFor} from "./moduleGeometryRuntimeLowering";
 import {propertyBindingOccurrenceKey} from "../scalars/propertyBindingCompiler";
 import type {BindingControlMetadata} from "../scalars/bindingVersions";
 import type {CompiledNumericBinding} from "../scalars/numericBindingCompiler";
@@ -30,11 +33,16 @@ export type GeneratedOccurrenceInputProof = {
     scalarVersion?:{
       bindingId:string;sourceOrder:number;
       localControl?:BindingControlMetadata;
-      loopOwners?:readonly {ownerStatementId:string;templateForGroupId:string;scopeId:string;iterationBindingId:string}[];
+      loopOwners?:readonly {ownerStatementId:string;templateForGroupId:string;scopeId:string;iterationBindingId:string;generic?:true}[];
     };
     expectedScalarInitializer?:TypedScalarExpression;
     numericParameter?:string;
     expectedNumericBinding?:CompiledNumericBinding;
+    carryVersion?:{
+      ownerStatementId:string;ownerTemplateId:string;bindingId:string;nextBindingId:string;nextSourceOrder:number;phase:"seed"|"next";
+      ownerChain:readonly {ownerStatementId:string;templateForGroupId:string}[];
+      loopOwners?:readonly {ownerStatementId:string;templateForGroupId:string;scopeId:string;iterationBindingId:string;generic?:true}[];
+    };
     targetTemplateId: string;
     /** Additional physical-slot spellings that must be present and agree in the actual native wire. */
     aliasParameterKeys?: readonly string[];
@@ -333,9 +341,86 @@ export const proveGeneratedNumericParameterSite=(source:SourceSnapshot,compiled:
   return JSON.stringify(proof).length<=1_048_576?proof:null;
 };
 
+/** Exact immutable scalar carry initializer or next, with explicit source
+ * owner and ancestor execution frames. The native scheduler owns execution. */
+export const proveGeneratedCarrySite=(source:SourceSnapshot,compiled:CompiledDslDocument,selection:DslCanvasRevealSourceTarget):GeneratedOccurrenceInputProof|null=>{
+  const selected=scalarOccurrenceSelection(selection),analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  if(!selected||selection.kind!=="semantic"||!compiled.statementMap||!analysis||!compiled.bindingVersions)return null;
+  const sourceIndex=selection.semantic.sourceStatementIndex,statement=compiled.statements[sourceIndex],target=selected.target;
+  if(!statement||!isGeneratedRevealDeclaration(compiled,target.statementIndex)||!target.index)return null;
+  const authority=authoredGeometryReadOnlyAuthority(source,compiled);
+  if(!authority||authority.root&&(target.identity?.documentId!==authority.root.documentId||target.identity.localIdentity!==target.statementId))return null;
+  const physical=exactPhysicalSpan(compiled.spans,statement,selected.span);
+  if(physical?.sourceRevision!==source.sourceRevision||physical.segments.length!==1)return null;
+  const site=authoredGeometrySiteOwner(authority,sourceIndex,physical.segments[0]!);
+  if(!site||site.expectedText!==selected.referenceText)return null;
+  const matches=authoredCarryScalarSites(compiled,analysis).filter(row=>row.sourceIndex===sourceIndex&&
+    (selection.semantic.kind==="geometry-property"?row.expression.geometryProperties.some(ref=>JSON.stringify(ref)===JSON.stringify(selection.semantic.reference)):
+      row.expression.geometryBuiltinArguments.some(arg=>JSON.stringify(arg.reference)===JSON.stringify(selection.semantic.reference))));
+  if(matches.length!==1)return null;
+  const chosen=matches[0]!,definition=chosen.definition,owner=compiled.statements[chosen.ownerIndex];
+  const ownerId=compiled.statementMap.statementIdByStatementIndex?.get(chosen.ownerIndex);
+  if(owner?.kind!=="element"||owner.type!=="forGroup"||!ownerId||!owner.forCarries?.[chosen.carryIndex])return null;
+  const chain:number[]=[];
+  let enclosing=owner.enclosing;
+  while(enclosing){
+    if(chain.length>256)return null;
+    const ancestor=compiled.statements[enclosing.statementIndex];
+    if(!ancestor||enclosing.statementIndex>=chosen.ownerIndex)return null;
+    if(ancestor.kind==="moduleDefinition"||ancestor.kind==="example")break;
+    if(ancestor.kind==="element"&&ancestor.type==="forGroup")chain.unshift(enclosing.statementIndex);
+    enclosing=ancestor.enclosing;
+  }
+  if(chosen.phase==="next")chain.push(chosen.ownerIndex);
+  const templates=projectDslRevealRuntimeStatementOwner(compiled,target.statementIndex).candidates;
+  if(!templates.length||templates.length>1000||templates.some(id=>id===null)||new Set(templates).size!==templates.length)return null;
+  const addresses:GeneratedOccurrenceInputProof["addresses"][number][]=[];
+  const sourceBindingId=bindingIdForStableStatementId(sourceCarryStatementIdFor(ownerId,chosen.carryIndex));
+  if(chosen.bindingId&&chosen.bindingId!==sourceBindingId)return null;
+  for(const template of templates){
+    if(template===null)return null;
+    const origin=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},template);
+    if(origin?.sourceStatementId!==target.statementId||origin.sourceStatementIndex!==target.statementIndex)return null;
+    const path=origin.origin?.runtimeInstancePath??origin.origin?.instancePath??[];
+    if(definition?(!path.length||origin.origin?.moduleDefinitionStatementId!==definition.statementId):path.length>0)return null;
+    const resolveOwner=(index:number)=>{
+      const id=compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      if(!id)return null;
+      const candidates=projectDslRevealRuntimeStatementOwner(compiled,index).candidates.filter(element=>{
+        if(element===null)return false;
+        const runtime=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},element);
+        return runtime?.sourceStatementId===id&&runtime.sourceStatementIndex===index&&
+          JSON.stringify(runtime.origin?.runtimeInstancePath??runtime.origin?.instancePath??[])===JSON.stringify(path);
+      });
+      return candidates.length===1&&candidates[0]?{ownerStatementId:definition?moduleOwnerIdFor(path,id):id,templateForGroupId:candidates[0]}:null;
+    };
+    const runtimeOwner=resolveOwner(chosen.ownerIndex);
+    const ownerChain=chain.map(resolveOwner);
+    if(!runtimeOwner||ownerChain.some(row=>!row))return null;
+    const plan=compiled.bindingVersions.immutableForGroups?.get(runtimeOwner.ownerStatementId);
+    const bindingId=definition?moduleCarryBindingIdFor(path,sourceBindingId):sourceBindingId;
+    const carries=plan?.carries.filter(c=>c.bindingId===bindingId);
+    if(plan?.ownerStatementId!==runtimeOwner.ownerStatementId||carries?.length!==1||!carries[0]?.nextBindingId)return null;
+    const carry=carries[0]!,initializer=chosen.phase==="seed"?carry.initializer:carry.nextExpression;
+    const offset=initializer.span.start-chosen.expression.ast.span.start;
+    if(initializer.span.end!==chosen.expression.ast.span.end+offset||offset!==0&&offset!==-chosen.expression.ast.span.start)return null;
+    const found=scalarOccurrenceNodes(initializer,template,selected,offset);
+    if(found.length!==1)return null;
+    const node=found[0]!;
+    if(!proveGeneratedIndexTree(compiled,target.index,node.index,path,definition,offset))return null;
+    addresses.push({consumerTemplateId:chosen.phase==="seed"?bindingId:carry.nextBindingId!,parameterKey:JSON.stringify(node.path),targetMemberIndex:0,targetTemplateId:template,
+      expectedScalarInitializer:initializer,carryVersion:{ownerStatementId:runtimeOwner.ownerStatementId,ownerTemplateId:runtimeOwner.templateForGroupId,
+        bindingId,nextBindingId:carry.nextBindingId!,nextSourceOrder:carry.nextSourceOrder,phase:chosen.phase,
+        ownerChain:ownerChain.filter((row):row is NonNullable<typeof row>=>!!row)},
+      expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,geometryType:target.category==="point"?"point":"line",targetSourceOrder:node.sourceOrder,index:node.index}});
+  }
+  const proof={site,role:selected.role,addresses};
+  return JSON.stringify(proof).length<=1_048_576?proof:null;
+};
+
 export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourceTarget,compiled?:CompiledDslDocument):boolean=>{
   if(selection.kind==="semantic"&&(compiled?.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration"||
-     selection.semantic.kind==="geometry-property"&&compiled?.statements[selection.semantic.sourceStatementIndex]?.kind==="element"))
+     selection.semantic.kind==="geometry-property"&&["element","next"].includes(compiled?.statements[selection.semantic.sourceStatementIndex]?.kind??"")))
     return !!scalarOccurrenceSelection(selection);
   if(selection.kind!=="semantic"||selection.semantic.kind!=="geometry-reference"||selection.semantic.exactOccurrence||selection.semantic.authoredEndpoint)return false;
   const target=selection.semantic.reference.target;
@@ -355,6 +440,8 @@ export const proveGeneratedOccurrenceInputSite = (
 ): GeneratedOccurrenceInputProof | null => {
   if(selection.kind==="semantic"&&compiled.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration")
     return proveGeneratedScalarVersionSite(source,compiled,selection);
+  const carry=proveGeneratedCarrySite(source,compiled,selection);
+  if(carry)return carry;
   const numeric=proveGeneratedNumericParameterSite(source,compiled,selection);
   if(numeric)return numeric;
   if (selection.kind !== "semantic" || selection.semantic.kind !== "geometry-reference" ||

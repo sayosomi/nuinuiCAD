@@ -192,8 +192,10 @@ export const resolveGeneratedOccurrenceReveal = ({
   const exactLocalKey=(addressIndex:number,versionId:string,path:readonly {templateForGroupId:string;iterationIndex:number}[])=>
     JSON.stringify([addressIndex,JSON.stringify([versionId,path.map(step=>step.iterationIndex)])]);
   for(const [addressIndex,address] of receipt.proof.addresses.entries()){
-    const owners=prepared.inspectionSelector.selector.addresses[addressIndex]?.scalarVersion?.loopOwners;
-    if(owners?.length){
+    const addressWire=prepared.inspectionSelector.selector.addresses[addressIndex];
+    const carry=addressWire?.carryVersion;
+    const owners=carry?.loopOwners??addressWire?.scalarVersion?.loopOwners;
+    if(owners&&(carry||owners.length)){
       localAddressIndexes.add(addressIndex);
       // Actual native frame census, including scalar-only iterations. The
       // exact current wire proves each lexical loop owner; require every
@@ -209,7 +211,7 @@ export const resolveGeneratedOccurrenceReveal = ({
           expected.has(key))return reject();
         expected.set(key,path);
       }
-      for(const row of rows)if(matches(row.occurrencePath)&&!expected.has(exactLocalKey(addressIndex,address.consumerTemplateId,row.occurrencePath.slice(0,owners.length))))return reject();
+      if(carry?.phase!=="seed")for(const row of rows)if(matches(row.occurrencePath)&&!expected.has(exactLocalKey(addressIndex,address.consumerTemplateId,row.occurrencePath.slice(0,owners.length))))return reject();
       if(expected.size>20_000)return reject();
       continue;
     }

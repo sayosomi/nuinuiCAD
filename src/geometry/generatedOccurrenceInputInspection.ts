@@ -3,7 +3,7 @@ import {numericBindingRuntimeEntryFor} from "./numericBindingRuntime";
 import {selectedScalarGeneratedIndexAtPath,type GeneratedOccurrenceInputProof} from "@nuinuicad/nui-language";
 
 export type GeneratedOccurrenceInputSelector = {
-  addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId"|"scalarVersion"|"numericParameter">[];
+  addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId"|"scalarVersion"|"numericParameter"|"carryVersion">[];
 };
 
 /** Admit a selected inspection only against the exact already prepared
@@ -25,7 +25,7 @@ export const prepareGeneratedOccurrenceInputInspection = (
     if(seen.has(key)||!Number.isSafeInteger(address.targetMemberIndex)||address.targetMemberIndex<0)return null;
     seen.add(key);
     if(address.scalarVersion){
-      if(address.numericParameter!==undefined)return null;
+      if(address.numericParameter!==undefined||address.carryVersion!==undefined)return null;
       const matches=input.bindingVersions?.versions.filter(v=>v.versionId===address.consumerTemplateId);
       const version=matches?.[0];
       if(matches?.length!==1||!version||version.kind!=="declare"||version.statementId!==address.consumerTemplateId||
@@ -53,6 +53,45 @@ export const prepareGeneratedOccurrenceInputInspection = (
       }
       addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,targetMemberIndex:0,
         targetTemplateId:address.targetTemplateId,scalarVersion:{...address.scalarVersion,...(control?{loopOwners}:{})}});
+      continue;
+    }
+    if(address.carryVersion){
+      const carry=address.carryVersion;
+      if(address.numericParameter!==undefined||carry.loopOwners!==undefined||address.targetMemberIndex!==0||carry.ownerChain.length>256)return null;
+      const payload=input.bindingVersions;
+      const plans=payload?.immutableForGroups?.filter(plan=>plan.ownerStatementId===carry.ownerStatementId);
+      const rows=plans?.[0]?.carries.filter(row=>row.bindingId===carry.bindingId&&row.nextBindingId===carry.nextBindingId&&row.nextSourceOrder===carry.nextSourceOrder);
+      const owners=payload?.forGroupOwners.filter(owner=>owner.ownerStatementId===carry.ownerStatementId&&owner.elementId===carry.ownerTemplateId);
+      const entry=rows?.[0],expression=carry.phase==="seed"?entry?.initializer:entry?.nextExpression;
+      if(plans?.length!==1||rows?.length!==1||owners?.length!==1||!expression||
+        address.consumerTemplateId!==(carry.phase==="seed"?carry.bindingId:carry.nextBindingId)||
+        JSON.stringify(expression)!==JSON.stringify(address.expectedScalarInitializer))return null;
+      if(!address.expectedScalarInitializer)return null;
+      const selected=selectedScalarGeneratedIndexAtPath(address.expectedScalarInitializer,address.parameterKey);
+      if(!selected||selected.template!==address.targetTemplateId||selected.sourceOrder!==address.expectedTarget.targetSourceOrder||
+         JSON.stringify(selected.index)!==JSON.stringify(address.expectedTarget.index))return null;
+      const loopOwners:NonNullable<NonNullable<GeneratedOccurrenceInputProof["addresses"][number]["carryVersion"]>["loopOwners"]>[number][]=[];
+      for(const frame of carry.ownerChain){
+        const matches=payload?.forGroupOwners.filter(owner=>owner.ownerStatementId===frame.ownerStatementId&&owner.elementId===frame.templateForGroupId);
+        const matched=matches?.[0];
+        if(loopOwners.some(owner=>owner.templateForGroupId===frame.templateForGroupId))return null;
+        if(matches?.length===1&&matched){
+          loopOwners.push({...frame,scopeId:matched.scopeId,iterationBindingId:matched.iterationBindingId});
+        }else{
+          // A generic authored root ancestor is deliberately not promoted to
+          // ordered execution just to observe a carry. Native validates its
+          // actual generated occurrence prefix.
+          const elements=input.elements.filter(element=>element.id===frame.templateForGroupId&&element.type==="forGroup");
+          if(matches?.length||frame.ownerStatementId!==frame.templateForGroupId||elements.length!==1||
+            payload?.forGroupOwners.some(owner=>owner.elementId===frame.templateForGroupId))return null;
+          loopOwners.push({...frame,scopeId:`for:${frame.ownerStatementId}`,iterationBindingId:`binding:iteration:${frame.ownerStatementId}`,generic:true});
+        }
+      }
+      const last=loopOwners.at(-1);
+      if(carry.phase==="next"?last?.ownerStatementId!==carry.ownerStatementId:
+        loopOwners.some(owner=>owner.ownerStatementId===carry.ownerStatementId))return null;
+      addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,targetMemberIndex:0,
+        targetTemplateId:address.targetTemplateId,carryVersion:{...carry,loopOwners}});
       continue;
     }
     if(address.numericParameter!==undefined){
@@ -114,7 +153,7 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
      !value.selector.addresses.length||value.selector.addresses.length>1000||!Array.isArray(value.rows)||value.rows.length>20_000)return undefined;
   const addressKeys=new Set<string>();
   for(const address of value.selector.addresses){
-    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId",...(address.scalarVersion===undefined?[]:["scalarVersion"]),...(address.numericParameter===undefined?[]:["numericParameter"])])||
+    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId",...(address.scalarVersion===undefined?[]:["scalarVersion"]),...(address.numericParameter===undefined?[]:["numericParameter"]),...(address.carryVersion===undefined?[]:["carryVersion"])])||
        !id(address.consumerTemplateId)||!id(address.parameterKey)||!index(address.targetMemberIndex)||address.targetMemberIndex>=20_000||!id(address.targetTemplateId)||
        address.consumerTemplateId===address.targetTemplateId)return undefined;
     if(address.scalarVersion!==undefined){
@@ -128,7 +167,18 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
              id(owner.ownerStatementId)&&id(owner.templateForGroupId)&&id(owner.scopeId)&&id(owner.iterationBindingId)))return undefined;
       }
     }
-    if(address.numericParameter!==undefined&&(!id(address.numericParameter)||address.scalarVersion!==undefined||address.targetMemberIndex!==0))return undefined;
+    if(address.numericParameter!==undefined&&(!id(address.numericParameter)||address.scalarVersion!==undefined||address.carryVersion!==undefined||address.targetMemberIndex!==0))return undefined;
+    if(address.carryVersion!==undefined){
+      const carry=address.carryVersion;
+      if(!record(carry)||!exactKeys(carry,["ownerStatementId","ownerTemplateId","bindingId","nextBindingId","nextSourceOrder","phase","ownerChain","loopOwners"])||
+        address.scalarVersion!==undefined||address.numericParameter!==undefined||address.targetMemberIndex!==0||
+        !id(carry.ownerStatementId)||!id(carry.ownerTemplateId)||!id(carry.bindingId)||!id(carry.nextBindingId)||!index(carry.nextSourceOrder)||
+        carry.phase!=="seed"&&carry.phase!=="next"||!Array.isArray(carry.ownerChain)||!Array.isArray(carry.loopOwners)||
+        carry.ownerChain.length!==carry.loopOwners.length||carry.ownerChain.length>256||
+        !carry.ownerChain.every(owner=>record(owner)&&exactKeys(owner,["ownerStatementId","templateForGroupId"])&&id(owner.ownerStatementId)&&id(owner.templateForGroupId))||
+        !carry.loopOwners.every(owner=>record(owner)&&exactKeys(owner,["ownerStatementId","templateForGroupId","scopeId","iterationBindingId",...(owner.generic===undefined?[]:["generic"])])&&
+          id(owner.ownerStatementId)&&id(owner.templateForGroupId)&&id(owner.scopeId)&&id(owner.iterationBindingId)&&(owner.generic===undefined||owner.generic===true)))return undefined;
+    }
     const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
     if(addressKeys.has(key))return undefined;addressKeys.add(key);
   }
@@ -150,7 +200,7 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
     if(rowKeys.has(key))return undefined;rowKeys.add(key);covered.add(row.addressIndex);
   }
   const localAddresses=new Set(value.selector.addresses.flatMap((a,i)=>
-    record(a)&&record(a.scalarVersion)&&Array.isArray(a.scalarVersion.loopOwners)&&a.scalarVersion.loopOwners.length?[i]:[]));
+    record(a)&&(record(a.carryVersion)||record(a.scalarVersion)&&Array.isArray(a.scalarVersion.loopOwners)&&a.scalarVersion.loopOwners.length)?[i]:[]));
   const unavailableAddresses=new Set<number>();
   if(value.unavailableAddresses!==undefined){
     if(!Array.isArray(value.unavailableAddresses)||!value.unavailableAddresses.length||value.unavailableAddresses.length>1000)return undefined;

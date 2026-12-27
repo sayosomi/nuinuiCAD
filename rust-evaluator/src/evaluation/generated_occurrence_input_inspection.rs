@@ -16,7 +16,7 @@ use super::scalars::{
     ValidatedBindingVersionKind, ValidatedBindingVersions,
 };
 use super::types::{
-    element_id, EvaluationState, ForGroupGeneratedOccurrenceStep, GeometryInputTarget,
+    element_id, element_type, EvaluationState, ForGroupGeneratedOccurrenceStep, GeometryInputTarget,
 };
 
 const MAX_BYTES: usize = 1_048_576;
@@ -34,6 +34,8 @@ struct Address {
     scalar_version: Option<ScalarVersionAddress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     numeric_parameter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carry_version: Option<CarryVersionAddress>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -52,6 +54,35 @@ struct LocalScalarLoopOwner {
     template_for_group_id: String,
     scope_id: String,
     iteration_binding_id: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    generic: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum CarryPhase {
+    Seed,
+    Next,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CarryFrameOwner {
+    owner_statement_id: String,
+    template_for_group_id: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CarryVersionAddress {
+    owner_statement_id: String,
+    owner_template_id: String,
+    binding_id: String,
+    next_binding_id: String,
+    next_source_order: usize,
+    phase: CarryPhase,
+    owner_chain: Vec<CarryFrameOwner>,
+    loop_owners: Vec<LocalScalarLoopOwner>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -68,6 +99,7 @@ pub(crate) struct GeneratedOccurrenceInputInspection {
     scalar_by_version: HashMap<String, usize>,
     numeric_by_parameter: HashMap<(String, String), usize>,
     local_by_scope: HashMap<String, Vec<usize>>,
+    carry_by_phase: HashMap<(String, String, CarryPhase), usize>,
     scalar_capture: Rc<RefCell<ScalarCapture>>,
 }
 #[derive(Default)]
@@ -87,7 +119,8 @@ pub(crate) struct ScalarOccurrenceScope(
     Option<(usize, usize, Option<String>)>,
 );
 pub(crate) struct ScopedOccurrenceCapture {
-    scope: ScalarOccurrenceScope,
+    scope: Option<ScalarOccurrenceScope>,
+    capture: Rc<RefCell<ScalarCapture>>,
     key: Option<(usize, String)>,
     committed: bool,
 }
@@ -95,12 +128,15 @@ impl ScopedOccurrenceCapture {
     pub(crate) fn commit(&mut self) {
         self.committed = true;
     }
+    pub(crate) fn detach_scope(&mut self) {
+        self.scope.take();
+    }
 }
 impl Drop for ScopedOccurrenceCapture {
     fn drop(&mut self) {
         if !self.committed {
             if let Some(key) = self.key.as_ref() {
-                self.scope.0.borrow_mut().scoped_selected.remove(key);
+                self.capture.borrow_mut().scoped_selected.remove(key);
             }
         }
     }
@@ -271,6 +307,7 @@ impl GeneratedOccurrenceInputInspection {
         let mut scalar_by_version = HashMap::new();
         let mut numeric_by_parameter = HashMap::new();
         let mut local_by_scope: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut carry_by_phase = HashMap::new();
         let mut versions = HashMap::new();
         if selector
             .addresses
@@ -319,6 +356,117 @@ impl GeneratedOccurrenceInputInspection {
             {
                 return None;
             }
+            if let Some(carry) = address.carry_version.as_ref() {
+                if address.scalar_version.is_some()
+                    || address.numeric_parameter.is_some()
+                    || address.target_member_index != 0
+                    || carry.loop_owners.len() > 256
+                    || carry.owner_chain.len() != carry.loop_owners.len()
+                {
+                    return None;
+                }
+                let program = binding_versions?;
+                let owner = program
+                    .for_group_owners_by_element_id
+                    .get(&carry.owner_template_id)?;
+                if owner.owner_statement_id != carry.owner_statement_id
+                    || !element_ids.contains(&carry.owner_template_id)
+                {
+                    return None;
+                }
+                let plan = program
+                    .immutable_for_groups
+                    .get(&carry.owner_statement_id)?;
+                let mut matches = plan.carries.iter().filter(|entry| {
+                    entry.binding_id == carry.binding_id
+                        && entry.next_binding_id == carry.next_binding_id
+                        && entry.next_source_order == carry.next_source_order
+                });
+                let entry = matches.next()?;
+                if matches.next().is_some()
+                    || address.consumer_template_id
+                        != match carry.phase {
+                            CarryPhase::Seed => carry.binding_id.as_str(),
+                            CarryPhase::Next => carry.next_binding_id.as_str(),
+                        }
+                {
+                    return None;
+                }
+                let mut seen = HashSet::new();
+                for (source, frame) in carry.owner_chain.iter().zip(&carry.loop_owners) {
+                    let actual = program
+                        .for_group_owners_by_element_id
+                        .get(&frame.template_for_group_id);
+                    if !seen.insert(&frame.template_for_group_id)
+                        || !element_ids.contains(&frame.template_for_group_id)
+                        || source.owner_statement_id != frame.owner_statement_id
+                        || source.template_for_group_id != frame.template_for_group_id
+                    {
+                        return None;
+                    }
+                    if frame.generic {
+                        if actual.is_some()
+                            || frame.owner_statement_id != frame.template_for_group_id
+                            || frame.scope_id != format!("for:{}", frame.owner_statement_id)
+                            || frame.iteration_binding_id
+                                != format!("binding:iteration:{}", frame.owner_statement_id)
+                            || !elements.iter().any(|element| {
+                                element_id(element).as_deref()
+                                    == Some(frame.template_for_group_id.as_str())
+                                    && element_type(element) == Some("forGroup")
+                            })
+                        {
+                            return None;
+                        }
+                    } else {
+                        let actual = actual?;
+                        if actual.owner_statement_id != frame.owner_statement_id
+                            || actual.scope_id != frame.scope_id
+                            || actual.iteration_binding_id != frame.iteration_binding_id
+                        {
+                            return None;
+                        }
+                    }
+                }
+                match carry.phase {
+                    CarryPhase::Next
+                        if carry.loop_owners.last()?.owner_statement_id
+                            != carry.owner_statement_id =>
+                    {
+                        return None
+                    }
+                    CarryPhase::Seed
+                        if carry
+                            .loop_owners
+                            .iter()
+                            .any(|frame| frame.owner_statement_id == carry.owner_statement_id) =>
+                    {
+                        return None
+                    }
+                    _ => {}
+                }
+                selected_index(
+                    match carry.phase {
+                        CarryPhase::Seed => &entry.initializer,
+                        CarryPhase::Next => &entry.next_expression,
+                    },
+                    address,
+                )?;
+                if carry_by_phase
+                    .insert(
+                        (
+                            carry.owner_statement_id.clone(),
+                            carry.binding_id.clone(),
+                            carry.phase,
+                        ),
+                        ordinal,
+                    )
+                    .is_some()
+                {
+                    return None;
+                }
+                continue;
+            }
             if let Some(parameter) = address.numeric_parameter.as_ref() {
                 if address.scalar_version.is_some()
                     || address.target_member_index != 0
@@ -365,7 +513,8 @@ impl GeneratedOccurrenceInputInspection {
                         let actual = binding_versions?
                             .for_group_owners_by_element_id
                             .get(&owner.template_for_group_id)?;
-                        if !element_ids.contains(&owner.template_for_group_id)
+                        if owner.generic
+                            || !element_ids.contains(&owner.template_for_group_id)
                             || authored.get("ownerStatementId")?.as_str()?
                                 != owner.owner_statement_id
                             || authored.get("scopeId")?.as_str()? != owner.scope_id
@@ -424,6 +573,7 @@ impl GeneratedOccurrenceInputInspection {
             scalar_by_version,
             numeric_by_parameter,
             local_by_scope,
+            carry_by_phase,
             scalar_capture: Rc::new(RefCell::new(ScalarCapture::default())),
         })
     }
@@ -431,7 +581,10 @@ impl GeneratedOccurrenceInputInspection {
         &self,
         version: &ValidatedBindingVersion,
     ) -> Option<ScalarOccurrenceScope> {
-        if self.scalar_by_version.is_empty() && self.numeric_by_parameter.is_empty() {
+        if self.scalar_by_version.is_empty()
+            && self.numeric_by_parameter.is_empty()
+            && self.carry_by_phase.is_empty()
+        {
             return None;
         }
         let selected = self
@@ -458,8 +611,12 @@ impl GeneratedOccurrenceInputInspection {
         address: &Address,
         frames: &[(&str, &str, usize)],
     ) -> Option<(String, Vec<ForGroupGeneratedOccurrenceStep>)> {
-        let owners = address.scalar_version.as_ref()?.loop_owners.as_ref()?;
-        if owners.is_empty() || owners.len() != frames.len() {
+        let owners = if let Some(carry) = address.carry_version.as_ref() {
+            &carry.loop_owners
+        } else {
+            address.scalar_version.as_ref()?.loop_owners.as_ref()?
+        };
+        if owners.is_empty() && address.carry_version.is_none() || owners.len() != frames.len() {
             return None;
         }
         let mut path = Vec::new();
@@ -483,32 +640,43 @@ impl GeneratedOccurrenceInputInspection {
         let Some(addresses) = self.local_by_scope.get(*scope) else {
             return;
         };
+        for ordinal in addresses {
+            self.register_frame(*ordinal, frames);
+        }
+    }
+    fn register_frame(&self, ordinal: usize, frames: &[(&str, &str, usize)]) -> Option<String> {
+        let (id, path) = Self::local_path(&self.selector.addresses[ordinal], frames)?;
+        self.register_context(ordinal, id, path)
+    }
+    fn register_context(
+        &self,
+        ordinal: usize,
+        id: String,
+        path: Vec<ForGroupGeneratedOccurrenceStep>,
+    ) -> Option<String> {
         let mut capture = self.scalar_capture.borrow_mut();
         if capture.overflow {
-            return;
+            return None;
         }
-        for ordinal in addresses {
-            if let Some((id, path)) = Self::local_path(&self.selector.addresses[*ordinal], frames) {
-                capture.work = capture.work.saturating_add(1 + path.len());
-                let Some(bytes) = bounded_json_bytes(
-                    &json!({"addressIndex":ordinal,"runtimeConsumerId":id,"consumerOccurrencePath":path}),
-                    MAX_BYTES.saturating_sub(capture.local_bytes),
-                ) else {
-                    capture.overflow = true;
-                    return;
-                };
-                capture.local_bytes = capture.local_bytes.saturating_add(bytes + 1);
-                if !capture.local_keys.insert((*ordinal, id.clone())) || capture.work > MAX_WORK {
-                    capture.overflow = true;
-                    return;
-                }
-                capture
-                    .local_roster
-                    .entry(*ordinal)
-                    .or_default()
-                    .push((id, path));
-            }
+        capture.work = capture.work.saturating_add(1 + path.len());
+        let Some(bytes) = bounded_json_bytes(
+            &json!({"addressIndex":ordinal,"runtimeConsumerId":id,"consumerOccurrencePath":path}),
+            MAX_BYTES.saturating_sub(capture.local_bytes),
+        ) else {
+            capture.overflow = true;
+            return None;
+        };
+        capture.local_bytes = capture.local_bytes.saturating_add(bytes + 1);
+        if !capture.local_keys.insert((ordinal, id.clone())) || capture.work > MAX_WORK {
+            capture.overflow = true;
+            return None;
         }
+        capture
+            .local_roster
+            .entry(ordinal)
+            .or_default()
+            .push((id.clone(), path));
+        Some(id)
     }
     fn scoped_capture(
         &self,
@@ -536,7 +704,8 @@ impl GeneratedOccurrenceInputInspection {
         });
         let prior = std::mem::replace(&mut capture.active, active);
         Some(ScopedOccurrenceCapture {
-            scope: ScalarOccurrenceScope(self.scalar_capture.clone(), prior),
+            scope: Some(ScalarOccurrenceScope(self.scalar_capture.clone(), prior)),
+            capture: self.scalar_capture.clone(),
             key,
             committed: false,
         })
@@ -585,6 +754,57 @@ impl GeneratedOccurrenceInputInspection {
                     selected_index(expression, &self.selector.addresses[*ordinal])?,
                     consumer.to_owned(),
                 ))
+            });
+        self.scoped_capture(selected)
+    }
+    pub(crate) fn carry_scope(
+        &self,
+        owner: &str,
+        binding: &str,
+        phase: CarryPhase,
+        expression: &Node,
+        frames: &[(&str, &str, usize)],
+        actual_path: &[ForGroupGeneratedOccurrenceStep],
+    ) -> Option<ScopedOccurrenceCapture> {
+        if self.carry_by_phase.is_empty() {
+            return None;
+        }
+        let selected = self
+            .carry_by_phase
+            .get(&(owner.to_owned(), binding.to_owned(), phase))
+            .and_then(|ordinal| {
+                let address = &self.selector.addresses[*ordinal];
+                let owners = &address.carry_version.as_ref()?.loop_owners;
+                if owners.len() != actual_path.len()
+                    || frames.len() > owners.len()
+                    || !owners.iter().zip(actual_path).all(|(owner, step)| {
+                        owner.template_for_group_id == step.template_for_group_id
+                    })
+                {
+                    return None;
+                }
+                let prefix = owners.len() - frames.len();
+                if !owners[prefix..]
+                    .iter()
+                    .zip(&actual_path[prefix..])
+                    .zip(frames)
+                    .all(|((owner, step), (scope, binder, index))| {
+                        !owner.generic
+                            && owner.scope_id == *scope
+                            && owner.iteration_binding_id == *binder
+                            && step.iteration_index == *index
+                    })
+                {
+                    return None;
+                }
+                let indices: Vec<_> = actual_path
+                    .iter()
+                    .map(|step| step.iteration_index)
+                    .collect();
+                let id = serde_json::to_string(&(address.consumer_template_id.as_str(), indices))
+                    .ok()?;
+                let consumer = self.register_context(*ordinal, id, actual_path.to_vec())?;
+                Some((*ordinal, selected_index(expression, address)?, consumer))
             });
         self.scoped_capture(selected)
     }
@@ -737,11 +957,12 @@ impl GeneratedOccurrenceInputInspection {
                 if rows.len() >= MAX_WORK {
                     return false;
                 }
-                let local = address
-                    .scalar_version
-                    .as_ref()
-                    .and_then(|v| v.loop_owners.as_ref())
-                    .is_some_and(|owners| !owners.is_empty());
+                let local = address.carry_version.is_some()
+                    || address
+                        .scalar_version
+                        .as_ref()
+                        .and_then(|v| v.loop_owners.as_ref())
+                        .is_some_and(|owners| !owners.is_empty());
                 let target = if address.scalar_version.is_some() && !local {
                     scalar.selected.get(&ordinal).and_then(|id| id.as_ref())
                 } else if address.numeric_parameter.is_some() || local {
@@ -793,11 +1014,12 @@ impl GeneratedOccurrenceInputInspection {
                 rows.push(value);
                 true
             };
-            if address
-                .scalar_version
-                .as_ref()
-                .and_then(|v| v.loop_owners.as_ref())
-                .is_some_and(|owners| !owners.is_empty())
+            if address.carry_version.is_some()
+                || address
+                    .scalar_version
+                    .as_ref()
+                    .and_then(|v| v.loop_owners.as_ref())
+                    .is_some_and(|owners| !owners.is_empty())
             {
                 if let Some(frames) = scalar.local_roster.get(&ordinal) {
                     for (consumer, path) in frames {

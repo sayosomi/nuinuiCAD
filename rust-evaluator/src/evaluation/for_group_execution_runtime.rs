@@ -357,6 +357,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.branch_selections,
             loop_id.as_deref().map(|id| (id, &owned_template_ids)),
             ancestor_element_id_map,
+            ancestor_occurrence_path,
             sparse
                 .and_then(|demand| {
                     demand.frame_demands(loop_id.as_deref().unwrap_or(&template_for_group_id))

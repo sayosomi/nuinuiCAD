@@ -1811,7 +1811,7 @@ const compileDslDocumentCore = (
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if ((statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
-          statement.kind === "moduleExportBlock") && !stableStatementIdByIndex.has(statementIndex)) {
+          statement.kind === "moduleExportBlock" || statement.kind === "next") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if (statement.kind === "transformation" && !stableStatementIdByIndex.has(statementIndex)) {
