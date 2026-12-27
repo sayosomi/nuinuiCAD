@@ -833,3 +833,61 @@ it.each(["I","Indices[0]"] as const)("#2056 an inactive nested provider does not
       .toMatchObject({status:"resolved",degradations:[{kind:"partial-targets",omittedCount:1}]});
   }finally{native.dispose();}
 });
+
+it.each([
+  {mode:"direct",index:"I",expected:[[0,0],[1,1],[2,2]]},
+  {mode:"property",index:"Guide#x",expected:[[0,0],[1,1],[2,2]]},
+  {mode:"builtin",index:"distance(Base,Guide)-1",expected:[[0,0],[1,1],[2,2]]},
+  {mode:"nestedIndex",index:"L[I]#length-10",expected:[[0,0],[1,1],[2,2]]},
+  {mode:"invalid",index:"I+1",expected:[[0,1],[1,2],null]},
+  {mode:"nestedProvider",index:"I",expected:[[0,0],[1,1],[2,2]]},
+  {mode:"nestedCaller",index:"I",expected:[[0,0,0],[0,1,1],[1,0,1],[1,1,2]]},
+] as const)("#2056 standalone export from generated Module provider $mode",async({mode,index:operand,expected})=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor}=await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  const source=["nui 1","module M(I:number,N:number){","point Base=coordinate(x:-1,y:0)","point Guide=coordinate(x:I,y:0)",
+    "for n in range(min:0,max:2,step:1){","line L=segment(start:(N+n*10,0),end:(N+n*10,10+n))","}",
+    `export { Dynamic:L[${operand}] }`,"}",
+    ...(mode==="nestedProvider"?["module Outer(I:number){","instance Inner=M(I:I,N:I*100)","}","for k in range(min:0,max:2,step:1){","instance A=Outer(I:k)","}"]:
+      mode==="nestedCaller"?["for k in range(min:0,max:1,step:1){","for j in range(min:0,max:1,step:1){",
+        "instance A=M(I:k+j,N:k*1000+j*100)","}","}"]:
+      ["for k in range(min:0,max:2,step:1){","instance A=M(I:k,N:k*100)","}"])].join("\n");
+  const id=documentIdFromHost("file:///native/generated-provider.nui"),snapshot={normalizedSource:source,sourceRevision:9};
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,...snapshot},stagedAuthoredEndpoint:true,
+    declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled source");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("Dynamic:L[")+8});
+  const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
+  expect(proof?.addresses).toHaveLength(1);
+  if(!proof)throw Error("No export proof");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("No native query");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:raw,...same}=actual;
+    const norm=(payload:typeof ordinary)=>({...payload,computedScalarBindings:[...payload.computedScalarBindings??[]].sort((a,b)=>a.bindingId.localeCompare(b.bindingId))});
+    expect(norm(same)).toEqual(norm(ordinary));
+    expect(actual.errors).toEqual([]);
+    const receipt=parseGeneratedOccurrenceInputInspectionResult(raw);
+    expect(receipt?.status).toBe(mode==="invalid"?"partial":"complete");
+    expect(receipt?.rows.map(row=>row.status==="resolved"?row.targetOccurrencePath.map(p=>p.iterationIndex):null)).toEqual(expected);
+    const evaluation=evaluationPayloadToResult(ordinary);
+    const index=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame:{}});
+    const eligibility=new Map([...index].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    if(!receipt)throw Error("No native receipt");
+    const resolve=(candidate:typeof receipt)=>resolveGeneratedOccurrenceReveal({receipt:{proof,native:candidate},input:prepared.input,evaluation,index,eligibility}).result;
+    expect(resolve(receipt)).toMatchObject({status:"resolved"});
+    const resolved=receipt.rows.filter(row=>row.status==="resolved");
+    if(resolved.length>=2){
+      const first=resolved[0]!,second=resolved[1]!;
+      expect(resolve({...receipt,rows:receipt.rows.map(row=>row===first?{...first,generatedElementId:second.generatedElementId,targetOccurrencePath:second.targetOccurrencePath}:row)}))
+        .toMatchObject({status:"failed"});
+    }
+  }finally{native.dispose();}
+});

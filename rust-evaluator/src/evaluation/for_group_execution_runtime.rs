@@ -394,6 +394,22 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                             }
                         }
                     }
+                    if let Some(request) = state
+                        .generated_occurrence_input_inspection
+                        .as_ref()
+                        .filter(|request| {
+                            request.has_public_exports()
+                                && expanded_iteration == Some(context.iteration_index)
+                        })
+                    {
+                        let _no_new_demand = resolver.suspend_geometry_demand_for_selected_read();
+                        let loop_resolver = resolver.for_group_binding_resolver(environment);
+                        request.capture_public_exports_for_frame(
+                            state,
+                            &loop_resolver,
+                            &current_occurrence_path,
+                        );
+                    }
                     // Snapshot resolved authored input slots before leaving this frame.
                     // The frame identity is the generated loop instance plus its ordinal.
                     if let Some(loop_id) =

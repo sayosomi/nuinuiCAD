@@ -232,7 +232,8 @@ export const resolveGeneratedOccurrenceReveal = ({
     if(item.status==="unavailable"){omitted++;continue;}
     const target=byId.get(item.generatedElementId);
     const consumerReady=address.publicExport
-      ? evaluation.instanceBaseGeometry?.get(item.runtimeConsumerId)?.some(geometry=>geometry.elementId===item.generatedElementId)
+      ? evaluation.instanceBaseGeometry?.get(address.consumerTemplateId)?.some(geometry=>geometry.elementId===item.generatedElementId)&&
+        !!target&&target.occurrencePath.length>=path.length&&path.every((step,i)=>equalFinite(step,target.occurrencePath[i]))
       : localAddressIndexes.has(item.addressIndex)?true:address.scalarVersion
       ? evaluation.computedScalarBindingVersions?.get(item.runtimeConsumerId)?.status==="executed"
       : evaluation.computedGeometry.has(item.runtimeConsumerId);

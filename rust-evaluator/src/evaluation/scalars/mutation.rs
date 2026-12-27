@@ -114,6 +114,11 @@ pub(crate) struct GeometryValueReleaseContext<'a> {
 }
 
 impl<'a> ScalarMutationResolver<'a> {
+    pub(crate) fn suspend_geometry_demand_for_selected_read(
+        &self,
+    ) -> super::geometry_builtin_runtime::SelectedGeometryDemandGuard<'_> {
+        self.geometry_requests.suspend_for_selected_read()
+    }
     pub(crate) fn new(program: &'a ValidatedBindingVersions) -> Self {
         Self {
             program,

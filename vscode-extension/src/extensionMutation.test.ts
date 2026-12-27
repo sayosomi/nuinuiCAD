@@ -10429,6 +10429,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "nui 1",
     ...(external?['import "./lib.nui" as lib']:[]),
     ...(localModule?body:[]),
+    ...(localModule?["module GeneratedProvider(I:number,N:number){","for j in range(min:0,max:2,step:1){",
+      "line Member=segment(start:(N+j*10,0),end:(N+j*10,10))","}",
+      "export { Generated:Member[I] }","}",
+      "for z in range(min:0,max:2,step:1){","instance G=GeneratedProvider(I:z,N:7000+z*100)","}"]:[]),
     ...(scenario==="local-with-saved"?["instance Foreign=lib::Neighbor()"]:[]),
     "line Normal=segment(start:(0,0),end:(80,0))",
     "for i in range(min:0,max:1,step:1) {",
@@ -10620,7 +10624,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       expect((await probe("Dynamic:L[I]",8,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
       expect((await probe("Fixed:L[1+1]",6,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
       expect((await probe("Unused:L[0]",7,[100,200].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
-      expect(selectedQueries()).toBe(5);
+      expect((await probe("Generated:Member[I]",12,[7000,7110,7220].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect(selectedQueries()).toBe(6);
     }
     if(scenario!=="nested-root"){
       expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});

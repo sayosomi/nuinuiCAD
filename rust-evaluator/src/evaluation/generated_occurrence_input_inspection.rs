@@ -19,7 +19,7 @@ use super::scalars::{
     ValidatedBindingVersions,
 };
 use super::types::{
-    element_id, element_type, EvaluationState, ForGroupGeneratedOccurrenceStep,
+    element_id, element_type, parent_group_id, EvaluationState, ForGroupGeneratedOccurrenceStep,
     GeometryInputTarget, ModuleMaterializationInput,
 };
 
@@ -113,12 +113,20 @@ pub(crate) struct GeneratedOccurrenceInputInspection {
     local_by_scope: HashMap<String, Vec<usize>>,
     carry_by_phase: HashMap<(String, String, CarryPhase), usize>,
     public_export_targets: HashMap<usize, GeometryInputTarget>,
+    public_exports_by_frame_owner: HashMap<String, Vec<usize>>,
     public_export_bindings: HashMap<usize, HashSet<String>>,
     selected_static_bindings: HashSet<String>,
     static_binding_receipts: RefCell<HashMap<String, Option<ScalarEvaluation>>>,
     static_binding_bytes: Cell<usize>,
     static_binding_overflow: Cell<bool>,
+    public_frame_receipts: RefCell<HashMap<(usize, String), PublicFrameReceipt>>,
+    public_frame_work: Cell<usize>,
+    public_frame_overflow: Cell<bool>,
     scalar_capture: Rc<RefCell<ScalarCapture>>,
+}
+struct PublicFrameReceipt {
+    path: Vec<ForGroupGeneratedOccurrenceStep>,
+    generated_id: Option<String>,
 }
 #[derive(Default)]
 struct ScalarCapture {
@@ -328,6 +336,11 @@ impl GeneratedOccurrenceInputInspection {
         let mut local_by_scope: HashMap<String, Vec<usize>> = HashMap::new();
         let mut carry_by_phase = HashMap::new();
         let mut public_export_targets = HashMap::new();
+        let mut public_exports_by_frame_owner = HashMap::<String, Vec<usize>>::new();
+        let element_index = elements
+            .iter()
+            .filter_map(|element| Some((element_id(element)?, element)))
+            .collect::<HashMap<_, _>>();
         let mut public_export_keys = HashSet::new();
         let mut public_export_bindings = HashMap::new();
         let mut selected_static_bindings = HashSet::new();
@@ -404,6 +417,24 @@ impl GeneratedOccurrenceInputInspection {
                     if template_element_id==&address.target_template_id&&raw.source_order.is_finite()&&raw.source_order>*target_source_order)
                 {
                     return None;
+                }
+                // The provider's nearest enclosing authored forGroup (not
+                // its internal loops) owns the selected frame query.
+                let mut current = *element_index.get(&address.consumer_template_id)?;
+                let mut seen = HashSet::new();
+                while let Some(parent) = parent_group_id(current) {
+                    public_export_work = public_export_work.saturating_add(1);
+                    if public_export_work > MAX_WORK || !seen.insert(parent.clone()) {
+                        return None;
+                    }
+                    current = *element_index.get(&parent)?;
+                    if element_type(current) == Some("forGroup") {
+                        public_exports_by_frame_owner
+                            .entry(parent)
+                            .or_default()
+                            .push(ordinal);
+                        break;
+                    }
                 }
                 let materialization = materialization?;
                 public_export_work = public_export_work
@@ -700,11 +731,15 @@ impl GeneratedOccurrenceInputInspection {
             local_by_scope,
             carry_by_phase,
             public_export_targets,
+            public_exports_by_frame_owner,
             public_export_bindings,
             selected_static_bindings,
             static_binding_receipts: RefCell::new(HashMap::new()),
             static_binding_bytes: Cell::new(0),
             static_binding_overflow: Cell::new(false),
+            public_frame_receipts: RefCell::new(HashMap::new()),
+            public_frame_work: Cell::new(0),
+            public_frame_overflow: Cell::new(false),
             scalar_capture: Rc::new(RefCell::new(ScalarCapture::default())),
         })
     }
@@ -814,6 +849,19 @@ impl GeneratedOccurrenceInputInspection {
     /// replay can retain. Keep the cumulative bounds and never clear a real
     /// duplicate/overflow verdict; only reopen the exact retired roster.
     pub(crate) fn retire_loop_attempt(&self, owner: &str) {
+        // Only the explicit scheduler retirement can reopen a captured
+        // generated provider occurrence; a duplicate within one live
+        // attempt remains ambiguous. Cumulative budgets are never reset.
+        if !self.public_frame_overflow.get() {
+            self.public_frame_receipts
+                .borrow_mut()
+                .retain(|_, receipt| {
+                    receipt
+                        .path
+                        .first()
+                        .map_or(true, |step| step.template_for_group_id != owner)
+                });
+        }
         let mut capture = self.scalar_capture.borrow_mut();
         if capture.overflow {
             return;
@@ -849,6 +897,107 @@ impl GeneratedOccurrenceInputInspection {
                     capture.scoped_seen.remove(&key);
                 }
             }
+        }
+    }
+
+    fn same_occurrence_path(
+        a: &[ForGroupGeneratedOccurrenceStep],
+        b: &[ForGroupGeneratedOccurrenceStep],
+    ) -> bool {
+        a.len() == b.len()
+            && a.iter().zip(b.iter()).all(|(a, b)| {
+                a.template_for_group_id == b.template_for_group_id
+                    && a.iteration_index == b.iteration_index
+            })
+    }
+
+    /// Observe a generated provider at the ordinary frame exit, while its
+    /// exact binding/geometry resolver is still alive. Its own internal
+    /// child loops have completed; only the provider's owning frame may
+    /// publish this receipt.
+    pub(crate) fn has_public_exports(&self) -> bool {
+        !self.public_exports_by_frame_owner.is_empty()
+    }
+    pub(crate) fn capture_public_exports_for_frame(
+        &self,
+        state: &EvaluationState,
+        resolver: &dyn ScalarDocumentBindingResolver,
+        path: &[ForGroupGeneratedOccurrenceStep],
+    ) {
+        if self.public_frame_overflow.get() {
+            return;
+        }
+        let Some(ordinals) = path.last().and_then(|step| {
+            self.public_exports_by_frame_owner
+                .get(&step.template_for_group_id)
+        }) else {
+            return;
+        };
+        let _read_only = state.actual_reads.suspend();
+        for ordinal in ordinals {
+            let Some(target) = self.public_export_targets.get(ordinal) else {
+                continue;
+            };
+            let address = &self.selector.addresses[*ordinal];
+            let work = self
+                .public_frame_work
+                .get()
+                .saturating_add(state.for_group_generated_rows.len().saturating_mul(2))
+                .saturating_add(path.len() + 1);
+            self.public_frame_work.set(work);
+            if work > MAX_WORK {
+                self.public_frame_overflow.set(true);
+                self.public_frame_receipts.borrow_mut().clear();
+                return;
+            }
+            let Some(runtime) = resolver.current_geometry_element_id(&address.consumer_template_id)
+            else {
+                continue;
+            };
+            let mut providers = state.for_group_generated_rows.iter().filter(|row| {
+                row.template_element_id == address.consumer_template_id
+                    && row.generated_element_id == runtime
+                    && row.element_type == "moduleInstance"
+            });
+            let Some(provider) = providers.next() else {
+                continue;
+            };
+            if providers.next().is_some()
+                || !Self::same_occurrence_path(&provider.occurrence_path, path)
+            {
+                continue;
+            }
+            let GeometryInputTarget::ForGroupOccurrence {
+                template_element_id,
+                index,
+                target_source_order,
+                stage_path,
+                ..
+            } = target
+            else {
+                continue;
+            };
+            let Some(export) = address.public_export.as_ref() else {
+                continue;
+            };
+            let resolved = super::scalar_expression_runtime::for_group_occurrence_element_id(
+                state,
+                resolver,
+                template_element_id,
+                index.as_deref(),
+                *target_source_order,
+                Some(export.source_order),
+                stage_path.as_deref(),
+            )
+            .ok();
+            let mut receipts = self.public_frame_receipts.borrow_mut();
+            receipts
+                .entry((*ordinal, runtime))
+                .and_modify(|old| old.generated_id = None)
+                .or_insert_with(|| PublicFrameReceipt {
+                    path: path.to_vec(),
+                    generated_id: resolved,
+                });
         }
     }
 
@@ -1114,6 +1263,7 @@ impl GeneratedOccurrenceInputInspection {
         if self.overflow
             || scalar.overflow
             || self.static_binding_overflow.get()
+            || self.public_frame_overflow.get()
             || state
                 .for_group_generated_rows
                 .len()
@@ -1157,7 +1307,8 @@ impl GeneratedOccurrenceInputInspection {
             .len()
             .saturating_add(self.work)
             .saturating_add(scalar.work)
-            .saturating_add(scalar.scoped_seen.len());
+            .saturating_add(scalar.scoped_seen.len())
+            .saturating_add(self.public_frame_work.get());
         let executed_versions: HashSet<&str> = if self.scalar_by_version.is_empty() {
             HashSet::new()
         } else {
@@ -1195,6 +1346,9 @@ impl GeneratedOccurrenceInputInspection {
             .iter()
             .filter_map(|(ordinal, target)| {
                 let address = &self.selector.addresses[*ordinal];
+                if contexts.contains_key(address.consumer_template_id.as_str()) {
+                    return None;
+                }
                 let GeometryInputTarget::ForGroupOccurrence {
                     template_element_id,
                     index,
@@ -1237,6 +1391,7 @@ impl GeneratedOccurrenceInputInspection {
             })
             .collect::<HashMap<_, _>>();
         let scalar = self.scalar_capture.borrow();
+        let public_frames = self.public_frame_receipts.borrow();
         for (ordinal, address) in self.selector.addresses.iter().enumerate() {
             let public_target = public_targets.get(&ordinal);
             let mut publish = |consumer: &str, path: Value| {
@@ -1250,7 +1405,13 @@ impl GeneratedOccurrenceInputInspection {
                         .and_then(|v| v.loop_owners.as_ref())
                         .is_some_and(|owners| !owners.is_empty());
                 let target = if address.public_export.is_some() {
-                    public_target
+                    if consumer == address.consumer_template_id {
+                        public_target
+                    } else {
+                        public_frames
+                            .get(&(ordinal, consumer.to_owned()))
+                            .and_then(|receipt| receipt.generated_id.as_ref())
+                    }
                 } else if address.scalar_version.is_some() && !local {
                     scalar.selected.get(&ordinal).and_then(|id| id.as_ref())
                 } else if address.numeric_parameter.is_some() || local {
@@ -1271,9 +1432,35 @@ impl GeneratedOccurrenceInputInspection {
                                 .computed_geometry
                                 .contains_key(&row.generated_element_id)
                     });
-                let row = target_row.filter(|_| {
+                let row = target_row.filter(|row| {
                     if address.public_export.is_some() {
-                        state.instance_base_geometry.contains_key(consumer)
+                        let in_snapshot = state
+                            .instance_base_geometry
+                            .get(&address.consumer_template_id)
+                            .is_some_and(|snapshot| {
+                                snapshot.iter().any(|shape| {
+                                    shape.get("elementId").and_then(Value::as_str)
+                                        == Some(row.generated_element_id.as_str())
+                                })
+                            });
+                        let in_frame = if consumer == address.consumer_template_id {
+                            true
+                        } else {
+                            generated.get(consumer).is_some_and(|provider| {
+                                let prefix = &provider.occurrence_path;
+                                public_frames
+                                    .get(&(ordinal, consumer.to_owned()))
+                                    .is_some_and(|receipt| {
+                                        Self::same_occurrence_path(&receipt.path, prefix)
+                                    })
+                                    && row.occurrence_path.len() >= prefix.len()
+                                    && Self::same_occurrence_path(
+                                        &row.occurrence_path[..prefix.len()],
+                                        prefix,
+                                    )
+                            })
+                        };
+                        in_snapshot && in_frame
                     } else if local {
                         scalar.local_keys.contains(&(ordinal, consumer.to_owned()))
                     } else if address.scalar_version.is_some() {
@@ -1323,7 +1510,7 @@ impl GeneratedOccurrenceInputInspection {
                     // execution frame. Keep successful sibling addresses.
                     unavailable_addresses.push(ordinal);
                 }
-            } else if address.scalar_version.is_some() || address.public_export.is_some() {
+            } else if address.scalar_version.is_some() {
                 if !publish(&address.consumer_template_id, json!([])) {
                     return unavailable();
                 }
