@@ -116,7 +116,7 @@ export const scalarCompletionOccurrenceOperandValid=(compiled:CompiledDslDocumen
   const overlays=header?.kind==="moduleDefinition"&&ownerScope?[{bodyScopeId:ownerScope.id,value:header,parameters:header.parameters.map((value,index)=>({index,name:value.name,value}))}]:[];
   const resolve=(name:string):ScalarExpressionType|null=>{
     const lookup=resolveModuleLexicalPath({sourceNamespace:namespace,stableStatementIdByIndex:ids,parameterOverlays:overlays},statementIndex,parseDslReferenceToken(name));
-    if(ownerScope&&!isModuleLookupVisibleWithinBody(namespace,lookup,ownerScope.id))return null;
+    if(lookup.kind==="invalidOverlayTraversal"||ownerScope&&!isModuleLookupVisibleWithinBody(namespace,lookup,ownerScope.id))return null;
     if(lookup.kind==="parameter")return scalarExpressionTypeOfDslValueType(lookup.parameter.value.valueType);
     if(lookup.kind==="iteration")return lookup.valueType?scalarExpressionTypeOfDslValueType(lookup.valueType):{kind:"number"};
     if(lookup.kind==="resolved"&&lookup.declaration.statementIndex<statementIndex&&lookup.declaration.statement.kind==="typedDeclaration")return scalarExpressionTypeOfDslValueType(lookup.declaration.statement.valueType);
