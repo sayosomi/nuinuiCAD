@@ -126,7 +126,7 @@ describe("Issue 1521 frozen authoring conformance matrix", () => {
     signature(f.signature("extra"), "abs", undefined);
     expect(labels(f.completion("abs"))).toContain("width");
     expect(labels(f.completion("abs"))).not.toContain("flag");
-    rangeAt(f.completion("abs"), f.positions.abs!);
+    rangeAt(f.completion("abs"), f.positions.abs!, f.positions.abs! + "width".length);
     expect(errors(f.semantic.compiled).length).toBeGreaterThan(0);
   });
   it("B2 named-only reordered arguments and colon whitespace", () => {
@@ -136,7 +136,7 @@ describe("Issue 1521 frozen authoring conformance matrix", () => {
     signature(f.signature("spread"), "spreadAngle", 1);
     signature(f.signature("length"), "spreadAngle", 0);
     expect(labels(f.completion("length"))).toContain("width");
-    rangeAt(f.completion("length"), f.positions.length!);
+    rangeAt(f.completion("length"), f.positions.length!, f.positions.length! + "width".length);
     for (const expression of ['spreadAngle(length: 10)', 'spreadAngle(length: 10, length: 10)', 'spreadAngle(10, 10)', 'abs(arg1: 1)']) {
       expect(errors(compile(`nui 1\nconst bad: number = ${expression}`)).length).toBeGreaterThan(0);
     }
@@ -213,7 +213,7 @@ describe("Issue 1521 frozen authoring conformance matrix", () => {
     const candidate = f.completion("round")!.candidates.find((c) => c.label === "width")!;
     expect(candidate.identity).toBe("module-parameter:width");
     expect(candidate.kind).toBe("binding");
-    rangeAt(f.completion("round"), f.positions.round! - 1, f.positions.round!);
+    rangeAt(f.completion("round"), f.positions.round! - 1, f.positions.round! + "idth".length);
     expect(errors(compile(f.source.replace("round(width", "round(forbidden"))).length).toBeGreaterThan(0);
   });
   it("M1 local typed parameters and literal insertion compile and evaluate", async () => {
@@ -240,7 +240,7 @@ describe("Issue 1521 frozen authoring conformance matrix", () => {
     expect(f.signature("inner")?.signatures[0]?.identity).not.toBe(f.signature("outer")?.signatures[0]?.identity);
     expect(labels(f.completion("inner"))).toContain("local");
     expect(labels(f.completion("inner"))).not.toContain("outer");
-    rangeAt(f.completion("inner"), f.positions.inner!);
+    rangeAt(f.completion("inner"), f.positions.inner!, f.positions.inner! + "local".length);
   });
   it("M3 direct alias and facade preserve saved Module identity and docs", async () => {
     const library = 'nui 1\n/// @en\n/// library panel\nexport module Panel(width: number, rise: number = 2) {\n  point P = coordinate(x: width, y: rise)\n}\nmodule Private(secret: boolean) {\n}';
@@ -271,7 +271,7 @@ describe("Issue 1521 frozen authoring conformance matrix", () => {
     expect(b.signature("p")?.signatures[0]?.parameters[0]).toMatchObject({ name: "flag", type: "boolean" });
     expect(labels(b.completion("p"))).toContain("flag");
     expect(labels(b.completion("p"))).not.toContain("width");
-    rangeAt(b.completion("p"), b.positions.p!);
+    rangeAt(b.completion("p"), b.positions.p!, b.positions.p! + "flag".length);
     expect(b.library.savedSourceFingerprint).not.toBe(a.library.savedSourceFingerprint);
     expect(queryDslSignatureHelp({ source: b.sourceSnapshot, position: b.positions.p!, semantic: a.semantic })).toBeNull();
     expect(labels(queryDslCompletion({ source: b.sourceSnapshot, position: b.positions.p!, semantic: a.semantic }))).not.toContain("width");
@@ -330,7 +330,7 @@ describe("Issue 1521 frozen authoring conformance matrix", () => {
       valid(currentCompiledSemanticSnapshotFor(session)!.compiled);
       signature(session.signatureHelp(f.positions.p!), name, 0);
       expect(session.signatureHelp(f.positions.p!)?.signatures[0]?.parameters[0]?.name).toBe(parameter);
-      rangeAt(session.completion(f.positions.p!), f.positions.p!);
+      rangeAt(session.completion(f.positions.p!), f.positions.p!, f.positions.p! + (parameter === "flag" ? "true".length : 0));
     }
     expect(revisions[0]).toBeLessThan(revisions[1]!);
     expect(revisions[1]).toBeLessThan(revisions[2]!);
