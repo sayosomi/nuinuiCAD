@@ -7059,6 +7059,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 if let Some(journal) = state.schedule_journal.as_mut() {
                     journal.retire_demand_attempt(&id);
                 }
+                state.generated_read_availability.retire_group(&id);
                 pending_indices.insert(0, index);
                 continue 'elements;
             }

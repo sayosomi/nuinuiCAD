@@ -1267,6 +1267,57 @@ impl ConditionalDependencyGraph {
         }
     }
 
+    pub(crate) fn carry_phase_has_sparse_read(
+        &self,
+        phase: &ModuleCarryPhase,
+        sparse_elements: &HashSet<ElementId>,
+        sparse_bindings: &HashSet<String>,
+        sparse_values: &HashSet<String>,
+        eager_values: &HashSet<&str>,
+    ) -> bool {
+        let mut pending = vec![
+            phase.initializer_endpoint_id.as_str(),
+            phase.next_endpoint_id.as_str(),
+        ];
+        let mut seen = HashSet::new();
+        while let Some(key) = pending.pop() {
+            if !seen.insert(key.to_owned()) {
+                continue;
+            }
+            let Some(index) = self.geometry_prerequisite_index_by_key.get(key) else {
+                continue;
+            };
+            for dependency in &self.geometry_prerequisite_nodes[*index].outgoing {
+                let to = &self.edges[dependency.edge_index].to;
+                let needed = match to.kind.as_str() {
+                    "binding" => sparse_bindings.contains(&to.id),
+                    "element" => sparse_elements.contains(&to.id),
+                    "geometry-stage" | "transformation-recipe" | "style-property" => to
+                        .owner_id
+                        .as_ref()
+                        .is_some_and(|id| sparse_elements.contains(id)),
+                    "geometry-value" => sparse_values.contains(&endpoint_key(to)),
+                    _ => false,
+                };
+                if needed {
+                    return true;
+                }
+                if to.kind == "geometry-value" {
+                    let target_key = endpoint_key(to);
+                    if !eager_values.contains(target_key.as_str()) {
+                        if let Some((stored, _)) = self
+                            .geometry_prerequisite_index_by_key
+                            .get_key_value(&target_key)
+                        {
+                            pending.push(stored.as_str());
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn generated_read_prerequisites(
         &self,
         template_groups: &HashMap<ElementId, ElementId>,
@@ -1370,57 +1421,6 @@ impl ConditionalDependencyGraph {
             });
         }
         result
-    }
-
-    pub(crate) fn carry_phase_has_sparse_read(
-        &self,
-        phase: &ModuleCarryPhase,
-        sparse_elements: &HashSet<ElementId>,
-        sparse_bindings: &HashSet<String>,
-        sparse_values: &HashSet<String>,
-        eager_values: &HashSet<&str>,
-    ) -> bool {
-        let mut pending = vec![
-            phase.initializer_endpoint_id.as_str(),
-            phase.next_endpoint_id.as_str(),
-        ];
-        let mut seen = HashSet::new();
-        while let Some(key) = pending.pop() {
-            if !seen.insert(key.to_owned()) {
-                continue;
-            }
-            let Some(index) = self.geometry_prerequisite_index_by_key.get(key) else {
-                continue;
-            };
-            for dependency in &self.geometry_prerequisite_nodes[*index].outgoing {
-                let to = &self.edges[dependency.edge_index].to;
-                let needed = match to.kind.as_str() {
-                    "binding" => sparse_bindings.contains(&to.id),
-                    "element" => sparse_elements.contains(&to.id),
-                    "geometry-stage" | "transformation-recipe" | "style-property" => to
-                        .owner_id
-                        .as_ref()
-                        .is_some_and(|id| sparse_elements.contains(id)),
-                    "geometry-value" => sparse_values.contains(&endpoint_key(to)),
-                    _ => false,
-                };
-                if needed {
-                    return true;
-                }
-                if to.kind == "geometry-value" {
-                    let target_key = endpoint_key(to);
-                    if !eager_values.contains(target_key.as_str()) {
-                        if let Some((stored, _)) = self
-                            .geometry_prerequisite_index_by_key
-                            .get_key_value(&target_key)
-                        {
-                            pending.push(stored.as_str());
-                        }
-                    }
-                }
-            }
-        }
-        false
     }
 
     pub(crate) fn module_demand(&self) -> Option<&ModuleDemandScope> {
