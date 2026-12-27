@@ -3631,6 +3631,9 @@ export const compileModuleScalarRuntime = ({
   const eventOrderByPathAndStatementIndex = new Map<string, Map<number, number>>();
   const elementOrderById = new Map<ElementId, number>();
   const scopeExitOrderById = new Map<string, number>();
+  // A source-only value after a nested invocation is authored after its
+  // completed body, not merely after the caller's parameter binding event.
+  const instanceCompletionByCallerPath = new Map<string, Map<number, number>>();
   const pushEvent = (event: RuntimeEvent, sourceStatementIndex?: number, runtimePath: readonly string[] = []) => {
     const order = events.length;
     events.push(event);
@@ -3839,6 +3842,10 @@ export const compileModuleScalarRuntime = ({
       scopeExitOrderById.set(moduleScopeIdFor(context.path, sourceScopeId), contextEnd);
     }
     scopeExitOrderById.set(context.scopeId, contextEnd);
+    const callerKey = pathKey(callerPath);
+    const completions = instanceCompletionByCallerPath.get(callerKey) ?? new Map<number, number>();
+    completions.set(context.instance.statementIndex, contextEnd - 1);
+    instanceCompletionByCallerPath.set(callerKey, completions);
   };
 
   const rootRecordMapsByStatement = new Map(moduleSemanticAnalysis.mappedRecordCollectionBodies.map(value =>
@@ -6970,7 +6977,10 @@ export const compileModuleScalarRuntime = ({
           )
         ].filter((order): order is number => order !== undefined)
       : [];
-    const priorEvents = [...priorPathEvents, ...priorParameterEvents];
+    const priorInvocationCompletions = [...(instanceCompletionByCallerPath.get(pathKey(path))?.entries() ?? [])]
+      .filter(([candidate]) => candidate < statementIndex)
+      .map(([, order]) => order);
+    const priorEvents = [...priorPathEvents, ...priorParameterEvents, ...priorInvocationCompletions];
     if (priorEvents.length > 0) return Math.max(...priorEvents) + 0.5;
     const instanceId = instanceElement(moduleMaterialization, path);
     const instancePosition = instanceId ? elementOrderById.get(instanceId) : undefined;
@@ -8986,6 +8996,35 @@ export const compileModuleScalarRuntime = ({
     return lowered.expression;
   };
 
+  // A published occurrence's selector belongs to its provider instance.
+  // Reuse the same typed index lowering as an ordinary geometry input;
+  // retain the geometry value program's source/execution position domain.
+  const geometryValueProgramOccurrenceTarget = (
+    lowered: Extract<NonNullable<ReturnType<ModuleGeometryRuntimeCompilation["resolveBuiltinTarget"]>>, { kind: "forGroupOccurrence" }>,
+    context: InstanceContext | undefined,
+    resolvedStagePath: readonly string[] | undefined,
+    captures: ReadonlyMap<BindingId, BindingId>
+  ): GeometryValueProgramTarget | undefined => {
+    const callerPath = context?.path ?? [];
+    const index = lowered.index
+      ? lowerOccurrenceIndex(lowered.index, lowered.indexPath ?? callerPath, lowered.targetSourceOrder, captures)
+      : undefined;
+    if (lowered.index && !index) return undefined;
+    return {
+      kind: "forGroupOccurrence",
+      templateElementId: lowered.templateElementId,
+      statementId: lowered.templateElementId,
+      statementIndex: lowered.targetSourceOrder,
+      targetSourceOrder: lowered.targetSourceOrder >= 0
+        ? executionPositionForValue(lowered.templateOwnerPath ?? callerPath, lowered.targetSourceOrder)
+        : lowered.targetSourceOrder,
+      index: index?.expression ?? null,
+      geometryType: lowered.geometryType,
+      ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}),
+      ...(resolvedStagePath ? { stagePath: resolvedStagePath } : {})
+    };
+  };
+
   const lowerGeometryValuePoint = (
     reference: import("../dsl/moduleSemanticTypes").ModuleGeometryReferenceSemantic,
     context: InstanceContext | undefined,
@@ -9071,22 +9110,8 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (lowered.kind === "forGroupOccurrence") {
-      return {
-        kind: "target",
-        target: {
-          kind: "forGroupOccurrence",
-          templateElementId: lowered.templateElementId,
-          statementId: lowered.templateElementId,
-          statementIndex: lowered.targetSourceOrder,
-          targetSourceOrder: lowered.targetSourceOrder >= 0
-            ? executionPositionForValue(path, lowered.targetSourceOrder)
-            : lowered.targetSourceOrder,
-          index: lowered.index ? lowerGeometryValueScalar(lowered.index, context, captures) : null,
-          geometryType: lowered.geometryType,
-          ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}),
-          ...(resolvedStagePath ? { stagePath: resolvedStagePath } : {})
-        }
-      };
+      const selected = geometryValueProgramOccurrenceTarget(lowered, context, resolvedStagePath, captures);
+      return selected ? { kind: "target", target: selected } : undefined;
     }
     if (lowered.kind === "geometryCarry") {
       return {
@@ -9178,22 +9203,8 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (lowered.kind === "forGroupOccurrence") {
-      return {
-        kind: "target",
-        target: {
-          kind: "forGroupOccurrence",
-          templateElementId: lowered.templateElementId,
-          statementId: lowered.templateElementId,
-          statementIndex: lowered.targetSourceOrder,
-          targetSourceOrder: lowered.targetSourceOrder >= 0
-            ? executionPositionForValue(path, lowered.targetSourceOrder)
-            : lowered.targetSourceOrder,
-          index: lowered.index ? lowerGeometryValueScalar(lowered.index, context, captures) : null,
-          geometryType: lowered.geometryType,
-          ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}),
-          ...(resolvedStagePath ? { stagePath: resolvedStagePath } : {})
-        }
-      };
+      const selected = geometryValueProgramOccurrenceTarget(lowered, context, resolvedStagePath, captures);
+      return selected ? { kind: "target", target: selected } : undefined;
     }
     if (lowered.kind === "geometryCarry") {
       return {
