@@ -17331,6 +17331,9 @@ describe("VS Code production document lifecycle", () => {
       await fence(true);
     } else panel.dispose();
     expect(context()).toBe(false);
+    commandHandlerFor("nuinuiCAD.canvasNativeEditBusy")?.();
+    expect(mocks.showInformationMessage).toHaveBeenCalledTimes(2);
+    expect(mocks.showInformationMessage.mock.calls[1]?.[0]).toContain("Try the shortcut again");
     expect(document.getText()).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
     expect(mocks.showTextDocument).not.toHaveBeenCalled();

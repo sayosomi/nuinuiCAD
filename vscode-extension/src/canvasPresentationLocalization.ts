@@ -18,6 +18,10 @@ export const canvasPresentationTranslationCatalog = {
     en:"nuinuiCAD: The Canvas edit is still in progress. Try again when it finishes.",
     ja:"nuinuiCAD: Canvas の編集を反映中です。完了後にもう一度操作してください。"
   },
+  "canvas.nativeEditShortcutSuperseded": {
+    en: "nuinuiCAD: The Canvas edit state changed. Try the shortcut again.",
+    ja: "nuinuiCAD: Canvas の編集状態が変わりました。もう一度ショートカットを実行してください。"
+  },
   "canvas.dragSourcePlacement": {
     en: "nuinuiCAD: The drag was not applied. Keep the drawing active and retry.",
     ja: "nuinuiCAD: ドラッグを反映できませんでした。Canvas をアクティブにしてやり直してください。"

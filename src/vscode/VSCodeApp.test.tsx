@@ -4376,14 +4376,16 @@ describe("VSCodeApp Canvas history coordinator", () => {
     sink.focus();
     expect(fireEvent.keyDown(sink, { key: "z", metaKey: true })).toBe(true);
     expect(busy()).toHaveLength(0);
+    expect(fireEvent.keyDown(sink, { key: "s", metaKey: true })).toBe(false);
+    expect(busy()).toHaveLength(1);
     sink.blur();
     for (const key of ["s", "z", "y"]) expect(fireEvent.keyDown(window, { key, metaKey: true })).toBe(false);
-    expect(busy()).toHaveLength(3);
+    expect(busy()).toHaveLength(4);
     await send({ type: "canvasCommitResult", operationId: 315, status, documentVersion: status === "accepted" ? 2 : 1 });
     await send({ type: "commitText", sourceText: status === "accepted" ? moved : source, documentVersion: status === "accepted" ? 2 : 1, reason: "edit" });
     expect(fence()).toMatchObject({ busy: false });
     for (const key of ["s", "z", "y"]) expect(fireEvent.keyDown(window, { key, metaKey: true })).toBe(true);
-    expect(busy()).toHaveLength(3);
+    expect(busy()).toHaveLength(4);
     expect(useCadDocumentStore.getState().sourceText).toBe(status === "accepted" ? moved : source);
   });
 

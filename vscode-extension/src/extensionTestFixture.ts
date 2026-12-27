@@ -167,6 +167,11 @@ const mocks = vi.hoisted(() => ({
   displayLanguage: "en",
   windowFocused: true,
   historyFilesystemWritable: true as boolean | undefined,
+  nativeCanvasPhysicalWritable: true,
+  nativeCanvasStatPermissions: undefined as number | undefined,
+  nativeCanvasReadonlyInclude: {} as Record<string,boolean>,
+  nativeCanvasReadonlyExclude: {} as Record<string,boolean>,
+  nativeCanvasWorkspaceRoot: "/tmp",
   historyActiveGroupOverride: undefined as unknown,
   windowStateListeners: new Set<(state: vscode.WindowState) => void>(),
   visibleTextEditors: [] as TestEditor[],
@@ -235,6 +240,7 @@ const mocks = vi.hoisted(() => ({
   createWebviewPanel: trackMock(vi.fn()),
   createCustomEditorPanel: trackMock(vi.fn()),
   registerCustomEditorProvider: trackMock(vi.fn()),
+  activeCustomEditorProviders: new Map<string,{resolveCustomTextEditor:(...args:unknown[])=>unknown}>(),
   createEvaluationResultPicker: undefined as (() => vscode.QuickPick<vscode.QuickPickItem>) | undefined,
   createStatusBarItem: trackMock(vi.fn()),
   createDiagnosticCollection: trackMock(vi.fn()),
@@ -379,6 +385,8 @@ const mockTabGroup = vi.hoisted(() => {
     return group;
   };
 });
+
+vi.mock("./canvasNativeFileAccess", () => ({isNativeCanvasFileWritable: () => mocks.nativeCanvasPhysicalWritable}));
 
 vi.mock("vscode", () => {
   class Position {
@@ -539,11 +547,14 @@ vi.mock("vscode", () => {
         }
       }
     },
+    FilePermission: { Readonly: 1 },
     workspace: {
       get textDocuments() {
         return mocks.textDocuments;
       },
+      getWorkspaceFolder: () => ({uri: {fsPath:mocks.nativeCanvasWorkspaceRoot}}),
       fs: {
+        stat: async () => ({permissions:mocks.nativeCanvasStatPermissions}),
         isWritableFileSystem: () => mocks.historyFilesystemWritable,
         readFile: (uri: TestDocument["uri"]) => readFile(uri.fsPath)
       },
@@ -575,7 +586,7 @@ vi.mock("vscode", () => {
       const recorded = mocks.executeCommand(command,...args);
       if (command === "vscode.openWith" && args[1] === "nuinuiCAD.canvas") {
         const document=mocks.textDocuments.find(candidate=>candidate.uri.toString()===String(args[0]));
-        const provider=mocks.registerCustomEditorProvider.mock.calls.find(([type])=>type===args[1])?.[1];
+        const provider=mocks.activeCustomEditorProviders.get(String(args[1]));
         if (!document || !provider) throw Error("Missing custom editor document/provider");
         const panel=mocks.createCustomEditorPanel(document);
         provider.resolveCustomTextEditor(document,panel,{isCancellationRequested:false});
@@ -1253,7 +1264,12 @@ const setup = (
     mocks.commandHandlers.set(name, handler);
     return disposable();
   });
-  mocks.registerCustomEditorProvider.mockImplementation(()=>disposable());
+  mocks.registerCustomEditorProvider.mockImplementation((viewType,provider)=>{
+    mocks.activeCustomEditorProviders.set(viewType,provider);
+    return {dispose:trackMock(vi.fn(()=>{
+      if(mocks.activeCustomEditorProviders.get(viewType)===provider)mocks.activeCustomEditorProviders.delete(viewType);
+    }))};
+  });
   mocks.createCustomEditorPanel.mockImplementation((document:TestDocument)=>{
     const panel=panelFor();panel.viewType="nuinuiCAD.canvas";panel.documentUri=document.uri;panel.viewColumn=2;return panel;
   });
@@ -1388,6 +1404,8 @@ const setup = (
     return {
       get: <T>(key: string, defaultValue?: T) => {
         const fullKey = section ? `${section}.${key}` : key;
+        if (fullKey === "files.readonlyInclude") return mocks.nativeCanvasReadonlyInclude as T;
+        if (fullKey === "files.readonlyExclude") return mocks.nativeCanvasReadonlyExclude as T;
         if (fullKey === CANVAS_GRID_ENABLED_SETTING) return mocks.canvasGridSettings.enabled as T;
         if (fullKey === CANVAS_GRID_SPACING_SETTING) return mocks.canvasGridSettings.spacingMm as T;
         if (fullKey === CANVAS_GRID_MAJOR_EVERY_SETTING) return mocks.canvasGridSettings.majorEvery as T;
@@ -1649,6 +1667,11 @@ afterEach(() => {
   mocks.activeTabColumn = 1;
   mocks.historyActiveGroupOverride = undefined;
   mocks.historyFilesystemWritable = true;
+  mocks.nativeCanvasPhysicalWritable = true;
+  mocks.nativeCanvasStatPermissions = undefined;
+  mocks.nativeCanvasReadonlyInclude = {};
+  mocks.nativeCanvasReadonlyExclude = {};
+  mocks.nativeCanvasWorkspaceRoot = "/tmp";
   mocks.windowFocused = true;
   mocks.windowStateListeners.clear();
   mocks.tabGroupsForDefinition = [];
@@ -1707,6 +1730,7 @@ afterEach(() => {
   mocks.executeCommand.mockReset();
   mocks.createWebviewPanel.mockReset();
   mocks.createCustomEditorPanel.mockReset();
+  mocks.activeCustomEditorProviders.clear();
   mocks.registerCustomEditorProvider.mockReset();
   mocks.createStatusBarItem.mockReset();
   mocks.createDiagnosticCollection.mockReset();

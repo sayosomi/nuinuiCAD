@@ -60,7 +60,9 @@ views share the same document. Use the standard VS Code Save, Undo, and Redo
 shortcuts while Canvas has focus. Selecting or deselecting a figure does not
 create an Undo entry. A completed point drag creates one document edit. If an
 edit is still settling, wait for its completion before retrying a rejected
-save or history shortcut.
+save or history shortcut. Use native menu or Command Palette save/history
+commands only after the edit has settled; those built-in commands cannot be
+intercepted safely by a custom text editor.
 
 ### Create coordinate points from Canvas
 

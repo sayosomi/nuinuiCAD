@@ -7135,7 +7135,7 @@ it.each([
   "hidden point", "hidden Bezier handle", "already visible", "no tab", "same group",
   "wrong URI", "not a drag", "stale version", "wrong incarnation", "reopened document",
   "layout race", "focus leaves and returns", "window blurs and returns", "graph stale", "graph Source edit", "graph recheck Source ABA",
-  "readonly returns true", "edit returns false", "native edit throws",
+  "readonly returns true", "physical readonly", "provider readonly", "configured readonly", "unrelated configured readonly", "configured exclude", "unsupported configured readonly", "edit returns false", "native edit throws",
   "native focus moves after apply", "later intervening Source edit"
 ] as const)("#3147 #2261 respects the native shared Source target: %s", async scenario => {
   const source = scenario === "hidden Bezier handle"
@@ -7200,6 +7200,12 @@ it.each([
     diagnosticsStateFor:trackMock(vi.fn()),onDiagnosticsChanged:trackMock(vi.fn()),
     isCanvasEvaluationOnlyFor:preDispatchRace
   };
+  if(scenario==="physical readonly")mocks.nativeCanvasPhysicalWritable=false;
+  if(scenario==="provider readonly")mocks.nativeCanvasStatPermissions=1;
+  if(scenario==="configured readonly"||scenario==="configured exclude")mocks.nativeCanvasReadonlyInclude={"**/nui2261-a.nui":true};
+  if(scenario==="unrelated configured readonly")mocks.nativeCanvasReadonlyInclude={"**/nui2261-b.nui":true};
+  if(scenario==="unsupported configured readonly")mocks.nativeCanvasReadonlyInclude={"**/{nui2261-a,nui2261-b}.nui":true};
+  if(scenario==="configured exclude")mocks.nativeCanvasReadonlyExclude={"**/nui2261-a.nui":true};
   const applyNative=()=>{
     if(scenario==="readonly returns true")return true;
     if(scenario==="edit returns false")return false;
@@ -7227,7 +7233,7 @@ it.each([
     operationId: 2261, ...(graphAuthority ? { graphAuthority } : {}), splices: [{ startLine: editLine, endLine: editLine, replacementLines: [changed.split("\n")[editLine - 1]] }]
   });
   const accepted=["hidden point","hidden Bezier handle","already visible","no tab","same group","wrong URI",
-    "native focus moves after apply","later intervening Source edit"].includes(scenario);
+    "native focus moves after apply","later intervening Source edit","unrelated configured readonly","configured exclude"].includes(scenario);
   const edit=accepted||["readonly returns true","edit returns false","native edit throws"].includes(scenario);
   expect(mocks.showTextDocument).not.toHaveBeenCalled();
   if(graphAuthority)expect(graphCheck).toHaveBeenCalledTimes(1);

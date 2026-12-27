@@ -244,7 +244,8 @@ const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
 const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
-const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus";
+const canvasBusySaveWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !terminalFocus";
+const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus && !terminalFocus";
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
 const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
@@ -1135,7 +1136,7 @@ describe("VS Code extension manifest keybindings", () => {
       when: sourceValueStepKeybindingWhen
     });
     for (const [key, mac] of [["ctrl+s","cmd+s"],["ctrl+z","cmd+z"],["ctrl+y","cmd+shift+z"],["ctrl+shift+z","cmd+y"]]) {
-      expect(keybindings).toContainEqual({ command: "nuinuiCAD.canvasNativeEditBusy", key, mac, when: canvasHistoryWhen });
+      expect(keybindings).toContainEqual({ command: "nuinuiCAD.canvasNativeEditBusy", key, mac, when: key === "ctrl+s" ? canvasBusySaveWhen : canvasHistoryWhen });
     }
     expect(manifest.contributes?.commands?.some(candidate => candidate.command === "nuinuiCAD.canvasNativeEditBusy")).toBe(false);
     expect(manifest.contributes?.menus?.commandPalette?.some(candidate => candidate.command === "nuinuiCAD.canvasNativeEditBusy")).toBe(false);

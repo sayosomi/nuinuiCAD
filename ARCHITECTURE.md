@@ -1089,6 +1089,11 @@ Undo/Redo. The Canvas mirrors authoritative document-change reasons, never
 reissues generic history commands, and excludes selection-only changes from
 native history. While a native edit is unsettled, the exact active Canvas
 rejects save/history shortcuts rather than sending them to another editor.
+Built-in menu/Palette/programmatic save/history commands remain VS Code-owned
+and are used after settlement; pending edits still fail closed on a changed
+source version. Hidden WorkspaceEdit verifies local write permissions and
+configured readonly patterns before dispatch; unsupported configured glob
+forms are conservatively refused.
 Output Preview retains its separate WebviewPanel lifecycle.
 
 ## Headless MCP

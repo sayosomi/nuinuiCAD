@@ -457,8 +457,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const isNativeEditPending=useCallback(()=>Boolean(pendingCanvasSourceCommitRef.current||drawingCanvasRef.current?.hasUnsettledNativeEdit?.()),[]);
   useEffect(()=>{
     const guard=(event:KeyboardEvent)=>{
-      if(!(event.metaKey||event.ctrlKey)||event.altKey||!["s","z","y"].includes(event.key.toLowerCase())||
-          isEditableFocusTarget(document.activeElement)||!isNativeEditPending())return;
+      const key=event.key.toLowerCase();
+      if(!(event.metaKey||event.ctrlKey)||event.altKey||!["s","z","y"].includes(key)||
+          (key!=="s"&&isEditableFocusTarget(document.activeElement))||!isNativeEditPending())return;
       event.preventDefault();event.stopImmediatePropagation();
       api.postMessage({type:"canvasNativeEditBusy",incarnationId:surfaceFeedbackIncarnationId});
     };

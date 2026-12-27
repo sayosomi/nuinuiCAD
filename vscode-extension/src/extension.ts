@@ -55,6 +55,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import * as vscode from "vscode";
+import { nativeCanvasWritePermission } from "./canvasNativeWritePermission";
 import { applyLineSplices, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   outputPreviewLayoutSourceRangeFor,
@@ -4325,7 +4326,9 @@ export const activate = (
     }
     if ((candidateIsCurrent||message.coordinatePointConversionRequestId!==undefined) && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
     if(pointCreation&&(!canvasSessionAndDocumentAreCurrent()||pointPlacementForCommit()!==pointPlacement)){reject();return;}
-    if(!canvasSessionAndDocumentAreCurrent() || (placement&&!placement.observe())){reject();return;}
+    if (nativeWorkspaceWrite && !await nativeCanvasWritePermission(document)) { reject("canvas.dragSourceEdit"); return; }
+    if(!canvasSessionAndDocumentAreCurrent() || (placement&&!placement.observe()) ||
+        (pointCreation && pointPlacementForCommit()!==pointPlacement)){reject();return;}
     let appliedVersion: number | undefined;
     const observeAppliedSource = (changed: vscode.TextDocument) => {
       if (appliedVersion === undefined && changed === document &&
@@ -7765,6 +7768,7 @@ export const activate = (
     vscode.commands.registerCommand("nuinuiCAD.canvasNativeEditBusy",()=>{
       const session=canvasSessionForCommand();
       if(session&&(canvasCommitsInFlight.has(session)||nativeEditFenceBySession.get(session)))reportNativeEditBusy();
+      else void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.nativeEditShortcutSuperseded",extensionDisplayLanguage()));
     }),
     canvasProvider,
     command,
