@@ -948,4 +948,18 @@ for(const scope of ["root","example","module","saved"] as const)it.each(["named"
  const owner=scope==="saved"?"lib.nui":"root.nui",source=scope==="saved"?lib:root;
  const edits=[occurrence(owner,source,"record Pack(xs","xs","Values"),occurrence(owner,source,"Pack(xs:[2","xs","Values"),occurrence(owner,source,"Pack(xs:[10","xs","Values"),occurrence(owner,source,"Pack(xs:p.xs","xs","Values"),occurrence(owner,source,"p.xs","xs","Values"),occurrence(owner,source,"Choice[0].xs","xs","Values")];
  await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Values",selected:edits,undoRedo:scope!=="saved"});
+ },30000);
+
+for(const scope of ["root","module","example","saved"] as const)it.each(["binder","outer","inner"] as const)(`#3164 registered multi-member nominal Record map ${scope} %s`,async role=>{
+ const definitions=["record Q(n:number)","record P(q:Q,v:number)","record O(p:P)"];
+ const body=["const B:O[]=[O(p:P(q:Q(n:23),v:1))]","const C:Q[]=for o in B {o.p.q}","point Marker=coordinate(x:C[0].n,y:0)"];
+ const lib=scope==="saved"?["nui 1",...definitions,"export module Pattern(){",...body,"export {Marker}","}"].join("\n"):library;
+ const root=scope==="saved"?["nui 1",'import "./lib.nui" as l',"instance One=l::Pattern()","instance Two=l::Pattern()"].join("\n"):
+ ["nui 1",...definitions,'import "./lib.nui" as lib',"instance Dep=lib::Anchor()",...(scope==="root"?body:[scope==="module"?"module Pattern(){":"example {",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+ const owner=scope==="saved"?"lib.nui":"root.nui",text=scope==="saved"?lib:root,texts={"root.nui":root,"lib.nui":lib};
+ const name=role==="binder"?"Selected":role==="outer"?"OuterField":"InnerField";
+ const occurrences=role==="binder"?[occurrence(owner,text,"o in B","o",name),occurrence(owner,text,"o.p.q","o",name)]
+  :role==="outer"?[occurrence(owner,text,"record O(p:P","p",name),occurrence(owner,text,"p:P(q:Q","p",name),occurrence(owner,text,"o.p.q","p",name)]
+  :[occurrence(owner,text,"record P(q:Q","q",name),occurrence(owner,text,"q:Q(n:23)","q",name),occurrence(owner,text,"o.p.q","q",name)];
+ await rename(texts,occurrences,occurrences,undefined,{requestedName:name,selected:occurrences,undoRedo:scope!=="saved"});
 },30000);

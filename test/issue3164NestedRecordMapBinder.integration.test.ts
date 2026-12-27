@@ -27,6 +27,39 @@ describe("#3164 nested nominal Record map member",()=>{
    expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="R")).toMatchObject({x:5,y:9});
   }
  });
+ for(const scope of ["root","example","module"] as const)it(`arbitrary-depth whole Record field projection ${scope}`,async()=>{
+  const raw=source(scope,[
+    "const B:O[]=[O(p:P(q:Q(n:23),v:1)),O(p:P(q:Q(n:41),v:2))]",
+    "const C:Q[]=for o in B {o.p.q}",
+    "point R=coordinate(x:C[1].n,y:C[0].n)"]).replace("record P(q:Q,v:number)","record P(q:Q,v:number)\nrecord O(p:P)");
+  const f=fixtureFromSource(raw,true,true),opts=optionsFor(f);
+  for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+   expect(payload.errors).toEqual([]);
+   expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="R")).toMatchObject({x:41,y:23});
+  }
+ });
+ for(const scope of ["root","example","module"] as const)it(`optional nominal Record field projection ${scope}`,async()=>{
+  const raw=source(scope,[
+    "const B:P[]=[P(q:Q(n:23),v:5),P(q:none,v:9)]",
+    "const C:P[]=for p in B {P(q:p.q,v:p.v)}",
+    "point R=coordinate(x:C[0].v,y:C[1].v)"]).replace("record P(q:Q,v:number)","record P(q:Q?,v:number)");
+  const f=fixtureFromSource(raw,true,true),opts=optionsFor(f);
+  const semantic=f.compiled?.doc.moduleSemanticAnalysis;
+  const mapped=(scope==="module"?semantic?.definitions.flatMap(definition=>definition.mappedRecordCollectionBodies??[]):semantic?.mappedRecordCollectionBodies)?.[0]?.expression;
+  expect(mapped?.kind).toBe("constructor");
+  if(mapped?.kind!=="constructor")throw Error("missing whole record projection");
+  expect(mapped.constructor.fields.find(field=>field.fieldName==="q")?.valueExpression).toMatchObject({
+    kind:"record",expression:{kind:"reference",reference:{resolution:"resolved",target:{kind:"recordValueForBinder"},
+      valueType:{kind:"optional",valueType:{kind:"record",name:"Q"}},fieldProjection:{fields:[{identity:{fieldIndex:0}}]}}}
+  });
+  for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+   expect(payload.errors).toEqual([]);
+   expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="R")).toMatchObject({x:5,y:9});
+  }
+  const required=raw.replace("const C:P[]=for p in B {P(q:p.q,v:p.v)}","const C:Q[]=for p in B {p.q}")
+    .replace("x:C[0].v,y:C[1].v","x:C[0].n,y:C[1].n");
+  expect(()=>fixtureFromSource(required,true,true)).toThrow(/module-record-reference-invalid/);
+ });
  for(const scope of ["root","example","module"] as const)it(`nested projected array contents ${scope}`,async()=>{
   const body=["record Q(xs:number[],n:number)","record P(q:Q,v:number)","const B:P[]=[P(q:Q(xs:[5,7],n:1),v:11),P(q:Q(xs:[9,13],n:2),v:17)]","const C:P[]=for p in B {P(q:p.q,v:p.v)}","point R=coordinate(x:C[0].q.xs[1],y:C[1].q.xs[1])"];
   const raw=["nui 1",...body.slice(0,2),...(scope==="root"?body.slice(2):[scope==="module"?"module Scan(){":"example {",...body.slice(2),"}",...(scope==="module"?["instance One=Scan()"]:[])])].join("\n");
