@@ -106,3 +106,34 @@ it.each([
  expect(after.compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
  expect(queryDslDefinition({...after,position:range.from+1})?.declarationRange).toEqual({from:root.indexOf("style Ink")+6,to:root.indexOf("style Ink")+9});
 });
+
+it.each([
+ "extract E(source:Base,parts:[Part[Ink\n |\n]:start..end])",
+ "transformCopy C(startPoint:P,parts:[Part[Ink\n |\n]:Base])",
+ "point A[Ink\n |\n]=coordinate(x:1,y:1)",
+ "point A[\n |\n Ink]=coordinate(x:1,y:1)",
+ "extract E(source:Base,parts:[Part[Guide,\n |\n Ink]:start..end])",
+ "transformCopy C(startPoint:P,parts:[Part[Guide,\n |\n Ink]:Base])",
+ "point A[Ink\n |"
+])("#3059 physical gaps cannot insert a second name into an occupied slot: %s",fixture=>{
+ const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
+ expect(queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true})?.candidates.filter(row=>row.kind==="style")??[]).toEqual([]);
+});
+
+it.each([
+ ["Ink\n |\n",false],
+ ["\n |\n Ink",false],
+ ["Guide,\n |\n Ink",false],
+ ["Guide,\n |\n",true],
+])("#3059 direct export physical gap %s (available: %s)",(selector,available)=>{
+ const marked=root+"\nmodule Exported() {\n style Ink {\n width:1px,\n }\n style Guide {\n width:2px,\n }\n export { const Mark:point["+selector+"]=coordinate(x:1,y:1) }\n}";
+ const raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
+ const res=queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true});
+ expect((res?.candidates.filter(row=>row.kind==="style")??[]).length>0).toBe(available);
+ if(available){
+  expect(res?.replacementRange).toEqual({from:position,to:position});
+  const candidate=res!.candidates.find(row=>row.kind==="style"&&row.label==="Ink")!;
+  const inserted=raw.slice(0,position)+dslCompletionInsertionTextFor(candidate,res!.category,res!.replacementRange,raw)+raw.slice(position);
+  expect(state(inserted).compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+ }
+});
