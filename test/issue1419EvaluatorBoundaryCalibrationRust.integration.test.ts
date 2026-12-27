@@ -177,8 +177,19 @@ describe("Issue #1419 evaluator boundary and detector regressions", () => {
       expect(loss).toHaveLength(1);
       const dependent = corrupt.geometryValueProgram!.find(p => p.occurrence.instancePath?.length === 1)!;
       const predecessor = corrupt.geometryValueProgram!.find(p => p.occurrence.instancePath?.length === 2)!;
-      expect(predecessor.sourceExecutionPosition!).toBeGreaterThan(dependent.sourceExecutionPosition!);
       expect(predecessor.executionPosition).toBeLessThan(dependent.executionPosition);
+      expect(Number.isFinite(dependent.sourceExecutionPosition)).toBe(true);
+      expect(predecessor.sourceExecutionPosition).toBe(dependent.sourceExecutionPosition);
+      // #3281 schedules the caller's source-only value after the preceding
+      // Module invocation. These two source-only aliases share that boundary
+      // because no intervening caller execution event exists. The real input
+      // above must still produce 16 degrees, but graph-edge deletion no longer exposes the
+      // old source fence. Keep that adversarial calibration on the cloned
+      // input: these are the measured X07 fence positions from the protected
+      // base, without changing its typed targets, execution order, or graph.
+      predecessor.sourceExecutionPosition = 4.5;
+      dependent.sourceExecutionPosition = 2.5;
+      expect(predecessor.sourceExecutionPosition!).toBeGreaterThan(dependent.sourceExecutionPosition!);
       expect(dependent.construction).toMatchObject({ kind: "reference", target: { kind: "geometryValue", occurrence: predecessor.occurrence } });
       assertBoundary = input => {
         if (!input.scalarExpressionPayload!.conditionalDependencyGraph!.edges.some(e => e.from.id === loss[0].from.id && e.to.id === loss[0].to.id))
@@ -186,8 +197,14 @@ describe("Issue #1419 evaluator boundary and detector regressions", () => {
       };
       boundary = "dependent release no longer waits for its source-fenced predecessor";
       assertBoundary(prepared.input);
+      const fencedOptions = { ...options, geometryValueProgram: corrupt.geometryValueProgram };
+      // Same source-fenced input with the edge intact is the positive control.
+      // Deleting only the edge below must still fail in both evaluators.
+      counts.reference++;
+      check(evaluateElementsReferencePayload(fixture.elements, fencedOptions));
+      check(await production(corrupt));
       graph.edges = graph.edges.filter(e => !loss.includes(e));
-      negativeOptions = { ...options, typedDependencyGraph: { ...options.typedDependencyGraph!, edges: graph.edges } };
+      negativeOptions = { ...fencedOptions, typedDependencyGraph: { ...options.typedDependencyGraph!, edges: graph.edges } };
     }
     expect(() => assertBoundary(corrupt)).toThrow(boundary);
     counts.reference++;
