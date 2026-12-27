@@ -2037,7 +2037,8 @@ export const evaluateElements = (
     return structuralPointForValueTarget(point.target, sourceOrder);
   };
 
-  const inactiveGeometryValueInstancePaths:(readonly string[])[]=[];
+  const inactiveGeometryValueInstancePaths:(readonly string[])[]=instanceSnapshots.flatMap(snapshot=>
+    !moduleInstanceIdsWithinEvaluationLimit.has(snapshot.instanceId)&&snapshot.instancePath?.length?[snapshot.instancePath]:[]);
   const inactiveGeometryValueOccurrence=(occurrence:import("@nuinuicad/nui-language").GeometryValueOccurrence)=>inactiveGeometryValueInstancePaths.some(path=>
     path.length>0&&occurrence.instancePath.length>=path.length&&path.every((part,index)=>occurrence.instancePath[index]===part));
   const withGeometryValueMatchArm = <T>(

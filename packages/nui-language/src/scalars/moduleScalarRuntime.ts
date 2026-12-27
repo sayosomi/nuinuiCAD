@@ -1,3 +1,4 @@
+import { directGeometryParameterForExport } from "../dsl/moduleDirectParameterExport";
 import { recordFieldCollectionIdentityFor } from "./recordFieldCollectionIdentity";
 import { mapCollectionSelection, MAX_COLLECTION_SELECTION_CANDIDATES } from "./typedExpressionAst";
 import { projectGeometryCollectionAliases } from "../dsl/geometryCollectionAliasProjection";
@@ -9797,8 +9798,11 @@ export const compileModuleScalarRuntime = ({
     if (contextIsDisabled(context) || !contextIsReachable(context)) continue;
     for (const value of context.definition.localGeometryValues) addGeometryValueProgramEntry(value, context);
     for (const exported of context.definition.exports) {
-      if (exported.kind !== "geometry" || exported.backingTarget?.kind !== "collectionIndex") continue;
-      const read = exported.sourceSlot?.geometryOperand;
+      if (exported.kind !== "geometry" || !exported.sourceSlot) continue;
+      const slot = exported.sourceSlot;
+      if (exported.backingTarget?.kind !== "collectionIndex" &&
+          !(exported.backingTarget?.kind === "parameter" && directGeometryParameterForExport(context.definition, slot))) continue;
+      const read = slot.geometryOperand;
       if (!read) continue;
       const position = runtimeEventPositionForValue(context.path, exported.exportedStatementIndex);
       const target = read.expectedGeometryKind === "point"

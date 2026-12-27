@@ -4,7 +4,7 @@ import { createRustStdioParityClient } from "../../test/evaluationParitySupport"
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, queryDslEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, queryDslEvaluationResult, queryDslGraphPublicValueEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -2555,24 +2555,37 @@ it("#2160 presents one real Graph line value and verifies before dispatch, publi
   const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
-  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  const rust = new RustEvaluationProcess(binary);
+  harness.rust.get.mockReturnValue(rust as unknown as typeof harness.sharedProcess);
+  const request=vi.spyOn(rust,"request");
+  const receiptRequest=vi.spyOn(rust,"requestWithWireReceipt");
   try {
-    expect(harness.request).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    expect(receiptRequest).not.toHaveBeenCalled();
     const callerIds = [];
     for (const [line, expected] of [[6, "5"], [7, "15"], [8, null]] as const) {
       const caret = { line, character: source.split("\n")[line]!.indexOf("length") + 1 };
       harness.fixture.editor.selection.active = caret;
       await harness.run();
       const compiled = harness.authority()?.graphAuthority?.compiled;
-      const target = queryDslEvaluationResult(compiled!, caret);
-      expect(target?.graphLineRead?.selection.kind).toBe("property");
-      const wire = harness.request.mock.calls.at(-1)?.[0];
-      expect(wire?.inspectionSelector).toEqual(target?.selector);
-      expect(wire?.moduleMaterialization?.selectedGraphLineProof).toMatchObject({
-        instanceIds: target?.selectedModuleInstanceIds, elementId: target?.graphLineRead?.elementId
-      });
-      callerIds.push(wire?.moduleMaterialization?.selectedGraphLineProof?.instanceIds[0]);
+      if(line===6){
+        const target=queryDslEvaluationResult(compiled!,caret);
+        expect(target?.graphLineRead?.selection.kind).toBe("property");
+        const wire=request.mock.calls.at(-1)?.[0] as EvaluateDocumentInput;
+        expect(wire?.inspectionSelector).toEqual(target?.selector);
+        expect(wire?.moduleMaterialization?.selectedGraphLineProof).toMatchObject({
+          instanceIds:target?.selectedModuleInstanceIds,elementId:target?.graphLineRead?.elementId
+        });
+        callerIds.push(target?.selectedModuleInstanceIds?.[0]);
+      }else{
+        const target=queryDslGraphPublicValueEvaluationResult(compiled!,caret);
+        expect(target?.kind).toBe("scalar");
+        if(target?.kind!=="scalar")throw Error("missing ordinary public value proof");
+        const wire=receiptRequest.mock.calls.at(-1)?.[0] as EvaluateDocumentInput;
+        expect(wire.inspectionSelector).toBeUndefined();
+        expect(wire.moduleMaterialization?.selectedGraphLineProof).toBeUndefined();
+        callerIds.push(target.instanceId);
+      }
       const picker = harness.pickers.at(-1)!;
       expect(picker.items.map(row => row.label)).toEqual([expected === null ? "Close" : expected + " mm"]);
       if (expected !== null) {
@@ -2582,18 +2595,20 @@ it("#2160 presents one real Graph line value and verifies before dispatch, publi
       }
     }
     expect(new Set(callerIds).size).toBe(3);
-    expect(harness.request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(receiptRequest).toHaveBeenCalledTimes(2);
     expect(mocks.clipboard.mock.calls).toEqual([["5"], ["15"]]);
     // An unchanged selection still fails closed when the saved dependency
     // changes after the real Rust dispatch. No row and no duplicate dispatch.
     harness.verifySaved.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     harness.fixture.editor.selection.active = { line: 6, character: source.split("\n")[6]!.indexOf("length") };
     await harness.run();
-    expect(harness.request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(receiptRequest).toHaveBeenCalledTimes(2);
     expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
     expect(mocks.clipboard.mock.calls).toEqual([["5"], ["15"]]);
   } finally {
-    await rust.dispose();
+    rust.dispose();
   }
 });
 
