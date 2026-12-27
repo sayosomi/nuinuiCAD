@@ -1531,7 +1531,7 @@ export const analyzeTypedDeclarations = ({
         currentElement: { parentGroupId: ownerContainerId ?? undefined },
         nameContext,
         expectedInitializerType,
-        pendingAuthoredModuleProperties: !additional || additional.sourceAuthoredExpression === "numericConstructionInput"
+        pendingAuthoredModuleProperties: !additional || additional.sourceAuthoredExpression === "numericConstructionInput" || additional.sourceAuthoredExpression === "scalarCarry"
           ? pendingAuthoredModuleProperties?.(sourceStatementIndexFor(binding)) : undefined,
         authoredRecordDiagnostics: stagedRootScalarReferenceRoles && sourceNamespace ? { namespace: sourceNamespace, catalog } : undefined,
         resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
