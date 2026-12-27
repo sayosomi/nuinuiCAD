@@ -155,6 +155,22 @@ describe("Canvas free point at pointer feature", () => {
     feature.dispose();
   });
 
+  it("#3223 rejects a non-owned old click explicitly and does not restart its ended run",()=>{
+    const document=documentFor(3);
+    const token={};const postFreePointAtPointer=vi.fn(),postCoordinatePointCreationAbort=vi.fn();
+    const endpoint={sessionToken:token,document,isCurrent:()=>true,isAuthoritativeReady:()=>true,lastCanvasPointer:()=>null,
+      postFreePointAtPointer,postCoordinatePointCreationAbort};
+    const feature=registerVscodeCanvasFreePointAtPointerFeature({activeCanvasEndpoint:()=>endpoint});
+    feature.handleCoordinatePointCreationClick(null,2,{x:1,y:2},7);
+    expect(postCoordinatePointCreationAbort).toHaveBeenCalledExactlyOnceWith(7);
+    expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+    feature.handleCoordinatePointCreationClick(null,3,{x:1,y:2},7);
+    expect(postFreePointAtPointer).not.toHaveBeenCalled();
+    feature.handleCoordinatePointCreationClick(null,3,{x:1,y:2},8);
+    expect(postFreePointAtPointer).toHaveBeenCalledTimes(1);
+    feature.dispose();
+  });
+
   it("starts without a Source caret and appends the click position to root EOF", () => {
     const document = documentFor();
     const postCoordinatePointCreationStart = vi.fn();

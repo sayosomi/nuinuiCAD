@@ -19249,7 +19249,7 @@ describe("VS Code production document lifecycle", () => {
     }));
   });
 
-  it.each(["visible","hidden","hidden-crlf","foreign-visible","visibility-stale","reopened","forged-next","ambiguous"] as const)(
+  it.each(["visible","hidden","hidden-crlf","foreign-visible","visibility-stale","reopened","forged-next","rapid","ambiguous"] as const)(
     "#3223 exact document point insertion via registered command (%s)",async mode=>{
       const rows=["nui 1","// before","","// after","point Tail = coordinate(x: 9, y: 9)"];
       const eol=mode==="hidden-crlf"?"\r\n":"\n";
@@ -19306,10 +19306,15 @@ describe("VS Code production document lifecycle", () => {
         expect(editor.edit).toHaveBeenCalledTimes(mode==="visible"?1:0);
         expect(mocks.applyEdit).toHaveBeenCalledTimes(mode==="visible"?0:1);
         const nextPosition=a.positionAt(offset+inserted.length);
+        // A real webview can still carry v1 after Host applied the v2 owned edit.
+        if(mode==="rapid"){
+          await coordinatePointCreationClickOnly(panel,1,{x:5,y:6},run);
+          expect(requests()).toHaveLength(1);
+        }
         await handler({type:"canvasFreePointAtPointerResult",requestId:first.requestId,status:"applied",documentVersion:2,
           nextSourcePosition:mode==="forged-next"?{line:0,character:0}:{line:nextPosition.line,character:nextPosition.character}});
         await handler({type:"webviewAuthoritativeDocumentReady",documentVersion:2});
-        await coordinatePointCreationClickOnly(panel,2,{x:5,y:6},run);
+        if(mode!=="rapid")await coordinatePointCreationClickOnly(panel,2,{x:5,y:6},run);
         if(mode==="forged-next"){
           expect(requests()).toHaveLength(1);
           expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"canvasCoordinatePointCreationAbort",modeRunId:run});

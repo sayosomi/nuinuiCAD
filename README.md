@@ -53,6 +53,19 @@ The list separates equivalent spellings in the current Source context from a
 whole line or path offered as a different target when the selected reference
 is an endpoint.
 
+### Create coordinate points from Canvas
+
+Open Canvas and run **nuinuiCAD: Create Coordinate Points** (the Command
+Palette, Canvas blank-area context menu, or the assigned shortcut). If the
+Source editor for that exact document is visible, the first point is inserted
+at its current caret. Otherwise, points are appended to the current document,
+including its unsaved changes, without opening or focusing Source.
+
+Additional clicks insert points immediately after the previous point, in
+click order. Each successful click is a single native edit. If the Source
+version or its visible placement changes incompatibly, creation stops
+explicitly rather than inserting at another location.
+
 ## Installation
 
 nuinuiCAD is not yet distributed for general use. Development currently targets the VS Code extension host.

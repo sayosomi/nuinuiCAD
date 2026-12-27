@@ -5379,7 +5379,7 @@ export const activate = (
           sessions.get(session.documentUri, "canvas") !== session ||
           !isOpenDocument(session.document) ||
           coordinatePointCreationModeRuns.get(session) !== message.modeRunId ||
-          session.document.version !== message.documentVersion
+          !Number.isInteger(message.documentVersion)
         ) return;
         canvasFreePointAtPointerFeature?.handleCoordinatePointCreationClick(
           canvasFreePointEndpointFor(session),

@@ -408,10 +408,26 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
         !currentEndpoint ||
         !currentEndpoint.isCurrent() ||
         currentEndpoint.isCoordinatePointCreationActive?.() === false ||
-        currentEndpoint.document.version !== documentVersion ||
+        !Number.isInteger(documentVersion) ||
         !isVscodeCanvasPointer(pointer) ||
         !Number.isInteger(modeRunId)
       ) return;
+      if(currentEndpoint.document.version!==documentVersion){
+        const state=sessionStates.get(currentEndpoint.sessionToken);
+        const ownPriorVersion=state?.modeRunId===modeRunId&&state.document===currentEndpoint.document&&
+          state.inFlightRequestId!==null&&!state.cancelled&&state.expectedDocumentVersion===documentVersion&&
+          state.provisionalCommandOwnedDocumentVersion===currentEndpoint.document.version&&
+          documentVersion+1===currentEndpoint.document.version;
+        if(!ownPriorVersion){
+          if(state?.modeRunId===modeRunId)invalidateSessionState(state,staleSourceAnchorError());
+          else{
+            retiredModeRuns.set(currentEndpoint.sessionToken,modeRunId);
+            currentEndpoint.postCoordinatePointCreationAbort?.(modeRunId);
+            void vscode.window.showErrorMessage(staleSourceAnchorError());
+          }
+          return;
+        }
+      }
       enqueuePointer(currentEndpoint, pointer, modeRunId);
     },
     cancelCoordinatePointCreationRun: (sessionToken: object, modeRunId: number): void => {
