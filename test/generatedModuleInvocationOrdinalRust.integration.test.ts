@@ -79,3 +79,89 @@ it("#3271 rejects ordinals outside the concrete provider even when a sibling row
     expect(output.computedGeometry.filter(row=>row.name?.endsWith("Use")).every(row=>row.kind==="line"&&row.start.x===0)).toBe(true);
   }
 });
+
+const lexicalConsumers=[
+  {role:"point",body:["point Anchor=coordinate(x:X*100+j,y:4)","point Probe=from(source:Anchor)"]},
+  {role:"alias",body:["point Anchor=coordinate(x:X*100+j,y:4)","const Alias:point=Anchor","point Probe=from(source:Alias)"]},
+  {role:"line endpoint",body:["line Anchor=segment(start:(X*100+j,4),end:(X*100+j,8))","point Probe=from(source:Anchor#start)"]},
+  {role:"path endpoint",body:["arc Anchor=arc(center:(X*100+j-5,4),radius:5,start:0,end:180)","point Probe=from(source:Anchor#start)"]},
+  {role:"scalar property",body:["point Anchor=coordinate(x:X*100+j,y:4)","point Probe=coordinate(x:Anchor#x,y:Anchor#y)"]}
+] as const;
+it.each(["generated","static","nested","saved-generated","nested-loop"].flatMap(scope=>lexicalConsumers.map(row=>({scope,...row}))))(
+  "#3286 $scope/$role uses the unique current invocation roster",async({scope,body})=>{
+    const loop=["for j in range(min:1,max:1,step:1){",...body,"}"];
+    const provider=["export module M(X:number){",...(scope==="nested-loop"?["for n in range(min:1,max:1,step:1){",...loop,"}"]:loop),"}"];
+    const source=[...(scope==="saved-generated"?['import "./provider.nui" as p']:provider),
+      ...(scope==="nested"?["module Outer(X:number){","instance Inner=M(X:X)","}"]:[]),
+      ...(scope==="static"?["instance A=M(X:1)","instance B=M(X:2)"]:["for i in range(min:1,max:2,step:1){",
+        `instance I=${scope==="saved-generated"?"p::M":scope==="nested"?"Outer":"M"}(X:i)`,"}"])];
+    const outputs=await evaluate(source,scope==="saved-generated"?provider:undefined);
+    const observations=outputs.map(output=>{
+      expect(output.errors).toEqual([]);
+      const points=output.computedGeometry.filter(row=>row.name?.endsWith("Probe"));
+      expect(points.map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual([[101,4],[201,4]]);
+      const rows=points.map(point=>{
+        const owner=output.forGroupGeneratedRows?.find(row=>row.generatedElementId===point.elementId);
+        expect(owner).toBeDefined();
+        const anchor=output.forGroupGeneratedRows?.find(row=>row.elementName.endsWith("Anchor")&&
+          JSON.stringify(row.occurrencePath)===JSON.stringify(owner!.occurrencePath));
+        expect(anchor).toBeDefined();
+        expect(output.computedGeometry.some(row=>row.elementId===anchor!.generatedElementId)).toBe(true);
+        return [owner!.generatedElementId,owner!.occurrencePath];
+      });
+      expect(rows[0]).not.toEqual(rows[1]);
+      return rows;
+    });
+    expect(observations[0]).toEqual(observations[1]);
+  }
+);
+it.each([
+  {name:"root",body:["for j in range(min:1,max:1,step:1){","point Anchor=coordinate(x:j,y:4)","point Probe=from(source:Anchor)","}"],expected:[[1,4]]},
+  {name:"minimal",body:["module M(){","for j in range(min:1,max:1,step:1){","point Anchor=coordinate(x:j,y:4)","point Probe=from(source:Anchor)","}","}","for i in range(min:1,max:2,step:1){","instance I=M()","}"],expected:[[1,4],[1,4]]},
+  {name:"indexed",body:["module M(X:number){","for j in range(min:1,max:2,step:1){","point Anchor=coordinate(x:X*100+j,y:4)","}","point Probe=from(source:Anchor[1])","}","for i in range(min:1,max:2,step:1){","instance I=M(X:i)","}"],expected:[[102,4],[202,4]]},
+  {name:"inactive",body:["module M(X:number){","for j in range(min:1,max:1,step:1){","if(X==2){","point Anchor=coordinate(x:X*100+j,y:4)","point Probe=from(source:Anchor)","}","}","}","for i in range(min:1,max:2,step:1){","instance I=M(X:i)","}"],expected:[[201,4]]}
+] as const)("#3286 $name preserves independent occurrence semantics",async({body,expected})=>{
+  for(const output of await evaluate(body)){
+    expect(output.errors).toEqual([]);
+    expect(output.computedGeometry.filter(row=>row.name?.endsWith("Probe")).map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual(expected);
+  }
+});
+it("#3286 cannot turn the first published row of a multiple-iteration loop into a unique point",async()=>{
+  const body=["module M(){","for j in range(min:1,max:2,step:1){","point Anchor=coordinate(x:j,y:4)","const Alias:point=Anchor","point Probe=from(source:Alias)","}","}","for i in range(min:1,max:2,step:1){","instance I=M()","}"];
+  for(const output of await evaluate(body)){
+    expect(output.errors.some(error=>error.message.includes("evaluation-collection-index-unavailable"))).toBe(true);
+    expect(output.computedGeometry.filter(row=>row.name?.endsWith("Probe"))).toEqual([]);
+  }
+});
+it.each([
+  {name:"different cardinality",loop:"for j in range(min:1,max:X,step:1){",anchor:"point Anchor=coordinate(x:X*100+j,y:4)",expected:[],error:"evaluation-collection-index-unavailable"},
+  {name:"invalid producer",loop:"for j in range(min:1,max:1,step:1){",anchor:"point Anchor=coordinate(x:X*100+j,y:4/(2-X))",expected:[],error:"0での除算"},
+  {name:"zero iterations",loop:"for j in Empty{",anchor:"point Anchor=coordinate(x:X*100+j,y:4)",expected:[],error:null}
+] as const)("#3286 $name never borrows another invocation's occurrence",async({loop,anchor,expected,error})=>{
+  const body=["module M(X:number){","const Empty:number[]=[]",loop,anchor,"point Probe=from(source:Anchor)","}","}",
+    "for i in range(min:1,max:2,step:1){","instance I=M(X:i)","}"];
+  for(const output of await evaluate(body)){
+    const points=output.computedGeometry.filter(row=>row.name?.endsWith("Probe"));
+    expect(points.map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual(expected);
+    if(error){
+      expect(output.errors.some(row=>row.message.includes(error))).toBe(true);
+      // Evaluation errors suppress the entire ordinary geometry payload. The
+      // failures themselves must still belong exclusively to the bad call.
+      for(const failure of output.errors){
+        const row=output.forGroupGeneratedRows?.find(row=>row.generatedElementId===failure.elementId);
+        expect(row?.occurrencePath[0]?.iterationIndex).toBe(1);
+      }
+    }
+    else expect(output.errors).toEqual([]);
+  }
+});
+
+it("#3286 retains forward proof refusal for a not-yet-materialized generated point",async()=>{
+  const body=["module M(X:number){","for j in range(min:1,max:1,step:1){","point Probe=from(source:Anchor)",
+    "point Anchor=coordinate(x:X*100+j,y:4)","}","}","for i in range(min:1,max:2,step:1){","instance I=M(X:i)","}"];
+  for(const output of await evaluate(body)){
+    expect(output.errors).toHaveLength(2);
+    expect(output.errors.every(row=>row.message.includes("evaluation-collection-index-unavailable"))).toBe(true);
+    expect(output.computedGeometry.filter(row=>row.name?.endsWith("Probe"))).toEqual([]);
+  }
+});

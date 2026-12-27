@@ -1,4 +1,4 @@
-import {generatedOrdinalRows} from "./generatedOrdinalRows";
+import {generatedOrdinalRoster,generatedOrdinalScope,hasUniqueGeneratedOrdinal} from "./generatedOrdinalRows";
 import { createGeneratedReadAvailability } from "./generatedReadAvailability";
 import {geometryCollectionCarryReleaseOccurrenceKeys} from "@nuinuicad/nui-language";
 import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
@@ -419,6 +419,7 @@ export const evaluateElements = (
     else parameterRequestsByInstance.set(request.instanceId, [request]);
   }
   const forGroupExpectedOccurrenceCountByTemplateId = new Map<ElementId, number>();
+  const scopedGeneratedExpectedCounts = new Map<ElementId,Map<ElementId,number>>();
 
   // Built whenever a scalarProgram is present, independent of whether any
   // property bindings exist - computedScalarBindings is Task 21's own
@@ -593,6 +594,7 @@ export const evaluateElements = (
     resolveStyleBinding: (bindingId: BindingId) => scalarBindingLookupFor([])(bindingId),
     forGroupGeneratedRows,
     forGroupExpectedOccurrenceCountByTemplateId,
+    scopedGeneratedExpectedCounts,
     generatedInputValues,
     geometryCollectionNodesByValueId
   };
@@ -1654,9 +1656,9 @@ export const evaluateElements = (
             return null;
           }
         } else {
-          const rows = generatedOrdinalRows(target.templateElementId,forGroupGeneratedRows,elementsById,activeForGroupElementIdMap);
-          if(!rows){invalid(target,"evaluation-collection-index-unavailable");return null;}
-          const expectedOccurrenceCount = forGroupExpectedOccurrenceCountByTemplateId.get(target.templateElementId);
+          const roster = generatedOrdinalRoster(target.templateElementId,forGroupGeneratedRows,elementsById,activeForGroupElementIdMap);
+          if(!roster){invalid(target,"evaluation-collection-index-unavailable");return null;}
+          const {rows}=roster;
           const index = target.index
             ? evaluateTypedExpression(target.index, scalarEnvironmentFor(sourceOrder))
             : null;
@@ -1668,7 +1670,7 @@ export const evaluateElements = (
             ? index.value.kind === "number" && Number.isFinite(index.value.value) && Number.isInteger(index.value.value) && index.value.value >= 0
               ? index.value.value
               : null
-            : (expectedOccurrenceCount ?? rows.length) === 1 && rows.length === 1 ? 0 : null;
+            : hasUniqueGeneratedOrdinal(roster,target.templateElementId,forGroupExpectedOccurrenceCountByTemplateId,scopedGeneratedExpectedCounts) ? 0 : null;
           if (ordinal === null || ordinal >= rows.length) {
             invalid(target, target.index ? "evaluation-collection-index-invalid" : "evaluation-collection-index-unavailable");
             return null;
@@ -3413,8 +3415,33 @@ export const evaluateElements = (
       }
       const expectedOccurrenceCount = enclosingOccurrenceCount * iterationValues.length;
       forGroupExpectedOccurrenceCountByTemplateId.set(sourceForGroup.id, expectedOccurrenceCount);
-      for (const templateElement of forGroupOwnedTemplateElements(elements, sourceForGroup.id)) {
+      const ownedTemplates=forGroupOwnedTemplateElements(elements, sourceForGroup.id);
+      for (const templateElement of ownedTemplates) {
         forGroupExpectedOccurrenceCountByTemplateId.set(templateElement.id, expectedOccurrenceCount);
+      }
+      // The same invocation prefix that selects generated rows also owns the
+      // count proof. Exclude caller loops above that Module, and retain the
+      // enclosing in-Module cardinality before any child rows are produced.
+      const ordinalScope=generatedOrdinalScope(sourceForGroup.id,forGroupGeneratedRows,elementsById,ancestorElementIdMap);
+      if(ordinalScope?.kind==="generated-module"){
+        const counts=scopedGeneratedExpectedCounts.get(ordinalScope.runtimeOwner)??new Map<ElementId,number>();
+        scopedGeneratedExpectedCounts.set(ordinalScope.runtimeOwner,counts);
+        let scopedCount=iterationValues.length;
+        let parentId=sourceForGroup.parentGroupId;
+        while(parentId&&parentId!==ordinalScope.owner){
+          const parent=elementsById.get(parentId);
+          if(!parent){scopedCount=0;break;}
+          if(isForGroupElement(parent)){
+            scopedCount*=counts.get(parent.id)??0;
+            break;
+          }
+          parentId=parent.parentGroupId;
+        }
+        // A re-entry may strengthen a cardinality bound but cannot make a
+        // previously ambiguous roster unique while its rows remain published.
+        for(const id of [sourceForGroup.id,...ownedTemplates.map(template=>template.id)]){
+          counts.set(id,Math.max(counts.get(id)??0,scopedCount));
+        }
       }
 
       // Resolve frame-local guards using the already prepared actual
