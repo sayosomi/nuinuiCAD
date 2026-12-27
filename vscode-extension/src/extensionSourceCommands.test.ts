@@ -9893,10 +9893,10 @@ describe("#2565 registered Move to Another Group", () => {
     }
   );
 
-  it.each(["safe", "early", "layer", "style", "visible", "stale", "foreign", "collision", "collision-ja", "public", "nested", "following", "following-layer", "following-style", "following-stale", "sibling only"] as const)(
+  it.each(["safe", "early", "layer", "style", "visible", "stale", "foreign", "collision", "collision-ja", "public", "nested", "following", "following-layer", "following-style", "following-style-ja", "following-stale", "sibling only"] as const)(
     "#2714 registered Module-body Group lift: %s", async testCase => {
-      const scenario = testCase === "collision-ja" ? "collision" : testCase;
-      if (testCase === "collision-ja") mocks.displayLanguage = "ja";
+      const scenario = testCase === "collision-ja" ? "collision" : testCase === "following-style-ja" ? "following-style" : testCase;
+      if (testCase.endsWith("-ja")) mocks.displayLanguage = "ja";
       const following=scenario.startsWith("following");
       const box = [
         "    namespace Box {  \t", "// internal column-zero comment  \t", "      // internal owned comment  \t",
@@ -9972,6 +9972,12 @@ describe("#2565 registered Move to Another Group", () => {
             expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(scenario === "style"
               ? "nuinuiCAD: Module body after “Seam”: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed."
               : "nuinuiCAD: Module body after “Seam”: A dependent operation could not be preserved. Nothing was changed.");
+          } else if (scenario === "following-layer" || scenario === "following-style") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(scenario === "following-layer"
+              ? "nuinuiCAD: Namespace “Seam › Dest”: A dependent operation could not be preserved. Nothing was changed."
+              : testCase === "following-style-ja"
+                ? "nuinuiCAD: 名前空間「Seam › Dest」: 表示・有効状態、または明示したStyle・Layerを維持できません。 変更はありません。"
+                : "nuinuiCAD: Namespace “Seam › Dest”: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed.");
           } else if (scenario === "public") {
             expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
               "nuinuiCAD: Module body after “Seam”: A dependent operation could not be preserved. Nothing was changed.");
@@ -9979,7 +9985,7 @@ describe("#2565 registered Move to Another Group", () => {
             expect(mocks.showWarningMessage).not.toHaveBeenCalled();
           } else if (scenario === "early") {
             expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
-              "nuinuiCAD: There is no eligible preceding sibling namespace or verified Module body position after the parent. Nothing was moved.");
+              "nuinuiCAD: There is no verified safe namespace destination or Module body position. Nothing was moved.");
           }
           return;
         }

@@ -639,3 +639,18 @@ it("#2714 stage2 excludes projected declaration boundaries inside one direct aut
   expect(boundaries).toContain(at("point Later"));
   expect(boundaries.filter(line=>line>at("export {")&&line<at("point Later"))).toEqual([]);
 });
+
+it.each(["layer","style"] as const)("#2714 stage4 returns the actual rejected namespace and proof reason for %s",async kind=>{
+ const {source,compiled,target}=await contiguousNamespaceFixture([
+  ...(kind==="layer"?["  layer Mark"]:["  style Mark {","    width:2px,","  }"]),
+  "  group DestSet=Dest::*",`  apply DestSet(${kind}:Mark)`,
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }",
+  "  namespace Dest {","    point Tail=coordinate(x:3,y:0)","  }"
+ ]);
+ const id=compiled.sourceLexicalNamespace!.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Dest")!.statementId;
+ const direct:string[]=[],reported:unknown[]=[];
+ expect(planMoveElementReferenceProof(source,compiled,target,id,reason=>direct.push(reason))).toBeNull();
+ expect(direct).toEqual([kind==="layer"?"dependent-operation":"drawing-gate"]);
+ expect(queryMoveElementDestinations(compiled,target,(destination,reason)=>reported.push({destination,reason}))).toEqual([]);
+ expect(reported).toEqual([{destination:{id,path:["Dest"]},reason:direct[0]}]);
+});
