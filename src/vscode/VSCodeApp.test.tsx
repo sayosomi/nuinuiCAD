@@ -892,6 +892,41 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(drawingCanvasProps.imageResources).toEqual({});
   });
 
+  it("#3227 applies image-only publications to the exact source without replacing it", async () => {
+    const root = "file:///workspace/image.nui";
+    const source = 'nui 1\nimage Ref = image(source: "a.png", origin: (0, 0))';
+    const nextSource = source + "\n// changed";
+    const first = { "a.png": "https://resource/first/a.png" };
+    const resolved = { "a.png": "https://resource/evaluated/a.png" };
+    const api = { postMessage: vi.fn() };
+    render(<VSCodeAppForTest api={api} />);
+    const publish = async (data: unknown) => {
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
+    };
+    await publish({ type: "replaceTextDocument", hostDocumentUri: root, documentVersion: 1, sourceText: source, imageResources: first });
+    const before = useCadDocumentStore.getState();
+    const message = { type: "canvasImageResources", hostDocumentUri: root, documentVersion: 2, sourceText: nextSource, imageResources: resolved };
+    api.postMessage.mockClear();
+    await publish(message);
+    expect(drawingCanvasProps.imageResources).toEqual(first);
+    expect(useCadDocumentStore.getState().sourceRevision).toBe(before.sourceRevision);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(api.postMessage.mock.calls.some(([item]) => item.type === "webviewAuthoritativeDocumentReady")).toBe(false);
+    await publish({ type: "commitText", hostDocumentUri: root, documentVersion: 2, sourceText: nextSource, reason: "edit", imageResources: first });
+    expect(drawingCanvasProps.imageResources).toEqual(resolved);
+    const committed = useCadDocumentStore.getState();
+    await publish({ ...message, hostDocumentUri: "file:///workspace/other.nui", imageResources: {} });
+    await publish({ ...message, documentVersion: 1, sourceText: source, imageResources: {} });
+    await publish({ ...message, sourceText: source, imageResources: {} });
+    expect(drawingCanvasProps.imageResources).toEqual(resolved);
+    await publish({ type: "replaceTextDocument", hostDocumentUri: root, documentVersion: 2, sourceText: nextSource, imageResources: first });
+    expect(drawingCanvasProps.imageResources).toEqual(resolved);
+    expect(useCadDocumentStore.getState().sourceRevision).toBe(committed.sourceRevision);
+    expect(useCadDocumentStore.getState().past).toBe(committed.past);
+    await publish({ type: "commitText", hostDocumentUri: root, documentVersion: 3, sourceText: "nui 1", reason: "edit" });
+    expect(drawingCanvasProps.imageResources).toEqual({});
+  });
+
   it("wires the host capture config to production draw observation and reports graphless paints", async () => {
     const api = { postMessage: vi.fn() };
     render(<VSCodeAppForTest api={api} />);
