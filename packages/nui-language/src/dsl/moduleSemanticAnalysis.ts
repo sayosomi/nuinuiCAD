@@ -9812,6 +9812,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   // target instead of asking the editor to resolve `instance::member` again.
   const rootScalarExpressionsByStatementId = new Map<StatementIdentity, ModuleScalarExpressionSite>(rootGeometryValueScalarSites);
   const rootNonDeclarationScalarExpressionsByStatementIndex = new Map<number, ModuleScalarExpressionSite>();
+  const rootCarryInitializerScalarExpressionsByStatementIndex=new Map<number,ModuleScalarExpressionSite[]>();
   for (const [statementIndex, statement] of statements.entries()) {
     if (moduleOwnerIndexOf(statements, statementIndex) !== null) continue;
     // next is an authored scalar initializer in the loop's lexical scope,
@@ -9826,59 +9827,68 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       : statement.kind === "next" ? statement.expressionSpan : undefined;
     const rawInitializer = statement.kind === "typedDeclaration" ? statement.initializer
       : statement.kind === "next" ? statement.expression : undefined;
-    const scalarType = scalarExpressionTypeOfDslValueType(valueType);
-    if (!scalarType || !initializerSpan || rawInitializer === undefined) continue;
-    const diagnosticsBefore = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
-    const expression = analyzeExpression(
-      statementIndex,
-      null,
-      rawInitializer,
-      initializerSpan,
-      scalarType,
-      (reference) => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
-      undefined,
-      (reference) => resolveGeometryProperty(statementIndex, null, reference),
-      (reference) => resolveGeometry(
+    const initializers=statement.kind==="element"&&statement.type==="forGroup"
+      ? (statement.forCarries??[]).map((carry,ordinal)=>({valueType:carry.valueType,initializerSpan:carry.initializerSpan,
+          rawInitializer:carry.initializer,parameterKey:`carry:${ordinal}`}))
+      : [{valueType,initializerSpan,rawInitializer,parameterKey:null}];
+    for(const {valueType,initializerSpan,rawInitializer,parameterKey} of initializers){
+      const scalarType = scalarExpressionTypeOfDslValueType(valueType);
+      if (!scalarType || !initializerSpan || rawInitializer === undefined) continue;
+      const diagnosticsBefore = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
+      const expression = analyzeExpression(
         statementIndex,
         null,
-        reference.name,
-        reference.span,
-        reference.expectedGeometryType,
-        { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
-      )
-    );
-    // Root typed declaration diagnostics remain owned by the ordinary scalar
-    // analyzer. This pass only contributes already-resolved Module editor
-    // identity; duplicating an invalid/private diagnostic here would make the
-    // existing module scalar runtime bridge stop compiling its synthetic
-    // bindings before the canonical binding diagnostics are reported.
-    const diagnostics = localDiagnosticsByStatement.get(statementIndex);
-    if (diagnostics && diagnostics.length > diagnosticsBefore) {
-      const added = diagnostics.splice(diagnosticsBefore);
-      const retainAuthoredBuiltinDiagnostics = input.stagedRootScalarReferenceRoles &&
-        expression?.geometryBuiltinArguments.some(argument => argument.reference.resolution === "invalid");
-      const retained = expression?.optionalMembers?.length || expression?.references.some(reference => reference.authoredMember) ||
-        retainAuthoredBuiltinDiagnostics ? added
-        : added.filter(diagnostic => diagnostic.code === "module-optional-value-required" || diagnostic.code === "module-instance-member-requires-dot" ||
-          (diagnostic.authoredSourceProof && expression?.references.some(reference =>
-            reference.recordFieldCollectionIndexSpan && reference.resolution === "invalid" &&
-            diagnostic.span.start >= reference.recordFieldCollectionIndexSpan.start &&
-            diagnostic.span.end <= reference.recordFieldCollectionIndexSpan.end)) ||
-          (diagnostic.code === "module-record-field-unknown" && expression?.geometryProperties.some(property => property.authoredOrdinaryMember)) ||
-          // An exact authored collection index identifies this private export.
-          // The ordinary scalar pass may reject the access but cannot recover
-          // the Module's private declaration or the precise member span.
-          (diagnostic.code === "module-private-member" && expression?.references.some(reference =>
-            reference.authoredCollectionIndexSpan && reference.resolution === "invalid" &&
-            diagnostic.span.start >= reference.nameSpan.start && diagnostic.span.end === reference.nameSpan.end)));
-      retainRootScalarSourceReferences(statementIndex,added.filter(diagnostic=>!retained.includes(diagnostic)));
-      if (retained.length > 0) diagnostics.push(...retained);
-      if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
-    }
-    if (expression) {
-      const site = { parameterKey: null, span: initializerSpan, expression };
-      if (statement.kind === "next") rootNonDeclarationScalarExpressionsByStatementIndex.set(statementIndex, site);
-      else rootScalarExpressionsByStatementId.set(statementIdAt(stableStatementIdByIndex, statementIndex), site);
+        rawInitializer,
+        initializerSpan,
+        scalarType,
+        (reference) => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
+        undefined,
+        (reference) => resolveGeometryProperty(statementIndex, null, reference),
+        (reference) => resolveGeometry(
+          statementIndex,
+          null,
+          reference.name,
+          reference.span,
+          reference.expectedGeometryType,
+          { expectedInterfaceType: reference.expectedGeometryType, scalarMatchBinders: reference.scalarMatchBinders, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }
+        )
+      );
+      // Root typed declaration diagnostics remain owned by the ordinary scalar
+      // analyzer. This pass only contributes already-resolved Module editor
+      // identity; duplicating an invalid/private diagnostic here would make the
+      // existing module scalar runtime bridge stop compiling its synthetic
+      // bindings before the canonical binding diagnostics are reported.
+      const diagnostics = localDiagnosticsByStatement.get(statementIndex);
+      if (diagnostics && diagnostics.length > diagnosticsBefore) {
+        const added = diagnostics.splice(diagnosticsBefore);
+        const retainAuthoredBuiltinDiagnostics = input.stagedRootScalarReferenceRoles &&
+          expression?.geometryBuiltinArguments.some(argument => argument.reference.resolution === "invalid");
+        const retained = expression?.optionalMembers?.length || expression?.references.some(reference => reference.authoredMember) ||
+          retainAuthoredBuiltinDiagnostics ? added
+          : added.filter(diagnostic => diagnostic.code === "module-optional-value-required" || diagnostic.code === "module-instance-member-requires-dot" ||
+            (diagnostic.authoredSourceProof && expression?.references.some(reference =>
+              reference.recordFieldCollectionIndexSpan && reference.resolution === "invalid" &&
+              diagnostic.span.start >= reference.recordFieldCollectionIndexSpan.start &&
+              diagnostic.span.end <= reference.recordFieldCollectionIndexSpan.end)) ||
+            (diagnostic.code === "module-record-field-unknown" && expression?.geometryProperties.some(property => property.authoredOrdinaryMember)) ||
+            // An exact authored collection index identifies this private export.
+            // The ordinary scalar pass may reject the access but cannot recover
+            // the Module's private declaration or the precise member span.
+            (diagnostic.code === "module-private-member" && expression?.references.some(reference =>
+              reference.authoredCollectionIndexSpan && reference.resolution === "invalid" &&
+              diagnostic.span.start >= reference.nameSpan.start && diagnostic.span.end === reference.nameSpan.end)));
+        retainRootScalarSourceReferences(statementIndex,added.filter(diagnostic=>!retained.includes(diagnostic)));
+        if (retained.length > 0) diagnostics.push(...retained);
+        if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
+      }
+      if (expression) {
+        const site = { parameterKey, span: initializerSpan, expression };
+        if(parameterKey!==null){
+          const rows=rootCarryInitializerScalarExpressionsByStatementIndex.get(statementIndex)??[];
+          rows.push(site);rootCarryInitializerScalarExpressionsByStatementIndex.set(statementIndex,rows);
+        }else if (statement.kind === "next") rootNonDeclarationScalarExpressionsByStatementIndex.set(statementIndex, site);
+        else rootScalarExpressionsByStatementId.set(statementIdAt(stableStatementIdByIndex, statementIndex), site);
+      }
     }
   }
 
@@ -11152,6 +11162,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     callEdges,
     rootScalarExpressionsByStatementId,
     rootNonDeclarationScalarExpressionsByStatementIndex,
+    ...(rootCarryInitializerScalarExpressionsByStatementIndex.size?{rootCarryInitializerScalarExpressionsByStatementIndex}:{}),
     rootElementScalarExpressionsByStatementId,
     ...(rootScalarSourceReferenceDiagnostics.size?{rootScalarSourceReferenceDiagnostics}:{}),
     ...(rootScalarSourceCheckedDiagnostics.size?{rootScalarSourceCheckedDiagnostics}:{}),
@@ -11477,6 +11488,10 @@ export const decorateDocumentQualifiedModuleSemantics = (
     [...analysis.rootNonDeclarationScalarExpressionsByStatementIndex ?? []].map(([statementIndex, site]) =>
       [statementIndex, { ...site, expression: mapExpression(site.expression) }] as const)
   );
+  const rootCarryInitializerScalarExpressionsByStatementIndex=new Map(
+    [...analysis.rootCarryInitializerScalarExpressionsByStatementIndex??[]].map(([statementIndex,sites])=>
+      [statementIndex,sites.map(site=>({...site,expression:mapExpression(site.expression)}))] as const)
+  );
   const rootElementScalarExpressionsByStatementId = new Map(
     [...analysis.rootElementScalarExpressionsByStatementId].map(([statementId, sites]) => [
       statementId,
@@ -11532,6 +11547,7 @@ export const decorateDocumentQualifiedModuleSemantics = (
     callEdges,
     rootScalarExpressionsByStatementId,
     rootNonDeclarationScalarExpressionsByStatementIndex,
+    ...(rootCarryInitializerScalarExpressionsByStatementIndex.size?{rootCarryInitializerScalarExpressionsByStatementIndex}:{}),
     rootElementScalarExpressionsByStatementId,
     ...(analysis.stylePaintSites ? {
       stylePaintSites: analysis.stylePaintSites.map(site => ({ ...site, expression: mapExpression(site.expression) }))
