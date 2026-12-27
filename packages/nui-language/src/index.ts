@@ -220,6 +220,7 @@ export {
   authoredDrawableGroupMoveOfferAt,
   queryMoveElementSource,
   queryMoveElementDestinations,
+  namespaceMoveInsertionBoundaries,
   planMoveElementReferenceProof,
   prepareStaticSegmentOrderChange,
   type MoveElementSource,
