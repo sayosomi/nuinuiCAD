@@ -14,7 +14,7 @@ import { indexGeneratedCanvasSelection } from "../../src/model/generatedCanvasSe
 import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf, canvasExampleTailPublicCopyLeaves, canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, canvasPartialExampleTailCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { readFileSync, writeFileSync } from "node:fs";
 import { expect,it,vi } from "vitest";
-import { mocks,emitDocumentChange,commandHandlerFor,messageHandlerFor,openOutputPreviewPanelFor,canvasObservationSnapshotFor,publishCanvasObservation } from "./extensionTestFixture";
+import { canvasTabInputFor, mocks,emitDocumentChange,commandHandlerFor,messageHandlerFor,openOutputPreviewPanelFor,canvasObservationSnapshotFor,publishCanvasObservation } from "./extensionTestFixture";
 import { setupNative } from "./extensionReferencePickNativeFixture";
 import * as vscode from "vscode";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -483,7 +483,7 @@ const runIntegratedFixture=async(replaceSavedFor?:"A.Rail"|"B.Rail#end"|"A.Edge#
     const hostDocumentUri=String(publication.graph.rootDocumentId),graphRevision=publication.graph.revision,sourceRevision=publication.graph.rootSource.sourceRevision;
     await handle({type:"rustEvaluationRequest",id:42,input:publication.canvasRuntime!.preparedRustEvaluation.input,canvasGraphIdentity:{documentVersion:doc.version,graphRevision,sourceRevision,hostDocumentUri}});
     expect(replies()).toContainEqual(expect.objectContaining({type:"rustEvaluationResponse",id:42}));
-    mocks.activeTabInput=new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTabInput=canvasTabInputFor();
     panel.active=true;
     const railA=[...evaluation.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Rail"&&row.start.x===0)!;
     const railB=[...evaluation.computedGeometry.values()].find(row=>row.kind==="line"&&row.name==="Rail"&&row.start.x===40)!;
@@ -621,7 +621,7 @@ it("#3025 imported generated public alias in a named Example uses its own static
     const handle=messageHandlerFor(panel);
     await handle({type:'rustEvaluationRequest',id:42,input:publication.canvasRuntime!.preparedRustEvaluation.input,canvasGraphIdentity:{documentVersion:doc.version,graphRevision,sourceRevision,hostDocumentUri}});
     expect(replies()).toContainEqual(expect.objectContaining({type:'rustEvaluationResponse',id:42}));
-    mocks.activeTabInput=new mocks.TabInputWebview('nuinuiCAD.canvas');panel.active=true;
+    mocks.activeTabInput=canvasTabInputFor(doc);panel.active=true;
     const generation=1;
     await publishCanvasObservation(panel,{...canvasObservationSnapshotFor(doc.version),compiledDocumentRevision:graphRevision,
       evaluationRevision:42,evaluationRequestRevision:42,selectedElementIds:[edge.elementId],
