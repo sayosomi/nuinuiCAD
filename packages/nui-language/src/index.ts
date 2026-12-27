@@ -221,6 +221,7 @@ export {
   queryMoveElementSource,
   queryMoveElementDestinations,
   namespaceMoveInsertionBoundaries,
+  prepareNamespaceMoveAtBoundary,
   planMoveElementReferenceProof,
   prepareStaticSegmentOrderChange,
   type MoveElementSource,

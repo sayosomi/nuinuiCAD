@@ -644,7 +644,8 @@ const projectMove = (
   target: MoveElementSource,
   destinationId: string | null,
   replacements: readonly PhysicalReplacement[],
-  discoveryOnly = false
+  discoveryOnly = false,
+  namespaceInsertion?:number
 ) => {
   const map = compiled.statementMap;
   const info = map?.statements[target.statementIndex];
@@ -661,10 +662,10 @@ const projectMove = (
   const outer = target.groups[0];
   const outerInfo = outer && map.statements[outer.statementIndex];
   const pureNamespace=namespaceSubtreeMove(compiled,target);
-  const lift = pureNamespace?contiguousNamespaceLiftAnchor(compiled,target,destinationId):
+  const lift = namespaceInsertion!==undefined?null:pureNamespace?contiguousNamespaceLiftAnchor(compiled,target,destinationId):
     destinationId === null && target.subtreeStatementIndices ? moduleBodyLiftAnchor(compiled, target) : null;
-  if (destinationId === null && target.subtreeStatementIndices && !lift) return null;
-  const insertion = lift?.lineAfterParent ?? (destinationId === null ? outerInfo?.closeBraceLine :
+  if (namespaceInsertion===undefined && destinationId === null && target.subtreeStatementIndices && !lift) return null;
+  const insertion = namespaceInsertion ?? lift?.lineAfterParent ?? (destinationId === null ? outerInfo?.closeBraceLine :
     groupInfo?.closeBraceLine === undefined ? undefined : groupInfo.closeBraceLine - 1);
   if (insertion === undefined || (start <= insertion && insertion <= end) || pureNamespace&&!namespaceMoveInsertionBoundaries(compiled,target,destinationId).includes(insertion)) return null;
   const moduleInfo = target.module && map.statements[target.module.statementIndex];
@@ -1433,7 +1434,8 @@ const prepareMoveElement = (
   target: MoveElementSource,
   destinationId: string | null,
   permitSegmentCandidate: boolean,
-  onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
+  onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void,
+  namespaceInsertion?:number
 ) => {
   const reject = (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail): null => {
     if (detail) onRefusal?.(reason, detail);
@@ -1441,8 +1443,10 @@ const prepareMoveElement = (
     return null;
   };
   const current=exactMoveSourceAt(source,compiled,target.statementIndex);
-  if(!current||!sameMoveSource(current,target)||
-    !structuralMoveElementDestinations(compiled,current).some(destination=>destination.id===destinationId))return reject("stale");
+  if(!current||!sameMoveSource(current,target))return reject("stale");
+  if(namespaceInsertion!==undefined){
+    if(!namespaceMoveInsertionBoundaries(compiled,current,destinationId).includes(namespaceInsertion))return reject("source-boundary");
+  }else if(!structuralMoveElementDestinations(compiled,current).some(destination=>destination.id===destinationId))return reject("stale");
   // Identical static edges cannot prove the order of an executed root program.
   // The ordinary Source planner deliberately does not simulate ordered execution.
   if (!target.module && compiled.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
@@ -1480,7 +1484,7 @@ const prepareMoveElement = (
   if (compiled.typedDependencyGraph?.transformationPlans.some(plan =>
     plan.ownerIds.some(id => affectedOwners.has(id)))) return reject("dependent-operation");
   const before = provedMoveOccurrences(compiled);
-  const provisional = projectMove(source, compiled, target, destinationId, [], true);
+  const provisional = projectMove(source, compiled, target, destinationId, [], true,namespaceInsertion);
   if(provisional?.kind!=="lexical")return reject("source-boundary");
   const namespace=provisional.view.namespace;
   const movedStatement = compiled.statements[target.statementIndex];
@@ -1554,7 +1558,7 @@ const prepareMoveElement = (
     const replacement=text.startsWith("::")&&source.normalizedSource[site.from-1]===":"?" "+text:text;
     edits.push({ from: site.from, to: site.end, text:replacement });
   }
-  const projected = projectMove(source, compiled, target, destinationId, edits);
+  const projected = projectMove(source, compiled, target, destinationId, edits,false,namespaceInsertion);
   if(projected?.kind!=="compiled")return reject("reference");
   if (!target.module && projected.candidate.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
   const moved = projected.candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
@@ -1637,6 +1641,14 @@ export const planMoveElementReferenceProof = (
   destinationId: string | null,
   onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ) => prepareMoveElement(source, compiled, target, destinationId, false, onRefusal)?.projected ?? null;
+
+/** Internal explicit placement proof used to compare lexical movement with
+ * unchanged executable order. The command continues to use its admitted
+ * destinations until the registered presentation/output coverage is ready. */
+export const prepareNamespaceMoveAtBoundary=(
+  source:SourceSnapshot,compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null,insertion:number,
+  onRefusal?:(reason:MoveElementRefusal,detail?:MoveElementRefusalDetail)=>void
+)=>prepareMoveElement(source,compiled,target,destinationId,false,onRefusal,insertion)?.projected??null;
 
 /** A candidate that still needs native runtime, presentation, output, and
  * freshness evidence. It is not a plan that permits applying the edit. */
