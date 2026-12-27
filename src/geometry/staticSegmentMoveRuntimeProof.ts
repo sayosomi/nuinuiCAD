@@ -16,6 +16,7 @@ import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { inspectRuntimePublication } from "./runtimePublicationEvidence";
 import { runtimeDrawableAtStage } from "./runtimeDrawablePublication";
 import { derivedPoint } from "../model/pointAnchorsRuntime";
+import { staticRuntimePublicationCensus, verifyStaticRuntimePublicationCensus } from "./runtimePublicationCensus";
 import { verifyRuntimeRetention } from "./runtimeTransition";
 import { prepareRustEvaluation, type PreparedRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
 
@@ -167,6 +168,14 @@ export const proveStaticSegmentMoveRuntime = async (
       const projected = typedRuntimeImpactClosure(graph, {elements: [...moved]}, selections.selections);
       return projected.status === "impact" ? { compiled, ...frame, closure: projected.closure } : null;
     };
+    // Mutual equality/retention cannot prove complete publication: the
+    // same missing drawable in both frames would otherwise be invisible.
+    // Admit this static lane only with independent compiler census on each.
+    for (const [compiled, frame] of [[source.before,beforeFrame],[source.after,afterFrame]] as const) {
+      const census=staticRuntimePublicationCensus(compiled,frame.prepared,purpose);
+      if(census.status!=="static-census" ||
+        verifyStaticRuntimePublicationCensus(census.census,frame.result).status!=="static-census-matches") return reject("runtime-result");
+    }
     const a = impact(source.before, beforeFrame), b = impact(source.after, afterFrame);
     if (!a || !b || !equalFinite(a.closure.elements,b.closure.elements) ||
         !equalFinite(a.closure.values,b.closure.values) || !equalFinite(a.closure.bindings,b.closure.bindings) ||

@@ -92,6 +92,13 @@ describe("#3230 authored from() order-only proof",()=>{
       expect(runtime.kind).toBe("requires-order-proof");
       if(runtime.kind!=="requires-order-proof")throw Error(JSON.stringify(runtime));
       expect(runtime.stageAffectedIds?.size).toBeGreaterThanOrEqual(4);
+      for(const missingName of ["Mark","Read"]){
+        const incomplete=await proveStaticSegmentMoveRuntime({before,after},proof,async request=>{
+          const payload=await rust.evaluateInput(request);
+          return {...payload,computedGeometry:payload.computedGeometry.filter(row=>row.name!==missingName)};
+        },()=>true,"canvas-authoring");
+        expect(incomplete).toEqual({kind:"rejected",reason:"runtime-result"});
+      }
       for(const id of proof.moved){
         const previous=runtime.runtime.before.computedGeometry.get(id),next=runtime.runtime.after.computedGeometry.get(id);
         expect(previous?.kind).toBe("point");expect(next?.kind).toBe("point");
