@@ -151,6 +151,8 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
       expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength);
       expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
       expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasCommit" || message.type === "canvasSnapshotSavePlan")).toBe(false);
+      expect(api.postMessage.mock.calls.map(([message])=>message).filter(message=>message.type==="canvasSnapshotSaveRejected").at(-1))
+        .toMatchObject({requestId:1,incarnationId:selection.incarnationId});
     }
     const snapshotSelection = selection;
 

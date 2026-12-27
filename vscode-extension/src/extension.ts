@@ -837,6 +837,7 @@ export const activate = (
   type SnapshotSavePlan = Extract<VscodeToExtensionMessage, { type: "canvasSnapshotSavePlan" }>;
   const pendingSnapshotSaves = new WeakMap<DocumentSession, {
     requestId: number;
+    incarnationId: string;
     saving: boolean;
     interrupted: boolean;
     consume: (plan: SnapshotSavePlan) => Promise<void>;
@@ -845,6 +846,18 @@ export const activate = (
   }>();
   let nextSnapshotSaveRequest = 0;
   let nextSnapshotSaveValidation = 0;
+  const finishUnplannedSnapshotSave = (session: DocumentSession, requestId: number, explanation?: string) => {
+    const pending = pendingSnapshotSaves.get(session);
+    if (!pending || pending.saving || pending.requestId !== requestId) return;
+    clearTimeout(pending.planTimeout);
+    pendingSnapshotSaves.delete(session);
+    void vscode.window.showErrorMessage(explanation || canvasPresentationTextFor("canvas.snapshotSaveStale", extensionDisplayLanguage()));
+    if (sessions.get(session.documentUri,"canvas") === session) {
+      try {
+        void Promise.resolve(session.panel.webview.postMessage({type:"canvasSnapshotSaveFinished",requestId} satisfies ExtensionToVscodeMessage)).catch(()=>undefined);
+      } catch { /* The native error has already been reported; there is no live receiver. */ }
+    }
+  };
   const canvasOverlapWatchBySession = new WeakMap<DocumentSession, Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }>>();
   const canvasRefusalEditableSessions = new WeakSet<DocumentSession>();
   const canvasRefusalRequests = new WeakMap<DocumentSession, Map<number, CanvasRefusalRequest>>();
@@ -4785,6 +4798,11 @@ export const activate = (
     // Retire exact registry and remembered ownership before any callbacks.
     sessions.delete(session.documentUri, "canvas");
     canvasLifecycle.retireDocument(session.document);
+    const snapshotSave = pendingSnapshotSaves.get(session);
+    if (snapshotSave?.saving) {
+      snapshotSave.interrupted = true;
+      snapshotSave.validation?.resolve(false);
+    } else if (snapshotSave) finishUnplannedSnapshotSave(session, snapshotSave.requestId);
     if (lastActiveCanvasSession === session) lastActiveCanvasSession = null;
     session.inFlightCanvasHistory = null;
     session.pendingCanvasFocus = null;
@@ -5829,6 +5847,15 @@ export const activate = (
         return;
       }
 
+      if (message.type === "canvasSnapshotSaveRejected") {
+        const pending = pendingSnapshotSaves.get(session);
+        if (pending?.requestId === message.requestId && pending.incarnationId === message.incarnationId &&
+            surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) {
+          finishUnplannedSnapshotSave(session, message.requestId,
+            typeof message.explanation === "string" ? message.explanation : undefined);
+        }
+        return;
+      }
       if (message.type === "canvasSnapshotSaveValidated") {
         const pending=pendingSnapshotSaves.get(session);
         if(pending?.requestId===message.requestId && pending.validation?.id===message.validationId)
@@ -7266,8 +7293,7 @@ export const activate = (
   const executeCanvasCommandForSession = (session: DocumentSession, commandId: VscodeCanvasCommandId): void => {
     if (commandId === "duplicateAsSnapshot") {
       const previousSnapshotSave=pendingSnapshotSaves.get(session);
-      if (previousSnapshotSave?.saving) return;
-      if(previousSnapshotSave){clearTimeout(previousSnapshotSave.planTimeout);pendingSnapshotSaves.delete(session);}
+      if (previousSnapshotSave) return;
       if (canvasRefusalGateFor(session, "overlap") !== undefined) {
         void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.refusalOverlap", extensionDisplayLanguage()));
         return;
@@ -7302,7 +7328,7 @@ export const activate = (
         rootDocumentId: graphPublication.graph.rootDocumentId, graphRevision: graphPublication.graph.revision
       } : undefined;
       const pending: NonNullable<ReturnType<typeof pendingSnapshotSaves.get>> = {
-        requestId, saving: false, interrupted: false,
+        requestId, incarnationId, saving: false, interrupted: false,
         consume: async (plan: SnapshotSavePlan): Promise<void> => {
           const notice = (key: Parameters<typeof canvasPresentationTextFor>[0]) =>
             void vscode.window.showErrorMessage(canvasPresentationTextFor(key, extensionDisplayLanguage()));
@@ -7382,13 +7408,8 @@ export const activate = (
         }
       };
       pendingSnapshotSaves.set(session,pending);
-      pending.planTimeout=setTimeout(()=>{
-        if(pendingSnapshotSaves.get(session)!==pending||pending.saving)return;
-        pendingSnapshotSaves.delete(session);
-        if(sessions.get(session.documentUri,"canvas")===session)
-          void session.panel.webview.postMessage({type:"canvasSnapshotSaveFinished",requestId} satisfies ExtensionToVscodeMessage);
-      },5000);
-      void session.panel.webview.postMessage({
+      pending.planTimeout=setTimeout(()=>finishUnplannedSnapshotSave(session,requestId),5000);
+      const command = {
         type: "canvasCommand", commandId,
         hostDocumentUri: session.hostDocumentUri,
         snapshotSaveRequestId: requestId,
@@ -7397,7 +7418,14 @@ export const activate = (
           compiledDocumentRevision: observation.compiledDocumentRevision,
           evaluationRequestRevision: observation.evaluationRequestRevision
         }
-      } satisfies ExtensionToVscodeMessage);
+      } satisfies ExtensionToVscodeMessage;
+      try {
+        void Promise.resolve(session.panel.webview.postMessage(command)).then(delivered=>{
+          if(delivered === false)finishUnplannedSnapshotSave(session,requestId);
+        },()=>finishUnplannedSnapshotSave(session,requestId));
+      } catch {
+        finishUnplannedSnapshotSave(session,requestId);
+      }
       return;
     }
     void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);

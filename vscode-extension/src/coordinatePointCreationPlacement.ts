@@ -40,5 +40,8 @@ export const coordinatePointCreationPlacementFor = (
  * may not silently retarget a queued or in-flight click. */
 export const sameCoordinatePointCreationSurface = (
   left: CoordinatePointCreationPlacement, right: CoordinatePointCreationPlacement
-): boolean => left.kind === right.kind && left.editors.length === right.editors.length &&
-  left.editors.every(editor=>right.editors.includes(editor));
+): boolean => {
+  if (left.kind === "hidden") return right.kind === "hidden";
+  return right.kind === "visible" && left.editors.length === right.editors.length &&
+    left.editors.every(editor=>right.editors.includes(editor));
+};
