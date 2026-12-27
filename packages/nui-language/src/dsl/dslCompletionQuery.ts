@@ -110,7 +110,7 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import type { CadElement } from "../types/geometry";
 import { getParameterDefinitions, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import { commonArgSpecs, isGeometryDeclarationCategory } from "./dslConstructions";
-import { dslModifierCompletionContextAt } from "./dslModifierCompletionContext";
+import { dslModifierCompletionContextAt,directModuleExportConstLogicalAt } from "./dslModifierCompletionContext";
 import { modifierConstExpectedType, modifierConstReference, modifierPropertyMetadata, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -217,6 +217,21 @@ const lineNumberAt = (source: string, position: number) => {
   return line;
 };
 
+/** A physical gap is only an insertion point if the common logical
+ * classifier proves an empty Layer slot at its next code boundary. */
+const layerGapOffset=(map:LogicalInput["map"],statement:NonNullable<LogicalInput["statement"]>,position:number,authoredRoles?:true):number|null=>{
+  const line=map.lexicalLines[lineNumberAt(map.source,position)-1];
+  const local=position-(map.source.lastIndexOf("\n",Math.max(0,position-1))+1);
+  if(!line||line.comments.some(comment=>local>=comment.start&&local<=comment.end))return null;
+  const nextIndex=statement.segments.findIndex(segment=>segment.from>position);
+  const next=statement.segments[nextIndex],previous=statement.segments[nextIndex-1];
+  if(!next||!previous||map.lexicalLines.map(row=>row.code).join("\n").slice(previous.to,next.from).trim())return null;
+  const offset=physicalToLogicalOffset(map,statement,next.from);
+  if(offset===null)return null;
+  const context=dslCompletionContextAt(statement.logicalText,offset,false,authoredRoles);
+  return context?.kind==="layerReference"&&context.from===offset&&context.to===offset?offset:null;
+};
+
 const logicalInputAt = (snapshot: SourceSnapshot, position: number, authoredRoles?: true): LogicalInput => {
   const map = createLogicalStatementSourceMap(snapshot, authoredRoles);
   const lineNumber = lineNumberAt(snapshot.normalizedSource, position);
@@ -226,18 +241,8 @@ const logicalInputAt = (snapshot: SourceSnapshot, position: number, authoredRole
   const statement = map.statements.find((candidate) => position >= candidate.range.from && position <= candidate.range.to) ?? null;
   const localPosition = statement ? physicalToLogicalOffset(map, statement, position) : null;
   if (statement && localPosition === null) {
-    const nextIndex = statement.segments.findIndex((segment) => segment.from > position);
-    const next = statement.segments[nextIndex];
-    const previous = statement.segments[nextIndex - 1];
-    if (next && previous && !snapshot.normalizedSource.slice(previous.to, next.from).trim()) {
-      const gapOffset = physicalToLogicalOffset(map, statement, next.from);
-      if (gapOffset !== null) {
-        const context = dslCompletionContextAt(statement.logicalText, gapOffset);
-        if (context?.kind === "layerReference" && context.from === gapOffset && context.to === gapOffset) {
-          return { lineText: statement.logicalText, localPosition: gapOffset, lineStart, lineNumber, map, statement, layerGapPosition: position };
-        }
-      }
-    }
+    const offset=layerGapOffset(map,statement,position,authoredRoles);
+    if(offset!==null)return {lineText:statement.logicalText,localPosition:offset,lineStart,lineNumber,map,statement,layerGapPosition:position};
   }
   if (statement && localPosition !== null) {
     return { lineText: statement.logicalText, localPosition, lineStart, lineNumber, map, statement };
@@ -2444,14 +2449,24 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       candidates: queryCandidates(modifierContext, { lineText: "", localPosition: 0, lineStart: 0, lineNumber: 1, map: createLogicalStatementSourceMap(source), statement: null }, position, semantic, semantic?.compiled, semanticIsExact(source, semantic), -1, undefined)
     };
   }
-  const strictInput = logicalInputAt(source, position, stagedAuthoredReferenceRoles);
+  let strictInput = logicalInputAt(source, position, stagedAuthoredReferenceRoles);
+  const direct=semanticIsExact(source,semantic)?directModuleExportConstLogicalAt(source.normalizedSource,position,semantic?.compiled):null;
+  if(direct){
+    const offset=direct.offset??layerGapOffset(direct.map,direct.sub,position,stagedAuthoredReferenceRoles);
+    if(offset!==null&&dslCompletionContextAt(direct.sub.logicalText,offset,false,stagedAuthoredReferenceRoles)?.kind==="layerReference"){
+      strictInput={...strictInput,lineText:direct.sub.logicalText,localPosition:offset,map:direct.map,statement:direct.sub,
+        layerGapPosition:direct.offset===null?position:undefined};
+    }
+  }
   const authoring = dslCallAuthoringContextAt(source, position, { sourceMap: strictInput.map });
   const strictStartsInBlockComment = strictInput.statement
     ? false
     : strictInput.map.lexicalLines[strictInput.lineNumber - 1]?.startsInBlockComment ?? false;
-  const strictContext = strictInput.statement
-    ? dslCompletionContextAt(strictInput.lineText, strictInput.localPosition, strictStartsInBlockComment, stagedAuthoredReferenceRoles)
-    : null;
+  const strictClassified=dslCompletionContextAt(strictInput.lineText,strictInput.localPosition,strictStartsInBlockComment,stagedAuthoredReferenceRoles);
+  // A trailing physical whitespace slot can be trimmed out of tolerant
+  // call authoring. The canonical Layer classifier has already proven
+  // this exact declaration/header, so keep it ahead of the trimmed form.
+  const strictContext=strictInput.statement||strictClassified?.kind==="layerReference"?strictClassified:null;
   const useAuthoringContext = Boolean(authoring && !strictContext);
   const input: LogicalInput = useAuthoringContext && authoring
     ? {
