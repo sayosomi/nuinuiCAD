@@ -27,14 +27,6 @@ type Exception = {
 const exceptions:readonly Exception[]=[
   {
     file:"extensionReferencePick.test.ts",
-    test:"#2907 completed external point argument %s",
-    helper:null,
-    branch:"then:mode===invalid default",
-    fingerprint:["dual-refusal"],
-    reason:"Invalid default permits a real refusal or Browse; requiring a successful Start would reject the valid refusal. Bound Start and Source edits remain forbidden."
-  },
-  {
-    file:"extensionReferencePick.test.ts",
     test:"#2628 exact rendered shared Text anchor: $mode",
     helper:null,
     fingerprint:["mounted-delivery"],
@@ -276,14 +268,6 @@ const census=(file:string,text:string):WaitSite[]=>{
     const cb=(...patterns:string[])=>patterns.every(pattern=>hasNode(callback,pattern));
     const outer=(...patterns:string[])=>patterns.every(pattern=>hasNode(scope,pattern));
     if(cb(
-      'const request = replies().findLast(item => item.type === "referencePickStartRequest");',
-      'expect(Boolean(request || mocks.showErrorMessage.mock.calls.length)).toBe(true)'
-    )&&outer(
-      'expect(replies().some(item => item.type === "referencePickStartRequest" && item.mode === "target-bound")).toBe(false)',
-      'expect(patches).toEqual([])',
-      'expect(doc.getText()).toBe(raw)'
-    ))result.push("dual-refusal");
-    if(cb(
       'const request = received.findLast(m => m.type === "referencePickStartRequest");',
       'if (!request?.graphSnapshot) throw Error(JSON.stringify({ received: received.map(m => m.type), sent: sent.map(m=>m.type), recentPanel: rig.replies().map(m => m.type), errors: errors.map(String), warning: mocks.showWarningMessage.mock.calls, errorsHost: mocks.showErrorMessage.mock.calls }));',
       'return request;'
@@ -444,7 +428,7 @@ describe("#3087 registered Pick start wait census",()=>{
     expect(sites.map(site=>site.test)).toEqual(["outer predicate","inner predicate"]);
   });
 
-  it("rejects weakened causal oracles even inside the three named exceptions",()=>{
+  it("rejects weakened causal oracles even inside the remaining named exceptions",()=>{
     const check=(exception:Exception,before:string,after:string)=>{
       const source=readFileSync(join(root,exception.file),"utf8");
       expect(source).toContain(before);
@@ -456,12 +440,9 @@ describe("#3087 registered Pick start wait census",()=>{
       ]);
     };
     check(exceptions[0]!,
-      'expect(Boolean(request || mocks.showErrorMessage.mock.calls.length)).toBe(true);',
-      'const diagnostic=mocks.showErrorMessage.mock.calls; expect(Boolean(request)).toBe(true);');
-    check(exceptions[1]!,
       'received.push(message);\n        deliver(message);',
       'received.push(message);');
-    check(exceptions[2]!,
+    check(exceptions[1]!,
       'finally {\n        releaseRust();\n      }',
       'finally {\n        const release=releaseRust;\n      }');
   });
@@ -491,6 +472,21 @@ describe("#3087 registered Pick start wait census",()=>{
   });
 
   it("does not turn an allowed test name into a blanket exemption for other branches or extra waits",()=>{
+    const exception=exceptions[0]!;
+    const source=readFileSync(join(root,exception.file),"utf8");
+    const [allowed]=census(exception.file,source).filter(site=>matches(site,exception));
+    expect(allowed).toBeDefined();
+    expect(violations([allowed!,{...allowed!,line:99,fingerprint:[]}],[exception])).toEqual([
+      expect.stringContaining("Unclassified Pick start wait")
+    ]);
+    expect(violations([allowed!,{...allowed!,line:99}],[exception])).toEqual([expect.stringContaining("found 2")]);
+    expect(violations([],[exception])).toEqual([expect.stringContaining("found 0")]);
+    expect(violations([{...allowed!,file:"other.test.ts"}],[exception])).toEqual([
+      expect.stringContaining("Unclassified Pick start wait"),expect.stringContaining("found 0")
+    ]);
+  });
+
+  it("no longer exempts the invalid-default dual Start-or-refusal wait after Browse retirement",()=>{
     const source=`
       it("#2907 completed external point argument %s",async()=>{
         if(mode === "invalid default"){
@@ -502,16 +498,12 @@ describe("#3087 registered Pick start wait census",()=>{
           expect(patches).toEqual([]);
           expect(doc.getText()).toBe(raw);
         }
-        await vi.waitFor(()=>expect(replies().find(x=>x.type==="referencePickStartRequest")).toBeDefined());
       });
     `;
     const sites=census("extensionReferencePick.test.ts",source);
-    expect(violations(sites,[exceptions[0]!])).toEqual([expect.stringContaining("Unclassified Pick start wait")]);
-    const allowed=sites[0]!;
-    expect(violations([allowed,{...allowed,line:99}],[exceptions[0]!])).toEqual([expect.stringContaining("found 2")]);
-    expect(violations([],[exceptions[0]!])).toEqual([expect.stringContaining("found 0")]);
-    expect(violations([{...allowed,file:"other.test.ts"}],[exceptions[0]!])).toEqual([
-      expect.stringContaining("Unclassified Pick start wait"),expect.stringContaining("found 0")
-    ]);
+    expect(sites).toHaveLength(1);
+    expect(violations(sites,[])).toEqual([expect.stringContaining("Unclassified Pick start wait")]);
+    const current=readFileSync(join(root,"extensionReferencePick.test.ts"),"utf8");
+    expect(census("extensionReferencePick.test.ts",current).filter(site=>site.test==="#2907 completed external point argument %s")).toEqual([]);
   });
 });
