@@ -15,8 +15,8 @@ export const canvasPresentationTranslationCatalog = {
     ja: "nuinuiCAD: 定義に移動するには、図形を1つだけ選択してください。"
   },
   "canvas.dragSourcePlacement": {
-    en: "nuinuiCAD: The drag was not applied. Keep the drawing active and open its Source in a separate editor group, then retry.",
-    ja: "nuinuiCAD: ドラッグを反映できませんでした。Canvas を開いたまま、対応する Source を別のエディターグループで表示してからやり直してください。"
+    en: "nuinuiCAD: The drag was not applied. Keep the drawing active and retry.",
+    ja: "nuinuiCAD: ドラッグを反映できませんでした。Canvas をアクティブにしてやり直してください。"
   },
   "canvas.dragSourceEdit": {
     en: "nuinuiCAD: The drag was not applied to Source. Check that the file is editable and try again.",

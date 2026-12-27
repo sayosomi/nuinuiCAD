@@ -4157,47 +4157,23 @@ export const activate = (
     } satisfies ExtensionToVscodeMessage);
   };
 
+  // When Canvas owns the only open editor, no hidden Source tab is needed.
+  // Observe the exact active native custom editor, including focus ABA, until
+  // the versioned document edit has been dispatched.
   const captureHiddenDragPlacement = (session: DocumentSession, document: vscode.TextDocument) => {
     const tabs = vscode.window.tabGroups;
-    const canvasGroup = tabs.activeTabGroup;
-    const canvasTab = canvasGroup.activeTab;
-    const canvasColumn = canvasGroup.viewColumn;
-    const groups = [...tabs.all];
-    if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
-        !canvasTab || !isNuiCanvasTab(canvasTab.input) ||
-        !groups.includes(canvasGroup) || !canvasGroup.tabs.includes(canvasTab)) return undefined;
-    const uri = documentKey(document);
-    const placement = groups.flatMap(group => {
-      const column = group.viewColumn;
-      if (group === canvasGroup || column === canvasColumn || !Number.isSafeInteger(column) || column < 1) return [];
-      const tab = group.tabs.find(item => item.input instanceof vscode.TabInputText && documentKey(document) === item.input.uri.toString());
-      return tab ? [{ group, tab, column }] : [];
-    })[0];
-    if (!placement || groups.filter(group => group.viewColumn === placement.column).length !== 1) return undefined;
-    const { group, tab, column } = placement;
-    const preview = tab.isPreview;
-    const layout = groups.map(item => ({ item, column: item.viewColumn, tabs: [...item.tabs] }));
+    const group = tabs.activeTabGroup;
+    const tab = group.activeTab;
     let retired = false;
-    let targetActivated = group.activeTab === tab;
     const retire = () => { retired = true; };
     const observe = () => {
-      if (retired) return false;
-      const targetIsActive = group.activeTab === tab;
-      if (targetActivated && !targetIsActive) {
-        retire();
-        return false;
-      }
-      targetActivated ||= targetIsActive;
-      const live = tabs.all;
-      if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
-          tabs.activeTabGroup !== canvasGroup || canvasGroup.activeTab !== canvasTab ||
-          live.length !== layout.length ||
-          layout.some((entry, index) => live[index] !== entry.item || entry.item.viewColumn !== entry.column ||
-            entry.item.tabs.length !== entry.tabs.length || entry.item.tabs.some((item, index) => item !== entry.tabs[index])) ||
-          !(tab.input instanceof vscode.TabInputText) || tab.input.uri.toString() !== uri || tab.isPreview !== preview) retire();
+      if (retired || !vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
+          !tab || !canvasTabForDocument(tab.input,document) || tabs.activeTabGroup !== group ||
+          group.activeTab !== tab || !tabs.all.includes(group) || !group.tabs.includes(tab) ||
+          !vscode.workspace.textDocuments.includes(document)) retire();
       return !retired;
     };
-    return { observe, retire, group, tab, column, preview };
+    return observe()?{observe,retire}:undefined;
   };
 
   const applyCanvasCommitWithPlacement = async (
@@ -4231,7 +4207,8 @@ export const activate = (
       session.document === document &&
       session.documentUri === documentUri &&
       document.uri.toString() === documentUri &&
-      isOpenDocument(document) &&
+      vscode.workspace.textDocuments.includes(document) && !document.isClosed &&
+      isSupportedNuiDocument(document) && vscode.workspace.fs.isWritableFileSystem(document.uri.scheme)!==false &&
       document.version === message.expectedDocumentVersion &&
       document.getText() === sourceText;
 
@@ -4261,8 +4238,9 @@ export const activate = (
 
     const pointPlacement=pointPlacementForCommit();
     if(pointCreation&&!pointPlacement){reject();return;}
-    let editor = pointCreation?vscode.window.visibleTextEditors.find(editor=>editor.document===document):visibleEditorFor(session.document);
-    if (!editor && pointPlacement!=="hidden" && (!placement || !placement.observe())) {
+    const editor = vscode.window.visibleTextEditors.find(editor=>editor.document===document);
+    const nativeWorkspaceWrite = pointPlacement==="hidden" || Boolean(drag && !editor && placement?.observe());
+    if (!editor && !nativeWorkspaceWrite) {
       reject();
       return;
     }
@@ -4329,41 +4307,8 @@ export const activate = (
         return;
       }
     }
-    if (placement) {
-      const placementIsCurrent = () => placement.observe() && dragIsCurrent() &&
-        canvasSessionAndDocumentAreCurrent() && vscode.workspace.textDocuments.includes(document);
-      if (!placementIsCurrent()) {
-        reject();
-        return;
-      }
-      try {
-        editor = await vscode.window.showTextDocument(document, {
-          viewColumn: placement.column, preserveFocus: true, preview: placement.preview
-        });
-        if (!placementIsCurrent() || placement.group.activeTab !== placement.tab) {
-          reject();
-          return;
-        }
-        const host = activeVscodeMultiDocumentHost();
-        const authorityCurrent = message.graphAuthority
-          ? await host?.isCanvasGraphCommitAuthorityCurrent(document, message.graphAuthority)
-          : !await host?.isCanvasEvaluationOnlyFor?.(document);
-        if (!authorityCurrent) {
-          reject();
-          return;
-        }
-      } catch {
-        reject();
-        return;
-      }
-      if (!placementIsCurrent() || editor.document !== document || editor.viewColumn !== placement.column ||
-          placement.group.activeTab !== placement.tab || !vscode.window.visibleTextEditors.includes(editor)) {
-        reject();
-        return;
-      }
-    }
-    if ((!editor && pointPlacement!=="hidden") || (drag && (!editor || editor.document !== document || !dragIsCurrent() ||
-        !vscode.workspace.textDocuments.includes(document) || !vscode.window.visibleTextEditors.includes(editor)))) {
+    if ((placement && (!placement.observe() || !dragIsCurrent())) ||
+        (drag && (!dragIsCurrent() || (!nativeWorkspaceWrite && (!editor || !vscode.window.visibleTextEditors.includes(editor)))))) {
       reject();
       return;
     }
@@ -4386,6 +4331,7 @@ export const activate = (
     }
     if ((candidateIsCurrent||message.coordinatePointConversionRequestId!==undefined) && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
     if(pointCreation&&(!canvasSessionAndDocumentAreCurrent()||pointPlacementForCommit()!==pointPlacement)){reject();return;}
+    if(!canvasSessionAndDocumentAreCurrent() || (placement&&!placement.observe())){reject();return;}
     let appliedVersion: number | undefined;
     const observeAppliedSource = (changed: vscode.TextDocument) => {
       if (appliedVersion === undefined && changed === document &&
@@ -4411,24 +4357,31 @@ export const activate = (
           if (!active.size) dispatchedDragSourceObservers.delete(session);
         };
       }
-      if(pointPlacement==="hidden"){
-        if(!textInsertionEdit){reject();return;}
+      if(nativeWorkspaceWrite){
         const edit=new vscode.WorkspaceEdit();
-        edit.replace(document.uri,new vscode.Range(textInsertionEdit.position,textInsertionEdit.position),textInsertionEdit.insertedText);
+        if(message.mutationKind==="model-patch"){
+          for(const change of lineEdits)edit.replace(document.uri,change.range,change.replacement);
+        }else if(message.mutationKind==="text-insertion"&&textInsertionEdit){
+          edit.replace(document.uri,new vscode.Range(textInsertionEdit.position,textInsertionEdit.position),textInsertionEdit.insertedText);
+        }else{
+          reject();return;
+        }
+        // Text-only workspace edits address the actual live TextDocument;
+        // the native extension host captures the version at dispatch.
         editResult=vscode.workspace.applyEdit(edit);
       }else{
-      if(!editor){reject();return;}
-      editResult = editor.edit((editBuilder) => {
-        if (message.mutationKind === "model-patch") {
-          for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
-          return;
-        }
-        if (message.mutationKind === "text-insertion" && textInsertionEdit) {
-          editBuilder.insert(textInsertionEdit.position, textInsertionEdit.insertedText);
-          return;
-        }
-        editBuilder.replace(fullDocumentRange(session.document), message.sourceText);
-      }, { undoStopBefore: true, undoStopAfter: true });
+        if(!editor){reject();return;}
+        editResult = editor.edit((editBuilder) => {
+          if (message.mutationKind === "model-patch") {
+            for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
+            return;
+          }
+          if (message.mutationKind === "text-insertion" && textInsertionEdit) {
+            editBuilder.insert(textInsertionEdit.position, textInsertionEdit.insertedText);
+            return;
+          }
+          editBuilder.replace(fullDocumentRange(session.document), message.sourceText);
+        }, { undoStopBefore: true, undoStopAfter: true });
       }
     } catch {
       reject("canvas.dragSourceEdit");
@@ -4459,7 +4412,8 @@ export const activate = (
     const attempt: DragAttempt | undefined = message.dragOrigin ? {} : undefined;
     if (attempt) currentDragAttempts.set(session, attempt);
     else currentDragAttempts.delete(session);
-    const placement = attempt && !visibleEditorFor(session.document) ? captureHiddenDragPlacement(session, session.document) : undefined;
+    const placement = attempt && !vscode.window.visibleTextEditors.some(editor=>editor.document===session.document)
+      ? captureHiddenDragPlacement(session,session.document) : undefined;
     if (placement) hiddenDragObservers.add(placement);
     canvasCommitsInFlight.set(session, (canvasCommitsInFlight.get(session) ?? 0) + 1);
     try {

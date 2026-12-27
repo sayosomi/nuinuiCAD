@@ -7157,11 +7157,11 @@ it.each(["round trip", "pending dependency"] as const)(
 
 it.each([
   "hidden point", "hidden Bezier handle", "already visible", "no tab", "same group",
-  "wrong URI", "not a drag", "stale version", "wrong incarnation", "replacement editor",
-  "layout race", "focus leaves and returns", "window blurs and returns", "graph stale before reveal", "graph stale after reveal", "graph recheck Source ABA",
+  "wrong URI", "not a drag", "stale version", "wrong incarnation", "reopened document",
+  "layout race", "focus leaves and returns", "window blurs and returns", "graph stale", "graph Source edit", "graph recheck Source ABA",
   "readonly returns true", "edit returns false", "native edit throws",
   "native focus moves after apply", "later intervening Source edit"
-] as const)("#2261 respects the exact existing Source target: %s", async scenario => {
+] as const)("#3147 #2261 respects the native shared Source target: %s", async scenario => {
   const source = scenario === "hidden Bezier handle"
     ? "nui 1\npoint Grip = coordinate(x: 0, y: 0)\npoint End = coordinate(x: 40, y: 0)\ncurve Curve = bezier(start: Grip, startAngle: 0, startLength: 15, end: End, endAngle: 0, endLength: 10)"
     : "nui 1\npoint A = coordinate(x: 0, y: 0)";
@@ -7193,15 +7193,10 @@ it.each([
   } : undefined;
   const graphCheck = trackMock(vi.fn()).mockResolvedValue(false);
   if (graphAuthority) {
-    if (scenario === "graph stale after reveal") graphCheck.mockResolvedValueOnce(true);
-    if (scenario === "graph recheck Source ABA") {
-      graphCheck.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
-        for (const sourceActive of [false, true]) {
-          tabA.isActive = sourceActive;
-          tabB.isActive = !sourceActive;
-          mocks.visibleTextEditors = sourceActive ? [editorA] : [editorB];
-          emitTabsChange();
-        }
+    if(scenario==="graph Source edit"||scenario==="graph recheck Source ABA"){
+      graphCheck.mockImplementationOnce(async()=>{
+        a.setSourceText(source+"\n// intervening");a.version++;emitDocumentChange(a);
+        if(scenario==="graph recheck Source ABA"){a.setSourceText(source);a.version++;emitDocumentChange(a);}
         return true;
       });
     }
@@ -7211,51 +7206,43 @@ it.each([
   }
   mocks.visibleTextEditors = scenario === "already visible" ? [editorA] : [editorB];
   if (scenario === "already visible") { tabA.isActive = true; tabB.isActive = false; }
-  mocks.showTextDocument.mockImplementation(async (document, options) => {
-    expect(document).toBe(a);
-    expect(options).toMatchObject({ viewColumn: 2, preserveFocus: true });
-    tabA.isActive = true;
-    tabB.isActive = false;
-    mocks.visibleTextEditors = [editorA];
-    if (scenario === "layout race") {
-      sourceGroup.viewColumn = 3;
-      // A native column resolver can add a group after a valid dispatch.
-      mocks.tabGroupsForDefinition.push({ viewColumn: 2, tabs: [{ input: tabA.input }] });
+  const preDispatchRace=async()=>{
+    if(scenario==="reopened document")mocks.textDocuments=[documentFor(a.fileName,a.uri.toString(),source),b];
+    if(scenario==="layout race"){mocks.activeTabInput=tabB.input;emitTabsChange();}
+    if(scenario==="focus leaves and returns"){
+      panel.active=false;emitPanelViewState(panel);panel.active=true;emitPanelViewState(panel);
     }
-    if (scenario === "focus leaves and returns") {
-      panel.active = false;
-      emitPanelViewState(panel);
-      panel.active = true;
-      emitPanelViewState(panel);
-    }
-    if (scenario === "window blurs and returns") {
-      for (const focused of [false, true]) {
-        mocks.windowFocused = focused;
-        for (const listener of mocks.windowStateListeners) listener({ focused, active: focused });
+    if(scenario==="window blurs and returns"){
+      for(const focused of [false,true]){
+        mocks.windowFocused=focused;
+        for(const listener of mocks.windowStateListeners)listener({focused,active:focused});
       }
     }
-    emitTabsChange();
-    return scenario === "replacement editor" ? editorFor(documentFor(a.fileName, a.uri.toString(), source)) : editorA;
-  });
-  editorA.edit.mockImplementation(async (callback: (builder: typeof editorA.editBuilder) => void, options: unknown) => {
-    expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
-    callback(editorA.editBuilder);
-    if (scenario === "readonly returns true") return true;
-    if (scenario === "edit returns false") return false;
-    if (scenario === "native edit throws") throw new Error("synthetic native failure");
-    a.setSourceText(changed);
-    a.version = 2;
-    emitDocumentChange(a);
-    if (scenario === "native focus moves after apply") {
-      panel.active = false;
-      emitPanelViewState(panel);
-    }
-    if (scenario === "later intervening Source edit") {
-      a.version = 3;
-      a.setSourceText(changed + "\n// later");
-      emitDocumentChange(a);
-    }
+    return false;
+  };
+  if(!graphAuthority)mocks.multiDocumentHost={
+    diagnosticsStateFor:trackMock(vi.fn()),onDiagnosticsChanged:trackMock(vi.fn()),
+    isCanvasEvaluationOnlyFor:preDispatchRace
+  };
+  const applyNative=()=>{
+    if(scenario==="readonly returns true")return true;
+    if(scenario==="edit returns false")return false;
+    if(scenario==="native edit throws")throw Error("synthetic native failure");
+    a.setSourceText(changed);a.version=2;emitDocumentChange(a);
+    if(scenario==="native focus moves after apply"){panel.active=false;emitPanelViewState(panel);}
+    if(scenario==="later intervening Source edit"){a.version=3;a.setSourceText(changed+"\n// later");emitDocumentChange(a);}
     return true;
+  };
+  editorA.edit.mockImplementation(async(callback,options)=>{
+    expect(options).toEqual({undoStopBefore:true,undoStopAfter:true});callback(editorA.editBuilder);return applyNative();
+  });
+  mocks.applyEdit.mockImplementation(async edit=>{
+    expect(edit.replacements).toHaveLength(1);
+    const replacement=edit.replacements[0];
+    expect(replacement.uri).toBe(a.uri);
+    const start=a.offsetAt(replacement.range.start),end=a.offsetAt(replacement.range.end);
+    expect(source.slice(0,start)+replacement.replacement+source.slice(end)).toBe(changed);
+    return applyNative();
   });
   await handler({
     type: "canvasCommit", mutationKind: "model-patch",
@@ -7263,30 +7250,24 @@ it.each([
     sourceText: changed, expectedDocumentVersion: scenario === "stale version" ? 0 : 1, hostDocumentUri: String(canonicalVscodeDocumentId(a.uri as vscode.Uri)),
     operationId: 2261, ...(graphAuthority ? { graphAuthority } : {}), splices: [{ startLine: editLine, endLine: editLine, replacementLines: [changed.split("\n")[editLine - 1]] }]
   });
-  const accepted = ["hidden point", "hidden Bezier handle", "already visible", "native focus moves after apply",
-    "later intervening Source edit"].includes(scenario);
-  const reveal = accepted && scenario !== "already visible" ||
-    ["replacement editor", "layout race", "focus leaves and returns", "window blurs and returns", "graph stale after reveal", "graph recheck Source ABA",
-      "readonly returns true", "edit returns false",
-      "native edit throws"].includes(scenario);
-  const edit = accepted || ["readonly returns true", "edit returns false", "native edit throws"].includes(scenario);
-  expect(mocks.showTextDocument).toHaveBeenCalledTimes(Number(reveal));
-  if (graphAuthority) expect(graphCheck).toHaveBeenCalledTimes(scenario === "graph stale before reveal" ? 1 : 2);
-  expect(editorA.edit).toHaveBeenCalledTimes(Number(edit));
-  expect(mocks.showErrorMessage).toHaveBeenCalledTimes(accepted || scenario === "not a drag" || scenario === "wrong incarnation" ? 0 : 1);
+  const accepted=["hidden point","hidden Bezier handle","already visible","no tab","same group","wrong URI",
+    "native focus moves after apply","later intervening Source edit"].includes(scenario);
+  const edit=accepted||["readonly returns true","edit returns false","native edit throws"].includes(scenario);
+  expect(mocks.showTextDocument).not.toHaveBeenCalled();
+  if(graphAuthority)expect(graphCheck).toHaveBeenCalledTimes(1);
+  expect(editorA.edit).toHaveBeenCalledTimes(scenario==="already visible"?1:0);
+  expect(mocks.applyEdit).toHaveBeenCalledTimes(edit&&scenario!=="already visible"?1:0);
+  expect(mocks.showErrorMessage).toHaveBeenCalledTimes(accepted||scenario==="not a drag"||scenario==="wrong incarnation"?0:1);
   expect(editorB.edit).not.toHaveBeenCalled();
-  expect(a.getText()).toBe(accepted ? changed + (scenario === "later intervening Source edit" ? "\n// later" : "") : source);
+  expect(a.getText()).toBe(accepted?changed+(scenario==="later intervening Source edit"?"\n// later":""):
+    scenario==="graph Source edit"?source+"\n// intervening":source);
   expect(b.getText()).toBe("nui 1\n// other");
   expect(mocks.activeTabColumn).toBe(1);
-  expect(mocks.activeTabInput).toBe(canvasInput);
-  if (scenario === "layout race") {
-    expect(mocks.tabGroupsForDefinition).toHaveLength(3);
-    expect(panel.reveal).not.toHaveBeenCalled(); // no attempted cleanup or focus steal
-  } else {
-    expect(mocks.tabGroupsForDefinition).toEqual([canvasGroup, sourceGroup]);
-  }
+  expect(mocks.activeTabInput).toBe(scenario==="layout race"?tabB.input:canvasInput);
+  expect(mocks.tabGroupsForDefinition).toEqual([canvasGroup,sourceGroup]);
   expect(panel.webview.postMessage).toHaveBeenCalledWith({
-    type: "canvasCommitResult", operationId: 2261, status: accepted ? "accepted" : "rejected", documentVersion: accepted ? 2 : 1
+    type:"canvasCommitResult",operationId:2261,status:accepted?"accepted":"rejected",
+    documentVersion:accepted?2:a.version
   });
 });
 
