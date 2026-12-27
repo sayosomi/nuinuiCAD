@@ -543,3 +543,18 @@ it("#2714 stage1 cannot cross a later execution or unrelated namespace closing b
  const lift=await contiguousNamespaceFixture(["  namespace Outer {","    namespace Inner {","      namespace Moved {","        point P=offset(from:Base,dx:2,dy:0)","      }","      point Later=coordinate(x:X,y:3)","    }","  }"]);
  expect(queryMoveElementDestinations(lift.compiled,lift.target)).toEqual([]);
 });
+it("#2714 stage1 new trivia-separated sibling is offered only with complete collision-free proof",async()=>{
+ const {compiled,target}=await contiguousNamespaceFixture([
+  "  namespace Dest {","    namespace Moved {","      point Decoy=coordinate(x:900,y:0)","    }","  }","  // separate trivia",
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }"
+ ].map((line,index)=>index===1?line.replace("Moved","Same"):line));
+ // Choose the source by its exact owner; the collision uses a distinct
+ // nested declaration reached by a candidate owner, not name-only matching.
+ expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["Dest","Dest::Same"]);
+ const collision=await contiguousNamespaceFixture([
+  "  namespace Dest {","    namespace Moved {","      point Decoy=coordinate(x:900,y:0)","    }","  }","  // separate trivia",
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }"
+ ]);
+ const exact=queryMoveElementSource(collision.source,collision.compiled,collision.source.normalizedSource.lastIndexOf("namespace Moved")+10)!;
+ expect(queryMoveElementDestinations(collision.compiled,exact).map(row=>row.path.join("::"))).toEqual(["Dest::Moved"]);
+});

@@ -470,6 +470,15 @@ const contiguousNamespacePredecessor=(compiled:CompiledDslDocument,target:MoveEl
   return !target.subtreeStatementIndices?.includes(destinationIndex);
 };
 
+/** Preserve the historical single-sibling candidate/refusal flow. New
+ * contiguous positions (including trivia between siblings) are offered only
+ * after the complete common move plan proves them. */
+const legacyPrecedingSibling=(compiled:CompiledDslDocument,target:MoveElementSource,owner:{groups:readonly OrdinaryGroup[]},close:number)=>{
+  const start=compiled.statementMap?.statements[target.statementIndex]?.line;
+  return owner.groups.at(-1)?.id===target.groups.at(-1)?.id&&start!==undefined&&close<start&&
+    !compiled.sourceLines.slice(close,start-1).some(line=>line.trim());
+};
+
 const structuralMoveElementDestinations = (
   compiled: CompiledDslDocument,
   target: MoveElementSource
@@ -501,11 +510,8 @@ const structuralMoveElementDestinations = (
       if(promotion){destinations.push({id:declaration.statementId,path:[...owner.groups.map(group=>group.name),declaration.name],afterParent:promotion.parentName});continue;}
       if(!contiguousNamespacePredecessor(compiled,target,owner,declaration.statementIndex))continue;
     }else if (target.subtreeStatementIndices || adjacentFrom) {
-      const start = compiled.statementMap?.statements[target.statementIndex]?.line;
-      if (owner.groups.at(-1)?.id !== (currentId ?? undefined) || start === undefined ||
-          close >= start ||
-          (adjacentFrom && compiled.spans.sourceMap.lexicalLines[close - 1]?.code.trim() !== "}") ||
-          compiled.sourceLines.slice(close, start - 1).some(line => line.trim())) continue;
+      if(!legacyPrecedingSibling(compiled,target,owner,close)||
+         adjacentFrom&&compiled.spans.sourceMap.lexicalLines[close-1]?.code.trim()!=="}")continue;
     }
     destinations.push({ id: declaration.statementId, path: [...owner.groups.map(group => group.name), declaration.name] });
   }
@@ -525,7 +531,11 @@ export const queryMoveElementDestinations = (
   if(!current||!sameMoveSource(current,target))return [];
   return structuralMoveElementDestinations(compiled, current).filter(destination => {
   const parent = destination.afterParent;
-  if (!parent && !(namespaceSubtreeMove(compiled,target)&&destination.path.length>target.groups.length+1) && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
+  const destinationIndex=destination.id===null?undefined:compiled.statementMap?.statementIndexByStatementId?.get(destination.id);
+  const owner=destinationIndex===undefined?null:ordinaryOwner(compiled,destinationIndex);
+  const close=destinationIndex===undefined?undefined:staticScopeCloseLine(compiled,destinationIndex);
+  const newlyAdmittedNamespace=namespaceSubtreeMove(compiled,target)&&(!owner||close===undefined||!legacyPrecedingSibling(compiled,target,owner,close));
+  if (!parent && !newlyAdmittedNamespace && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
   const revision = compiled.statementMap?.sourceRevision;
   return revision !== undefined && planMoveElementReferenceProof(
     { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
