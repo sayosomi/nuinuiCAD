@@ -26,6 +26,8 @@ import {
   serializedPrimitiveLines,
   type GeometryPrimitive
 } from "./bakeGeometry";
+import { generateStandaloneSnapshot, snapshotShapesFor } from "./standaloneSnapshot";
+import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import { sourceOffsetForLineCharacter, sourceTextInsertionAtOffset } from "./sourceCreationInsertion";
 
 type SnapshotPresentation = NonNullable<CommandContext["duplicateSnapshotCanvasPresentation"]>;
@@ -52,8 +54,8 @@ export type DuplicateAsSnapshotPlanningResult =
 const sameIds = (left: readonly ElementId[], right: readonly ElementId[]) =>
   left.length === right.length && left.every((id, index) => id === right[index]);
 
-const reject = (targetId: ElementId | null, reason: string): DuplicateAsSnapshotPlanningResult => ({
-  status: "rejected",
+const reject = (targetId: ElementId | null, reason: string) => ({
+  status: "rejected" as const,
   failure: { targetId, reason }
 });
 
@@ -211,18 +213,7 @@ const allocatedId = (type: CadElement["type"], usedIds: Set<ElementId>): Element
 
 const targetLocationFailure = (element: CadElement) => `要素 ${element.id} のSource位置を現在の文書で特定できません。`;
 
-export const planDuplicateAsSnapshot = ({
-  sourceText,
-  compiled,
-  compiledDocumentRevision,
-  elements,
-  evaluation,
-  selectedElementIds,
-  presentation,
-  runtimeSourceOwnership,
-  graphAuthority,
-  sourceCursor
-}: {
+type SnapshotGeometryRequest = {
   sourceText: string;
   compiled: LastGoodDslDocument;
   compiledDocumentRevision: number;
@@ -232,8 +223,11 @@ export const planDuplicateAsSnapshot = ({
   presentation: SnapshotPresentation;
   runtimeSourceOwnership?: CommandContext["duplicateSnapshotRuntimeSourceOwnership"];
   graphAuthority?: CommandContext["duplicateSnapshotGraphAuthority"];
-  sourceCursor?: SnapshotSourceCursor;
-}): DuplicateAsSnapshotPlanningResult => {
+};
+const collectSnapshotGeometry = ({
+  sourceText, compiled, compiledDocumentRevision, elements, evaluation, selectedElementIds,
+  presentation, runtimeSourceOwnership, graphAuthority
+}: SnapshotGeometryRequest) => {
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
   const sourceRevision = compiled.statementMap.sourceRevision;
   if (compiled.majorVersion !== 1 || compiled.spans.sourceMap.source !== normalizedSource ||
@@ -276,13 +270,8 @@ export const planDuplicateAsSnapshot = ({
     evaluation,
     canvasLayerPresentation: presentation.canvasLayerPresentation
   });
-  const usedIds = new Set<ElementId>([
-    ...elements.map(({ id }) => id),
-    ...compiled.document.elements.map(({ id }) => id),
-    ...compiled.statementMap.elementIdByStatementIndex.values()
-  ]);
-
   const primitives: GeometryPrimitive[] = [];
+  const selectedGeometry: ComputedGeometry[] = [];
   for (const targetId of selectedElementIds) {
     const matches = elementIds.get(targetId) ?? [];
     if (matches.length !== 1) {
@@ -325,7 +314,35 @@ export const planDuplicateAsSnapshot = ({
       return reject(targetId, `選択要素 ${targetId} に有限でない座標があります。`);
     }
     primitives.push(...conversion.primitives);
+    selectedGeometry.push(geometry);
   }
+  return { status: "collected" as const, sourceRevision, normalizedSource, primitives, selectedGeometry };
+};
+
+export const planStandaloneSnapshot = (
+  request: SnapshotGeometryRequest,
+  captions?: ReadonlyMap<ElementId, readonly SourceLexicalCaption[]>
+) => {
+  const collected = collectSnapshotGeometry(request);
+  if (collected.status === "rejected") return collected;
+  const shapes = snapshotShapesFor(request.compiled, collected.selectedGeometry, captions, request.elements);
+  const generated = generateStandaloneSnapshot(shapes);
+  if (generated.status !== "generated") return reject(generated.targetId, "スナップショットの新規Sourceを生成できません。");
+  return { status: "planned" as const, sourceText: generated.sourceText };
+};
+
+export const planDuplicateAsSnapshot = (request: SnapshotGeometryRequest & {
+  sourceCursor?: SnapshotSourceCursor;
+}): DuplicateAsSnapshotPlanningResult => {
+  const collected = collectSnapshotGeometry(request);
+  if (collected.status === "rejected") return collected;
+  const { sourceText, compiled, compiledDocumentRevision, selectedElementIds, elements, sourceCursor } = request;
+  const { normalizedSource, sourceRevision, primitives } = collected;
+  const usedIds = new Set<ElementId>([
+    ...elements.map(({ id }) => id),
+    ...compiled.document.elements.map(({ id }) => id),
+    ...compiled.statementMap.elementIdByStatementIndex.values()
+  ]);
 
   const generated: CadElement[] = [];
   const sourceLines: string[] = [];

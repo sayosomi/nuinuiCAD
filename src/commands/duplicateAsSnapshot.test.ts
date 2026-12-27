@@ -17,7 +17,7 @@ import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { projectCanvasLayerPresentation, canvasLayerVisibleElementIds } from "../model/canvasLayerPresentation";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import {
-  planDuplicateAsSnapshot
+  planDuplicateAsSnapshot, planStandaloneSnapshot
 } from "./duplicateAsSnapshot";
 
 const sourceFixture = [
@@ -738,4 +738,23 @@ describe("Duplicate as Snapshot planner and command", () => {
     assertLine(beforeTs.computedGeometry.get(railId), { x: 5, y: 3 }, { x: 25, y: 3 });
     assertLine(beforeRust.computedGeometry.get(railId), { x: 5, y: 3 }, { x: 25, y: 3 });
   }, 30_000);
+});
+
+
+it("#3221 prepares standalone Source from the same exact selection without any old-document mutation", () => {
+  const source = "nui 1\npoint A = coordinate(x: 1, y: 2)\nline B = segment(start: A, end: (9, 8))\n";
+  const {state,selectedElementIds} = setupSelectedDocument(source, ["point A", "line B"]);
+  const request = {
+    sourceText: state.sourceText, compiled: state.doc, compiledDocumentRevision: state.compiledDocumentRevision,
+    elements: state.elements, evaluation: evaluateElements(state.elements, buildEvaluationOptions({
+      compiledDocument: state.doc,evaluationLimitIndex:undefined
+    })), selectedElementIds, presentation
+  };
+  expect(planStandaloneSnapshot(request)).toEqual({
+    status:"planned",sourceText: "nui 1\n\npoint A = coordinate(x: 1, y: 2)\nline B = segment(start: (1, 2), end: (9, 8))\n"
+  });
+  expect(useCadDocumentStore.getState()).toBe(state);
+  expect(planStandaloneSnapshot({...request,sourceText:source+"// changed"})).toMatchObject({status:"rejected"});
+  expect(planStandaloneSnapshot({...request,selectedElementIds:[...selectedElementIds,"missing"]})).toMatchObject({status:"rejected"});
+  expect(useCadDocumentStore.getState()).toBe(state);
 });
