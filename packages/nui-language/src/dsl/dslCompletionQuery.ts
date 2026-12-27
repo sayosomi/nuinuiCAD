@@ -1,4 +1,7 @@
-import { scalarCompletionResolvedOperandTypes } from "./dslScalarCompletionOperandAuthority";
+import { staticCopyOrdinal,copyControlOwner,proveStaticCopyOccurrence,proveCompletedCopyPrefix,authoredLiteralOccurrenceUpperBound } from "./dslSourceGeometryCopyOccurrence";
+import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryPropertyCompletionContext";
+import { modifierStylePaintRead } from "./dslModifierAuthoring";
+import { scalarCompletionResolvedOperandTypes, scalarCompletionOccurrenceOperandValid } from "./dslScalarCompletionOperandAuthority";
 import { recordConstructorLabelContextAt,recordIdentifierEditAt } from "./dslTypedDeclarationCompletionContext";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
@@ -111,7 +114,7 @@ import type { CadElement } from "../types/geometry";
 import { getParameterDefinitions, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import { commonArgSpecs, isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslModifierCompletionContextAt,directModuleExportConstLogicalAt } from "./dslModifierCompletionContext";
-import { modifierConstExpectedType, modifierConstReference, modifierPropertyMetadata, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { modifierConstExpectedType, modifierConstReference, modifierPropertyMetadata, parseModifierConstLiteral,isOptionalModulePaintBinding,isStaticModulePaintOwner } from "./dslModifierAuthoring";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import {
@@ -931,9 +934,18 @@ const authoredStyleCompletionCandidates = (
         moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !== owner ||
         declaration.statementIndex >= statementIndex ||
         (ordinal !== undefined && !isMaterializedForGroupTemplate(compiled.statements, declaration.statementIndex))) return [];
+    if(ordinal!==undefined){
+      if(!scalarCompletionOccurrenceOperandValid(compiled,statementIndex,ordinal))return [];
+      const index=staticCopyOrdinal(ordinal),caller=copyControlOwner(compiled,statementIndex);
+      const provider=index===null?null:proveStaticCopyOccurrence(compiled,declaration,index);
+      const upperBound=authoredLiteralOccurrenceUpperBound(compiled,declaration.statementIndex);
+      if(/^[-+]?\d+(?:\.\d+)?$/.test(ordinal)&&index===null)return [];
+      if(index!==null&&upperBound!==null&&index>=upperBound)return [];
+      if(index!==null&&caller&&provider&&!proveCompletedCopyPrefix(compiled,declaration.statementIndex,statementIndex,provider.loop,caller,index))return [];
+    }
     identity = declaration.statementId;
   }
-  const expected = context.expectedScalarType;
+  const expected = context.expectedPropertyExpressionType??context.expectedScalarType;
   const keys = styleReadProperties().filter(({ type }) => !expected || isScalarExpressionTypeAssignable(type, expected));
   if (!keys.length) return [];
   return members ? keys.filter(({ name }) => name.startsWith(prefix)).map(({ name, type }) => ({
@@ -1726,6 +1738,10 @@ export const dslCompletionReplacementRangeFor = (
   return { from, to };
 };
 
+const extendIdentifierRange=(text:string,range:DslCompletionRange):DslCompletionRange=>({
+  from:range.from,to:range.to+(text.slice(range.to).match(/^[\p{L}\p{N}_]+/u)?.[0].length??0)
+});
+
 const replacementRangeInLogicalText = (
   text: string,
   context: Exclude<DslCompletionContext, null>
@@ -1958,8 +1974,10 @@ const queryCandidates = (
           identity: moduleSemanticTargetKey(publicSlotTarget(slot, palette.definition.statementId, palette.documentId)) }];
       });
     }
-    const analysis = compiled.moduleSemanticAnalysis;
-    const ids = compiled.statementMap?.statementIdByStatementIndex;
+    const analysis = compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+    const ids = compiled.statementMap?.statementIdByStatementIndex??(analysis?new Map(namespace.allDeclarations.map(row=>[row.statementIndex,row.statementId])):undefined);
+    const paintOwner=moduleOwnerIndexOf(compiled.statements,ownerIndex);
+    const staticOptional=paintOwner!==null&&isStaticModulePaintOwner(compiled.statements,ownerIndex,paintOwner);
     const parameterProof = (name: string) => expected === "string" && analysis && ids
       ? resolveStyleModuleParameter(namespace, ids, analysis, ownerIndex, name) : undefined;
     const parameters: DslCompletionCandidate[] = expected === "string" && analysis && ids
@@ -1967,7 +1985,7 @@ const queryCandidates = (
         .flatMap(name => {
           if (!modifierConstReference(context.property, name)) return [];
           const proof = parameterProof(name);
-          if (proof?.kind !== "parameter") return [];
+          if (proof?.kind !== "parameter"&&!(proof?.kind==="invalidType"&&staticOptional&&isOptionalModulePaintBinding(context.property,proof.slot.parameter.valueType,"parameter"))) return [];
           return [{ kind: "binding", label: name, identity: moduleSemanticTargetKey({
             kind: "moduleParameter", slot: {
               definitionStatementId: proof.slot.parameter.definitionStatementId,
@@ -1978,9 +1996,28 @@ const queryCandidates = (
       : [];
     const constants: DslCompletionCandidate[] = namespace.allDeclarations.flatMap(declaration => {
       const statement = declaration.statement;
-      if (statement.kind !== "typedDeclaration" || statement.valueType?.kind !== expected ||
-        !modifierConstReference(context.property, declaration.name) ||
-        parseModifierConstLiteral(context.property, statement.initializer).kind === "error") return [];
+      if(statement.kind!=="typedDeclaration"||!modifierConstReference(context.property,declaration.name))return [];
+      const optionalLocal=staticOptional&&paintOwner!==null&&statement.bindingKind==="const"&&moduleOwnerIndexOf(compiled.statements,declaration.statementIndex)===paintOwner&&isStaticModulePaintOwner(compiled.statements,declaration.statementIndex,paintOwner)&&isOptionalModulePaintBinding(context.property,statement.valueType,"localConst");
+      if(optionalLocal){
+        const definition=analysis?.definitions.find(item=>item.bodyStatements.some(row=>row.statementId===declaration.statementId));
+        const seen=new Set<string>();
+        const validPaint=(id:string):boolean=>{
+          if(seen.has(id))return false;seen.add(id);
+          const row=definition?.bodyStatements.find(item=>item.statementId===id);
+          const owner=row&&compiled.statements[row.statementIndex];
+          if(!row||owner?.kind!=="typedDeclaration"||[...compiled.diagnostics,...(analysis?.diagnostics??[])].some(d=>d.severity==="error"&&(d.statementIndex===row.statementIndex||d.line>=owner.line&&d.line<=owner.endLine)))return false;
+          const sites=row.scalarExpressions.filter(site=>site.parameterKey===null),expression=sites.length===1?sites[0]!.expression:undefined;
+          if(!expression?.type||!isScalarExpressionTypeAssignable(expression.type,{kind:"optional",valueType:{kind:"string"}}))return false;
+          if(expression.ast.kind==="stringLiteral")return parseModifierConstLiteral(context.property,owner.initializer).kind==="fixed";
+          if(expression.ast.kind==="reference"){
+            const read=expression.references.length===1?expression.references[0]:undefined;
+            if(read?.resolution!=="resolved"||!read.target)return false;
+            if(read.target.kind==="moduleLocal")return validPaint(read.target.statementId);
+          }
+          return expression.references.every(read=>read.resolution==="resolved");
+        };
+        if(!validPaint(declaration.statementId))return [];
+      }else if(statement.valueType?.kind!==expected||parseModifierConstLiteral(context.property,statement.initializer).kind==="error")return [];
       const proof = parameterProof(declaration.name);
       if (proof && proof.kind !== "other") return [];
       const resolution = resolveSourceLexicalDeclaration(namespace, ownerIndex, declaration.name);
@@ -2442,6 +2479,34 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   }
   if (namespaceTransition && modifierContext?.kind === "modifierValue" && modifierContext.property === "visible") return null;
   if (modifierContext) {
+    if(modifierContext.kind==="modifierValue"&&(modifierContext.property==="color"||modifierContext.property==="fill")){
+      const {property}=modifierContext,{from,to}=modifierContext.valueSpan??modifierContext;
+      const raw=modifierContext.valueCode??source.normalizedSource.slice(from,to);
+      if(raw.trimStart().includes("#")&&!raw.trimStart().startsWith("#")){
+        const masked=source.normalizedSource.slice(0,from)+raw+source.normalizedSource.slice(to);
+        const geometry=typedGeometryPropertyCompletionContextAt(masked,position,{start:from,end:to},{kind:"string"},true);
+        const selectors=geometry?.authoredGeometrySelectors;
+        if(geometry&&selectors&&(selectors.length===0||selectors.length===1&&selectors[0]==="style")){
+          const coalesced=raw.slice(Math.max(0,geometry.to-from)).includes("??");
+          const context={kind:"elementParameter" as const,...geometry,sigil:false,expectedScalarType:{kind:"string" as const},
+            ...(property==="fill"||coalesced?{expectedPropertyExpressionType:{kind:"optional" as const,valueType:{kind:"string" as const}}}:{})};
+          const compiled=semantic?.compiled,exact=semanticIsExact(source,semantic);
+          const index=compiled?statementIndexFor(compiled,position,exact):-1;
+          const prefix=source.normalizedSource.slice(geometry.from,position);
+          const range=extendIdentifierRange(source.normalizedSource,geometry);
+          const candidates=compiled&&exact&&index>=0?authoredStyleCompletionCandidates(compiled,index,context,prefix).filter(candidate=>{
+            const suffix=raw.slice(range.to-from);
+            // A namespace is itself a valid authoring step when its next
+            // property is still absent. Completed reads must satisfy the
+            // same paint grammar, including the full coalesce fallback.
+            if(!selectors.length&&candidate.label==="style"&&!suffix.trim())return true;
+            return Boolean(modifierStylePaintRead(property,raw.slice(0,range.from-from)+candidate.label+suffix));
+          }):[];
+          return {context,category:context.kind,replacementRange:range,candidates};
+        }
+        return null;
+      }
+    }
     return {
       context: modifierContext,
       category: modifierContext.kind,
@@ -2544,6 +2609,16 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         if(parameterKind==="point"||parameterKind==="line"||parameterKind==="path")moduleArgumentGeometryInterface=parameterKind;
         if (parameterKind === "point") {
           context = pointOffsetNumericCompletionAt(lineText, localPosition, argument.valueSpan) ?? context;
+        }
+        const expectedExpression=parameter?.optional&&scalarParameter?{kind:"optional" as const,valueType:scalarParameter}:scalarExpressionTypeOfDslValueType(parameter?.type);
+        if(expectedExpression){
+          const geometry=typedGeometryPropertyCompletionContextAt(lineText,localPosition,argument.valueSpan,
+            scalarParameter??scalarTypeOfDslValueType(dslRequiredValueTypeOf(parameter?.type)),true);
+          if(geometry?.authoredGeometrySelectors?.length===1&&geometry.authoredGeometrySelectors[0]==="style"){
+            context={kind:"elementParameter",...geometry,sigil:false,expectedScalarType:scalarParameter,
+              expectedPropertyExpressionType:expectedExpression};
+            moduleScalarOperandRange=null;
+          }
         }
       }
     }
@@ -2725,8 +2800,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       (context.kind === "moduleQualifiedMember" && context.authoredModuleMember))) {
     // The prefix ends at the caret for candidate selection. Applying the
     // candidate replaces the rest of that identifier, not adjacent syntax.
-    const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
-    logicalRange.to += suffix?.length ?? 0;
+    logicalRange.to=extendIdentifierRange(input.lineText,logicalRange).to;
   }
   if (candidates.some(candidate => candidate.kind === "geometry" && /#(?:start|end)$/.test(candidate.sourceText ?? candidate.label))) {
     // A complete endpoint candidate replaces the complete authored endpoint

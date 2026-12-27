@@ -78,6 +78,7 @@ export type DslCompletionContext =
       tokenStart: number;
       sigil: boolean;
       expectedScalarType: ScalarType | null;
+      expectedPropertyExpressionType?: import("../scalars/types").ScalarExpressionType;
       occurrenceIndex?: string;
       authoredGeometryMember?: string;
       authoredGeometryMemberOptional?: true;
@@ -1089,6 +1090,7 @@ export const dslCompletionContextAt = (
         ...(typedDeclarationContext.geometryProperty.optional ? { optional: true as const } : {}),
         sigil: false,
         expectedScalarType: typedDeclarationContext.declaredType,
+        ...(typedDeclarationContext.expectedPropertyExpressionType?{expectedPropertyExpressionType:typedDeclarationContext.expectedPropertyExpressionType}:{}),
         ...(typedDeclarationContext.geometryProperty.occurrenceIndex !== undefined
           ? { occurrenceIndex: typedDeclarationContext.geometryProperty.occurrenceIndex }
           : {}),

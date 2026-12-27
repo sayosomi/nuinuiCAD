@@ -1,3 +1,5 @@
+import {dslRequiredValueTypeOf,isDslOptionalValueType,type DslValueType} from "./dslValueTypes";
+import type {DslStatement} from "./dslTypes";
 import type {
   DrawingModifierFill,
   DrawingModifierStrokeColor,
@@ -36,6 +38,17 @@ export type ModifierValueParseFailure = { message: string; code: string };
 
 export const modifierPropertyMetadata = (key: string) =>
   modifierPropertySchema.find((property) => property.key === key) ?? null;
+
+/** Canonical optional Module paint support. Local computed consts are
+ * admitted only for fill, optional Module parameters for color/fill. */
+export const isOptionalModulePaintBinding=(key:string,type:DslValueType|null|undefined,role:"parameter"|"localConst")=>
+  (key==="fill"||(key==="color"&&role==="parameter"))&&isDslOptionalValueType(type)&&dslRequiredValueTypeOf(type)?.kind==="string";
+export const isStaticModulePaintOwner=(statements:readonly DslStatement[],index:number,owner:number)=>{
+  for(let parent=statements[index]?.enclosing?.statementIndex;parent!==undefined&&parent!==owner;parent=statements[parent]?.enclosing?.statementIndex){
+    const container=statements[parent];if(container?.kind==="element"&&container.type==="forGroup")return false;
+  }
+  return true;
+};
 
 const styles = new Set<string>(lineTypeOptions);
 const themeRoles = new Set<string>(themeColorOptions);
