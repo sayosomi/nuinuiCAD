@@ -195,10 +195,15 @@ export const projectAuthoredRecordFieldCollectionIndex = (
   node: ScalarReferenceAccessNode
 ): ScalarRecordFieldCollectionIndexNode | null => {
   if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
-  const outer = node.postfix[0];
+  const outer = node.postfix[0]?.kind === "index" ? node.postfix[0] : undefined;
   const inner = node.postfix.at(-1);
-  const fields = node.postfix.slice(1, -1);
-  if (outer?.kind !== "index" || inner?.kind !== "index" || fields.length === 0 ||
+  const fields = node.postfix.slice(outer ? 1 : 0, -1);
+  // Constant single-field ordinals already have a canonical nominal-field
+  // route (including public Record fields and local match aliases). Retain
+  // that route; this projection carries a second selector or an authored
+  // expression that cannot be represented by the static field ordinal.
+  if (inner?.kind !== "index" || fields.length === 0 ||
+      (!outer && inner.index.kind === "numberLiteral") ||
       !fields.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
         part.kind === "member" && !part.optional)) return null;
   const start = fields[0]!.nameRange.start;
@@ -206,8 +211,8 @@ export const projectAuthoredRecordFieldCollectionIndex = (
   return { kind: "recordFieldCollectionIndex", span: node.span, index: inner.index, indexRange: inner.range,
     receiver: { kind: "geometryProperty", span: { start: node.span.start, end },
       elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
-      property: fields.map(field => field.name).join("."), propertySpan: { start, end }, occurrenceIndex: outer.index,
-      occurrenceIndexSpan: outer.index.span, occurrenceRange: outer.range } };
+      property: fields.map(field => field.name).join("."), propertySpan: { start, end },
+      ...(outer ? { occurrenceIndex: outer.index, occurrenceIndexSpan: outer.index.span, occurrenceRange: outer.range } : {}) } };
 };
 
 /** Syntactic projection only; callers must prove the indexed geometry receiver. */

@@ -1984,11 +1984,16 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (record.kind === "deferredModuleRecordExport" && (!exportMember || exportMember.to >= physical.to)) return;
     const parsed = parseDslSourceReferenceAt(source, physical.from, physical.to, {rolePostfix:true});
     if (parsed.kind !== "valid" || parsed.end !== physical.to) return;
-    const fields = parsed.reference.postfix?.filter(selector =>
+    const members = parsed.reference.postfix?.filter(selector =>
       selector.kind === "member" && !selector.optional &&
       (!exportMember || selector.nameRange.start >= exportMember.to)) ?? [];
     const fieldPath = reference.target.fieldPath ?? [reference.target.field];
-    if (fields.length !== fieldPath.length || fields.some(field => field.kind !== "member")) return;
+    const fields = members.slice(0,fieldPath.length);
+    const trailing = members.slice(fieldPath.length);
+    // A proven property of the field (e.g. array .length) is not itself a
+    // nominal Record field. Keep the exact field/receiver occurrences.
+    if (fields.length !== fieldPath.length || fields.some(field => field.kind !== "member") ||
+        (trailing.length > 0 && trailing.map(member=>member.kind==="member"?member.name:"").join(".") !== reference.target.property)) return;
     const first = fields[0];
     if (!first || first.kind !== "member") return;
     const receiverSpan = {
@@ -2334,6 +2339,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === undefined) continue;
     for (const { expression } of sites) {
+      for (const reference of expression.references) {
+        if (reference.resolution === "resolved" && reference.target?.kind === "recordField") {
+          addRecordFieldReference(statementIndex,{nameSpan:reference.nameSpan,target:reference.target});
+        }
+      }
       for (const reference of expression.geometryProperties) {
         if (reference.resolution === "resolved" ||
             (reference.authoredModuleMember && reference.resolution === "deferred" &&

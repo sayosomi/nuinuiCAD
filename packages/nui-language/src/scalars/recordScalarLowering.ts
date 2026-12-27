@@ -1813,7 +1813,8 @@ export const moduleRecordFieldExpressionFor = (
     const reference = expression.reference;
     const sourceFieldPath = [...(reference.fieldProjection?.fields.map(field => field.identity) ?? []), ...fieldPath];
     if (!reference.target) return null;
-    if (reference.target.kind === "recordCollectionIndex" && !reference.target.members) {
+    if (reference.target.kind === "recordCollectionIndex" &&
+        (!reference.target.members || reference.target.index.ast.kind !== "numberLiteral")) {
       const collectionValueId = `record-field-collection:${JSON.stringify(
         fieldPath.length === 1
           ? [reference.target.collectionValueId, field.identity.recordStatementId, field.identity.fieldIndex]
