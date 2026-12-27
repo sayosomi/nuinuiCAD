@@ -2,11 +2,14 @@ import {expect,inject,it} from "vitest";
 import {compileDslDocument,parseDslSnapshot,queryDslCanvasRevealSourceTarget} from "@nuinuicad/nui-language";
 import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 import {proveGeneratedOccurrenceInputSite} from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
-import {prepareGeneratedOccurrenceInputInspection} from "../geometry/generatedOccurrenceInputInspection";
+import {parseGeneratedOccurrenceInputInspectionResult,prepareGeneratedOccurrenceInputInspection} from "../geometry/generatedOccurrenceInputInspection";
 import {prepareRustEvaluation} from "../geometry/rustEvaluationRunner";
 import {buildEvaluationOptions} from "../geometry/productionEvaluationContext";
 import {createRustStdioParityClient} from "../../test/evaluationParitySupport";
 import {evaluationPayloadToResult} from "../geometry/evaluationPayload";
+import {indexGeneratedCanvasSelection} from "../model/generatedCanvasSelection";
+import {resolveGeneratedOccurrenceReveal} from "./dslCanvasRevealRuntime";
+import {resolveGeneratedOccurrenceReveal as resolveNativeReveal} from "../vscode/generatedOccurrenceReveal";
 
 it.each(["root","module","generated-consumer"] as const)("captures the actual native selected occurrence, not a re-resolved index: %s",async mode=>{
   const index=mode==="root"?"1":mode==="module"?"I":"j";
@@ -51,6 +54,38 @@ it.each(["root","module","generated-consumer"] as const)("captures the actual na
       return target.x;
     }).sort((a,b)=>a-b);
     expect(selectedX).toEqual(mode==="root"?[20]:mode==="module"?[10,30]:[10,20,30]);
+    if(mode==="root"){
+      let current=true,release!:()=>void,started!:()=>void;
+      const hold=new Promise<void>(resolve=>{release=resolve;});
+      const requestStarted=new Promise<void>(resolve=>{started=resolve;});
+      const pending=resolveNativeReveal(compiled,query.target,async input=>{
+        started();
+        const payload=await native.evaluateInput(input);
+        await hold;
+        return payload;
+      },()=>current);
+      await requestStarted;
+      current=false;release();
+      expect(await pending).toEqual({status:"unavailable"});
+    }
+    const nativeReceipt=parseGeneratedOccurrenceInputInspectionResult(receipt);
+    if(!nativeReceipt)throw Error("Missing decoded native receipt");
+    const evaluation=evaluationPayloadToResult(ordinary);
+    const frame={},selectionIndex=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame});
+    const eligibility=new Map([...selectionIndex].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    const resolve=(candidate:typeof nativeReceipt)=>resolveGeneratedOccurrenceReveal({receipt:{proof,native:candidate},
+      input:prepared.input,evaluation,index:selectionIndex,eligibility}).result;
+    expect(resolve(nativeReceipt)).toMatchObject({status:"resolved",runtimeElementIds:expect.arrayContaining(result.rows.map(row=>row.generatedElementId))});
+    if(mode==="generated-consumer"){
+      // The address is still present, so a parser-only check cannot detect
+      // this incomplete roster. The accepted current frame must reject it.
+      expect(resolve({...nativeReceipt,rows:nativeReceipt.rows.slice(1)})).toMatchObject({status:"failed"});
+      const omitted=nativeReceipt.rows[0]!;
+      expect(resolve({...nativeReceipt,status:"partial",rows:[{status:"unavailable",addressIndex:omitted.addressIndex,
+        runtimeConsumerId:"foreign-consumer",consumerOccurrencePath:omitted.consumerOccurrencePath},...nativeReceipt.rows.slice(1)]}))
+        .toMatchObject({status:"failed"});
+    }
+
     const selector=selected.inspectionSelector;
     if(selector?.mode!=="generatedOccurrenceInputs")throw Error("No selector");
     const forged={...selected,inspectionSelector:{...selector,selector:{addresses:selector.selector.addresses.map(a=>({...a,targetTemplateId:"foreign"}))}}};

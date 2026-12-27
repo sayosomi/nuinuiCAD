@@ -1,3 +1,7 @@
+import type { GeneratedOccurrenceRevealReceipt } from "../vscode/generatedOccurrenceReveal";
+import {parseGeneratedOccurrenceInputInspectionResult,prepareGeneratedOccurrenceInputInspection} from "../geometry/generatedOccurrenceInputInspection";
+import type {EvaluateDocumentInput} from "../geometry/rustEvaluationInput";
+import {equalFinite} from "../geometry/runtimePublicationEquality";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { ModuleGeometryRuntimeCompilation } from "@nuinuicad/nui-language";
 import { projectDslRevealRuntimeTarget } from "@nuinuicad/nui-language";
@@ -111,17 +115,20 @@ const resolvedResult = (
  * generated roster, in compiler declaration and canonical ordinal order.
  * A semantic occurrence or ordinary owner fallback does not use this path. */
 export const resolveGeneratedDeclarationReveal = ({
-  candidates, evaluation, index, eligibility
+  candidates, evaluation, index, eligibility, selectedIds, unavailableCount=0
 }: {
   candidates: readonly RuntimeCandidate[];
   evaluation: EvaluationResult;
   index: GeneratedCanvasSelectionIndex;
   eligibility: GeneratedCanvasSelectionIndex;
+  selectedIds?:ReadonlySet<ElementId>;
+  unavailableCount?:number;
 }): {result: DslCanvasRevealResult; members: readonly CanvasSelectionMember[]} => {
   const members: CanvasSelectionMember[] = [];
   const seenTemplates = new Set<ElementId>(), seenIds = new Set<ElementId>();
   const causes: DslCanvasRevealRuntimeOmissionCause[] = [];
-  let omittedCount = 0;
+  let omittedCount = unavailableCount;
+  if(unavailableCount)causes.push("runtime-target-unavailable");
   const omit = (cause: DslCanvasRevealRuntimeOmissionCause) => { omittedCount++; causes.push(cause); };
   const byTemplate=new Map<ElementId,Array<{row:ForGroupGeneratedRow;ordinal:number}>>();
   for(const item of generatedOccurrenceRowsWithOrdinals(evaluation.forGroupGeneratedRows)){
@@ -132,8 +139,8 @@ export const resolveGeneratedDeclarationReveal = ({
     if (!template) { omit("runtime-target-unavailable"); continue; }
     if (seenTemplates.has(template)) continue;
     seenTemplates.add(template);
-    const roster = byTemplate.get(template)??[];
-    if (!roster.length) { omit("runtime-target-unavailable"); continue; }
+    const roster = (byTemplate.get(template)??[]).filter(({row})=>!selectedIds||selectedIds.has(row.generatedElementId));
+    if (!roster.length) { if(!selectedIds)omit("runtime-target-unavailable"); continue; }
     for (const {row,ordinal} of roster) {
       const id = row.generatedElementId;
       const exact = index.get(id), visible = eligibility.get(id);
@@ -154,6 +161,57 @@ export const resolveGeneratedDeclarationReveal = ({
   const set={ids,omittedCount,causes:uniqueCauses(causes)};
   const partial=partialDegradation(set);
   return {result:resolvedResult(set,partial?[partial]:[]),members};
+};
+
+/** Actual native reads are admitted only in the current accepted Canvas
+ * frame. The native receipt owns the index result, and the presentation
+ * owner still owns visibility and atomic selection tokens. */
+export const resolveGeneratedOccurrenceReveal = ({
+  receipt,input,evaluation,index,eligibility
+}:{
+  receipt:GeneratedOccurrenceRevealReceipt;input:EvaluateDocumentInput;evaluation:EvaluationResult;
+  index:GeneratedCanvasSelectionIndex;eligibility:GeneratedCanvasSelectionIndex;
+}):{result:DslCanvasRevealResult;members:readonly CanvasSelectionMember[]}=>{
+  const reject=()=>({result:{status:"failed" as const,reason:"no-revealable-runtime-target" as const},members:[]});
+  const prepared=prepareGeneratedOccurrenceInputInspection(receipt.proof,input);
+  const native=parseGeneratedOccurrenceInputInspectionResult(receipt.native);
+  if(!prepared||prepared.inspectionSelector?.mode!=="generatedOccurrenceInputs"||
+     !native||!equalFinite(native.selector,prepared.inspectionSelector.selector)||native.status==="unavailable")return reject();
+  const rows=evaluation.forGroupGeneratedRows??[];
+  if(rows.length>20_000)return reject();
+  const byId=new Map(rows.map(row=>[row.generatedElementId,row]));
+  if(byId.size!==rows.length)return reject();
+  const selected=new Set<ElementId>();
+  const expected=new Map<string,readonly {templateForGroupId:string;iterationIndex:number}[]>();
+  const contexts=new Map<string,(typeof rows)[number][]>();
+  for(const row of rows){
+    const list=contexts.get(row.templateElementId)??[];
+    list.push(row);contexts.set(row.templateElementId,list);
+  }
+  for(const [addressIndex,address] of receipt.proof.addresses.entries()){
+    const consumers=contexts.get(address.consumerTemplateId);
+    if(consumers?.length){
+      for(const row of consumers)expected.set(JSON.stringify([addressIndex,row.generatedElementId]),row.occurrencePath);
+    }else expected.set(JSON.stringify([addressIndex,address.consumerTemplateId]),[]);
+    if(expected.size>20_000)return reject();
+  }
+  if(expected.size!==native.rows.length)return reject();
+  let omitted=0;
+  for(const item of native.rows){
+    const address=receipt.proof.addresses[item.addressIndex];
+    const key=JSON.stringify([item.addressIndex,item.runtimeConsumerId]);
+    const path=expected.get(key);
+    if(!address||!path||!equalFinite(path,item.consumerOccurrencePath))return reject();
+    expected.delete(key);
+    if(item.status==="unavailable"){omitted++;continue;}
+    const target=byId.get(item.generatedElementId);
+    if(!evaluation.computedGeometry.has(item.runtimeConsumerId)||
+       !target||target.templateElementId!==address.targetTemplateId||
+       !equalFinite(target.occurrencePath,item.targetOccurrencePath))return reject();
+    selected.add(item.generatedElementId);
+  }
+  return resolveGeneratedDeclarationReveal({candidates:receipt.proof.addresses.map(a=>a.targetTemplateId),
+    selectedIds:selected,unavailableCount:omitted,evaluation,index,eligibility});
 };
 
 /**

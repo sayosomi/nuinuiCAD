@@ -3,6 +3,7 @@ import { compileDslDocument, parseDslSnapshot, queryDslCanvasRevealSourceTarget 
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
+import {prepareGeneratedOccurrenceInputInspection} from "../geometry/generatedOccurrenceInputInspection";
 import { proveGeneratedOccurrenceInputSite } from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
 
 it.each(["root", "module"] as const)("preserves the exact authored index position of repeated generated operands in %s wire slots", scope => {
@@ -61,6 +62,19 @@ it.each(["root", "module"] as const)("preserves the exact authored index positio
         rootSlots.delete(`intermediates:${ordinal}:point`);
         aliases.set(address.consumerTemplateId,rootSlots);
         expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,geometryInputTargetsByElementId:aliases},query.target)).toBeNull();
+        expect(address.aliasParameterKeys).toEqual([`intermediates:${ordinal}:point`]);
+        expect(prepareGeneratedOccurrenceInputInspection(proof,prepared.input)).not.toBeNull();
+        const aliasKey=address.aliasParameterKeys![0]!;
+        for(const mutation of ["remove","change","duplicate"] as const){
+          const forged={...prepared.input,geometryInputTargets:prepared.input.geometryInputTargets?.map(row=>{
+            if(row.elementId!==address.consumerTemplateId)return row;
+            const item=row.parameters.find(p=>p.parameterKey===aliasKey)!;
+            const parameters=mutation==="remove"?row.parameters.filter(p=>p!==item):mutation==="duplicate"?[...row.parameters,item]:
+              row.parameters.map(p=>p===item?{...item,target:{...address.expectedTarget,index:{kind:"numberLiteral" as const,value:99,span:{start:0,end:2},type:{kind:"number" as const}}}}:p);
+            return {...row,parameters};
+          })};
+          expect(prepareGeneratedOccurrenceInputInspection(proof,forged)).toBeNull();
+        }
       }
     }
     const entries = compiled.moduleMaterialization!.executionStatements.filter(e => e.sourceStatementIndex === statementIndex);

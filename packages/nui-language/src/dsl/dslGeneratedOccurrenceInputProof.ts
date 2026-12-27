@@ -18,6 +18,8 @@ export type GeneratedOccurrenceInputProof = {
     parameterKey: string;
     targetMemberIndex: 0;
     targetTemplateId: string;
+    /** Additional physical-slot spellings that must be present and agree in the actual native wire. */
+    aliasParameterKeys?: readonly string[];
     /** Compiler wire comparison, not a second scalar or geometry evaluator. */
     expectedTarget: Extract<GeometryInputTarget, {kind:"forGroupOccurrence"}>;
   }[];
@@ -78,6 +80,7 @@ export const proveGeneratedOccurrenceInputSite = (
        JSON.stringify(owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[]))return null;
     // Source ordinal and runtime knot identity are the same physical slot.
     // Never accept a second candidate for that slot with a different target.
+    const aliasParameterKeys:string[]=[];
     const knot=/^intermediates:(0|[1-9]\d*):point$/.exec(proof.parameterKey);
     if(knot){
       const element=elements.get(id);
@@ -89,6 +92,7 @@ export const proveGeneratedOccurrenceInputSite = (
       if(rootAlias!==undefined){
         const alias=singletonGeneratedTarget(rootAlias);
         if(!alias||JSON.stringify(withoutSourceText(alias))!==JSON.stringify(withoutSourceText(actual)))return null;
+        aliasParameterKeys.push(proof.parameterKey);
       }
     }else{
       if(key!==proof.parameterKey)return null;
@@ -99,7 +103,7 @@ export const proveGeneratedOccurrenceInputSite = (
       }
     }
     addresses.push({consumerTemplateId:id,parameterKey:key,targetMemberIndex:0,targetTemplateId:actual.templateElementId,
-      expectedTarget:withoutSourceText(actual)});
+      ...(aliasParameterKeys.length?{aliasParameterKeys}:{}),expectedTarget:withoutSourceText(actual)});
   }
   const result={site,role:reference.role,addresses};
   return JSON.stringify(result).length<=1_048_576?result:null;

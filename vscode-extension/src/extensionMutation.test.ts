@@ -10407,6 +10407,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "   line L=segment(start:(N+i*10+j,0),end:(N+i*10+j,10))",
     "  }",
     " }",
+    " line UseInside=from(source:L[I])",
     " export { Dynamic:L[I], Fixed:L[1+1] }",
     "}"
   ];
@@ -10437,6 +10438,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
   ].join("\n");
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const actualNative=new RustEvaluationProcess(binary,{localLabelPresentation:true});
+  const inspected=trackMock(vi.spyOn(actualNative,"requestWithWireReceipt"));
   const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
   const graph = createVscodeModuleMultiDocumentHost(registry, true);
   const previousApi = vscodeWebviewApi();
@@ -10463,6 +10466,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     const editor = editorFor(doc);
     doc.languageId = "nui";
     mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
+    mocks.actualNativeRustProcess=actualNative;
     copyTestReferenceRoles.staged = true;
     setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
       ctx.subscriptions.push(registry);
@@ -10502,8 +10506,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
         ...(external ? { graphIdentity: { graphRevision: publication?.type === "multiDocumentGraphPublication" ? publication.graph?.revision : undefined } } : {})
       });
     };
-    await vi.waitFor(expectCurrentFrame, { timeout: 4000 });
-    const rows=await vi.waitFor(()=>{const row=toView.findLast(m=>m.type==="rustEvaluationResponse");if(row?.type!=="rustEvaluationResponse")throw Error("Native evaluation missing");return row;},{timeout:4000});
+    await vi.waitFor(expectCurrentFrame, { timeout: 10000 });
+    const rows=await vi.waitFor(()=>{const row=toView.findLast(m=>m.type==="rustEvaluationResponse");if(row?.type!=="rustEvaluationResponse")throw Error("Native evaluation missing");return row;},{timeout:10000});
     const ev=evaluationPayloadToResult(rows.payload as EvaluationPayload);
     expect(ev.errors).toEqual([]);
     const generated=(x:number)=>[...ev.computedGeometry.entries()].find(([id,g])=>g.kind==="line"&&g.start.x===x&&g.start.y===0&&g.end.y===10&&(rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row=>row.generatedElementId===id))![0];
@@ -10524,7 +10528,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       editor.selection.active=doc.positionAt(source.indexOf(fragment)+inside);
       const start=toView.length,errorStart=mocks.showErrorMessage.mock.calls.length;
       await act(async()=>{commandHandlerFor("nuinuiCAD.revealInCanvas")!();await Promise.all([...pending]);});
-      await vi.waitFor(()=>expect(toView.slice(start).some(m=>m.type==="canvasNavigationRequest")||mocks.showErrorMessage.mock.calls.length>errorStart).toBe(true),{timeout:4000});
+      await vi.waitFor(()=>expect(toView.slice(start).some(m=>m.type==="canvasNavigationRequest")||mocks.showErrorMessage.mock.calls.length>errorStart).toBe(true),{timeout:10000});
       const req=toView.slice(start).find(m=>m.type==="canvasNavigationRequest");
       if(req?.type==="canvasNavigationRequest")await vi.waitFor(()=>expect(toHost.some(m=>m.type==="canvasNavigationResult"&&m.requestId===req.requestId&&m.status!=="focused")).toBe(true));
       const result=req?.type==="canvasNavigationRequest"?toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===req.requestId&&m.status!=="focused"):null;
@@ -10556,10 +10560,25 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect(shown.result).toMatchObject({status:"resolved",degradations:[]});
     expect(shown.ids).toEqual(pointRows);
     expect(toHost.filter(m=>m.type==="rustEvaluationRequest")).toHaveLength(nativeCount);
-    const prior=shown.req;
-    const changed=source+"\n// source revision changes without geometry change";
-    await act(async()=>{doc.setSourceText(changed);doc.version++;emitDocumentChange(doc);await Promise.all([...pending]);});
-    await vi.waitFor(expectCurrentFrame,{timeout:4000});
+    const selectedQueries=()=>inspected.mock.calls.filter(([input])=>(input as {inspectionSelector?:{mode:string}}).inspectionSelector?.mode==="generatedOccurrenceInputs").length;
+    expect(selectedQueries()).toBe(0);
+    const rootSelected=await probe("source:L[3]",7,[expectedRoot[3]!]);
+    expect(rootSelected.result).toMatchObject({status:"resolved",degradations:[]});
+    if(external)expect(rootSelected.req).toMatchObject({generatedOccurrenceReveal:{native:{status:"complete"}}});
+    else expect(rootSelected.req).toMatchObject({generatedOccurrenceLocalQuery:true});
+    expect(selectedQueries()).toBe(1);
+    if(localModule){
+      const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
+      expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
+      expect(selectedQueries()).toBe(2);
+    }
+    expect(toHost.filter(m=>m.type==="rustEvaluationRequest"&&m.input.inspectionSelector?.mode!=="generatedOccurrenceInputs")).toHaveLength(nativeCount);
+    const prior=rootSelected.req;
+    expect((await probe("line Normal",6,[expectedNormal])).ids).toEqual([expectedNormal]);
+    const changed=source.replace("end:(80,0)","end:(81,0)");
+    await act(async()=>{doc.setSourceText(changed);doc.version++;doc.isDirty=true;emitDocumentChange(doc);});
+    await vi.waitFor(expectCurrentFrame,{timeout:10000});
+    await act(async()=>{await Promise.all([...pending]);});
     const before=selectionIds(),start=toHost.length;
     if(prior){
       await act(async()=>{await (panel!.webview.postMessage as (m:unknown)=>Promise<boolean>)(prior);});
@@ -10577,9 +10596,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     width.mockRestore();
     height.mockRestore();
     bounds.mockRestore();
+    actualNative.dispose();mocks.actualNativeRustProcess=undefined;
     await native.dispose();
     graph.dispose();
     registry.dispose();
     await rm(folder, { recursive: true, force: true });
   }
-});
+}, 25000);

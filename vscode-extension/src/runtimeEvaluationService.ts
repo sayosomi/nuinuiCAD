@@ -107,6 +107,18 @@ type EvaluationAttempt = Pick<
   "evaluation" | "source" | "rustEligible"
 >;
 
+/** One fresh native invocation with exact wire custody, shared by explicit
+ * graph reads. The caller owns current-source and operation-specific proof. */
+export const requestCorrelatedNativeEvaluation = async (process: unknown,input: import("../../src/geometry/rustEvaluationInput").EvaluateDocumentInput):Promise<EvaluationPayload>=>{
+  if (!(process instanceof RustEvaluationProcess)) throw new Error("Native graph publication unavailable");
+  const invocation={};
+  const wire=await process.requestWithWireReceipt(input,invocation);
+  if(!isRuntimePublicationData(wire.payload,false)||
+     RustEvaluationProcess.prototype.verifyWireReceipt.call(process,wire,input,invocation).status!=="correlated-native-response")
+    throw new Error("Native graph publication changed");
+  return structuredClone(wire.payload) as EvaluationPayload;
+};
+
 const sameProof = (left: NuiRuntimeEvaluationProof, right: NuiRuntimeEvaluationProof): boolean =>
   left.documentKey === right.documentKey &&
   left.documentVersion === right.documentVersion &&
@@ -444,13 +456,7 @@ export class NuiRuntimeEvaluationService {
       // This is the existing native request/response custody check, not
       // another geometry calculation or a measurement protocol. The exact
       // compiler input and native response must belong to this invocation.
-      if (!(process instanceof RustEvaluationProcess)) throw new Error("Native graph publication unavailable");
-      const invocation = {};
-      const wire = await process.requestWithWireReceipt(input, invocation);
-      if (!isRuntimePublicationData(wire.payload, false) ||
-          RustEvaluationProcess.prototype.verifyWireReceipt.call(process, wire, input, invocation).status !== "correlated-native-response")
-        throw new Error("Native graph publication changed");
-      return structuredClone(wire.payload) as EvaluationPayload;
+      return requestCorrelatedNativeEvaluation(process,input);
     };
 
     try {

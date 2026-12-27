@@ -1,5 +1,5 @@
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
-import type { GeneratedOccurrenceInputProof } from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
+import type { GeneratedOccurrenceInputProof } from "@nuinuicad/nui-language";
 
 export type GeneratedOccurrenceInputSelector = {
   addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId">[];
@@ -23,8 +23,12 @@ export const prepareGeneratedOccurrenceInputInspection = (
     const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
     if(seen.has(key)||address.targetMemberIndex!==0)return null;
     seen.add(key);
-    const parameters=tables.get(address.consumerTemplateId)?.filter(p=>p.parameterKey===address.parameterKey);
-    if(parameters?.length!==1||JSON.stringify(parameters[0]!.target)!==JSON.stringify(address.expectedTarget))return null;
+    const keys=[address.parameterKey,...address.aliasParameterKeys??[]];
+    if(new Set(keys).size!==keys.length)return null;
+    for(const parameterKey of keys){
+      const parameters=tables.get(address.consumerTemplateId)?.filter(p=>p.parameterKey===parameterKey);
+      if(parameters?.length!==1||JSON.stringify(parameters[0]!.target)!==JSON.stringify(address.expectedTarget))return null;
+    }
     addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,
       targetMemberIndex:0,targetTemplateId:address.targetTemplateId});
   }

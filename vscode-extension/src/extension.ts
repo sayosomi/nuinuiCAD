@@ -1,5 +1,6 @@
 import { createCanvasCustomEditorLifecycle, revealExistingCanvas } from "./canvasCustomEditorLifecycle";
 import { saveStandaloneSnapshot } from "./standaloneSnapshotSave";
+import {isDirectGeneratedOccurrenceReveal,resolveGeneratedOccurrenceReveal,type GeneratedOccurrenceRevealReceipt} from "../../src/vscode/generatedOccurrenceReveal";
 import {resolveCalculationOnlyReveal} from "../../src/vscode/calculationOnlyReveal";
 import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
@@ -46,7 +47,7 @@ import { analyzeCanvasOpenPhaseEvidence, createCanvasOpenPhaseRecorder, type Can
 import type { CanvasOpenFrameAcknowledgement } from "../../src/performance/canvasOpenFrameObserver";
 import { isScopedNativeCanvasReleaseCommit, publishNativeCanvasReleaseResult, resolveNativeCanvasReleaseSandbox } from "../../src/performance/nativeCanvasReleaseScope";
 import { tmpdir } from "node:os";
-import { createNuiRuntimeEvaluationService } from "./runtimeEvaluationService";
+import { createNuiRuntimeEvaluationService,requestCorrelatedNativeEvaluation } from "./runtimeEvaluationService";
 import { registerVscodeShowEvaluationResultFeature } from "./showEvaluationResultCommandFeature";
 import { createOutputPreviewExportValidity } from "./outputPreviewExportValidity";
 import { CanvasImageResources } from "./canvasImageResources";
@@ -1117,6 +1118,17 @@ export const activate = (
         surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession, staleIncarnationId))
     );
     if (senderRetired()) return;
+    // Explicit selected Reveal uses an isolated native request, not the
+    // ordinary Canvas evaluation/diagnostics/drag publication lane.
+    if(message.input.inspectionSelector?.mode==="generatedOccurrenceInputs"){
+      try{
+        const payload=await requestCorrelatedNativeEvaluation(rustProcessOwner.get(),message.input);
+        if(!senderRetired())void session.panel.webview.postMessage({type:"rustEvaluationResponse",id:message.id,payload} satisfies ExtensionToVscodeMessage);
+      }catch(error){
+        if(!senderRetired())void session.panel.webview.postMessage({type:"rustEvaluationError",id:message.id,error:error instanceof Error?error.message:String(error)} satisfies ExtensionToVscodeMessage);
+      }
+      return;
+    }
     const confirmedStaleSender = session.surfaceKind === "canvas" && typeof staleIncarnationId === "string" &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, staleIncarnationId);
     if (confirmedStaleSender) {
@@ -7485,8 +7497,22 @@ export const activate = (
       const compiled=target.graphRevision===null?localSnapshot?.compiled:
         graphAuthority?.snapshot.graphRevision===target.graphRevision?graphAuthority.compiled:undefined;
       const queryCurrent=()=>targetCurrent()&&(graphAuthority?graphAuthority.isCurrent():sessionForDocument.runtimeEvaluationSnapshot()?.compiled===compiled);
+      let generatedOccurrenceReveal:GeneratedOccurrenceRevealReceipt|undefined;
+      const generatedOccurrenceLocalQuery=target.graphRevision===null&&isDirectGeneratedOccurrenceReveal(target.target)&&
+        target.target.kind==="semantic"&&compiled?.statements[target.target.semantic.sourceStatementIndex]?.kind==="element";
+      if(!generatedOccurrenceLocalQuery&&isDirectGeneratedOccurrenceReveal(target.target)){
+        if(!compiled||!isLastGoodDslDocument(compiled)||compiled.spans.sourceMap.sourceRevision!==target.sourceRevision){
+          presentRevealInCanvasOutcome({status:"failed",reason:"source-mismatch"});return;
+        }
+        const query=await resolveGeneratedOccurrenceReveal(compiled,target.target,
+          input=>requestCorrelatedNativeEvaluation(rustProcessOwner.get(),input),queryCurrent,
+          graphAuthority?()=>graphAuthority.verifySaved(queryCurrent):undefined);
+        if(!queryCurrent())return;
+        if(query.status==="unavailable"){presentRevealInCanvasOutcome({status:"failed",reason:"no-revealable-runtime-target"});return;}
+        if(query.status==="ready")generatedOccurrenceReveal=query.receipt;
+      }
       let calculationOnlyReveal:import("../../src/vscode/canvasImmutableGeometryReveal").ImmutableGeometryReveal|undefined;
-      if(compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
+      if(!generatedOccurrenceReveal&&!generatedOccurrenceLocalQuery&&compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
         compiled.spans.sourceMap.sourceRevision===target.sourceRevision){
         const query=await resolveCalculationOnlyReveal(compiled,target.target,
           input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,queryCurrent,
@@ -7511,7 +7537,9 @@ export const activate = (
         requestId,
         documentVersion: target.documentVersion,
         normalizedSourceOffset: target.normalizedSourceOffset,
-        ...(calculationOnlyReveal?{calculationOnlyReveal}:{})
+        ...(calculationOnlyReveal?{calculationOnlyReveal}:{}),
+        ...(generatedOccurrenceReveal?{generatedOccurrenceReveal}:{}),
+        ...(generatedOccurrenceLocalQuery?{generatedOccurrenceLocalQuery:true as const}:{})
       };
       session.pendingCanvasNavigation = {
         sourceAnchor: { editor, rawSource: editor.document.getText() },
