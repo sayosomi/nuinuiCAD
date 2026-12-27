@@ -1,4 +1,4 @@
-import { namespaceMoveInsertionBoundaries } from "../../packages/nui-language/src/dsl/dslMoveElementToGroup";
+import { namespaceMoveInsertionBoundaries,prepareNamespaceMoveAtBoundary } from "../../packages/nui-language/src/dsl/dslMoveElementToGroup";
 
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -585,4 +585,30 @@ it("#2714 stage2 control boundaries remain outside dynamic bodies and reject for
  const map=compiled.statementMap!,forged={...compiled,statementMap:{...map,statements:map.statements.map((info,index)=>index===declaration.statementIndex?{...info,closeBraceLine:info.line+1}:info)}};
  expect(namespaceMoveInsertionBoundaries(forged,target,declaration.statementId)).toEqual([]);
  expect(namespaceMoveInsertionBoundaries(compiled,{...target,runtimeElementIds:[]},declaration.statementId)).toEqual([]);
+});
+it("#2714 stage3 following sibling start can prove identical executable order, unlike its end",async()=>{
+ const {source,compiled,target}=await contiguousNamespaceFixture([
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }",
+  "  namespace After {","    point Seed=coordinate(x:X,y:2)","    point Use=offset(from:Moved::P,dx:1,dy:0)","  }",
+  "  point Read=offset(from:Moved::P,dx:0,dy:3)"
+ ]);
+ const dest=compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name==="After")!.statementId;
+ const boundaries=namespaceMoveInsertionBoundaries(compiled,target,dest);
+ expect(boundaries).toHaveLength(3);
+ const plan=prepareNamespaceMoveAtBoundary(source,compiled,target,dest,boundaries[0]!);
+ expect(plan).not.toBeNull();
+ expect(plan!.candidateSource.normalizedSource).toContain("  namespace After {\n    namespace Moved {\n      point P=offset(from:Base,dx:2,dy:0)\n    }");
+ expect(plan!.candidateSource.normalizedSource).toContain("from:After::Moved::P,dx:0,dy:3");
+ const execution=(document:typeof compiled)=>document.moduleMaterialization!.executionStatements.map(row=>[row.runtimeElementId,row.sourceStatementId,row.parentGroupId,row.sourceBlockChild,document.moduleMaterialization!.sourceExecutionPositionByRuntimeElementId.get(row.runtimeElementId)]);
+ expect(execution(plan!.candidate)).toEqual(execution(compiled));
+ const options=(document:typeof compiled)=>buildEvaluationOptions({compiledDocument:document as LastGoodDslDocument,evaluationLimitIndex:document.document!.evaluationLimitIndex});
+ const result=(document:typeof compiled)=>evaluateElements(document.document!.elements,options(document));
+ expect(result(plan!.candidate).errors).toEqual([]);expect(result(plan!.candidate).computedGeometry).toEqual(result(compiled).computedGeometry);
+ const reasons:string[]=[];
+ expect(prepareNamespaceMoveAtBoundary(source,compiled,target,dest,boundaries[1]!,reason=>reasons.push(reason))).toBeNull();
+ expect(prepareNamespaceMoveAtBoundary(source,compiled,target,dest,boundaries[2]!)).toBeNull();
+ expect(reasons.length).toBe(1);
+ // Stage 3 proves the explicit position; activation of new command
+ // destinations is deferred to its registered native coverage in stage 4.
+ expect(queryMoveElementDestinations(compiled,target)).toEqual([]);
 });
