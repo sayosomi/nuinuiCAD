@@ -15337,9 +15337,10 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 30_000);
 
-  it.each(["svg", "pdf", "pdf-calibrated"] as const)("#2768/#1786 exports exact named ordinary and generated layers of two placed Groups as real %s", async variant => {
+  it.each(["svg", "pdf", "pdf-calibrated","pdf-calibrated-deny","pdf-calibrated-confirm","pdf-calibrated-stale-confirm"] as const)("#2768/#1786 exports exact named ordinary and generated layers of two placed Groups as real %s", async variant => {
     const format=variant==="svg"?"svg":"pdf";
-    const calibrated=variant==="pdf-calibrated";
+    const calibrated=variant.startsWith("pdf-calibrated");
+    const collision=calibrated&&variant!=="pdf-calibrated";
     const factors={x:180/179.2,y:180/180.2};
     const directory = await mkdtemp(join(realpathSync(tmpdir()), "nui-2768-"));
     const rootPath = join(directory, "root.nui");
@@ -15419,7 +15420,14 @@ describe("VS Code production document lifecycle", () => {
         drawable.kind === "line" ? [drawable.name, drawable.start.x, drawable.start.y] : [drawable.kind]
       ))).toEqual([expected(20), expected(80)]);
       expect(result.plan.rustPayload.drawables).toHaveLength(18);
-      mocks.showSaveDialog.mockResolvedValue({ scheme: "file", fsPath: target });
+      if(collision){
+        await writeFile(target,"existing PDF");
+        mocks.showWarningMessage.mockImplementationOnce(async()=>{
+          if(variant==="pdf-calibrated-stale-confirm")document.version++;
+          return variant==="pdf-calibrated-deny"?undefined:"Replace";
+        });
+      }
+      mocks.showSaveDialog.mockResolvedValue({ scheme: "file", fsPath: collision?target.slice(0,-4):target });
       mocks.rustProcesses[0]!.exportOutput.mockImplementation(async frame => {
         const response = JSON.parse(execFileSync(binary, [], {
           input: JSON.stringify({ id: 1, exportOutput: frame }) + "\n", encoding: "utf8", timeout: 10_000
@@ -15428,6 +15436,14 @@ describe("VS Code production document lifecycle", () => {
         return response.payload;
       });
       fireEvent.click(button);
+      if(variant==="pdf-calibrated-deny"||variant==="pdf-calibrated-stale-confirm"){
+        await waitFor(()=>expect(replies).toContainEqual(expect.objectContaining({type:"outputPreviewExportResult",
+          status:variant==="pdf-calibrated-deny"?"cancelled":"failed"})));
+        expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining(target),{modal:true},"Replace");
+        expect(mocks.rustProcesses[0]!.exportOutput).not.toHaveBeenCalled();
+        expect(await readFile(target,"utf8")).toBe("existing PDF");
+        return;
+      }
       await waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
         type: "outputPreviewExportResult", status: "saved"
       })));

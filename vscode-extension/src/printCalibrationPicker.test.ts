@@ -1,4 +1,8 @@
-import {describe,expect,it,vi} from "vitest";
+import {describe,expect,inject,it,vi} from "vitest";
+import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+import {execFileSync} from "node:child_process";
 import {choosePrintCalibration} from "./printCalibrationPicker";
 import {createPrintCalibrationProfiles} from "./printCalibrationProfiles";
 vi.mock("vscode",()=>({Uri:{file:(fsPath:string)=>({scheme:"file",fsPath})}}));
@@ -11,7 +15,7 @@ const fixture=()=>{
   const profiles=createPrintCalibrationProfiles({get:()=>stored,update},()=>String(++next));
   const window={showQuickPick:vi.fn(),showInputBox:vi.fn(),showWarningMessage:vi.fn(),showInformationMessage:vi.fn(),
     showErrorMessage:vi.fn(),showSaveDialog:vi.fn()};
-  const exportSheet=vi.fn(async()=>undefined);
+  const exportSheet=vi.fn<(path:string)=>Promise<void>>(async()=>undefined);
   const run=()=>choosePrintCalibration({profiles,displayLanguage:"en",documentPath:"/tmp/pattern.nui",exportSheet,
     window:window as unknown as NonNullable<Parameters<typeof choosePrintCalibration>[0]["window"]>});
   return {profiles,window,update,exportSheet,run};
@@ -66,6 +70,32 @@ describe("#1786 native calibration picker",()=>{
     expect(window.showSaveDialog).toHaveBeenCalledWith(expect.objectContaining({
       defaultUri:expect.objectContaining({fsPath:"/tmp/print-calibration-A4.pdf"}),title:expect.stringContaining("100%")
     }));
+  });
+  it.each([false,true])("extensionless sheet collision reaches actual Rust only with consent=%s",async consent=>{
+    const {profiles,window,exportSheet,run}=fixture();
+    const dir=await mkdtemp(join(tmpdir(),"nuinui-sheet-save-"));
+    try{
+      const stem=join(dir,"measurement"),target=stem+".pdf";
+      await writeFile(target,"existing");
+      const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      exportSheet.mockImplementation(async(path:string)=>{
+        const response=JSON.parse(execFileSync(binary,[],{input:JSON.stringify({id:1,exportOutput:{path,payload:{kind:"printCalibrationSheet"}}})+"\n",encoding:"utf8",timeout:10_000}));
+        if(response.error||!response.payload?.exported)throw Error(response.error??"Rust did not export");
+      });
+      window.showQuickPick.mockImplementationOnce(kind("sheet")).mockResolvedValueOnce(undefined);
+      window.showSaveDialog.mockResolvedValueOnce({scheme:"file",fsPath:stem});
+      window.showWarningMessage.mockResolvedValueOnce(consent?"Replace":undefined);
+      expect(await run()).toBeUndefined();
+      expect(window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining(target),{modal:true},"Replace");
+      if(consent){
+        expect(exportSheet).toHaveBeenCalledExactlyOnceWith(target);
+        expect((await readFile(target)).subarray(0,5).toString()).toBe("%PDF-");
+      }else{
+        expect(exportSheet).not.toHaveBeenCalled();
+        expect(await readFile(target,"utf8")).toBe("existing");
+      }
+      expect(profiles.state().defaultProfileId).toBeNull();
+    }finally{await rm(dir,{recursive:true,force:true});}
   });
   it("renames the existing ID without changing the default, then explicitly deletes it",async()=>{
     const {profiles,window,run}=fixture();

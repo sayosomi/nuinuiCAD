@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { basename, dirname, join } from "node:path";
-import { ensureOutputExportExtension } from "@nuinuicad/nui-language/document";
+import { resolveOutputExportSavePath } from "./outputExportSavePath";
 import { createTranslator, resolveLocale, type TranslationCatalog } from "./localization";
 import { calculatePrintCalibration, capturePrintCalibration, type PrintCalibrationError,
   type PrintCalibrationProfile, type PrintCalibrationMeasurements } from "../../src/output/printCalibration";
@@ -148,7 +148,8 @@ export const choosePrintCalibration=async(options:{
       filters:{"PDF":["pdf"]},saveLabel:t("sheet"),title:t("sheetInstruction")});
     if(!selected)continue;
     if(selected.scheme!=="file"){void window.showErrorMessage(t("localFile"));continue;}
-    const path=ensureOutputExportExtension(selected.fsPath,"pdf");
+    const path=await resolveOutputExportSavePath({selected,extension:"pdf",displayLanguage:options.displayLanguage,window});
+    if(path===null)continue;
     await exportSheet(path);
     void window.showInformationMessage(t("savedSheet",{file:basename(path)}));
   }

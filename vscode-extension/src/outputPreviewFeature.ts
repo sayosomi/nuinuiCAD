@@ -1,11 +1,11 @@
 import { choosePrintCalibration } from "./printCalibrationPicker";
+import { resolveOutputExportSavePath } from "./outputExportSavePath";
 import type { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
 import type { PrintCalibrationFactors } from "../../src/output/printCalibration";
 import { basename } from "node:path";
 import * as vscode from "vscode";
 import {
   defaultOutputExportPath,
-  ensureOutputExportExtension,
   isLastGoodDslDocument,
   type LastGoodDslDocument
 } from "@nuinuicad/nui-language/document";
@@ -807,7 +807,17 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         return;
       }
       if (selected.scheme !== "file") throw new Error(translator("outputPreview.localFileOnly"));
-      const path = ensureOutputExportExtension(selected.fsPath, message.format);
+      const path = await resolveOutputExportSavePath({selected,extension:message.format,displayLanguage:displayLanguage(),window:vscode.window});
+      if(path===null){
+        postExportResult(session,message.requestId,"cancelled");
+        return;
+      }
+      if((message.graphAuthority && !await revalidateActionAuthority(session,message.graphAuthority))||
+        !await host.exportValidity.revalidate(session.document)||!exportRequestIsCurrent(session,message)){
+        postExportResult(session,message.requestId,"failed");
+        void vscode.window.showErrorMessage(translator("outputPreview.changedWhileSaving"));
+        return;
+      }
       await host.exportOutput({ path, payload: message.payload, ...(calibration?{pdfCalibration:calibration.factors}:{}) });
       postExportResult(session, message.requestId, "saved");
       void vscode.window.showInformationMessage(translator("outputPreview.saved", { fileName: basename(path) }));
