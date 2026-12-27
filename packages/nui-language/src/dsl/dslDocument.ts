@@ -5477,9 +5477,8 @@ const compileDslDocumentCore = (
         } : undefined,
         pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
-          if (!id) return undefined;
-          const site = moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id);
-          const sites = site ? [site] : moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id) ?? [];
+          const sites = [...rootScalarSitesForStatementIndex(statementIndex),
+            ...(id?moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id)??[]:[])];
           // The exact public member can be proven before other operands in
           // this expression acquire their document-construction bindings.
           return new Map(sites.flatMap(site => site.expression.geometryProperties.flatMap(read =>
@@ -6154,6 +6153,10 @@ const compileDslDocumentCore = (
         frameProjectionBindingIds.has(seed.id) ? [] : [seed.id]),
       documentScalarSourceName: documentScalarAnalysis?.scalarSourceName,
       documentScalarProgram,
+      rootCarryScalarInitializers: new Map(rootImmutableCarryInitializers.flatMap(row=>{
+        const initializer=documentScalarAnalysis?.typedInitializerByBindingId.get(row.bindingId);
+        return row.sourceAuthoredExpression==="scalarCarry"&&initializer?[[row.bindingId,initializer] as const]:[];
+      })),
       ...((hasDeferredRecordDefaults || hasComputedRecordMembers) && documentScalarAnalysis
         ? { documentRecordDefaultAnalysis: documentScalarAnalysis } : {}),
       geometryCarryNextValues: locallyAnalyzedSourceSemanticCompilation?.geometryCarryNextValues,
@@ -6771,8 +6774,12 @@ const compileDslDocumentCore = (
   if (bindingVersionsBase && immutableCarryCompilation && scalarAnalysis && stableStatementIdByIndex) {
     for (const input of immutableCarryCompilation.carries) {
       if (!input.nextBindingId) continue;
-      const nextExpression = scalarAnalysis.typedInitializerByBindingId.get(input.nextBindingId);
-      const initializer = scalarAnalysis.typedInitializerByBindingId.get(input.bindingId);
+      // Public Module operands have already crossed the runtime lowerer.
+      // Only legacy source-local expressions still need source-order remapping.
+      const runtimeNext=moduleScalarCompilation?.rootCarryScalarInitializers.get(input.nextBindingId);
+      const runtimeSeed=moduleScalarCompilation?.rootCarryScalarInitializers.get(input.bindingId);
+      const nextExpression = runtimeNext??scalarAnalysis.typedInitializerByBindingId.get(input.nextBindingId);
+      const initializer = runtimeSeed??scalarAnalysis.typedInitializerByBindingId.get(input.bindingId);
       const ownerStatementId = stableStatementIdByIndex.get(input.ownerStatementIndex);
       if (!nextExpression || !initializer || !ownerStatementId) continue;
       const plan: import("../scalars/bindingVersions").ImmutableForGroupPlan = immutableForGroups.get(ownerStatementId) ?? {
@@ -6787,12 +6794,12 @@ const compileDslDocumentCore = (
         ...plan,
         carries: [...plan.carries, {
           bindingId: input.bindingId,
-          initializer: seedReadOrder
+          initializer: !runtimeSeed&&seedReadOrder
             ? remapTypedExpressionSourceOrders(initializer, seedReadOrder)
             : initializer,
           ...(input.nextBindingId ? { nextBindingId: input.nextBindingId } : {}),
           declaredType: input.declaredType,
-          nextExpression: nextReadOrder
+          nextExpression: !runtimeNext&&nextReadOrder
             ? remapTypedExpressionSourceOrders(nextExpression, nextReadOrder)
             : nextExpression,
           nextSourceOrder: sourceOrderByStatementIndex?.get(input.nextSourceOrder) ?? input.nextSourceOrder
