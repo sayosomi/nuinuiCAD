@@ -7499,9 +7499,9 @@ export const activate = (
       const queryCurrent=()=>targetCurrent()&&(graphAuthority?graphAuthority.isCurrent():sessionForDocument.runtimeEvaluationSnapshot()?.compiled===compiled);
       let generatedOccurrenceReveal:GeneratedOccurrenceRevealReceipt|undefined;
       let generatedOccurrenceUnavailable=false;
-      const generatedOccurrenceLocalQuery=target.graphRevision===null&&isDirectGeneratedOccurrenceReveal(target.target)&&
+      const generatedOccurrenceLocalQuery=target.graphRevision===null&&isDirectGeneratedOccurrenceReveal(target.target,compiled)&&
         target.target.kind==="semantic"&&compiled?.statements[target.target.semantic.sourceStatementIndex]?.kind==="element";
-      if(!generatedOccurrenceLocalQuery&&isDirectGeneratedOccurrenceReveal(target.target)){
+      if(!generatedOccurrenceLocalQuery&&isDirectGeneratedOccurrenceReveal(target.target,compiled)){
         if(!compiled||!isLastGoodDslDocument(compiled)||compiled.spans.sourceMap.sourceRevision!==target.sourceRevision){
           presentRevealInCanvasOutcome({status:"failed",reason:"source-mismatch"});return;
         }

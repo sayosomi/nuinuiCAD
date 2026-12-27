@@ -34,6 +34,20 @@ const withoutSourceText = <T extends GeometryInputTarget>(target:T):T => {
   return wire;
 };
 
+export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourceTarget,compiled?:CompiledDslDocument):boolean=>{
+  if(selection.kind!=="semantic"||selection.semantic.kind!=="geometry-reference"||selection.semantic.exactOccurrence||selection.semantic.authoredEndpoint)return false;
+  const target=selection.semantic.reference.target;
+  if(target?.kind==="forGroupOccurrence")return target.index!==null;
+  if(target?.kind!=="deferredModuleExport"||!compiled)return false;
+  const site=selection.semantic.reference;
+  // Only an actually lowered generated export triggers selected inspection;
+  // ordinary exports retain their established Reveal path.
+  return projectDslRevealRuntimeStatementOwner(compiled,selection.semantic.sourceStatementIndex).candidates.some(id=>
+    id!==null&&[...compiled.moduleGeometryRuntime?.geometryInputAuthoredOccurrenceSitesByRuntimeElementId?.get(id)?.values()??[]].some(proof=>
+      proof.statementIndex===selection.semantic.sourceStatementIndex&&proof.span.start===site.span.start&&proof.span.end===site.span.end&&
+      JSON.stringify(proof.publishedTarget)===JSON.stringify(target)));
+};
+
 export const proveGeneratedOccurrenceInputSite = (
   source: SourceSnapshot, compiled: CompiledDslDocument, selection: DslCanvasRevealSourceTarget
 ): GeneratedOccurrenceInputProof | null => {
@@ -42,21 +56,26 @@ export const proveGeneratedOccurrenceInputSite = (
       selection.semantic.exactOccurrence || selection.semantic.authoredEndpoint || !compiled.statementMap || !compiled.document) return null;
   const reference=selection.semantic.reference;
   const target=reference.target;
-  if (target?.kind !== "forGroupOccurrence" || target.index === null || reference.resolution !== "resolved") return null;
+  if(!target||!(target.kind==="forGroupOccurrence"&&target.index!==null&&reference.resolution==="resolved"||
+      target.kind==="deferredModuleExport"&&reference.resolution==="deferred"))return null;
   const sourceIndex=selection.semantic.sourceStatementIndex, statement=compiled.statements[sourceIndex];
   const authority=authoredGeometryReadOnlyAuthority(source,compiled);
   if (!authority || statement?.kind !== "element" || statement.extractPart ||
-      !isGeneratedRevealDeclaration(compiled,target.statementIndex)) return null;
-  if (authority.root && (target.identity?.documentId!==authority.root.documentId || target.identity.localIdentity!==target.statementId)) return null;
+      target.kind==="forGroupOccurrence"&&!isGeneratedRevealDeclaration(compiled,target.statementIndex)) return null;
+  if (authority.root && target.kind==="forGroupOccurrence" && (target.identity?.documentId!==authority.root.documentId || target.identity.localIdentity!==target.statementId)) return null;
+  if(authority.root&&target.kind==="deferredModuleExport"&&
+      (target.instanceIdentity?.documentId!==authority.root.documentId||target.instanceIdentity.localIdentity!==target.instanceStatementId))return null;
   const physical=exactPhysicalSpan(compiled.spans,statement,reference.span);
   const segment=physical?.segments[0];
   if (physical?.sourceRevision!==source.sourceRevision || physical.segments.length!==1 || !segment) return null;
   const site=authoredGeometrySiteOwner(authority,sourceIndex,segment);
-  if (!site || site.expectedText!==reference.source || compiled.statementMap.statementIdByStatementIndex?.get(target.statementIndex)!==target.statementId) return null;
+  if (!site || site.expectedText!==reference.source || (target.kind==="forGroupOccurrence"?
+      compiled.statementMap.statementIdByStatementIndex?.get(target.statementIndex)!==target.statementId:
+      compiled.statementMap.statementIdByStatementIndex?.get(target.instanceStatementIndex)!==target.instanceStatementId)) return null;
   const candidateIds=projectDslRevealRuntimeStatementOwner(compiled,sourceIndex).candidates;
-  const targetIds=projectDslRevealRuntimeStatementOwner(compiled,target.statementIndex).candidates;
+  const targetIds=target.kind==="forGroupOccurrence"?projectDslRevealRuntimeStatementOwner(compiled,target.statementIndex).candidates:[];
   if (!candidateIds.length || candidateIds.some(id=>id===null) || new Set(candidateIds).size!==candidateIds.length ||
-      !targetIds.length || targetIds.some(id=>id===null) || new Set(targetIds).size!==targetIds.length ||
+      target.kind==="forGroupOccurrence"&&(!targetIds.length || targetIds.some(id=>id===null) || new Set(targetIds).size!==targetIds.length) ||
       candidateIds.length+targetIds.length>20_000) return null;
   const targets=new Set(targetIds);
   const elements=new Map(compiled.document.elements.map(element=>[element.id,element]));
@@ -70,7 +89,9 @@ export const proveGeneratedOccurrenceInputSite = (
        (authority.root&&owner.sourceDocumentId!==undefined&&owner.sourceDocumentId!==authority.root.documentId))return null;
     const proven=[...(runtime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId.get(id)??[])].filter(([,proof])=>
       proof.statementIndex===sourceIndex&&proof.span.start===reference.span.start&&proof.span.end===reference.span.end&&
-      proof.role===reference.role&&proof.source===reference.source&&proof.targetStatementId===target.statementId);
+      proof.role===reference.role&&proof.source===reference.source&&
+      (target.kind==="forGroupOccurrence"?proof.targetStatementId===target.statementId&&!proof.publishedTarget:
+        JSON.stringify(proof.publishedTarget)===JSON.stringify(target)));
     if(proven.length!==1)return null;
     const [siteKey,proof]=proven[0]!;
     const key=proof.wireMember?.parameterKey??siteKey;
@@ -81,11 +102,23 @@ export const proveGeneratedOccurrenceInputSite = (
        siteKey!==JSON.stringify([key,targetMemberIndex])||!Number.isSafeInteger(targetMemberIndex)||targetMemberIndex<0||
        targetMemberIndex>=expectedParameterTargets.length))return null;
     const actual=singletonGeneratedTarget(expectedParameterTargets?.[targetMemberIndex]??raw);
-    if(!actual || !targets.has(actual.templateElementId))return null;
+    if(!actual)return null;
     const producer=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},actual.templateElementId);
-    if(!producer||producer.sourceStatementId!==target.statementId||producer.sourceStatementIndex!==target.statementIndex||
-       JSON.stringify(producer.origin?.runtimeInstancePath??producer.origin?.instancePath??[])!==
-       JSON.stringify(owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[]))return null;
+    if(!producer||producer.sourceStatementId!==proof.targetStatementId)return null;
+    const ownerPath=owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[];
+    const producerPath=producer.origin?.runtimeInstancePath??producer.origin?.instancePath??[];
+    if(target.kind==="forGroupOccurrence"){
+      if(!targets.has(actual.templateElementId)||producer.sourceStatementIndex!==target.statementIndex||
+         JSON.stringify(producerPath)!==JSON.stringify(ownerPath))return null;
+    }else{
+      const published=runtime.resolvePublishedGeometryInput?.(target,ownerPath);
+      const alias=published?.input;
+      if(!published||alias?.kind!=="forGroupOccurrenceSource"||alias.index===null||
+        alias.templateElementId!==actual.templateElementId||
+        JSON.stringify(alias.templateOwnerPath??[])!==JSON.stringify(producerPath)||
+        (authority.root&&(!target.exportedIdentity||published.exported.exportedIdentity?.documentId!==target.exportedIdentity.documentId||
+          published.exported.exportedIdentity?.localIdentity!==target.exportedIdentity.localIdentity)))return null;
+    }
     // Source ordinal and runtime knot identity are the same physical slot.
     // Never accept a second candidate for that slot with a different target.
     const aliasParameterKeys:string[]=[];

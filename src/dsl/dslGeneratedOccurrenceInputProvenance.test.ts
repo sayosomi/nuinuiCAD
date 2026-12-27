@@ -157,3 +157,32 @@ it.each(["root","module"] as const)("records repeated aggregate operands by actu
     expect(prepareGeneratedOccurrenceInputInspection(proof,prepared.input)).not.toBeNull();
   }
 });
+
+it("proves qualified generated export consumers by exact caller and public identity",()=>{
+  const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10))","}","export { Dynamic:L[I] }","}",
+    "instance A=M(I:1)","instance B=M(I:2)","line UseA=from(source:A.Dynamic)","line UseB=from(source:B.Dynamic)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"public-slot:"+i])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing qualified document");
+  const a=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("A.Dynamic")+2});
+  const b=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("B.Dynamic")+2});
+  if(a.status!=="resolved"||b.status!=="resolved")throw Error("Missing public site");
+  const proofA=proveGeneratedOccurrenceInputSite(snapshot,compiled,a.target);
+  const proofB=proveGeneratedOccurrenceInputSite(snapshot,compiled,b.target);
+  expect(proofA?.addresses).toHaveLength(1);expect(proofB?.addresses).toHaveLength(1);
+  const addressA=proofA!.addresses[0]!,addressB=proofB!.addresses[0]!;
+  expect(addressA.targetTemplateId).not.toBe(addressB.targetTemplateId);
+  const runtime=compiled.moduleGeometryRuntime!;
+  const sources=new Map(runtime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId);
+  const sites=new Map(sources.get(addressA.consumerTemplateId));
+  const site=sites.get(addressA.parameterKey)!;
+  sites.set(addressA.parameterKey,{...site,publishedTarget:{...site.publishedTarget!,exportName:"Other"}});
+  sources.set(addressA.consumerTemplateId,sites);
+  expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...runtime,
+    geometryInputAuthoredOccurrenceSitesByRuntimeElementId:sources}},a.target)).toBeNull();
+  const swapped=new Map(runtime.geometryInputTargetsByRuntimeElementId);
+  swapped.set(addressA.consumerTemplateId,new Map([[addressA.parameterKey,addressB.expectedTarget]]));
+  expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...runtime,
+    geometryInputTargetsByRuntimeElementId:swapped}},a.target)).toBeNull();
+});

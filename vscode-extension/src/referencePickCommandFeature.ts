@@ -685,7 +685,7 @@ export const revealInCanvasSourceTargetForEditor = async (
   const published = revealFromCurrentGraphPublication(document, state, publication);
   if (published) {
     if(published.status==="resolved"&&(
-      isDirectGeneratedOccurrenceReveal(published.value.target) ||
+      isDirectGeneratedOccurrenceReveal(published.value.target,graphSemantic?.compiled) ||
       published.value.target.kind==="statement-owner"&&published.value.runtimeProjection?.generatedDeclaration===true ||
       published.value.target.kind==="semantic"&&published.value.target.semantic.kind==="geometry-reference"&&
       published.value.target.semantic.exactOccurrence==="generated-part-declaration")){
@@ -714,7 +714,7 @@ export const revealInCanvasSourceTargetForEditor = async (
       position: capturedOffset
     });
     if (graphTarget.status === "failed" && graphTarget.generatedPartDeclaration) return {status:"failed",reason:graphTarget.reason};
-    if(graphTarget.status==="resolved"&&isDirectGeneratedOccurrenceReveal(graphTarget.target)&&graphTarget.target.kind==="semantic"&&
+    if(graphTarget.status==="resolved"&&isDirectGeneratedOccurrenceReveal(graphTarget.target,graphSemantic.compiled)&&graphTarget.target.kind==="semantic"&&
        graphSemantic.compiled.statements[graphTarget.target.semantic.sourceStatementIndex]?.kind==="element"){
       const graphSource={normalizedSource:graphSemantic.sourceText,sourceRevision:graphSemantic.sourceRevision};
       const graphProof=proveGeneratedOccurrenceInputSite(graphSource,graphSemantic.compiled,graphTarget.target);

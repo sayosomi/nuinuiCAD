@@ -10585,6 +10585,11 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
       expect(selectedQueries()).toBe(2);
     }
+    if(scenario!=="nested-root"){
+      expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("source:B.Dynamic",8,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("source:A.Fixed",8,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+    }
     const arrayTarget=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===10&&g.start.y===60&&g.end.x===20&&g.end.y===60)![0];
     expect((await probe("S[1]",1,[arrayTarget])).result).toMatchObject({status:"resolved",degradations:[]});
     expect((await probe("points:[P[0],P[1],P[2]]",14,[pointRows[1]!])).result).toMatchObject({status:"resolved",degradations:[]});

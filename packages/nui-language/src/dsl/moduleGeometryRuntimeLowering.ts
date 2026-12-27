@@ -108,6 +108,7 @@ export type GeneratedOccurrenceAuthoredInputSite = {
   span: DslSpan;
   role: ModuleGeometryReferenceSemantic["role"];
   targetStatementId: string;
+  publishedTarget?: Extract<ModuleGeometrySourceTarget,{kind:"deferredModuleExport"}>;
   source: string;
 };
 
@@ -1166,12 +1167,19 @@ export const resolverForBody = ({
     if (!target || !("kind" in target) || target.kind !== "forGroupOccurrenceSource" ||
         !sourceSpan || !site || site.runtimeOnly || !site.parameterKey ||
         site.span.start !== sourceSpan.start || site.span.end !== sourceSpan.end ||
-        site.reference.target?.kind !== "forGroupOccurrence" || site.reference.target.index === null ||
+        !site.reference.target||
+        !(site.reference.target.kind==="forGroupOccurrence"&&site.reference.target.index!==null||
+          site.reference.target.kind==="deferredModuleExport")||
         sites.filter(candidate => !candidate.runtimeOnly && candidate.span.start === sourceSpan.start &&
           candidate.span.end === sourceSpan.end).length !== 1) return target;
+    const reference=site.reference.target;
+    const targetStatementId=reference.kind==="forGroupOccurrence"?reference.statementId:
+      materialization.originByRuntimeElementId.get(target.templateElementId)?.sourceStatementId;
+    if(!targetStatementId)return target;
     return { ...target, authoredSite: {
       statementIndex, parameterKey: site.parameterKey, span: site.span, role: site.reference.role,
-      targetStatementId: site.reference.target.statementId, source: site.reference.source
+      targetStatementId, source: site.reference.source,
+      ...(reference.kind==="deferredModuleExport"?{publishedTarget:reference}:{})
     } };
   };
   const fallback = {

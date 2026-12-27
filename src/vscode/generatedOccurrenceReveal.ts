@@ -1,5 +1,5 @@
 import {
-  proveGeneratedOccurrenceInputSite,
+  proveGeneratedOccurrenceInputSite,isGeneratedOccurrenceInputSelection,
   type DslCanvasRevealSourceTarget,
   type GeneratedOccurrenceInputProof
 } from "@nuinuicad/nui-language";
@@ -16,9 +16,7 @@ export type GeneratedOccurrenceRevealReceipt={
   proof:GeneratedOccurrenceInputProof;
   native:GeneratedOccurrenceInputInspectionResult;
 };
-export const isDirectGeneratedOccurrenceReveal=(target:DslCanvasRevealSourceTarget)=>target.kind==="semantic"&&
-  target.semantic.kind==="geometry-reference"&&target.semantic.reference.target?.kind==="forGroupOccurrence"&&
-  target.semantic.reference.target.index!==null&&!target.semantic.exactOccurrence&&!target.semantic.authoredEndpoint;
+export const isDirectGeneratedOccurrenceReveal=isGeneratedOccurrenceInputSelection;
 
 export type GeneratedOccurrenceRevealResolution={status:"ordinary"}|{status:"unavailable"}|
   {status:"ready";receipt:GeneratedOccurrenceRevealReceipt};
@@ -30,7 +28,7 @@ export const resolveGeneratedOccurrenceReveal=async(
   compiled:LastGoodDslDocument,target:DslCanvasRevealSourceTarget,input:EvaluateDocumentInput,transport:RustEvaluationTransport,
   isCurrent:()=>boolean,verifySaved?:()=>Promise<boolean>
 ):Promise<GeneratedOccurrenceRevealResolution>=>{
-  if(!isDirectGeneratedOccurrenceReveal(target)||target.kind!=="semantic")return {status:"ordinary"};
+  if(!isDirectGeneratedOccurrenceReveal(target,compiled)||target.kind!=="semantic")return {status:"ordinary"};
   if(compiled.statements[target.semantic.sourceStatementIndex]?.kind!=="element")return {status:"ordinary"};
   if(!isCurrent())return {status:"unavailable"};
   try{
