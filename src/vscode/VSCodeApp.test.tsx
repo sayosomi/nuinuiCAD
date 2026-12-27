@@ -392,7 +392,6 @@ const h3Source = [
   "line Guide = segment(start: Left, end: Right)"
 ].join("\n");
 
-const h3GuideSourcePosition = { line: 3, character: "line ".length };
 
 const multiDocumentRuntimePublicationFor = (
   source: string,
@@ -1465,7 +1464,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
           requestId: 601,
           documentVersion: 7,
           pointer: { x: Number.NaN, y: 2 },
-          sourcePosition: { line: 0, character: 0 }
+          sourcePosition: { documentVersion:7,line: 0, character: 0 }
         }
       }));
     });
@@ -2169,7 +2168,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
           requestId: 1651,
           documentVersion: issue1651DocumentVersion,
           pointer: { x: 12.5, y: -8 },
-          sourcePosition: { line: 6, character: fixture.source.split("\n")[6]?.length ?? 0 }
+          sourcePosition: {documentVersion:issue1651DocumentVersion,line:fixture.source.split("\n").length-1,character:fixture.source.split("\n").at(-1)!.length }
         }
       }));
     });
@@ -2472,7 +2471,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(expectedSource);
   });
 
-  it("falls back to current root EOF for a stale #1664 Source caret version", async () => {
+  it("rejects a stale #1664 Source caret instead of silently changing to EOF", async () => {
     const api = { postMessage: vi.fn() };
     const source = "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 1, y: 1)";
     const documentVersion = 18;
@@ -2499,12 +2498,10 @@ describe("VSCodeApp Canvas history coordinator", () => {
       sourcePosition: { documentVersion: documentVersion - 1, line: 1, character: 0 }
     });
 
-    const committedSource = useCadDocumentStore.getState().sourceText;
-    expect(committedSource.startsWith(source)).toBe(true);
-    expect(committedSource.slice(source.length)).toContain("point = coordinate(");
-    expect(committedSource.indexOf("point = coordinate(")).toBeGreaterThan(
-      committedSource.indexOf("point B = coordinate(x: 1, y: 1)")
-    );
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(api.postMessage.mock.calls.some(([message])=>message.type==="canvasCommit")).toBe(false);
+    expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({type:"canvasFreePointAtPointerResult",requestId:16658,status:"rejected"}));
+
   });
 
   it("appends a coordinate point to exact current root text while Source is mid-syntax-edit", async () => {
@@ -2733,7 +2730,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
           requestId: 1652,
           documentVersion: issue1651DocumentVersion + 1,
           pointer: { x: 1, y: 2 },
-          sourcePosition: { line: 6, character: fixture.source.split("\n")[6]?.length ?? 0 }
+          sourcePosition: {documentVersion:issue1651DocumentVersion,line:fixture.source.split("\n").length-1,character:fixture.source.split("\n").at(-1)!.length }
         }
       }));
       window.dispatchEvent(new MessageEvent("message", {
@@ -2742,7 +2739,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
           requestId: 1653,
           documentVersion: issue1651DocumentVersion,
           pointer: { x: 1, y: 2 },
-          sourcePosition: { line: 6, character: fixture.source.split("\n")[6]?.length ?? 0 }
+          sourcePosition: {documentVersion:issue1651DocumentVersion,line:fixture.source.split("\n").length-1,character:fixture.source.split("\n").at(-1)!.length }
         }
       }));
     });
@@ -2805,7 +2802,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
             requestId: 16521,
             documentVersion: requestedVersion,
             pointer: { x: 4, y: 5 },
-            sourcePosition: { line: 6, character: 0 }
+            sourcePosition: {documentVersion:requestedVersion,line:6,character:0}
           }
         }));
       });
@@ -2877,7 +2874,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
             requestId: 16522,
             documentVersion: issue1651DocumentVersion,
             pointer: { x: 4, y: 5 },
-            sourcePosition: { documentVersion: issue1651DocumentVersion, line: 999, character: 0 }
+            sourcePosition: { documentVersion: issue1651DocumentVersion, line: hostSource.split("\n").length-1,character:hostSource.split("\n").at(-1)!.length }
           }
         }));
       });
@@ -3996,7 +3993,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
           requestId: 42,
           documentVersion: 7,
           pointer: { x: 12.5, y: -8 },
-          sourcePosition: { line: 1, character: 0 }
+          sourcePosition: {documentVersion:7,line:source.split("\n").length-1,character:source.split("\n").at(-1)!.length}
         }
       }));
     });
@@ -4077,7 +4074,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
           requestId: 43,
           documentVersion: 7,
           pointer: { x: 12.5, y: -8 },
-          sourcePosition: { line: 1, character: 0 }
+          sourcePosition: {documentVersion:7,line:source.split("\n").length-1,character:source.split("\n").at(-1)!.length}
         }
       }));
     });
@@ -4191,7 +4188,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       requestId: 221,
       documentVersion: 1,
       pointer: { x: 12.5, y: -8 },
-      sourcePosition: h3GuideSourcePosition
+      sourcePosition: {documentVersion: 1,line:h3Source.split("\n").length-1,character:h3Source.split("\n").at(-1)!.length}
     });
     const firstCommit = canvasCommitFor(221);
     expect(firstCommit).toBeDefined();
@@ -4218,7 +4215,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       requestId: 222,
       documentVersion: 2,
       pointer: { x: 91, y: -37 },
-      sourcePosition: firstResult!.nextSourcePosition!
+      sourcePosition: {documentVersion:2,...firstResult!.nextSourcePosition!}
     });
     const secondCommit = canvasCommitFor(222);
     expect(secondCommit).toBeDefined();
@@ -4280,7 +4277,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
           requestId: 44,
           documentVersion: 7,
           pointer: { x: 12.5, y: -8 },
-          sourcePosition: { line: 1, character: 0 }
+          sourcePosition: {documentVersion:7,line:source.split("\n").length-1,character:source.split("\n").at(-1)!.length}
         }
       }));
     });
@@ -4671,7 +4668,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
         requestId: 317,
         documentVersion: 3,
         pointer: { x: 24, y: -13 },
-        sourcePosition: h3GuideSourcePosition
+        sourcePosition: {documentVersion: 3,line:useCadDocumentStore.getState().sourceText.split("\n").length-1,character:useCadDocumentStore.getState().sourceText.split("\n").at(-1)!.length}
       });
       expect(messagesOfType("canvasCommit")).toEqual([expect.objectContaining({
         operationId: 315,

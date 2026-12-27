@@ -9,6 +9,7 @@ import {
   type VscodeSourceAuthoringPosition,
   type VscodeSourceAuthoringPositionFeature
 } from "./sourceAuthoringPositionFeature";
+import { coordinatePointCreationPlacementFor, coordinatePointCreationPositionIsValid, sameCoordinatePointCreationSurface, type CoordinatePointCreationPlacement } from "./coordinatePointCreationPlacement";
 import { canvasPresentationTextFor } from "./canvasPresentationLocalization";
 
 export const VSCODE_CANVAS_FREE_POINT_AT_POINTER_COMMAND_ID = "nuinuiCAD.createFreePointAtPointer";
@@ -23,6 +24,7 @@ export type VscodeCanvasFreePointAtPointerEndpoint = {
   isCoordinatePointCreationActive?: () => boolean;
   lastCanvasPointer: () => VscodeCanvasPointer | null;
   postCoordinatePointCreationStart?: (documentVersion: number) => void;
+  postCoordinatePointCreationAbort?: (modeRunId: number) => void;
   postFreePointAtPointer: (request: {
     requestId: number;
     documentVersion: number;
@@ -41,7 +43,8 @@ export type VscodeCanvasFreePointAtPointerFeature = vscode.Disposable & {
     document: vscode.TextDocument,
     position: VscodeSourceAuthoringPosition
   ) => void;
-  markCanvasEdit: (requestId: number) => void;
+  markCanvasEdit: (requestId: number, insertion?:{offset:number;insertedText:string}) => void;
+  commitPlacement: (sessionToken:object, document:vscode.TextDocument, requestId:number, sourceOffset:number) => "visible"|"hidden"|null|undefined;
   handleSourceDocumentInvalidated: (document: vscode.TextDocument) => void;
   disposeSession: (sessionToken: object, document: vscode.TextDocument) => void;
   handleResult: (
@@ -63,6 +66,7 @@ type PendingRequest = {
   document: vscode.TextDocument;
   documentUri: string;
   sourcePosition: VscodeSourceAuthoringPosition;
+  expectedPostOffset?: number;
 };
 
 type DeferredInvocation = {
@@ -82,6 +86,12 @@ type FreePointSessionState = {
   expectedDocumentVersion: number;
   provisionalCommandOwnedDocumentVersion: number | null;
   authoritativeReadyVersion: number | null;
+  modeRunId: number;
+  placement: CoordinatePointCreationPlacement;
+  anchor: VscodeSourceAuthoringPosition;
+  acceptedCount: number;
+  endpoint: VscodeCanvasFreePointAtPointerEndpoint;
+  cancelled: boolean;
 };
 
 export const isVscodeCanvasBlankContext = (context: unknown): boolean =>
@@ -113,33 +123,22 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
 }): VscodeCanvasFreePointAtPointerFeature => {
   const pendingRequests = new Map<number, PendingRequest>();
   const sessionStates = new Map<object, FreePointSessionState>();
+  const retiredModeRuns = new WeakMap<object, number>();
   let handleSourceDocumentInvalidated: (document: vscode.TextDocument) => void = () => undefined;
   const ownedSourceAuthoringPosition = sourceAuthoringPosition ?? registerVscodeSourceAuthoringPositionFeature({
     onDocumentInvalidated: (document) => handleSourceDocumentInvalidated(document)
   });
 
-  const sourcePositionForDocument = (document: vscode.TextDocument): {
-    position: VscodeSourceAuthoringPosition;
-    usedFallback: boolean;
-  } => {
-    const retained = ownedSourceAuthoringPosition.sourceAuthoringPositionFor(document);
-    if (retained && sourcePositionIsValid(retained) && retained.documentVersion === document.version &&
-      retained.line < document.lineCount && retained.character <= document.lineAt(retained.line).text.length) {
-      return { position: { ...retained }, usedFallback: false };
-    }
-    const line = Math.max(0, document.lineCount - 1);
-    return {
-      position: {
-        documentVersion: document.version,
-        line,
-        character: document.lineAt(line).text.length
-      },
-      usedFallback: true
-    };
+  const livePlacement = (document:vscode.TextDocument) =>
+    coordinatePointCreationPlacementFor(document,vscode.window.visibleTextEditors ?? []);
+  const placementIsCurrent = (state:FreePointSessionState, checkInitialCaret:boolean):boolean=>{
+    const current=livePlacement(state.document);
+    return Boolean(current&&sameCoordinatePointCreationSurface(state.placement,current)&&
+      (!checkInitialCaret||state.acceptedCount>0||
+        (current.position.line===state.anchor.line&&current.position.character===state.anchor.character)));
   };
 
   const invalidateSessionState = (state: FreePointSessionState, errorMessage?: string): void => {
-    const hadAbandonedInvocations = state.queuedInvocations.length > 0 || state.inFlightRequestId !== null;
     state.queuedInvocations = [];
     if (state.inFlightRequestId !== null) {
       pendingRequests.delete(state.inFlightRequestId);
@@ -149,61 +148,52 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
     state.provisionalCommandOwnedDocumentVersion = null;
     state.authoritativeReadyVersion = null;
     sessionStates.delete(state.sessionToken);
-    if (hadAbandonedInvocations && errorMessage) void vscode.window.showErrorMessage(errorMessage);
-  };
-
-  const stateForEndpoint = (endpoint: VscodeCanvasFreePointAtPointerEndpoint): FreePointSessionState => {
-    const documentUri = endpoint.document.uri.toString();
-    const existing = sessionStates.get(endpoint.sessionToken);
-    if (existing && (existing.document !== endpoint.document || existing.documentUri !== documentUri)) {
-      invalidateSessionState(existing, staleSourceAnchorError());
+    if (errorMessage && !state.cancelled) {
+      retiredModeRuns.set(state.sessionToken,state.modeRunId);
+      state.endpoint.postCoordinatePointCreationAbort?.(state.modeRunId);
+      void vscode.window.showErrorMessage(errorMessage);
     }
-    const current = sessionStates.get(endpoint.sessionToken);
-    if (current) return current;
-    const created: FreePointSessionState = {
-      sessionToken: endpoint.sessionToken,
-      document: endpoint.document,
-      documentUri,
-      queuedInvocations: [],
-      inFlightRequestId: null,
-      expectedDocumentVersion: endpoint.document.version,
-      provisionalCommandOwnedDocumentVersion: null,
-      authoritativeReadyVersion: null
-    };
-    sessionStates.set(endpoint.sessionToken, created);
-    return created;
   };
 
-  const reconcileIdleStateForCurrentAnchor = (
-    state: FreePointSessionState,
-    endpoint: VscodeCanvasFreePointAtPointerEndpoint,
-    anchor: VscodeSourceAuthoringPosition
-  ): void => {
-    if (state.inFlightRequestId !== null || state.queuedInvocations.length > 0 ||
-      state.sessionToken !== endpoint.sessionToken ||
-      state.document !== endpoint.document ||
-      state.documentUri !== endpoint.document.uri.toString() ||
-      !endpoint.isCurrent() ||
-      anchor.documentVersion !== endpoint.document.version ||
-      anchor.documentVersion <= state.expectedDocumentVersion) return;
-    state.expectedDocumentVersion = endpoint.document.version;
-    state.authoritativeReadyVersion = null;
+  const stateForEndpoint = (endpoint: VscodeCanvasFreePointAtPointerEndpoint, modeRunId:number): FreePointSessionState | null => {
+    const documentUri = endpoint.document.uri.toString();
+    if(retiredModeRuns.get(endpoint.sessionToken)===modeRunId)return null;
+    const existing=sessionStates.get(endpoint.sessionToken);
+    if(existing&&(existing.document!==endpoint.document||existing.documentUri!==documentUri||existing.modeRunId!==modeRunId)){
+      invalidateSessionState(existing,staleSourceAnchorError());
+      if(existing.modeRunId===modeRunId)return null;
+    }
+    const current=sessionStates.get(endpoint.sessionToken);
+    if(current)return current;
+    const placement=livePlacement(endpoint.document);
+    if(!placement){
+      retiredModeRuns.set(endpoint.sessionToken,modeRunId);
+      endpoint.postCoordinatePointCreationAbort?.(modeRunId);
+      void vscode.window.showErrorMessage(staleSourceAnchorError());
+      return null;
+    }
+    const created:FreePointSessionState={
+      sessionToken:endpoint.sessionToken,document:endpoint.document,documentUri,queuedInvocations:[],
+      inFlightRequestId:null,expectedDocumentVersion:endpoint.document.version,
+      provisionalCommandOwnedDocumentVersion:null,authoritativeReadyVersion:null,
+      modeRunId,placement,anchor:placement.position,acceptedCount:0,endpoint,cancelled:false
+    };
+    ownedSourceAuthoringPosition.setSourceAuthoringPosition(endpoint.document,placement.position);
+    sessionStates.set(endpoint.sessionToken,created);
+    return created;
   };
 
   const dispatchNext = (state: FreePointSessionState, allowEndpointReadiness: boolean): void => {
     if (state.inFlightRequestId !== null) return;
     const invocation = state.queuedInvocations[0];
-    if (!invocation) {
-      sessionStates.delete(state.sessionToken);
-      return;
-    }
+    if (!invocation) return;
     const endpoint = invocation.endpoint;
     if (
       invocation.document !== state.document ||
       endpoint.sessionToken !== state.sessionToken ||
       endpoint.document !== state.document ||
       endpoint.document.uri.toString() !== state.documentUri ||
-      !endpoint.isCurrent()
+      !endpoint.isCurrent() || state.cancelled || !placementIsCurrent(state,true)
     ) {
       invalidateSessionState(state, staleSourceAnchorError());
       return;
@@ -215,9 +205,10 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
     const readyForCurrentVersion = state.authoritativeReadyVersion === endpoint.document.version;
     if (!readyForCurrentVersion && (!allowEndpointReadiness || !endpoint.isAuthoritativeReady())) return;
 
-    const { position: sourcePosition, usedFallback } = sourcePositionForDocument(state.document);
-    if (usedFallback) {
-      ownedSourceAuthoringPosition.setSourceAuthoringPosition(state.document, sourcePosition);
+    const sourcePosition=state.anchor;
+    if(!coordinatePointCreationPositionIsValid(state.document,sourcePosition)){
+      invalidateSessionState(state,staleSourceAnchorError());
+      return;
     }
     const requestId = ownedSourceAuthoringPosition.beginCommandOwnedEdit({
       sessionToken: endpoint.sessionToken,
@@ -257,7 +248,9 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
   ): void => {
     if (!endpoint.isCurrent() || endpoint.isCoordinatePointCreationActive?.() === false) return;
     const documentUri = endpoint.document.uri.toString();
-    const state = stateForEndpoint(endpoint);
+    const state = stateForEndpoint(endpoint,modeRunId);
+    if(!state)return;
+    if(state.cancelled||!placementIsCurrent(state,state.inFlightRequestId===null)){invalidateSessionState(state,staleSourceAnchorError());return;}
     if (
       (state.inFlightRequestId !== null || state.queuedInvocations.length > 0) &&
       (state.document !== endpoint.document ||
@@ -268,26 +261,9 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
       invalidateSessionState(state, staleSourceAnchorError());
       return;
     }
-    const enqueueBehindProvisionalCommandEdit = state.inFlightRequestId !== null &&
-      state.provisionalCommandOwnedDocumentVersion === endpoint.document.version;
-    const retainedAnchor = ownedSourceAuthoringPosition.sourceAuthoringPositionFor(endpoint.document);
-    let anchor: VscodeSourceAuthoringPosition;
-    if (enqueueBehindProvisionalCommandEdit) {
-      if (!retainedAnchor || retainedAnchor.documentVersion !== state.expectedDocumentVersion) {
-        invalidateSessionState(state, staleSourceAnchorError());
-        return;
-      }
-      anchor = retainedAnchor;
-    } else {
-      const resolvedAnchor = sourcePositionForDocument(endpoint.document);
-      anchor = resolvedAnchor.position;
-      if (resolvedAnchor.usedFallback) ownedSourceAuthoringPosition.setSourceAuthoringPosition(endpoint.document, anchor);
-    }
-    reconcileIdleStateForCurrentAnchor(state, endpoint, anchor);
-    const anchorAtExpectedVersion = anchor.documentVersion === state.expectedDocumentVersion;
-    const anchorAtCurrentVersion = anchor.documentVersion === endpoint.document.version;
-    if (!anchorAtCurrentVersion && !(enqueueBehindProvisionalCommandEdit && anchorAtExpectedVersion)) {
-      void vscode.window.showErrorMessage(staleSourceAnchorError());
+    if(endpoint.document.version!==state.expectedDocumentVersion&&
+      !(state.inFlightRequestId!==null&&state.provisionalCommandOwnedDocumentVersion===endpoint.document.version)){
+      invalidateSessionState(state,staleSourceAnchorError());
       return;
     }
 
@@ -343,12 +319,6 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
       position: VscodeSourceAuthoringPosition
     ): void => {
       ownedSourceAuthoringPosition.setExplicitSourceAuthoringPosition(document, position);
-      const endpoint = activeCanvasEndpoint();
-      if (!endpoint || endpoint.document !== document ||
-        endpoint.document.uri.toString() !== document.uri.toString()) return;
-      const state = sessionStates.get(endpoint.sessionToken);
-      const anchor = ownedSourceAuthoringPosition.sourceAuthoringPositionFor(document);
-      if (state && anchor) reconcileIdleStateForCurrentAnchor(state, endpoint, anchor);
     },
     handleResult: (
       sessionToken: object,
@@ -365,6 +335,8 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
           ? message.rejectionReason
           : staleSourceAnchorError();
         void vscode.window.showErrorMessage(rejectionReason);
+        retiredModeRuns.set(state.sessionToken,state.modeRunId);
+        state.endpoint.postCoordinatePointCreationAbort?.(state.modeRunId);
         invalidateSessionState(state);
         return;
       }
@@ -374,7 +346,10 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
         !sourcePositionIsValid(message.nextSourcePosition) ||
         document.version !== message.documentVersion ||
         message.documentVersion !== pending.sourcePosition.documentVersion + 1 ||
-        provisionalDocumentVersion !== message.documentVersion
+        provisionalDocumentVersion !== message.documentVersion ||
+        !coordinatePointCreationPositionIsValid(document,{...message.nextSourcePosition,documentVersion:message.documentVersion}) ||
+        (pending.expectedPostOffset!==undefined&&
+          document.offsetAt(new vscode.Position(message.nextSourcePosition.line,message.nextSourcePosition.character))!==pending.expectedPostOffset)
       ) {
         invalidateSessionState(state, staleSourceAnchorError());
         return;
@@ -391,13 +366,34 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
       }
       state.provisionalCommandOwnedDocumentVersion = null;
       state.expectedDocumentVersion = message.documentVersion;
-      if (state.queuedInvocations.length === 0) {
-        sessionStates.delete(state.sessionToken);
-        return;
+      state.anchor={...message.nextSourcePosition,documentVersion:message.documentVersion};
+      state.acceptedCount++;
+      if(state.cancelled){sessionStates.delete(state.sessionToken);return;}
+      if(!placementIsCurrent(state,false)){
+        invalidateSessionState(state,staleSourceAnchorError());return;
       }
+      if (state.queuedInvocations.length === 0) return;
       if (state.authoritativeReadyVersion === message.documentVersion) dispatchNext(state, false);
     },
-    markCanvasEdit: (requestId: number): void => {
+    commitPlacement: (sessionToken:object,document:vscode.TextDocument,requestId:number,sourceOffset:number) => {
+      const pending=pendingRequests.get(requestId);
+      if(!pending)return undefined;
+      const state=sessionStates.get(sessionToken);
+      if(!state||state.cancelled||pending.document!==document||pending.sessionToken!==sessionToken||
+        state.inFlightRequestId!==requestId||state.document!==document||
+        document.version!==pending.sourcePosition.documentVersion||!placementIsCurrent(state,true)||
+        !coordinatePointCreationPositionIsValid(document,pending.sourcePosition)||
+        document.offsetAt(new vscode.Position(pending.sourcePosition.line,pending.sourcePosition.character))!==sourceOffset)return null;
+      return state.placement.kind;
+    },
+    markCanvasEdit: (requestId: number,insertion?:{offset:number;insertedText:string}): void => {
+      const pending=pendingRequests.get(requestId);
+      if(pending&&insertion){
+        // The serializer has no trailing newline. Any trailing separator is
+        // outside the new declaration and must not become the next anchor.
+        const trailing=insertion.insertedText.match(/(?:\r\n|\r|\n)$/)?.[0].length??0;
+        pending.expectedPostOffset=insertion.offset+insertion.insertedText.length-trailing;
+      }
       ownedSourceAuthoringPosition.markCommandOwnedEdit(requestId);
     },
     handleSourceDocumentInvalidated,
@@ -419,8 +415,10 @@ export const registerVscodeCanvasFreePointAtPointerFeature = ({
       enqueuePointer(currentEndpoint, pointer, modeRunId);
     },
     cancelCoordinatePointCreationRun: (sessionToken: object, modeRunId: number): void => {
+      retiredModeRuns.set(sessionToken,modeRunId);
       const state = sessionStates.get(sessionToken);
-      if (!state) return;
+      if (!state||state.modeRunId!==modeRunId) return;
+      state.cancelled=true;
       state.queuedInvocations = state.queuedInvocations.filter((invocation) => invocation.modeRunId !== modeRunId);
       if (state.inFlightRequestId === null && state.queuedInvocations.length === 0) {
         sessionStates.delete(sessionToken);
