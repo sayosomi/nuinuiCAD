@@ -53,6 +53,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/immutableGeometryRevealRust.integration.test.ts"),
   resolve(repositoryRoot, "test/valueOperationDragRust.integration.test.ts"),
   resolve(repositoryRoot, "test/constReaderRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/publicGeneratedGeometryValueRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleDemandRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleDemandQueryRust.integration.test.ts"),
   resolve(repositoryRoot, "test/coordinateOffsetConversionRust.integration.test.ts"),
