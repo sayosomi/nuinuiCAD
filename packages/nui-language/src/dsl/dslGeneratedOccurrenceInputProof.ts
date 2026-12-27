@@ -1,0 +1,106 @@
+import type { GeometryInputTarget } from "../model/cadDocumentTypes";
+import type { CompiledDslDocument } from "./dslDocument";
+import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import type { DslCanvasRevealSourceTarget } from "./dslCanvasRevealQuery";
+import { authoredGeometryReadOnlyAuthority, authoredGeometrySiteOwner } from "./dslAuthoredGeometrySemanticSites";
+import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { projectDslRevealRuntimeStatementOwner, isGeneratedRevealDeclaration } from "./dslRevealRuntimeProjection";
+import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+
+/** A selected authored direct geometry operand and its actual compiler-lowered
+ * singleton slots. This is not a native occurrence selection: an index may
+ * select a different generated geometry in each execution of the consumer. */
+export type GeneratedOccurrenceInputProof = {
+  site: NonNullable<ReturnType<typeof authoredGeometrySiteOwner>>;
+  role: string;
+  addresses: readonly {
+    consumerTemplateId: string;
+    parameterKey: string;
+    targetMemberIndex: 0;
+    targetTemplateId: string;
+    /** Compiler wire comparison, not a second scalar or geometry evaluator. */
+    expectedTarget: Extract<GeometryInputTarget, {kind:"forGroupOccurrence"}>;
+  }[];
+};
+
+const singletonGeneratedTarget = (value: GeometryInputTarget | readonly GeometryInputTarget[] | undefined) =>
+  value && "kind" in value && value.kind === "forGroupOccurrence" && value.index !== null ? value : undefined;
+const withoutSourceText = (target: Extract<GeometryInputTarget, {kind:"forGroupOccurrence"}>) => {
+  const wire={...target};
+  delete wire.sourceText;
+  return wire;
+};
+
+export const proveGeneratedOccurrenceInputSite = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, selection: DslCanvasRevealSourceTarget
+): GeneratedOccurrenceInputProof | null => {
+  if (selection.kind !== "semantic" || selection.semantic.kind !== "geometry-reference" ||
+      selection.semantic.sourceStatementIndex !== selection.ownerSourceStatementIndex ||
+      selection.semantic.exactOccurrence || selection.semantic.authoredEndpoint || !compiled.statementMap || !compiled.document) return null;
+  const reference=selection.semantic.reference;
+  const target=reference.target;
+  if (target?.kind !== "forGroupOccurrence" || target.index === null || reference.resolution !== "resolved") return null;
+  const sourceIndex=selection.semantic.sourceStatementIndex, statement=compiled.statements[sourceIndex];
+  const authority=authoredGeometryReadOnlyAuthority(source,compiled);
+  if (!authority || statement?.kind !== "element" || statement.extractPart ||
+      !isGeneratedRevealDeclaration(compiled,target.statementIndex)) return null;
+  if (authority.root && (target.identity?.documentId!==authority.root.documentId || target.identity.localIdentity!==target.statementId)) return null;
+  const physical=exactPhysicalSpan(compiled.spans,statement,reference.span);
+  const segment=physical?.segments[0];
+  if (physical?.sourceRevision!==source.sourceRevision || physical.segments.length!==1 || !segment) return null;
+  const site=authoredGeometrySiteOwner(authority,sourceIndex,segment);
+  if (!site || site.expectedText!==reference.source || compiled.statementMap.statementIdByStatementIndex?.get(target.statementIndex)!==target.statementId) return null;
+  const candidateIds=projectDslRevealRuntimeStatementOwner(compiled,sourceIndex).candidates;
+  const targetIds=projectDslRevealRuntimeStatementOwner(compiled,target.statementIndex).candidates;
+  if (!candidateIds.length || candidateIds.some(id=>id===null) || new Set(candidateIds).size!==candidateIds.length ||
+      !targetIds.length || targetIds.some(id=>id===null) || new Set(targetIds).size!==targetIds.length ||
+      candidateIds.length+targetIds.length>20_000) return null;
+  const targets=new Set(targetIds);
+  const elements=new Map(compiled.document.elements.map(element=>[element.id,element]));
+  const runtime=compiled.moduleGeometryRuntime;
+  if (!runtime?.geometryInputAuthoredOccurrenceSitesByRuntimeElementId) return null;
+  const addresses: GeneratedOccurrenceInputProof["addresses"][number][]=[];
+  for(const id of candidateIds){
+    if(id===null)return null;
+    const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},id);
+    if(!owner || owner.sourceStatementId!==site.statementId || owner.sourceStatementIndex!==sourceIndex ||
+       (authority.root&&owner.sourceDocumentId!==undefined&&owner.sourceDocumentId!==authority.root.documentId))return null;
+    const proven=[...(runtime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId.get(id)??[])].filter(([,proof])=>
+      proof.statementIndex===sourceIndex&&proof.span.start===reference.span.start&&proof.span.end===reference.span.end&&
+      proof.role===reference.role&&proof.source===reference.source&&proof.targetStatementId===target.statementId);
+    if(proven.length!==1)return null;
+    const [key,proof]=proven[0]!;
+    const actual=singletonGeneratedTarget(runtime.geometryInputTargetsByRuntimeElementId.get(id)?.get(key));
+    if(!actual || !targets.has(actual.templateElementId))return null;
+    const producer=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},actual.templateElementId);
+    if(!producer||producer.sourceStatementId!==target.statementId||producer.sourceStatementIndex!==target.statementIndex||
+       JSON.stringify(producer.origin?.runtimeInstancePath??producer.origin?.instancePath??[])!==
+       JSON.stringify(owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[]))return null;
+    // Source ordinal and runtime knot identity are the same physical slot.
+    // Never accept a second candidate for that slot with a different target.
+    const knot=/^intermediates:(0|[1-9]\d*):point$/.exec(proof.parameterKey);
+    if(knot){
+      const element=elements.get(id);
+      const knots=element?.type==="bezierCurve"?element.intermediatePoints:undefined;
+      const member=knots?.[Number(knot[1])];
+      if(!member||knots?.filter(k=>k.id===member.id).length!==1||key!==`intermediate:${member.id}:point`)return null;
+      const rootAlias=compiled.geometryInputTargetsByElementId?.get(id)?.get(proof.parameterKey);
+      if(owner.kind==="ordinary"&&rootAlias===undefined)return null;
+      if(rootAlias!==undefined){
+        const alias=singletonGeneratedTarget(rootAlias);
+        if(!alias||JSON.stringify(withoutSourceText(alias))!==JSON.stringify(withoutSourceText(actual)))return null;
+      }
+    }else{
+      if(key!==proof.parameterKey)return null;
+      const rootTarget=compiled.geometryInputTargetsByElementId?.get(id)?.get(key);
+      if(rootTarget!==undefined){
+        const duplicate=singletonGeneratedTarget(rootTarget);
+        if(!duplicate||JSON.stringify(withoutSourceText(duplicate))!==JSON.stringify(withoutSourceText(actual)))return null;
+      }
+    }
+    addresses.push({consumerTemplateId:id,parameterKey:key,targetMemberIndex:0,targetTemplateId:actual.templateElementId,
+      expectedTarget:withoutSourceText(actual)});
+  }
+  const result={site,role:reference.role,addresses};
+  return JSON.stringify(result).length<=1_048_576?result:null;
+};

@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
-import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
+import { proveGeneratedOccurrenceInputSite } from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
 
 it.each(["root", "module"] as const)("preserves the exact authored index position of repeated generated operands in %s wire slots", scope => {
   const index = scope === "root" ? "1" : "I";
@@ -30,6 +31,38 @@ it.each(["root", "module"] as const)("preserves the exact authored index positio
     const line = source.slice(statement.documentRange.from, statement.documentRange.to).trim();
     const starts = [...line.matchAll(/P\[/g)].map(m => m.index! + 2);
     expect(starts).toHaveLength(2);
+    for (const [ordinal, start] of starts.entries()) {
+      const position=statement.documentRange.from+line.indexOf(`P[${index}]`, start-2);
+      const snapshot={normalizedSource:source,sourceRevision:41};
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position});
+      expect(query.status).toBe("resolved");
+      if(query.status!=="resolved")throw Error("Missing source target");
+      const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+      expect(proof?.addresses).toHaveLength(scope==="root"?1:2);
+      expect(proof?.site.expectedText).toBe(`P[${index}]`);
+      expect(proof?.addresses.every(address=>address.expectedTarget.index?.span.start===starts[ordinal])).toBe(true);
+      expect(proveGeneratedOccurrenceInputSite({...snapshot,sourceRevision:42},compiled,query.target)).toBeNull();
+      if(!proof||!compiled.moduleGeometryRuntime)throw Error("Expected the authoritative slot map");
+      const address=proof.addresses[0]!;
+      const original=compiled.moduleGeometryRuntime;
+      const removed=new Map(original.geometryInputAuthoredOccurrenceSitesByRuntimeElementId);
+      removed.delete(address.consumerTemplateId);
+      expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...original,
+        geometryInputAuthoredOccurrenceSitesByRuntimeElementId:removed}},query.target)).toBeNull();
+      const changed=new Map(original.geometryInputTargetsByRuntimeElementId);
+      const slots=new Map(changed.get(address.consumerTemplateId));
+      slots.set(address.parameterKey,{...address.expectedTarget,templateElementId:"foreign-template"});
+      changed.set(address.consumerTemplateId,slots);
+      expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...original,
+        geometryInputTargetsByRuntimeElementId:changed}},query.target)).toBeNull();
+      if(scope==="root"&&name==="Knots"){
+        const aliases=new Map(compiled.geometryInputTargetsByElementId);
+        const rootSlots=new Map(aliases.get(address.consumerTemplateId));
+        rootSlots.delete(`intermediates:${ordinal}:point`);
+        aliases.set(address.consumerTemplateId,rootSlots);
+        expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,geometryInputTargetsByElementId:aliases},query.target)).toBeNull();
+      }
+    }
     const entries = compiled.moduleMaterialization!.executionStatements.filter(e => e.sourceStatementIndex === statementIndex);
     expect(entries).toHaveLength(scope === "root" ? 1 : 2);
     for (const entry of entries) {
@@ -54,5 +87,38 @@ it.each(["root", "module"] as const)("preserves the exact authored index positio
         }, source: `P[${index}]`, role: "pointReference" });
       }
     }
+  }
+});
+
+it.each(["root-graph", "saved-graph"] as const)("binds direct occurrence proof to the exact %s document and instance roster",async mode=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}
+    =await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  const id=documentIdFromHost("file:///proof/main.nui");
+  const source=["nui 1",...(mode==="saved-graph"?['import "./lib.nui" as lib',"module M(I:number) {"]:[]),
+    "for n in range(min:10,max:30,step:10) {", "point P=coordinate(x:n,y:20)", "}",
+    `line Consumer=segment(start:P[${mode==="saved-graph"?"I":"1"}],end:(0,0))`,
+    ...(mode==="saved-graph"?["}","instance A=M(I:0)","instance B=M(I:2)","instance Foreign=lib::M(I:1)"]:[])].join("\n");
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:51,normalizedSource:source},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{
+      kind:"dependency-saved",documentId:documentIdFromHost("file:///proof/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("lib:1"),
+      normalizedSource:"nui 1\nexport module M(I:number) {\nfor n in range(min:10,max:30,step:10) {\npoint P=coordinate(x:n+100,y:20)\n}\nline Consumer=segment(start:P[I],end:(0,0))\n}"}})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:51,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  const snapshot={normalizedSource:source,sourceRevision:51};
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("start:P[")+6});
+  if(query.status!=="resolved")throw Error("Missing exact source site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.site.sourceDocumentId).toBe(id);
+  expect(proof?.addresses).toHaveLength(mode==="saved-graph"?2:1);
+  expect(new Set(proof?.addresses.map(a=>a.targetTemplateId)).size).toBe(mode==="saved-graph"?2:1);
+  for(const address of proof?.addresses??[]){
+    const consumer=compiled.moduleMaterialization?.executionStatements.find(entry=>entry.runtimeElementId===address.consumerTemplateId);
+    const target=compiled.moduleMaterialization?.executionStatements.find(entry=>entry.runtimeElementId===address.targetTemplateId);
+    expect(consumer?.instancePath).toEqual(target?.instancePath);
+    expect(consumer?.origin?.sourceDocumentId??id).toBe(id);
+    expect(target?.origin?.sourceDocumentId??id).toBe(id);
   }
 });
