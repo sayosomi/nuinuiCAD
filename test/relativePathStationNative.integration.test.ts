@@ -4,6 +4,8 @@ import {prepareRustEvaluation} from "../src/geometry/rustEvaluationRunner";
 import {evaluationPayloadToResult} from "../src/geometry/evaluationPayload";
 import {relativePathStationSourceProofFor} from "@nuinuicad/nui-language/document";
 import {resolveRelativePathStation} from "../src/geometry/relativePathStationInput";
+import {prepareRelativePathStationCandidate,relativePathStationCandidateMatches} from "../vscode-extension/src/relativePathStationCandidate";
+import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 
 it("resolves relative station inputs from the exact ordinary Rust publication",async()=>{
   const source=`nui 1
@@ -26,7 +28,8 @@ point Fifth=between(start:Pure#start,end:Pure#end,distance:4)
   if(typeof binary!=="string")throw Error("Missing native fixture binary");
   const client=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
   try{
-    const result=evaluationPayloadToResult(await client.evaluateInput(prepared.input));
+    const formal=await client.evaluateInput(prepared.input);
+    const result=evaluationPayloadToResult(formal);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors??[]).toEqual([]);
     const sourceProof=relativePathStationSourceProofFor(fixture.compiled!.doc);
@@ -39,6 +42,18 @@ point Fifth=between(start:Pure#start,end:Pure#end,distance:4)
       expect(Math.sign(path!.traversal.directionsAt(path!.station)!.outgoing!.x)).toBe(direction);
     }
     const first=fixture.elements.find(el=>el.name==="First")!;
+    const compiled=fixture.compiled!.doc;
+    if(!isLastGoodDslDocument(compiled))throw Error("Missing exact source");
+    const raw=source.replaceAll("\n","\r\n");
+    const candidate=prepareRelativePathStationCandidate({compiled,rawSource:raw,formalInput:prepared.input,formal,elementId:first.id,
+      samples:[{dx:18,dy:0},{dx:-3,dy:4}]});
+    expect(candidate).toMatchObject({status:"ready",nextValue:15,sourceText:raw.replace("distance:5","distance:15")});
+    if(candidate?.status!=="ready")throw Error("Missing candidate");
+    const preview=await client.evaluateInput(candidate.input);
+    expect(relativePathStationCandidateMatches(candidate,preview)).toBe(true);
+    expect(preview.preMutationGeometry?.find(row=>row.elementId===first.id)).toMatchObject({x:15,y:0});
+    expect(prepareRelativePathStationCandidate({compiled,rawSource:raw+" ",formalInput:prepared.input,formal,elementId:first.id,samples:[{dx:1,dy:0}]})).toBeNull();
+    expect(prepareRelativePathStationCandidate({compiled,rawSource:raw,formalInput:prepared.input,formal,elementId:first.id,samples:[{dx:0,dy:5}]})).toEqual({status:"noop"});
     const rows=prepared.input.geometryInputTargets!;
     const pointRow=rows.find(row=>row.elementId===first.id)!;
     const exact=pointRow.parameters.find(row=>row.parameterKey==="endpoint")!;
@@ -60,7 +75,8 @@ module Piece(n:number){
   const Path:line=segment(start:A,end:B)
   point Along=onLine(from:Path#end,ratio:0.5)
   point Across=between(start:A,end:B,distance:2)
-  export {Along,Across}
+  point Dep=offset(from:Along,dx:1,dy:0)
+  export {Along,Across,Dep}
 }
 instance One=Piece(n:10)
 instance Two=Piece(n:30)
@@ -73,7 +89,8 @@ instance Two=Piece(n:30)
   const client=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
   try{
     expect(prepared.rustEligible).toBe(true);
-    const result=evaluationPayloadToResult(await client.evaluateInput(prepared.input));
+    const formal=await client.evaluateInput(prepared.input);
+    const result=evaluationPayloadToResult(formal);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors??[]).toEqual([]);
     const proof=relativePathStationSourceProofFor(fixture.compiled!.doc);
@@ -86,5 +103,16 @@ instance Two=Piece(n:30)
       expect(new Set(elements.map(el=>proof(el)?.sourceStatementId)).size).toBe(1);
       expect(elements.every(el=>proof(el)!==null)).toBe(true);
     }
+    const compiled=fixture.compiled!.doc;
+    if(!isLastGoodDslDocument(compiled))throw Error("Missing exact source");
+    const along=fixture.elements.filter(el=>el.name==="Along").find(el=>resolveRelativePathStation(prepared.input,result,el.id)?.ratioLength===10)!;
+    const candidate=prepareRelativePathStationCandidate({compiled,rawSource:source,formalInput:prepared.input,formal,elementId:along.id,samples:[{dx:-3,dy:4}]});
+    expect(candidate).toMatchObject({status:"ready",nextValue:1,sourceText:source.replace("ratio:0.5","ratio:1")});
+    if(candidate?.status!=="ready")throw Error("Missing Module candidate");
+    expect(candidate.affectedIds).toHaveLength(2);
+    const preview=await client.evaluateInput(candidate.input);
+    expect(relativePathStationCandidateMatches(candidate,preview)).toBe(true);
+    expect(preview.computedGeometry.filter(row=>row.kind==="point"&&row.name==="Along").map(row=>row.kind==="point"?row.x:null)).toEqual([0,0]);
+    expect(preview.computedGeometry.filter(row=>row.kind==="point"&&row.name==="Dep").map(row=>row.kind==="point"?row.x:null)).toEqual([1,1]);
   }finally{client.dispose();}
 });
