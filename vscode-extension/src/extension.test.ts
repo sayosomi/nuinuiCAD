@@ -2138,6 +2138,7 @@ describe("VS Code production document lifecycle", () => {
     const groupPolar = auditPolar?.includes("group");
     const namespacePolar = auditPolar?.includes("namespace");
     const modulePolar = auditPolar?.startsWith("local-module-");
+    const moduleImmutablePolar = auditPolar === "local-module-immutable-angle";
     const polarScopes = auditPolar === "local-namespace-angle" ? ["NS"] : ["NS","A","B","C","D"];
     const literalPolar = auditPolar === "local-both-literals";
     const perpendicular = auditPolar === "local-zero-perpendicular-angle" || auditPolar === "local-negative-perpendicular-angle";
@@ -2178,7 +2179,7 @@ describe("VS Code production document lifecycle", () => {
       'text Caption=label(text: "length=${Bend#length}",anchor:Start,size:3)',
       "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
     ].join("\n") : modulePolar ? [
-      "nui 1","point Base=coordinate(x:0,y:0)","point Other=coordinate(x:60,y:0)",
+      "nui 1",moduleImmutablePolar?"const Base:point=coordinate(x:0,y:0)":"point Base=coordinate(x:0,y:0)","point Other=coordinate(x:60,y:0)",
       "module M(O:point) {",`const K:number=${boundDistance?5:0}`,"namespace NS {","namespace A {","namespace B {","namespace C {","namespace D {",
       boundDistance?`point P = polar(from: O, angle: 0, distance: ${fixedDistanceText}) // fixed bytes`:
         `point P = polar(from: O, angle: ${fixedAngleText}, distance: 10) // fixed bytes`,
@@ -4579,9 +4580,9 @@ describe("VS Code production document lifecycle", () => {
         const center = auditPolar === "center-distance";
         const start = obliquePolar ? screenFor(initialX, initialPolarDistance*obliqueSin) : tiltedPolar ? screenFor(0, initialPolarDistance * polarDirection) : screenFor(initialPolarDistance, 0);
         const target = obliquePolar ? screenFor(-45*obliqueCos - 3*obliqueSin,-45*obliqueSin+3*obliqueCos) : center ? screenFor(0, 0) : perpendicular ? screenFor(negativeFree?-19:19, 0) : screenFor(negativeFree&&!crossing?-19:19, 14 * polarDirection);
-        if (overlapPolar || immutablePolar) {
+        if (overlapPolar || immutablePolar || moduleImmutablePolar) {
           const p = geometry("P", initialX)!;
-          if (auditPolar === "local-negative-marker-overlap-angle" || immutablePolar) {
+          if (auditPolar === "local-negative-marker-overlap-angle" || immutablePolar || moduleImmutablePolar) {
             await act(async () => { useCadUiStore.getState().setShowCanvasDraggableTargets(true); });
             await vi.waitFor(() => expect(viewport.querySelector(`[data-draggable-point="${p.elementId}"]`)).not.toBeNull());
           }
@@ -4604,7 +4605,7 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2726}); });
         await act(async () => { fireEvent.pointerMove(viewport,{button:0,buttons:1,clientX:target.x,clientY:target.y,pointerId:2726}); });
         expect(editor.edit).not.toHaveBeenCalled();
-        if (overlapPolar || immutablePolar || auditPolar === "local-negative-fixed-distance" || auditPolar === "namespace-cancel-angle") {
+        if (overlapPolar || immutablePolar || moduleImmutablePolar || auditPolar === "local-negative-fixed-distance" || auditPolar === "namespace-cancel-angle") {
           const locus = viewport.querySelector("[data-mixed-polar-drag-guide]");
           expect(locus?.getAttribute("data-mixed-polar-drag-guide")).toBe(boundDistance ? "circle" : "ray");
           const center = screenFor(0,0);

@@ -2,7 +2,7 @@ import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRunti
 import { sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, numericConstructionInputBindingIdFor, moduleNumericConstructionInputSlotIdFor, moduleScalarBindingIdFor, authoredRuntimeSourceOccurrences, exactMaterializedExecutionRoster, moduleDemandGraphWithTemporal, walkTypedValuePrerequisites, geometryValueOccurrenceKey, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { polarPointGeometryKernel } from "../geometry/geometryValueKernels";
-import { immutablePointAnchorMatchesTarget, runtimeGeometryValuePointAtOccurrence } from "../geometry/runtimeGeometryValuePublication";
+import { immutablePointInputForAnchor, runtimeGeometryValuePointAtOccurrence } from "../geometry/runtimeGeometryValuePublication";
 import type { MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 
@@ -15,14 +15,19 @@ export type MixedPolarInputInvariantProof = {
  * across compiler proof and evaluation. */
 const polarOrigin = (compiled: CompiledDslDocument, point: Extract<CadElement, { type: "polarOffsetPoint" }>) => {
   const anchor = point.fromPoint;
-  if (anchor?.mode === "reference") {
-    return { kind: "drawable" as const, dependencyId: `element:${anchor.pointId}`, drawableId: anchor.pointId };
+  if (!anchor) return null;
+  const runtimeTarget = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(point.id)?.get("fromPoint");
+  const target = runtimeTarget ?? compiled.geometryInputTargetsByElementId?.get(point.id)?.get("fromPoint");
+  const materialized = Boolean(runtimeTarget &&
+    compiled.moduleMaterialization?.originByRuntimeElementId.get(point.id)?.kind === "moduleBody");
+  const immutable = immutablePointInputForAnchor(anchor, target, materialized);
+  if (immutable) {
+    const valueKey = geometryValueOccurrenceKey(immutable.occurrence);
+    return { kind: "immutable" as const, dependencyId: `geometry-value:${valueKey}`, ...immutable };
   }
-  const target = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(point.id)?.get("fromPoint") ??
-    compiled.geometryInputTargetsByElementId?.get(point.id)?.get("fromPoint");
-  if (anchor?.mode === "geometryValue" && immutablePointAnchorMatchesTarget(anchor, target)) {
-    const valueKey = geometryValueOccurrenceKey(anchor.occurrence);
-    return { kind: "immutable" as const, dependencyId: `geometry-value:${valueKey}`, occurrence: anchor.occurrence, pointKey: anchor.pointKey };
+  if (anchor.mode === "reference" &&
+      (!target || ("kind" in target && target.kind === "drawable" && target.elementId === anchor.pointId && !target.pointKey))) {
+    return { kind: "drawable" as const, dependencyId: `element:${anchor.pointId}`, drawableId: anchor.pointId };
   }
   return null;
 };

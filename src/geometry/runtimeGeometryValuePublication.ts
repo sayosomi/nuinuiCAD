@@ -14,12 +14,24 @@ export const runtimeGeometryValuePointAtOccurrence = (result: EvaluationResult, 
   geometryValuePoint(runtimeGeometryValueAtOccurrence(result, occurrence), pointKey);
 
 
-/** An immutable authored anchor and its optional compiler-selected input slot
- * must identify the same final occurrence, including its derived point. */
-export const immutablePointAnchorMatchesTarget = (
-  anchor: Extract<PointAnchor, { mode: "geometryValue" }>,
-  target: GeometryInputTarget | readonly GeometryInputTarget[] | undefined
-) => !anchor.stagePath?.some(part => part !== "final") &&
-  (!target || ("kind" in target && target.kind === "geometryValue" &&
-    geometryValueOccurrenceKey(target.occurrence) === geometryValueOccurrenceKey(anchor.occurrence) &&
-    target.pointKey === anchor.pointKey && !target.stagePath?.some(part => part !== "final")));
+/** A current compiler-selected Module input can carry an immutable
+ * occurrence behind a template reference. A direct immutable anchor always
+ * has to match its exact occurrence; a placeholder may be resolved only by
+ * the concrete materialized input slot. */
+export const immutablePointInputForAnchor = (
+  anchor: PointAnchor,
+  target: GeometryInputTarget | readonly GeometryInputTarget[] | undefined,
+  allowMaterializedAnchor = false
+): { occurrence: GeometryValueOccurrence; pointKey?: string } | null => {
+  if (anchor.mode === "coordinate" || anchor.stagePath?.some(part => part !== "final")) return null;
+  const pointKey = anchor.mode === "reference" ? undefined : anchor.pointKey;
+  if (target && "kind" in target && target.kind === "geometryValue") {
+    if (target.pointKey !== pointKey || target.stagePath?.some(part => part !== "final")) return null;
+    if (anchor.mode === "geometryValue"
+      ? geometryValueOccurrenceKey(anchor.occurrence) !== geometryValueOccurrenceKey(target.occurrence)
+      : !allowMaterializedAnchor) return null;
+    return { occurrence: target.occurrence, pointKey };
+  }
+  if (target || anchor.mode !== "geometryValue") return null;
+  return { occurrence: anchor.occurrence, pointKey };
+};
