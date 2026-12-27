@@ -47,6 +47,12 @@ describe("#3154 public Record collection with two indices",()=>{
     expect(payload.computedGeometry.some(g=>g.name==="Result")).toBe(false);expect(payload.errors.length).toBeGreaterThan(0);
    }
  });
+ for(const scope of ["root","example","module"] as const)for(const invalid of ["missing[J]","value[J]","xs[true]"])it(`${scope} unproved public field must reject before evaluation ${invalid}`,async()=>{
+   const lines=["const I:number=1","const J:number=0","instance A=lib::Factory(N:7)",`const Value:number=A.Choice[I].${invalid}`,"point Result=coordinate(x:Value,y:0)"];
+   const raw=["nui 1",'import "./provider.nui" as lib',...(scope==="root"?lines:[scope==="module"?"module Scan(){":"example {",...lines,"}",...(scope==="module"?["instance One=Scan()"]:[])])].join("\n");
+   const result=await buildRecordImport(raw,{"provider.nui":lib},undefined,true);
+   expect(result.errors.some(error=>error.severity==="error")).toBe(true);
+ });
  it("same-spelled Record from a different document cannot receive the public array",async()=>{
   const foreign="nui 1\nexport record Pack(xs:number[],value:number)";
   const raw=["nui 1",'import "./provider.nui" as lib','import "./other.nui" as other',"instance A=lib::Factory(N:7)","const C:other::Pack[]=A.Choice","point Result=coordinate(x:C[1].xs[1],y:100)"].join("\n");
