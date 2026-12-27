@@ -227,11 +227,11 @@ it.each([
   }, undefined, undefined, undefined, undefined, { nativeTransition: true,...(ns?{namespaceTransition:true as const}:{}) });
 }, 60000);
 
-it.each(["no-instance","other-hole"] as const)("#3242 refuses unproved Module private recovery $reason",async reason=>{
+it.each(["no-instance","other-unproved-hole"] as const)("#3242 refuses unproved Module private recovery %s",async reason=>{
   const text=["nui 1","module Shape() {",
     "line Base=segment(start:(0,0),end:(200,0))",
     "point Cut40=coordinate(x:40,y:0)","point Cut100=coordinate(x:100,y:0)",
-    ...(reason==="other-hole"?["point Independent=from(source: <?>)"]:[]),
+    ...(reason==="other-unproved-hole"?["point Independent=from(source: <?>x)"]:[]),
     "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..,])",
     "}",...(reason==="no-instance"?[]:["example {","instance One=Shape()","}"])].join("\n");
   const from=text.indexOf("Cut40..,")+"Cut40..".length;
@@ -8257,3 +8257,60 @@ it.each(["root", "module", "saved", "namespace", "multi", "cancel", "source-stal
     },undefined,undefined,undefined,undefined,{nativeTransition:true});
   },60000
 );
+
+it.each(["root","root-after","withheld-after","example","module","saved","namespace","multi","numeric","ordinary","other-extract","cancel","source-stale","saved-stale"] as const)(
+  "#3247 composes a private Extract right boundary with the exact retained draft in %s",async mode=>{
+    const after=mode==="root-after"||mode==="withheld-after";
+    const module=mode!=="root"&&!after&&mode!=="example",saved=mode==="saved"||mode==="saved-stale";
+    const x=(n:number)=>module?`dx+${n}`:String(n);
+    const marker=mode==="withheld-after"?"point Unrelated=offset(from:<?>,dx:MissingScalar,dy:1)":mode==="numeric"?"point Unrelated=coordinate(x:,y:0)":mode==="ordinary"?
+      "point Unrelated=offset(from:,dx:1,dy:1)":mode==="other-extract"?
+      "extract Unrelated(source:Base,parts:[whole:start..<?>])":"point Unrelated=offset(from:<?>,dx:1,dy:1)";
+    const source=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(module?["module Shape(dx:number) {"]:mode==="example"?["example {"]:[]),
+      ...(mode==="namespace"?["namespace Outer {","namespace Inner {"]:[]),
+      `line Base=segment(start:(${x(0)},0),end:(${x(200)},0))`,`point Cut40=coordinate(x:${x(40)},y:0)`,
+      `point Cut100=coordinate(x:${x(100)},y:0)`,...(!after?[marker]:[]),
+      "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..,])",
+      "move E.upper(from:(0,0),to:(0,10))","path Dependent=from(source:E.upper)",...(after?[marker]:[]),
+      ...(mode==="namespace"?["}","}"]:[]),...(module?["}","example {","instance One=Shape(dx:0)",
+        ...(mode==="multi"?["instance Two=Shape(dx:300)"]:[]),...(saved?["instance Other=lib::Mark()"]:[]),"}"]:mode==="example"?["}"]:[])].join("\n");
+    const offset=source.indexOf("Cut40..,")+"Cut40..".length;
+    await setupNative(source,offset,"",async({doc,proof,patches,rust,currentDraftAt,runAndWaitForPickStart,emit,
+        pickListenerCount,waitForPickRetirement,undo,redo,savedPath})=>{
+      const idle=pickListenerCount();
+      const request=await runAndWaitForPickStart({requireGraphSnapshot:true});
+      const started=request.graphSnapshot!.result;
+      expect(started.status).toBe("started");
+      expect(request.graphSnapshot!.terminalFrame).toMatchObject({recoveryKind:"temporary-extract",runtime:{evaluationOnly:true}});
+      const selected=started.candidateReferences.find(r=>r.base==="Cut100"&&!r.pointKey);
+      expect(selected).toBeDefined();
+      expect(started.candidateReferences.some(r=>r.base.includes("Dependent")||r.base.includes("E.upper")||r.base.includes("E.lower"))).toBe(false);
+      expect(doc.getText()).toBe(source);expect(patches).toEqual([]);
+      const retired=waitForPickRetirement(idle);
+      await emit(started);
+      if(mode==="source-stale"){doc.setSourceText(source+"\n// newer Source");doc.version++;emitDocumentChange(doc);}
+      if(mode==="saved-stale")await writeFile(savedPath,library.replace("31,y:41","32,y:41"));
+      await emit(mode==="cancel"?{...started,status:"canceled"}:{...started,status:"confirmed",resultKind:"geometry",references:[selected]});
+      await retired;
+      if(mode==="cancel"||mode==="source-stale"||mode==="saved-stale"){
+        expect(patches).toEqual([]);expect(doc.getText()).toBe(mode==="source-stale"?source+"\n// newer Source":source);return;
+      }
+      const expected=source.slice(0,offset)+"Cut100"+source.slice(offset);
+      expect(doc.getText()).toBe(expected);expect(patches).toEqual([{...proof,text:"Cut100"}]);
+      const residual=mode==="numeric"?expected.indexOf("x:,")+2:mode==="ordinary"?expected.indexOf("from:,")+5:expected.indexOf("<?>");
+      const after=await currentDraftAt(residual);
+      const execution=after.compiled.unassignedReferenceDraft?.compiled;
+      if(!execution?.document)throw Error("Missing retained execution after exact edit");
+      if(mode==="withheld-after"){
+        expect(after.compiled.diagnostics.some(d=>d.code==="numeric-binding-unresolved")).toBe(true);
+        expect(after.compiled.unassignedReferenceDraft?.withheldSourceDiagnostics?.some(d=>d.code==="numeric-binding-unresolved")).toBe(true);
+      }
+      const event=evaluationPayloadToResult(await rust.evaluate(execution.document.elements,
+        buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined})));
+      expect(event.errors).toEqual([]);
+      const rows=[...event.computedGeometry.values()].filter(row=>row.name==="Dependent");
+      expect(rows).toMatchObject((mode==="multi"?[0,300]:[0]).map(dx=>({start:{x:40+dx,y:10},end:{x:100+dx,y:10},length:60})));
+      await undo();expect(doc.getText()).toBe(source);
+      await redo();expect(doc.getText()).toBe(expected);
+    },undefined,undefined,undefined,undefined,{nativeTransition:true});
+  },60000);
