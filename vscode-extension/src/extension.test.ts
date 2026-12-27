@@ -1314,7 +1314,7 @@ describe("VS Code production document lifecycle", () => {
       canvas.webview.asWebviewUri = uri => `https://file.vscode-resource.test${new URL(String(uri)).pathname}`;
       await messageHandlerFor(canvas)({ type: "webviewReady" });
       await vi.waitFor(() => expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: "replaceTextDocument", documentVersion: document.version,
+        type: "canvasImageResources", documentVersion: document.version,
         imageResources: { "./reference.png": expect.stringContaining("/reference.png") }
       })));
       expect(builds).toHaveBeenCalledTimes(0);
