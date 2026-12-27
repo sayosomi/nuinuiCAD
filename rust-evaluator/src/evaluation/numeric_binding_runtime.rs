@@ -51,6 +51,12 @@ pub(crate) struct ValidatedNumericBinding {
 }
 
 impl ValidatedNumericBinding {
+    pub(crate) fn parameter_key(&self) -> &str {
+        &self.parameter_key
+    }
+    pub(crate) fn typed_expression(&self) -> Option<&TypedScalarExpression> {
+        self.typed_expression.as_ref()
+    }
     pub(crate) fn matches_parameter_key(&self, key: &str) -> bool {
         self.parameter_key == key
     }
@@ -1917,6 +1923,12 @@ fn apply_numeric_bindings_with_inspection<const OBSERVE_LEGACY: bool>(
                 }
                 _ => None,
             });
+            let mut generated_scope = element_id(&materialized).and_then(|runtime_id| {
+                state
+                    .generated_occurrence_input_inspection
+                    .as_ref()
+                    .and_then(|request| request.numeric_scope(entry, expression, &runtime_id))
+            });
             let evaluation = evaluate_document_typed_expression_with_optional_observer(
                 expression,
                 resolver,
@@ -1942,6 +1954,9 @@ fn apply_numeric_bindings_with_inspection<const OBSERVE_LEGACY: bool>(
                 return Err(errors);
             };
             *target = Value::from(value);
+            if let Some(scope) = generated_scope.as_mut() {
+                scope.commit();
+            }
             if let (Some(frame), Some((_, observed))) = (frame, inspection.as_mut()) {
                 if target
                     .as_f64()

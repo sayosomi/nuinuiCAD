@@ -3,11 +3,12 @@ import type {TypedScalarExpression} from "./typedExpressionAst";
 import {getBuiltinFunctionDefinition} from "./builtinFunctions";
 const maxInspectionNodes=20_000;
 const primitive=(kind:string|undefined)=>kind==="number"||kind==="boolean"||kind==="string";
-const sameSpan=(a:{start:number;end:number},b:{start:number;end:number})=>a.start===b.start&&a.end===b.end;
+
 
 // Lowered argument nodes must still refer to the parser-owned authored value.
 export const sameAuthoredScalarTree = (ast: ScalarExpressionAst, node: TypedScalarExpression,
-  checkReference?:(source:Extract<ScalarExpressionAst,{kind:"reference"}>,runtime:Extract<TypedScalarExpression,{kind:"reference"}>)=>boolean): boolean => {
+  checkReference?:(source:Extract<ScalarExpressionAst,{kind:"reference"}>,runtime:Extract<TypedScalarExpression,{kind:"reference"}>)=>boolean, sourceToRuntimeOffset=0): boolean => {
+  const sameSpan=(a:{start:number;end:number},b:{start:number;end:number})=>a.start+sourceToRuntimeOffset===b.start&&a.end+sourceToRuntimeOffset===b.end;
   const pending: [ScalarExpressionAst, TypedScalarExpression][] = [[ast, node]];
   let count = 0;
   while (pending.length) {

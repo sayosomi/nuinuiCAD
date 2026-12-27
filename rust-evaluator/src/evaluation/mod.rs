@@ -3842,6 +3842,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &geometry_input_targets,
                 &input.elements,
                 binding_versions.as_ref(),
+                numeric_bindings.as_deref(),
             )
         });
     let drawable_inspection_selector = input

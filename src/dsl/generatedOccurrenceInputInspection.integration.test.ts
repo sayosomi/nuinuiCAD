@@ -278,3 +278,68 @@ it("native rejects noncanonical selected scalar argument ordinal before observin
     }
   }finally{native.dispose();}
 });
+
+it.each(["root","module","generated"] as const)("selected numeric operand uses the actual successful native carrier %s",async mode=>{
+  const index=mode==="module"?"I":mode==="generated"?"j":"1";
+  const common=["for i in range(min:0,max:2,step:1){","line L=segment(start:(i*10,0),end:(i*10,10+i*5))","}"];
+  const body=[...common,...(mode==="generated"?["for j in range(min:0,max:2,step:1){"]:[]),
+    `point P=coordinate(x:L[${index}]#length+L[${index}]#length,y:distance(L[${index}]#start,L[2]#end))`,
+    ...(mode==="generated"?["}"]:[])];
+  const source=["nui 1",...(mode==="module"?["module M(I:number){",...body,"}","instance A=M(I:0)","instance B=M(I:2)"]:body)].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`numeric-proof:${i}`])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepared.rustEligible).toBe(true);
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input);
+    expect(ordinary.errors).toEqual([]);
+    const tokens=[...source.matchAll(/L\[[^\]]+\]#(?:length|start|end)/g)];
+    expect(tokens).toHaveLength(4);
+    for(const [ordinal,token] of tokens.entries()){
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:token.index!+2});
+      if(query.status!=="resolved")throw Error("Missing source slot");
+      const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+      expect(proof?.addresses).toHaveLength(mode==="module"?2:1);
+      expect(proof?.addresses.every(a=>a.numericParameter===(ordinal<2?"x":"y")&&
+        a.parameterKey===JSON.stringify(ordinal<2?[ordinal?"right":"left","property"]:["geometryArg",String(ordinal-2)]))).toBe(true);
+      const selected=proof&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+      if(!selected)throw Error("Missing exact numeric wire");
+      const actual=await native.evaluateInput(selected);
+      const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+      expect(sameOutput).toEqual(ordinary);
+      const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+      expect(result?.status).toBe("complete");
+      expect(result?.rows).toHaveLength(mode==="root"?1:mode==="module"?2:3);
+      const indices=result?.rows.map(r=>r.status==="resolved"?r.targetOccurrencePath.at(-1)?.iterationIndex:null);
+      expect(indices).toEqual(mode==="root"?[ordinal===3?2:1]:mode==="module"?(ordinal===3?[2,2]:[0,2]):ordinal===3?[2,2,2]:[0,1,2]);
+      expect(prepareGeneratedOccurrenceInputInspection({...proof!,addresses:proof!.addresses.map(a=>({...a,numericParameter:a.numericParameter==="x"?"y":"x"}))},prepared.input)).toBeNull();
+      const forged={...proof!,addresses:proof!.addresses.map(a=>({...a,expectedNumericBinding:{...a.expectedNumericBinding!,expression:"0"}}))};
+      expect(prepareGeneratedOccurrenceInputInspection(forged,prepared.input)).toBeNull();
+      const selector=selected.inspectionSelector;
+      if(selector?.mode!=="generatedOccurrenceInputs")throw Error("Wrong selector");
+      const wrong={...selected,inspectionSelector:{...selector,selector:{addresses:selector.selector.addresses.map(a=>({...a,numericParameter:"missing"}))}}};
+      expect((await native.evaluateInput(wrong)).generatedOccurrenceInputInspectionResult).toBeUndefined();
+    }
+  }finally{native.dispose();}
+});
+
+it.each(["if(false){L[0]#length}else{L[2]#length}","L[0]#length/0"])("an inactive or failed numeric carrier cannot report an executed selected occurrence: %s",async expression=>{
+  const source=["nui 1","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i*5))","}",`point P=coordinate(x:${expression},y:0)`].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`numeric-inactive:${i}`])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("L[0]#length")+2});
+  if(query.status!=="resolved")throw Error("Missing selected source");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=proof&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("Missing selected carrier");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const actual=await native.evaluateInput(selected);
+    expect(parseGeneratedOccurrenceInputInspectionResult(actual.generatedOccurrenceInputInspectionResult)?.status).toBe("unavailable");
+  }finally{native.dispose();}
+});

@@ -7,6 +7,8 @@ import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { projectDslRevealRuntimeStatementOwner, isGeneratedRevealDeclaration } from "./dslRevealRuntimeProjection";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import {moduleParameterScalarBindingIdFor,moduleScalarBindingIdFor,moduleScalarDeclarationVersionIdFor} from "../scalars/moduleScalarRuntime";
+import {propertyBindingOccurrenceKey} from "../scalars/propertyBindingCompiler";
+import type {CompiledNumericBinding} from "../scalars/numericBindingCompiler";
 import {bindingIdForStableStatementId} from "../scalars/bindingCatalog";
 import {sameAuthoredScalarTree} from "../scalars/authoredScalarTree";
 import {inheritedCallLocalArgument,type TypedScalarExpression,type TypedBuiltinArgument} from "../scalars/typedExpressionAst";
@@ -24,6 +26,8 @@ export type GeneratedOccurrenceInputProof = {
     expectedParameterTargets?:readonly GeometryInputTarget[];
     scalarVersion?:{bindingId:string;sourceOrder:number};
     expectedScalarInitializer?:TypedScalarExpression;
+    numericParameter?:string;
+    expectedNumericBinding?:CompiledNumericBinding;
     targetTemplateId: string;
     /** Additional physical-slot spellings that must be present and agree in the actual native wire. */
     aliasParameterKeys?: readonly string[];
@@ -56,7 +60,9 @@ const scalarOccurrenceSelection=(selection:DslCanvasRevealSourceTarget)=>{
   return null;
 };
 const sameSpan=(a:{start:number;end:number}|undefined,b:{start:number;end:number}|undefined)=>!!a&&!!b&&a.start===b.start&&a.end===b.end;
-const scalarOccurrenceNodes=(root:TypedScalarExpression,template:string,site:NonNullable<ReturnType<typeof scalarOccurrenceSelection>>)=>{
+const scalarOccurrenceNodes=(root:TypedScalarExpression,template:string,site:NonNullable<ReturnType<typeof scalarOccurrenceSelection>>,offset=0)=>{
+  const matches=(runtime:{start:number;end:number}|undefined,authored:{start:number;end:number}|undefined)=>!!runtime&&!!authored&&
+    runtime.start===authored.start+offset&&runtime.end===authored.end+offset;
   const found:{path:string[];index:TypedScalarExpression;sourceOrder:number}[]=[];
   const work:{node:TypedScalarExpression;path:string[]}[]=[{node:root,path:[]}];
   let remaining=20_000;
@@ -68,13 +74,13 @@ const scalarOccurrenceNodes=(root:TypedScalarExpression,template:string,site:Non
     if(node.kind==="geometryProperty"){
       const index=node.forGroupOccurrenceIndex;
       if(site.target.kind==="forGroupOccurrenceProperty"&&node.forGroupOccurrenceTemplateElementId===template&&
-        node.property===site.target.property&&sameSpan(node.span,site.span)&&index&&sameSpan(index.span,site.target.index?.ast.span)&&
+        node.property===site.target.property&&matches(node.span,site.span)&&index&&matches(index.span,site.target.index?.ast.span)&&
         node.targetSourceOrder!==null)found.push({path:[...path,"property"],index,sourceOrder:node.targetSourceOrder});
     }else if(node.kind==="call"){
       for(const [ordinal,arg] of node.args.entries()){
         if(arg.kind==="scalar")visit(arg.expression,"arg",String(ordinal));
         else if(site.target.kind==="forGroupOccurrence"&&arg.target?.kind==="forGroupOccurrence"&&
-          arg.target.templateElementId===template&&arg.target.index&&sameSpan(arg.target.index.span,site.target.index?.ast.span)){
+          arg.target.templateElementId===template&&arg.target.index&&matches(arg.target.index.span,site.target.index?.ast.span)){
           found.push({path:[...path,"geometryArg",String(ordinal)],index:arg.target.index,sourceOrder:arg.target.targetSourceOrder});
         }
       }
@@ -186,8 +192,86 @@ export const proveGeneratedScalarVersionSite=(source:SourceSnapshot,compiled:Com
   return JSON.stringify(proof).length<=1_048_576?proof:null;
 };
 
+/** A scalar drawing parameter has an exact compiler-owned numeric carrier,
+ * distinct from a linear const initializer or a direct geometry field. */
+export const proveGeneratedNumericParameterSite=(source:SourceSnapshot,compiled:CompiledDslDocument,selection:DslCanvasRevealSourceTarget):GeneratedOccurrenceInputProof|null=>{
+  const selected=scalarOccurrenceSelection(selection);
+  if(!selected||selection.kind!=="semantic"||!compiled.statementMap||!compiled.document)return null;
+  const sourceIndex=selection.semantic.sourceStatementIndex,statement=compiled.statements[sourceIndex],target=selected.target;
+  const authority=authoredGeometryReadOnlyAuthority(source,compiled);
+  if(!authority||statement?.kind!=="element"||statement.extractPart||!isGeneratedRevealDeclaration(compiled,target.statementIndex))return null;
+  if(authority.root&&(target.identity?.documentId!==authority.root.documentId||target.identity.localIdentity!==target.statementId))return null;
+  const physical=exactPhysicalSpan(compiled.spans,statement,selected.span);
+  if(physical?.sourceRevision!==source.sourceRevision||physical.segments.length!==1)return null;
+  const site=authoredGeometrySiteOwner(authority,sourceIndex,physical.segments[0]!);
+  if(!site||site.expectedText!==selected.referenceText||!target.index)return null;
+  const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  if(!analysis)return null;
+  const definitions=analysis.definitions.filter(d=>d.bodyStatements.some(b=>b.statementIndex===sourceIndex&&b.statementId===site.statementId));
+  if(definitions.length>1)return null;
+  const definition=definitions[0];
+  const authoredSites=definition?definition.bodyStatements.find(b=>b.statementIndex===sourceIndex)?.scalarExpressions:
+    analysis.rootElementScalarExpressionsByStatementId.get(site.statementId);
+  const matching=authoredSites?.filter(row=>row.parameterKey!==null&&(
+    selection.semantic.kind==="geometry-property"?row.expression.geometryProperties.some(p=>JSON.stringify(p)===JSON.stringify(selection.semantic.reference)):
+    row.expression.geometryBuiltinArguments.some(arg=>JSON.stringify(arg.reference)===JSON.stringify(selection.semantic.reference))));
+  if(matching?.length!==1)return null;
+  const carrier=matching[0]!,key=carrier.parameterKey;
+  if(!key)return null;
+  const consumers=projectDslRevealRuntimeStatementOwner(compiled,sourceIndex).candidates;
+  const templates=projectDslRevealRuntimeStatementOwner(compiled,target.statementIndex).candidates;
+  if(!consumers.length||consumers.length>1000||templates.length!==consumers.length||consumers.some(id=>id===null)||templates.some(id=>id===null)||
+    new Set(consumers).size!==consumers.length||new Set(templates).size!==templates.length)return null;
+  const addresses:GeneratedOccurrenceInputProof["addresses"][number][]=[];
+  for(const consumer of consumers){
+    if(consumer===null)return null;
+    const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},consumer);
+    if(!owner||owner.sourceStatementId!==site.statementId||owner.sourceStatementIndex!==sourceIndex)return null;
+    const path=owner.origin?.runtimeInstancePath??owner.origin?.instancePath??[];
+    if(definition?(!path.length||owner.origin?.moduleDefinitionStatementId!==definition.statementId):path.length>0)return null;
+    const candidates=templates.filter(id=>{
+      if(id===null)return false;
+      const producer=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},id);
+      return producer?.sourceStatementId===target.statementId&&producer.sourceStatementIndex===target.statementIndex&&
+        JSON.stringify(producer.origin?.runtimeInstancePath??producer.origin?.instancePath??[])===JSON.stringify(path);
+    });
+    if(candidates.length!==1||candidates[0]===null)return null;
+    const template=candidates[0]!;
+    const bindings=[
+      ...(!definition?[compiled.numericBindings?.get(propertyBindingOccurrenceKey(sourceIndex,key))]:[]),
+      ...compiled.materializedNumericBindings?.filter(row=>row.elementId===consumer&&row.binding.parameterKey===key).map(row=>row.binding)??[]
+    ].filter((binding):binding is CompiledNumericBinding=>!!binding);
+    if(bindings?.length!==1||!bindings[0]?.typedExpression)return null;
+    const binding=bindings[0],initializer=binding.typedExpression!;
+    // The two existing numeric lowerers use statement-local or expression-
+    // local spans. Prove one complete affine coordinate frame by the entire
+    // carrier extent, then require the exact selected child/index in it.
+    const span=carrier.expression.ast.span,offset=initializer.span.start-span.start;
+    if(initializer.span.end!==span.end+offset||offset!==0&&offset!==-span.start)return null;
+    const found=scalarOccurrenceNodes(initializer,template,selected,offset);
+    if(found.length!==1)return null;
+    const node=found[0]!;
+    if(!sameAuthoredScalarTree(target.index.ast,node.index,(sourceRef,runtimeRef)=>{
+      const refs=target.index!.references.filter(ref=>ref.name===sourceRef.name&&sameSpan(ref.span,sourceRef.span)&&
+        sameSpan(ref.nameSpan,sourceRef.nameSpan)&&ref.resolution==="resolved");
+      const b=refs.length===1?refs[0]?.target:undefined;
+      const expected=b?.kind==="parameter"&&definition&&b.definitionStatementId===definition.statementId
+        ?moduleParameterScalarBindingIdFor(path,definition.statementId,String(b.parameterIndex)):
+        b?.kind==="moduleLocal"&&definition&&!b.carryBindingId?moduleScalarBindingIdFor(path,definition.statementId,b.statementId):
+        b?.kind==="documentBinding"?b.bindingId:b?.kind==="iteration"?`binding:iteration:${b.statementId}`:undefined;
+      return !!expected&&runtimeRef.bindingId===expected;
+    },offset))return null;
+    addresses.push({consumerTemplateId:consumer,parameterKey:JSON.stringify(node.path),targetMemberIndex:0,targetTemplateId:template,
+      numericParameter:key,expectedNumericBinding:binding,expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,
+        geometryType:target.category==="point"?"point":"line",targetSourceOrder:node.sourceOrder,index:node.index}});
+  }
+  const proof={site,role:selected.role,addresses};
+  return JSON.stringify(proof).length<=1_048_576?proof:null;
+};
+
 export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourceTarget,compiled?:CompiledDslDocument):boolean=>{
-  if(selection.kind==="semantic"&&compiled?.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration")
+  if(selection.kind==="semantic"&&(compiled?.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration"||
+     selection.semantic.kind==="geometry-property"&&compiled?.statements[selection.semantic.sourceStatementIndex]?.kind==="element"))
     return !!scalarOccurrenceSelection(selection);
   if(selection.kind!=="semantic"||selection.semantic.kind!=="geometry-reference"||selection.semantic.exactOccurrence||selection.semantic.authoredEndpoint)return false;
   const target=selection.semantic.reference.target;
@@ -207,6 +291,8 @@ export const proveGeneratedOccurrenceInputSite = (
 ): GeneratedOccurrenceInputProof | null => {
   if(selection.kind==="semantic"&&compiled.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration")
     return proveGeneratedScalarVersionSite(source,compiled,selection);
+  const numeric=proveGeneratedNumericParameterSite(source,compiled,selection);
+  if(numeric)return numeric;
   if (selection.kind !== "semantic" || selection.semantic.kind !== "geometry-reference" ||
       selection.semantic.sourceStatementIndex !== selection.ownerSourceStatementIndex ||
       selection.semantic.exactOccurrence || selection.semantic.authoredEndpoint || !compiled.statementMap || !compiled.document) return null;

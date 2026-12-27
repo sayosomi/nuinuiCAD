@@ -68,6 +68,12 @@ const spliceReferences = (binding: CompiledNumericBinding): NumericBindingRuntim
     }];
   });
 
+/** Common exact native wire projection for one compiler-owned binding. */
+export const numericBindingRuntimeEntryFor=(elementId:ElementId,binding:CompiledNumericBinding):NumericBindingRuntimeEntry=>({
+  elementId,parameterKey:binding.parameterKey,expression:binding.expression,
+  ...(binding.typedExpression?{typedExpression:binding.typedExpression}:{}),references:spliceReferences(binding)
+});
+
 /** Re-keys a source-statement occurrence exactly once.  The entry retains
  * both canonical element identity && parameter path; expression equality is
  * only an additional fail-closed integrity check, never an identity lookup. */
@@ -92,25 +98,13 @@ export const buildNumericBindingRuntimeEntries = (
   for (const [statementIndex, elementId] of source.elementIdByStatementIndex) {
     if (!elementsById.has(elementId)) continue;
     for (const binding of bindingsByStatementIndex.get(statementIndex) ?? []) {
-      entries.push({
-        elementId,
-        parameterKey: binding.parameterKey,
-        expression: binding.expression,
-        ...(binding.typedExpression ? { typedExpression: binding.typedExpression } : {}),
-        references: spliceReferences(binding)
-      });
+      entries.push(numericBindingRuntimeEntryFor(elementId,binding));
     }
   }
   for (const occurrence of source.materializedNumericBindings ?? []) {
     if (!elementsById.has(occurrence.elementId)) continue;
     const binding = occurrence.binding;
-    entries.push({
-      elementId: occurrence.elementId,
-      parameterKey: binding.parameterKey,
-      expression: binding.expression,
-      ...(binding.typedExpression ? { typedExpression: binding.typedExpression } : {}),
-      references: spliceReferences(binding)
-    });
+    entries.push(numericBindingRuntimeEntryFor(occurrence.elementId,binding));
   }
   return entries;
 };

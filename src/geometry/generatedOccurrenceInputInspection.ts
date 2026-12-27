@@ -1,8 +1,9 @@
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
+import {numericBindingRuntimeEntryFor} from "./numericBindingRuntime";
 import {selectedScalarGeneratedIndexAtPath,type GeneratedOccurrenceInputProof} from "@nuinuicad/nui-language";
 
 export type GeneratedOccurrenceInputSelector = {
-  addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId"|"scalarVersion">[];
+  addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId"|"scalarVersion"|"numericParameter">[];
 };
 
 /** Admit a selected inspection only against the exact already prepared
@@ -24,6 +25,7 @@ export const prepareGeneratedOccurrenceInputInspection = (
     if(seen.has(key)||!Number.isSafeInteger(address.targetMemberIndex)||address.targetMemberIndex<0)return null;
     seen.add(key);
     if(address.scalarVersion){
+      if(address.numericParameter!==undefined)return null;
       const matches=input.bindingVersions?.versions.filter(v=>v.versionId===address.consumerTemplateId);
       const version=matches?.[0];
       if(matches?.length!==1||!version||version.kind!=="declare"||version.statementId!==address.consumerTemplateId||
@@ -36,6 +38,18 @@ export const prepareGeneratedOccurrenceInputInspection = (
         JSON.stringify(selected.index)!==JSON.stringify(address.expectedTarget.index))return null;
       addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,targetMemberIndex:0,
         targetTemplateId:address.targetTemplateId,scalarVersion:address.scalarVersion});
+      continue;
+    }
+    if(address.numericParameter!==undefined){
+      const binding=address.expectedNumericBinding;
+      const matches=input.scalarExpressionPayload?.numericBindings.filter(row=>row.elementId===address.consumerTemplateId&&row.parameterKey===address.numericParameter);
+      if(!binding?.typedExpression||binding.parameterKey!==address.numericParameter||matches?.length!==1||
+        address.targetMemberIndex!==0||JSON.stringify(matches[0])!==JSON.stringify(numericBindingRuntimeEntryFor(address.consumerTemplateId,binding)))return null;
+      const selected=selectedScalarGeneratedIndexAtPath(binding.typedExpression,address.parameterKey);
+      if(!selected||selected.template!==address.targetTemplateId||selected.sourceOrder!==address.expectedTarget.targetSourceOrder||
+        JSON.stringify(selected.index)!==JSON.stringify(address.expectedTarget.index))return null;
+      addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,targetMemberIndex:0,
+        targetTemplateId:address.targetTemplateId,numericParameter:address.numericParameter});
       continue;
     }
     const keys=[address.parameterKey,...address.aliasParameterKeys??[]];
@@ -82,11 +96,12 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
      !value.selector.addresses.length||value.selector.addresses.length>1000||!Array.isArray(value.rows)||value.rows.length>20_000)return undefined;
   const addressKeys=new Set<string>();
   for(const address of value.selector.addresses){
-    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId",...(address.scalarVersion===undefined?[]:["scalarVersion"])])||
+    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId",...(address.scalarVersion===undefined?[]:["scalarVersion"]),...(address.numericParameter===undefined?[]:["numericParameter"])])||
        !id(address.consumerTemplateId)||!id(address.parameterKey)||!index(address.targetMemberIndex)||address.targetMemberIndex>=20_000||!id(address.targetTemplateId)||
        address.consumerTemplateId===address.targetTemplateId)return undefined;
     if(address.scalarVersion!==undefined&&(!record(address.scalarVersion)||!exactKeys(address.scalarVersion,["bindingId","sourceOrder"])||
        !id(address.scalarVersion.bindingId)||!index(address.scalarVersion.sourceOrder)||address.targetMemberIndex!==0))return undefined;
+    if(address.numericParameter!==undefined&&(!id(address.numericParameter)||address.scalarVersion!==undefined||address.targetMemberIndex!==0))return undefined;
     const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
     if(addressKeys.has(key))return undefined;addressKeys.add(key);
   }

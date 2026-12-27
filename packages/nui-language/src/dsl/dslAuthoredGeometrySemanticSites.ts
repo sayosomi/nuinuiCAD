@@ -613,6 +613,22 @@ export const authoredGeometrySemanticCandidates = (
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex !== null) addExpression(statementIndex, site.expression);
   }
+  // Canvas-only generated scalar operand selection. Ordinary numeric carriers
+  // retain their established containing-drawable behavior, and Output
+  // Preview / reference Copy keep their existing source selection policies.
+  if (selection === "reveal" && includeExactSites) {
+    for (const [statementId, sites] of analysis.rootElementScalarExpressionsByStatementId) {
+      const statementIndex = statementIndexForId(compiled, statementId);
+      if (statementIndex === null || compiled.statements[statementIndex]?.kind !== "element") continue;
+      for (const site of sites) {
+        const numeric: SemanticCandidate[] = [];
+        addExpressionCandidates(source, compiled, numeric, statementIndex, site.expression, false);
+        result.push(...numeric.filter(candidate => candidate.kind === "geometry-property"
+          ? candidate.reference.target?.kind === "forGroupOccurrenceProperty"
+          : candidate.reference.target?.kind === "forGroupOccurrence"));
+      }
+    }
+  }
   addRootCompiledGeometryPropertyCandidates(source, compiled, result);
   for (const definition of analysis.definitions) {
     if (includeExactSites) {
