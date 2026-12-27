@@ -1,6 +1,24 @@
 import type {CadElement,ElementId} from "../types/geometry";
 import type {ForGroupGeneratedRow} from "./evaluationTypes";
 
+type GeneratedModuleOwnerLookup=(template:ElementId,runtime:ElementId)=>ForGroupGeneratedRow|undefined;
+
+/** Index exactly the Module rows actually published by the current evaluation.
+ * An ID cannot designate two publication owners, including duplicate rows. */
+export class PublishedGeneratedModuleOwners {
+  private readonly byRuntime=new Map<ElementId,ForGroupGeneratedRow|null>();
+
+  publish(row:ForGroupGeneratedRow):void {
+    if(row.elementType!=="moduleInstance")return;
+    this.byRuntime.set(row.generatedElementId,this.byRuntime.has(row.generatedElementId)?null:row);
+  }
+
+  lookup(template:ElementId,runtime:ElementId):ForGroupGeneratedRow|undefined {
+    const row=this.byRuntime.get(runtime);
+    return row?.templateElementId===template?row:undefined;
+  }
+}
+
 type GeneratedOrdinalScope =
   | { kind: "root-or-static" }
   | { kind: "generated-module"; owner:ElementId; runtimeOwner:ElementId; prefix:ForGroupGeneratedRow["occurrencePath"] };
@@ -9,7 +27,7 @@ type GeneratedOrdinalScope =
  * The closest Module call, not the consumer's innermost loop, supplies the
  * prefix. Root and static Module collections retain their original order. */
 export const generatedOrdinalScope=(
-  template:ElementId,rows:readonly ForGroupGeneratedRow[],
+  template:ElementId,lookupOwner:GeneratedModuleOwnerLookup,
   elements:ReadonlyMap<ElementId,CadElement>,frame?:ReadonlyMap<ElementId,ElementId>
 ):GeneratedOrdinalScope|null=>{
   let current=elements.get(template);
@@ -29,9 +47,10 @@ export const generatedOrdinalScope=(
   if(generatedOwner!==undefined){
     const runtime=frame?.get(generatedOwner);
     if(runtime===undefined)return null;
-    const matches=rows.filter(row=>row.templateElementId===generatedOwner&&row.generatedElementId===runtime&&row.elementType==="moduleInstance");
-    if(matches.length!==1||!matches[0]!.occurrencePath.length)return null;
-    return {kind:"generated-module",owner:generatedOwner,runtimeOwner:runtime,prefix:matches[0]!.occurrencePath};
+    const row=lookupOwner(generatedOwner,runtime);
+    if(!row||row.templateElementId!==generatedOwner||row.generatedElementId!==runtime||
+      row.elementType!=="moduleInstance"||!row.occurrencePath.length)return null;
+    return {kind:"generated-module",owner:generatedOwner,runtimeOwner:runtime,prefix:row.occurrencePath};
   }
   return {kind:"root-or-static"};
 };
@@ -40,7 +59,10 @@ export const generatedOrdinalRoster=(
   template:ElementId,rows:readonly ForGroupGeneratedRow[],
   elements:ReadonlyMap<ElementId,CadElement>,frame?:ReadonlyMap<ElementId,ElementId>
 )=>{
-  const scope=generatedOrdinalScope(template,rows,elements,frame);
+  const scope=generatedOrdinalScope(template,(owner,runtime)=>{
+    const matches=rows.filter(row=>row.templateElementId===owner&&row.generatedElementId===runtime&&row.elementType==="moduleInstance");
+    return matches.length===1?matches[0]:undefined;
+  },elements,frame);
   if(!scope)return null;
   const prefix=scope.kind==="generated-module"?scope.prefix:undefined;
   return {scope,rows:rows.filter(row=>row.templateElementId===template&&(!prefix||row.occurrencePath.length>=prefix.length&&

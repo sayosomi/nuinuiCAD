@@ -1,11 +1,11 @@
-import {afterAll,beforeAll,expect,inject,it} from "vitest";
+import {afterAll,beforeAll,expect,inject,it,vi} from "vitest";
 import {compileDslDocument,createModuleRuntimeContext} from "@nuinuicad/nui-language";
 import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost} from "@nuinuicad/nui-language/workspace";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
 import {prepareRustEvaluation} from "../src/geometry/rustEvaluationRunner";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
-import {ScopedGeneratedExpectedCounts} from "../src/geometry/generatedOrdinalRows";
+import {PublishedGeneratedModuleOwners,ScopedGeneratedExpectedCounts} from "../src/geometry/generatedOrdinalRows";
 import {createRustStdioParityClient} from "./evaluationParitySupport";
 
 let rust:ReturnType<typeof createRustStdioParityClient>;
@@ -213,4 +213,46 @@ it("#3286 incomplete nested roster is not a proven singleton until all enclosing
   counts.record("foreign-parent","inner","inner-first-four","outer",0,["target"],{runtimeLoop:"outer-four",ordinal:0});
   counts.record("foreign-parent","inner","inner-foreign","outer",1,["target"],{runtimeLoop:"outer-three",ordinal:1});
   expect(counts.expected("foreign-parent","target")).toBeUndefined();
+});
+
+
+it.each([100,1000])("#3286 registration-only owner lookup uses one indexed read per generated call (%d)",async count=>{
+  const lookup=vi.spyOn(PublishedGeneratedModuleOwners.prototype,"lookup");
+  const publish=vi.spyOn(PublishedGeneratedModuleOwners.prototype,"publish");
+  try{
+    // No geometry references, implicit ordinals or measurements: only ordinary
+    // child-loop preparation can request a Module publication owner here.
+    const body=["module M(X:number){","for j in range(min:1,max:1,step:1){","point Anchor=coordinate(x:X,y:j)","}","}",
+      `for i in range(min:1,max:${count},step:1){`,"instance I=M(X:i)","}"];
+    for(const result of await evaluate(body)){
+      expect(result.errors).toEqual([]);
+      const points=result.computedGeometry.filter(row=>row.name?.endsWith("Anchor"));
+      expect(points.map(row=>row.kind==="point"?[row.x,row.y]:null)).toEqual(Array.from({length:count},(_,i)=>[i+1,1]));
+    }
+    expect(lookup).toHaveBeenCalledTimes(count);
+    expect(publish.mock.calls.filter(([row])=>row.elementType==="moduleInstance")).toHaveLength(count);
+    expect(publish.mock.calls).toHaveLength(count*2); // published Module and its generated point
+    expect(lookup.mock.calls.map(([template,runtime])=>[template,runtime])).toEqual(
+      publish.mock.calls.filter(([row])=>row.elementType==="moduleInstance").map(([row])=>[row.templateElementId,row.generatedElementId]));
+  }finally {lookup.mockRestore();publish.mockRestore();}
+},30_000);
+
+it("#3286 published Module owner index rejects absent, foreign and duplicate owner evidence",()=>{
+  const owners=new PublishedGeneratedModuleOwners();
+  const row={forGroupId:"caller",templateElementId:"owner",generatedElementId:"runtime",iterationIndex:0,
+    occurrencePath:[{templateForGroupId:"caller",iterationIndex:0}],variableName:"i",variableValue:1,
+    elementName:"I",elementType:"moduleInstance" as const};
+  expect(owners.lookup("owner","runtime")).toBeUndefined();
+  owners.publish({...row,elementType:"freePoint"});
+  expect(owners.lookup("owner","runtime")).toBeUndefined();
+  owners.publish(row);
+  expect(owners.lookup("owner","runtime")).toBe(row);
+  expect(owners.lookup("other","runtime")).toBeUndefined();
+  expect(owners.lookup("owner","foreign")).toBeUndefined();
+  owners.publish({...row,templateElementId:"other"});
+  expect(owners.lookup("owner","runtime")).toBeUndefined();
+  expect(owners.lookup("other","runtime")).toBeUndefined();
+  const duplicate={...row,generatedElementId:"duplicate"};
+  owners.publish(duplicate);owners.publish(duplicate);
+  expect(owners.lookup("owner","duplicate")).toBeUndefined();
 });

@@ -1,4 +1,4 @@
-import {generatedOrdinalRoster,generatedOrdinalScope,hasUniqueGeneratedOrdinal,ScopedGeneratedExpectedCounts} from "./generatedOrdinalRows";
+import {generatedOrdinalRoster,generatedOrdinalScope,hasUniqueGeneratedOrdinal,PublishedGeneratedModuleOwners,ScopedGeneratedExpectedCounts} from "./generatedOrdinalRows";
 import { createGeneratedReadAvailability } from "./generatedReadAvailability";
 import {geometryCollectionCarryReleaseOccurrenceKeys} from "@nuinuicad/nui-language";
 import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
@@ -406,10 +406,12 @@ export const evaluateElements = (
   // Demand expansion can re-enter an enclosing loop even when its child
   // template is ordinary. A replay must not shift flattened row ordinals.
   const publishedRowIds = moduleDemand && new Set<ElementId>();
+  const publishedModuleOwners = new PublishedGeneratedModuleOwners();
   const publishGeneratedRow = (row: (typeof forGroupGeneratedRows)[number]) => {
     if (publishedRowIds?.has(row.generatedElementId)) return;
     publishedRowIds?.add(row.generatedElementId);
     forGroupGeneratedRows.push(row);
+    publishedModuleOwners.publish(row);
   };
   const moduleParameterOccurrences = new Map<string, ElementId>();
   const parameterRequestsByInstance = new Map<ElementId, NonNullable<EvaluateElementsOptions["moduleParameterOccurrenceRequests"]>[number][]>();
@@ -2948,7 +2950,7 @@ export const evaluateElements = (
 
   const recordScopedGeneratedLoop=(runtime:CadElement,template:CadElement,frame:ReadonlyMap<ElementId,ElementId>,
     count:number,path:readonly ForGroupGeneratedOccurrenceStep[],ownedTemplates?:readonly CadElement[])=>{
-    const scope=generatedOrdinalScope(template.id,forGroupGeneratedRows,elementsById,frame);
+    const scope=generatedOrdinalScope(template.id,(owner,id)=>publishedModuleOwners.lookup(owner,id),elementsById,frame);
     if(scope?.kind!=="generated-module"||frame.get(template.id)!==runtime.id)return;
     let parentId=template.parentGroupId;
     let parentLoop:ElementId|undefined;
