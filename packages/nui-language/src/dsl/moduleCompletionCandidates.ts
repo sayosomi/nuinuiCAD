@@ -861,7 +861,7 @@ const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number
       return lookup;
     },
     parameter => scalarExpressionTypeOfDslValueType(parameter.valueType),
-    expressionType,statementIndex,request?.requiresOptionalBinding,request?.coalesceOperand,request?.typeProof?{...request.typeProof,resolvedOperands:request.typeProof.resolvedOperands??scalarCompletionResolvedOperandTypes(compiled,statementIndex)}:undefined
+    expressionType,statementIndex,request?.requiresOptionalBinding,request?.coalesceOperand,request?.typeProof?{...request.typeProof,resolvedOperands:request.typeProof.resolvedOperands??scalarCompletionResolvedOperandTypes(compiled,statementIndex,request.typeProof.ast)}:undefined
   ));
   const wordKind = scalarWordKindAtRequest(request);
   if (wordKind === "choiceLiteral") {

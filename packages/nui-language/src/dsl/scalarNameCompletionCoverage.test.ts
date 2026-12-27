@@ -146,3 +146,17 @@ it("#3058 exact template comparisons and vacant mixed geometry operands",()=>{
   ["const Result:boolean=if (Flag) {Count==P#x} else {|}","Flag","Count"]
  ] as const){const names=query(base+marked)?.candidates.filter(row=>row.kind==="binding").map(row=>row.label);expect(names,marked).toContain(allow);expect(names,marked).not.toContain(deny);}
 });
+
+it("#3058 vacant mixed operands in uninstantiated Module definitions",()=>{
+ const cases=[
+  ["const Result:number=if (|) {Q#x} else {count}","flag","count"],
+  ["const Result:boolean=Q#x==|","count","flag"],
+  ["const Result:boolean=|==Q#x","count","flag"],
+  ["const Result:number=if (flag) {Q#x} else {|}","count","flag"]
+ ] as const;
+ for(const [expression,allow,deny] of cases){
+  const marked="module M(flag:boolean,count:number) {\npoint Q=coordinate(x:0,y:0)\n"+expression+"\n}";
+  const names=query(marked)?.candidates.filter(row=>row.kind==="binding").map(row=>row.label);
+  expect(names,marked).toContain(allow);expect(names,marked).not.toContain(deny);insertAndCheck(marked,allow);
+ }
+});

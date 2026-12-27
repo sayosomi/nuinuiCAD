@@ -9,6 +9,8 @@ import type { ScalarExpressionType } from "../scalars/types";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
+import { numericGeometryStaticTargetForConstruction, sourceNumericGeometryPropertyForStaticTarget } from "../geometry/numericGeometryProperties";
+import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 
 /** Exact current compiler receipts for non-bare scalar operands. The type
  * proof never infers a geometry/record receiver's type from its spelling. */
@@ -49,7 +51,27 @@ export const scalarCompletionResolvedOperandTypes = (compiled:CompiledDslDocumen
         return declaration?compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id??null:null;
       }
     }).geometryPropertyReferences;
-    const visit=(node:ScalarExpressionAst)=>{const property=properties.get(node.span.start);if(property?.type&&(node.kind==="referenceAccess"||node.kind==="geometryProperty"))add(node.span,property.type);for(const child of scalarExpressionChildren(node))visit(child);};
+    const visit=(node:ScalarExpressionAst)=>{
+      const property=properties.get(node.span.start);
+      if(property?.type&&(node.kind==="referenceAccess"||node.kind==="geometryProperty"))add(node.span,property.type);
+      // Module definitions need not have any runtime instances. Use the same
+      // authored lexical declaration and static construction property catalog
+      // as property completion, without inventing a materialized geometry ID.
+      else if(node.kind==="referenceAccess"&&node.receiver.kind==="reference"&&!node.receiver.localArgumentDotSpan){
+        const selectors=node.postfix.flatMap(part=>part.kind==="geometry"&&!part.optional?[part.name]:[]);
+        if(selectors.length===node.postfix.length&&selectors.length){
+          const declaration=resolveAuthoredSourceGeometryDeclaration(namespace,statementIndex,parseDslReferenceToken(node.receiver.name));
+          const owner=moduleOwnerIndexOf(compiled.statements,statementIndex);
+          if(declaration?.statement.kind==="element"&&owner!==null&&declaration.statementIndex<statementIndex&&
+             !compiled.sourceElementsByStatementIndex.has(declaration.statementIndex)&&
+             moduleOwnerIndexOf(compiled.statements,declaration.statementIndex)===owner&&
+             sourceNumericGeometryPropertyForStaticTarget(numericGeometryStaticTargetForConstruction(declaration.statement.category,declaration.statement.construction),selectors)){
+            add(node.span,{kind:"number"});
+          }
+        }
+      }
+      for(const child of scalarExpressionChildren(node))visit(child);
+    };
     visit(probeAst);
   }
   const id=compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
