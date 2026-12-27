@@ -1,5 +1,5 @@
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
-import { sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, numericConstructionInputBindingIdFor, moduleNumericConstructionInputSlotIdFor, moduleScalarBindingIdFor, authoredRuntimeSourceOccurrences, exactMaterializedExecutionRoster, walkTypedDependencyPrerequisites, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, numericConstructionInputBindingIdFor, moduleNumericConstructionInputSlotIdFor, moduleScalarBindingIdFor, authoredRuntimeSourceOccurrences, exactMaterializedExecutionRoster, moduleDemandGraphWithTemporal, walkTypedValuePrerequisites, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { polarPointGeometryKernel } from "../geometry/geometryValueKernels";
 import type { MixedPolarDragConstraint } from "../model/mixedPolarDrag";
@@ -46,7 +46,7 @@ export const mixedPolarInputInvariantFor=(compiled:CompiledDslDocument,point:Cad
       moduleNumericConstructionInputSlotIdFor(owner.sourceStatementId,freeKey)):
     numericConstructionInputBindingIdFor(owner.sourceStatementId,freeKey);
   if(!graph||!graph.directByEndpointId.has(`element:${point.id}`))return null;
-  const prerequisites=walkTypedDependencyPrerequisites(graph,[`element:${point.id}`,`element:${originId}`],
+  const prerequisites=walkTypedValuePrerequisites(moduleDemandGraphWithTemporal(graph),[`element:${point.id}`,`element:${originId}`],
     edge=>edge.reason?"reject":edge.activation?.guards.some(guard=>guard.staticSelection==="unselected")?"skip":"follow");
   if(prerequisites.status!=="reached"||prerequisites.endpointIds.has(`binding:${freeBindingId}`)||
     prerequisites.reached.some(endpoint=>endpoint.kind==="version"&&endpoint.bindingId===freeBindingId))return null;
@@ -103,9 +103,10 @@ export const mixedPolarDragConstraintFor = (
       typeof fixedInput !== "object" || fixedInput.kind !== "expression" || !fixedText) return null;
 
   const graphEntries = graphBindings?.filter(entry => entry.elementId === point.id && entry.parameterKey === fixedKey);
+  const materializedEntries=compiled.materializedNumericBindings?.filter(row=>row.elementId===point.id&&row.binding.parameterKey===fixedKey);
   const binding = graphBindings
     ? graphEntries?.length === 1 ? graphEntries[0] : undefined
-    : owner.kind==="moduleBody"?compiled.materializedNumericBindings?.find(row=>row.elementId===point.id&&row.binding.parameterKey===fixedKey)?.binding:
+    : owner.kind==="moduleBody"?materializedEntries?.length===1?materializedEntries[0]?.binding:undefined:
       compiled.numericBindings?.get(`${target.index}:${fixedKey}`);
   const expression = binding?.typedExpression;
   if (binding?.expression !== fixedInput.expression || expression?.type?.kind !== "number") return null;
