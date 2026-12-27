@@ -1080,7 +1080,23 @@ Preview state, selection, viewport, command interaction state, and other
 presentation-only values do not become canonical document data.
 
 The production source authority remains the VS Code TextDocument even when a
-Webview maintains mirrored application state.
+Webview maintains mirrored application state. Canvas is a native optional
+CustomTextEditorProvider for that same TextDocument; its URI/session/incarnation
+registry reuses the Canvas in its existing editor group. A verified drag applies
+a normal editor edit or a version-checked WorkspaceEdit to the shared document,
+including when no Source tab is visible. VS Code owns save, dirty state, and
+Undo/Redo. The Canvas mirrors authoritative document-change reasons, never
+reissues generic history commands, and excludes selection-only changes from
+native history. While a native edit is unsettled, the exact active Canvas
+rejects save/history shortcuts rather than sending them to another editor.
+Built-in menu/Palette/programmatic save/history commands remain VS Code-owned
+and are used after settlement; pending edits still fail closed on a changed
+source version. Hidden WorkspaceEdit verifies local write permissions and
+configured readonly patterns before dispatch; unsupported configured glob
+forms are conservatively refused. The session-only editor read-only override
+is not observable through stable VS Code APIs and is outside the hidden edit
+guarantee; visible Source edits still use native TextEditor enforcement.
+Output Preview retains its separate WebviewPanel lifecycle.
 
 ## Headless MCP
 
