@@ -66,4 +66,25 @@ describe("#3258 shared generated scalar carry initializer",()=>{
       expect(sites[0]!.span.end).toBeLessThan(sites[1]!.span.start);
     }
   });
+  it.each([["7,23",23],["23,7",7],["23",23],["",1]] as const)("retains nested record carry values and canonical next order (%s)",async(input,expected)=>{
+    const items=input?input.split(",").map(value=>`Pair(size:Inner(value:${value}))`).join(","):"";
+    const source=["nui 1","record Inner(value:number)","record Pair(size:Inner)",`const Items:Pair[]=[${items}]`,
+      "for item in Items carry last:Pair=Pair(size:Inner(value:1)){","next last=item","}",
+      "const observed:number=last.size.value","point Read=coordinate(x:observed,y:0)"].join("\n");
+    const root={kind:"root-current" as const,sourceRevision:32,normalizedSource:source,documentId:documentIdFromHost("file:///3258/record.nui")};
+    const graph=await buildMultiDocumentImportGraph({root,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
+      loader:{loadSavedDependency:async()=>{throw Error("unexpected saved dependency");}}});
+    const artifact=graph.nodes.get(root.documentId)!.artifact,semantic=analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true});
+    const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:32,assignedStatementIds:artifact.statementIdByStatementIndex,
+      stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,semantic)});
+    expect(compiled.diagnostics).toEqual([]);
+    if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+    const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+    const elements=compiled.document.elements,wire=buildRustEvaluationInput(elements,options);
+    for(const output of [evaluateElementsReferencePayload(elements,options),await rust.evaluateInput(wire)]){
+      expect(output.errors).toEqual([]);
+      expect(output.computedGeometry.find(row=>row.name==="Read")).toMatchObject({kind:"point",x:expected,y:0});
+    }
+  });
+
 });
