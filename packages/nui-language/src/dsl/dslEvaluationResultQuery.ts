@@ -12,7 +12,7 @@ import {
 } from "./dslSelectedLegacyNumericProvenance";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
-import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
+import { proveGraphModuleBodyOrigin, proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
 import { buildModuleDocumentationMetadata, documentationForModuleExportMetadata, type ModuleDocumentation } from "./moduleDocumentation";
 import { geometryBuiltinArgumentSiteKey, isInlineGeometryOperand } from "./moduleSemanticTypes";
@@ -2947,6 +2947,147 @@ const selectDefinitionInstance = (
   return candidates && selected
     ? proveDefinitionInstancePath(compiled, candidates.metadata, selected, candidates.snapshotCount, acceptDirectGeneratedRange)
     : null;
+};
+
+/** One direct Example execution, using the existing graph identities and
+ * ordinary runtime publications. No inspection evaluation is requested. */
+export type DslGraphExampleEvaluationTarget = { instanceId: string } & (
+  | { kind: "scalar"; target: DslEvaluationResultTarget }
+  | { kind: "bezierAngle"; elementId: string; expression: string }
+  | { kind: "point"; target: DslDirectConstructionEvaluationResultTarget }
+  | { kind: "immutablePoint"; occurrence: GeometryValueOccurrence }
+);
+
+export const queryDslGraphExampleEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslGraphExampleEvaluationTarget | null => {
+  const runtime = compiled.moduleRuntimeContext;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  const site = locateCaret(compiled, caret);
+  if (!runtime?.valid || root?.source.kind !== "root-current" || !site ||
+      root.source.sourceRevision !== site.map.sourceRevision || root.source.normalizedSource !== site.map.source ||
+      site.end - site.start !== 1) return null;
+  const index = site.start;
+  const statement = compiled.statements[index];
+  const scope = ordinaryModuleBoundary(root.sourceLexicalNamespace, index);
+  const id = root.statementIdByStatementIndex.get(index);
+  const definitionId = scope?.definitionIndex == null ? undefined : root.statementIdByStatementIndex.get(scope.definitionIndex);
+  const definition = definitionId ? root.moduleSemanticAnalysis?.definitionsByStatementId.get(definitionId) : undefined;
+  if (!statement || !id || !definition || definition.bodyScopeId !== scope?.scopeId ||
+      definition.identity?.documentId !== runtime.rootDocumentId ||
+      definition.identity.localIdentity !== definitionId ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(index) !== id) return null;
+  const census = definitionInstanceMetadata(compiled, definition);
+  const path = census?.matches.length === 1 ? census.matches[0] : undefined;
+  if (!path || path.length !== 1) return null;
+  const instanceId = materializedRuntimeElementId("moduleInstance", path);
+  const instance = census?.metadata.get(instanceId)?.instance;
+  const selected = proveModuleInstance(compiled, instance);
+  const call = instance && root.statements[instance.statementIndex];
+  const example = call?.enclosing && root.statements[call.enclosing.statementIndex];
+  if (!instance || !selected || selected.id !== instanceId || !sameRuntimePath(selected.path, path) ||
+      call?.kind !== "moduleInstance" || example?.kind !== "example" || example.enclosing ||
+      call.enclosing?.branch !== "then" || !sameQualifiedIdentity(selected.definition.identity, definition.identity)) return null;
+  const { map, logical, offset } = site;
+  const token = (span: DslSpan) => {
+    const physical = physicalSpanForLogicalRange(map, logical, span);
+    const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+    return segment && classifyDslCaretHit(segment, offset, map.source.length) !== "none" ? segment : undefined;
+  };
+  const scalar = (scalarId: string, span: DslSpan): DslGraphExampleEvaluationTarget | null => {
+    const authored = definition.localScalars.find(value => value.statementId === scalarId);
+    const ast = authored?.initializer?.ast;
+    const hit = token(span);
+    if (!authored || authored.type?.kind !== "number" || ast?.kind !== "call" || ast.name !== "angle" ||
+        !hit || ordinaryModuleBoundary(root.sourceLexicalNamespace, authored.statementIndex)?.definitionIndex !== scope.definitionIndex)
+      return null;
+    const binding = proveModuleScalarBinding(compiled,
+      moduleScalarBindingIdFor(path, definition.statementId, scalarId),
+      moduleScalarDeclarationVersionIdFor(path, definition.statementId, scalarId), "number", authored.statementIndex);
+    if (!binding || binding.initializer.kind !== "call" || binding.initializer.name !== "angle" ||
+        binding.initializer.target?.kind !== "builtin" || binding.initializer.target.name !== "angle" ||
+        !sameSpan(binding.initializer.span, ast.span) || !sameSpan(binding.initializer.nameSpan, ast.nameSpan) ||
+        binding.initializer.args.length !== ast.args.length ||
+        binding.initializer.args.some(arg => arg.kind !== "scalar" && !arg.target)) return null;
+    return { kind: "scalar", instanceId, target: { owner: binding.proof, token: hit,
+      expression: logical.logicalText.slice(span.start, span.end), selectedModuleInstanceIds: [instanceId],
+      requiresExecutionOrdering: true, requiresPublicBinding: true } };
+  };
+  if (statement.kind === "typedDeclaration" && statement.bindingKind === "const") {
+    if (statement.valueType?.kind === "number") {
+      const ast = definition.localScalars.find(value => value.statementId === id)?.initializer?.ast;
+      if (statement.nameSpan && token(statement.nameSpan)) return scalar(id, statement.nameSpan);
+      return ast?.kind === "call" ? scalar(id, ast.nameSpan) : null;
+    }
+    const value = definition.localGeometryValues.find(value => value.statementId === id);
+    const construction = value?.construction;
+    if (statement.valueType?.kind !== "point" || construction?.kind !== "tangentOffset" ||
+        value?.statementIndex !== index || value.ownerModuleDefinitionStatementId !== definitionId ||
+        value.declaredInterfaceType !== "point" || isInlineGeometryOperand(value) ||
+        !statement.payloadSpans.initializer || !sameSpan(construction.span, statement.payloadSpans.initializer) ||
+        !token({ start: construction.span.start, end: construction.span.start + "tangentOffset".length }) ||
+        logical.logicalText.slice(construction.span.start, construction.span.start + "tangentOffset".length) !== "tangentOffset") return null;
+    const occurrence = { sourceStatementId: id, instancePath: path };
+    const key = geometryValueOccurrenceKey(occurrence);
+    const entries = compiled.geometryValueProgram?.filter(entry => geometryValueOccurrenceKey(entry.occurrence) === key);
+    return entries?.length === 1 && entries[0]?.construction.kind === "tangentOffset" &&
+      entries[0].sourceStatementIndex === index && !entries[0].lazy && !entries[0].frameOwnerIds?.length &&
+      compiled.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.has(key)
+      ? { kind: "immutablePoint", instanceId, occurrence } : null;
+  }
+  if (statement.kind !== "element") return null;
+  const elementId = materializedRuntimeElementId("moduleBody", [...path, id]);
+  const origin = proveGraphModuleBodyOrigin(compiled, instance, elementId);
+  if (!origin || origin.origin.sourceStatementIndex !== index || !sameRuntimePath(origin.path, path) ||
+      !sameQualifiedIdentity(origin.definition.identity, definition.identity)) return null;
+  const begin = statement.keywordSpan.start;
+  const parsed = parseDslCallStatement(logical.logicalText.slice(begin));
+  const parsedCall = parsed.statement;
+  if (!parsedCall || parsed.diagnostics.length || !parsedCall.constructionSpan ||
+      parsedCall.name !== statement.name || parsedCall.construction !== statement.construction) return null;
+  const adjust = (span: DslSpan) => ({ start: begin + span.start, end: begin + span.end });
+  if (statement.construction === "tangentOffset" && statement.type === "lineTangentOffsetPoint") {
+    const hit = token(adjust(parsedCall.constructionSpan));
+    return hit ? { kind: "point", instanceId, target: { elementId, statementIndex: index,
+      destinationStatementId: id, sourceRevision: map.sourceRevision, token: hit, offset, allowedKinds: ["point"] } } : null;
+  }
+  if (statement.construction !== "bezier" || statement.type !== "bezierCurve") return null;
+  const arg = parsedCall.args.find(arg => arg.key === "startAngle");
+  const body = definition.bodyStatements.find(body => body.statementId === id);
+  const expression = body?.scalarExpressions.find(expr => expr.parameterKey === "startHandleAngleDeg");
+  const ast = expression?.expression.ast;
+  if (!arg?.keySpan || !expression || ast?.kind !== "binary" || ast.operator !== "-" ||
+      !sameSpan(adjust(arg.valueSpan), ast.span)) return null;
+  // Only an outer difference of the admitted angle constants, optionally
+  // with a literal factor on the left, belongs to this receipt.
+  const left = ast.left.kind === "binary" && ast.left.operator === "*"
+    ? ast.left.right.kind === "numberLiteral" ? ast.left.left
+      : ast.left.left.kind === "numberLiteral" ? ast.left.right : ast.left
+    : ast.left;
+  const right = ast.right;
+  if (left.kind !== "reference" || right.kind !== "reference") return null;
+  const operands: { id: string; span: DslSpan }[] = [];
+  for (const node of [left, right]) {
+    const ref = expression.expression.references.find(ref => sameSpan(ref.nameSpan, node.nameSpan));
+    if (ref?.resolution !== "resolved" || ref.target?.kind !== "moduleLocal") return null;
+    const referencedId = ref.target.statementId;
+    const owner = definition.localScalars.find(value => value.statementId === referencedId);
+    if (owner?.initializer?.ast.kind !== "call" || owner.initializer.ast.name !== "angle") return null;
+    operands.push({ id: owner.statementId, span: node.nameSpan });
+  }
+  const between = logical.logicalText.slice(ast.left.span.end, ast.right.span.start);
+  const minus = between.indexOf("-");
+  if (minus < 0 || between.trim() !== "-") return null;
+  const operatorSpan = { start: ast.left.span.end + minus, end: ast.left.span.end + minus + 1 };
+  const candidates = [
+    { id: null, span: adjust(arg.keySpan) }, { id: null, span: operatorSpan }, ...operands
+  ].flatMap(value => {
+    const hit = token(value.span);
+    return hit ? [{ value, span: hit }] : [];
+  });
+  const hit = selectDslCaretTarget(candidates, offset, map.source.length)?.value;
+  return !hit ? null : hit.id ? scalar(hit.id, hit.span)
+    : { kind: "bezierAngle", instanceId, elementId, expression: logical.logicalText.slice(ast.span.start, ast.span.end) };
 };
 
 const queryModuleLocal = (compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
