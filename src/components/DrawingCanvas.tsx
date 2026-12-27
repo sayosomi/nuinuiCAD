@@ -163,6 +163,7 @@ type DrawingCanvasProps = {
   canRenderReleasedDrag?: (receipt: CanvasDragReleaseReceipt) => boolean;
   formalReleasedPoint?: (receipt: CanvasDragReleaseReceipt, originalId: ElementId) => ElementId | undefined;
   onDiscardReleasedDrag?: (receipt: CanvasDragReleaseReceipt) => void;
+  onNativeDragBusyChanged?: (busy:boolean) => void;
   retainedImageSourceUrl?: CanvasHostAdapter["resolveImageSourceUrl"];
 };
 
@@ -172,6 +173,7 @@ export type DrawingCanvasHandle = {
   isCanvasEmptyCopyReady?: () => boolean;
   hasCurrentPrivateCopyRefusal?: (generation: number) => boolean;
   hasProvisionalOverlap?: (menuToken?: number) => boolean;
+  hasUnsettledNativeEdit?: () => boolean;
   cancelProvisionalOverlap?: (menuToken?: number) => boolean;
   isStaleReferenceCopyElementVisible?: (id: ElementId) => boolean;
   clearPendingCanvasPointerIntent: () => void;
@@ -653,6 +655,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   suppressEvaluationCountOverlay = false,
   retainedErrorGeometry,
   renderDragProjection = false,
+  onNativeDragBusyChanged,
   lockedBezierDrawing,
   cancelHostDragPreview,
   canRenderReleasedDrag,
@@ -694,6 +697,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const [isPointDragging, setIsPointDragging] = useState(false);
   const [pointDragFeedback, setPointDragFeedback] = useState<PointDragAxisLockFeedbackState | null>(null);
   const [isBezierHandleDragging, setIsBezierHandleDragging] = useState(false);
+  useLayoutEffect(()=>{
+    onNativeDragBusyChanged?.(isPointDragging||isBezierHandleDragging||Boolean(releasedDrag));
+  },[isPointDragging,isBezierHandleDragging,releasedDrag,onNativeDragBusyChanged]);
+
   const [measurementCandidateMenu, setMeasurementCandidateMenu] =
     useState<MeasurementCandidateMenu | null>(null);
   const [pointPickCandidateMenu, setPointPickCandidateMenu] =
@@ -2929,6 +2936,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, []);
 
   useImperativeHandle(ref, () => ({
+    hasUnsettledNativeEdit: () => Boolean(pointDragRef.current||bezierHandleDragRef.current||releasedDrag),
     hasProvisionalOverlap: (menuToken) => overlapCandidateSessionRef.current !== null &&
       (menuToken === undefined || overlapCandidateSessionRef.current.menuIdentity === menuToken),
     cancelProvisionalOverlap: (menuToken) =>
@@ -2959,7 +2967,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       cancelOverlapSession();
       clearHoveredElement();
     }
-  }), [applyPendingPointerTransition, cancelReadonlyOverlapClick, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearConfirmedDragOverlap, clearHoveredElement, cancelOverlapSession, hostAdapter.canvasReferenceCopyPopupOpen, previewElementIds, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
+  }), [applyPendingPointerTransition, cancelReadonlyOverlapClick, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearConfirmedDragOverlap, clearHoveredElement, cancelOverlapSession, hostAdapter.canvasReferenceCopyPopupOpen, previewElementIds, releasedDrag, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
 
   const commitPointDrag = useCallback((action: CanvasPointDragAction, retention?: PointGripRetention) => {
     const wasSelected = retention && formalReleasedPoint &&

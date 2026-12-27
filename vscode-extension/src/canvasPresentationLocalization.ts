@@ -14,9 +14,17 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: To go to the definition, select exactly one element.",
     ja: "nuinuiCAD: 定義に移動するには、図形を1つだけ選択してください。"
   },
+  "canvas.nativeEditBusy": {
+    en:"nuinuiCAD: The Canvas edit is still in progress. Try again when it finishes.",
+    ja:"nuinuiCAD: Canvas の編集を反映中です。完了後にもう一度操作してください。"
+  },
+  "canvas.nativeEditShortcutSuperseded": {
+    en: "nuinuiCAD: The Canvas edit state changed. Try the shortcut again.",
+    ja: "nuinuiCAD: Canvas の編集状態が変わりました。もう一度ショートカットを実行してください。"
+  },
   "canvas.dragSourcePlacement": {
-    en: "nuinuiCAD: The drag was not applied. Keep the drawing active and open its Source in a separate editor group, then retry.",
-    ja: "nuinuiCAD: ドラッグを反映できませんでした。Canvas を開いたまま、対応する Source を別のエディターグループで表示してからやり直してください。"
+    en: "nuinuiCAD: The drag was not applied. Keep the drawing active and retry.",
+    ja: "nuinuiCAD: ドラッグを反映できませんでした。Canvas をアクティブにしてやり直してください。"
   },
   "canvas.dragSourceEdit": {
     en: "nuinuiCAD: The drag was not applied to Source. Check that the file is editable and try again.",

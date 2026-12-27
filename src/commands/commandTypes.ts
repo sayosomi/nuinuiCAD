@@ -128,8 +128,8 @@ export type CommandContext = {
   recordSelectionHistory?: boolean;
   /** Finalizes ephemeral Canvas interaction state before a command changes ownership. */
   finalizeCanvasInteraction?: () => void;
-  /** Host-aware Canvas Undo/Redo coordinator; the direct store path remains the local fallback. */
-  canvasHistory?: (direction: "undo" | "redo") => void;
+  /** Native TextDocument owns history; never mutate local selection or source history from a webview command. */
+  nativeDocumentHistory?: boolean;
   focusCanvas?: () => void;
   focusSourceEditor?: () => void;
   /** Current element statement under the Source Editor cursor, without exposing CodeMirror state. */

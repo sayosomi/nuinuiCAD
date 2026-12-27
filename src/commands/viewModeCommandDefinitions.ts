@@ -58,11 +58,8 @@ export const viewModeCommandDefinitions = {
     label: "元に戻す",
     run: (context) => {
       if (!pickModeCanvasOperationAllowed("undo", useCadUiStore.getState().activePickModeSession)) return false;
+      if (context?.nativeDocumentHistory) return false;
       context?.finalizeCanvasInteraction?.();
-      if (context?.canvasHistory) {
-        context.canvasHistory("undo");
-        return;
-      }
       if (useCadDocumentStore.getState().undoCanvasSelection()) return;
       useCadDocumentStore.getState().undo();
     }
@@ -72,11 +69,8 @@ export const viewModeCommandDefinitions = {
     label: "やり直す",
     run: (context) => {
       if (!pickModeCanvasOperationAllowed("redo", useCadUiStore.getState().activePickModeSession)) return false;
+      if (context?.nativeDocumentHistory) return false;
       context?.finalizeCanvasInteraction?.();
-      if (context?.canvasHistory) {
-        context.canvasHistory("redo");
-        return;
-      }
       if (useCadDocumentStore.getState().redoCanvasSelection()) return;
       useCadDocumentStore.getState().redo();
     }
