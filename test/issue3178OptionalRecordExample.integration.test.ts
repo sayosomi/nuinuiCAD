@@ -47,6 +47,13 @@ describe("#3178 optional Record guarded field uses the exact iteration frame", (
     const decl=["const Inputs:Pair?[]=[Pair(x:7),none,Pair(x:23)]"];
     await verify([...header,"example {",...(outer?decl:[]),...names,...(outer?[]:decl),...body("Inputs",false),...names.map(()=>"}"),"}"],[[0,7],[0,99],[0,23]]);
   });
+  for(const mode of ["root","sibling-root","example-local","example-outer"] as const)for(const carry of [false,true])it(`qualified namespace source ${mode} carry=${carry}`,async()=>{
+    const decl=["namespace Source {","const Inputs:Pair?[]=[Pair(x:7),none,Pair(x:23)]","}"];
+    const read=body("Source::Inputs",carry);
+    const lines=mode==="root"?[...decl,...read]:mode==="sibling-root"?[...decl,"namespace Use {",...read,"}"]:
+      mode==="example-local"?["example {",...decl,"namespace Use {",...read,"}","}"]:[...decl,"example {",...read,"}"];
+    await verify([...header,...lines],carry?[[7,7],[99,99],[23,23],[129,0]]:[[0,7],[0,99],[0,23]]);
+  });
   for (const carry of [false,true]) it(`saved Module instances preserve different member order, carry=${carry}`, async () => {
     const lib = ["nui 1","export record Pair(x:number)","export module Scan(items:Pair?[]){",...body("items",carry),"}"].join("\n");
     const root = ["nui 1",'import "./lib.nui" as lib',"const A:lib::Pair=lib::Pair(x:7)","const B:lib::Pair=lib::Pair(x:23)","const Left:lib::Pair?[]=[A,none,B]","const Right:lib::Pair?[]=[B,A,none]","instance One=lib::Scan(items:Left)","instance Two=lib::Scan(items:Right)"].join("\n");

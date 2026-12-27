@@ -3402,15 +3402,18 @@ const compileDslDocumentCore = (
         const literal = sourceId ? rootCollectionAnalysis?.genericValuesByStatementId.get(sourceId) : undefined;
         const literalSource = literal?.value?.kind === "literal";
         if (optional) {
-          const sourceOwner = staticSourceOwnerForStatement(sourceLexicalNamespace, statementIndex);
-          const sourceScope = lookup.kind === "resolved"
-            ? sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(lookup.declaration.statementIndex) : undefined;
-          // File and Example bodies publish the same non-instanced loop
-          // storage. A static lexical owner, not the file-root spelling,
-          // proves the source belongs to this loop's execution frame.
-          if (element.parentGroupId || stableId !== element.id || !sourceOwner ||
-              sourceOwner.boundary.kind === "module" ||
-              !sourceScope || !scopeChain(sourceLexicalNamespace.scopeIndex, scopeId).includes(sourceScope) ||
+          const loopOwner = staticSourceOwnerForStatement(sourceLexicalNamespace, statementIndex);
+          const sourceOwner = lookup.kind === "resolved"
+            ? staticSourceOwnerForStatement(sourceLexicalNamespace, lookup.declaration.statementIndex) : null;
+          // Lexical resolution has already proved a valid qualified path.
+          // Compare execution boundaries, not named namespace ancestry:
+          // namespace siblings do not create new frames. An Example can
+          // consume a resolved file-root source, but not another Example.
+          const sharesStaticFrame = loopOwner && sourceOwner &&
+            loopOwner.boundary.kind !== "module" &&
+            (sourceOwner.boundary.id === loopOwner.boundary.id ||
+              loopOwner.boundary.kind === "example" && sourceOwner.boundary.kind === "root");
+          if (element.parentGroupId || stableId !== element.id || !sharesStaticFrame ||
               !sourceId || !literal || literal.ownerModuleDefinitionStatementIndex !== null ||
               literal.value?.kind !== "literal" || sourceStatement?.bindingKind !== "const" ||
               parsedSource.reference.occurrenceIndex !== null) return [];
