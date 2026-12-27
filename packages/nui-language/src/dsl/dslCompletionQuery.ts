@@ -1674,7 +1674,8 @@ const currentVacantScalarOperandBindings = (compiled:CompiledDslDocument,stateme
     if(lookup.kind==="resolved"&&lookup.declaration.statement.kind==="typedDeclaration"&&lookup.declaration.statementIndex!==statementIndex)return scalarExpressionTypeOfDslValueType(lookup.declaration.statement.valueType);
     return null;
   };
-  const accepts=scalarOperandTypeAcceptance(context.typeProof,resolve);if(!accepts)return [];
+  const typeProof={...context.typeProof,resolvedOperands:scalarCompletionResolvedOperandTypes(compiled,statementIndex,context.typeProof.ast)};
+  const accepts=scalarOperandTypeAcceptance(typeProof,resolve);if(!accepts)return [];
   const examples:{type:ScalarExpressionType;text:string}[]=[{type:{kind:"boolean"},text:"true"},{type:{kind:"number"},text:"0"},{type:{kind:"string"},text:'""'}];
   const root=dslRequiredValueTypeOf(context.typeProof.rootType);
   if(root?.kind==="choice"&&root.options.length)examples.push({type:root,text:`@${root.options[0]}`});
@@ -1690,9 +1691,9 @@ const currentVacantScalarOperandBindings = (compiled:CompiledDslDocument,stateme
   const probe=compileDslDocument(scratch,{...sourceInterpretationFor(compiled),sourceRevision,assignedStatementIds:ids});
   if(!probe.document||probe.diagnostics.some(diagnostic=>diagnostic.severity==="error")||probe.statements.length!==compiled.statements.length)return [];
   if(ownerId)return moduleCompletionCandidates({compiled:probe,cursorPosition:position,kind:"reference",statementIndex,
-    expectedScalarType:context.expectedType,typeProof:context.typeProof}).filter(candidate=>candidate.kind==="binding").map(moduleCandidate);
+    expectedScalarType:context.expectedType,typeProof}).filter(candidate=>candidate.kind==="binding").map(moduleCandidate);
   const analysis=probe.bindingAnalysis,scopeId=exactScopeIdFor(analysis,statementIndex);
-  return analysis&&scopeId?scalarExpressionCandidates(context,{catalog:analysis.catalog,entriesById:analysis.entriesById,
+  return analysis&&scopeId?scalarExpressionCandidates({...context,typeProof},{catalog:analysis.catalog,entriesById:analysis.entriesById,
     site:{scopeId,statementIndex},includeOperators:false}).filter(candidate=>candidate.kind==="reference").map(scalarCandidate):[];
 };
 

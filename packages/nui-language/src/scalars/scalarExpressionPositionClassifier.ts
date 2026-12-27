@@ -278,6 +278,7 @@ const containsResultReferenceAt = (node:ScalarExpressionAst,position:number):boo
   if(position<node.span.start||position>node.span.end)return false;
   switch(node.kind){
     case "reference":return node.nameSpan.start<=position&&position<=node.nameSpan.end;
+    case "call":return node.nameSpan.start<=position&&position<=node.nameSpan.end;
     case "group":return containsResultReferenceAt(node.expression,position);
     case "valueIf":return containsResultReferenceAt(node.thenBranch,position)||
       Boolean(node.elseBranch&&containsResultReferenceAt(node.elseBranch,position));
@@ -289,6 +290,10 @@ const containsResultReferenceAt = (node:ScalarExpressionAst,position:number):boo
 export const isWholeScalarReferenceOperand = (text: string, span: ScalarSpan, position: number): boolean => {
   const {ast}=parseScalarExpression(text,span,{rolePostfix:true});
   if(ast)return containsResultReferenceAt(ast,position);
+  // A function name at an otherwise empty root call is still the result
+  // operand, even while its opening parenthesis has no argument yet.
+  const pendingCall=/^\s*([\p{L}_][\p{L}\p{N}_]*)\s*\(\s*$/u.exec(text.slice(span.start,span.end));
+  if(pendingCall&&position>=span.start&&position<=span.start+pendingCall[0].indexOf(pendingCall[1]!)+pendingCall[1]!.length)return true;
   // An empty/incomplete group can still prove a direct operand without
   // manufacturing a parsed document. Do not infer a type across operators.
   const effectivePos=scalarOperandWordEndingAt(text,position,span.start)?.from??position;

@@ -131,3 +131,18 @@ it("#3058 canonical mixed-operand type proofs and vacant required/optional scala
   expect(query(marked)?.candidates.filter(row=>row.kind==="binding").map(row=>row.label),marked).toContain(allow);
  }
 });
+
+it("#3058 exact template comparisons and vacant mixed geometry operands",()=>{
+ const base="point P=coordinate(x:0,y:0)\n";
+ const template=base+'text T=label(text:"${P#x==Co|unt}",anchor:none,size:1)';
+ const names=query(template)?.candidates.filter(row=>row.kind==="binding").map(row=>row.label)??[];expect(names).toContain("Count");expect(names).not.toContain("Flag");expect(names).not.toContain("Caption");for(const name of names)insertAndCheck(template,name);
+ for(const [marked,allow,deny] of [
+  ["const Result:number=if (|) {P#x} else {Count}","Flag","Count"],
+  ["const Result:number=if (Flag) {P#x} else {|}","Count","Flag"],
+  ["const Result:number=if (P#x==|) {Count} else {Count}","Count","Flag"],
+  ["const Result:number=|??P#x","Maybe","Count"],
+  ["const Result:boolean=P#x==|","Count","Flag"],
+  ["const Result:boolean=|==P#x","Count","Flag"],
+  ["const Result:boolean=if (Flag) {Count==P#x} else {|}","Flag","Count"]
+ ] as const){const names=query(base+marked)?.candidates.filter(row=>row.kind==="binding").map(row=>row.label);expect(names,marked).toContain(allow);expect(names,marked).not.toContain(deny);}
+});
