@@ -2005,6 +2005,7 @@ const compileDslDocumentCore = (
       ...(independentPreflightDiagnostics ? { [independentCompilerDiagnostics]: independentPreflightDiagnostics } : {}),
       sourceLexicalResolution: {
         sourceNamespace: sourceLexicalNamespace,
+        documentId: moduleRuntimeContext?.rootDocumentId,
         elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map(),
         deferLineCollections: true
       }
@@ -5950,6 +5951,7 @@ const compileDslDocumentCore = (
       stableStatementIdByIndex,
       sourceLexicalResolution: {
         sourceNamespace: sourceLexicalNamespace,
+        documentId: moduleRuntimeContext?.rootDocumentId,
         elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map(),
         ...(moduleSemanticCompilation
           ? {

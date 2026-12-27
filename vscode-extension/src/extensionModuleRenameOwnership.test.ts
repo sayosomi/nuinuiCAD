@@ -903,6 +903,13 @@ it.each(["root","module","example"] as const)("#3163 registered saved external o
  await rename(texts,edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
 },30000);
 
+it.each([false,true])("#3182 registered Graph Style reference identity, without instance (import=%s)",async saved=>{
+ const lib="nui 1\nexport record P(v:number)";
+ const root=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),"style Ink {","width: 2px,","}","line Edge=segment(start:(0,0),end:(20,0))","group All=[Edge]","apply All(style: Ink)"].join("\n");
+ const edits=[occurrence("root.nui",root,"style Ink {","Ink","Brush"),occurrence("root.nui",root,"style: Ink","Ink","Brush")];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Brush",selected:edits,undoRedo:true});
+},30000);
+
 for(const scope of ["root","example","module","saved"] as const) it.each(["Outer","Inner","Alias"] as const)(`#3179 selected Record field keeps ${scope} %s identity`,async name=>{
  const record="record Pack(xs:number[],value:number)";
  const body=["const Items:Pack[]=[Pack(xs:[2,3],value:3)]","const K:number?=7","const Choice:Pack[]=match K {none=>Items some N=>[Pack(xs:[N,N+1],value:N)]}",
