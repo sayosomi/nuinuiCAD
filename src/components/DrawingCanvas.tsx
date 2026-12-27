@@ -190,7 +190,8 @@ type DragBase = {
 };
 
 type HiddenExplicitPointGrip = CanvasViewport & { showCanvasFills: boolean; viewportSize: ViewportSize };
-type PointGripRetention = "marker" | { hiddenExplicitPoint: HiddenExplicitPointGrip; scope?: string };
+type HiddenPointGripRetention = { hiddenExplicitPoint: HiddenExplicitPointGrip; scope?: string };
+type PointGripRetention = "marker" | HiddenPointGripRetention;
 
 type PointDragState = DragBase & {
   pointerId: number;
@@ -1142,6 +1143,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     grip.viewportSize.width === viewportSize.width && grip.viewportSize.height === viewportSize.height,
   [canvasViewport, showCanvasDraggableTargets, showCanvasFills, viewportSize]);
 
+  const hiddenExplicitPointIsCurrent = useCallback((retention: HiddenPointGripRetention, elementId: ElementId) => {
+    const selection = hostAdapter.getCanvasSelectionSnapshot();
+    return retention.scope === hostAdapter.selectionSessionScope && hiddenGripPresentationIsCurrent(retention.hiddenExplicitPoint) &&
+      selection.selectedElementId === elementId && selection.selectedElementIds.length === 1 &&
+      selection.selectedElementIds[0] === elementId && !selection.generatedSelection &&
+      selectionEligibleElementIds.has(elementId) && !canvasReadOnlyIds?.has(elementId) && canGripHiddenExplicitPoint(elementId);
+  }, [canGripHiddenExplicitPoint, canvasReadOnlyIds, hiddenGripPresentationIsCurrent, hostAdapter, selectionEligibleElementIds]);
+
   // Give the exact selected point one more grip after the Host verified
   // its write. Do not restore a selection that the user has changed.
   useLayoutEffect(() => {
@@ -1155,16 +1164,26 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return;
     }
     const formalId = formalReleasedPoint?.(pending.receipt, pending.elementId);
+    const selection = hostAdapter.getCanvasSelectionSnapshot();
+    // During the accepted edit's rebind selection may briefly be empty. A
+    // different explicit selection (or a new multi-selection) is not a rebind
+    // of the original point: retire the permission even before the formal frame.
+    if (hidden && (selection.selectedElementIds.length > 1 || selection.generatedSelection ||
+        (selection.selectedElementId !== null && selection.selectedElementId !== pending.elementId &&
+          selection.selectedElementId !== formalId))) {
+      pendingPointGrip.current = null;
+      return;
+    }
     if (!formalId) {
       if (!canRenderReleasedDrag?.(pending.receipt)) pendingPointGrip.current = null;
       return;
     }
-    if (formalId !== hostAdapter.getCanvasSelectionSnapshot().selectedElementId) {
+    if (formalId !== selection.selectedElementId) {
       pendingPointGrip.current = null;
       return;
     }
-    if (!selectionEligibleElementIds.has(formalId) || canvasReadOnlyIds?.has(formalId) ||
-        (hidden ? !canGripHiddenExplicitPoint(formalId) : !draggablePointIds?.has(formalId))) {
+    if (hidden ? !hiddenExplicitPointIsCurrent(hidden, formalId)
+      : !selectionEligibleElementIds.has(formalId) || canvasReadOnlyIds?.has(formalId) || !draggablePointIds?.has(formalId)) {
       pendingPointGrip.current = null;
       return;
     }
@@ -1181,8 +1200,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       scope: hostAdapter.selectionSessionScope
     };
     if (!hidden) setConfirmedDragIdentity({ elementId: formalId, pointOnly: true });
-  }, [canGripHiddenExplicitPoint, canRenderReleasedDrag, canvasModalMode, canvasReadOnlyIds, draggablePointIds,
-    evaluation, formalReleasedPoint, hiddenGripPresentationIsCurrent, hostAdapter,
+  }, [canRenderReleasedDrag, canvasModalMode, canvasReadOnlyIds, draggablePointIds, evaluation,
+    formalReleasedPoint, hiddenExplicitPointIsCurrent, hiddenGripPresentationIsCurrent, hostAdapter,
     selectStaleReference, selectionEligibleElementIds, showCanvasDraggableTargets]);
 
   const visualDragAction = activeVisualDrag ?? (releaseVisible ? releasedDrag?.action ?? null : null);
@@ -1768,13 +1787,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setPointDragFeedback(null);
   }, []);
 
-  const dragIsCurrent = useCallback((drag: DragBase) => {
+  const dragIsCurrent = useCallback((drag: DragBase | PointDragState) => {
+    if ("retainSelectionOnCommit" in drag && drag.retainSelectionOnCommit && drag.retainSelectionOnCommit !== "marker" &&
+        !hiddenExplicitPointIsCurrent(drag.retainSelectionOnCommit, drag.elementId)) return false;
     if (!renderDragProjection) return true;
     const current = hostAdapter.getCurrentCanonicalDocument();
     return !canvasModalMode && current.elements === drag.baseElements &&
       current.sourceRevision === drag.sourceRevision && current.sourceText === drag.sourceText &&
       current.compiledDocumentRevision === drag.compiledDocumentRevision;
-  }, [canvasModalMode, hostAdapter, renderDragProjection]);
+  }, [canvasModalMode, hiddenExplicitPointIsCurrent, hostAdapter, renderDragProjection]);
 
   const cancelGeometryDrag = useCallback((pointerId?: number) => {
     const drag = pointDragRef.current ?? bezierHandleDragRef.current;

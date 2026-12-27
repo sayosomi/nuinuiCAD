@@ -24,7 +24,7 @@ const overlapScenarios = [false, true].flatMap(markers => [
   { markers, fixture: "saved", action: "once" },
   { markers, fixture: "saved", action: "repeat" },
   ...["repeat", "readonly", "cancel", "selection", "stale", "escape", "noop", "rejected"].map(action => ({ markers, fixture: "local", action })),
-  ...(!markers ? [{ markers, fixture: "local", action: "viewport" }] : [])
+  ...(!markers ? ["viewport","during-selection","during-viewport"].map(action=>({ markers, fixture:"local",action })) : [])
 ]);
 it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action markers=$markers",async ({ markers, fixture, action })=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2912-overlap-"));
@@ -106,7 +106,22 @@ it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action marke
     if(action==="rejected")editor.edit.mockResolvedValueOnce(false);
     fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:2});
     fireEvent.pointerMove(viewport,{buttons:1,clientX:p.x+10,clientY:p.y+4,pointerId:2});
+    if(action==="during-selection"){
+      const elements=useCadDocumentStore.getState().elements;
+      const guide=elements.find(element=>element.name==="Guide");
+      expect(guide).toBeDefined();
+      act(()=>useCadUiStore.getState().setSelectedElementIds([guide!.id],guide!.id));
+      expect(useCadUiStore.getState().selectedElementId).toBe(guide!.id);
+    }else if(action==="during-viewport"){
+      const previous=useCadUiStore.getState().canvasViewport;
+      act(()=>useCadUiStore.getState().setCanvasViewport({...previous,panX:previous.panX+20}));
+    }
     fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:p.x+10,clientY:p.y+4,pointerId:2});
+    if(action.startsWith("during-")){
+      await act(async()=>{await Promise.all([...pending]);});
+      expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(source);
+      expect(toHost.filter(message=>message.type==="canvasCommit")).toHaveLength(0);return;
+    }
     if(action==="readonly"){
       await act(async()=>{await Promise.all([...pending]);});
       expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(source);return;
@@ -136,7 +151,8 @@ it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action marke
     };
     pointsMatch(evaluation,origin.x+10,origin.y-4);
     expect(await readFile(lib,"utf8")).toBe(library);
-    expect(useCadUiStore.getState().selectedElementId).toBe([...evaluation.computedGeometry.values()].find(row=>row.name==="Base")!.elementId);
+    await vi.waitFor(()=>expect(useCadUiStore.getState().selectedElementId).toBe(
+      [...evaluation.computedGeometry.values()].find(row=>row.name==="Base")!.elementId),{timeout:5000});
     if(action==="selection"){
       const guide=worldToScreen({x:50,y:0},{width:500,height:400},useCadUiStore.getState().canvasViewport);
       fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:guide.x,clientY:guide.y,pointerId:3});
