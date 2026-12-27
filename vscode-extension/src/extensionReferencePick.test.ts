@@ -122,6 +122,130 @@ it.each([
   }, undefined, undefined, undefined, undefined, { nativeTransition: true });
 }, 60000);
 
+it.each([
+  { mode:"single", action:"confirm" }, {mode:"multi",action:"confirm"},
+  {mode:"namespace",action:"confirm"}, {mode:"saved",action:"confirm"},
+  {mode:"nested",action:"confirm"},{mode:"mixed",action:"confirm"},
+  {mode:"unrelated-error",action:"confirm"}, {mode:"single",action:"downstream-error"},
+  {mode:"multi",action:"cancel"}, {mode:"saved",action:"stale"}, {mode:"single",action:"source-stale"}
+] as const)("#3242 registered Module Extract right-boundary $mode $action",async ({mode,action})=>{
+  const saved=mode==="saved",ns=mode==="namespace";
+  const sourceText=[
+    "nui 1",...(saved?['import "./lib.nui" as lib',"instance Neighbor=lib::Mark()"]:[]),
+    "module Shape(dx:number) {",...(ns?["namespace Inner {"]:[]),
+    "line Base=segment(start:(dx,0),end:(dx+200,0))",
+    "point Cut40=coordinate(x:dx+40,y:0)",
+    "point Cut100=coordinate(x:dx+100,y:0)",
+    "point OffLine=coordinate(x:dx+100,y:20)",
+    "extract F(source:Base,parts:[whole:start..end])",
+    "path FromF=from(source:F.whole)",
+    ...(mode==="unrelated-error"?["extract Bad(source:Base,parts:[all:start..OffLine])"]:[]),
+    "extract E(source: Base, parts: [lower: start..Cut40, upper: Cut40..,])",
+    "move E.upper(from:(0,0),to:(0,10))",
+    "path Dependent=from(source:E.upper)",
+    ...(ns?["}"]:[]),"}",
+    ...(mode==="nested"?["module Outer(dx:number) {"," instance Inside=Shape(dx:dx)","}"]:[]),
+    ...(mode==="mixed"?["instance Formal=Shape(dx:500)"]:[]),
+    "example {",`instance One=${mode==="nested"?"Outer":"Shape"}(dx:0)`,
+    ...(mode==="multi"||mode==="saved"?["instance Two=Shape(dx:300)"]:[]),"}"
+  ].join("\n");
+  const from = sourceText.indexOf("Cut40..,") + "Cut40..".length;
+  await setupNative(sourceText, from, "", async ({ doc, rust, runAndWaitForPickStart, emit, replies, patches, undo, redo, savedPath, currentCompleted, pickListenerCount, waitForPickRetirement }) => {
+    const idle = pickListenerCount(), request = await runAndWaitForPickStart({ requireGraphSnapshot: false });
+    expect(request).toMatchObject({ mode: "target-bound", targetProof: { range: { from, to: from }, oldText: "" }, graphSnapshot: { terminalFrame: { recoveryKind: "temporary-extract" } } });
+    const graphReceipt = request.graphSnapshot!;
+    const publication = replies().findLast(m => m.type === "multiDocumentGraphPublication" && m.status === "current" &&
+      m.hostDocumentUri === graphReceipt.rootDocumentId && m.graph.revision === graphReceipt.graphRevision &&
+      m.graph.rootSource.sourceRevision === graphReceipt.source.sourceRevision);
+    if (publication?.type !== "multiDocumentGraphPublication" || publication.status !== "current") {
+      throw Error("Missing current authoritative graph publication");
+    }
+    const current = compileFreshCanonicalText(sourceText, true).currentCompiled;
+    const source = { normalizedSource: sourceText, sourceRevision: current.spans.sourceMap.sourceRevision };
+    const frame = graphReceipt.terminalFrame!;
+    const evaluation = evaluationPayloadToResult(frame.evaluation);
+    if(mode==="unrelated-error")expect(evaluation.errors).toHaveLength(1);
+    else expect(evaluation.errors).toEqual([]);
+    const api = { postMessage: vi.fn<(message: VscodeToExtensionMessage) => void>() };
+    const hook = renderHook(() => useVSCodeReferencePickSession({
+      api,
+      currentContextFor: () => ({ source, compiled: current, evaluation, evaluationIsCurrent: false,
+        terminalGraph: { rootDocumentId: publication.hostDocumentUri!, graphRevision: publication.graph.revision,
+          sourceRevision: publication.graph.rootSource.sourceRevision, ready: false } }),
+      currentReferencePickAuthorityFor: () => ({ documentVersion: request.documentVersion,
+        normalizedSource: sourceText, hostDocumentUri: graphReceipt.rootDocumentId })
+    }));
+    try {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(request)) })));
+      const receipt = api.postMessage.mock.calls.map(([m]) => m).findLast(m => m.type === "referencePickResult");
+      if (receipt?.status !== "started") throw Error("Host recovery frame did not start Webview Pick");
+      expect(receipt).toEqual(graphReceipt.result);
+      expect(hook.result.current.candidateSnapshot?.temporaryExtract).toBe(true);
+      expect(receipt.candidateReferences.map(r => r.base)).toContain("Cut100");
+      expect(receipt.candidateReferences.some(r=>r.base.startsWith("E::")||r.base==="Dependent"||r.base.startsWith("Bad::"))).toBe(false);
+      const expectedCalls=mode==="multi"||mode==="saved"?2:1;
+      const cutRows=hook.result.current.session?.candidates.filter(c=>c.options.some(o=>o.reference.base==="Cut100"))??[];
+      expect(cutRows).toHaveLength(expectedCalls);
+      const selectedName = action === "downstream-error" ? "OffLine" : "Cut100";
+      const candidate = hook.result.current.session?.candidates.find(c => c.options.some(o => o.reference.base === selectedName));
+      const chosen = candidate?.options.find(o => o.reference.base === selectedName);
+      if (!candidate || !chosen) throw Error("No independent candidate " + selectedName);
+      const retired = waitForPickRetirement(idle);
+      await emit(receipt);
+      if (action === "stale") await writeFile(savedPath, library.replace("31,y:41", "32,y:41"));
+      if (action === "source-stale") {
+        doc.setSourceText(sourceText+"\n// newer Source");
+        doc.version+=1;
+        emitDocumentChange(doc);
+      }
+      act(() => hook.result.current.select({ candidateElementId: candidate.elementId, reference: chosen.reference }));
+      act(() => action === "cancel" ? hook.result.current.cancel() : hook.result.current.confirm());
+      const result = api.postMessage.mock.calls.map(([m]) => m).findLast(m => m.type === "referencePickResult");
+      expect(result?.status).toBe(action === "cancel" ? "canceled" : "confirmed");
+      await emit(result);
+      await retired;
+    } finally {
+      hook.unmount();
+    }
+    if (action === "cancel" || action === "stale" || action === "source-stale") {
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(action === "source-stale" ? sourceText+"\n// newer Source" : sourceText);
+    } else {
+      const replacement = action === "downstream-error" ? "OffLine" : "Cut100";
+      const expected = sourceText.slice(0, from) + replacement + sourceText.slice(from);
+      expect(patches).toEqual([{ from, to: from, text: replacement }]);
+      expect(doc.getText()).toBe(expected);
+      const completed = await currentCompleted(expected);
+      const result = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+      if (action === "downstream-error") expect(result.errors.length).toBeGreaterThan(0);
+      else if(mode==="unrelated-error")expect(result.errors).toEqual(evaluationPayloadToResult(request.graphSnapshot!.terminalFrame!.evaluation).errors);
+      else expect(result.errors).toEqual([]);
+      await undo(); expect(doc.getText()).toBe(sourceText);
+      await redo(); expect(doc.getText()).toBe(expected);
+    }
+  }, undefined, undefined, undefined, undefined, { nativeTransition: true,...(ns?{namespaceTransition:true as const}:{}) });
+}, 60000);
+
+it.each(["no-instance","other-hole"] as const)("#3242 refuses unproved Module private recovery $reason",async reason=>{
+  const text=["nui 1","module Shape() {",
+    "line Base=segment(start:(0,0),end:(200,0))",
+    "point Cut40=coordinate(x:40,y:0)","point Cut100=coordinate(x:100,y:0)",
+    ...(reason==="other-hole"?["point Independent=from(source: <?>)"]:[]),
+    "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..,])",
+    "}",...(reason==="no-instance"?[]:["example {","instance One=Shape()","}"])].join("\n");
+  const from=text.indexOf("Cut40..,")+"Cut40..".length;
+  await setupNative(text,from,"",async({run,replies,doc,patches,pickListenerCount})=>{
+    const idle=pickListenerCount();
+    await run();
+    await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0));
+    expect(replies().some(message=>message.type==="referencePickStartRequest")).toBe(false);
+    expect(doc.getText()).toBe(text);
+    expect(patches).toEqual([]);
+    expect(pickListenerCount()).toBe(idle);
+  },undefined,undefined,undefined,undefined,{nativeTransition:true});
+},60000);
+
 describe("#2570 S2a registered transformCopy slot command (contract fixture)", () => {
   it.each([
     "example", "root", "key", "cancel", "scalar", "other callee", "path", "saved stale", "start stale", "source stale", "forged", "no-op", "CRLF", "shorthand", "optional", "invalid default"
