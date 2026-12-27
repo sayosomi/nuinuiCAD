@@ -490,3 +490,56 @@ it.each([50,100])("#2946 keeps destination proof linear for %i independent named
   expect(choices.map(row=>row.path.join("::"))).toEqual(Array.from({length:count},(_,i)=>"Dest"+i));
   expect(reads).toBeLessThanOrEqual(declarations.length*6);
 });
+
+const contiguousNamespaceFixture=async(lines:readonly string[])=>{
+ const normalizedSource=["nui 1","module Pattern(X:number) {","  point Base=coordinate(x:X,y:0)",...lines,"}","instance One=Pattern(X:1)","instance Two=Pattern(X:30)"].join("\n");
+ const source={normalizedSource,sourceRevision:31};
+ const graph=await buildMultiDocumentImportGraph({root:{...source,kind:"root-current",documentId:documentIdFromHost("file:///move-contiguous/root.nui")},stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+ const artifact=graph.nodes.get(graph.rootDocumentId)!.artifact;
+ const compiled=compileDslDocument(normalizedSource,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:31,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+ expect(compiled.diagnostics).toEqual([]);
+ const target=queryMoveElementSource(source,compiled,normalizedSource.indexOf("namespace Moved")+10)!;
+ expect(target).not.toBeNull();
+ return {source,compiled,target};
+};
+it("#2714 stage1 preceding sibling's final static descendants are contiguous destinations",async()=>{
+ const {source,compiled,target}=await contiguousNamespaceFixture([
+  "  namespace Dest {","    point Earlier=coordinate(x:X,y:1)","    namespace Mid {","      namespace Last {","        point Seed=coordinate(x:X,y:2)","      } // Last", "    } // Mid","  } // Dest",
+  "  namespace Moved {","    // owned","    point P=offset(from:Base,dx:2,dy:0)","  }", "  point Read=offset(from:Moved::P,dx:1,dy:0)"
+ ]);
+ const candidates=queryMoveElementDestinations(compiled,target);
+ expect(candidates.map(row=>row.path.join("::"))).toEqual(["Dest","Dest::Mid","Dest::Mid::Last"]);
+ for(const dest of candidates){
+  const plan=planMoveElementReferenceProof(source,compiled,target,dest.id);expect(plan,dest.path.join("::")).not.toBeNull();
+  const lines=plan!.candidateSource.normalizedSource.split("\n"),marker=lines.findIndex(line=>line.includes("namespace Moved"));
+  expect(lines[marker]).toBe("  ".repeat(dest.path.length+1)+"namespace Moved {");
+  expect(lines[marker+1]).toContain("// owned");
+  expect(lines.filter(line=>/\/\/ (Dest|Mid|Last)$/.test(line))).toEqual(["      } // Last","    } // Mid","  } // Dest"]);
+  expect(lines.find(line=>line.includes("point Read"))).toContain(`from:${dest.path.join("::")}::Moved::P`);
+  expect(applyLineSplices(source.normalizedSource,plan!.splices)).toBe(plan!.candidateSource.normalizedSource);
+ }
+});
+it("#2714 stage1 lift across consecutive ancestor closes into ancestor or Module body",async()=>{
+ const {source,compiled,target}=await contiguousNamespaceFixture([
+  "  namespace Outer {","    namespace Mid {","      namespace Inner {","        point Earlier=coordinate(x:X,y:1)","        namespace Moved {","          // owned","          point P=offset(from:Base,dx:2,dy:0)","        }", "      } // Inner", "    } // Mid", "  } // Outer", "  point Read=offset(from:Outer::Mid::Inner::Moved::P,dx:1,dy:0)"
+ ]);
+ const candidates=queryMoveElementDestinations(compiled,target);
+ expect(candidates.map(row=>row.path.join("::"))).toEqual(["","Outer","Outer::Mid"]);
+ for(const dest of candidates){
+  const plan=planMoveElementReferenceProof(source,compiled,target,dest.id);expect(plan,dest.path.join("::")).not.toBeNull();
+  const lines=plan!.candidateSource.normalizedSource.split("\n"),marker=lines.findIndex(line=>line.includes("namespace Moved"));
+  expect(lines[marker]).toBe("  ".repeat(dest.path.length+1)+"namespace Moved {");
+  expect(lines[marker-1]).toContain(["// Outer","// Mid","// Inner"][dest.path.length]);
+  expect(lines.find(line=>line.includes("point Read"))).toContain(`from:${[...dest.path,"Moved","P"].join("::")}`);
+  expect(applyLineSplices(source.normalizedSource,plan!.splices)).toBe(plan!.candidateSource.normalizedSource);
+ }
+});
+it("#2714 stage1 cannot cross a later execution or unrelated namespace closing boundary",async()=>{
+ const {compiled,target}=await contiguousNamespaceFixture([
+  "  namespace Dest {","    namespace Last {","      point Seed=coordinate(x:X,y:2)","    }","    point Later=coordinate(x:X,y:3)","  }",
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }"
+ ]);
+ expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["Dest"]);
+ const lift=await contiguousNamespaceFixture(["  namespace Outer {","    namespace Inner {","      namespace Moved {","        point P=offset(from:Base,dx:2,dy:0)","      }","      point Later=coordinate(x:X,y:3)","    }","  }"]);
+ expect(queryMoveElementDestinations(lift.compiled,lift.target)).toEqual([]);
+});
