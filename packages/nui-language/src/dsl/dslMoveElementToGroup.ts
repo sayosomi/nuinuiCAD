@@ -1608,7 +1608,7 @@ const prepareMoveElement = (
   // authored-from lane is enabled only at a canonical static namespace boundary.
   const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
   const fromMove=authoredFromNamespaceMove(compiled,target,destinationId);
-  const segmentCandidate = (!adjacentFrom||fromMove) && permitSegmentCandidate && runtimeRefusal === "module-execution" &&
+  const segmentCandidate = (!adjacentFrom||fromMove) && permitSegmentCandidate && (runtimeRefusal === "module-execution" || fromMove && runtimeRefusal === null) &&
       target.module && destinationId !== null && target.runtimeElementIds && !target.subtreeStatementIndices
     ? proveStaticSiblingSegmentMovePreconditions(compiled, projected.candidate, {
         statementId: target.statementId, destinationId, moduleId: target.module.id, movedRuntimeIds: target.runtimeElementIds

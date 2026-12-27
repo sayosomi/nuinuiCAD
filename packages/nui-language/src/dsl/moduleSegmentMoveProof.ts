@@ -1,6 +1,6 @@
 import { authoredFromDrawable } from "./authoredFromMove";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
-import type { TypedDependencyEndpoint, TypedTransformationDependency } from "../scalars/typedDependencyGraph";
+import type { TypedDependencyEdge, TypedDependencyEndpoint, TypedTransformationDependency } from "../scalars/typedDependencyGraph";
 import type { ElementId } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { DslStatement } from "./dslTypes";
@@ -17,6 +17,10 @@ type TransformProofInput = Pick<CompiledDslDocument, "document" | "moduleMateria
 
 export type StaticSegmentMoveRefusal = "scope" | "graph" | "occurrence" | "execution-order" | "stage-producer" | "dependency";
 
+export type AuthoredFromStageReadChange = {
+  readerId: ElementId; ownerId: ElementId; pointKey: string;
+  beforeStage: readonly string[]; afterStage: readonly string[];
+};
 type SegmentMovePrecondition =
   | { kind: "rejected"; reason: StaticSegmentMoveRefusal }
   | {
@@ -30,6 +34,7 @@ type SegmentMovePrecondition =
         before: ReadonlyMap<string, string>;
         after: ReadonlyMap<string, string>;
       };
+      stageReadChanges?: readonly AuthoredFromStageReadChange[];
       orderCrossings: ReadonlyArray<{
         moved: ElementId;
         other: ElementId;
@@ -293,6 +298,57 @@ type StaticSegmentMoveInput = {
   movedRuntimeIds: readonly ElementId[];
 };
 
+/** The expressly admitted stage-changing lane is a static from(point)
+ * reading the same endpoint across one ordinary move of its provider.
+ * Compare exact compiler-owned input slots and the unique published move,
+ * not a stage name/computed position shortcut. Every other graph edge and
+ * recipe must remain identical under canonical authored stage identities. */
+const authoredFromStageReadChanges = (
+  before: CompiledDslDocument, after: CompiledDslDocument, moved: ReadonlySet<ElementId>
+) => {
+  const oldRecipes = before.runtimeTransformationRecipes ?? before.transformationRecipes ?? [];
+  const newRecipes = after.runtimeTransformationRecipes ?? after.transformationRecipes ?? [];
+  if ([...oldRecipes, ...newRecipes].some(recipe => recipe.targets.some(target => moved.has(target.ownerId)))) return null;
+  const input = (doc: CompiledDslDocument, readerId: ElementId) => {
+    const target = doc.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(readerId)?.get("source");
+    return target && "kind" in target && target.kind === "drawable" && target.geometryType === "point" &&
+      (target.pointKey === "start" || target.pointKey === "end") && target.stagePath?.length === 1 ? target : null;
+  };
+  const changes: AuthoredFromStageReadChange[] = [];
+  const oldEdges = new Set<TypedDependencyEdge>(), newEdges = new Set<TypedDependencyEdge>();
+  for (const readerId of moved) {
+    const a = input(before, readerId), b = input(after, readerId);
+    if (!a || !b || !a.stagePath || !b.stagePath || !a.pointKey ||
+        a.elementId !== b.elementId || a.pointKey !== b.pointKey || moved.has(a.elementId)) return null;
+    const ownerId = a.elementId;
+    const recipesFor = (recipes: readonly TransformationRecipe[]) => recipes.filter(recipe =>
+      recipe.targets.some(target => target.ownerId === ownerId));
+    const oldMoves = recipesFor(oldRecipes), newMoves = recipesFor(newRecipes);
+    if (oldMoves.length !== 1 || newMoves.length !== 1) return null;
+    const old = oldMoves[0]!, next = newMoves[0]!;
+    if (old.construction !== "move" || next.construction !== "move" || old.sourceStatementId !== next.sourceStatementId ||
+        old.targets.length !== 1 || next.targets.length !== 1 || old.targets[0]?.endpointKey || next.targets[0]?.endpointKey ||
+        old.stageName !== transformationPrefixName(old.sourceStatementIndex) ||
+        next.stageName !== transformationPrefixName(next.sourceStatementIndex)) return null;
+    const forward = a.stagePath[0] === "base" && b.stagePath[0] === next.stageName;
+    const backward = b.stagePath[0] === "base" && a.stagePath[0] === old.stageName;
+    if (!forward && !backward) return null;
+    const selectedEdge = (document: CompiledDslDocument, stage: readonly string[]) =>
+      document.typedDependencyGraph?.edges.filter(edge => edge.kind === "geometry" &&
+        edge.from.kind === "element" && edge.from.id === readerId && edge.to.kind === "geometry-stage" &&
+        edge.to.ownerId === ownerId && edge.to.occurrenceIndex === undefined && key(edge.to.stagePath) === key(stage) &&
+        edge.requiredness === "required" && !edge.reason && !edge.activation);
+    const ae = selectedEdge(before, a.stagePath), be = selectedEdge(after, b.stagePath);
+    if (ae?.length !== 1 || be?.length !== 1) return null;
+    oldEdges.add(ae[0]!); newEdges.add(be[0]!);
+    changes.push({ readerId, ownerId, pointKey: a.pointKey, beforeStage: a.stagePath, afterStage: b.stagePath });
+  }
+  if (!changes.length) return null;
+  const a = canonicalTransformationEvidence(before, false, edge => !oldEdges.has(edge));
+  const b = canonicalTransformationEvidence(after, false, edge => !newEdges.has(edge));
+  return a && b && key(a.edges) === key(b.edges) ? changes : null;
+};
+
 /**
  * Invoked only on the stock planner's provisional whole Source candidate.
  * Never substitutes for its lexical occurrence, diagnostics or output-owner
@@ -419,7 +475,10 @@ export const proveStaticSiblingSegmentMovePreconditions = (
     const newGraph = canonicalTransformationEvidence(after);
     if (!oldGraph || !newGraph || key(oldGraph.identities) !== key(newGraph.identities) ||
         key(oldGraph.plans) !== key(newGraph.plans)) return reject("stage-producer");
-    if (key(oldGraph.edges) !== key(newGraph.edges)) return reject("dependency");
+    const stageReadChanges = key(oldGraph.edges) !== key(newGraph.edges)
+      ? fromMove && priorStatement.category === "point" ? authoredFromStageReadChanges(before, after, moved) : null
+      : undefined;
+    if (stageReadChanges === null) return reject("dependency");
 
     const oldRank = new Map(oldElements.map((element, rank) => [element.id, rank]));
     const newRank = new Map(newElements.map((element, rank) => [element.id, rank]));
@@ -439,8 +498,12 @@ export const proveStaticSiblingSegmentMovePreconditions = (
         ? [{ moved: id, other: other.id, movedWasBefore: oldRank.get(id)! < oldRank.get(other.id)! }]
         : []
     ));
+    // The stage-changing lane does not also admit crossing unrelated
+    // drawable order. That wider combination needs its own contract.
+    if (stageReadChanges && orderCrossings.length) return reject("execution-order");
     return {
       kind: "requires-runtime-proof", moved: [...moved], orderCrossings, snapshots: { before, after },
+      ...(stageReadChanges ? { stageReadChanges } : {}),
       scope: { statementId: input.statementId, destinationId: input.destinationId, moduleId: input.moduleId },
       stageIdentity: { before: oldGraph.stageIdentity, after: newGraph.stageIdentity }
     };
