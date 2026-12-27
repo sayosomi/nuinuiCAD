@@ -613,3 +613,15 @@ it("#2714 stage3 following sibling start can prove identical executable order, u
  // destinations is deferred to its registered native coverage in stage 4.
  expect(queryMoveElementDestinations(compiled,target)).toEqual([]);
 });
+it("#2714 stage2 mutually forged local child ranges cannot split a multiline actual declaration",async()=>{
+ const {compiled,target}=await contiguousNamespaceFixture([
+  "  namespace Dest {","    point A=coordinate(","      x:X,","      y:1,","    )","    point B=coordinate(x:X,y:2)","  }",
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }"
+ ]);
+ const dest=compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name==="Dest")!.statementId;
+ const index=compiled.statements.findIndex(row=>row.name==="A"),child=compiled.statements[index]!,map=compiled.statementMap!;
+ expect(namespaceMoveInsertionBoundaries(compiled,target,dest)).toEqual([child.line-1,child.endLine,child.endLine+1]);
+ const falseEnd=child.line+1;
+ const forged={...compiled,statements:compiled.statements.map((row,i)=>i===index?{...row,endLine:falseEnd,documentRange:{...row.documentRange,endLine:falseEnd}}:row),statementMap:{...map,statements:map.statements.map((row,i)=>i===index?{...row,endLine:falseEnd}:row)}};
+ expect(namespaceMoveInsertionBoundaries(forged,target,dest)).toEqual([]);
+});
