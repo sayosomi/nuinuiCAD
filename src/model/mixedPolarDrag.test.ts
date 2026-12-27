@@ -39,6 +39,15 @@ describe("fixed-operand polar drag", () => {
     expect(projectMixedPolarDrag(zero,4,8)?.value).toBeCloseTo(8,12);
     expect(projectMixedPolarDrag(zero,0,-8)).toBeNull();
   });
+  it("does not turn a perpendicular cursor into a signed rounding residue",()=>{
+    const zero:MixedPolarDragConstraint={...angled,start:angled.origin,initialValue:0};
+    expect(projectMixedPolarDrag(zero,10,0)).toBeNull();
+    const negative:MixedPolarDragConstraint={...angled,start:{x:5,y:-7},initialValue:-10};
+    expect(projectMixedPolarDrag(negative,-10,10)).toBeNull();
+    // This is an actual tiny projection, not a transverse rounding error.
+    const tiny:MixedPolarDragConstraint={fixed:"angle",angleDeg:90,origin:{x:0,y:0},start:{x:0,y:0},initialValue:0};
+    expect(projectMixedPolarDrag(tiny,0,1e-14)?.value).toBeCloseTo(1e-14,18);
+  });
   it("uses the opposite authored angle for the negative fixed radius",()=>{
     const negative: MixedPolarDragConstraint={...radial,fixed:"distance",distance:-10,start:{x:-5,y:3}};
     const projected=projectMixedPolarDrag(negative,10,10);

@@ -30,6 +30,11 @@ export const projectMixedPolarDrag = (constraint: MixedPolarDragConstraint, dx: 
   if (constraint.fixed === "angle") {
     const angle = degreesToRadians(constraint.angleDeg);
     value = x * Math.cos(angle) + y * Math.sin(angle);
+    // A mathematically perpendicular cursor has no signed projection. The
+    // dot product can leave a rounding residual (cos(90°) is not exactly 0).
+    // Only reject the uncertainty of the arithmetic, scaled to this vector;
+    // no fixed physical-distance dead zone is imposed.
+    if (Math.abs(value) <= Math.hypot(x,y) * Number.EPSILON * 4) return null;
     // A signed ray has two possible half-lines. Preserve the original
     // distance sign, with zero-start using the forward evaluated direction.
     // A crossing or coincident projection is not a valid committed edit.
