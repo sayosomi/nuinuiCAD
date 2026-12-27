@@ -394,9 +394,11 @@ export const projectVscodeModuleDiagnostics = (
       if (diagnostic.code!=="unassigned-geometry-reference" || diagnostic.severity!=="error" ||
           diagnostic.statementIndex===undefined || diagnostic.exactSpanOnly!==true ||
           diagnostic.presentation?.key!=="diagnostic.unassigned-geometry-reference" || typeof label!=="string" ||
-          diagnostic.location && !sameDocumentSourceIdentity(diagnostic.location.source,sourceIdentity) ||
           span?.sourceRevision!==root.sourceRevision || span.segments.length!==1) continue;
-      const key=diagnosticKeyFor(diagnostic.statementIndex,label,span.segments[0]!);
+      const physical=span.segments[0]!;
+      if(diagnostic.location && (!sameDocumentSourceIdentity(diagnostic.location.source,sourceIdentity) ||
+          diagnostic.location.range.from!==physical.from || diagnostic.location.range.to!==physical.to)) continue;
+      const key=diagnosticKeyFor(diagnostic.statementIndex,label,physical);
       const same=core.get(key);if(same)same.push(diagnostic);else core.set(key,[diagnostic]);
     }
     for (const [index, slots] of targets ?? []) {

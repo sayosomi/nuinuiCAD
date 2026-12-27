@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFailed, onTestFinished, vi } from "vitest";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, createModuleRuntimeContext, sourceOwnerForRuntimeElementId, lexicalReferencePathToDeclaration, formatDslReferencePath, type CompiledDslDocument } from "@nuinuicad/nui-language";
-import { analyzeMultiDocumentModuleSemantics, type DependencySavedSourceSnapshot } from "@nuinuicad/nui-language/workspace";
+import { analyzeMultiDocumentModuleSemantics, sourceIdentityOf, type DependencySavedSourceSnapshot } from "@nuinuicad/nui-language/workspace";
 import { useVSCodeReferencePickSession } from "../../src/vscode/useVSCodeReferencePickSession";
 import type { ExtensionToVscodeMessage, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
@@ -7993,6 +7993,9 @@ it("#2698 common marker receipt rejects stale, mismatched and duplicate proofs p
     const wrong=compiled.diagnostics.map(d=>d.physicalSpan?.segments[0]?.from===first!.range.from?
       {...d,presentation:{key:"diagnostic.unassigned-geometry-reference",parameters:{parameter:"wrong"}}}:d);
     expect(severity({...compiled,diagnostics:wrong})).toEqual([[first!.range.from,"error"],[second!.range.from,"warning"]]);
+    const conflictingLocation=compiled.diagnostics.map(d=>d.physicalSpan?.segments[0]?.from===first!.range.from?
+      {...d,location:{source:sourceIdentityOf(graph.rootSource),range:{from:first!.range.from+1,to:first!.range.to}}}:d);
+    expect(severity({...compiled,diagnostics:conflictingLocation})).toEqual([[first!.range.from+1,"error"],[second!.range.from,"warning"]]);
     expect(doc.getText()).toBe(src);
   });
 });
