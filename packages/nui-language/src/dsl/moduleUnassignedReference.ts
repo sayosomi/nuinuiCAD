@@ -64,6 +64,21 @@ export type GraphUnassignedReferenceTarget = {
   moduleBezierAngle?: ModuleBezierAngleProof;
 };
 
+/** Only the exact compiler census may admit a multi-slot Example Extract. */
+export const isExactExtractDraftRoster = (
+  authored: ParseDslResult, index: number, slots: readonly GraphUnassignedReferenceTarget[]
+): boolean => {
+  const exact = extractUnassignedSlotsFor(authored, index);
+  return exact.length > 0 && exact.length === slots.length && exact.every((leaf, ordinal) => {
+    const slot = slots[ordinal];
+    return slot?.label === leaf.label && slot.geometryInterface === leaf.geometryInterface &&
+      slot.role === leaf.role && slot.range.from === leaf.range.from && slot.range.to === leaf.range.to &&
+      slot.structuredSlot?.index === leaf.structuredSlot?.index &&
+      slot.structuredSlot?.field === leaf.structuredSlot?.field &&
+      slot.structuredSlot?.name === leaf.structuredSlot?.name;
+  });
+};
+
 /**
  * The original graph may have incomplete-value diagnostics. Its current,
  * document-qualified callee and checked signature still own the authored slot;
@@ -650,7 +665,11 @@ const resolveLegacyGraphUnassignedReferences = (
     !slot.phase&&!slot.parameterMeasurement&&(slot.structuredSlot?.field===undefined||slot.structuredSlot.field==="point")&&
     statement.attrs.some(attr=>attr.key===slot.label&&(slot.structuredSlot?attr.structuredReferenceMarkers?.some(marker=>
       marker.index===slot.structuredSlot?.index&&marker.field===slot.structuredSlot?.field):attr.unassignedReference||isOrdinaryBlankReferenceArgument(statement,attr.key))));
-  if (!exampleId || !root || (!constructionSlots&&slots.length !== 1) || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
+  // These are compiler-owned generated leaves, not arbitrary Example
+  // marker syntax. The same fixed-operand and lexical scope proof below
+  // applies even when another Module definition is present in the file.
+  const extractSlots = isExactExtractDraftRoster(authored, index, slots);
+  if (!exampleId || !root || (!constructionSlots && !extractSlots && slots.length !== 1) || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
   const exampleOnly = !root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId);
   const coordinateReceiver = slots[0]?.structuredSlot?.field === "coordinateReceiver";
   const coordinateAngle = slots[0]?.structuredSlot?.field === "coordinateAngle";
@@ -668,12 +687,12 @@ const resolveLegacyGraphUnassignedReferences = (
           statement.enclosing?.statementIndex !== owner.exampleIndex || statement.enclosing.branch !== "then" ||
           slot.label === slot.coordinateReceiverProperty))) return [];
   }
-  if (exampleOnly || coordinateReceiver || coordinateAngle || coordinateDistance) {
+  if (exampleOnly || extractSlots || coordinateReceiver || coordinateAngle || coordinateDistance) {
     // Static Example uses the same compiler-recognized construction leaves.
     // The generated-head and numeric projections keep their specialized
     // proof until their runtime owner is migrated.
     const slot = slots[0]!;
-    const supported = constructionSlots || statement.kind === "extract" && statement.declaration === "transformCopy" &&
+    const supported = constructionSlots || extractSlots || statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
     if ((!supported && !coordinateReceiver && !coordinateAngle && !coordinateDistance) || root.statements[index] !== statement) return [];
     let parent=statement.enclosing;
@@ -702,7 +721,7 @@ const resolveLegacyGraphUnassignedReferences = (
       segment.from >= slot.range.from && segment.to <= slot.range.to));
   })) return [];
   return slots.map(slot => ({ ...slot, authoredExampleStatementId: exampleId,
-    ...(exampleOnly || coordinateReceiver || coordinateAngle || coordinateDistance ? { ordinaryExampleCandidatesOnly: true as const } : {}),
+    ...(exampleOnly || extractSlots || coordinateReceiver || coordinateAngle || coordinateDistance ? { ordinaryExampleCandidatesOnly: true as const } : {}),
     ...(coordinateAngleFixedPointId ? { coordinateAngleFixedPointId } : {}),
     ...(coordinateDistanceFixedPointId ? { coordinateDistanceFixedPointId } : {}) }));
 };

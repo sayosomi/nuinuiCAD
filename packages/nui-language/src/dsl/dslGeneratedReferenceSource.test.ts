@@ -91,12 +91,12 @@ describe("canonical generated head leaf and member ownership",()=>{
     expect(queryDslReferencePickTarget({source,position:empty.range.from,semantic:{compiled,sourceRevision:17}})).toMatchObject({range:empty.range,expectedGeometryInterface:"point"});
     expect(generatedMarkerSetMatches(slots,[])).toBe(true);
   });
-  it("keeps duplicate and Example Extract marker admission rejected",()=>{
+  it("rejects duplicate members and admits the exact static Example Extract leaf",()=>{
     const duplicate=compile("transformCopy Copy(startPoint:A,parts:[Same:<?>, Same:Rail])");
     expect(transformCopyUnassignedSlotsFor(duplicate.parsed,duplicate.index)).toEqual([]);
     expect(generatedMemberCensus(duplicate.parsed.statements,duplicate.ids,duplicate.index)).toBeNull();
     const example=compile("example {\nextract Split(source:Rail,parts:[Left:<?>..end])\n}");
     expect(example.slots.some(slot=>slot.state==="hole")).toBe(true);
-    expect(extractUnassignedSlotsFor(example.parsed,example.index)).toEqual([]);
+    expect(extractUnassignedSlotsFor(example.parsed,example.index).map(slot=>slot.structuredSlot)).toEqual([{index:0,field:"left",name:"Left"}]);
   });
 });

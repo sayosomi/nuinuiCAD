@@ -38,7 +38,7 @@ const compile=async(text:string,revision=21,ids?:ReadonlyMap<number,string>)=>{
 };
 it("#3247 retains a complete canonical residual roster through the private authored/execution boundary",async()=>{
   const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
-  let accepted=0,rejected=0;
+  let accepted=0;
   try{
     for(const mode of modes)for(const after of [false,true])for(const [ordinal,hole] of residuals.entries()){
       const label=JSON.stringify({mode,after,ordinal}),source=fixture(mode,hole,after),offset=source.indexOf("Cut40..,")+"Cut40..".length;
@@ -49,11 +49,7 @@ it("#3247 retains a complete canonical residual roster through the private autho
       const candidateGraph=recovery.candidateGraph;
       const auth=await compile(candidateGraph.rootSource.normalizedSource,22,candidateGraph.nodes.get(rootId)!.artifact.statementIdByStatementIndex);
       const authored=auth.compiled,execution=authored.unassignedReferenceDraft?.compiled;
-      if(mode==="example"&&ordinal===3){
-        // Existing canonical draft admission does not support this residual
-        // independently of the temporary right boundary. #3253.
-        expect(execution?.document,label).toBeFalsy();rejected++;continue;
-      }
+
       if(!execution||!isLastGoodDslDocument(execution))throw Error("Missing canonical retained execution "+label);
       const graphEvidence={originalGraph:graph,candidateGraph:auth.graph,authoredCandidate:authored};
       const remapped=proveTemporarilyCompletedExtract({target:recovery.target,currentCompiled:recovery.compiled,
@@ -94,7 +90,7 @@ it("#3247 retains a complete canonical residual roster through the private autho
       }
       accepted++;
     }
-    expect([accepted,rejected]).toEqual([54,2]);
+    expect(accepted).toBe(56);
   }finally{rust.dispose();}
 },30000);
 
