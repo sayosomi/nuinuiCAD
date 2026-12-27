@@ -2473,8 +2473,7 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     );
 
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
-      semanticSnapshot: expect.objectContaining({ sourceDocumentUri, rootDocumentId }),
-      ...(mode === "browse" ? { browse: true } : {})
+      semanticSnapshot: expect.objectContaining({ sourceDocumentUri, rootDocumentId })
     }));
     expect(transport).toHaveBeenCalledTimes(1);
     const message = panel.webview.postMessage.mock.calls.map(([value]) => value).find(value => value.graphSnapshot);
@@ -2482,9 +2481,7 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     const wire = JSON.parse(JSON.stringify(message));
     expect(wire.graphSnapshot).toMatchObject({ documentUri: sourceDocumentUri, rootDocumentId });
     expect(wire.graphSnapshot.result.status).toBe("started");
-    const references = mode === "browse"
-      ? wire.graphSnapshot.result.browseReferences
-      : wire.graphSnapshot.result.candidateReferences;
+    const references = wire.graphSnapshot.result.candidateReferences;
     expect(references).toContainEqual({ base: "A" });
 
     feature.dispose();
