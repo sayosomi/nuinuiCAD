@@ -171,9 +171,10 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         );
       };
       let liftRefusal: { parent: string; reason: MoveElementRefusal; detail?: MoveElementRefusalDetail } | undefined;
+      let namespaceRefusal:{reason:MoveElementRefusal;detail?:MoveElementRefusalDetail}|undefined;
       const choices = queryMoveElementDestinations(compiled, target, (parent, reason, detail) => {
         liftRefusal = { parent, reason, detail };
-      }).map(destination => ({
+      },(reason,detail)=>{namespaceRefusal??={reason,detail};}).map(destination => ({
         destination,
         label: destination.path.length ? destination.path.join(" › ")
           : destination.afterParent ? (ja ? `Module本体（「${destination.afterParent}」の直後）` : `Module body (after “${destination.afterParent}”)`)
@@ -182,9 +183,10 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       }));
       if (!choices.length) {
         if (liftRefusal) return warnRefusal(liftRefusal.reason, liftRefusal.detail, liftRefusal.parent);
+        if(namespaceRefusal)return warnRefusal(namespaceRefusal.reason,namespaceRefusal.detail);
         if (target.subtreeStatementIndices) {
-          warn("There is no eligible preceding sibling namespace or verified Module body position after the parent. Nothing was moved.",
-            "直前の兄弟グループか、親の直後のModule本体に、安全な移動先を確認できませんでした。変更はありません。");
+          warn("No namespace destination preserves the execution order and reference meaning. Nothing was moved.",
+            "実行順と参照先を維持できる名前空間の移動先がありません。変更はありません。");
         } else {
           warn("There is no other namespace in this file.", "このファイルに別の移動先名前空間はありません。");
         }
