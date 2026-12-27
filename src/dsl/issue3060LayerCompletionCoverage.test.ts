@@ -51,3 +51,16 @@ it.each(["extract E(source:L,parts:[P in |","transformCopy C(startPoint:Base,par
  expect(result?.candidates.some(row=>row.kind==="layer"&&row.label==="Seam")).toBe(true);
  expect(result?.replacementRange).toEqual({from:position,to:position});
 });
+
+it.each([
+ "point P in Seam\n |\n=coordinate(x:1,y:2)",
+ "point P in\n |\n Seam=coordinate(x:1,y:2)",
+ "extract E(source:L,parts:[P in Seam\n |\n:start..end])",
+ "transformCopy C(startPoint:Base,parts:[P in\n |\n Seam:L])",
+ "print P(layout:Layout,layers:[Seam\n |\n],paper:a4,overlap:10)",
+ "svg S(layout:Layout,layers:[Guide,\n |\n Seam],margin:0)",
+ "module M() {\n layer Local\n export { const P:point in Local\n |\n=coordinate(x:1,y:2) }\n}"
+])("#3060 physical gap next to an occupied Layer slot never duplicates the token: %s",fixture=>{
+ const marked=root+"\n"+fixture,raw=marked.replace("|",""),position=marked.indexOf("|"),current=state(raw);
+ expect(queryDslCompletion({...current,position,stagedAuthoredReferenceRoles:true})?.candidates.filter(row=>row.kind==="layer")??[]).toEqual([]);
+});
