@@ -28,7 +28,7 @@ import {
   diagnosticForExportNamespace,
   geometryCarrySourceForTarget,
   geometryKindOfCategory,
-  lowerReference,
+  lowerReference, lowerAliasWithPointKey, lowerAliasWithStagePath,
   moduleCarryBindingIdFor,
   pathKey,
   propertyForAlias,
@@ -831,6 +831,50 @@ export const buildModuleGeometryRuntime = ({
               ...(target.identity ? { identity: target.identity } : {})
             }
         : { ...target, kind: "deferredModuleExport", expectedGeometryKind: "line" };
+    if (target.kind === "deferredModuleExportProperty" && baseTarget.kind === "deferredModuleExport") {
+      // The executable alias may point back into the caller. A property read
+      // must retain the exact public instance occurrence as well as the
+      // backing value/stage; it is not an ownership claim on that drawable.
+      const exactInstance = target.instanceIdentity ? moduleRuntimeContext?.instanceFor(target.instanceIdentity) : undefined;
+      if (moduleRuntimeContext && target.instanceIdentity && !exactInstance) return undefined;
+      const path = exactInstance && moduleRuntimeContext
+        ? moduleRuntimeContext.runtimePathForInstance(instancePath, exactInstance) : undefined;
+      const binding = boundModuleGeometryExport(baseTarget, instancePath, contextsByPath, exportsByPath, path);
+      if (!binding) return undefined;
+      const exported = binding.exported;
+      if (target.exportedIdentity && (exported.exportedIdentity?.documentId !== target.exportedIdentity.documentId ||
+          exported.exportedIdentity?.localIdentity !== target.exportedIdentity.localIdentity)) return undefined;
+      // A value forwarding a caller parameter lacks an owned drawable
+      // prerequisite. Keep the authored value receipt for this route only.
+      // Generated and owned drawable exports already have their distinct
+      // ordered prerequisite carriers, including future-iteration checks.
+      let forwarded = exported.backingTarget;
+      const chain = new Set<string>();
+      while (forwarded?.kind==="geometryValue" && forwarded.backingTarget) {
+        if (chain.has(forwarded.statementId)) return undefined;
+        chain.add(forwarded.statementId);
+        forwarded = forwarded.backingTarget;
+      }
+      if (exported.backingTarget?.kind === "geometryValue" && forwarded?.kind === "parameter") {
+        const retention = preserve ?? { state: { encountered: false, invalid: false }, seen: new Set<string>() };
+        const alias = sourceAliasForTarget(baseTarget, instancePath, contextsByPath, moduleMaterialization,
+          exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, retention);
+        return alias && !retention.state.invalid ? propertyForAlias(alias, target.property, elementsById) : undefined;
+      }
+      // A direct required geometry-input export already has an authored
+      // operand slot. Preserve that read-only value occurrence, not a fake
+      // module-owned drawable nor a globally remapped export alias.
+      const context = contextsByPath.get(pathKey(binding.instancePath));
+      const slot = exported.sourceSlot;
+      if (exported.backingTarget?.kind === "parameter" && context && slot &&
+          directGeometryParameterForExport(context.definition, slot)) {
+        const value: GeometryAlias = { kind: "value",
+          occurrence: { sourceStatementId: exported.exportedStatementId, instancePath: [...binding.instancePath] },
+          geometryType: exported.interfaceType === "point" ? "point" : "line", interfaceType: exported.interfaceType };
+        const alias = lowerAliasWithPointKey(lowerAliasWithStagePath(value, target.stagePath), target.pointKey);
+        return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
+      }
+    }
     const alias = sourceAliasForTarget(baseTarget, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup, preserve);
     return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
   };

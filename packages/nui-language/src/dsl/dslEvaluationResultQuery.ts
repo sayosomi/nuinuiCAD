@@ -2,7 +2,7 @@ import { scalarPublicSlotBackingMatches } from "./moduleDirectParameterExport";
 import { currentSourceValueOwnerAtIndex } from "./dslSourceValueArgumentAuthority";
 import { runtimeElementPublicationContract, type RuntimeDrawablePublicationKind } from "../model/runtimeElementPublication";
 import type { DslStatement } from "./dslTypes";
-import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
+import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphPublicLengthRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
 import { legacyConsumedAddress } from "./dslSelectedLegacyNumericProvenance";
 import { selectGeneratedLegacyCoordinateTargetAtCaret, type SelectedGeneratedLegacyCoordinateTarget } from "./dslSelectedLegacyNumericProvenance";
 import { isNumericArithmeticOperator } from "../geometry/numericExpressionParser";
@@ -130,6 +130,7 @@ export type DslEvaluationResultTarget = {
   owner: BindingProof;
   /** Compiler-proven Graph selection; not a runtime selector or publication. */
   graphLineRead?: NonNullable<ReturnType<typeof proveGraphLineRead>>;
+  graphPublicLengthRead?: NonNullable<ReturnType<typeof proveGraphPublicLengthRead>>;
   graphMappedRead?: NonNullable<ReturnType<typeof proveGraphRootMappedPointRead>>;
   graphGeneratedRead?: NonNullable<ReturnType<typeof proveGraphRootGeneratedLineRead>>;
   reference?: BindingProof;
@@ -2951,7 +2952,7 @@ const selectDefinitionInstance = (
 
 /** One direct Example execution, using the existing graph identities and
  * ordinary runtime publications. No inspection evaluation is requested. */
-export type DslGraphExampleEvaluationTarget = { instanceId: string } & (
+export type DslGraphRuntimePublicationTarget = { instanceId: string } & (
   | { kind: "scalar"; target: DslEvaluationResultTarget }
   | { kind: "bezierAngle"; elementId: string; expression: string }
   | { kind: "point"; target: DslDirectConstructionEvaluationResultTarget }
@@ -2960,7 +2961,7 @@ export type DslGraphExampleEvaluationTarget = { instanceId: string } & (
 
 export const queryDslGraphExampleEvaluationResult = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
-): DslGraphExampleEvaluationTarget | null => {
+): DslGraphRuntimePublicationTarget | null => {
   const runtime = compiled.moduleRuntimeContext;
   const root = runtime?.documentFor(runtime.rootDocumentId);
   const site = locateCaret(compiled, caret);
@@ -2994,7 +2995,7 @@ export const queryDslGraphExampleEvaluationResult = (
     const segment = physical?.segments.length === 1 ? physical.segments[0] : undefined;
     return segment && classifyDslCaretHit(segment, offset, map.source.length) !== "none" ? segment : undefined;
   };
-  const scalar = (scalarId: string, span: DslSpan): DslGraphExampleEvaluationTarget | null => {
+  const scalar = (scalarId: string, span: DslSpan): DslGraphRuntimePublicationTarget | null => {
     const authored = definition.localScalars.find(value => value.statementId === scalarId);
     const ast = authored?.initializer?.ast;
     const hit = token(span);
@@ -3979,6 +3980,30 @@ const plainDeclarationForEvaluation = (compiled: CompiledDslDocument, index: num
       version.initialState.kind === "poisoned" || !version.initializer) return null;
   const proof = { bindingId, statementId, versionId: version.id, type };
   return { statement, nameSpan: statement.nameSpan, proof, version };
+};
+
+/** The public length now uses the same read-only native publication path
+ * as the unique Example inspection. Existing drawable/builtin inspection
+ * keeps its scoped selector; the value-read does not invent another one. */
+export const queryDslGraphPublicValueEvaluationResult=(
+  compiled:CompiledDslDocument,caret:{line:number;character:number}
+):DslGraphRuntimePublicationTarget|null=>{
+  const site=locateCaret(compiled,caret);
+  if(!site||site.end-site.start!==1)return null;
+  const owner=plainDeclarationForEvaluation(compiled,site.start);
+  const node=owner?.version.initializer;
+  if(!owner||node?.kind!=="geometryProperty")return null;
+  const proof=proveGraphPublicLengthRead(compiled,owner.proof.statementId,node);
+  if(!proof)return null;
+  const span=classifyDslCaretHit(caretSpan(owner.nameSpan),site.local,site.logical.logicalText.length)!=="none"
+    ?owner.nameSpan:node.propertySpan;
+  const physical=physicalSpanForLogicalRange(site.map,site.logical,span);
+  const token=physical?.segments.length===1?physical.segments[0]:undefined;
+  if(!token||classifyDslCaretHit(token,site.offset,site.map.source.length)==="none")return null;
+  return {kind:"scalar",instanceId:proof.callerInstanceId,target:{owner:owner.proof,token,
+    expression:site.logical.logicalText.slice(span.start,span.end),graphPublicLengthRead:proof,
+    selectedModuleInstanceIds:[proof.callerInstanceId],requiresExecutionOrdering:compiled.bindingVersions?.requiresExecutionOrdering===true,
+    requiresPublicBinding:true}};
 };
 
 export const queryDslEvaluationResult = (
@@ -5205,6 +5230,16 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
     if (!published || selected?.kind !== published.kind || !Object.is(selected.value, published.value)) return null;
   }
   if (!owner) return null;
+  if(target.graphPublicLengthRead){
+    const proof=target.graphPublicLengthRead;
+    if(target.selector||target.owner.bindingId!==proof.bindingId||target.owner.statementId!==proof.statementId||
+        !sameRuntimePath(target.selectedModuleInstanceIds,[proof.callerInstanceId])||owner.kind!=="number")return null;
+    const key=geometryValueOccurrenceKey(proof.occurrence);
+    const row=result.computedGeometryValues?.get(key);
+    if(!row||geometryValueOccurrenceKey(row.occurrence)!==key||!("length" in row.value)||
+        !Object.is(row.value.length,owner.value))return null;
+    return owner;
+  }
   if (target.graphGeneratedRead) {
     const read = target.graphGeneratedRead;
     const capture = result.inspectionResult;

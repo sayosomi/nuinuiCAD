@@ -1,6 +1,6 @@
 import { buildRecordImport } from "./issue1439Support";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, emptyDocument, moduleScalarBindingIdFor, planDslRenameEditsResult, queryDslCompletion, queryDslReferencePickTarget, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, emptyDocument, moduleScalarBindingIdFor, planDslRenameEditsResult, queryDslCompletion, queryDslReferencePickTarget, queryDslEvaluationResult, queryDslGraphPublicValueEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { compileCanonicalText, compileFormalOutputFor, isLastGoodDslDocument, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex, createMultiDocumentModuleRenameDocumentProof, documentIdFromHost, planMultiDocumentRename,
   projectMultiDocumentModuleSemanticDocumentView, queryMultiDocumentDefinition, queryMultiDocumentReferences,
@@ -77,13 +77,36 @@ it("#2160 scoped TS and real Rust observation joins the selected graph declarati
       if (!target?.selector || !target.graphLineRead) throw new Error("Missing canonical Graph proof");
       return { target, selector: target.selector, proof: target.graphLineRead };
     };
-    const hidden = select(10, "length");
-    const disabled = select(11, "length");
-    expect(hidden.proof.elementId).toBe(disabled.proof.elementId);
+    // Forwarded aliases now own distinct public value occurrences rather
+    // than borrowing the same backing drawable as the inspection authority.
+    // Ordinary native evaluation contains both exact scalar and value rows.
+    const publicRead=(line:number)=>{
+      const caret={line,character:source.split("\n")[line]!.indexOf("length")+1};
+      const value=queryDslGraphPublicValueEvaluationResult(compiled,caret);
+      if(value?.kind!=="scalar"||!value.target.graphPublicLengthRead)throw Error("Missing exact public value proof");
+      expect(value.target.selector).toBeUndefined();
+      return value.target;
+    };
+    const first=publicRead(10),second=publicRead(11);
+    expect(first.graphPublicLengthRead?.occurrence.sourceStatementId).toBe(second.graphPublicLengthRead?.occurrence.sourceStatementId);
+    expect(first.graphPublicLengthRead?.callerInstanceId).not.toBe(second.graphPublicLengthRead?.callerInstanceId);
+    for(const payload of [baseline,rustBaseline]){
+      const evalResult=evaluationPayloadToResult(payload);
+      expect(readDslEvaluationResult(first,evalResult)).toEqual({kind:"number",value:15});
+      expect(readDslEvaluationResult(second,evalResult)).toEqual({kind:"number",value:15});
+      expect(readDslEvaluationResult({...first,graphPublicLengthRead:second.graphPublicLengthRead,
+        selectedModuleInstanceIds:second.selectedModuleInstanceIds},evalResult)).toBeNull();
+      expect(readDslEvaluationResult({...first,selectedModuleInstanceIds:second.selectedModuleInstanceIds},evalResult)).toBeNull();
+    }
+    const cutoffPublic=elements.findIndex(element=>element.id===second.graphPublicLengthRead!.callerInstanceId);
+    expect(cutoffPublic).toBeGreaterThan(0);
+    for(const payload of [evaluateElementsReferencePayload(elements,{...options,evaluationLimitIndex:cutoffPublic}),
+      await rust.evaluateInput(buildRustEvaluationInput(elements,{...options,evaluationLimitIndex:cutoffPublic}))])
+      expect(readDslEvaluationResult(second,evaluationPayloadToResult(payload))).toBeNull();
+    const hidden=select(7,"length"),disabled=select(8,"length");
     expect(hidden.proof.callerInstanceId).not.toBe(disabled.proof.callerInstanceId);
     for (const [selected, expected] of [
-      [select(7, "length"), 5], [select(8, "length"), 13], [select(9, "distance"), 13],
-      [hidden, 15], [disabled, 15]
+      [hidden, 5], [disabled, 13], [select(9, "distance"), 13]
     ] as const) {
       const { inspectionResult, ...normal } = evaluateElementsReferencePayload(elements, {
         ...options, inspectionSelector: selected.selector, graphLineInspection: selected.proof

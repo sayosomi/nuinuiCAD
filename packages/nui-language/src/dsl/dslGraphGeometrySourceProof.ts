@@ -1,3 +1,4 @@
+import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import { moduleCollectionValueIdFor, moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
@@ -36,6 +37,23 @@ const graphReadAuthority = (compiled: CompiledDslDocument) => {
   return { runtime, semantic, materialization, root, map };
 };
 
+/** Exact authored root line backing shared by ordinary and forwarded reads. */
+const proveRootLineBacking = (compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphReadAuthority>>,elementId:string) => {
+  const {runtime,materialization,root,map}=authority;
+  if(materialization.originByRuntimeElementId.has(elementId)||materialization.runtimeIdentityByElementId.has(elementId))return null;
+  const info=map.byElementId.get(elementId);
+  if(!info||info.kind!=="element"||info.enclosing!==null||info.sourceRevision!==root.sourceRevision||
+      map.statements[info.statementIndex]!==info||map.elementIdByStatementIndex.get(info.statementIndex)!==elementId||
+      materialization.elementIdBySourceStatementIndex.get(info.statementIndex)!==elementId)return null;
+  const sourceId=map.statementIdByStatementIndex?.get(info.statementIndex);
+  const rootArtifact=runtime.graph.nodes.get(root.documentId)?.artifact;
+  const element=compiled.sourceElementsByStatementIndex.get(info.statementIndex);
+  if(!sourceId||rootArtifact?.statementIdByStatementIndex.get(info.statementIndex)!==sourceId||
+      map.statementIndexByStatementId?.get(sourceId)!==info.statementIndex||
+      compiled.statements[info.statementIndex]?.kind!=="element"||element?.type!=="line"||element.id!==elementId)return null;
+  return {documentId:root.documentId,localIdentity:sourceId};
+};
+
 const makeReceipt = (
   materialization: NonNullable<CompiledDslDocument["moduleMaterialization"]>,
   node: TypedScalarExpression, selection: Selection,
@@ -57,6 +75,77 @@ const plainLength = (node: TypedScalarExpression): node is Extract<TypedScalarEx
   !node.collectionValueId && !node.geometryCollectionPropertyArgument && !node.geometryValueOccurrence &&
   !node.geometryValueBinderId && !node.geometryCarryBindingId && !node.forGroupOccurrenceTemplateElementId;
 
+/** A forwarded public length is a read of an authored value occurrence,
+ * not merely a read of the caller's backing line. The ordinary native wire
+ * carries both the selected instance and that value, so a second scoped
+ * inspection evaluator/selector is not required. */
+export const proveGraphPublicLengthRead = (
+  compiled:CompiledDslDocument,statementId:string,node:TypedScalarExpression
+)=>{
+  const authority=graphReadAuthority(compiled);
+  if(!authority||node.kind!=="geometryProperty"||node.property!=="length"||
+      node.type?.kind!=="number"||!node.geometryValueOccurrence||!finalStage(node.stagePath)||
+      node.geometryValueOccurrence.mappedMemberIndex!==undefined||node.geometryValueOccurrence.runtimeGeneration!==undefined||
+      node.collectionValueId||node.geometryCollectionPropertyArgument||node.geometryValueBinderId||
+      node.geometryCarryBindingId||node.forGroupOccurrenceTemplateElementId)return null;
+  const {semantic,map}=authority;
+  const index=map.statementIndexByStatementId?.get(statementId);
+  const statement=index===undefined?undefined:compiled.statements[index];
+  const version=compiled.bindingVersions?.versionsById.get(statementId);
+  const site=semantic.rootScalarExpressionsByStatementId.get(statementId)?.expression;
+  if(statement?.kind!=="typedDeclaration"||statement.bindingKind!=="const"||statement.valueType?.kind!=="number"||
+      index===undefined||map.statementIdByStatementIndex?.get(index)!==statementId||!site||
+      version?.kind!=="declare"||version.id!==statementId||version.initialState.kind==="poisoned"||
+      version.bindingId!==bindingIdForStableStatementId(statementId)||version.control.kind!=="linear"||
+      version.control.ownerChain.length||version.initializer!==node||!sameSpan(site.ast.span,node.span))return null;
+  const property=site.geometryProperties.length===1?site.geometryProperties[0]:undefined;
+  const source=property?.target;
+  if(!property?.authoredModuleMember||property.resolution!=="deferred"||source?.kind!=="deferredModuleExportProperty"||
+      source.property!==node.property||property.property!==node.property||property.geometryName!==node.elementName||
+      !sameSpan(property.span,node.span)||!sameSpan(property.elementNameSpan,node.elementNameSpan)||
+      !sameSpan(property.propertySpan,node.propertySpan)||!sameSpan(source.referenceSpan,node.span)||
+      source.pointKey||!finalStage(source.stagePath))return null;
+  const instance=semantic.instancesByStatementId.get(source.instanceStatementId);
+  const caller=proveModuleInstance(compiled,instance);
+  if(!caller||caller.path.length!==1||instance?.statementIndex!==source.instanceStatementIndex||
+      !sameIdentity(source.instanceIdentity,instance.identity))return null;
+  const binding=compiled.moduleGeometryRuntime?.resolvePublishedGeometryInput?.(source,[]);
+  const occurrence=node.geometryValueOccurrence;
+  if(!binding||!sameRuntimePath(binding.instancePath,caller.path)||!sameRuntimePath(occurrence.instancePath,caller.path)||
+      occurrence.sourceStatementId!==binding.exported.exportedStatementId||
+      !sameIdentity(binding.exported.exportedIdentity,source.exportedIdentity)||
+      !sameIdentity(binding.exported.ownerModuleDefinitionIdentity,caller.definition.identity))return null;
+  const entries=compiled.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===geometryValueOccurrenceKey(occurrence));
+  if(entries?.length!==1||entries[0]?.construction.kind!=="reference"||
+      entries[0].declaredInterfaceType==="point"||entries[0].sourceStatementId!==binding.exported.exportedStatementId)return null;
+  // For a drawable backing, the public occurrence and its reference
+  // program must still prove the same exact runtime owner. Follow only the
+  // authored reference chain (never substitute a value based on length).
+  if(binding.input.kind==="drawable"){
+    if(binding.input.pointKey||!finalStage(binding.input.stagePath))return null;
+    const programs=new Map<string,typeof entries>();
+    for(const entry of compiled.geometryValueProgram??[]){
+      const key=geometryValueOccurrenceKey(entry.occurrence),list=programs.get(key)??[];
+      list.push(entry);programs.set(key,list);
+    }
+    let read=entries[0].construction.target;
+    const visited=new Set<string>([geometryValueOccurrenceKey(occurrence)]);
+    while(read.kind==="geometryValue"){
+      if(read.pointKey||!finalStage(read.stagePath)||visited.size>=256)return null;
+      const key=geometryValueOccurrenceKey(read.occurrence),next=programs.get(key);
+      if(visited.has(key)||next?.length!==1||next[0]?.construction.kind!=="reference")return null;
+      visited.add(key);read=next[0].construction.target;
+    }
+    if((read.kind!==undefined&&read.kind!=="drawable")||read.statementId!==binding.input.elementId||
+       read.geometryType!==binding.input.geometryType||read.pointKey||!finalStage(read.stagePath))return null;
+    const materialization=compiled.moduleMaterialization;
+    const origin=materialization?.originByRuntimeElementId.get(binding.input.elementId);
+    if(!origin&&!proveRootLineBacking(compiled,authority,binding.input.elementId))return null;
+  }
+  return Object.freeze({occurrence:Object.freeze({...occurrence,instancePath:Object.freeze([...occurrence.instancePath])}),
+    callerInstanceId:caller.id,bindingId:version.bindingId,statementId:version.id});
+};
+
 /** A host-side proof for an existing canonical node, not a selector or evaluation receipt.
  * The caller must still validate the exact current Graph and observed terminal outcome.
  */
@@ -68,7 +157,7 @@ export const proveGraphLineRead = (
 ) => {
   const authority = graphReadAuthority(compiled);
   if (!authority) return null;
-  const { runtime, semantic, materialization, root, map } = authority;
+  const { runtime, semantic, materialization, map } = authority;
   const index = map.statementIndexByStatementId?.get(statementId);
   const statement = index === undefined ? undefined : compiled.statements[index];
   const version = compiled.bindingVersions?.versionsById.get(statementId);
@@ -168,17 +257,8 @@ export const proveGraphLineRead = (
   // A forwarded parameter can point back into the root. Its geometry does not
   // inherit the caller's identity, enabled state, or terminal outcome.
   if (!origin && !backingIdentity && entry.exported.backingTarget) {
-    const info = map.byElementId.get(elementId);
-    if (!info || info.kind !== "element" || info.enclosing !== null || info.sourceRevision !== root.sourceRevision ||
-        map.statements[info.statementIndex] !== info || map.elementIdByStatementIndex.get(info.statementIndex) !== elementId ||
-        materialization.elementIdBySourceStatementIndex.get(info.statementIndex) !== elementId) return null;
-    const sourceId = map.statementIdByStatementIndex?.get(info.statementIndex);
-    const rootArtifact = runtime.graph.nodes.get(root.documentId)?.artifact;
-    const element = compiled.sourceElementsByStatementIndex.get(info.statementIndex);
-    if (!sourceId || rootArtifact?.statementIdByStatementIndex.get(info.statementIndex) !== sourceId ||
-        map.statementIndexByStatementId?.get(sourceId) !== info.statementIndex ||
-        compiled.statements[info.statementIndex]?.kind !== "element" || element?.type !== "line" || element.id !== elementId) return null;
-    return receipt({ documentId: root.documentId, localIdentity: sourceId }, [caller.id], "root");
+    const backingSource=proveRootLineBacking(compiled,authority,elementId);
+    return backingSource?receipt(backingSource,[caller.id],"root"):null;
   }
   if (origin?.kind !== "moduleBody" || !path || path.length < caller.path.length || path.length > 256 ||
       !sameRuntimePath(path.slice(0, caller.path.length), caller.path) ||
