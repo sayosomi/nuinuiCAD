@@ -114,3 +114,29 @@ it.each([
  expect(res?.category,JSON.stringify(res)).toBe("elementParameter");expect(res?.candidates.map(c=>c.label)).toEqual([...expected]);
  if(!line.endsWith("#|"))for(const label of expected)assertCompleted(marked,res!,label);
 });
+
+it.each([
+ ["color: Edge#style#co|lor // retain", "color"],
+ ["fill: Edge#style#fi|ll /* retain */", "fill"],
+ ['color: Edge#style#f|ill ?? "#000000" // retain', "fill"],
+ ['fill: Edge#style#f|ill ?? "#000000" /* retain */', "fill"]
+] as const)("#3061 paint reads ignore comment text and preserve its physical spelling %s",(line,label)=>{
+ const marked=`nui 1\nline Edge=segment(start:(0,0),end:(10,0))\nstyle Ink {\n ${line}\n}`,res=query(marked);
+ expect(res?.candidates.map(row=>row.label)).toContain(label);
+ expect(assertCompleted(marked,res!,label)).toContain("retain");
+});
+it.each(["Unknown","true","1+Unknown","1+true"])("#3061 unresolved or wrong-type occurrence selector %s is not advertised",ordinal=>{
+ expect(query(drawable+`\nconst Result:number=Marks[${ordinal}]#style#|`)?.candidates??[]).toEqual([]);
+});
+it.each(["N","N+0","1+0"])("#3061 resolved numeric occurrence selector %s retains properties",ordinal=>{
+ const marked=drawable+`\nconst N:number=1\nconst Result:number=Marks[${ordinal}]#style#|`,res=query(marked);
+ expect(res?.candidates.map(row=>row.label).sort()).toEqual(["fillOpacity","width"]);assertCompleted(marked,res!,"width");
+});
+it("#3061 numeric geometry property selector is resolved through the same typed property authority",()=>{
+ const marked=drawable+"\npoint Index=coordinate(x:1,y:0)\nconst Result:number=Marks[Index#x]#style#|",res=query(marked);
+ expect(res?.candidates.map(row=>row.label).sort()).toEqual(["fillOpacity","width"]);assertCompleted(marked,res!,"width");
+});
+it("#3061 Module numeric ordinal parameter is resolved inside its own lexical scope",()=>{
+ const marked="nui 1\nmodule M(N:number){\nfor i in range(min:0,max:1,step:1){\nline Marks=segment(start:(0,i),end:(10,i))\n}\nconst Result:number=Marks[N]#style#|\n}\ninstance X=M(N:1)",res=query(marked);
+ expect(res?.candidates.map(row=>row.label).sort()).toEqual(["fillOpacity","width"]);assertCompleted(marked,res!,"width");
+});
