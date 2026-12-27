@@ -4,6 +4,7 @@ import type { EvaluateDocumentInput } from "./rustEvaluationInput";
 import type { EvaluationResult } from "./evaluationTypes";
 import { runtimeDrawableAtStage } from "./runtimeDrawablePublication";
 import { geometryValuePoint } from "./geometryValueKernels";
+import { runtimeGeometryValueAtOccurrence } from "./runtimeGeometryValuePublication";
 import { isLineLikeGeometryInput, orderedPathStationFor, orderedSegmentStationFor } from "./linePaths";
 import { derivedPoint } from "../model/pointAnchorsRuntime";
 
@@ -24,11 +25,8 @@ export const resolveRelativePathStation=(input:EvaluateDocumentInput,result:Eval
     const candidates=parameters.filter(row=>row.parameterKey===key);
     return candidates.length===1&&"kind" in candidates[0]!.target?candidates[0]!.target:null;
   };
-  const immutableValueFor=(target:Extract<GeometryInputTarget,{kind:"geometryValue"}>)=>{
-    const key=geometryValueOccurrenceKey(target.occurrence);
-    const entry=result.computedGeometryValues?.get(key);
-    return entry&&geometryValueOccurrenceKey(entry.occurrence)===key?entry.value:undefined;
-  };
+  const immutableValueFor = (target: Extract<GeometryInputTarget, { kind: "geometryValue" }>) =>
+    runtimeGeometryValueAtOccurrence(result, target.occurrence);
   const drawableFor=(elementId:string,stagePath?:readonly string[])=>{
     // A missing stage is only equivalent to final for an unmutated owner.
     if(!stagePath&&(result.geometryMutationExecutions?.some(execution=>execution.targetElementIds.includes(elementId))||

@@ -18,6 +18,16 @@ export const sameMixedPolarDragConstraint = (
   (first.fixed === "angle" && second.fixed === "angle" ? first.angleDeg === second.angleDeg :
     first.fixed === "distance" && second.fixed === "distance" && first.distance === second.distance);
 
+const freeDistanceSign = (constraint: MixedPolarDragConstraint & { fixed: "angle" }) =>
+  constraint.initialValue < 0 ? -1 : 1;
+
+/** The visible locus is the very same signed ray/circle as the projection. */
+export const mixedPolarDragLocus = (constraint: MixedPolarDragConstraint) =>
+  constraint.fixed === "angle"
+    ? { kind: "ray" as const, origin: constraint.origin,
+        direction: polarPointGeometryKernel({ x: 0, y: 0 }, constraint.angleDeg, freeDistanceSign(constraint)) }
+    : { kind: "circle" as const, origin: constraint.origin, radius: Math.abs(constraint.distance) };
+
 /** Shared by the immediate SVG projection and the Source release. */
 export const projectMixedPolarDrag = (constraint: MixedPolarDragConstraint, dx: number, dy: number) => {
   if (dx === 0 && dy === 0) return null;
@@ -38,7 +48,7 @@ export const projectMixedPolarDrag = (constraint: MixedPolarDragConstraint, dx: 
     // A signed ray has two possible half-lines. Preserve the original
     // distance sign, with zero-start using the forward evaluated direction.
     // A crossing or coincident projection is not a valid committed edit.
-    if (constraint.initialValue < 0 ? value >= 0 : value <= 0) return null;
+    if (value * freeDistanceSign(constraint) <= 0) return null;
     point = polarPointGeometryKernel(origin, constraint.angleDeg, value);
   } else {
     if (constraint.distance === 0) return null;

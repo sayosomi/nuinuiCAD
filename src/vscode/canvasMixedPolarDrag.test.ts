@@ -2,6 +2,7 @@ import { describe, expect, inject, it } from "vitest";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { elementDragParameterChoicesFor } from "../model/elementDragTransforms";
 import { projectMixedPolarDrag } from "../model/mixedPolarDrag";
 import { mixedPolarDragConstraintFor } from "./canvasMixedPolarDrag";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
@@ -94,8 +95,8 @@ describe("Canvas mixed polar drag angle authority", () => {
     {args:"angle:K+30,distance:10",calls:2,admitted:false},
     {args:"angle:P#input#distance*3,distance:10",calls:1,admitted:false},
     {args:"angle:30,distance:K+10",calls:1,admitted:true}
-  ])("uses exact singleton Module owner and parameter origin: $args $calls",async({args,calls,admitted})=>{
-    const source=["nui 1","point A=coordinate(x:3,y:4)","point B=coordinate(x:30,y:40)","module M(anchor:point) {",
+  ].flatMap(row=>[false,true].map(immutable=>({...row,immutable}))))("uses exact singleton Module owner and parameter origin: $args $calls immutable=$immutable",async({args,calls,admitted,immutable})=>{
+    const source=["nui 1",`${immutable?"const A:point":"point A"}=coordinate(x:3,y:4)`,`${immutable?"const B:point":"point B"}=coordinate(x:30,y:40)`,"module M(anchor:point) {",
       "const K:number=0","namespace Deep {","namespace Nested {",`point P=polar(from:anchor,${args})`,"point Q=coordinate(x:P#input#distance,y:50)","}","}","}","example {","instance One=M(anchor:A)",...(calls===2?["instance Two=M(anchor:B)"]:[]),"}"].join("\n");
     const compiled=compileFreshCanonicalText(source,true).currentCompiled;
     if(!isLastGoodDslDocument(compiled))throw Error(JSON.stringify(compiled.diagnostics));
@@ -110,6 +111,7 @@ describe("Canvas mixed polar drag angle authority", () => {
           if(point.type!=="polarOffsetPoint")throw Error("expected polar");
           expect(evaluation.consumedGeometryInputs?.get(point.id)).toBeDefined();
           expect(Boolean(mixedPolarDragConstraintFor(compiled,evaluation,point))).toBe(admitted);
+          if(admitted)expect(elementDragParameterChoicesFor(elements,evaluation,compiled)({kind:"point",elementId:point.id})).toEqual([["distance","angleDeg"]]);
         }
       }
     }finally{client.dispose();}
@@ -132,4 +134,58 @@ describe("Canvas mixed polar drag angle authority", () => {
       for(const row of rows)expect(rust.computedGeometry.get(row.elementId)?.kind).toBe("point");
     }finally{client.dispose();}
   });
+});
+
+describe("#3228 immutable polar origin", () => {
+  it.each([
+    { origin: "const O:point=coordinate(x:3,y:4)", from: "O", args: "angle:K+40,distance:0", admitted: true },
+    { origin: "const O:point=coordinate(x:3,y:4)\npoint Heading=coordinate(x:40,y:4)", from: "O", args: "angle:angle(O,Heading),distance:0", admitted: true },
+    { origin: "const O:point=coordinate(x:3,y:4)", from: "O", args: "angle:K+40,distance:-35", admitted: true },
+    { origin: "const O:point=coordinate(x:3,y:4)", from: "O", args: "angle:90,distance:K-40", admitted: true },
+    { origin: "const O:line=segment(start:(3,4),end:(10,12))", from: "O#start", args: "angle:K+40,distance:0", admitted: true },
+    { origin: "const O:point=coordinate(x:P#input#distance,y:4)", from: "O", args: "angle:K+40,distance:5", admitted: false },
+    { origin: "const O:point=coordinate(x:3,y:4)", from: "O", args: "angle:90,distance:K-5", admitted: false }
+  ])("proves exact immutable origin $from / $args", async ({ origin, from, args, admitted }) => {
+    const source = ["nui 1", "const K:number=5", origin, `point P=polar(from:${from},${args})`].join("\n");
+    const compiled = compileFreshCanonicalText(source, true).currentCompiled;
+    if (!isLastGoodDslDocument(compiled)) throw Error(JSON.stringify(compiled.diagnostics));
+    const elements = compiled.document.elements;
+    const point = elements.find(element => element.name === "P");
+    if (point?.type !== "polarOffsetPoint" || point.fromPoint?.mode !== "geometryValue") throw Error("Expected immutable point anchor");
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const client = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    try {
+      for (const evaluation of [evaluateElementsReference(elements, options), evaluationPayloadToResult(await client.evaluate(elements, options))]) {
+        expect(evaluation.errors).toEqual([]);
+        const constraint = mixedPolarDragConstraintFor(compiled, evaluation, point);
+        expect(Boolean(constraint)).toBe(admitted);
+        if (admitted) {
+          expect(constraint?.origin).toEqual({ x: 3, y: 4 });
+          expect(elementDragParameterChoicesFor(elements, evaluation, compiled)({ kind: "point", elementId: point.id })).toEqual([["distance", "angleDeg"]]);
+          expect(mixedPolarDragConstraintFor(compiled, { ...evaluation, computedGeometryValues: new Map() }, point)).toBeNull();
+          expect(mixedPolarDragConstraintFor(compiled, { ...evaluation, consumedGeometryInputs: new Map() }, point)).toBeNull();
+        }
+      }
+    } finally { client.dispose(); }
+  });
+});
+
+it.each([
+  ["module-local", "module M(){\nconst O:point=coordinate(x:3,y:4)\nconst K:number=5\npoint P=polar(from:O,angle:K+30,distance:0)\n}\ninstance A=M()"],
+  ["parameter-endpoint", "const O:line=segment(start:(3,4),end:(8,9))\nmodule M(Base:point){\nconst K:number=5\npoint P=polar(from:Base,angle:K+30,distance:0)\n}\ninstance A=M(Base:O#start)"]
+])("#3228 resolves exact concrete immutable origin: %s", async (_kind, body) => {
+  const compiled = compileFreshCanonicalText("nui 1\n"+body, true).currentCompiled;
+  if (!isLastGoodDslDocument(compiled)) throw Error(JSON.stringify(compiled.diagnostics));
+  const elements = compiled.document.elements;
+  const point = elements.find(element => element.name === "P");
+  if (point?.type !== "polarOffsetPoint") throw Error("Missing polar");
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+  const client = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+  try {
+    for (const evaluation of [evaluateElementsReference(elements,options), evaluationPayloadToResult(await client.evaluate(elements,options))]) {
+      expect(evaluation.errors).toEqual([]);
+      expect(mixedPolarDragConstraintFor(compiled,evaluation,point)?.origin).toEqual({x:3,y:4});
+      expect(elementDragParameterChoicesFor(elements,evaluation,compiled)({kind:"point",elementId:point.id})).toEqual([["distance","angleDeg"]]);
+    }
+  } finally { client.dispose(); }
 });

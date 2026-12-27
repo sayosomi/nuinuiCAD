@@ -1,3 +1,4 @@
+import { immutablePointInputForAnchor, runtimeGeometryValuePointAtOccurrence } from "../geometry/runtimeGeometryValuePublication";
 import { runtimeDrawableAtStage } from "../geometry/runtimeDrawablePublication";
 import { evaluateElements } from "../geometry/evaluate";
 import {
@@ -87,6 +88,16 @@ const dragInputDrawable=(context:DragEvaluationContext,element:CadElement,key:st
 };
 
 const computedPointForAnchor=(anchor:PointAnchor,context:DragEvaluationContext,element:CadElement,key:string)=>{
+  const runtimeTarget = context.compiled?.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(element.id)?.get(key);
+  const target = runtimeTarget ?? context.compiled?.geometryInputTargetsByElementId?.get(element.id)?.get(key);
+  const materialized = Boolean(runtimeTarget &&
+    context.compiled?.moduleMaterialization?.originByRuntimeElementId.get(element.id)?.kind === "moduleBody");
+  const immutable = immutablePointInputForAnchor(anchor, target, materialized);
+  if (immutable) {
+    const point = runtimeGeometryValuePointAtOccurrence(context.evaluation, immutable.occurrence, immutable.pointKey);
+    return point ? { kind: "point" as const, x: point.x, y: point.y } : null;
+  }
+  if (anchor.mode === "geometryValue" || (target && "kind" in target && target.kind === "geometryValue")) return null;
   const geometry=dragInputDrawable(context,element,key,anchorReferenceElementId(anchor), "stagePath" in anchor?anchor.stagePath:undefined,anchor.mode==="derived"?anchor.pointKey:undefined);
   if(anchor.mode==="derived")return resolveDerivedPoint(geometry??undefined,anchor.pointKey,context.elementsById);
   return geometry;

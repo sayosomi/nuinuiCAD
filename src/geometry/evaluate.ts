@@ -2186,6 +2186,9 @@ export const evaluateElements = (
     }
     if (entry.construction.kind === "reference") {
       const target = entry.construction.target;
+      // A reached lazy reference can materialize as explicit none. Resolve it
+      // before checking absence, rather than mistaking that outcome for failure.
+      const geometry = resolveGeometryValueProgramTarget(target, sourceOrder);
       const bound = target.kind === "geometryValueForBinder" ? activeGeometryMembersByBinderId.get(target.binderId) : undefined;
       const explicitlyAbsent = target.kind === "geometryValue" && !target.pointKey &&
         explicitNoneGeometryValues.has(geometryValueOccurrenceKey(target.occurrence)) ||
@@ -2197,7 +2200,6 @@ export const evaluateElements = (
         explicitNoneGeometryValues.set(occurrenceKey, entry.occurrence);
         return;
       }
-      const geometry = resolveGeometryValueProgramTarget(target, sourceOrder);
       const value = geometry && geometry.kind !== "unavailable" ? identityFreeGeometryValue(geometry) : undefined;
       if (!value) {
         appendGeometryValueError(entry, "Geometry value reference is unavailable at runtime.");
