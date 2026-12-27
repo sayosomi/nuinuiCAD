@@ -1,3 +1,4 @@
+import { TEXT_TEMPLATE_INTERPOLATION_TYPES } from "./textTemplateTypes";
 // Pure, metadata-driven candidate generation for typed value completion.
 // Reads a precomputed BindingCatalog/BindingAnalysis && never re-parses source,
 // re-resolves names, || re-runs typecheck.
@@ -22,6 +23,7 @@ import type { ScalarSpan } from "./literalScanner";
 import { isScalarCompletionBindingAssignable, isScalarExpressionTypeAssignable, isScalarTypeAssignable } from "./scalarAssignability";
 import { dslRequiredValueTypeOf, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext, type ScalarCoalesceOperand, type ScalarOperandTypeProof } from "./scalarExpressionPositionClassifier";
+import type { ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { typecheckScalarExpression } from "./expressionTypecheck";
 import { isChoiceScalarType, type ScalarExpressionType, type ScalarType } from "./types";
@@ -206,10 +208,37 @@ export const coalesceExpectedBindingType = (
  * context rather than claiming a proof. */
 export const scalarOperandTypeAcceptance = (proof:ScalarOperandTypeProof|undefined, resolve:(name:string)=>ScalarExpressionType|null):((type:ScalarExpressionType|null)=>boolean)|null => {
   if(!proof)return null;
-  const references=collectScalarExpressionReferences(proof.ast,{authoredReceiversAreBoundSeparately:true});
+  // Project already-typed non-bare operands to temporary scalar type slots.
+  // This shares the canonical checker without re-resolving geometry or records.
+  const opaqueTypes=new Map<string,ScalarExpressionType>();let unavailable=false;
+  const project=(node:ScalarExpressionAst):ScalarExpressionAst=>{
+    const key=`${node.span.start}:${node.span.end}`,known=proof.resolvedOperands?.get(key);
+    // A completely disjoint already-typed subtree is itself a scalar receipt.
+    // Its internal geometry/record or builtin operands need not be re-lowered.
+    if(known&&node.kind!=="reference"&&(node.span.end<=proof.from||node.span.start>=proof.to)){
+      const name=`__nui_completion_type_${key}`;opaqueTypes.set(name,known);return {kind:"reference",name,span:node.span,nameSpan:node.span};
+    }
+    switch(node.kind){
+      case "referenceAccess":case "geometryProperty":case "collectionIndex":case "recordFieldCollectionIndex":case "optionalMember":case "pointOffset":{
+        const key=`${node.span.start}:${node.span.end}`,type=proof.resolvedOperands?.get(key);
+        if(!type||(node.span.start<=proof.from&&node.span.end>=proof.to)){unavailable=true;return node;}
+        const name=`__nui_completion_type_${key}`;opaqueTypes.set(name,type);
+        return {kind:"reference",name,span:node.span,nameSpan:node.span};
+      }
+      case "group":return {...node,expression:project(node.expression)};
+      case "unary":return {...node,operand:project(node.operand)};
+      case "binary":return {...node,left:project(node.left),right:project(node.right)};
+      case "valueIf":return {...node,condition:project(node.condition),thenBranch:project(node.thenBranch),elseBranch:node.elseBranch?project(node.elseBranch):null};
+      case "valueMatch":return {...node,scrutinee:project(node.scrutinee),arms:node.arms.map(arm=>({...arm,expression:project(arm.expression)}))};
+      case "call":return {...node,args:node.args.map(arg=>({...arg,expression:project(arg.expression)}))};
+      default:return node;
+    }
+  };
+  const ast=project(proof.ast);if(unavailable)return null;
+  const references=collectScalarExpressionReferences(ast,{authoredReceiversAreBoundSeparately:true});
   const selected=references.findIndex(ref=>ref.span.start===proof.from&&ref.span.end===proof.to);
   if(selected<0)return null;
-  const types=references.map((ref,index)=>index===selected?null:resolve(ref.name));
+  const types=references.map((ref,index)=>index===selected?null:opaqueTypes.get(ref.name)??resolve(ref.name));
   if(types.some((type,index)=>index!==selected&&!type))return null;
   const results=new Map<string,boolean>();
   return type=>{
@@ -217,7 +246,7 @@ export const scalarOperandTypeAcceptance = (proof:ScalarOperandTypeProof|undefin
     const key=JSON.stringify(type), previous=results.get(key);if(previous!==undefined)return previous;
     let accepted=false;
     try{
-      const result=typecheckScalarExpression(proof.ast,{expectedType:proof.rootType,references:types.map((value,index)=>({kind:"resolvedType" as const,bindingId:null,type:index===selected?type:value}))});
+      const result=typecheckScalarExpression(ast,{expectedType:proof.rootType,references:types.map((value,index)=>({kind:"resolvedType" as const,bindingId:null,type:index===selected?type:value}))});
       accepted=result.type!==null&&result.diagnostics.length===0;
     }catch{/* A malformed operand is not a type proof. */}
     results.set(key,accepted);return accepted;
@@ -236,6 +265,7 @@ export type ScalarExpressionCandidatesDeps = {
    */
   includeOperators: boolean;
   expectedBindingType?: ScalarExpressionType;
+  resolvedOperands?: ReadonlyMap<string,ScalarExpressionType>;
 };
 
 /**
@@ -289,7 +319,7 @@ export const scalarExpressionCandidates = (
         !(deps.site&&binding.statementIndex===deps.site.statementIndex&&binding.effectiveScopeId===deps.site.scopeId)
         ?scalarExpressionTypeOfDslValueType(binding.declaredType)??declaredOrImplicitType(binding):null;
     };
-    const proof=scalarOperandTypeAcceptance(context.typeProof,resolve);
+    const proof=scalarOperandTypeAcceptance(context.typeProof?{...context.typeProof,resolvedOperands:deps.resolvedOperands??context.typeProof.resolvedOperands}:undefined,resolve);
     const expressionExpectedType = context.coalesceOperand ? coalesceExpectedBindingType(context.coalesceOperand,resolve) : deps.expectedBindingType ?? expectedType;
     for (const reference of typedBindingReferenceCandidates({
       catalog: deps.catalog,
@@ -316,12 +346,12 @@ export const scalarExpressionCandidates = (
   return candidates;
 };
 
-const HOLE_ROOT_TYPES: readonly ScalarType[] = [{ kind: "string" }, { kind: "number" }];
+const HOLE_ROOT_TYPES = TEXT_TEMPLATE_INTERPOLATION_TYPES;
 
 /** Both owner projections consume the exact same hole position classifier. */
 export const templateHoleScalarContexts=(text:string,contentSpan:ScalarSpan,pos:number):readonly ScalarExpressionCompletionContext[]=>
   HOLE_ROOT_TYPES.flatMap(type=>{
-    const context=scalarExpressionCompletionContextAt(text,pos,contentSpan,type);
+    const context=scalarExpressionCompletionContextAt(text,pos,contentSpan,type,true);
     return context?[context]:[];
   });
 
@@ -335,9 +365,8 @@ const scalarCompletionCandidateKey = (candidate: ScalarCompletionCandidate): str
         : `${candidate.kind}:${candidate.label}`;
 
 /**
- * A template hole's content only ever resolves to a string || number result
- * (boolean/choice results are always `interpolation-type-mismatch`),
- * && which of the two a given hole needs is not known without evaluating it.
+ * A template hole can render string, number or boolean results.
+ * Choice/optional results are invalid; the actual root kind depends on the expression.
  * Rather than guessing, this analyzes the position once per candidate root
  * type && unions the results (deduped by candidate identity) - reusing
  * scalarExpressionCompletionContextAt/scalarExpressionCandidates unchanged,
