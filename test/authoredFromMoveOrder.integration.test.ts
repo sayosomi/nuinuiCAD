@@ -67,10 +67,36 @@ describe("#3230 authored from() order-only proof",()=>{
     const runtime=await proveStaticSegmentMoveRuntime({before,after},proof,request=>rust.evaluateInput(request),()=>true,"canvas-authoring");
     expect(runtime.kind).toBe("requires-order-proof");
   });
-  it("rejects when from() now reads the post-move stage instead of the former point",async()=>{
+  it("rejects a combined stage shift and drawable order crossing beyond the admitted scope",async()=>{
     const before=await compile(document(["  line Rail=segment(start:(X,0),end:(X+10,0))","  point Copy=from(source:Rail#start)","  move Rail(from:(0,0),to:(5,0))","  namespace Dest {","    point Mark=coordinate(x:X,y:3)","  }","  point Read=offset(from:Copy,dx:0,dy:2)"]),1);
     const after=await compile(document(["  line Rail=segment(start:(X,0),end:(X+10,0))","  move Rail(from:(0,0),to:(5,0))","  namespace Dest {","    point Mark=coordinate(x:X,y:3)","    point Copy=from(source:Rail#start)","  }","  point Read=offset(from:Dest::Copy,dx:0,dy:2)"]),2);
     const proof=proveStaticSiblingSegmentMovePreconditions(before,after,inputFor(before));
     expect(proof.kind).toBe("rejected");
   });
+  it.each(["same provider","other same-position provider"] as const)(
+    "proves stage shift only for the original exact endpoint: %s",async scenario=>{
+      const rail="  line Rail=segment(start:(X,0),end:(X+10,0))";
+      const decoy="  line Other=segment(start:(X,0),end:(X+10,0))";
+      const move="  move Rail(from:(0,0),to:(5,0))";
+      const before=await compile(document([rail,decoy,"  point Copy=from(source:Rail#start)",move,
+        "  namespace Dest {","    point Mark=coordinate(x:X,y:3)","  }","  point Read=offset(from:Copy,dx:0,dy:2)"]),1);
+      const after=await compile(document([rail,decoy,move,"  namespace Dest {",
+        `    point Copy=from(source:${scenario==="same provider"?"Rail":"Other"}#start)`,
+        "    point Mark=coordinate(x:X,y:3)","  }","  point Read=offset(from:Dest::Copy,dx:0,dy:2)"]),2);
+      const proof=proveStaticSiblingSegmentMovePreconditions(before,after,inputFor(before));
+      if(scenario!=="same provider"){expect(proof.kind).toBe("rejected");return;}
+      expect(proof.kind).toBe("requires-runtime-proof");
+      if(proof.kind!=="requires-runtime-proof")throw Error(JSON.stringify(proof));
+      expect(proof.stageReadChanges).toHaveLength(2);
+      const runtime=await proveStaticSegmentMoveRuntime({before,after},proof,request=>rust.evaluateInput(request),()=>true,"canvas-authoring");
+      expect(runtime.kind).toBe("requires-order-proof");
+      if(runtime.kind!=="requires-order-proof")throw Error(JSON.stringify(runtime));
+      expect(runtime.stageAffectedIds?.size).toBeGreaterThanOrEqual(4);
+      for(const id of proof.moved){
+        const previous=runtime.runtime.before.computedGeometry.get(id),next=runtime.runtime.after.computedGeometry.get(id);
+        expect(previous?.kind).toBe("point");expect(next?.kind).toBe("point");
+        if(previous?.kind==="point"&&next?.kind==="point")expect(next.x-previous.x).toBe(5);
+      }
+    });
+
 });
