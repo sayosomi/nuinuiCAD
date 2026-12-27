@@ -1,5 +1,6 @@
 import { isAuthoredDslName, isAuthoredDrawableDeclarationName, type CompiledDslDocument } from "@nuinuicad/nui-language";
-import type { ComputedGeometry } from "../types/geometry";
+import type { CadElement, ComputedGeometry } from "../types/geometry";
+import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import { canvasIdentityOwnerCaptionsFor } from "../model/referencePickPresentationPath";
 import {
   finitePrimitive, finiteSnapshotElement, primitivesForGeometry, primitiveToElement,
@@ -15,10 +16,12 @@ export type SnapshotShape = {
 };
 
 export const snapshotShapesFor = (
-  compiled: CompiledDslDocument, shapes: readonly ComputedGeometry[]
+  compiled: CompiledDslDocument, shapes: readonly ComputedGeometry[],
+  authoritativeCaptions?: ReadonlyMap<string, readonly SourceLexicalCaption[]>,
+  elements: readonly CadElement[] = compiled.document?.elements ?? []
 ): SnapshotShape[] => {
-  const captions = canvasIdentityOwnerCaptionsFor(compiled);
-  const names = new Map(compiled.document?.elements.map(element => [element.id, element.name]));
+  const captions = authoritativeCaptions ?? canvasIdentityOwnerCaptionsFor(compiled);
+  const names = new Map(elements.map(element => [element.id, element.name]));
   return shapes.map(geometry => ({
     id: geometry.elementId,
     name: names.get(geometry.elementId) ?? "",
