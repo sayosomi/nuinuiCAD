@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
+import { requestsGeneratedOccurrenceInspection } from "./protocol";
 import { VscodeRustTransport } from "./vscodeRustTransport";
 
 describe("VscodeRustTransport", () => {
@@ -30,6 +31,15 @@ describe("VscodeRustTransport", () => {
 
     expect(transport.handleMessage({ type: "rustEvaluationResponse", id: 3, payload: { value: 3 } })).toBe(true);
     await expect(latest).resolves.toEqual({ value: 3 });
+  });
+
+  it("classifies selected native requests at the unknown message boundary", () => {
+    for (const input of [null, undefined, false, 1, "input", {}, { inspectionSelector: null },
+      { inspectionSelector: "generatedOccurrenceInputs" }, { inspectionSelector: {} },
+      { inspectionSelector: { mode: "localRange" } }]) {
+      expect(requestsGeneratedOccurrenceInspection(input)).toBe(false);
+    }
+    expect(requestsGeneratedOccurrenceInspection({ inspectionSelector: { mode: "generatedOccurrenceInputs" } })).toBe(true);
   });
 
   it("keeps selected generated inspection independent of queued normal requests and phase observations",async()=>{

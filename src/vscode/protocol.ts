@@ -290,6 +290,17 @@ export type VscodeCanvasLocalDragIdentity = {
   documentVersion:number; hostDocumentUri:string; sourceRevision:number; incarnationId:string;
   statementIds:readonly (readonly [number,string])[];
 };
+/** Route selected inspection independently of ordinary native evaluation.
+ * This checks only the mode; the native decoder still owns payload validation. */
+export const requestsGeneratedOccurrenceInspection = (input: unknown): input is {
+  inspectionSelector: { mode: "generatedOccurrenceInputs" };
+} => {
+  if (typeof input !== "object" || input === null || !("inspectionSelector" in input)) return false;
+  const selector = input.inspectionSelector;
+  return typeof selector === "object" && selector !== null && "mode" in selector &&
+    selector.mode === "generatedOccurrenceInputs";
+};
+
 export type VscodeRustEvaluationRequest = {
   type: "rustEvaluationRequest";
   id: number;
