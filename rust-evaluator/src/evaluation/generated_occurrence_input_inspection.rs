@@ -142,17 +142,41 @@ struct GeometryCapture {
     frame_path: Vec<ForGroupGeneratedOccurrenceStep>,
     roster: HashMap<usize, Vec<(String, Vec<ForGroupGeneratedOccurrenceStep>)>>,
     frame_keys: HashSet<(usize, String)>,
+    retained_by: HashMap<(usize, String), HashSet<String>>,
+    by_consumer: HashMap<String, HashSet<(usize, String)>>,
+    pending_retained: HashSet<(usize, String)>,
+    current_consumer: Option<String>,
     roster_bytes: usize,
     overflow: bool,
     work: usize,
 }
 impl GeometryCapture {
-    fn retire_address(&mut self, ordinal: usize) {
+    fn retire_address(&mut self, ordinal: usize, computed: &HashMap<String, Value>) {
         if let Some(roster) = self.roster.remove(&ordinal) {
-            for (consumer, _) in roster {
-                let key = (ordinal, consumer);
+            let mut kept = Vec::new();
+            for (consumer, path) in roster {
+                let key = (ordinal, consumer.clone());
+                // Sparse-demand expansion keeps already successful drawables.
+                // Only an actual consumer publication can retain its selected
+                // immutable read across retirement; frame membership alone is
+                // not enough. A retired binding-only/failed attempt is removed.
+                if self.selected.get(&key).is_some_and(Option::is_some)
+                    && self
+                        .retained_by
+                        .get(&key)
+                        .is_some_and(|ids| ids.iter().any(|id| computed.contains_key(id)))
+                {
+                    self.pending_retained.insert(key);
+                    kept.push((consumer, path));
+                    continue;
+                }
                 self.frame_keys.remove(&key);
                 self.selected.remove(&key);
+                self.retained_by.remove(&key);
+                self.pending_retained.remove(&key);
+            }
+            if !kept.is_empty() {
+                self.roster.insert(ordinal, kept);
             }
         }
         if self
@@ -162,7 +186,15 @@ impl GeometryCapture {
         {
             self.active = None;
         }
-        // The scheduler's withdrawal does not reset any cumulative budget.
+    }
+}
+pub(crate) struct GeometryConsumerScope {
+    capture: Rc<RefCell<GeometryCapture>>,
+    previous: Option<String>,
+}
+impl Drop for GeometryConsumerScope {
+    fn drop(&mut self) {
+        self.capture.borrow_mut().current_consumer = self.previous.take();
     }
 }
 pub(crate) struct GeometryFrameScope {
@@ -178,6 +210,7 @@ struct GeometryAttempt {
     ordinal: usize,
     consumer: String,
     selected_node: usize,
+    retained_by: Option<String>,
     observed: Option<Option<String>>,
 }
 pub(crate) struct GeometryOccurrenceScope {
@@ -200,9 +233,31 @@ impl Drop for GeometryOccurrenceScope {
             } else {
                 None
             };
+            let key = (attempt.ordinal, attempt.consumer);
+            if chosen.is_some() {
+                capture.pending_retained.remove(&key);
+                if let Some(id) = attempt.retained_by {
+                    let bytes = id.len().saturating_add(key.1.len());
+                    capture.roster_bytes = capture.roster_bytes.saturating_add(bytes);
+                    if capture.roster_bytes > MAX_BYTES {
+                        capture.overflow = true;
+                    } else {
+                        capture
+                            .by_consumer
+                            .entry(id.clone())
+                            .or_default()
+                            .insert(key.clone());
+                        capture
+                            .retained_by
+                            .entry(key.clone())
+                            .or_default()
+                            .insert(id);
+                    }
+                }
+            }
             capture
                 .selected
-                .entry((attempt.ordinal, attempt.consumer))
+                .entry(key)
                 .and_modify(|old| {
                     if *old != chosen {
                         *old = None;
@@ -1439,7 +1494,7 @@ impl GeneratedOccurrenceInputInspection {
     /// were provisional, unlike already-materialized drawable rows that the
     /// replay can retain. Keep the cumulative bounds and never clear a real
     /// duplicate/overflow verdict; only reopen the exact retired roster.
-    pub(crate) fn retire_loop_attempt(&self, owner: &str) {
+    pub(crate) fn retire_loop_attempt(&self, owner: &str, computed: &HashMap<String, Value>) {
         {
             let mut geometry = self.geometry_capture.borrow_mut();
             if !geometry.overflow {
@@ -1451,7 +1506,7 @@ impl GeneratedOccurrenceInputInspection {
                         .map(String::as_str)
                         == Some(owner)
                     {
-                        geometry.retire_address(ordinal);
+                        geometry.retire_address(ordinal, computed);
                     }
                 }
             }
@@ -1787,6 +1842,58 @@ impl GeneratedOccurrenceInputInspection {
     // A selected immutable slot may be evaluated repeatedly inside the real
     // loop runtime. Register that runtime's exact frame, not binder values or
     // a guessed generated ID. This is entirely inspection-local.
+    // Called only at the canonical scheduler's retained successful
+    // drawable skip, after actual frame admission and computed ID read.
+    pub(crate) fn confirm_retained_geometry_consumer(
+        &self,
+        id: &str,
+        path: &[ForGroupGeneratedOccurrenceStep],
+    ) {
+        if self.geometry_frame_addresses.is_empty() {
+            return;
+        }
+        let mut capture = self.geometry_capture.borrow_mut();
+        if capture.overflow {
+            return;
+        }
+        let keys = capture.by_consumer.get(id).cloned().unwrap_or_default();
+        for key in keys {
+            capture.work = capture.work.saturating_add(path.len() + 1);
+            if capture.work > MAX_WORK {
+                capture.overflow = true;
+                break;
+            }
+            if capture.pending_retained.contains(&key)
+                && capture
+                    .retained_by
+                    .get(&key)
+                    .is_some_and(|ids| ids.contains(id))
+                && capture.roster.get(&key.0).is_some_and(|rows| {
+                    rows.iter().any(|(consumer, owner_path)| {
+                        consumer == &key.1
+                            && owner_path.len() <= path.len()
+                            && Self::same_occurrence_path(owner_path, &path[..owner_path.len()])
+                    })
+                })
+            {
+                capture.pending_retained.remove(&key);
+            }
+        }
+    }
+    pub(crate) fn geometry_consumer_scope(&self, id: &str) -> Option<GeometryConsumerScope> {
+        if self.geometry_frame_addresses.is_empty() {
+            return None;
+        }
+        let mut capture = self.geometry_capture.borrow_mut();
+        if capture.overflow {
+            return None;
+        }
+        let previous = std::mem::replace(&mut capture.current_consumer, Some(id.to_owned()));
+        Some(GeometryConsumerScope {
+            capture: Rc::clone(&self.geometry_capture),
+            previous,
+        })
+    }
     pub(crate) fn geometry_frame_scope(
         &self,
         ancestors: &[ForGroupGeneratedOccurrenceStep],
@@ -1920,6 +2027,7 @@ impl GeneratedOccurrenceInputInspection {
                     ordinal: *ordinal,
                     consumer,
                     selected_node,
+                    retained_by: capture.current_consumer.clone(),
                     observed: None,
                 })
             });
@@ -2224,9 +2332,13 @@ impl GeneratedOccurrenceInputInspection {
                                 state.computed_geometry_values.contains_key(&occurrence)
                             })
                         } else {
-                            geometry_capture
-                                .frame_keys
-                                .contains(&(ordinal, consumer.to_owned()))
+                            let key = (ordinal, consumer.to_owned());
+                            geometry_capture.frame_keys.contains(&key)
+                                && !geometry_capture.pending_retained.contains(&key)
+                                && geometry_capture.retained_by.get(&key).map_or(true, |ids| {
+                                    ids.iter()
+                                        .any(|id| state.computed_geometry.contains_key(id))
+                                })
                         }
                     } else if address.public_export.is_some() {
                         let in_snapshot = state
@@ -2379,11 +2491,23 @@ mod geometry_capture_tests {
                 .selected
                 .insert((address, consumer.to_owned()), Some("old-selected".into()));
         }
-        capture.retire_address(0);
+        capture.retire_address(0, &HashMap::new());
         assert!(!capture.roster.contains_key(&0));
         assert!(!capture.frame_keys.contains(&(0, "old".into())));
         assert!(!capture.selected.contains_key(&(0, "old".into())));
         assert!(capture.selected.contains_key(&(1, "other".into())));
+        assert_eq!((capture.work, capture.roster_bytes), (12, 94));
+        capture
+            .retained_by
+            .insert((1, "other".into()), HashSet::from(["actual".into()]));
+        capture.retire_address(
+            1,
+            &HashMap::from([("actual".into(), json!({"kind":"point"}))]),
+        );
+        assert!(capture.selected.contains_key(&(1, "other".into())));
+        assert!(capture.pending_retained.contains(&(1, "other".into())));
+        capture.retire_address(1, &HashMap::new());
+        assert!(!capture.selected.contains_key(&(1, "other".into())));
         assert_eq!((capture.work, capture.roster_bytes), (12, 94));
     }
 }

@@ -439,8 +439,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
                 }
-                if self.module_demand.is_some_and(|demand| {
-                    !demand.allows_generated(
+                if let Some(demand) = self.module_demand {
+                    if !demand.allows_generated(
                         ordinary_frame.as_ref(),
                         &template_for_group_id,
                         &template_for_group_id,
@@ -448,10 +448,18 @@ impl<'a> GenericForGroupRuntime<'a> {
                         iteration_index,
                         &occurrence_path,
                         &state.for_group_generated_rows,
-                    ) || element_id(&generated_element)
-                        .is_some_and(|id| state.computed_geometry.contains_key(&id))
-                }) {
-                    continue;
+                    ) {
+                        continue;
+                    }
+                    if let Some(id) = element_id(&generated_element)
+                        .filter(|id| state.computed_geometry.contains_key(id))
+                    {
+                        if let Some(request) = state.generated_occurrence_input_inspection.as_ref()
+                        {
+                            request.confirm_retained_geometry_consumer(&id, &occurrence_path);
+                        }
+                        continue;
+                    }
                 }
                 if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {
                     let mutation_frame = mutation_resolver.as_ref().map(|resolver| {
@@ -625,6 +633,11 @@ impl<'a> GenericForGroupRuntime<'a> {
             return;
         };
         let _consumer = state.actual_reads.enter("element", &generated_id);
+        let _selected_geometry_consumer = state
+            .generated_occurrence_input_inspection
+            .as_ref()
+            .and_then(|request| request.geometry_consumer_scope(&generated_id));
+
         let selected_legacy = if GENERATED {
             state
                 .local_loop_inspection

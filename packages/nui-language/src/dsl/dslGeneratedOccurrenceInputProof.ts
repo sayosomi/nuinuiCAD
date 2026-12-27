@@ -672,6 +672,13 @@ const proveGeneratedGeometryValueSite=(source:SourceSnapshot,compiled:CompiledDs
   const selected=scalar??(direct&&(direct.target?.kind==="forGroupOccurrence"||direct.target?.kind==="deferredModuleExport")?
     {target:direct.target,span:direct.span,role:direct.role,referenceText:direct.source,builtin:undefined}:null);
   if(!selected)return null;
+  // onLine's authored from endpoint is represented by the semantic path
+  // operand plus the constructor-level endpoint key, not a pointKey on the
+  // lowered target. Keep this special slot tied to that exact authored from.
+  const endpointOwners=direct?operands.onLineOperands.filter(row=>JSON.stringify(row.from)===JSON.stringify(direct)):[];
+  if(endpointOwners.length>1)return null;
+  const endpointOwner=endpointOwners[0];
+  if(endpointOwner&&(!direct?.target||!("pointKey" in direct.target)||direct.target.pointKey!==endpointOwner.endpointKey))return null;
   const physical=exactPhysicalSpan(compiled.spans,statement,selected.span);
   if(physical?.sourceRevision!==source.sourceRevision||physical.segments.length!==1)return null;
   const site=authoredGeometrySiteOwner(authority,sourceIndex,physical.segments[0]!);
@@ -767,6 +774,15 @@ const proveGeneratedGeometryValueSite=(source:SourceSnapshot,compiled:CompiledDs
     const operand=generatedScalarOperand(compiled,selected,path,definition);
     if(!operand)return null;
     const {template,index,indexPath,indexDefinition}=operand;
+    if(endpointOwner){
+      const line=endpointOwner.line;
+      const target=line.target;
+      if(!direct||!sameSpan(line.span,direct.span)||!["resolved","deferred"].includes(line.resolution)||
+        (target?.kind!=="forGroupOccurrence"&&target?.kind!=="deferredModuleExport")||target.pointKey!==undefined)return null;
+      const lineOperand=generatedScalarOperand(compiled,{target,span:line.span,role:line.role,referenceText:line.source},path,definition);
+      if(!lineOperand||lineOperand.template!==template||JSON.stringify(lineOperand.index)!==JSON.stringify(index)||
+        JSON.stringify(lineOperand.indexPath)!==JSON.stringify(indexPath)||lineOperand.indexDefinition?.statementId!==indexDefinition?.statementId)return null;
+    }
     if(transparent&&(!entry||direct?.target?.kind==="deferredModuleExport"||entry.lazy&&entry.construction.kind==="reference")){
       const aliasAddresses=proveAliasConsumers({sourceStatementId:site.statementId,instancePath:path},operand);
       if(!aliasAddresses)return null;
@@ -778,7 +794,7 @@ const proveGeneratedGeometryValueSite=(source:SourceSnapshot,compiled:CompiledDs
     }
     if(!entry)return null;
     const candidates:{path:string[];index:TypedScalarExpression;sourceOrder:number}[]=[];
-    const work:{node:unknown;path:string[];builtin?:{name:string;span:{start:number;end:number};ordinal:number;endpoint?:string}}[]=[{node:entry.construction,path:[]}];
+    const work:{node:unknown;path:string[];builtin?:{name:string;span:{start:number;end:number};ordinal:number;endpoint?:string};onLineEndpoint?:unknown}[]=[{node:entry.construction,path:[]}];
     let remaining=20_000;
     while(work.length){
       if(--remaining<0)return null;
@@ -800,7 +816,9 @@ const proveGeneratedGeometryValueSite=(source:SourceSnapshot,compiled:CompiledDs
           item.builtin.ordinal===scalar.builtin.argumentIndex&&sameSpan(item.builtin.span,scalar.builtin.callSpan)&&
           (item.builtin.endpoint??null)===(scalar.builtin.endpointKey??null))add("index");
         else if(!scalar&&direct&&!item.builtin&&(direct.target?.kind==="forGroupOccurrence"||direct.target?.kind==="deferredModuleExport")&&
-          (obj.pointKey??null)===(direct.target.pointKey??null))add("index");
+          (endpointOwner
+            ? item.onLineEndpoint===endpointOwner.endpointKey&&obj.pointKey===undefined&&obj.geometryType==="path"
+            : item.onLineEndpoint===undefined&&(obj.pointKey??null)===(direct.target.pointKey??null)))add("index");
       }
       // Use the compiler's literal JSON property/array structure. A builtin
       // target is tied to the exact call and argument ordinal, even when two
@@ -814,6 +832,8 @@ const proveGeneratedGeometryValueSite=(source:SourceSnapshot,compiled:CompiledDs
             else if(arg.target)work.push({node:arg.target,path:[...item.path,"args",String(ordinal),"target"],
               builtin:{name:obj.name,span:obj.span as {start:number;end:number},ordinal,endpoint:arg.kind==="geometryEndpoint"?arg.endpointKey:undefined}});
           }
+        }else if(key==="line"&&obj.kind==="onLine"&&"kind" in child&&child.kind==="target"&&"target" in child){
+          work.push({node:child.target,path:[...item.path,"line","target"],onLineEndpoint:obj.endpointKey??null});
         }else if(key!=="span"&&key!=="nameSpan"&&key!=="type")work.push({node:child,path:[...item.path,key]});
       }
     }
@@ -821,7 +841,7 @@ const proveGeneratedGeometryValueSite=(source:SourceSnapshot,compiled:CompiledDs
     const candidate=candidates[0]!;
     addresses.push({consumerTemplateId:geometryValueOccurrenceKey(entry.occurrence),parameterKey:JSON.stringify(candidate.path),targetMemberIndex:0,targetTemplateId:template,
       geometryValue:{occurrence:entry.occurrence},expectedGeometryValueEntry:entry,
-      expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,geometryType:operand.geometryType,targetSourceOrder:candidate.sourceOrder,index:candidate.index}});
+      expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,geometryType:endpointOwner?"path":operand.geometryType,targetSourceOrder:candidate.sourceOrder,index:candidate.index}});
   }
   const proof={site,role:selected.role,addresses};
   return JSON.stringify(proof).length<=1_048_576?proof:null;

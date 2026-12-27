@@ -457,3 +457,55 @@ it.each(["local","saved","nested-local","nested-saved"] as const)("transparent p
   slots.set(key,{...row,immutableAliasOrigins:sourceReceipt.immutableAliasOrigins});receipts.set(decoy.id,slots);
   expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...runtime,geometryInputAuthoredOccurrenceSitesByRuntimeElementId:receipts}},query.target)).toBeNull();
 });
+
+it.each(["root","module","saved-provider"] as const)("immutable onLine generated endpoint is tied to the constructor endpoint key (%s)",async scope=>{
+ const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}
+   =await import("@nuinuicad/nui-language/workspace");
+ const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+ const id=documentIdFromHost("file:///onLine/root.nui");
+ const lines=["for n in range(min:0,max:2,step:1){","line L=segment(start:(n*10,0),end:(n*10,10+n))","}"];
+ const ref=scope==="saved-provider"?"A.Dynamic":scope==="module"?"L[I]":"L[1]";
+ const values=[`const Start:point=onLine(from:${ref}#start,ratio:0.5)`,`const End:point=onLine(from:${ref}#end,ratio:0.5)`];
+ const source=["nui 1",...(scope==="root"?[...lines,...values]:scope==="module"?["module M(I:number){",...lines,...values,"}","instance A=M(I:1)","instance B=M(I:2)"]:
+   ['import "./lib.nui" as lib',"instance A=lib::M(I:1)",...values])].join("\n");
+ const provider=["nui 1","export module M(I:number){",...lines,"export { Dynamic:L[1] }","}"].join("\n");
+ const snapshot={normalizedSource:source,sourceRevision:11};
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,...snapshot},stagedAuthoredEndpoint:true,
+   declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{
+    kind:"dependency-saved",documentId:documentIdFromHost("file:///onLine/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("lib:1"),normalizedSource:provider}})}});
+ const artifact=graph.nodes.get(id)!.artifact;
+ const compiled=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:11,
+   stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+ expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+ if(!isLastGoodDslDocument(compiled))throw Error("Missing document");
+ for(const endpoint of ["start","end"] as const){
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(`${ref}#${endpoint}`)});
+  expect(query.status).toBe("resolved");
+  if(query.status!=="resolved")return;
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses).toHaveLength(scope==="module"?2:1);
+  expect(proof?.addresses.every(a=>a.geometryValue&&a.parameterKey===JSON.stringify(["line","target","index"])&&
+   a.expectedGeometryValueEntry?.construction.kind==="onLine"&&a.expectedGeometryValueEntry.construction.endpointKey===endpoint)).toBe(true);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepareGeneratedOccurrenceInputInspection(proof!,prepared.input)).not.toBeNull();
+  const ids=new Set(proof?.addresses.map(a=>a.geometryValue?.occurrence.sourceStatementId));
+  const forged={...compiled,geometryValueProgram:compiled.geometryValueProgram?.map(entry=>ids.has(entry.sourceStatementId)&&entry.construction.kind==="onLine"?
+    {...entry,construction:{...entry.construction,endpointKey:endpoint==="start"?"end" as const:"start" as const}}:entry)};
+  expect(proveGeneratedOccurrenceInputSite(snapshot,forged,query.target)).toBeNull();
+ }
+});
+
+it("immutable onLine conditional branches retain their distinct endpoint slots",()=>{
+ const source=["nui 1","for n in range(min:0,max:2,step:1){","line L=segment(start:(n*10,0),end:(n*10,10+n))","}",
+   "const V:point=if(true){onLine(from:L[1]#start,ratio:0.5)}else{onLine(from:L[1]#end,ratio:0.5)}"].join("\n");
+ const snapshot={normalizedSource:source,sourceRevision:11},parsed=parseDslSnapshot(snapshot,true);
+ const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`onLine-branch:${i}`])),stagedRootScalarReferenceRoles:true});
+ expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+ for(const [endpoint,branch] of [["start","thenBranch"],["end","elseBranch"]] as const){
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(`L[1]#${endpoint}`)});
+  expect(query.status).toBe("resolved");
+  if(query.status!=="resolved")return;
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses[0]?.parameterKey).toBe(JSON.stringify([branch,"line","target","index"]));
+ }
+});

@@ -595,7 +595,15 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
         let _consumer = state.actual_reads.enter("element", &generated_id);
+        let _selected_geometry_consumer = state
+            .generated_occurrence_input_inspection
+            .as_ref()
+            .and_then(|request| request.geometry_consumer_scope(&generated_id));
+
         if self.module_demand.is_some() && state.computed_geometry.contains_key(&generated_id) {
+            if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+                request.confirm_retained_geometry_consumer(&generated_id, current_occurrence_path);
+            }
             return Ok(ForGroupExecutionRunOutcome::Completed);
         }
         if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {

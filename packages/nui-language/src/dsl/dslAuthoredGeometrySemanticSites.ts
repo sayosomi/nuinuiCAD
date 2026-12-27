@@ -21,6 +21,7 @@ import { rootCompiledGeometryPropertyOccurrences } from "./dslCompiledGeometryPr
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type {
   ModuleGeometryPropertyReference,
+  ModuleGeometryConstructionSemantic,
   ModuleGeometryReferenceSemantic,
   ModuleGeometryReferenceSite,
   ModuleGeometrySourceTarget,
@@ -253,6 +254,7 @@ export const authoredGeometryValueOperands=(analysis:ModuleSemanticAnalysis,inde
   if(!value||value.statementIndex!==index)return null;
   const references:ModuleGeometryReferenceSemantic[]=[];
   const scalars:ModuleScalarExpressionSemantic[]=[];
+  const onLineOperands:Extract<ModuleGeometryConstructionSemantic,{kind:"onLine"}>[]=[];
   const work:unknown[]=[value.valueExpression??value.initializer??value.construction];
   const visited=new Set<object>();
   let remaining=20_000;
@@ -278,9 +280,11 @@ export const authoredGeometryValueOperands=(analysis:ModuleSemanticAnalysis,inde
       if(reference.coordinate)work.push(reference.coordinate);
       continue;
     }
+    if("kind" in row&&row.kind==="onLine"&&"from" in row&&"line" in row&&"endpointKey" in row&&"placement" in row)
+      onLineOperands.push(row as Extract<ModuleGeometryConstructionSemantic,{kind:"onLine"}>);
     for(const child of Object.values(row))if(child&&typeof child==="object")work.push(child);
   }
-  return {value,references,scalars};
+  return {value,references,scalars,onLineOperands};
 };
 
 const addExpressionCandidates = (
