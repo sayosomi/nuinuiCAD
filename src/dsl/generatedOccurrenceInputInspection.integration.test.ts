@@ -631,9 +631,13 @@ it.each(["const","numeric","seed","next","const-builtin","numeric-builtin","seed
   if(!selected)throw Error("No native proof");
   const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
   try{
-    const actual=await native.evaluateInput(selected);
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receiptPayload,...same}=actual;
+    const sort=(payload:typeof ordinary)=>({...payload,computedScalarBindings:[...payload.computedScalarBindings??[]].sort((a,b)=>a.bindingId.localeCompare(b.bindingId))});
+    expect(sort(same)).toEqual(sort(ordinary));
     expect(actual.errors).toEqual([]);
-    const receipt=parseGeneratedOccurrenceInputInspectionResult(actual.generatedOccurrenceInputInspectionResult);
+    expect(actual.computedGeometry.find(g=>g.kind==="point"&&g.name==="Visible")).toMatchObject({x:11,y:0});
+    const receipt=parseGeneratedOccurrenceInputInspectionResult(receiptPayload);
     expect(receipt?.status).toBe("complete");
     expect(receipt?.rows.length).toBe(mode==="next"?2:1);
     const geometry=evaluationPayloadToResult(actual).computedGeometry;
@@ -690,5 +694,39 @@ it("public generated property proves the saved provider per concrete caller, not
       return line.start.x;
     }).sort((a,b)=>a-b);
     expect(x).toEqual([0,20]);
+  }finally{native.dispose();}
+});
+
+it.each(["root","example","module"] as const)("public generated next read follows the retired generic %s outer attempt",async scope=>{
+  const operand="A.Dynamic#length";
+  const body=["const instance A=M(I:1)","for k in range(min:0,max:1,step:1){",
+    "for j in range(min:0,max:1,step:1) carry Total:number=0 {",`next Total=Total+${operand}`,"}",
+    "point Visible=coordinate(x:Total,y:900)","}"];
+  const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L[I] }","}",
+    ...(scope==="root"?body:[scope==="module"?"module Caller(){":"example {",...body,"}",...(scope==="module"?["instance Use=Caller()"]:[])])].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"public-nested:"+i])),stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(operand)+2});
+  const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
+  expect(proof?.addresses).toHaveLength(1);
+  if(!proof)throw Error("No public scalar proof");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("No native proof");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receiptPayload,...same}=actual;
+    const sort=(payload:typeof ordinary)=>({...payload,computedScalarBindings:[...payload.computedScalarBindings??[]].sort((a,b)=>a.bindingId.localeCompare(b.bindingId))});
+    expect(sort(same)).toEqual(sort(ordinary));
+    expect(actual.errors).toEqual([]);
+    expect(actual.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.endsWith("Visible")?[g.x]:[])).toEqual([22,22]);
+    const receipt=parseGeneratedOccurrenceInputInspectionResult(receiptPayload);
+    expect(receipt?.status).toBe("complete");
+    expect(receipt?.rows.map(r=>r.consumerOccurrencePath.map(step=>step.iterationIndex))).toEqual([[0,0],[0,1],[1,0],[1,1]]);
+    expect(receipt?.rows.map(r=>r.status==="resolved"?r.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual([1,1,1,1]);
   }finally{native.dispose();}
 });

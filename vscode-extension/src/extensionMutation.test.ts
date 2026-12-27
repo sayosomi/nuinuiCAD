@@ -10465,7 +10465,16 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       `instance B=${scenario==="saved-module"?"lib::":""}Selected(N:200,I:3)`,
       "line UseA=from(source:A.Dynamic)",
       "line UseB=from(source:B.Dynamic)",
-      "line UseFixed=from(source:A.Fixed)"
+      "line UseFixed=from(source:A.Fixed)",
+      "const PublicLength:number=A.Dynamic#length",
+      "point PublicRead=coordinate(x:PublicLength,y:960)",
+      "point PublicNumeric=coordinate(x:B.Dynamic#length,y:961)",
+      "const PublicDistance:number=distance(A.Dynamic#start,B.Dynamic#end)",
+      "point PublicDistanceRead=coordinate(x:PublicDistance,y:962)",
+      "for k in range(min:0,max:1,step:1) carry PublicCarry:number=0 {",
+      " next PublicCarry=PublicCarry+A.Fixed#length",
+      "}",
+      "point PublicCarryRead=coordinate(x:PublicCarry,y:963)"
     ])
   ].join("\n");
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
@@ -10613,6 +10622,11 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
       expect((await probe("source:B.Dynamic",8,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
       expect((await probe("source:A.Fixed",8,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("A.Dynamic#length",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("B.Dynamic#length",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("A.Dynamic#start",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("B.Dynamic#end",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("A.Fixed#length",2,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
     }
     const arrayTarget=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===10&&g.start.y===60&&g.end.x===20&&g.end.y===60)![0];
     expect((await probe("S[1]",1,[arrayTarget])).result).toMatchObject({status:"resolved",degradations:[]});
