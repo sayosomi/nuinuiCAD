@@ -6937,6 +6937,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &[],
                 &mut state,
             );
+            if generic_runtime.replay_requested
+                && module_demand_execution
+                    .as_ref()
+                    .is_some_and(|demand| demand.has_frame_receipts())
+            {
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.retire_demand_attempt(&id);
+                }
+                pending_indices.insert(0, index);
+                continue 'elements;
+            }
             run_ready_transformation_recipes!();
             complete_attempt_and_continue!();
         }

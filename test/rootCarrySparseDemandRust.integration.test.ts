@@ -115,9 +115,9 @@ it.each(["iteration","incoming"] as const)("ordinary carry activates the exact s
   }
 });
 
-it.each(["root","example","module"] as const)("ordinary nested carry has actual %s parent occurrence even without outer carry",async scope=>{
+it.each((["root","example","module"] as const).flatMap(scope=>(["dependent","seed","next"] as const).map(mode=>({scope,mode}))))("ordinary nested carry owns $scope parent occurrence with $mode",async ({scope,mode})=>{
   const body=["const instance A=M(I:1)","for k in range(min:0,max:1,step:1){",
-    "for j in range(min:0,max:1,step:1) carry Total:number=k+A.Dynamic#length {","next Total=Total","}",
+    `for j in range(min:0,max:1,step:1) carry Total:number=${mode==="dependent"?"k+A.Dynamic#length":mode==="seed"?"A.Dynamic#length":"0"} {`,`next Total=Total${mode==="next"?"+A.Dynamic#length":""}`,"}",
     "point Read=coordinate(x:Total,y:900)","}"];
   const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
     "line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L[I] }","}",
@@ -128,7 +128,7 @@ it.each(["root","example","module"] as const)("ordinary nested carry has actual 
   const opts=buildEvaluationOptions({compiledDocument:compiled});
   for(const payload of [evaluateElementsReferencePayload(compiled.document.elements,opts),await rust.evaluate(compiled.document.elements,opts)]){
     expect(payload.errors).toEqual([]);
-    expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.endsWith("Read")?[g.x]:[])).toEqual([11,12]);
+    expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name?.endsWith("Read")?[g.x]:[])).toEqual(mode==="dependent"?[11,12]:mode==="seed"?[11,11]:[22,22]);
   }
 });
 it("ordinary Module caller carries a sparse inner instance value",async()=>{
