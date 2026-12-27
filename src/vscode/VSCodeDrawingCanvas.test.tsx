@@ -2618,8 +2618,10 @@ describe("Canvas drag frame continuity", () => {
     ["polar(from: A, angle: K, distance: 40)", true],
     ["polar(from: A, angle: 0, distance: K)", true],
     ["polar(from: A, angle: K, distance: K)", false],
-    ["between(start: A, end: B, ratio: 0.4)", true],
-    ["between(start: A, end: B, distance: 40)", true],
+    // Relative stations require a native receipt; this isolated component has
+    // no native host. Registered #2771 cases prove both real commits separately.
+    ["between(start: A, end: B, ratio: 0.4)", false],
+    ["between(start: A, end: B, distance: 40)", false],
     ["tangentOffset(line: L, base: A, angle: 90, distance: 40)", true],
     ["from(source: chosen)", false],
     ["onLine(from: L#start, distance: 40)", false],
