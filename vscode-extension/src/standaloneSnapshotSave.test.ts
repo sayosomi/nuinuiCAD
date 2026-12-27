@@ -24,7 +24,7 @@ describe("new-file Snapshot save transaction (#3221)", () => {
     openSource: vi.fn(async (_path:string) => {})
   });
 
-  const unicodeAliases=[["Σ","ς"],["ß","SS"],["ﬀ","ff"],["ſ","s"],["é","e\u0301"]] as const;
+  const unicodeAliases=[["Σ","ς"],["ß","SS"],["ẞ","ss"],["ﬀ","ff"],["ſ","s"],["é","e\u0301"]] as const;
   it.each(unicodeAliases)("recognizes potential Unicode unsaved pathname aliases on macOS: %s / %s",(a,b)=>{
     expect(mayAliasStandaloneSnapshotPath(join(folder,a+".nui"),join(folder,b+".nui"),"darwin")).toBe(true);
     expect(mayAliasStandaloneSnapshotPath(join(folder,a+".nui"),join(folder,b+"_2.nui"),"darwin")).toBe(false);
