@@ -84,6 +84,7 @@ export const retainedAffectedRuntimeMatches=(
   };
   return retainMap(before.computedGeometry, after.computedGeometry, oldElements, nextElements) &&
     retainMap(before.preMutationGeometry, after.preMutationGeometry, oldElements, nextElements) &&
+    retainMap(before.consumedGeometryInputs, after.consumedGeometryInputs, oldElements, nextElements) &&
     retainStages() &&
     retainMap(before.computedGeometryValues, after.computedGeometryValues, a.values, b.values) &&
     retainMap(before.computedScalarBindings, after.computedScalarBindings, a.bindings, b.bindings) &&
