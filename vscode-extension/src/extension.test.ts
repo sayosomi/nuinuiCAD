@@ -2137,6 +2137,7 @@ describe("VS Code production document lifecycle", () => {
     const draftLayerProbe = typeof layerViewProbe === "string" && layerViewProbe.startsWith("draftRetention");
     const groupPolar = auditPolar?.includes("group");
     const namespacePolar = auditPolar?.includes("namespace");
+    const modulePolar = auditPolar?.startsWith("local-module-");
     const polarScopes = auditPolar === "local-namespace-angle" ? ["NS"] : ["NS","A","B","C","D"];
     const literalPolar = auditPolar === "local-both-literals";
     const tiltedPolar = auditPolar === "local-tilted-angle" || auditPolar === "local-downward-angle";
@@ -2156,9 +2157,9 @@ describe("VS Code production document lifecycle", () => {
     const crossing = auditPolar === "local-crossing-angle";
     const initialPolarDistance = negativeFixed || negativeFree ? -10 : zeroFixed || zeroFree ? 0 : 10;
 
-    const fixedAngleText = auditPolar === "local-dependent-angle" ? "(P#input#distance-10)*3" : auditPolar === "local-complex-angle" ? "angle(O, Heading)+0"
+    const fixedAngleText = auditPolar === "local-module-dependent-angle" ? "(P#input#distance-10)*3" : modulePolar ? "K+0" : auditPolar === "local-dependent-angle" ? "(P#input#distance-10)*3" : auditPolar === "local-complex-angle" ? "angle(O, Heading)+0"
       : auditPolar === "local-complex-const-angle" ? "K+0" : literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)";
-    const fixedDistanceText = negativeFixed ? "-Guide#length" : zeroFixed ? "Guide#length-10" : auditPolar === "local-complex-distance" ? "B+5"
+    const fixedDistanceText = modulePolar ? "K+5" : negativeFixed ? "-Guide#length" : zeroFixed ? "Guide#length-10" : auditPolar === "local-complex-distance" ? "B+5"
       : (auditPolar === "external-distance"||auditPolar === "external-dependent-distance") ? "N.Out#length" : constPolar ? "K" : "Guide#length";
     const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe==="relative local module"?["nui 1","module Shape(X:number) {","point Start=coordinate(x:X,y:0)","point End=coordinate(x:X+100,y:0)","line Rail=segment(start:Start,end:End)","point Follow=onLine(from:Rail#start,ratio:0.5)","}","example {","instance A=Shape(X:0)","instance B=Shape(X:180)","}",""].join("\n"):lockedBezierProbe==="relative local joined"?["nui 1","line L=segment(start:(-100,0),end:(0,0))","arc A=arc(center:(0,10),radius:10,start:270,end:360,direction:@counterclockwise)","curve B=bezier(start:(10,10),startAngle:0,startLength:3,end:(20,10),endAngle:0,endLength:3)","line Rail=join(paths:[L,A,B],closed:false)","point Follow=onLine(from:Rail#start,ratio:0.5)",""].join("\n"):lockedBezierProbe?.startsWith("relative local")?["nui 1",...(lockedBezierProbe.endsWith("namespace")?["namespace NS {"]:[]),"point Start=coordinate(x:0,y:0)","point End=coordinate(x:100,y:0)","line Rail=segment(start:Start,end:End)",
       ...(lockedBezierProbe==="relative local reverse"?["reverse Rail()"]:[]),
@@ -2172,6 +2173,13 @@ describe("VS Code production document lifecycle", () => {
       lockedBezierProbe==="relative between"?"point Follow=between(start:Start,end:End,ratio:0.5)":"point Follow=onLine(from:Bend#start,ratio:0.5)", "line Connector=segment(start:Start,end:Follow)",
       'text Caption=label(text: "length=${Bend#length}",anchor:Start,size:3)',
       "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
+    ].join("\n") : modulePolar ? [
+      "nui 1","point Base=coordinate(x:0,y:0)","point Other=coordinate(x:60,y:0)",
+      "module M(O:point) {",`const K:number=${boundDistance?5:0}`,"namespace NS {","namespace A {","namespace B {","namespace C {","namespace D {",
+      boundDistance?`point P = polar(from: O, angle: 0, distance: ${fixedDistanceText}) // fixed bytes`:
+        `point P = polar(from: O, angle: ${fixedAngleText}, distance: 10) // fixed bytes`,
+      "point Follower = offset(from: P, dx:23, dy:21)","point Check = coordinate(x:P#input#distance,y:80)","}","}","}","}","}","}",
+      "example {","instance N=M(O:Base)",...(auditPolar==="local-module-shared-angle"?["instance OtherN=M(O:Other)"]:[]),"}",""
     ].join("\n") : auditPolar ? [
       "nui 1", ...(imported ? ['import "./library.nui" as lib', ...(auditPolar==="external-dependent-distance"?["const K:number=P#input#angle+10","instance N = lib::M(y:K)"]:["instance N = lib::M(y:70)"])] : []),
       ...(groupPolar ? ["namespace G {"] : namespacePolar ? polarScopes.map(name => `namespace ${name} {`) : []),
@@ -4588,7 +4596,7 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2726}); });
         await act(async () => { fireEvent.pointerMove(viewport,{button:0,buttons:1,clientX:target.x,clientY:target.y,pointerId:2726}); });
         expect(editor.edit).not.toHaveBeenCalled();
-        if (auditPolar === "external-dependent-distance" || auditPolar === "local-dependent-angle" || zeroFixed) {
+        if (auditPolar === "external-dependent-distance" || auditPolar === "local-dependent-angle" || auditPolar === "local-module-shared-angle" || auditPolar === "local-module-dependent-angle" || zeroFixed) {
           await act(async () => { fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:target.x,clientY:target.y,pointerId:2726}); });
           await settleDeliveredTransport();
           expect(editor.edit).not.toHaveBeenCalled();

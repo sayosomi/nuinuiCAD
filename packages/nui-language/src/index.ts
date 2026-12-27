@@ -94,6 +94,7 @@ export * from "./dsl/dslCompletionContext";
 export * from "./dsl/dslCompletionMetadata";
 export * from "./dsl/dslConstructions";
 export { numericConstructionInputBindingIdFor } from "./dsl/rootNumericConstructionInputs";
+export { moduleNumericConstructionInputSlotIdFor } from "./dsl/dslConstructionInputMetadata";
 export * from "./dsl/dslConstructionsSettings";
 export * from "./dsl/dslDeclarationSerializer";
 export * from "./dsl/dslDeclaredTypeCompletionContext";
