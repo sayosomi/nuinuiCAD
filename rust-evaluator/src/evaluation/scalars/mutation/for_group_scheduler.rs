@@ -1260,7 +1260,9 @@ impl ScalarMutationResolver<'_> {
             CarrySeedContext {
                 owner_statement_id: &owner.owner_statement_id,
                 runtime_owner_id: generated_owner.map(|(id, _)| id).unwrap_or(element_id),
-                source_order: self.source_order_for_element(element_id).unwrap_or_default(),
+                source_order: self
+                    .source_order_for_element(element_id)
+                    .unwrap_or_default(),
                 module_demand,
                 ancestor_occurrence_path,
             },

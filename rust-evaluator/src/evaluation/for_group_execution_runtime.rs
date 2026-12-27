@@ -904,7 +904,11 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     current_occurrence_path,
                     state,
                 );
-                return Ok(ForGroupExecutionRunOutcome::Completed);
+                return Ok(if runtime.replay_requested {
+                    ForGroupExecutionRunOutcome::Stopped
+                } else {
+                    ForGroupExecutionRunOutcome::Completed
+                });
             }
             return self.run::<GRAPH_REQUEST>(
                 resolver,

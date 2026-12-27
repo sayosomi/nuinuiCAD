@@ -5545,6 +5545,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         for owner in demand.expanded_frame_demand_owners() {
                             if completed_element_ids.remove(owner) {
                                 state.generated_read_availability.retire_group(owner);
+                                if let Some(request) =
+                                    state.generated_occurrence_input_inspection.as_ref()
+                                {
+                                    request.retire_loop_attempt(owner);
+                                }
                                 if let Some(journal) = state.schedule_journal.as_mut() {
                                     journal.retire_demand_attempt(owner);
                                 }
@@ -7041,6 +7046,20 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &[],
                 &mut state,
             );
+            if generic_runtime.replay_requested
+                && module_demand_execution
+                    .as_ref()
+                    .is_some_and(|demand| demand.has_frame_receipts())
+            {
+                if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+                    request.retire_loop_attempt(&id);
+                }
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.retire_demand_attempt(&id);
+                }
+                pending_indices.insert(0, index);
+                continue 'elements;
+            }
             state.generated_read_availability.complete_group(&id);
             run_ready_transformation_recipes!();
             complete_attempt_and_continue!();

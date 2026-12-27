@@ -36,6 +36,7 @@ pub(super) struct GenericForGroupRuntime<'a> {
     condition_inactive_ids: &'a mut HashSet<ElementId>,
     visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     record_fields: Vec<(String, ScalarEvaluation)>,
+    pub(super) replay_requested: bool,
 }
 
 impl<'a> GenericForGroupRuntime<'a> {
@@ -79,6 +80,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             condition_inactive_ids,
             visibility_admissions,
             record_fields: Vec::new(),
+            replay_requested: false,
         }
     }
 
@@ -168,6 +170,26 @@ impl<'a> GenericForGroupRuntime<'a> {
     ) {
         let template_for_group_id = element_id(template_for_group)
             .expect("forGroup template must have a validated element id");
+        if let (Some(demand), Some(parent), Some(runtime_id)) = (
+            self.module_demand,
+            ancestor_occurrence_path.last(),
+            element_id(instance_for_group),
+        ) {
+            let parent_owner = ancestor_element_id_map
+                .get(&parent.template_for_group_id)
+                .cloned()
+                .unwrap_or_else(|| parent.template_for_group_id.clone());
+            if demand.register_nested_carry_frames(
+                &runtime_id,
+                &template_for_group_id,
+                prepared_iterations.iteration_values.len(),
+                parent_owner,
+                parent.iteration_index,
+            ) {
+                self.replay_requested = true;
+                return;
+            }
+        }
         let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
         let journal_invocation = state.schedule_journal.as_mut().and_then(|journal| {
             journal.enter_loop(
@@ -443,7 +465,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                             state,
                         )
                     }) {
-                        continue;
+                        self.replay_requested = true;
+                        break;
                     }
                 }
                 let error_start = state.errors.len();
@@ -474,6 +497,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                         &template_id,
                     );
                 }
+                if self.replay_requested {
+                    break;
+                }
             }
             if let (Some(resolver), Some(alias)) =
                 (mutation_resolver.as_mut(), whole_record_alias.as_ref())
@@ -484,6 +510,12 @@ impl<'a> GenericForGroupRuntime<'a> {
             state
                 .explicit_none_geometry_binders
                 .remove(&iteration_binding_id);
+            if self.replay_requested {
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.end_iteration(false);
+                }
+                break;
+            }
             if observing == local_loop_inspection::Observation::Selected {
                 let diagnostic_count = state.frame_diagnostic_count();
                 if let Some(request) = state.local_loop_inspection.as_mut() {
@@ -542,11 +574,11 @@ impl<'a> GenericForGroupRuntime<'a> {
         }
         if observing != local_loop_inspection::Observation::None {
             if let Some(request) = state.local_loop_inspection.as_mut() {
-                request.finish(observing, true);
+                request.finish(observing, !self.replay_requested);
             }
         }
         if let Some(journal) = state.schedule_journal.as_mut() {
-            journal.exit_loop(journal_invocation, true);
+            journal.exit_loop(journal_invocation, !self.replay_requested);
         }
         self.record_fields.truncate(ancestor_record_field_count);
         if previous_none {
@@ -838,7 +870,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     ancestor_iteration_binding_ids,
                     ancestor_iteration_value_overrides,
                 );
-                runtime
+                let outcome = runtime
                     .run::<GRAPH_REQUEST>(
                         resolver,
                         &mut environment,
@@ -851,7 +883,15 @@ impl<'a> GenericForGroupRuntime<'a> {
                         state,
                     )
                     .expect("validated forGroup scheduler must not mutate an iteration binding");
-                resolver.commit_for_group_environment(&environment);
+                if outcome == ForGroupExecutionRunOutcome::Stopped
+                    && self
+                        .module_demand
+                        .is_some_and(|demand| demand.has_frame_receipts())
+                {
+                    self.replay_requested = true;
+                } else {
+                    resolver.commit_for_group_environment(&environment);
+                }
                 return;
             }
             self.run::<GRAPH_REQUEST>(

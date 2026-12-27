@@ -4540,6 +4540,7 @@ export const evaluateElements = (
         retainGeneratedReceipt(pendingGenerated?.ordinal ?? -1, iterationErrors);
         return result;
       } : withGeometryBinder;
+      if(!ancestorOccurrencePath.length)nestedCarryReplayRequested=false;
       for (const [iterationIndex, variableValue] of iterationValues.entries()) {
         resetLazyGeometryFrame(mutationOwner?.ownerStatementId ?? sourceForGroup.id, true);
         const { generatedElements, rows, templateElementIdByGeneratedId, iterationVariable, occurrencePath } = expandForGroupIteration({
@@ -4607,13 +4608,19 @@ export const evaluateElements = (
                 occurrencePath
               );
               attributeGeneratedControlErrors(errorStart, generatedElement, templateElementId);
+              if(nestedCarryReplayRequested)break;
               evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
             }
+            if(nestedCarryReplayRequested)return;
             commitGeometryCollectionCarries(iterationIndex, scalarBindingLookupFor(childAncestorIterationVariables));
             commitGeometryCarries();
             if (localLoopCapture && geometryWitness) checkedGeometryMember = isCurrentGeometryWitness(iterationIndex);
           }, geometryMemberIsExplicitNone(iterationIndex));
         });
+        if(nestedCarryReplayRequested){
+          if(provenConst&&localConst)localRangeFrameObservers?.delete(childAncestorIterationVariables);
+          break;
+        }
         if (localLoopCapture) {
           if (geometryWitness && !checkedGeometryMember) localLoopCapture.finish("aborted");
           const witness = { route: "generic", terminal: "retired" } as const;
@@ -4639,7 +4646,11 @@ export const evaluateElements = (
         conditionFrame = undefined;
         conditionReceipt = undefined;
       }
-      if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) localLoopInspectionResult = localLoopCapture.finish("complete");
+      if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) localLoopInspectionResult = localLoopCapture.finish(nestedCarryReplayRequested?"aborted":"complete");
+      if(nestedCarryReplayRequested){
+        deferredCarryOwners.add(element.id);
+        if(!ancestorOccurrencePath.length){pendingElements.unshift(element);nestedCarryReplayRequested=false;}
+      }
       return;
     }
 
