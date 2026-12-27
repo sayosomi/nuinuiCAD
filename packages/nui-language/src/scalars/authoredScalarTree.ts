@@ -6,7 +6,8 @@ const primitive=(kind:string|undefined)=>kind==="number"||kind==="boolean"||kind
 const sameSpan=(a:{start:number;end:number},b:{start:number;end:number})=>a.start===b.start&&a.end===b.end;
 
 // Lowered argument nodes must still refer to the parser-owned authored value.
-export const sameAuthoredScalarTree = (ast: ScalarExpressionAst, node: TypedScalarExpression): boolean => {
+export const sameAuthoredScalarTree = (ast: ScalarExpressionAst, node: TypedScalarExpression,
+  checkReference?:(source:Extract<ScalarExpressionAst,{kind:"reference"}>,runtime:Extract<TypedScalarExpression,{kind:"reference"}>)=>boolean): boolean => {
   const pending: [ScalarExpressionAst, TypedScalarExpression][] = [[ast, node]];
   let count = 0;
   while (pending.length) {
@@ -18,7 +19,7 @@ export const sameAuthoredScalarTree = (ast: ScalarExpressionAst, node: TypedScal
           !Object.is(source.value, runtime.value)) return false;
     } else if (source.kind === "reference") {
       if (runtime.kind !== "reference" || !runtime.bindingId || source.name !== runtime.name ||
-          !sameSpan(source.nameSpan, runtime.nameSpan)) return false;
+          !sameSpan(source.nameSpan, runtime.nameSpan)||checkReference&&!checkReference(source,runtime)) return false;
     } else if (source.kind === "group") {
       if (runtime.kind !== "group") return false;
       pending.push([source.expression, runtime.expression]);
@@ -54,4 +55,3 @@ export const sameAuthoredScalarTree = (ast: ScalarExpressionAst, node: TypedScal
   }
   return true;
 };
-

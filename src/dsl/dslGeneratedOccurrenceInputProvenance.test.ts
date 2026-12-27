@@ -222,3 +222,28 @@ it("distinguishes repeated scalar references and rejects a changed index under t
       versions:versions.versions.map(v=>v.id===version.id?changed:v)}},query.target)).toBeNull();
   }
 });
+
+it("rejects a same-name index binding swapped across Module instances and a wrong scalar AST path",()=>{
+  const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10))","}","const N:number=L[I]#length + L[2]#length",
+    "point P=coordinate(x:N,y:0)","}","instance A=M(I:0)","instance B=M(I:1)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"scalar-binding:"+i])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical Module document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("L[I]#length")+2});
+  if(query.status!=="resolved")throw Error("Missing exact source index");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses).toHaveLength(2);
+  const [first,second]=proof!.addresses;
+  const versions=compiled.bindingVersions!,version=versions.versionsById.get(first!.consumerTemplateId)!;
+  if(version.kind!=="declare"||version.initializer?.kind!=="binary"||version.initializer.left.kind!=="geometryProperty"||
+      version.initializer.left.forGroupOccurrenceIndex?.kind!=="reference"||second!.expectedTarget.index?.kind!=="reference")throw Error("Missing Module index");
+  const changed={...version,initializer:{...version.initializer,left:{...version.initializer.left,
+    forGroupOccurrenceIndex:{...version.initializer.left.forGroupOccurrenceIndex,bindingId:second!.expectedTarget.index.bindingId}}}};
+  const byId=new Map(versions.versionsById);byId.set(version.id,changed);
+  expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,bindingVersions:{...versions,versionsById:byId,
+     versions:versions.versions.map(v=>v.id===version.id?changed:v)}},query.target)).toBeNull();
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepareGeneratedOccurrenceInputInspection(proof!,prepared.input)).not.toBeNull();
+  expect(prepareGeneratedOccurrenceInputInspection({...proof!,addresses:proof!.addresses.map(a=>({...a,parameterKey:JSON.stringify(["right","property"])}))},prepared.input)).toBeNull();
+});

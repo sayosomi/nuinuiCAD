@@ -1,5 +1,5 @@
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
-import type { GeneratedOccurrenceInputProof } from "@nuinuicad/nui-language";
+import {selectedScalarGeneratedIndexAtPath,type GeneratedOccurrenceInputProof} from "@nuinuicad/nui-language";
 
 export type GeneratedOccurrenceInputSelector = {
   addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId"|"scalarVersion">[];
@@ -30,7 +30,10 @@ export const prepareGeneratedOccurrenceInputInspection = (
         version.bindingId!==address.scalarVersion.bindingId||version.sourceOrder!==address.scalarVersion.sourceOrder||
         !record(version.control)||version.control.kind!=="linear"||!Array.isArray(version.control.ownerChain)||version.control.ownerChain.length||
         JSON.stringify(version.initializer)!==JSON.stringify(address.expectedScalarInitializer)||
-        address.targetMemberIndex!==0)return null;
+        address.targetMemberIndex!==0||!address.expectedScalarInitializer)return null;
+      const selected=selectedScalarGeneratedIndexAtPath(address.expectedScalarInitializer,address.parameterKey);
+      if(!selected||selected.template!==address.targetTemplateId||selected.sourceOrder!==address.expectedTarget.targetSourceOrder||
+        JSON.stringify(selected.index)!==JSON.stringify(address.expectedTarget.index))return null;
       addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,targetMemberIndex:0,
         targetTemplateId:address.targetTemplateId,scalarVersion:address.scalarVersion});
       continue;
