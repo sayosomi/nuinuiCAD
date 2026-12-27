@@ -18,7 +18,8 @@ const sourceWithModule = [
   "module Box(width: number) {",
   "  point A = coordinate(x: width, y: 0)",
   "}",
-  "instance Use = Box(width: 10)"
+  "const Width: number = 10",
+  "instance Use = Box(width: Width)"
 ].join("\n");
 
 const fingerprintFor = (session: ReturnType<typeof createNuiLanguageSession>, code: string): NuiQuickFixInput => {
@@ -453,12 +454,15 @@ describe("NuiLanguageSession", () => {
 
   it("keeps completion recovery behind the direct completion operation", () => {
     const session = createNuiLanguageSession(sourceWithModule);
-    const queryPosition = sourceWithModule.length;
-    expect(session.completion(queryPosition)?.candidates.length).toBeGreaterThan(0);
+    // A completed call's closing delimiter is not a scalar operand; exercise
+    // the direct operation on an actual compatible name instead.
+    const queryPosition = sourceWithModule.lastIndexOf("Width") + 2;
+    expect(session.completion(queryPosition)?.candidates.filter(candidate=>candidate.kind==="binding").map(candidate=>candidate.label)).toContain("Width");
+    expect(session.completion(sourceWithModule.length)?.candidates.filter(candidate=>candidate.kind==="binding")).toEqual([]);
 
-    const incomplete = `${sourceWithModule.slice(0, sourceWithModule.lastIndexOf("width: 10"))}width: )`;
+    const incomplete = sourceWithModule.replace("width: Width)","width: )");
     session.replaceSource(incomplete);
-    expect(session.completion(incomplete.length)).toBeDefined();
+    expect(session.completion(incomplete.lastIndexOf(")"))).toBeDefined();
   });
 
   it("projects diagnostics with exact ranges and codes without a typo suffix", () => {
