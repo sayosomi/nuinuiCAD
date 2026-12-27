@@ -10,23 +10,47 @@ import { parseDslReferenceToken } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import type { ScalarExpressionType } from "../scalars/types";
-import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
+import type { TypedScalarExpression,ScalarExpressionResolvedGeometryProperty } from "../scalars/typedExpressionAst";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { scalarTypeOfDslValueType,scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
 import { numericGeometryStaticTargetForConstruction, sourceNumericGeometryPropertyForStaticTarget } from "../geometry/numericGeometryProperties";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 
+/** Static local Module declarations have no materialized element in an
+ * incomplete document. Carry the same canonical construction-property proof
+ * used for scalar operand completion, never an invented model element ID. */
+const completionStaticModuleProperty=(compiled:CompiledDslDocument,statementIndex:number,node:ScalarExpressionAst):ScalarExpressionResolvedGeometryProperty|null=>{
+  const namespace=compiled.sourceLexicalNamespace;
+  if(!namespace||node.kind!=="referenceAccess"||node.receiver.kind!=="reference"||node.receiver.localArgumentDotSpan)return null;
+  const selectors=node.postfix.flatMap(part=>part.kind==="geometry"&&!part.optional?[part.name]:[]);
+  if(selectors.length!==node.postfix.length||!selectors.length)return null;
+  const declaration=resolveAuthoredSourceGeometryDeclaration(namespace,statementIndex,parseDslReferenceToken(node.receiver.name));
+  const owner=moduleOwnerIndexOf(compiled.statements,statementIndex);
+  if(declaration?.statement.kind!=="element"||owner===null||declaration.statementIndex>=statementIndex||
+     compiled.sourceElementsByStatementIndex.has(declaration.statementIndex)||moduleOwnerIndexOf(compiled.statements,declaration.statementIndex)!==owner)return null;
+  const property=sourceNumericGeometryPropertyForStaticTarget(numericGeometryStaticTargetForConstruction(declaration.statement.category,declaration.statement.construction),selectors);
+  return property?{kind:"pendingAuthoredModuleProperty",property,targetSourceOrder:declaration.statementIndex,type:{kind:"number"}}:null;
+};
+
 const completionGeometryOperandResolution=(compiled:CompiledDslDocument,statementIndex:number,ast:ScalarExpressionAst)=>{
   const namespace=compiled.sourceLexicalNamespace!;
   const elements=[...compiled.sourceElementsByStatementIndex.values()];
   const orders=new Map([...compiled.sourceElementsByStatementIndex].map(([index,element])=>[element.id,index] as const));
-  return resolveGeometryPropertyMetadata(ast,elements,orders,{
-    currentSourceOrder:statementIndex,
+  const staticProperties=new Map<number,ScalarExpressionResolvedGeometryProperty>();
+  const visit=(node:ScalarExpressionAst)=>{
+    const proof=completionStaticModuleProperty(compiled,statementIndex,node);
+    if(proof)staticProperties.set(node.span.start,proof);
+    for(const child of scalarExpressionChildren(node))visit(child);
+  };
+  visit(ast);
+  const resolved=resolveGeometryPropertyMetadata(ast,elements,orders,{
+    currentSourceOrder:statementIndex,skipPropertySpanStarts:new Set(staticProperties.keys()),
     resolveAuthoredGeometryReceiver:(receiver,member)=>{
       const declaration=resolveAuthoredSourceGeometryDeclaration(namespace,statementIndex,parseDslReferenceToken(receiver.name),member?.name);
       return declaration?compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id??null:null;
     }
   });
+  return {...resolved,geometryPropertyReferences:new Map([...resolved.geometryPropertyReferences,...staticProperties])};
 };
 
 /** Exact current compiler receipts for non-bare scalar operands. The type
@@ -58,27 +82,10 @@ export const scalarCompletionResolvedOperandTypes = (compiled:CompiledDslDocumen
   // The compiler still retains exact authored geometry products. Use its own
   // static property resolver on the scratch AST and original lexical owner.
   if(probeAst&&compiled.sourceLexicalNamespace){
-    const namespace=compiled.sourceLexicalNamespace;
     const properties=completionGeometryOperandResolution(compiled,statementIndex,probeAst).geometryPropertyReferences;
     const visit=(node:ScalarExpressionAst)=>{
       const property=properties.get(node.span.start);
       if(property?.type&&(node.kind==="referenceAccess"||node.kind==="geometryProperty"))add(node.span,property.type);
-      // Module definitions need not have any runtime instances. Use the same
-      // authored lexical declaration and static construction property catalog
-      // as property completion, without inventing a materialized geometry ID.
-      else if(node.kind==="referenceAccess"&&node.receiver.kind==="reference"&&!node.receiver.localArgumentDotSpan){
-        const selectors=node.postfix.flatMap(part=>part.kind==="geometry"&&!part.optional?[part.name]:[]);
-        if(selectors.length===node.postfix.length&&selectors.length){
-          const declaration=resolveAuthoredSourceGeometryDeclaration(namespace,statementIndex,parseDslReferenceToken(node.receiver.name));
-          const owner=moduleOwnerIndexOf(compiled.statements,statementIndex);
-          if(declaration?.statement.kind==="element"&&owner!==null&&declaration.statementIndex<statementIndex&&
-             !compiled.sourceElementsByStatementIndex.has(declaration.statementIndex)&&
-             moduleOwnerIndexOf(compiled.statements,declaration.statementIndex)===owner&&
-             sourceNumericGeometryPropertyForStaticTarget(numericGeometryStaticTargetForConstruction(declaration.statement.category,declaration.statement.construction),selectors)){
-            add(node.span,{kind:"number"});
-          }
-        }
-      }
       for(const child of scalarExpressionChildren(node))visit(child);
     };
     visit(probeAst);
