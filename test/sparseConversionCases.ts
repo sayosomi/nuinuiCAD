@@ -253,6 +253,17 @@ point Read=coordinate(x:I.Len,y:0)`, ""],
 }
 const instance I=M(good:3)
 point Read=coordinate(x:I.Len,y:0)`, ""],
+  ["dynamic root carry", `module Producer(I:number){
+  for i in range(min:0,max:2,step:1){
+    line L=segment(start:(i*10,0),end:(i*10,10+i))
+  }
+  export { Dynamic:L[I] }
+}
+const instance I=Producer(I:1)
+for j in range(min:0,max:1,step:1) carry Total:number=I.Dynamic#length {
+  next Total=Total+I.Dynamic#length
+}
+point Reader=coordinate(x:Total,y:0)`, ""],
   ["control", "", ""],
   ["unused", moduleText(), ""],
   ["read", moduleText(), "point Reader=offset(from:I.P,dx:I.Size,dy:0)"],
