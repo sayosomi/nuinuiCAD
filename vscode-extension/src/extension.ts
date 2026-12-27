@@ -4416,7 +4416,8 @@ export const activate = (
 
   // Separate from graphDiagnosticRequest and formal Rust reuse. A late
   // hypothetical result can never retire or replace real graph authority.
-  const lockedBezierGestures = new WeakMap<DocumentSession, { incarnationId: string; gestureId: number; requestId: number; retired: boolean }>();
+  const lockedBezierGestures = new WeakMap<DocumentSession, { incarnationId: string; gestureId: number; requestId: number;
+    retired: boolean; elementId?:string; relativePathSamples?:LockedBezierStartLengthRequest["relativePathSamples"] }>();
   const cancelLockedBezierGesture = (session: DocumentSession, message: LockedBezierStartLengthCancel) => {
     if (sessions.get(session.documentUri, "canvas") !== session ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
@@ -4451,7 +4452,14 @@ export const activate = (
         return;
       }
     }
-    const active = { incarnationId: message.incarnationId, gestureId: message.gestureId, requestId: message.requestId, retired: false };
+    const active = { incarnationId: message.incarnationId, gestureId: message.gestureId, requestId: message.requestId, retired: false,
+      elementId:message.elementId,relativePathSamples:message.relativePathSamples };
+    const previousSameGesture=previous?.incarnationId===message.incarnationId&&previous.gestureId===message.gestureId;
+    const previousSamples=previousSameGesture?previous.relativePathSamples:undefined;
+    const motionChanged=previousSameGesture&&(
+      previous.elementId!==message.elementId||(previousSamples===undefined)!==(message.relativePathSamples===undefined)||
+      previousSamples?.some((sample,index)=>sample.dx!==message.relativePathSamples?.[index]?.dx||
+        sample.dy!==message.relativePathSamples?.[index]?.dy));
     lockedBezierGestures.set(session, active);
     const latest = () => lockedBezierGestures.get(session) === active && !active.retired &&
       sessions.get(session.documentUri, "canvas") === session &&
@@ -4462,6 +4470,7 @@ export const activate = (
         gestureId: message.gestureId, requestId: message.requestId, ...result } satisfies ExtensionToVscodeMessage);
     };
     const reject = () => { void reply({ status: "rejected" }); if (latest()) active.retired = true; };
+    if(motionChanged){reject();return;}
     const document = session.document, rawSource = document.getText();
     const host = activeVscodeMultiDocumentHost();
     const state = host?.diagnosticsStateFor(document);

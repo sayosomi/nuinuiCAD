@@ -108,6 +108,9 @@ import type {
 import type { SelectionSnapshot } from "../state/cadDocumentStore";
 import {
   beginPendingCanvasPointer,
+  appendCanvasPointerTrace,
+  canvasPointerWorldSamples,
+  type CanvasPointerCoordinates,
   cancelPendingCanvasPointer,
   createCanvasPointerCaptureLedger,
   initialPendingCanvasPointerState,
@@ -197,6 +200,8 @@ type PointDragState = DragBase & {
   originWorldPoint: CanvasWorldPoint | null;
   dragActivated: boolean;
   mixedPolar?: CanvasPointDragAction["mixedPolar"];
+  relativePathGestureId?: number;
+  relativePathTrace?: readonly CanvasPointerCoordinates[];
   retainSelectionOnCommit?: boolean;
   overlapCandidates?: CanvasIdentityCandidate[];
   overlapSelectionBefore?: SelectionSnapshot;
@@ -1023,6 +1028,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     moduleMaterialization: canvasModuleMaterialization ?? moduleSemanticContext.moduleMaterialization,
     showCanvasPoints,
     activeAdmittedPointId,
+    relativePathStationIds:showCanvasDraggableTargets&&!isPointDragging&&!isBezierHandleDragging?hostAdapter.relativePathStationIds:undefined,
     // The active gesture uses its admitted snapshot. Do not rebuild the
     // operation menu while transient preview geometry tracks pointer motion.
     draggableSourceProof: showCanvasDraggableTargets && !canvasModalMode && !selectStaleReference &&
@@ -1752,6 +1758,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return true;
     }
     if (pointerId !== undefined && drag.pointerId !== pointerId) return false;
+    if(pointDragRef.current?.relativePathGestureId!==undefined)hostAdapter.cancelLockedBezierStartLength?.(pointDragRef.current.relativePathGestureId);
     if (bezierHandleDragRef.current?.lockedBezierGestureId !== undefined) hostAdapter.cancelLockedBezierStartLength?.(bezierHandleDragRef.current.lockedBezierGestureId);
     discardReleasedDrag();
     pointDragRef.current = null;
@@ -1774,6 +1781,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (!dragIsCurrent(drag)) {
       cancelGeometryDrag(drag.pointerId);
       return;
+    }
+    if(drag.relativePathGestureId!==undefined&&drag.relativePathTrace){
+      const samples=canvasPointerWorldSamples(drag.relativePathTrace,drag.zoom);
+      if(!samples){cancelGeometryDrag(drag.pointerId);return;}
+      const result=hostAdapter.movePointElementByDelta({elementId:drag.elementId,dx:0,dy:0,
+        relativePathMotion:{gestureId:drag.relativePathGestureId,samples},dragCompiledDocument:drag.dragCompiledDocument,
+        angleLocked:false,distanceLocked:false,commitMode:"preview",baseElements:drag.baseElements,baseEvaluation:drag.baseEvaluation});
+      if(isRejectedDocumentMutation(result))cancelGeometryDrag(drag.pointerId);
+      return result;
     }
     const worldDelta = pointDragDeltaForScreenDisplacement({
       originWorldPoint: drag.originWorldPoint,
@@ -3289,10 +3305,21 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
       return;
     }
+    const relativePathGestureId=hostAdapter.relativePathStationIds?.has(elementId)?++nextLockedBezierGestureId:undefined;
+    const relativePathTrace=relativePathGestureId===undefined?undefined:
+      intent.trace??appendCanvasPointerTrace([intent.start],[intent.latest]);
+    const relativeMovement=relativePathTrace?relativePathTrace.some(sample=>
+      Math.hypot(sample.clientX-intent.start.clientX,sample.clientY-intent.start.clientY)>=POINT_DRAG_THRESHOLD_PX):false;
     const originWorldPoint = pointWorldPositionFor(evaluation, elementId) ??
       pointWorldPositionFor(dragBase.baseEvaluation, elementId);
     if (intent.pointerReleased) {
-      if (movement >= POINT_DRAG_THRESHOLD_PX) {
+      if(relativePathGestureId!==undefined&&relativePathTrace){
+        const samples=canvasPointerWorldSamples(relativePathTrace,canvasViewport.zoom);
+        if(relativeMovement&&samples)commitPointDrag({elementId,dx:0,dy:0,
+          relativePathMotion:{gestureId:relativePathGestureId,samples},
+          dragCompiledDocument:dragBase.dragCompiledDocument,angleLocked:false,distanceLocked:false,commitMode:"commit",
+          baseElements:dragBase.baseElements,baseEvaluation:dragBase.baseEvaluation},false);
+      }else if (movement >= POINT_DRAG_THRESHOLD_PX) {
         const worldDelta = pointDragDeltaForScreenDisplacement({
           originWorldPoint,
           screenDx: intent.latest.clientX - intent.start.clientX,
@@ -3328,12 +3355,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       elementId,
       startClientX: intent.start.clientX,
       startClientY: intent.start.clientY,
-      lastClientX: intent.start.clientX,
-      lastClientY: intent.start.clientY,
+      lastClientX: relativePathTrace?intent.latest.clientX:intent.start.clientX,
+      lastClientY: relativePathTrace?intent.latest.clientY:intent.start.clientY,
       zoom: canvasViewport.zoom,
       originWorldPoint,
-      dragActivated: false,
+      dragActivated: relativeMovement,
       mixedPolar,
+      relativePathGestureId,
+      relativePathTrace,
       ...(retainSelectionOnCommit ? { retainSelectionOnCommit: true } : {}),
       ...dragBase,
       ...(identityCandidates.length > 1 && isPointCandidate && overlapSelectionBefore ? {
@@ -3342,12 +3371,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         overlapSelectionMode: selectionMode
       } : {})
     };
-    setPointDragFeedback(mixedPolar ? null : {
+    setPointDragFeedback(mixedPolar||relativePathTrace ? null : {
       origin: screen,
       current: screen,
       shiftKey: shiftKeyRef.current
     });
     setIsPointDragging(true);
+    if(relativeMovement&&pointDragRef.current)previewPointDragAtLastPointer(pointDragRef.current);
   }, [
     activeNumericReferencePickTarget,
     canvasReadOnlyIds,
@@ -3360,6 +3390,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     openConversionPointMenu,
     beginRectangleSelection,
     commitPointDrag,
+    previewPointDragAtLastPointer,
     showCanvasFills,
     canvasViewport.zoom,
     canvasGridSettings.snapEnabled,
@@ -3607,7 +3638,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const screenDx = event.clientX - drag.startClientX;
     const screenDy = event.clientY - drag.startClientY;
     const movement = Math.hypot(screenDx, screenDy);
-    const dragActivated = drag.dragActivated || movement >= POINT_DRAG_THRESHOLD_PX;
+    const relativeTrace=drag.relativePathTrace?appendCanvasPointerTrace(drag.relativePathTrace,
+      [...(event.nativeEvent.getCoalescedEvents?.()??[]),event]):undefined;
+    const dragActivated = drag.dragActivated || movement >= POINT_DRAG_THRESHOLD_PX ||
+      !!relativeTrace?.some(sample=>Math.hypot(sample.clientX-drag.startClientX,sample.clientY-drag.startClientY)>=POINT_DRAG_THRESHOLD_PX);
     if (drag.overlapCandidates && drag.overlapSelectionBefore && !dragActivated) {
       const rect = event.currentTarget.getBoundingClientRect();
       const screen = {
@@ -3632,6 +3666,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
     if (drag.overlapSelectionBefore) {
       finalizeOverlapSelection(drag.overlapSelectionBefore);
+    }
+    if(drag.relativePathGestureId!==undefined&&relativeTrace){
+      const samples=canvasPointerWorldSamples(relativeTrace,drag.zoom);
+      if(samples)commitPointDrag({elementId:drag.elementId,dx:0,dy:0,
+        relativePathMotion:{gestureId:drag.relativePathGestureId,samples},dragCompiledDocument:drag.dragCompiledDocument,
+        angleLocked:false,distanceLocked:false,commitMode:"commit",baseElements:drag.baseElements,baseEvaluation:drag.baseEvaluation},false);
+      else hostAdapter.cancelLockedBezierStartLength?.(drag.relativePathGestureId);
+      clearPointDragFeedback();setIsPointDragging(false);return;
     }
     const worldDelta = pointDragDeltaForScreenDisplacement({
       originWorldPoint: drag.originWorldPoint,
@@ -4242,7 +4284,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       let activePointDrag: PointDragState = {
         ...pointDrag,
         lastClientX: event.clientX,
-        lastClientY: event.clientY
+        lastClientY: event.clientY,
+        relativePathTrace:pointDrag.relativePathTrace?appendCanvasPointerTrace(pointDrag.relativePathTrace,
+          [...(event.nativeEvent.getCoalescedEvents?.()??[]),event]):undefined
       };
       pointDragRef.current = activePointDrag;
       setPointDragFeedback((feedback) => feedback
@@ -4254,7 +4298,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             }
           }
         : feedback);
-      if (!pointDrag.dragActivated && movement < POINT_DRAG_THRESHOLD_PX) return;
+      if (!pointDrag.dragActivated && movement < POINT_DRAG_THRESHOLD_PX &&
+          !activePointDrag.relativePathTrace?.some(sample=>Math.hypot(sample.clientX-pointDrag.startClientX,sample.clientY-pointDrag.startClientY)>=POINT_DRAG_THRESHOLD_PX)) return;
 
       if (!pointDrag.dragActivated) {
         activePointDrag = { ...activePointDrag, dragActivated: true };

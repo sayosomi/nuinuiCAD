@@ -78,6 +78,7 @@ export type CanvasPointDragAction = {
   angleLocked: boolean;
   distanceLocked: boolean;
   mixedPolar?: MixedPolarDragConstraint;
+  relativePathMotion?: {gestureId:number;samples:readonly {dx:number;dy:number}[]};
   commitMode: CanvasCommitMode;
   baseElements: CadElement[];
   baseEvaluation?: EvaluationResult;
@@ -237,6 +238,7 @@ export type CanvasHostAdapter = {
   movePointElementByDelta: (action: CanvasPointDragAction) => unknown;
   moveBezierHandleByDelta: (action: CanvasBezierHandleDragAction) => unknown;
   lockedBezierStartLengthIds?: ReadonlySet<ElementId>;
+  relativePathStationIds?: ReadonlySet<ElementId>;
   cancelLockedBezierStartLength?: (gestureId?: number) => boolean;
   applyPickedNumericReference: (numericReferenceExpression: string, candidateElementId?: ElementId) => unknown;
   applyNumericExpressionReference: (action: {

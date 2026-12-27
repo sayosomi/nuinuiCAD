@@ -2729,7 +2729,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           () => useCadUiStore.getState().setCommandErrorMessage(lockedBezierError))
       : null, [postLockedBezierStartLength, lockedBezierError]);
     const lockedBezierFrame = useMemo<LockedBezierFrame | null>(() => {
-      if (!lockedBezierClient || !runtimePresentation?.lockedBezierStartLengthIds?.size || !graphSourceEditingIsCurrent ||
+      if (!lockedBezierClient || !(runtimePresentation?.lockedBezierStartLengthIds?.size||runtimePresentation?.relativePathStationIds?.size) || !graphSourceEditingIsCurrent ||
           graphFramePinned || canvasPresentation.isPinned || !canvasPresentation.hasCoherentSnapshot || compilerEditingBlocked ||
           canvasModalMode || suppressUnverifiedGeometry || documentVersion === null || canvasReferenceCopyEvaluationRequestId === null ||
           !evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, runtimePresentation.graphRevision)) return null;
@@ -2754,6 +2754,16 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       }
       return admitted ? { status:"pending" } : { status:"rejected" };
     }, [lockedBezierClient,lockedBezierFrame,runtimePresentation,commandEvaluation,surfaceFeedbackIncarnationId,lockedBezierError]);
+
+    const dispatchRelativePathStation=useCallback((action:Parameters<CanvasHostAdapter["movePointElementByDelta"]>[0])=>{
+      const motion=action.relativePathMotion;
+      if(!lockedBezierClient||!lockedBezierFrame||!motion||
+         !runtimePresentation?.relativePathStationIds?.has(action.elementId)||action.baseEvaluation!==commandEvaluation||
+         canvasSelectionContainsReadOnly(useCadUiStore.getState(),action.elementId))return {status:"rejected"};
+      return lockedBezierClient.request({incarnationId:surfaceFeedbackIncarnationId,gestureId:motion.gestureId,
+        frame:lockedBezierFrame,elementId:action.elementId,phase:action.commitMode,dx:action.dx,dy:action.dy,
+        relativePathSamples:motion.samples})?{status:"pending"}:{status:"rejected"};
+    },[lockedBezierClient,lockedBezierFrame,runtimePresentation,commandEvaluation,surfaceFeedbackIncarnationId]);
 
     const identityOwnerPresentation=useMemo(()=>{
       if(!canvasPresentation.hasCoherentSnapshot||canvasPresentation.isPinned||graphFramePinned)return;
@@ -3036,7 +3046,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       clearCanvasSelection: () => canvasModalCanvasOperationAllowed("clear-selection", canvasModalMode)
         ? dispatchCommand("clearCanvasSelection", { recordSelectionHistory: true })
         : false,
-      movePointElementByDelta: (action) => action.commitMode === "preview"
+      movePointElementByDelta: (action) => action.relativePathMotion?dispatchRelativePathStation(action):action.commitMode === "preview"
         ? compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("point-drag", canvasModalMode)
           ? false
           : runtimeOnlyElementIds.has(action.elementId) ? false : dragPreviewScheduler.dispatchPreview(action, evaluationState)
@@ -3044,6 +3054,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           ? commitGeometryCommand.movePointElementByDelta(action)
           : false,
       lockedBezierStartLengthIds: lockedBezierFrame ? runtimePresentation?.lockedBezierStartLengthIds : undefined,
+      relativePathStationIds:lockedBezierFrame?runtimePresentation?.relativePathStationIds:undefined,
       cancelLockedBezierStartLength: (gestureId) => lockedBezierClient?.cancel(gestureId) ?? false,
       moveBezierHandleByDelta: (action) => action.lockedBezierGestureId ? dispatchLockedBezierStartLength(action) : action.commitMode === "preview"
         ? compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("bezier-drag", canvasModalMode)
@@ -3394,7 +3405,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasTheme, staleCopyStatus, immutableGeometryReveal,
       canvasGridSettings,
       dragPreviewScheduler,
-      lockedBezierClient, lockedBezierFrame, dispatchLockedBezierStartLength, runtimePresentation,
+      lockedBezierClient, lockedBezierFrame, dispatchLockedBezierStartLength, dispatchRelativePathStation, runtimePresentation,
       evaluationState,
       onFinishCoordinatePointCreation,
       postCoordinatePointCreationClick,
