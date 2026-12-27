@@ -1316,7 +1316,10 @@ describe("immutable statement-for carries", () => {
         nextExpression: {
           kind: "reference", name: "item.size.value", bindingId: projectedId, type: { kind: "number" }
         },
-        nextSourceOrder: 5
+        // Native receives the canonical execution position, not the physical
+        // index (5) of this next statement. Each materialized collection
+        // member contributes a preceding execution position.
+        nextSourceOrder: 2 + targetValueIds.length
       }]
     }]);
     expect(packet.versions.some(version => version.bindingId === projectedId)).toBe(false);
