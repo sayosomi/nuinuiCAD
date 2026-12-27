@@ -101,6 +101,37 @@ export const proveGraphPublicLengthRead = (
   const entries=compiled.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===geometryValueOccurrenceKey(occurrence));
   if(entries?.length!==1||entries[0]?.construction.kind!=="reference"||
       entries[0].declaredInterfaceType==="point"||entries[0].sourceStatementId!==binding.exported.exportedStatementId)return null;
+  // For a drawable backing, the public occurrence and its reference
+  // program must still prove the same exact runtime owner. Follow only the
+  // authored reference chain (never substitute a value based on length).
+  if(binding.input.kind==="drawable"){
+    if(binding.input.pointKey||!finalStage(binding.input.stagePath))return null;
+    const programs=new Map<string,typeof entries>();
+    for(const entry of compiled.geometryValueProgram??[]){
+      const key=geometryValueOccurrenceKey(entry.occurrence),list=programs.get(key)??[];
+      list.push(entry);programs.set(key,list);
+    }
+    let read=entries[0].construction.target;
+    const visited=new Set<string>([geometryValueOccurrenceKey(occurrence)]);
+    while(read.kind==="geometryValue"){
+      if(read.pointKey||!finalStage(read.stagePath)||visited.size>=256)return null;
+      const key=geometryValueOccurrenceKey(read.occurrence),next=programs.get(key);
+      if(visited.has(key)||next?.length!==1||next[0]?.construction.kind!=="reference")return null;
+      visited.add(key);read=next[0].construction.target;
+    }
+    if((read.kind!==undefined&&read.kind!=="drawable")||read.statementId!==binding.input.elementId||
+       read.geometryType!==binding.input.geometryType||read.pointKey||!finalStage(read.stagePath))return null;
+    const materialization=compiled.moduleMaterialization;
+    const origin=materialization?.originByRuntimeElementId.get(binding.input.elementId);
+    if(!origin){
+      const info=map.byElementId.get(binding.input.elementId),root=authority.root;
+      const rootId=info&&map.statementIdByStatementIndex?.get(info.statementIndex);
+      if(!info||!rootId||info.kind!=="element"||info.sourceRevision!==root.sourceRevision||
+         map.statementIndexByStatementId?.get(rootId)!==info.statementIndex||
+         materialization?.elementIdBySourceStatementIndex.get(info.statementIndex)!==binding.input.elementId||
+         compiled.sourceElementsByStatementIndex.get(info.statementIndex)?.id!==binding.input.elementId)return null;
+    }
+  }
   return Object.freeze({occurrence:Object.freeze({...occurrence,instancePath:Object.freeze([...occurrence.instancePath])}),
     callerInstanceId:caller.id,bindingId:version.bindingId,statementId:version.id});
 };
