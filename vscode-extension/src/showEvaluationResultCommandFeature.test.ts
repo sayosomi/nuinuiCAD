@@ -97,6 +97,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
     const compiled = liveSession.runtimeEvaluationSnapshot()!.compiled;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
     const wire = input?.inspectionSelector;
+    if (wire?.mode === "generatedOccurrenceInputs") throw Error("Unexpected selected Reveal inspection in scalar picker fixture");
     return evaluationResultToPayload(evaluateElementsReference(
       compiled.document.elements, wire?.mode === "localRange" ? { ...options, localLoopInspectionSelector: wire.selector }
         : wire?.mode === "moduleLoopBatch" ? {...options, moduleLoopInspectionBatchSelector:wire.selector}
@@ -251,6 +252,7 @@ const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Wi
     const options = buildEvaluationOptions({ compiledDocument: compiled,
       evaluationLimitIndex: compiled.document.evaluationLimitIndex });
     const selector = input.inspectionSelector;
+    if (selector?.mode === "generatedOccurrenceInputs") throw Error("Unexpected selected Reveal inspection in scalar picker fixture");
     return evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,
       selector && selector.mode !== "localRange" && selector.mode !== "moduleLoopBatch" && selector.mode !== "generatedLegacyRange"
         ? { ...options, inspectionSelector: selector } : options));
