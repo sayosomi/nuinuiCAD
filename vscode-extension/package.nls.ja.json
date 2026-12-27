@@ -45,8 +45,6 @@
   "command.copySourceGeometryReference.title": "図形参照をコピー",
   "command.showEvaluationResult.title": "計算結果を表示",
   "command.generateRandomNumber.title": "ランダムな数値を生成",
-  "command.canvasUndo.title": "nuinuiCAD: Canvasの遷移を元に戻す",
-  "command.canvasRedo.title": "nuinuiCAD: Canvasの遷移をやり直す",
   "command.outputPreviewUndo.title": "nuinuiCAD: Output Previewのソース編集を元に戻す",
   "command.outputPreviewRedo.title": "nuinuiCAD: Output Previewのソース編集をやり直す",
   "command.clearCanvasSelection.title": "選択を解除",
