@@ -2155,7 +2155,7 @@ describe("VS Code production document lifecycle", () => {
       lockedBezierProbe === "ordinary editable"
         ? "curve Bend=bezier(start:Start,startAngle:30,startLength:25,end:End,endAngle:0,endLength:20)"
         : `curve Bend=bezier(start:Start,startAngle:Theta*2,startLength:25,end:End,endAngle:${lockedBezierProbe === "shift" ? "Theta-15" : "0"},endLength:.startLength)`,
-      "point Follow=onLine(from:Bend#start,ratio:0.5)", "line Connector=segment(start:Start,end:Follow)",
+      lockedBezierProbe==="relative between"?"point Follow=between(start:Start,end:End,ratio:0.5)":"point Follow=onLine(from:Bend#start,ratio:0.5)", "line Connector=segment(start:Start,end:Follow)",
       'text Caption=label(text: "length=${Bend#length}",anchor:Start,size:3)',
       "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
     ].join("\n") : auditPolar ? [
@@ -4122,6 +4122,39 @@ describe("VS Code production document lifecycle", () => {
           mocks.historyActiveGroupOverride = previousActiveGroup;
           mocks.tabGroupsForDefinition = previousGroups;
         }
+        return;
+      }
+      if(lockedBezierProbe==="relative onLine"||lockedBezierProbe==="relative between"){
+        const opening=await vi.waitFor(()=>{
+          const response=toView.findLast(m=>m.type==="rustEvaluationResponse"&&m.payload.computedGeometry.filter(g=>g.kind==="point"&&g.name==="Follow").length===2);
+          if(response?.type!=="rustEvaluationResponse"||!toHost.some(m=>m.type==="canvasFrameDrawn"&&m.documentVersion===document.version))throw Error("No current native drawing");
+          return response.payload;
+        },{timeout:10000});
+        const point=opening.computedGeometry.find(g=>g.kind==="point"&&g.name==="Follow"&&g.x<100);
+        if(point?.kind!=="point")throw Error("Missing Follow");
+        const pos=worldToScreen(point,{width:500,height:400},useCadUiStore.getState().canvasViewport);
+        const pointer={pointerId:2771,button:0,clientX:pos.x,clientY:pos.y};
+        await act(async()=>{fireEvent.pointerDown(viewport,{...pointer,buttons:1});fireEvent.pointerMove(viewport,{...pointer,clientX:pos.x+16,clientY:pos.y+4,buttons:1});});
+        const preview=await vi.waitFor(()=>{
+          const response=toView.findLast(m=>m.type==="lockedBezierStartLengthResult"&&m.status==="candidate");
+          if(response?.type!=="lockedBezierStartLengthResult"||response.status!=="candidate")throw Error("No native station preview "+JSON.stringify(toHost.filter(m=>m.type==="lockedBezierStartLengthRequest")));
+          return response.payload;
+        },{timeout:10000});
+        expect(document.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
+        for(const g of preview.computedGeometry.filter(g=>g.name==="Follow"))expect(g).not.toEqual(opening.computedGeometry.find(before=>before.elementId===g.elementId));
+        expect(preview.computedGeometry.filter(g=>g.name==="Follow")).toHaveLength(2);
+        await act(async()=>{fireEvent.pointerUp(viewport,{...pointer,clientX:pos.x+16,clientY:pos.y+4,buttons:0});});
+        await settleDeliveredTransport();
+        await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:10000});
+        const actual=document.getText();const literal=actual.match(/ratio:([^)]*)\)/)?.[1];
+        expect(Number(literal)).toBeGreaterThan(0.5);
+        expect(actual.replace("ratio:"+literal+")","ratio:0.5)")).toBe(source);
+        expect(editor.edit.mock.calls[0]?.[1]).toEqual({undoStopBefore:true,undoStopAfter:true});
+        await vi.waitFor(()=>{
+          const reply=toView.findLast(m=>m.type==="rustEvaluationResponse");
+          if(reply?.type!=="rustEvaluationResponse")throw Error("No formal result");
+          expect(reply.payload.computedGeometry).toEqual(preview.computedGeometry);
+        },{timeout:10000});
         return;
       }
       if (lockedBezierProbe) {
