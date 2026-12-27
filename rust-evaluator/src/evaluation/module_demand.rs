@@ -100,33 +100,33 @@ pub(super) fn validate_scope(
     if known != classified {
         return Err("incomplete calculation-only runtime binding partition".into());
     }
-    // Geometry snapshots omit control containers. Recover the complete
-    // Module ownership roster from actual materialized parent links so an
-    // ordinary Module loop is never mistaken for a document-root phase.
-    let mut children: HashMap<ElementId, Vec<ElementId>> = HashMap::new();
-    for element in elements {
-        if let (Some(parent), Some(id)) =
-            (super::types::parent_group_id(element), element_id(element))
-        {
-            children.entry(parent).or_default().push(id);
-        }
-    }
-    let mut materialized_descendants = snapshots
+    // The actual parent graph supplies the nearest Module execution owner,
+    // including control containers omitted by the geometry snapshot roster.
+    let parent_by_id = elements
         .iter()
-        .flat_map(|snapshot| snapshot.descendant_ids.iter().cloned())
-        .collect::<HashSet<_>>();
-    let mut frontier = module_ids.iter().cloned().collect::<Vec<_>>();
-    let mut visited = HashSet::new();
-    while let Some(parent) = frontier.pop() {
-        if !visited.insert(parent.clone()) {
-            continue;
+        .filter_map(|element| {
+            Some((
+                element_id(element)?,
+                super::types::parent_group_id(element)?,
+            ))
+        })
+        .collect::<HashMap<_, _>>();
+    let module_owner_for = |element: &str| {
+        let mut seen = HashSet::new();
+        let mut parent = parent_by_id.get(element);
+        while let Some(id) = parent {
+            if !seen.insert(id) {
+                break;
+            }
+            if module_ids.contains(id) {
+                return Some(id.clone());
+            }
+            parent = parent_by_id.get(id);
         }
-        for child in children.get(&parent).into_iter().flatten() {
-            materialized_descendants.insert(child.clone());
-            frontier.push(child.clone());
-        }
-    }
+        None
+    };
     let mut expected = HashMap::new();
+    let mut expected_ordinary_owners: HashMap<String, Option<ElementId>> = HashMap::new();
     let mut optional = HashMap::new();
     let mut collection_values = HashMap::new();
     if let Some(versions) = binding_versions {
@@ -145,11 +145,11 @@ pub(super) fn validate_scope(
                 // An ordinary authored loop has its own exact plan, never an
                 // invented sparse-instance identity. Module-owned loops remain
                 // subject to the existing sparse binding partition.
-                if !materialized_descendants.contains(element) {
-                    for carry in &plan.carries {
-                        if scope.ordinary_binding_ids.contains(&carry.binding_id) {
-                            expected.insert(carry.binding_id.clone(), element.clone());
-                        }
+                for carry in &plan.carries {
+                    if scope.ordinary_binding_ids.contains(&carry.binding_id) {
+                        expected.insert(carry.binding_id.clone(), element.clone());
+                        expected_ordinary_owners
+                            .insert(carry.binding_id.clone(), module_owner_for(element));
                     }
                 }
                 for carry in &plan.collection_carries {
@@ -185,7 +185,10 @@ pub(super) fn validate_scope(
             return Err("unproved collection carry phase value identity".into());
         }
         if expected.get(&phase.binding_id) == Some(&phase.owner_element_id) {
-            if phase.instance_id.is_none() != scope.ordinary_binding_ids.contains(&phase.binding_id)
+            let ordinary_owner = expected_ordinary_owners.get(&phase.binding_id);
+            if ordinary_owner
+                .is_some_and(|owner| !phase.scalar_carry || owner != &phase.instance_id)
+                || ordinary_owner.is_none() && phase.instance_id.is_none()
                 || phase.access_endpoint_id != format!("binding:{}", phase.binding_id)
                 || supplied
                     .insert(phase.binding_id.clone(), phase.owner_element_id.clone())
@@ -342,20 +345,52 @@ impl ModuleDemandExecution {
                 ordinary_value_roots.push(id);
             }
         }
-        let ordinary_carry_demand_owners = scope
+        let eager_values = ordinary_value_roots
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        let mut ordinary_carry_demand_owners = scope
             .carry_phases
             .iter()
             .filter(|phase| {
-                phase.instance_id.is_none()
-                    && graph.carry_phase_has_direct_sparse_read(
+                scope.ordinary_binding_ids.contains(&phase.binding_id)
+                    && graph.carry_phase_has_sparse_read(
                         phase,
                         &sparse_elements,
                         &sparse_bindings,
                         &sparse_values,
+                        &eager_values,
                     )
             })
             .map(|phase| phase.owner_element_id.clone())
             .collect::<HashSet<_>>();
+        let parent_by_id = elements
+            .iter()
+            .filter_map(|element| {
+                Some((
+                    element_id(element)?,
+                    super::types::parent_group_id(element)?,
+                ))
+            })
+            .collect::<HashMap<_, _>>();
+        let loop_ids = elements
+            .iter()
+            .filter(|e| super::types::element_type(e) == Some("forGroup"))
+            .filter_map(element_id)
+            .collect::<HashSet<_>>();
+        for owner in ordinary_carry_demand_owners.clone() {
+            let mut parent = parent_by_id.get(&owner);
+            let mut seen = HashSet::new();
+            while let Some(id) = parent {
+                if !seen.insert(id) {
+                    break;
+                }
+                if loop_ids.contains(id) {
+                    ordinary_carry_demand_owners.insert(id.clone());
+                }
+                parent = parent_by_id.get(id);
+            }
+        }
         let mut carry_bindings_by_owner: HashMap<ElementId, Vec<String>> = HashMap::new();
         for phase in &scope.carry_phases {
             carry_bindings_by_owner
@@ -690,6 +725,7 @@ impl ModuleDemandExecution {
         let mut incoming_carry_accesses: HashMap<ElementId, HashMap<usize, HashSet<String>>> =
             HashMap::new();
         let mut generated_request_keys = HashSet::new();
+        let mut released_generation_endpoints = HashSet::new();
         macro_rules! process_generated_requests {
             ($requests:expr) => {{
                 let mut changed = false;
@@ -704,6 +740,7 @@ impl ModuleDemandExecution {
                         continue;
                     }
                     changed = true;
+                    released_generation_endpoints.insert(request.generation_endpoint_id.clone());
                     let Some(owner) = request.generation_endpoint_id.strip_prefix("element:")
                     else {
                         continue;
@@ -859,7 +896,7 @@ impl ModuleDemandExecution {
                     .filter(|id| {
                         self.carry_phases_by_access
                             .get(*id)
-                            .is_some_and(|phase| phase.instance_id.is_none())
+                            .is_some_and(|phase| !self.sparse_bindings.contains(&phase.binding_id))
                     })
                     .cloned()
                     .collect::<HashSet<_>>();
@@ -1198,6 +1235,9 @@ impl ModuleDemandExecution {
             }
         }
         projection.endpoint_ids.extend(frame_endpoint_ids);
+        projection
+            .pending_generation_endpoints
+            .retain(|key| !released_generation_endpoints.contains(key));
         // Frame-selected prerequisites can request a new provider. Publish
         // completion against the final union, just as the reference scheduler.
         let mut requested = graph.module_completion_wait_instances(&projection);

@@ -184,7 +184,7 @@ export type TypedTransformationDependencyPlan = {
 /** Compiler identity of a temporal operand root. The binding endpoint is
  * incoming state; phase endpoints are distinct execution demands. */
 export type ModuleCarryCollectionAccess={valueId:string;kind:string;ordinal:number};
-export type ModuleCarryPhase = {bindingId:BindingId;ownerElementId:ElementId;instanceId:ElementId|null;accessEndpointId:string;initializerEndpointId:string;nextEndpointId:string;collectionAccess?:ModuleCarryCollectionAccess};
+export type ModuleCarryPhase = {bindingId:BindingId;ownerElementId:ElementId;instanceId:ElementId|null;scalarCarry?:true;accessEndpointId:string;initializerEndpointId:string;nextEndpointId:string;collectionAccess?:ModuleCarryCollectionAccess};
 /** Exact authored occurrence already resolved by the scalar compiler.
  * Runtime uses this for carry reads because pure namespaces have no drawable
  * parent and must not be recovered from names or geometric containment. */
@@ -2360,7 +2360,7 @@ export const buildTypedDependencyGraph = ({
       if(!instanceId&&!rootPhase)continue;
       const initializer=phaseEndpoint(carry.bindingId,"initializer",endpoint),next=phaseEndpoint(carry.bindingId,"next",endpoint);
       phaseByBinding.set(carry.bindingId,{initializer,next});
-      moduleCarryPhases.push({bindingId:carry.bindingId,instanceId:instanceId??null,ownerElementId:ownerId,accessEndpointId:`binding:${carry.bindingId}`,initializerEndpointId:endpointId(initializer),nextEndpointId:endpointId(next)});
+      moduleCarryPhases.push({bindingId:carry.bindingId,instanceId:instanceId??null,...(scalarCarryIds.has(carry.bindingId)?{scalarCarry:true as const}:{}),ownerElementId:ownerId,accessEndpointId:`binding:${carry.bindingId}`,initializerEndpointId:endpointId(initializer),nextEndpointId:endpointId(next)});
       const binding:TypedDependencyEndpoint={kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:endpoint.statementIndex,span:null};
       for(const [from,role] of [[binding,"access"],[initializer,"initializer"],[next,"next"]] as const)add({kind:"geometry",from,to:endpoint,span:null,requiredness:"required",moduleCarryDemandOnly:true,
         moduleCarryPhaseIdentity:{bindingId:carry.bindingId,accessEndpointId:endpointId(binding),role}});
@@ -3614,6 +3614,32 @@ export const buildTypedDependencyGraph = ({
     }
     return false;
   };
+  // Materialized Module readers can be re-ordered by foreign snapshot
+  // completion, unlike the root linear mutation timeline. Explicitly join
+  // escaped reads to the actual runtime loop commit. Incoming frame reads
+  // must not acquire a feedback edge.
+  for (const edge of [...edges]) {
+    if (edge.to.kind !== "binding") continue;
+    const owner = scalarCarryOwnerByBindingId.get(edge.to.id);
+    if (!owner || !moduleForGroupExecutionStatementByOwnerStatementId.has(owner.ownerStatementId)) continue;
+    const from = edge.from;
+    const sourceBinding = from.kind === "binding" ? from.id : from.kind === "version" ? from.bindingId : undefined;
+    if (sourceBinding && (scalarCarryOwnerByBindingId.get(sourceBinding)?.ownerStatementId === owner.ownerStatementId ||
+      (bindingVersions?.versionIdsByBindingId.get(sourceBinding) ?? []).some(id =>
+        bindingVersions?.versionsById.get(id)?.control.ownerChain.some(control =>
+          control.kind === "forGroup" && control.ownerStatementId === owner.ownerStatementId)))) continue;
+    if (from.kind === "geometry-value" && geometryValueProgram?.some(entry =>
+      geometryValueOccurrenceKey(entry.occurrence) === from.id && (entry.lazy || entry.frameOwnerIds?.includes(owner.ownerStatementId)))) continue;
+    let cursor = from.kind === "element" ? from.id : from.kind === "geometry-stage" || from.kind === "style-property" ? from.ownerId : undefined;
+    const visited = new Set<ElementId>();
+    while (cursor && cursor !== owner.endpoint.id && !visited.has(cursor)) {
+      visited.add(cursor);
+      cursor = elementsById.get(cursor)?.parentGroupId;
+    }
+    if (cursor === owner.endpoint.id) continue;
+    add({kind:"geometry",from,to:owner.endpoint,span:edge.span,requiredness:edge.requiredness,
+      ...(edge.activation?{activation:edge.activation}:{})},undefined,true);
+  }
   const dependentsByEndpointId = new Map<string, TypedDependencyEdge[]>();
   const endpointsById = new Map<string, TypedDependencyEndpoint>();
   for (const edge of edges) {
