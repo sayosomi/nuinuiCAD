@@ -483,14 +483,12 @@ const contiguousNamespacePredecessor=(compiled:CompiledDslDocument,target:MoveEl
  * No execution equivalence is asserted here. The full move proof is the
  * only authority allowed to publish or apply a candidate. Lines are
  * zero-based insertion offsets between whole physical lines. */
-export const namespaceMoveInsertionBoundaries=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null):readonly number[]=>{
+const namespaceMoveInsertionBoundariesForCurrent=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null):readonly number[]=>{
   if(!namespaceSubtreeMove(compiled,target)||!target.module)return [];
   const map=compiled.statementMap,namespace=compiled.sourceLexicalNamespace;
   const revision=map?.sourceRevision;
   if(!map||!namespace||revision===undefined)return [];
   const source={normalizedSource:compiled.spans.sourceMap.source,sourceRevision:revision};
-  const current=exactMoveSourceAt(source,compiled,target.statementIndex);
-  if(!current||!sameMoveSource(current,target))return [];
   if(destinationId===target.groups.at(-1)?.id||destinationId===null&&!target.groups.length)return [];
   const destination=destinationId===null?target.module.statementIndex:map.statementIndexByStatementId?.get(destinationId);
   if(destination===undefined||target.subtreeStatementIndices?.includes(destination))return [];
@@ -539,6 +537,14 @@ export const namespaceMoveInsertionBoundaries=(compiled:CompiledDslDocument,targ
     !authoredExtents.some(extent=>extent.start<line&&line<extent.end)).sort((a,b)=>a-b);
 };
 
+/** The public structural query validates the exact captured Source target. */
+export const namespaceMoveInsertionBoundaries=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null):readonly number[]=>{
+  const revision=compiled.statementMap?.sourceRevision;
+  if(revision===undefined)return [];
+  const current=exactMoveSourceAt({normalizedSource:compiled.spans.sourceMap.source,sourceRevision:revision},compiled,target.statementIndex);
+  return current&&sameMoveSource(current,target)?namespaceMoveInsertionBoundariesForCurrent(compiled,current,destinationId):[];
+};
+
 /** Moving into the first boundary of an immediately following static
  * sibling may cross its lexical header, never an intervening executable
  * statement. Full reference/execution/presentation proof remains mandatory. */
@@ -549,12 +555,38 @@ const followingNamespaceSiblingBoundary=(compiled:CompiledDslDocument,target:Mov
   const owner=ordinaryOwner(compiled,index),start=compiled.statementMap?.statements[index]?.line,close=staticScopeCloseLine(compiled,target.statementIndex);
   if(!owner||owner.module?.id!==target.module?.id||owner.groups.length!==target.groups.length||owner.groups.some((group,i)=>group.id!==target.groups[i]?.id)||
     start===undefined||close===undefined||!onlyPhysicalTriviaBetween(compiled,close,start))return undefined;
-  return namespaceMoveInsertionBoundaries(compiled,target,destinationId)[0];
+  return namespaceMoveInsertionBoundariesForCurrent(compiled,target,destinationId)[0];
 };
 
-/** Preserve the historical single-sibling candidate/refusal flow. New
- * contiguous positions (including trivia between siblings) are offered only
- * after the complete common move plan proves them. */
+/** Cheap necessary condition: moving a consecutive subtree may not cross a
+ * different executed source row. A surviving position still needs every
+ * existing reference, graph, execution, presentation and output proof. */
+const namespaceExecutionOrderCandidateBoundaries=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null)=>{
+  const boundaries=namespaceMoveInsertionBoundariesForCurrent(compiled,target,destinationId);
+  if(!boundaries.length)return [];
+  const map=compiled.statementMap,materialization=compiled.moduleMaterialization;
+  const start=map?.statements[target.statementIndex]?.line,end=staticScopeCloseLine(compiled,target.statementIndex);
+  if(!map||!materialization?.rootDocumentId||start===undefined||end===undefined)return [];
+  const executedLines=new Set<number>();
+  for(const entry of materialization.executionStatements){
+    if(entry.origin&&entry.origin.sourceDocumentId!==materialization.rootDocumentId)continue;
+    const authored=map.statements[entry.sourceStatementIndex];
+    if(!authored||map.statementIdByStatementIndex?.get(entry.sourceStatementIndex)!==entry.sourceStatementId)return [];
+    executedLines.add(authored.line-1);
+  }
+  const orderedSourceLines=[...executedLines];
+  const available=boundaries.filter(insertion=>!orderedSourceLines.some(line=>insertion<start-1?line>=insertion&&line<start-1:line>=end&&line<insertion));
+  const destinationIndex=destinationId===null?undefined:map.statementIndexByStatementId?.get(destinationId);
+  const owner=destinationIndex===undefined?null:ordinaryOwner(compiled,destinationIndex);
+  const prefer=contiguousNamespaceLiftAnchor(compiled,target,destinationId)?.lineAfterParent??
+    (destinationIndex!==undefined&&owner&&contiguousNamespacePredecessor(compiled,target,owner,destinationIndex)?(staticScopeCloseLine(compiled,destinationIndex)??0)-1:undefined)??
+    followingNamespaceSiblingBoundary(compiled,target,destinationId);
+  const distance=(line:number)=>line<start-1?start-1-line:line-end;
+  return available.sort((a,b)=>Number(b===prefer)-Number(a===prefer)||distance(a)-distance(b)||a-b);
+};
+
+/** Historical adjacent single-drawable/legacy Group admission. Pure
+ * namespaces now use the general execution-boundary search and full plan. */
 const legacyPrecedingSibling=(compiled:CompiledDslDocument,target:MoveElementSource,owner:{groups:readonly OrdinaryGroup[]},close:number)=>{
   const start=compiled.statementMap?.statements[target.statementIndex]?.line;
   return owner.groups.at(-1)?.id===target.groups.at(-1)?.id&&start!==undefined&&close<start&&
@@ -578,7 +610,7 @@ const structuralMoveElementDestinations = (
   if (adjacentFrom && (!target.module ||
       !adjacentFromGeometryIsProved(compiled, target.statementIndex, target.statementId, target.module.id))) return [];
   const destinations: MoveElementDestination[] =
-    (currentId !== null && !target.subtreeStatementIndices && !adjacentFrom) || lift ? [{ id: null, path: [],
+    (currentId !== null && !target.subtreeStatementIndices && !adjacentFrom) || lift || pureNamespace&&target.groups.length>0 ? [{ id: null, path: [],
       ...(target.module ? { moduleBody: true } : {}), ...(lift ? { afterParent: target.groups[0]!.name } : {}) }] : [];
   for (const declaration of compiled.sourceLexicalNamespace?.allDeclarations ?? []) {
     if ((declaration.kind !== "group" && !(compiled.namespaceTransition && declaration.kind === "namespace")) ||
@@ -590,7 +622,7 @@ const structuralMoveElementDestinations = (
     if(pureNamespace){
       const promotion=contiguousNamespaceLiftAnchor(compiled,target,declaration.statementId);
       if(promotion){destinations.push({id:declaration.statementId,path:[...owner.groups.map(group=>group.name),declaration.name],afterParent:promotion.parentName});continue;}
-      if(!contiguousNamespacePredecessor(compiled,target,owner,declaration.statementIndex)&&followingNamespaceSiblingBoundary(compiled,target,declaration.statementId)===undefined)continue;
+      if(compiled.statements[declaration.statementIndex]?.kind!=="namespace"||target.subtreeStatementIndices?.includes(declaration.statementIndex))continue;
     }else if (target.subtreeStatementIndices || adjacentFrom) {
       if(!legacyPrecedingSibling(compiled,target,owner,close)||
          adjacentFrom&&compiled.spans.sourceMap.lexicalLines[close-1]?.code.trim()!=="}")continue;
@@ -613,11 +645,7 @@ export const queryMoveElementDestinations = (
   if(!current||!sameMoveSource(current,target))return [];
   return structuralMoveElementDestinations(compiled, current).filter(destination => {
   const parent = destination.afterParent;
-  const destinationIndex=destination.id===null?undefined:compiled.statementMap?.statementIndexByStatementId?.get(destination.id);
-  const owner=destinationIndex===undefined?null:ordinaryOwner(compiled,destinationIndex);
-  const close=destinationIndex===undefined?undefined:staticScopeCloseLine(compiled,destinationIndex);
-  const newlyAdmittedNamespace=namespaceSubtreeMove(compiled,target)&&(!owner||close===undefined||!legacyPrecedingSibling(compiled,target,owner,close));
-  if (!parent && !newlyAdmittedNamespace && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
+  if (!parent && !namespaceSubtreeMove(compiled,target) && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
   const revision = compiled.statementMap?.sourceRevision;
   return revision !== undefined && planMoveElementReferenceProof(
     { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
@@ -680,7 +708,7 @@ const projectMove = (
   if (namespaceInsertion===undefined && destinationId === null && target.subtreeStatementIndices && !lift) return null;
   const insertion = namespaceInsertion ?? lift?.lineAfterParent ?? (destinationId === null ? outerInfo?.closeBraceLine :
     groupInfo?.closeBraceLine === undefined ? undefined : groupInfo.closeBraceLine - 1);
-  if (insertion === undefined || (start <= insertion && insertion <= end) || pureNamespace&&!namespaceMoveInsertionBoundaries(compiled,target,destinationId).includes(insertion)) return null;
+  if (insertion === undefined || (start <= insertion && insertion <= end) || pureNamespace&&namespaceInsertion===undefined&&!namespaceMoveInsertionBoundariesForCurrent(compiled,target,destinationId).includes(insertion)) return null;
   const moduleInfo = target.module && map.statements[target.module.statementIndex];
   const moduleBodyIndent = moduleInfo
     ? (original[moduleInfo.line - 1]?.match(/^[ \t]*/)?.[0] ?? "") + DSL_INDENT : "";
@@ -1458,7 +1486,7 @@ const prepareMoveElement = (
   const current=exactMoveSourceAt(source,compiled,target.statementIndex);
   if(!current||!sameMoveSource(current,target))return reject("stale");
   if(namespaceInsertion!==undefined){
-    if(!namespaceMoveInsertionBoundaries(compiled,current,destinationId).includes(namespaceInsertion))return reject("source-boundary");
+    if(!namespaceMoveInsertionBoundariesForCurrent(compiled,current,destinationId).includes(namespaceInsertion))return reject("source-boundary");
   }else if(!structuralMoveElementDestinations(compiled,current).some(destination=>destination.id===destinationId))return reject("stale");
   // Identical static edges cannot prove the order of an executed root program.
   // The ordinary Source planner deliberately does not simulate ordered execution.
@@ -1654,7 +1682,21 @@ export const planMoveElementReferenceProof = (
   target: MoveElementSource,
   destinationId: string | null,
   onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
-) => prepareMoveElement(source, compiled, target, destinationId, false, onRefusal)?.projected ?? null;
+) => {
+  if(!namespaceSubtreeMove(compiled,target))return prepareMoveElement(source,compiled,target,destinationId,false,onRefusal)?.projected??null;
+  const current=exactMoveSourceAt(source,compiled,target.statementIndex);
+  if(!current||!sameMoveSource(current,target)){onRefusal?.("stale");return null;}
+  // Stable destination ID plus the exact current Source deterministically
+  // selects the same proven boundary during candidate presentation and commit.
+  const positions=namespaceExecutionOrderCandidateBoundaries(compiled,current,destinationId);
+  let firstRefusal:{reason:MoveElementRefusal;detail?:MoveElementRefusalDetail}|undefined;
+  for(const position of positions){
+    const plan=prepareMoveElement(source,compiled,current,destinationId,false,(reason,detail)=>{firstRefusal??={reason,detail};},position)?.projected;
+    if(plan)return plan;
+  }
+  onRefusal?.(firstRefusal?.reason??"source-boundary",firstRefusal?.detail);
+  return null;
+};
 
 /** Internal explicit placement proof used to compare lexical movement with
  * unchanged executable order. The command continues to use its admitted

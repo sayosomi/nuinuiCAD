@@ -17,7 +17,7 @@ import {
 import { matchingDslDelimiter, scanCallArgs, type ScannedArg } from "./dslArgScanner";
 import type { DslAttribute, DslDiagnosticPresentation, DslForCarryClause, DslSpan } from "./dslTypes";
 import { parseDslDeclaredValueType } from "./dslTypeParser";
-import { isBareDslName, unquoteDslString } from "./dslTokens";
+import { isAuthoredDslName, isBareDslName, unquoteDslString } from "./dslTokens";
 import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 
 export type DslCallDiagnostic = { message: string; span: DslSpan; code?: string; presentation?: DslDiagnosticPresentation };
@@ -399,6 +399,16 @@ export const parseNameWithModifiers = (
     ...parseModifierReferenceList(source, listOpen, nameAndStyleEnd, diagnostics),
     ...layerMembership
   };
+};
+
+/** A lexical name can be legal in other roles yet be parsed as a modifier or
+ * clause in a drawable declaration head. Reuse the drawable head grammar
+ * rather than inventing a second reserved-word list. */
+export const isAuthoredDrawableDeclarationName=(name:string):boolean=>{
+  if(!isAuthoredDslName(name))return false;
+  const diagnostics:DslCallDiagnostic[]=[];
+  const parsed=parseNameWithModifiers(name,{start:0,end:name.length},diagnostics,true,true);
+  return diagnostics.length===0&&parsed.name===name&&parsed.modifierNames.length===0&&parsed.layerReference===undefined;
 };
 
 /** One grammar and range projection for every authored Style selector list. */
