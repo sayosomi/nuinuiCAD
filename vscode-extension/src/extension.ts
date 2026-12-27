@@ -1115,12 +1115,13 @@ export const activate = (
       !surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession,localIdentity.incarnationId)&&
       Array.isArray(localIdentity.statementIds)
       ?{id:message.id,identity:localIdentity,rawSource:session.document.getText(),input:message.input} satisfies DocumentSession["localDragEvaluation"]:undefined;
-    if(session.surfaceKind==="canvas"&&!staleIdentity&&Number.isSafeInteger(message.id)){
-      const previousLocal=session.localDragEvaluation;
-      if(!previousLocal||message.id>previousLocal.id||
-         surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession,previousLocal.identity.incarnationId)){
-        // A newer ordinary request supersedes the former formal local
-        // receipt even when it cannot itself authorize a source gesture.
+    if(session.surfaceKind==="canvas"&&!staleIdentity&&Number.isSafeInteger(message.id)&&message.id>0){
+      const confirmed=surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+      if(!localIdentity||!confirmed||localIdentity.incarnationId===confirmed){
+        // The ordinary transport serializes actual sends, but request IDs
+        // are allocated at enqueue time (retained Source may send later).
+        // Arrival of a new ordinary native request supersedes the receipt;
+        // the identity of its async result, not numeric ID order, owns it.
         session.localDragEvaluation=localDragRequest;
       }
     }
