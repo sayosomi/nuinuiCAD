@@ -1078,6 +1078,7 @@ mod tests {
     fn state_for(element: Value) -> EvaluationState {
         let id = element["id"].as_str().unwrap().to_owned();
         EvaluationState {
+            generated_read_availability: Default::default(),
             actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),

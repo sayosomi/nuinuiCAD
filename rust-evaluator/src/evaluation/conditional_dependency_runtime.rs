@@ -409,6 +409,16 @@ struct GeometryPropertyReadinessContext<'a> {
     source_order_by_binding_id: Option<&'a HashMap<String, usize>>,
 }
 
+/// Exact active data-dependency evidence for a particular generated template.
+pub(super) struct GeneratedReadPrerequisite {
+    pub(super) consumer: String,
+    pub(super) template_id: ElementId,
+    pub(super) group_id: ElementId,
+    pub(super) stage_path: Vec<String>,
+    /// Sparse demand proves only selected ordinals, not every generated row.
+    pub(super) ordinals: Option<HashSet<usize>>,
+}
+
 /// A borrowed projection of the canonical edges, scoped to one evaluation.
 /// Branch activation and all readiness state remain query-time facts.
 pub(crate) struct DependencyScheduledBindingTopology<'a> {
@@ -960,6 +970,13 @@ fn edge_is_active(
     {
         return false;
     }
+    edge_activation_is_ready(edge, branch_selections)
+}
+
+fn edge_activation_is_ready(
+    edge: &ConditionalDependencyEdge,
+    branch_selections: &HashMap<String, String>,
+) -> bool {
     if edge
         .demand_index_alternatives
         .as_ref()
@@ -1209,6 +1226,101 @@ impl ConditionalDependencyGraph {
             geometry_prerequisite_nodes,
             module_demand: None,
         }
+    }
+
+    pub(super) fn generated_read_prerequisites(
+        &self,
+        template_groups: &HashMap<ElementId, ElementId>,
+        branch_selections: &HashMap<String, String>,
+    ) -> Vec<GeneratedReadPrerequisite> {
+        if template_groups.is_empty() {
+            return Vec::new();
+        }
+        let groups = template_groups.values().collect::<HashSet<_>>();
+        let exact_read = |edge: &ConditionalDependencyEdge| {
+            matches!(edge.kind.as_str(), "geometry" | "geometry-property")
+                && matches!(edge.from.kind.as_str(), "element" | "binding")
+                && (edge.requiredness.as_deref() == Some("required")
+                    || (edge.requiredness.as_deref() == Some("conditional")
+                        && edge
+                            .activation
+                            .as_ref()
+                            .is_some_and(|activation| !activation.guards.is_empty())))
+                && !edge.temporal_carry_demand
+                && !edge.module_carry_demand_only
+                && edge.module_conservative_scheduling_owner.is_none()
+        };
+        let mut group_edges: HashMap<(String, &str), Vec<&ConditionalDependencyEdge>> =
+            HashMap::new();
+        for edge in &self.edges {
+            if exact_read(edge)
+                && edge.to.kind == "element"
+                && groups.contains(&edge.to.id)
+                && edge_is_active(edge, branch_selections)
+            {
+                group_edges
+                    .entry((endpoint_key(&edge.from), &edge.to.id))
+                    .or_default()
+                    .push(edge);
+            }
+        }
+        let mut result = Vec::new();
+        for edge in &self.edges {
+            if !exact_read(edge)
+                || edge.to.kind != "geometry-stage"
+                || !edge_activation_is_ready(edge, branch_selections)
+            {
+                continue;
+            }
+            let Some(template_id) = edge.to.owner_id.as_ref() else {
+                continue;
+            };
+            let Some(group_id) = template_groups.get(template_id) else {
+                continue;
+            };
+            let consumer = endpoint_key(&edge.from);
+            let Some(prerequisites) = group_edges.get(&(consumer.clone(), group_id.as_str()))
+            else {
+                continue;
+            };
+            let ordinals = if edge.generated_selection_stage {
+                let selected: HashSet<_> = prerequisites
+                    .iter()
+                    .flat_map(|prerequisite| {
+                        prerequisite
+                            .generated_occurrence_demands
+                            .iter()
+                            .filter_map(|request| {
+                                (request.template_element_id == *template_id
+                                    && request.stage_path == edge.to.stage_path
+                                    && request.requirements.iter().all(|requirement| {
+                                        !requirement.incompatible(branch_selections)
+                                            && requirement
+                                                .selector
+                                                .selected(branch_selections)
+                                                .is_some()
+                                    }))
+                                .then(|| request.selector.selected(branch_selections))
+                                .flatten()
+                            })
+                    })
+                    .collect();
+                if selected.is_empty() {
+                    continue;
+                }
+                Some(selected)
+            } else {
+                None
+            };
+            result.push(GeneratedReadPrerequisite {
+                consumer,
+                template_id: template_id.clone(),
+                group_id: group_id.clone(),
+                stage_path: edge.to.stage_path.clone(),
+                ordinals,
+            });
+        }
+        result
     }
 
     pub(crate) fn module_demand(&self) -> Option<&ModuleDemandScope> {
@@ -3889,6 +4001,7 @@ mod tests {
 
     fn empty_evaluation_state() -> EvaluationState {
         EvaluationState {
+            generated_read_availability: Default::default(),
             actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),
