@@ -6,8 +6,6 @@ import {
   sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import type { SourceSnapshot } from "@nuinuicad/nui-language";
-import { createCadElementId } from "@nuinuicad/nui-language";
 import { effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import type { DocumentMutationResult } from "../state/cadDocumentStore";
@@ -21,14 +19,10 @@ import type {
 } from "./commandTypes";
 import {
   primitivesForGeometry,
-  finitePrimitive, finiteSnapshotElement, elementTypeForPrimitive,
-  primitiveToElement,
-  serializedPrimitiveLines,
-  type GeometryPrimitive
+  finitePrimitive
 } from "./bakeGeometry";
 import { generateStandaloneSnapshot, snapshotShapesFor } from "./standaloneSnapshot";
 import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
-import { sourceOffsetForLineCharacter, sourceTextInsertionAtOffset } from "./sourceCreationInsertion";
 
 type SnapshotPresentation = NonNullable<CommandContext["duplicateSnapshotCanvasPresentation"]>;
 
@@ -36,20 +30,6 @@ export type DuplicateAsSnapshotFailure = {
   targetId: ElementId | null;
   reason: string;
 };
-
-export type DuplicateAsSnapshotPlan = {
-  sourceSnapshot: SourceSnapshot;
-  exactSourceText: string;
-  compiledDocumentRevision: number;
-  selectedElementIds: ElementId[];
-  insertion: { offset: number; insertedText: string };
-  createdElementIds: ElementId[];
-  generatedElementIds: ElementId[];
-};
-
-export type DuplicateAsSnapshotPlanningResult =
-  | { status: "planned"; plan: DuplicateAsSnapshotPlan }
-  | { status: "rejected"; failure: DuplicateAsSnapshotFailure };
 
 const sameIds = (left: readonly ElementId[], right: readonly ElementId[]) =>
   left.length === right.length && left.every((id, index) => id === right[index]);
@@ -199,18 +179,6 @@ const exactSourceOwner = (
   return Boolean(owner.sourceDocumentId && owner.sourceIdentity && owner.source && owner.sourceLocation);
 };
 
-const snapshotInsertionError =
-  "現在のSourceで挿入位置を指定してから、スナップショットとして複製してください。";
-
-type SnapshotSourceCursor = NonNullable<CommandContext["duplicateSnapshotSourceCursor"]>;
-
-const allocatedId = (type: CadElement["type"], usedIds: Set<ElementId>): ElementId => {
-  let id = createCadElementId(type);
-  while (usedIds.has(id)) id = createCadElementId(type);
-  usedIds.add(id);
-  return id;
-};
-
 const targetLocationFailure = (element: CadElement) => `要素 ${element.id} のSource位置を現在の文書で特定できません。`;
 
 type SnapshotGeometryRequest = {
@@ -270,7 +238,6 @@ const collectSnapshotGeometry = ({
     evaluation,
     canvasLayerPresentation: presentation.canvasLayerPresentation
   });
-  const primitives: GeometryPrimitive[] = [];
   const selectedGeometry: ComputedGeometry[] = [];
   for (const targetId of selectedElementIds) {
     const matches = elementIds.get(targetId) ?? [];
@@ -313,10 +280,9 @@ const collectSnapshotGeometry = ({
     if (conversion.primitives.some((primitive) => !finitePrimitive(primitive))) {
       return reject(targetId, `選択要素 ${targetId} に有限でない座標があります。`);
     }
-    primitives.push(...conversion.primitives);
     selectedGeometry.push(geometry);
   }
-  return { status: "collected" as const, sourceRevision, normalizedSource, primitives, selectedGeometry };
+  return { status: "collected" as const, selectedGeometry };
 };
 
 export const planStandaloneSnapshot = (
@@ -331,57 +297,12 @@ export const planStandaloneSnapshot = (
   return { status: "planned" as const, sourceText: generated.sourceText };
 };
 
-export const planDuplicateAsSnapshot = (request: SnapshotGeometryRequest & {
-  sourceCursor?: SnapshotSourceCursor;
-}): DuplicateAsSnapshotPlanningResult => {
-  const collected = collectSnapshotGeometry(request);
-  if (collected.status === "rejected") return collected;
-  const { sourceText, compiled, compiledDocumentRevision, selectedElementIds, elements, sourceCursor } = request;
-  const { normalizedSource, sourceRevision, primitives } = collected;
-  const usedIds = new Set<ElementId>([
-    ...elements.map(({ id }) => id),
-    ...compiled.document.elements.map(({ id }) => id),
-    ...compiled.statementMap.elementIdByStatementIndex.values()
-  ]);
-
-  const generated: CadElement[] = [];
-  const sourceLines: string[] = [];
-  for (const primitive of primitives) {
-    const id = allocatedId(elementTypeForPrimitive(primitive), usedIds);
-    const element = primitiveToElement(primitive, id);
-    if (!finiteSnapshotElement(element)) {
-      return reject(null, "スナップショットの数値表現に有限でない値が含まれます。");
-    }
-    generated.push(element);
-    sourceLines.push(...serializedPrimitiveLines(element, ""));
-  }
-  if (generated.length === 0) return reject(null, "選択要素から描画プリミティブを作成できませんでした。");
-
-  const offset = sourceCursor ? sourceOffsetForLineCharacter(sourceText, sourceCursor.line, sourceCursor.character) : null;
-  const insertion = offset === null ? null : sourceTextInsertionAtOffset({
-    sourceText, offset, declarationText: sourceLines.join("\n")
-  });
-  if (offset === null || !insertion) return reject(null, snapshotInsertionError);
-  return {
-    status: "planned",
-    plan: {
-      sourceSnapshot: { normalizedSource, sourceRevision },
-      exactSourceText: sourceText,
-      compiledDocumentRevision,
-      selectedElementIds: [...selectedElementIds],
-      insertion: { offset, insertedText: insertion.insertedText },
-      createdElementIds: generated.map(({ id }) => id),
-      generatedElementIds: generated.map(({ id }) => id)
-    }
-  };
-};
-
 const reportFailure = (failure: DuplicateAsSnapshotFailure) => {
   useCadUiStore.getState().setCommandErrorMessage(failure.reason);
   return { status: "rejected", reason: "invalid-change" } as const;
 };
 
-const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResult | false => {
+const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResult | boolean => {
   if (refuseCanvasSelectionMutation()) return false;
   const document = useCadDocumentStore.getState();
   const ui = useCadUiStore.getState();
@@ -407,7 +328,8 @@ const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResul
   const presentation = context.duplicateSnapshotCanvasPresentation ?? {
     showCanvasPoints: ui.showCanvasPoints
   };
-  const result = planDuplicateAsSnapshot({
+  if (!context.duplicateSnapshotSaveSource) return reportFailure({ targetId: null, reason: "新規Sourceの保存先を利用できません。" });
+  const result = planStandaloneSnapshot({
     sourceText,
     compiled,
     compiledDocumentRevision: evaluationRevision,
@@ -416,37 +338,32 @@ const runDuplicateAsSnapshot = (context?: CommandContext): DocumentMutationResul
     selectedElementIds,
     presentation,
     runtimeSourceOwnership: context.duplicateSnapshotRuntimeSourceOwnership,
-    graphAuthority,
-    sourceCursor: context.duplicateSnapshotSourceCursor
-  });
+    graphAuthority
+  }, context.duplicateSnapshotOwnerCaptions);
   if (result.status === "rejected") return reportFailure(result.failure);
 
   const currentDocument = useCadDocumentStore.getState();
   if ((!graphBacked && currentDocument.docText !== currentDocument.sourceText) ||
-      currentDocument.sourceText !== result.plan.exactSourceText ||
+      currentDocument.sourceText !== sourceText ||
       currentDocument.sourceRevision !== storeSourceRevision ||
-      (!graphBacked && (currentDocument.doc.statementMap.sourceRevision !== result.plan.sourceSnapshot.sourceRevision ||
-        currentDocument.compiledDocumentRevision !== result.plan.compiledDocumentRevision)) ||
+      (!graphBacked && (currentDocument.doc.statementMap.sourceRevision !== compiled.statementMap.sourceRevision ||
+        currentDocument.compiledDocumentRevision !== evaluationRevision)) ||
       !selectionIsCurrent() ||
       context.evaluationIsCurrent !== true || !context.duplicateSnapshotAuthorityIsCurrent?.()) {
     return reportFailure({ targetId: null, reason: "Source、評価結果、Canvas選択またはVS Code文書の状態が変わったため、スナップショットを中止しました。" });
   }
 
   if (refuseCanvasSelectionMutation()) return false;
-  const { offset, insertedText } = result.plan.insertion;
-  const mutation = useCadDocumentStore.getState().commitAuthoritativeSourceInsertion({
-    sourceText: result.plan.exactSourceText,
-    sourceRevision: storeSourceRevision
-  }, offset, insertedText, { createdElementIds: result.plan.createdElementIds });
-  if (mutation.status !== "applied") return mutation;
+  context.duplicateSnapshotSaveSource(result.sourceText);
   useCadUiStore.getState().setCommandErrorMessage(null);
-  return mutation;
+  return true;
 };
 
 export const duplicateAsSnapshotCommandDefinitions: Record<"duplicateAsSnapshot", Command> = {
   duplicateAsSnapshot: {
     id: "duplicateAsSnapshot",
-    label: "Duplicate as Snapshot",
+    label: "Save Snapshot to New File",
+    flushPolicy: "editor-owned",
     run: runDuplicateAsSnapshot
   }
 };

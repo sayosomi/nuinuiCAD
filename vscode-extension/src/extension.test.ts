@@ -71,7 +71,7 @@ import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/
 import { worldToScreen } from "../../src/components/canvasViewport";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import * as vscode from "vscode";
 import { spyOnDslTypoSuggestionQuery } from "../../packages/nui-language/test-support/spyOnDslTypoSuggestionQuery";
@@ -2097,7 +2097,7 @@ describe("VS Code production document lifecycle", () => {
     }
   );
 
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", withRegisteredHostProof(async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, namespaceCanvasProbe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", withRegisteredHostProof(async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotSaveScenario, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, namespaceCanvasProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -2129,7 +2129,7 @@ describe("VS Code production document lifecycle", () => {
       "for j in range(min: 0, max: 1, step: 1) {",
       "  line Over = segment(start: (55, -20), end: (55, -10))", "}"
     ] : [];
-    const snapshotOverlapLines = snapshotMissingCaret?.startsWith("provisional") ? [
+    const snapshotOverlapLines = snapshotSaveScenario?.startsWith("provisional") ? [
       "line OverA = segment(start: (0, -50), end: (10, -50))",
       "line OverB = segment(start: (0, -50), end: (10, -50))"
     ] : [];
@@ -2469,7 +2469,7 @@ describe("VS Code production document lifecycle", () => {
       const toView: ExtensionToVscodeMessage[] = [];
       const heldSnapshots: Extract<ExtensionToVscodeMessage, { type: "canvasCommand"; commandId: "duplicateAsSnapshot" }>[] = [];
       let holdSnapshot = false;
-      let holdSnapshotCommit = false;
+      let holdSnapshotObservation = false;
       let orderIdentityOnlyStartup = identityOnly;
       const heldStartup: ExtensionToVscodeMessage[] = [];
       const isIdentityOnlyGraph = (m: ExtensionToVscodeMessage) =>
@@ -2569,6 +2569,11 @@ describe("VS Code production document lifecycle", () => {
           heldBatchCollect = message;
           return Promise.resolve(true);
         }
+        if(snapshotSaveScenario==="dependency-proof-race"&&message.type==="canvasSnapshotSaveValidate"){
+          // Change the saved dependency while the asynchronous Webview proof
+          // is outstanding; do not deliver a watcher event or new graph.
+          writeFileSync(libraryPath,library+"\n// changed during final receipt\n");
+        }
         if (holdSnapshot && message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot") {
           heldSnapshots.push(message);
           return Promise.resolve(true);
@@ -2621,7 +2626,7 @@ describe("VS Code production document lifecycle", () => {
             heldActivePickF12 = message;
             return;
           }
-          if (holdSnapshotCommit && message.type === "canvasCommit") return;
+          if (holdSnapshotObservation && message.type === "canvasObservationPublication") return;
           if (holdReplacementObservation && message.type === "canvasObservationPublication" && message.snapshot) {
             heldReplacementObservation = message;
             return;
@@ -5192,364 +5197,129 @@ describe("VS Code production document lifecycle", () => {
         expect(useCadUiStore.getState().generatedCanvasSelectionEligibility).toBe(eligibleIndex);
         if (snapshotProbe) {
           const snapshot = commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")!;
-          const invokeSnapshot = () => act(async () => { await snapshot(); await Promise.all([...pending]); });
-          const startCursor = source.split("\n").findIndex(line => line.startsWith("line RailA"));
-          editor.selection.active.line = startCursor;
-          editor.selection.active.character = 0;
-          if (!snapshotMissingCaret) {
-            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
-          }
           const latestObservation = () => toHost.findLast(message => message.type === "canvasObservationPublication")?.snapshot;
           const expectWholeSelection = (count: number, containsGenerated: boolean) =>
             vi.waitFor(() => expect(latestObservation()).toMatchObject({
               documentVersion: 1, isCurrent: true, nativeSelection: { count, containsGenerated }
             }));
-          await click(5, -20);
-          await expectWholeSelection(1, false);
-          if (snapshotMissingCaret === "stale-caret") {
-            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
-            await act(async () => {
-              document.setSourceText(source + "// revised\n");
-              document.version += 1;
-              emitDocumentChange(document);
-              await Promise.all([...pending]);
-            });
-            await vi.waitFor(() => expect(latestObservation()).toMatchObject({ documentVersion: 2, isCurrent: true }));
-            await click(5, -20);
-            await vi.waitFor(() => expect(latestObservation()).toMatchObject({
-              documentVersion: 2, isCurrent: true, nativeSelection: { count: 1, containsGenerated: false }
-            }));
+          await click(5,-20);
+          await expectWholeSelection(1,false);
+          let selected = [...useCadUiStore.getState().selectedElementIds];
+          const sourceBefore = document.getText();
+          const before = useCadDocumentStore.getState();
+          const versionBefore = document.version;
+          const wasDirty = document.isDirty;
+          const beforeEdits = mocks.applyEdit.mock.calls.length+editor.edit.mock.calls.length;
+          const oldCommits = toHost.filter(m=>m.type==="canvasCommit").length;
+          const target=join(folder,"snapshot-user-choice.nui");
+          const otherPath=join(folder,"other.nui");
+          const otherSource="nui 1\npoint B = coordinate(x: 70, y: 80)";
+          const other=documentFor(otherPath,vscode.Uri.file(otherPath).toString(),otherSource);
+          other.isDirty=true;
+          const otherEditor=editorFor(other);
+          mocks.textDocuments=[...mocks.textDocuments,other];
+          mocks.activeTextEditor=otherEditor;
+          mocks.visibleTextEditors=snapshotSaveScenario==="missing"?[]:[otherEditor];
+          otherEditor.selection.active={line:1,character:7};
+          for(const listener of mocks.selectionChangeListeners)listener({textEditor:otherEditor,kind:1});
+          const openCount=mocks.showTextDocument.mock.calls.length;
+          const dialogCount=mocks.showSaveDialog.mock.calls.length;
+          const requestedPlans=()=>toHost.filter(m=>m.type==="canvasSnapshotSavePlan");
+          mocks.showSaveDialog.mockImplementation(async opts=>{
+            expect(opts.defaultUri.fsPath).toMatch(/_snapshot(?:_\d+)?\.nui$/);
+            if(snapshotSaveScenario==="cancel") return undefined;
+            if(snapshotSaveScenario==="race") await writeFile(target,"unrelated file");
+            if(snapshotSaveScenario==="stale-dependency") await writeFile(libraryPath,library+"\n// saved dependency changed\n");
+            if(snapshotSaveScenario==="stale-source"){
+              document.setSourceText(sourceBefore+"// changed during dialog\n");document.version++;emitDocumentChange(document);
+            }
+            if(snapshotSaveScenario==="stale-selection"||snapshotSaveScenario==="stale-proof"){
+              holdSnapshotObservation=snapshotSaveScenario==="stale-proof";
+              useCadUiStore.getState().setSelectedElementIds([],null);
+            }
+            if(snapshotSaveScenario==="disposed")panel!.dispose();
+            return vscode.Uri.file(snapshotSaveScenario==="same-name"?document.fileName:target);
+          });
+          mocks.openTextDocument.mockImplementation(async uri=>{
+            expect(uri.fsPath).toBe(target);
+            if(snapshotSaveScenario==="source-open-failed")throw Error("synthetic source open failure");
+            return documentFor(target,uri.toString(),await readFile(target,"utf8"));
+          });
+          mocks.showTextDocument.mockImplementation(async (doc,options)=>{
+            expect(doc.fileName).toBe(target);expect(options).toMatchObject({preview:false});
+            return editorFor(doc);
+          });
+          if (!snapshotSaveScenario) {
+            holdSnapshot=true;
+            await act(async()=>{snapshot();await Promise.all([...pending]);});
+            expect(heldSnapshots).toHaveLength(1);
+            await click(20,5,true);
+            await expectWholeSelection(2,true);
+            await act(async()=>{snapshot();await Promise.all([...pending]);});
+            expect(heldSnapshots).toHaveLength(1);
+            await click(5,-20);
+            await expectWholeSelection(1,false);
+            await act(async()=>{postToView(heldSnapshots[0]!);await Promise.all([...pending]);});
+            expect(requestedPlans()).toHaveLength(0);
+            expect(mocks.showSaveDialog.mock.calls).toHaveLength(dialogCount);
+            holdSnapshot=false;
           }
-          const openSnapshotOverlap = async () => {
-            const p = pointer(5, -50);
-            await act(async () => {
-              fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: 2161, button: 0, buttons: 1 });
-              fireEvent.pointerUp(viewport, { clientX: p.x, clientY: p.y, pointerId: 2161, button: 0, buttons: 0 });
+          if(snapshotSaveScenario==="provisional"){
+            const p=pointer(5,-50);
+            await act(async()=>{
+              fireEvent.pointerDown(viewport,{clientX:p.x,clientY:p.y,pointerId:2161,button:0,buttons:1});
+              fireEvent.pointerUp(viewport,{clientX:p.x,clientY:p.y,pointerId:2161,button:0,buttons:0});
               await Promise.all([...pending]);
             });
             expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).not.toBeNull();
-            expect(latestContextValueFor("nuinuiCAD.canvasCanExplainOverlap")).toBe(true);
-          };
-          if (snapshotMissingCaret === "provisional") await openSnapshotOverlap();
-          const selected = [...useCadUiStore.getState().selectedElementIds];
-          expect(selected).toHaveLength(1);
-          if (snapshotMissingCaret) {
-            const snapshotPanel = panel;
-            const otherPath = snapshotMissingCaret === "same-name"
-              ? join(folder, "other", "root.nui") : join(folder, "other.nui");
-            const otherSource = "nui 1\npoint B = coordinate(x: 70, y: 80)";
-            const other = documentFor(otherPath, vscode.Uri.file(otherPath).toString(), otherSource);
-            const otherEditor = editorFor(other);
-            otherEditor.viewColumn = editor.viewColumn = 2;
-            otherEditor.selection.active = { line: 1, character: 7 };
-            mocks.textDocuments = [...mocks.textDocuments, other];
-            const canvasTab = { input: mocks.activeTabInput };
-            const sourceTab = { input: new mocks.TabInputText(document.uri), isPreview: false };
-            const otherTab = { input: new mocks.TabInputText(other.uri), isPreview: false };
-            const canvasGroup = { viewColumn: 1, tabs: [canvasTab], activeTab: canvasTab };
-            const hasExactTab = snapshotMissingCaret !== "missing" && snapshotMissingCaret !== "same-name";
-            const views = hasExactTab ? [sourceTab, otherTab] : [otherTab];
-            const sourceGroup = { viewColumn: 2, tabs: views, activeTab: snapshotMissingCaret === "visible" ? sourceTab : otherTab };
-            mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
-            const initialLayout = [canvasGroup, sourceGroup].map(group => ({ group, tabs: [...group.tabs], column: group.viewColumn }));
-            const sourceBefore = document.getText();
-            const versionBefore = document.version;
-            mocks.historyActiveGroupOverride = canvasGroup;
-            mocks.activeTextEditor = otherEditor;
-            mocks.visibleTextEditors = snapshotMissingCaret === "visible" ? [editor] : [otherEditor];
-            mocks.historyFilesystemWritable = snapshotMissingCaret !== "read-only";
-            if (snapshotMissingCaret === "ja" || snapshotMissingCaret === "ja-rejected") mocks.displayLanguage = "ja";
-            const wasDirty = document.isDirty;
-            other.isDirty = true;
-            for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 1 });
-            const initialCaret = { ...editor.selection.active };
-            const beforeErrors = mocks.showErrorMessage.mock.calls.length;
-            const beforeInfo = mocks.showInformationMessage.mock.calls.length;
-            const beforeShows = mocks.showTextDocument.mock.calls.length;
-            const beforeEdits = mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length;
-            const startHost = toHost.length;
-            const startView = toView.length;
-            let finishDisposedShow!: (editor: TestEditor) => void;
-            let resumeShow!: () => void;
-            mocks.showTextDocument.mockImplementation(async () => {
-              if (snapshotMissingCaret === "disposed") return new Promise<TestEditor>(resolve => { finishDisposedShow = resolve; });
-              if (snapshotMissingCaret === "provisional-in-flight") await new Promise<void>(resolve => { resumeShow = resolve; });
-              if (snapshotMissingCaret === "rejected" || snapshotMissingCaret === "ja-rejected") throw new Error("synthetic editor activation refusal");
-              if (snapshotMissingCaret === "duplicate") snapshot();
-              mocks.activeTextEditor = editor;
-              mocks.visibleTextEditors = [editor];
-              sourceGroup.activeTab = sourceTab;
-              mocks.historyActiveGroupOverride = sourceGroup;
-              mocks.activeTabInput = sourceTab.input;
-              snapshotPanel.active = false;
-              emitTabsChange();
-              emitActiveEditorChange(editor);
-              emitPanelViewState(snapshotPanel);
-              if (snapshotMissingCaret === "interposed") {
-                sourceGroup.activeTab = otherTab;
-                mocks.activeTextEditor = otherEditor;
-                emitActiveEditorChange(otherEditor);
-                sourceGroup.activeTab = sourceTab;
-                mocks.activeTextEditor = editor;
-                emitActiveEditorChange(editor);
-              }
-              if (snapshotMissingCaret === "becomes-read-only") mocks.historyFilesystemWritable = false;
-              return editor;
-            });
-            const captureSnapshotMenu = async (activeCanvasTab: boolean) => {
-              const cursor = pointer(5, -20);
-              await act(async () => {
-                fireEvent.contextMenu(viewport, { button: 2, clientX: cursor.x, clientY: cursor.y });
-                await Promise.all([...pending]);
-              });
-              const menu = JSON.parse(viewport.dataset.vscodeContext!) as Record<string, unknown>;
-              expect(menu).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasHasSelection": true });
-              const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")).contributes as {
-                commands: { command: string; enablement: string }[];
-                menus: { "webview/context": { command: string; when: string; group: string }[] };
-              };
-              const menuRows = manifest.menus["webview/context"].filter(item => item.group === "1_modification@9");
-              expect(menuRows).toHaveLength(1);
-              const [row] = menuRows;
-              const keys = {
-                webviewId: "nuinuiCAD.canvas",
-                webviewSection: menu.webviewSection,
-                nuinuiCAD: {
-                  activeCanvasTab,
-                  ...Object.fromEntries(Object.entries(menu).filter(([name]) => name.startsWith("nuinuiCAD."))
-                    .map(([name, value]) => [name.slice("nuinuiCAD.".length), value])),
-                },
-              };
-              expect(runInNewContext(row!.when, keys)).toBe(true);
-              const command = manifest.commands.find(item => item.command === row!.command)!;
-              expect(runInNewContext(command.enablement, keys)).toBe(true);
-              const context = { ...menu, webview: "nuinuiCAD.canvas" };
-              const invoke = (menuContext: unknown = context) => act(async () => {
-                await commandHandlerFor(row!.command)!(menuContext);
-                await Promise.all([...pending]);
-              });
-              return { context, invoke };
-            };
-            try {
-              if (snapshotMissingCaret.startsWith("hidden")) {
-                const { invoke } = await captureSnapshotMenu(true);
-                await invoke();
-              } else {
-                await invokeSnapshot();
-              }
-              if (snapshotMissingCaret === "disposed") {
-                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(1);
-                const closed = enforceNativePanelLifetime(snapshotPanel);
-                await act(async () => { snapshotPanel.dispose(); finishDisposedShow(editor); await Promise.all([...pending]); });
-                expect(closed.access).not.toHaveBeenCalled();
-              }
-              if (snapshotMissingCaret === "provisional-in-flight") {
-                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(1);
-                await openSnapshotOverlap();
-                await act(async () => {
-                  fireEvent.keyDown(viewport, { key: "Escape" });
-                  await Promise.all([...pending]);
-                });
-                expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
-                expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
-                await act(async () => { resumeShow(); await Promise.all([...pending]); });
-              }
-              const invocations = toView.slice(startView).filter(message =>
-                message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot");
-              const willShow = hasExactTab && snapshotMissingCaret !== "read-only" && snapshotMissingCaret !== "provisional";
-              const notice = snapshotMissingCaret === "provisional" ? "nuinuiCAD: Confirm the overlapping selection candidate first."
-                : snapshotMissingCaret === "ja-rejected"
-                  ? "対象のSourceエディターに切り替わったことを確認できませんでした。対象のSourceを手動で選択し、挿入位置を指定してください。"
-                : !hasExactTab
-                ? "The target Source has no open tab in another editor group. Open it manually and set the insertion position."
-                : snapshotMissingCaret === "read-only" || snapshotMissingCaret === "becomes-read-only" ? "nuinuiCAD: The Source is read-only."
-                : snapshotMissingCaret === "rejected" || snapshotMissingCaret === "interposed" || snapshotMissingCaret === "provisional-in-flight"
-                  ? "Could not confirm the switch to the target Source editor. Select the target Source manually and set the insertion position."
-                  : snapshotMissingCaret === "ja"
-                    ? "対象のSourceエディターに切り替えました。挿入位置を指定し、Canvasで再度「スナップショットとして複製」を実行してください。"
-                    : "Switched to the target Source editor. Set the insertion position, then run Duplicate as Snapshot again in Canvas.";
-              expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toEqual(willShow ? [
-                [document, { viewColumn: 2, preserveFocus: false, preview: false }],
-              ] : []);
-              expect(mocks.showInformationMessage.mock.calls.slice(beforeInfo)).toEqual(snapshotMissingCaret === "disposed" ? [] : [[notice]]);
-              expect(mocks.showErrorMessage.mock.calls.slice(beforeErrors)).toEqual([]);
-              expect(invocations).toEqual([]);
-              expect(toHost.slice(startHost).filter(message => message.type === "canvasCommit")).toEqual([]);
-              expect(mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length).toBe(beforeEdits);
-              expect(otherEditor.edit).not.toHaveBeenCalled();
-              expect(editor.selection.active).toEqual(initialCaret);
-              expect(document.getText()).toBe(sourceBefore);
-              expect(other.getText()).toBe(otherSource);
-              expect(document.version).toBe(versionBefore);
-              expect(other.version).toBe(1);
-              expect(document.isDirty).toBe(wasDirty);
-              expect(other.isDirty).toBe(true);
-              expect(mocks.tabGroupsForDefinition).toHaveLength(initialLayout.length);
-              initialLayout.forEach(({ group, tabs, column }, index) => {
-                expect(mocks.tabGroupsForDefinition[index]).toBe(group);
-                expect(group.viewColumn).toBe(column);
-                expect(group.tabs).toHaveLength(tabs.length);
-                tabs.forEach((tab, at) => expect(group.tabs[at]).toBe(tab));
-              });
-              if (snapshotMissingCaret !== "disposed") expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
-              if (snapshotMissingCaret === "provisional") {
-                expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).not.toBeNull();
-              }
-              if (snapshotMissingCaret.startsWith("hidden")) {
-                const returnToCanvas = () => {
-                  snapshotPanel.active = true;
-                  mocks.activeTabInput = canvasTab.input;
-                  mocks.historyActiveGroupOverride = canvasGroup;
-                  emitPanelViewState(snapshotPanel);
-                };
-                returnToCanvas();
-                await invokeSnapshot();
-                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(2);
-                expect(toView.slice(startView).filter(message =>
-                  message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(0);
-                expect(toHost.slice(startHost).filter(message => message.type === "canvasCommit")).toHaveLength(0);
-                expect(snapshotPanel.active).toBe(false);
-                expect(mocks.activeTabInput).toBe(sourceTab.input);
-                expect(latestContextValueFor("nuinuiCAD.activeCanvasTab")).toBe(false);
-                // An inactive Canvas with no explicit caret neither edits nor opens another handoff.
-                const beforeCaret = await captureSnapshotMenu(false);
-                await beforeCaret.invoke();
-                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(2);
-                // Set the caret, then produce a fresh menu without moving native focus to this Canvas.
-                editor.selection.active.line = startCursor;
-                editor.selection.active.character = 0;
-                for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
-                const { context: nativeMenu, invoke: invokeMenu } = await captureSnapshotMenu(false);
-                holdSnapshotCommit = true;
-                let otherPanel: TestPanel | undefined;
-                const otherSnapshots = () => otherPanel?.webview.postMessage.mock.calls.filter(([message]) =>
-                  message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot");
-                if (snapshotMissingCaret === "hidden-other-canvas") {
-                  other.languageId = "nui";
-                  mocks.activeTextEditor = otherEditor;
-                  mocks.activeTabInput = otherTab.input;
-                  sourceGroup.activeTab = otherTab;
-                  commandHandlerFor("nuinuiCAD.openCanvas")!();
-                  otherPanel = mocks.panels.at(-1)!;
-                  expect(otherPanel).not.toBe(snapshotPanel);
-                  mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
-                  const otherCanvasTab = { input: mocks.activeTabInput };
-                  const otherGroup = { viewColumn: 3, tabs: [otherCanvasTab], activeTab: otherCanvasTab };
-                  mocks.tabGroupsForDefinition = [...mocks.tabGroupsForDefinition!, otherGroup];
-                  mocks.historyActiveGroupOverride = otherGroup;
-                  mocks.visibleTextEditors = [editor, otherEditor];
-                  expect(otherPanel.active).toBe(true);
-                  expect(otherPanel.visible).toBe(true);
-                  expect(snapshotPanel.visible).toBe(true);
-                  await act(async () => {
-                    emitTabsChange();
-                    emitPanelViewState(otherPanel!);
-                    await messageHandlerFor(otherPanel!)({ type: "webviewReady" });
-                    await messageHandlerFor(otherPanel!)({ type: "webviewAuthoritativeDocumentReady", documentVersion: other.version });
-                    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 1 });
-                    await publishSingleNativeDefinitionSelection(otherPanel!, other, "point-b", 13);
-                    await Promise.all([...pending]);
-                  });
-                  await invokeSnapshot();
-                  expect(otherSnapshots()).toHaveLength(1); // Palette still targets this other Canvas.
-                }
-                await invokeMenu({ ...nativeMenu, webview: "nuinuiCAD.outputPreview" });
-                await invokeMenu({ ...nativeMenu, "nuinuiCAD.canvasSnapshotDocument": other.uri.toString() });
-                await invokeMenu({ ...nativeMenu, "nuinuiCAD.canvasSnapshotIncarnation": "retired-renderer" });
-                await invokeMenu({ ...nativeMenu, "nuinuiCAD.canvasSnapshotGeneration": -1 });
-                await invokeMenu({ ...nativeMenu, "nuinuiCAD.canvasSnapshotEvaluationRequestRevision": -1 });
-                mocks.historyFilesystemWritable = false;
-                await invokeMenu(nativeMenu);
-                mocks.historyFilesystemWritable = true;
-                expect(toView.slice(startView).filter(message =>
-                  message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(0);
-                if (otherPanel) expect(otherSnapshots()).toHaveLength(1);
-                await invokeMenu(nativeMenu);
-                if (otherPanel) expect(otherSnapshots()).toHaveLength(1);
-                expect(snapshotPanel.active).toBe(false);
-                expect(toView.slice(startView).filter(message =>
-                  message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(1);
-                const commit = toHost.slice(startHost).filter(message => message.type === "canvasCommit");
-                const offset = source.indexOf("line RailA = segment(start: (0, -20), end: (10, -20))");
-                const insertedText = "line = segment(start: (0, -20), end: (10, -20))\n";
-                expect(commit).toEqual([expect.objectContaining({
-                  mutationKind: "text-insertion", expectedDocumentVersion: 1,
-                  textInsertion: { originalSourceText: source, offset, insertedText },
-                  sourceText: source.slice(0, offset) + insertedText + source.slice(offset),
-                })]);
-                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(2);
-                editor.edit.mockImplementationOnce(async callback => {
-                  callback(editor.editBuilder);
-                  const [position, text] = editor.editBuilder.insert.mock.calls.at(-1) ?? [];
-                  if (!position || typeof text !== "string") throw new Error("missing native text insertion");
-                  const actualOffset = document.offsetAt(position);
-                  document.setSourceText(document.getText().slice(0, actualOffset) + text + document.getText().slice(actualOffset));
-                  document.version += 1;
-                  document.isDirty = true;
-                  emitDocumentChange(document);
-                  return true;
-                });
-                holdSnapshotCommit = false;
-                await act(async () => { await handle(commit[0]!); await Promise.all([...pending]); });
-                expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
-                  undoStopBefore: true, undoStopAfter: true,
-                });
-                expect(editor.editBuilder.insert).toHaveBeenCalledExactlyOnceWith(new vscode.Position(startCursor, 0), insertedText);
-                expect(document.getText()).toBe(source.slice(0, offset) + insertedText + source.slice(offset));
-                expect(document.version).toBe(2);
-                expect(other.getText()).toBe(otherSource);
-                await invokeMenu(nativeMenu);
-                expect(editor.edit).toHaveBeenCalledTimes(1);
-                expect(otherEditor.edit).not.toHaveBeenCalled();
-              }
-            } finally {
-              mocks.historyActiveGroupOverride = undefined;
-              mocks.historyFilesystemWritable = true;
-              mocks.displayLanguage = "en";
-            }
-            return;
+            selected=[...useCadUiStore.getState().selectedElementIds];
           }
-          holdSnapshot = true;
-          await invokeSnapshot();
-          expect(heldSnapshots).toHaveLength(1);
-          expect(heldSnapshots[0]).toMatchObject({
-            hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
-            sourcePosition: { documentVersion: 1, line: startCursor, character: 0 },
-            snapshotSelection: { generation: latestObservation()?.nativeSelection?.generation }
-          });
-          await click(20, 5, true);
-          await expectWholeSelection(2, true);
-          expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
-          await invokeSnapshot();
-          expect(heldSnapshots).toHaveLength(1);
-          await click(5, -20);
-          await expectWholeSelection(1, false);
-          const before = useCadDocumentStore.getState();
-          const edits = mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length;
-          const commits = () => toHost.filter(message => message.type === "canvasCommit");
-          await act(async () => { postToView(heldSnapshots[0]!); await Promise.all([...pending]); });
-          expect(commits()).toHaveLength(0);
-          expect(mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length).toBe(edits);
-          expect(useCadDocumentStore.getState().sourceText).toBe(source);
-          expect(useCadDocumentStore.getState().sourceRevision).toBe(before.sourceRevision);
-          expect(useCadDocumentStore.getState().past).toBe(before.past);
-          expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
-          // Inspect the single fresh commit before its native write ACK.
-          holdSnapshot = false;
-          holdSnapshotCommit = true;
-          await invokeSnapshot();
-          await vi.waitFor(() => expect(commits()).toHaveLength(1));
-          const offset = source.indexOf("line RailA = segment(start: (0, -20), end: (10, -20))");
-          expect(offset).toBeGreaterThan(0);
-          const insertedText = "line = segment(start: (0, -20), end: (10, -20))\n";
-          expect(commits()[0]).toMatchObject({
-            mutationKind: "text-insertion",
-            expectedDocumentVersion: 1,
-            hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
-            textInsertion: { originalSourceText: source, offset, insertedText },
-            sourceText: source.slice(0, offset) + insertedText + source.slice(offset)
-          });
-          expect(mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length).toBe(edits);
+          if(snapshotSaveScenario==="hidden"){
+            // The exact Canvas context owns the command even with another Source focused.
+            const p=pointer(5,-20);
+            await act(async()=>{fireEvent.contextMenu(viewport,{clientX:p.x,clientY:p.y});await Promise.all([...pending]);});
+            const menu=JSON.parse(viewport.dataset.vscodeContext!);
+            expect(menu).toMatchObject({webviewSection:"element","nuinuiCAD.canvasSnapshotReady":true});
+            panel!.active=false;
+            mocks.activeTabInput=new mocks.TabInputText(other.uri);
+            emitPanelViewState(panel!);
+            await act(async()=>{commandHandlerFor("nuinuiCAD.webview.duplicateAsSnapshot")!({...menu,webview:"nuinuiCAD.canvas"});await Promise.all([...pending]);});
+          }else{
+            await act(async()=>{snapshot();await Promise.all([...pending]);});
+          }
+          await settleDeliveredTransport();
+          const shouldSave=!snapshotSaveScenario||["hidden","missing","source-open-failed","graph"].includes(snapshotSaveScenario);
+          if(shouldSave){
+            await vi.waitFor(()=>expect(existsSync(target)).toBe(true),{timeout:3000});
+            expect(await readFile(target,"utf8")).toBe("nui 1\n\nline RailA = segment(start: (0, -20), end: (10, -20))\n");
+            expect(mocks.showTextDocument.mock.calls).toHaveLength(openCount+(snapshotSaveScenario==="source-open-failed"?0:1));
+            expect(requestedPlans()).toHaveLength(1);
+          }else{
+            expect(mocks.showTextDocument.mock.calls).toHaveLength(openCount);
+            if(snapshotSaveScenario==="race")expect(await readFile(target,"utf8")).toBe("unrelated file");
+            else expect(existsSync(target)).toBe(false);
+            if(snapshotSaveScenario==="provisional")expect(mocks.showInformationMessage).toHaveBeenCalledWith("nuinuiCAD: Confirm the overlapping selection candidate first.");
+            if(snapshotSaveScenario==="stale-proof")expect(toHost.some(m=>m.type==="canvasSnapshotSaveValidated"&&m.current===false)).toBe(true);
+            if(snapshotSaveScenario==="dependency-proof-race"){
+              expect(toHost.some(m=>m.type==="canvasSnapshotSaveValidated"&&m.current===true)).toBe(true);
+              expect(await readFile(libraryPath,"utf8")).toContain("changed during final receipt");
+            }
+          }
+          expect(mocks.applyEdit.mock.calls.length+editor.edit.mock.calls.length).toBe(beforeEdits);
+          expect(otherEditor.edit).not.toHaveBeenCalled();
+          expect(other.getText()).toBe(otherSource);
+          expect(other.isDirty).toBe(true);
+          expect(toHost.filter(m=>m.type==="canvasCommit")).toHaveLength(oldCommits);
+          if(snapshotSaveScenario!=="stale-source"){
+            expect(document.getText()).toBe(sourceBefore);
+            expect(document.version).toBe(versionBefore);
+            expect(document.isDirty).toBe(wasDirty);
+            expect(useCadDocumentStore.getState().past).toEqual(before.past);
+            expect(useCadDocumentStore.getState().future).toEqual(before.future);
+          }
+          if(!["stale-source","stale-selection","stale-proof","disposed"].includes(snapshotSaveScenario??"")){
+            expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+          }
         }
         expect(errors).toEqual([]);
         return;
@@ -17478,7 +17248,7 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommand",
       commandId: "duplicateAsSnapshot",
       hostDocumentUri: uri,
-      sourcePosition: { documentVersion: 1, line: 1, character: 0 },
+      snapshotSaveRequestId: expect.any(Number),
       snapshotSelection: {
         incarnationId: panel.incarnationId, generation: 13,
         compiledDocumentRevision: 8, evaluationRequestRevision: 13
@@ -17492,6 +17262,40 @@ describe("VS Code production document lifecycle", () => {
     expect(posted()).toHaveLength(0);
   });
 
+  it.each(["timeout","delivery-false","delivery-rejection","disposed","explicit-rejection"] as const)(
+    "#3221 explicitly retires an unplanned Snapshot request: %s",async scenario=>{
+      const document=documentFor("/tmp/snapshot-refusal.nui","file:///tmp/snapshot-refusal.nui","nui 1\npoint P=coordinate(x:1,y:2)\n");
+      const editor=editorFor(document);setup(false,editor);document.languageId="nui";
+      const panel=openPanelFor(editor),handle=messageHandlerFor(panel);
+      await handle({type:"webviewReady"});await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:1});
+      await publishSingleNativeDefinitionSelection(panel,document,"point-p",13);
+      const stale="The Canvas selection, Source or dependencies changed. No snapshot was saved.";
+      const explanation="The evaluation is no longer current.";
+      panel.webview.postMessage.mockImplementation(message=>{
+        if(message.type==="canvasCommand"&&message.commandId==="duplicateAsSnapshot"){
+          if(scenario==="delivery-false")return Promise.resolve(false);
+          if(scenario==="delivery-rejection")return Promise.reject(Error("native delivery failed"));
+        }
+        return Promise.resolve(true);
+      });
+      vi.useFakeTimers();
+      try{
+        commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")?.();
+        const request=panel.webview.postMessage.mock.calls.map(([value])=>value).find(value=>value.commandId==="duplicateAsSnapshot");
+        expect(request).toBeDefined();
+        if(scenario==="disposed")panel.dispose();
+        if(scenario==="explicit-rejection"){
+          await handle({type:"canvasSnapshotSaveRejected",requestId:request.snapshotSaveRequestId,incarnationId:panel.incarnationId,explanation});
+          await handle({type:"canvasSnapshotSaveRejected",requestId:request.snapshotSaveRequestId,incarnationId:panel.incarnationId,explanation});
+        }
+        await vi.advanceTimersByTimeAsync(5001);
+        expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(scenario==="explicit-rejection"?explanation:stale);
+        expect(mocks.showSaveDialog).not.toHaveBeenCalled();expect(editor.edit).not.toHaveBeenCalled();
+        if(scenario!=="disposed")await handle({type:"canvasSnapshotSavePlan",requestId:request.snapshotSaveRequestId,
+          documentVersion:1,hostDocumentUri:document.uri.toString(),incarnationId:panel.incarnationId,sourceText:"nui 1\n"});
+        expect(mocks.showSaveDialog).not.toHaveBeenCalled();expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+      }finally{vi.useRealTimers();}
+    });
   it("accepts the direct Canvas TabInputWebview representation", () => {
     setup();
     const panel = openPanelFor();
@@ -19203,6 +19007,7 @@ describe("VS Code production document lifecycle", () => {
       pointer: { x: 12, y: -8 }
     });
 
+    editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
     const firstRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -19223,7 +19028,10 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: committedSource,
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:"nui 1\n",offset:"nui 1\n".length,insertedText:"// free point\n"},
+      coordinatePointCreationRequestId:firstRequest!.requestId,
       operationId: firstRequest!.requestId
     });
     await messageHandlerFor(panel)({
@@ -19248,6 +19056,107 @@ describe("VS Code production document lifecycle", () => {
       pointer: { x: 91, y: -37 },
       sourcePosition: { documentVersion: 2, line: 1, character: "// free point".length }
     }));
+  });
+
+  it.each(["visible","hidden","hidden-crlf","foreign-visible","visibility-stale","reopened","forged-next","rapid","ambiguous"] as const)(
+    "#3223 exact document point insertion via registered command (%s)",async mode=>{
+      const rows=["nui 1","// before","","// after","point Tail = coordinate(x: 9, y: 9)"];
+      const eol=mode==="hidden-crlf"?"\r\n":"\n";
+      const initial=rows.join(eol)+(mode==="hidden-crlf"?eol:"");
+      const a=documentFor("/tmp/point-a/pattern.nui","file:///tmp/point-a/pattern.nui",initial);
+      const other=documentFor("/tmp/point-b/pattern.nui","file:///tmp/point-b/pattern.nui","nui 1\n// unrelated");
+      const editor=editorFor(a), otherEditor=editorFor(other);
+      setup(false,editor,[a,other]);
+      a.languageId="nui";a.isDirty=true;other.languageId="nui";other.isDirty=true;
+      const panel=openPanelFor(editor), handler=messageHandlerFor(panel);
+      await handler({type:"webviewReady"});
+      await handler({type:"webviewAuthoritativeDocumentReady",documentVersion:1});
+      editor.selection.active={line:2,character:0};
+      for(const listener of mocks.selectionChangeListeners)listener({textEditor:editor,kind:1});
+      if(mode==="visible")mocks.visibleTextEditors=[editor];
+      else if(mode==="foreign-visible")mocks.visibleTextEditors=[otherEditor];
+      else if(mode==="ambiguous"){
+        const second=editorFor(a);second.selection.active={line:4,character:0};
+        mocks.visibleTextEditors=[editor,second];
+      }else mocks.visibleTextEditors=[];
+      const run=await coordinatePointCreationClick(panel,1,{x:2,y:3});
+      const requests=()=>panel.webview.postMessage.mock.calls.map(([message])=>message)
+        .filter((message):message is Extract<ExtensionToVscodeMessage,{type:"canvasFreePointAtPointer"}>=>message.type==="canvasFreePointAtPointer");
+      if(mode==="ambiguous"){
+        expect(requests()).toHaveLength(0);
+        expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"canvasCoordinatePointCreationAbort",modeRunId:run});
+        expect(a.getText()).toBe(initial);return;
+      }
+      const first=requests()[0]!;
+      expect(first.sourcePosition).toEqual(mode==="visible"?{documentVersion:1,line:2,character:0}:
+        {documentVersion:1,line:a.lineCount-1,character:a.lineAt(a.lineCount-1).text.length});
+      const offset=a.offsetAt(first.sourcePosition);
+      const inserted=(mode==="visible"||initial.endsWith("\n")?"":eol)+"point = coordinate(x: 2, y: 3)";
+      const next=initial.slice(0,offset)+inserted+initial.slice(offset);
+      const change=()=>{a.setSourceText(next);a.version++;emitDocumentChange(a);};
+      editor.edit.mockImplementationOnce(async callback=>{callback(editor.editBuilder);change();return true;});
+      mocks.applyEdit.mockImplementationOnce(async edit=>{
+        expect(edit.replacements).toEqual([{uri:a.uri,range:expect.objectContaining({start:a.positionAt(offset),end:a.positionAt(offset)}),replacement:inserted}]);
+        change();return true;
+      });
+      if(mode==="visibility-stale")mocks.visibleTextEditors=[editor];
+      if(mode==="reopened")mocks.textDocuments=[documentFor(a.fileName,a.uri.toString(),initial),other];
+      await handler({type:"canvasCommit",expectedDocumentVersion:1,hostDocumentUri:String(canonicalVscodeDocumentId(a.uri)),
+        mutationKind:"text-insertion",textInsertion:{originalSourceText:initial,offset,insertedText:inserted},
+        operationId:first.requestId,coordinatePointCreationRequestId:first.requestId,sourceText:next});
+      if(mode==="visibility-stale"||mode==="reopened"){
+        expect(a.getText()).toBe(initial);expect(mocks.applyEdit).not.toHaveBeenCalled();expect(editor.edit).not.toHaveBeenCalled();
+        expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({type:"canvasCommitResult",status:"rejected",operationId:first.requestId}));
+        await handler({type:"canvasFreePointAtPointerResult",requestId:first.requestId,status:"rejected",documentVersion:1});
+        await coordinatePointCreationClickOnly(panel,1,{x:8,y:9},run);
+        expect(requests()).toHaveLength(1);
+      }else{
+        expect(a.getText()).toBe(next);
+        expect(editor.edit).toHaveBeenCalledTimes(mode==="visible"?1:0);
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(mode==="visible"?0:1);
+        const nextPosition=a.positionAt(offset+inserted.length);
+        // A real webview can still carry v1 after Host applied the v2 owned edit.
+        if(mode==="rapid"){
+          await coordinatePointCreationClickOnly(panel,1,{x:5,y:6},run);
+          expect(requests()).toHaveLength(1);
+        }
+        await handler({type:"canvasFreePointAtPointerResult",requestId:first.requestId,status:"applied",documentVersion:2,
+          nextSourcePosition:mode==="forged-next"?{line:0,character:0}:{line:nextPosition.line,character:nextPosition.character}});
+        await handler({type:"webviewAuthoritativeDocumentReady",documentVersion:2});
+        if(mode!=="rapid")await coordinatePointCreationClickOnly(panel,2,{x:5,y:6},run);
+        if(mode==="forged-next"){
+          expect(requests()).toHaveLength(1);
+          expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"canvasCoordinatePointCreationAbort",modeRunId:run});
+          expect(a.getText()).toBe(next);
+          expect(other.getText()).toBe("nui 1\n// unrelated");return;
+        }
+        expect(requests()[1]?.sourcePosition).toEqual({documentVersion:2,line:nextPosition.line,character:nextPosition.character});
+        const successor=requests()[1]!;
+        const secondOffset=offset+inserted.length;
+        const secondInsertion=eol+"point = coordinate(x: 5, y: 6)";
+        const finalSource=next.slice(0,secondOffset)+secondInsertion+next.slice(secondOffset);
+        const secondChange=()=>{a.setSourceText(finalSource);a.version++;emitDocumentChange(a);};
+        editor.edit.mockImplementationOnce(async callback=>{callback(editor.editBuilder);secondChange();return true;});
+        mocks.applyEdit.mockImplementationOnce(async edit=>{
+          expect(edit.replacements).toEqual([{uri:a.uri,range:expect.objectContaining({start:a.positionAt(secondOffset),end:a.positionAt(secondOffset)}),replacement:secondInsertion}]);
+          secondChange();return true;
+        });
+        await handler({type:"canvasCommit",expectedDocumentVersion:2,hostDocumentUri:String(canonicalVscodeDocumentId(a.uri)),
+          mutationKind:"text-insertion",textInsertion:{originalSourceText:next,offset:secondOffset,insertedText:secondInsertion},
+          operationId:successor.requestId,coordinatePointCreationRequestId:successor.requestId,sourceText:finalSource});
+        expect(a.getText()).toBe(finalSource);
+        expect(a.getText().indexOf("point = coordinate(x: 2, y: 3)")).toBeLessThan(a.getText().indexOf("point = coordinate(x: 5, y: 6)"));
+        expect(editor.edit).toHaveBeenCalledTimes(mode==="visible"?2:0);
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(mode==="visible"?0:2);
+        if(mode==="visible")expect(editor.edit.mock.calls.map(call=>call[1])).toEqual([
+          {undoStopBefore:true,undoStopAfter:true},{undoStopBefore:true,undoStopAfter:true}]);
+        const finalPosition=a.positionAt(secondOffset+secondInsertion.length);
+        await handler({type:"canvasFreePointAtPointerResult",requestId:successor.requestId,status:"applied",documentVersion:3,
+          nextSourcePosition:{line:finalPosition.line,character:finalPosition.character}});
+
+      }
+      expect(a.isDirty).toBe(true);expect(other.getText()).toBe("nui 1\n// unrelated");expect(other.isDirty).toBe(true);
+      expect(otherEditor.edit).not.toHaveBeenCalled();expect(mocks.showTextDocument).not.toHaveBeenCalled();
   });
 
   it("projects coordinate-point availability from current Canvas authority without a Source anchor", async () => {
@@ -19550,6 +19459,7 @@ describe("VS Code production document lifecycle", () => {
     await handler({ type: "webviewReady" });
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
     for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+    editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
     const firstRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -19567,7 +19477,10 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: "nui 1\n// first click\n",
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:"nui 1\n",offset:"nui 1\n".length,insertedText:"// first click\n"},
+      coordinatePointCreationRequestId:firstRequest!.requestId,
       operationId: firstRequest!.requestId
     });
 
@@ -19715,6 +19628,7 @@ describe("VS Code production document lifecycle", () => {
       documentVersion: 1,
       pointer: { x: 12, y: -8 }
     });
+    editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
 
     const freePointMessages = (): Array<{
@@ -19747,7 +19661,10 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: committedSource,
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:"nui 1\n",offset:"nui 1\n".length,insertedText:"// free point A\n"},
+      coordinatePointCreationRequestId:firstRequest.requestId,
       operationId: firstRequest.requestId
     });
 
@@ -19814,6 +19731,7 @@ describe("VS Code production document lifecycle", () => {
       documentVersion: 1,
       pointer: { x: 12, y: -8 }
     });
+    editor.selection.active=document.positionAt(document.getText().length);
     const modeRunId = await coordinatePointCreationClick(panel, 1, { x: 12, y: -8 });
     const firstRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -19826,7 +19744,7 @@ describe("VS Code production document lifecycle", () => {
     expect(firstRequest).toMatchObject({
       documentVersion: 1,
       pointer: { x: 12, y: -8 },
-      sourcePosition: { documentVersion: 1, line: 3, character: "line ".length }
+      sourcePosition: {documentVersion:1,line:editor.selection.active.line,character:editor.selection.active.character}
     });
 
     const firstSource = [
@@ -19836,7 +19754,6 @@ describe("VS Code production document lifecycle", () => {
       "  y: -8,",
       ")"
     ].join("\n");
-    const firstSourcePosition = document.positionAt(firstSource.indexOf("point = coordinate("));
     editor.edit.mockImplementationOnce(async (callback: (builder: typeof editor.editBuilder) => void) => {
       callback(editor.editBuilder);
       document.version = 2;
@@ -19848,10 +19765,14 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: firstSource,
       expectedDocumentVersion: 1,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:h3Source,offset:h3Source.length,insertedText:firstSource.slice(h3Source.length)},
+      coordinatePointCreationRequestId:firstRequest!.requestId,
       operationId: firstRequest!.requestId
     });
 
+    const firstSourcePosition=document.positionAt(firstSource.length);
     await coordinatePointCreationClickOnly(panel, 2, { x: 91, y: -37 }, modeRunId);
     expect(panel.webview.postMessage.mock.calls.filter(([message]) => message?.type === "canvasFreePointAtPointer")).toHaveLength(1);
 
@@ -19886,7 +19807,6 @@ describe("VS Code production document lifecycle", () => {
       "  y: -37,",
       ")"
     ].join("\n");
-    const secondSourcePosition = document.positionAt(secondSource.indexOf("point = coordinate(", firstSource.length));
     editor.edit.mockImplementationOnce(async (callback: (builder: typeof editor.editBuilder) => void) => {
       callback(editor.editBuilder);
       document.version = 3;
@@ -19898,9 +19818,13 @@ describe("VS Code production document lifecycle", () => {
       type: "canvasCommit",
       sourceText: secondSource,
       expectedDocumentVersion: 2,
-      mutationKind: "reset",
+      mutationKind: "text-insertion",
+      hostDocumentUri:String(canonicalVscodeDocumentId(document.uri)),
+      textInsertion:{originalSourceText:firstSource,offset:firstSource.length,insertedText:secondSource.slice(firstSource.length)},
+      coordinatePointCreationRequestId:secondRequest!.requestId,
       operationId: secondRequest!.requestId
     });
+    const secondSourcePosition=document.positionAt(secondSource.length);
     await handler({
       type: "canvasFreePointAtPointerResult",
       requestId: secondRequest!.requestId,
