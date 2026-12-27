@@ -14,4 +14,3 @@ export const authoredFromLineOrPath = (statement: DslStatement | undefined) =>
 
 export const authoredFromDrawable = (statement: DslStatement) =>
   authoredFromPoint(statement) || authoredFromLineOrPath(statement);
-
