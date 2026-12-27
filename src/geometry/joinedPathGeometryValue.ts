@@ -1,7 +1,7 @@
 import type { ComputedGeometry, ComputedGeometryValue, ComputedGeometryValueJoinedPath, ComputedGeometryValueOffsetLineSegment } from "./evaluationTypes";
 import { approximateBezierSegmentLength } from "./evaluateGeometryPrimitives";
 import { offsetLineEndpointMeasurements } from "./lineMeasurements";
-import { EPSILON, lineLength } from "./offsetPathMath";
+import { pathEndpointsConnected, lineLength } from "./offsetPathMath";
 import { sourceEnd, sourceSegmentsForGeometry, sourceStart } from "./offsetSourceSegments";
 import type { Point, SourceSegment } from "./offsetPathTypes";
 
@@ -89,9 +89,9 @@ const orientJoinedPathSegments = (
         }
       };
     }
-    if (!previousEnd || lineLength(previousEnd, authored.start) <= EPSILON) {
+    if (!previousEnd || pathEndpointsConnected(previousEnd,authored.start)) {
       oriented.push(...segments);
-    } else if (lineLength(previousEnd, authored.end) <= EPSILON) {
+    } else if (pathEndpointsConnected(previousEnd,authored.end)) {
       oriented.push(...reverseSegments(segments));
     } else {
       return {
@@ -112,7 +112,7 @@ const orientJoinedPathSegments = (
       }
     };
   }
-  if (closed && lineLength(first.end, sourceStart(oriented[0]!)) > EPSILON) {
+  if (closed && !pathEndpointsConnected(first.end,sourceStart(oriented[0]!))) {
     return {
       failure: {
         kind: "closure",

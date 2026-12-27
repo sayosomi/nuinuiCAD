@@ -283,12 +283,19 @@ export type VscodeCanvasStaleRustIdentity = {
   oldSourceRevision: number;
 };
 
+/** Current ordinary native input's source-owned identity table. The Host
+ * verifies the current document and recompiles this table only on drag use. */
+export type VscodeCanvasLocalDragIdentity = {
+  documentVersion:number; hostDocumentUri:string; sourceRevision:number; incarnationId:string;
+  statementIds:readonly (readonly [number,string])[];
+};
 export type VscodeRustEvaluationRequest = {
   type: "rustEvaluationRequest";
   id: number;
   input: unknown;
   canvasGraphIdentity?: import("./surfaceFeedbackProtocol").VscodeCanvasFeedbackGraphIdentity & { documentVersion: number };
   canvasStaleGraphIdentity?: VscodeCanvasStaleRustIdentity;
+  canvasLocalDragIdentity?:VscodeCanvasLocalDragIdentity;
 };
 
 export type VscodeDocumentChangeReason = "edit" | "undo" | "redo";

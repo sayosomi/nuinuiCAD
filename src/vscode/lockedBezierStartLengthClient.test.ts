@@ -212,3 +212,23 @@ describe("#3068 sampled preview retirement", () => {
     expect(client.request(desired)).toBe(false);
   });
 });
+
+it("#2771 sampling retains ordered motion even at the same final displacement",()=>{
+ const {client,post,draw,sent,candidate}=setup();
+ const opening={...desired,relativePathSamples:[{dx:5,dy:0}]};
+ expect(client.request(opening)).toBe(true);
+ const old=sent();
+ expect(client.request({...desired})).toBe(false); // cannot change gesture family
+ const trace=[...opening.relativePathSamples,{dx:4,dy:0},{dx:-4,dy:0}];
+ expect(client.request({...opening,relativePathSamples:trace})).toBe(true);
+ candidate(old);
+ expect(sent().relativePathSamples).toEqual(trace);
+ expect(draw).toHaveBeenCalledTimes(1);
+ const latest=sent();candidate(latest);
+ expect(draw).toHaveBeenCalledTimes(2);
+ expect(client.request({...opening,relativePathSamples:trace})).toBe(true);
+ expect(post).toHaveBeenCalledTimes(2);
+ expect(client.request({...opening,relativePathSamples:trace,phase:"commit"})).toBe(true);
+ expect(sent().relativePathSamples).toEqual(trace);
+ expect(sent().phase).toBe("commit");
+});
