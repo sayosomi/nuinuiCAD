@@ -47,6 +47,7 @@ mod for_group_generic_runtime_tests;
 #[cfg(test)]
 mod for_group_tests;
 mod generated_legacy_range_inspection;
+mod generated_read_availability;
 mod geometry_collection_authority;
 mod geometry_value_kernels;
 mod geometry_value_runtime;
@@ -4162,7 +4163,69 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             }
             expected.is_empty().then_some(batch)
         });
+    let generated_read_availability = if let Some(ownership) = input
+        .module_materialization
+        .as_ref()
+        .and_then(|materialization| materialization.generated_read_binding_ownership.as_ref())
+    {
+        let generated_binding_ids = module_demand::executable_binding_ids(
+            binding_versions.as_ref(),
+            scalar_program.as_ref(),
+        );
+        let mut ordered_read_bindings = HashSet::new();
+        let mut binding_scopes = HashMap::<String, Option<String>>::new();
+        if let Some(versions) = binding_versions.as_ref() {
+            for version in &versions.versions {
+                if version
+                    .control
+                    .get("ownerChain")
+                    .and_then(Value::as_array)
+                    .is_some_and(|owners| {
+                        owners
+                            .iter()
+                            .any(|owner| owner["kind"].as_str() == Some("forGroup"))
+                    })
+                {
+                    ordered_read_bindings.insert(version.binding_id.clone());
+                }
+                let scope = version
+                    .control
+                    .get("scopeId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                binding_scopes
+                    .entry(version.binding_id.clone())
+                    .and_modify(|previous| {
+                        if *previous != scope {
+                            *previous = None;
+                        }
+                    })
+                    .or_insert(scope);
+            }
+        } else if let Some(program) = scalar_program.as_ref() {
+            for statement in &program.statements {
+                if statement.iteration_owner_binding_id.is_some() {
+                    ordered_read_bindings.insert(statement.binding_id.clone());
+                }
+                binding_scopes.insert(
+                    statement.binding_id.clone(),
+                    statement.inspection_scope_id.clone(),
+                );
+            }
+        }
+        generated_read_availability::GeneratedReadAvailability::new(
+            &input.elements,
+            &instance_snapshots,
+            Some(ownership),
+            &generated_binding_ids,
+            &ordered_read_bindings,
+            &binding_scopes,
+        )
+    } else {
+        Default::default()
+    };
     let mut state = EvaluationState {
+        generated_read_availability,
         actual_reads: Default::default(),
         schedule_journal: capture_schedule_receipt.then(schedule_journal::ScheduleJournal::new),
         local_loop_inspection,
@@ -4235,6 +4298,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     // before scalar/geometry-value evaluation, just like an inactive branch.
     for snapshot in &instance_snapshots {
         if !module_instance_ids_within_evaluation_limit.contains(&snapshot.instance_id) {
+            state
+                .generated_read_availability
+                .exclude_instance(&snapshot.instance_id);
             geometry_value_runtime::mark_geometry_value_instance_inactive(
                 &mut state,
                 &snapshot.instance_path,
@@ -4600,6 +4666,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 // private alias completion must not postpone that fact.
                 if failed {
                     failed_instance_ids.insert(snapshot.instance_id.clone());
+                    state
+                        .generated_read_availability
+                        .exclude_instance(&snapshot.instance_id);
                 }
                 if (has_unevaluated_geometry_value || pending_scalar)
                     && (!failed
@@ -4657,6 +4726,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             })
     });
     let mut conditional_branch_selections = HashMap::<String, String>::new();
+    if let Some(graph) = conditional_dependency_graph.as_ref() {
+        state
+            .generated_read_availability
+            .refresh(graph, &conditional_branch_selections);
+    }
     let mut controller_evaluations = HashMap::<String, ScalarEvaluation>::new();
     let mut module_demand_execution = conditional_dependency_graph
         .as_ref()
@@ -5454,6 +5528,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         }
                         for owner in demand.expanded_frame_demand_owners() {
                             if completed_element_ids.remove(owner) {
+                                state.generated_read_availability.retire_group(owner);
                                 if let Some(journal) = state.schedule_journal.as_mut() {
                                     journal.retire_demand_attempt(owner);
                                 }
@@ -5714,6 +5789,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             .insert(selector.fact_key(), value.to_string())
                             .is_none()
                         {
+                            state
+                                .generated_read_availability
+                                .refresh(graph, &conditional_branch_selections);
                             refresh_module_demand!();
                             changed = true;
                             non_style_activated = true;
@@ -5923,6 +6001,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         branch
                     };
                     conditional_branch_selections.insert(candidate.controller_id, branch);
+                    state
+                        .generated_read_availability
+                        .refresh(graph, &conditional_branch_selections);
                     refresh_module_demand!();
                     changed = true;
                     non_style_activated |=
@@ -6012,6 +6093,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             None => continue,
         };
         let _consumer = state.actual_reads.enter("element", &id);
+        let _generated_read_consumer = state.generated_read_availability.enter_element(&id);
         let current_source_order = scalar_mutation_resolver
             .as_ref()
             .map(|resolver| {
@@ -6209,6 +6291,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         {
             condition_inactive_ids.insert(id.clone());
             if element_type(&element) == Some("moduleInstance") {
+                state.generated_read_availability.exclude_instance(&id);
                 if let Some(snapshot) = instance_snapshots
                     .iter()
                     .find(|snapshot| snapshot.instance_id == id)
@@ -6502,6 +6585,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         }
 
         if element_type(&element) == Some("forGroup") {
+            state.generated_read_availability.retire_group(&id);
+            let _unproved_frame = state.generated_read_availability.suspend();
             let Some(prepared_iterations) = prepare_for_group_iterations(
                 &element,
                 &local_variables,
@@ -6894,6 +6979,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     );
                     break 'elements;
                 }
+                state.generated_read_availability.complete_group(&id);
                 run_ready_transformation_recipes!();
                 complete_attempt_and_continue!();
             }
@@ -6932,6 +7018,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &[],
                 &mut state,
             );
+            state.generated_read_availability.complete_group(&id);
             run_ready_transformation_recipes!();
             complete_attempt_and_continue!();
         }
