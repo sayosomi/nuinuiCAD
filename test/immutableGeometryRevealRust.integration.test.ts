@@ -4,6 +4,7 @@ import { compileFreshCanonicalText,isLastGoodDslDocument } from "@nuinuicad/nui-
 import { projectDslRevealImmutableGeometry,queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { currentImmutableRevealGeometry,immutableRevealGeometryBounds } from "../src/vscode/canvasImmutableGeometryReveal";
 import { createRustStdioParityClient } from "./evaluationParitySupport";
@@ -178,4 +179,39 @@ it.each([
       }
     }
   } finally {await rust.dispose();}
+});
+
+it("#3277 inherited generated Module ownership cannot Reveal a lexical-loop const or an earlier undemanded-frame value",async()=>{
+  const text=["nui 1","module M(x:number){",
+    "const Local:point=coordinate(x:x,y:2)",
+    "if(x==1){","point Read=from(source:Local)","}",
+    "for j in range(min:1,max:1,step:1){",
+    "point Anchor=coordinate(x:j,y:4)","const Lexical:point=Anchor","}","}",
+    "for i in range(min:1,max:2,step:1){","instance I=M(x:i)","}"].join("\n");
+  const compile=compileFreshCanonicalText(text,true,true);
+  expect(compile.diagnostics).toEqual([]);
+  const compiled=compile.doc;if(!isLastGoodDslDocument(compiled))throw Error("invalid frame fixture");
+  const elements=compiled.document.elements;
+  const project=(token:string)=>{
+    const target=queryDslCanvasRevealSourceTarget({source:{normalizedSource:text,sourceRevision:compiled.spans.sourceMap.sourceRevision},
+      compiled,position:text.indexOf(token)+1});
+    expect(target.status).toBe("resolved");if(target.status!=="resolved")throw Error("missing frame target");
+    return projectDslRevealImmutableGeometry({target:target.target,compiled,elements,moduleGeometryRuntime:compiled.moduleGeometryRuntime});
+  };
+  const local=project("Local:point");expect(local?.generatedDisplayName).toBeDefined();
+  expect(project("Lexical:point")).toBeNull();
+  if(!local)throw Error("missing generated projection");
+  const prepared=prepareRustEvaluation(elements,buildEvaluationOptions({compiledDocument:compiled}));
+  expect(prepared.rustEligible).toBe(true);
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const reference=evaluateElementsReferencePayload(elements,buildEvaluationOptions({compiledDocument:compiled}));
+    for(const payload of [reference,await rust.evaluateInput(prepared.input)]){
+      const evaluated=evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      const reads=[...evaluated.computedGeometry.values()].filter(row=>row.kind==="point"&&row.name?.endsWith("Read"));
+      expect(reads.map(row=>row.kind==="point"?row.x:null)).toEqual([1]);
+      expect(currentImmutableRevealGeometry(evaluated,local,elements)).toBeNull();
+    }
+  }finally{await rust.dispose();}
 });

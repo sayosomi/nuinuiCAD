@@ -1995,7 +1995,18 @@ export const evaluateElements = (
     sourceOrder: number,
     lookupBinding: (bindingId: BindingId) => ScalarEvaluation = activeGeometryValueBindingLookup ?? scalarBindingLookupFor([])
   ): GeometryBuiltinTargetLookupResult | undefined => {
-    if (target.kind !== "geometryInputTarget") return resolveGeometryTargetForEvaluation(target, sourceOrder, lookupBinding);
+    if (target.kind !== "geometryInputTarget") {
+      // Construction operands are reached directly, not via a scalar
+      // expression. Service the same occurrence demand in the active frame.
+      for (;;) {
+        try {
+          return resolveGeometryTargetForEvaluation(target, sourceOrder, lookupBinding);
+        } catch (error) {
+          if (!(error instanceof GeometryMaterializationDemand)) throw error;
+          geometryRuntime.serviceGeometryDemand(new GeometryMaterializationDemand(error.target, error.sourceOrder, error.lookupBinding ?? lookupBinding));
+        }
+      }
+    }
     const selected = geometryInputMaterializer(null, sourceOrder, lookupBinding).materialize(target.target);
     return selected ? resolveSelectedGeometryValueInput(selected, sourceOrder, lookupBinding) : undefined;
   };
@@ -2175,6 +2186,9 @@ export const evaluateElements = (
     }
     if (entry.construction.kind === "reference") {
       const target = entry.construction.target;
+      // A reached lazy reference can materialize as explicit none. Resolve it
+      // before checking absence, rather than mistaking that outcome for failure.
+      const geometry = resolveGeometryValueProgramTarget(target, sourceOrder);
       const bound = target.kind === "geometryValueForBinder" ? activeGeometryMembersByBinderId.get(target.binderId) : undefined;
       const explicitlyAbsent = target.kind === "geometryValue" && !target.pointKey &&
         explicitNoneGeometryValues.has(geometryValueOccurrenceKey(target.occurrence)) ||
@@ -2186,7 +2200,6 @@ export const evaluateElements = (
         explicitNoneGeometryValues.set(occurrenceKey, entry.occurrence);
         return;
       }
-      const geometry = resolveGeometryValueProgramTarget(target, sourceOrder);
       const value = geometry && geometry.kind !== "unavailable" ? identityFreeGeometryValue(geometry) : undefined;
       if (!value) {
         appendGeometryValueError(entry, "Geometry value reference is unavailable at runtime.");
@@ -3145,7 +3158,8 @@ export const evaluateElements = (
             typedCondition,
             lookupBinding,
             resolveScalarGeometryProperty,
-            collectionLookupsForEvaluation(sourceOrder)
+            collectionLookupsForEvaluation(sourceOrder),
+            geometryRuntime.serviceGeometryDemand
           )
         : undefined;
       if (resolvedTypedCondition) conditionEvaluationTraces.set(element.id, resolvedTypedCondition.trace);
@@ -4762,7 +4776,8 @@ export const evaluateElements = (
             resolveScalarBinding: ancestorIterationVariables.length > 0 ? lookupBinding : resolveScalarBindingForText,
             resolveScalarGeometryProperty,
             resolveScalarGeometryTarget: target => resolveGeometryTargetForEvaluation(target, sourceOrder, lookupBinding),
-            textTemplateCollectionLookups: collectionLookupsForEvaluation(sourceOrder)
+            textTemplateCollectionLookups: collectionLookupsForEvaluation(sourceOrder),
+            serviceTextGeometryDemand: geometryRuntime.serviceGeometryDemand
           }
         : {})
     }, { mirrorCopyPreviews });

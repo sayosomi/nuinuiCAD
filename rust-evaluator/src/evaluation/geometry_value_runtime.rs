@@ -1550,6 +1550,17 @@ fn target_point(
         return point_from_geometry_value(&value, None, state);
     }
     if let Some(binder_id) = &target.geometry_value_binder_id {
+        if let Some(GeometryInputTarget::GeometryValue { occurrence, .. }) =
+            state.geometry_value_binders.get(binder_id)
+        {
+            let occurrence = occurrence.clone();
+            super::scalar_expression_runtime::materialize_reached_geometry_value(
+                state,
+                resolver,
+                &occurrence,
+                source_order,
+            );
+        }
         let source = state.geometry_value_binders.get(binder_id)?;
         return point_from_input_target(
             source,
@@ -1559,6 +1570,12 @@ fn target_point(
         );
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
+        super::scalar_expression_runtime::materialize_reached_geometry_value(
+            state,
+            resolver,
+            occurrence,
+            source_order,
+        );
         let geometry = state.read_geometry_value(occurrence)?;
         return point_from_geometry_value(geometry, target.point_key.as_deref(), state);
     }
@@ -1726,6 +1743,17 @@ fn target_geometry(
         );
     }
     if let Some(binder_id) = &target.geometry_value_binder_id {
+        if let Some(GeometryInputTarget::GeometryValue { occurrence, .. }) =
+            state.geometry_value_binders.get(binder_id)
+        {
+            let occurrence = occurrence.clone();
+            super::scalar_expression_runtime::materialize_reached_geometry_value(
+                state,
+                resolver,
+                &occurrence,
+                source_order,
+            );
+        }
         let source = state.geometry_value_binders.get(binder_id)?;
         return match source {
             GeometryInputTarget::CapturedUnavailable { .. }
@@ -1753,6 +1781,12 @@ fn target_geometry(
         };
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
+        super::scalar_expression_runtime::materialize_reached_geometry_value(
+            state,
+            resolver,
+            occurrence,
+            source_order,
+        );
         state.read_geometry_value(occurrence).cloned()
     } else {
         super::selected_transformation_geometry(
@@ -2725,6 +2759,27 @@ fn geometry_value_target_is_explicit_none(
         .is_some_and(|occurrence| state.explicit_none_geometry_values.contains(occurrence))
 }
 
+// The reached target may only become explicitly absent when its lazy
+// construction runs. Preserve that outcome for whole-value transparent
+// references; never turn failed or missing geometry into optional none.
+fn complete_absent_or_failed_reference(
+    target: &GeometryValueProgramTarget,
+    entry: &GeometryValueProgramEntryView<'_>,
+    state: &mut EvaluationState,
+) {
+    if geometry_value_target_is_explicit_none(target, state) {
+        state
+            .explicit_none_geometry_values
+            .insert(entry.occurrence.clone());
+    } else {
+        append_geometry_value_error(
+            state,
+            entry,
+            "Geometry value reference is unavailable at runtime.",
+        );
+    }
+}
+
 // Observe the actual computation before a subsequent frame can replace it.
 fn evaluate_geometry_value_observed(
     construction: &GeometryValueConstruction,
@@ -3013,19 +3068,9 @@ fn evaluate_geometry_value_node(
                 .insert(entry.occurrence.clone());
         }
         GeometryValueConstruction::Reference { target } => {
-            if geometry_value_target_is_explicit_none(target, state) {
-                state
-                    .explicit_none_geometry_values
-                    .insert(entry.occurrence.clone());
-                return;
-            }
             if entry.declared_interface_type == "point" || target.is_point() {
                 let Some((x, y)) = target_point(target, resolver, state, source_order) else {
-                    append_geometry_value_error(
-                        state,
-                        entry,
-                        "Geometry value reference is unavailable at runtime.",
-                    );
+                    complete_absent_or_failed_reference(target, entry, state);
                     return;
                 };
                 state.computed_geometry_values.insert(
@@ -3035,11 +3080,7 @@ fn evaluate_geometry_value_node(
                 return;
             }
             let Some(geometry) = target_geometry(target, resolver, state, source_order) else {
-                append_geometry_value_error(
-                    state,
-                    entry,
-                    "Geometry value reference is unavailable at runtime.",
-                );
+                complete_absent_or_failed_reference(target, entry, state);
                 return;
             };
             let Some(value) = identity_free_geometry_value(&geometry) else {

@@ -1,5 +1,5 @@
 import type { ScalarBinaryOperator, ScalarSpan, ScalarUnaryOperator } from "@nuinuicad/nui-language";
-import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "./expressionEvaluator";
+import { evaluateTypedExpressionWithGeometryDemands, type GeometryMaterializationService, type ScalarEvaluationEnvironment } from "./expressionEvaluator";
 import { parseScalarEvaluationJson, parseScalarValueJson } from "@nuinuicad/nui-language";
 import type { ScalarEvaluation, ScalarValue } from "@nuinuicad/nui-language";
 import type { TypedScalarExpression } from "@nuinuicad/nui-language";
@@ -115,13 +115,14 @@ const comparisonOperandsForNode = (
  */
 export const evaluateConditionExpressionWithTrace = (
   expression: TypedScalarExpression,
-  environment: TraceEnvironment
+  environment: TraceEnvironment,
+  serviceGeometryDemand?: GeometryMaterializationService
 ): { evaluation: ScalarEvaluation; trace: ConditionEvaluationTrace } => {
   const nodeIndexByNode = new WeakMap<TypedScalarExpression, number>();
   const evaluationByNode = new WeakMap<TypedScalarExpression, ScalarEvaluation>();
   const nodes: ConditionEvaluationTraceNode[] = [];
 
-  const evaluation = evaluateTypedExpression(expression, {
+  const evaluation = evaluateTypedExpressionWithGeometryDemands(expression, {
     ...environment,
     onExpressionEvaluated: (node, nodeEvaluation) => {
       const comparisonOperands = comparisonOperandsForNode(node, evaluationByNode);
@@ -138,7 +139,7 @@ export const evaluateConditionExpressionWithTrace = (
       nodeIndexByNode.set(node, nodeIndex);
       evaluationByNode.set(node, nodeEvaluation);
     }
-  });
+  }, serviceGeometryDemand);
 
   const rootNodeIndex = nodeIndexByNode.get(expression);
   if (rootNodeIndex === undefined) {

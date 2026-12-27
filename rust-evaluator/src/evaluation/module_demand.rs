@@ -2022,7 +2022,7 @@ impl ModuleDemandExecution {
         {
             return None;
         }
-        let select = |id: &String| {
+        let select = |id: &String, state: &mut EvaluationState| {
             super::resolve_conditional_group_condition(conditions.get(id)?, resolver?, state).0
         };
         let mut seeds = Vec::new();
@@ -2040,17 +2040,21 @@ impl ModuleDemandExecution {
                 let parent = &state.elements[state.elements_by_id[&parent_id]];
                 if super::types::element_type(parent) == Some("conditionalGroup") {
                     guards.push((
-                        parent_id,
+                        parent_id.to_owned(),
                         child
                             .get("conditionalBranch")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("then"),
+                            .unwrap_or("then")
+                            .to_owned(),
                     ));
                 }
                 child = parent;
             }
             if guards.into_iter().rev().all(|(id, branch)| {
-                *selections.entry(id).or_insert_with_key(select) == Some(branch)
+                *selections
+                    .entry(id)
+                    .or_insert_with_key(|id| select(id, state))
+                    == Some(branch.as_str())
             }) {
                 seeds.push(format!("element:{id}"));
             }

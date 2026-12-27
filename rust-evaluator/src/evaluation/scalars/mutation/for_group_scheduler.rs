@@ -3007,6 +3007,7 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
     ) -> ScalarEvaluation {
         lookup_geometry_value_property(
             self.state,
+            Some(self.resolver),
             occurrence,
             point_key,
             property,
@@ -3026,6 +3027,7 @@ impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, 
     ) -> ScalarEvaluation {
         lookup_geometry_value_binder_property(
             self.state,
+            Some(self.resolver),
             binder_id,
             point_key,
             property,
