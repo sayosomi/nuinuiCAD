@@ -1,5 +1,5 @@
 // Shared registration data for the real Canvas/registered Host witness suite.
-const missingCaretCases = ["hidden", "hidden-other-canvas", "visible", "missing", "same-name", "read-only", "becomes-read-only", "rejected", "interposed", "duplicate", "ja", "ja-rejected", "stale-caret", "disposed", "provisional", "provisional-in-flight"] as const;
+const snapshotSaveScenarios = ["hidden","missing","same-name","cancel","race","stale-source","stale-selection","stale-proof","stale-dependency","dependency-proof-race","graph","disposed","source-open-failed","provisional"] as const;
 type RegisteredCanvasCase = {
   name: string;
   imported: boolean;
@@ -19,10 +19,10 @@ type RegisteredCanvasCase = {
   multiCopyProbe?: boolean;
   publicMultiCopyProbe?: boolean;
   snapshotProbe?: boolean;
-  snapshotMissingCaret?: typeof missingCaretCases[number];
+  snapshotSaveScenario?: typeof snapshotSaveScenarios[number];
   reuseInactiveDefinitionTab?: boolean;
   f12LayerReceiptProbe?: "unchanged" | "hide";
-  lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late" | "rejection before release" | "rejection after release" | "relative onLine" | "relative between" | "relative local onLine" | "relative local between" | "relative local between distance" | "relative local reverse" | "relative local reverse after" | "relative local end" | "relative local cancel" | "relative local distance" | "relative local namespace" | "relative local module" | "relative local joined" | "relative local stale" | "relative local forged frame" | "relative local superseded receipt";
+  lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late" | "rejection before release" | "rejection after release" | "relative onLine" | "relative between" | "relative local onLine" | "relative local between" | "relative local between distance" | "relative local reverse" | "relative local reverse after" | "relative local end" | "relative local cancel" | "relative local distance" | "relative local manual distance" | "relative local namespace" | "relative local module" | "relative local joined" | "relative local stale" | "relative local forged frame" | "relative local superseded receipt";
   auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance" | "namespace-angle" | "namespace-distance" | "namespace-stale-angle" | "namespace-cancel-angle" | "local-namespace-angle" | "local-namespace-const-angle" | "local-namespace-const-distance" | "local-complex-angle" | "local-complex-const-angle" | "local-complex-distance" | "external-distance" | "external-dependent-distance" | "external-independent-distance" | "local-dependent-angle" | "local-negative-fixed-distance" | "local-zero-fixed-distance" | "local-negative-free-angle" | "local-crossing-angle" | "local-zero-free-angle" | "local-module-angle" | "local-module-distance" | "local-module-shared-angle" | "local-module-dependent-angle" | "local-module-stale-angle" | "local-zero-perpendicular-angle" | "local-negative-perpendicular-angle";
   namespaceCanvasProbe?: true;
   publicExampleCopy?: true;
@@ -56,7 +56,7 @@ export const registeredCanvasCases: RegisteredCanvasCase[] = [
     identityOnly: false, localModule: false, rootOnly: false, expected: []
   })),
   ...(["normal","shift","cancel","blur","source stale","dependency stale","ordinary editable","late","rejection before release","rejection after release"] as const).map(lockedBezierProbe=>({name:"#2827 "+lockedBezierProbe+" locked Bézier pointer",lockedBezierProbe,imported:true,generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
-  ...(["relative local onLine","relative local between","relative local between distance","relative local reverse","relative local reverse after","relative local end","relative local cancel","relative local distance","relative local joined","relative local namespace","relative local stale","relative local forged frame","relative local superseded receipt"] as const).map(lockedBezierProbe=>({name:"#2771 "+lockedBezierProbe,lockedBezierProbe,imported:false,generated:false,identityOnly:false,localModule:false,rootOnly:true,expected:[]})),
+  ...(["relative local onLine","relative local between","relative local between distance","relative local reverse","relative local reverse after","relative local end","relative local cancel","relative local distance","relative local manual distance","relative local joined","relative local namespace","relative local stale","relative local forged frame","relative local superseded receipt"] as const).map(lockedBezierProbe=>({name:"#2771 "+lockedBezierProbe,lockedBezierProbe,imported:false,generated:false,identityOnly:false,localModule:false,rootOnly:true,expected:[]})),
   {name:"#2771 relative local module",lockedBezierProbe:"relative local module",imported:false,generated:false,identityOnly:false,localModule:true,rootOnly:false,expected:[]},
   ...(["relative onLine","relative between"] as const).map(lockedBezierProbe=>({name:"#2771 "+lockedBezierProbe,lockedBezierProbe,imported:true,generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
   ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle", "local-coincident-heading", "local-downward-angle", "local-curve-distance"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
@@ -131,13 +131,11 @@ export const registeredCanvasCases: RegisteredCanvasCase[] = [
   { name: "#2086 no-selection shortcut", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, emptyCopyProbe: true, expected: ["Straight"] },
   { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
   { name: "#2161 multiple Canvas selections and held native Snapshot", snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-  { name: "#1716 exact aliased Canvas Snapshot", aliasRoot: true, snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
-  ...missingCaretCases.map(snapshotMissingCaret => ({
-    name: snapshotMissingCaret.startsWith("hidden")
-      ? `#2619 first Snapshot right-click (${snapshotMissingCaret === "hidden" ? "Source focused" : "another Canvas focused"})`
-      : `#1716 hands off when only another Source has a caret (${snapshotMissingCaret})`,
-    snapshotMissingCaret,
-    snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true,
+  { name: "#3221 exact aliased Canvas Snapshot", aliasRoot: true, snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+  ...snapshotSaveScenarios.map(snapshotSaveScenario => ({
+    name: `#3221 standalone save (${snapshotSaveScenario})`,
+    snapshotSaveScenario,
+    snapshotProbe: true, multiCopyProbe: true, imported: snapshotSaveScenario==="stale-dependency"||snapshotSaveScenario==="dependency-proof-race"||snapshotSaveScenario==="graph", generated: true,
     identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"],
   })),
   { name: "#2161 multiple imported Canvas selections", multiCopyProbe: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },

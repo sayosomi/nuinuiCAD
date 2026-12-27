@@ -4857,13 +4857,13 @@ line Joined = join(paths: ${paths}, closed: false)`;
           expect(useCadUiStore.getState()).toMatchObject(baseline);
           expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
         } else {
-          const sourceLines = source.split("\n");
+          const baselineSourceHistory=useCadDocumentStore.getState().past;
           const observation = messages().findLast(message => message.type === "canvasObservationPublication")?.snapshot;
           const watch = messages().findLast(message => message.type === "canvasOverlapFocusWatch");
           if (!observation?.nativeSelection || watch?.active !== true) throw Error("missing provisional Snapshot authority");
           const message = {
             type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: rootUri,
-            sourcePosition: { documentVersion: 1, line: sourceLines.length - 1, character: sourceLines.at(-1)!.length },
+            snapshotSaveRequestId: 1,
             snapshotSelection: {
               incarnationId: watch.incarnationId,
               generation: observation.nativeSelection.generation,
@@ -4872,16 +4872,21 @@ line Joined = join(paths: ${paths}, closed: false)`;
               overlapMenuToken: watch.menuToken
             }
           };
-          // A delayed command for a different menu cannot cancel this one or edit.
+          // Neither a delayed menu command nor the still-provisional current
+          // candidate may produce a standalone save plan. Keep the existing
+          // selection and history until the user settles the overlap.
           await send({ ...message, snapshotSelection: { ...message.snapshotSelection, overlapMenuToken: watch.menuToken + 1 } });
           expect(menu()).toBeInTheDocument();
+          await send({...message,snapshotSaveRequestId:2});
+          expect(menu()).toBeInTheDocument();
+          expect(messages().filter(m=>m.type==="canvasSnapshotSaveRejected")).toEqual([
+            expect.objectContaining({requestId:1,incarnationId:watch.incarnationId}),
+            expect.objectContaining({requestId:2,incarnationId:watch.incarnationId})
+          ]);
+          expect(messages().filter(m=>m.type==="canvasCommit"||m.type==="canvasSnapshotSavePlan")).toHaveLength(0);
           expect(useCadDocumentStore.getState().sourceText).toBe(source);
-          expect(messages().filter(message => message.type === "canvasCommit")).toHaveLength(0);
-          await send(message);
-          await waitFor(() => expect(messages().filter(message => message.type === "canvasCommit")).toHaveLength(1));
-          const committed = useCadDocumentStore.getState().sourceText;
-          expect(committed.slice(source.length)).toContain("x: 50");
-          expect(committed.slice(source.length)).not.toContain("x: 0");
+          expect(useCadDocumentStore.getState().past).toEqual(baselineSourceHistory);
+          await act(async () => fireEvent.keyDown(viewport,{key:"Escape"}));
           expect(useCadUiStore.getState()).toMatchObject(baseline);
         }
         expect(menu()).toBeNull();

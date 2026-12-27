@@ -6,7 +6,8 @@ const mocks = vi.hoisted(() => ({
   selectionListeners: [] as Array<(event: { textEditor: TestEditor; kind?: number }) => void>,
   documentChangeListeners: [] as Array<(event: { document: TestDocument; contentChanges: unknown[]; reason?: number }) => void>,
   closeListeners: [] as Array<(document: TestDocument) => void>,
-  showErrorMessage: vi.fn()
+  showErrorMessage: vi.fn(),
+  visibleEditors: [] as TestEditor[]
 }));
 
 type TestDocument = ReturnType<typeof sourcePositionTestDocument>;
@@ -31,6 +32,7 @@ vi.mock("vscode", () => ({
       return disposable();
     },
     activeTextEditor: null,
+    get visibleTextEditors(){return mocks.visibleEditors;},
     showErrorMessage: mocks.showErrorMessage
   },
   workspace: {
@@ -94,6 +96,7 @@ beforeEach(() => {
   mocks.documentChangeListeners.length = 0;
   mocks.closeListeners.length = 0;
   mocks.showErrorMessage.mockReset();
+  mocks.visibleEditors=[];
 });
 
 describe("Canvas free point at pointer feature", () => {
@@ -133,6 +136,7 @@ describe("Canvas free point at pointer feature", () => {
       character: 7
     });
     mocks.showErrorMessage.mockClear();
+    mocks.visibleEditors=[editorFor(document,6,7)];
 
     clickAt(feature, document, { x: 91, y: -37 });
 
@@ -148,6 +152,22 @@ describe("Canvas free point at pointer feature", () => {
       sourcePosition: { documentVersion: 2, line: 6, character: 7 }
     }));
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+    feature.dispose();
+  });
+
+  it("#3223 rejects a non-owned old click explicitly and does not restart its ended run",()=>{
+    const document=documentFor(3);
+    const token={};const postFreePointAtPointer=vi.fn(),postCoordinatePointCreationAbort=vi.fn();
+    const endpoint={sessionToken:token,document,isCurrent:()=>true,isAuthoritativeReady:()=>true,lastCanvasPointer:()=>null,
+      postFreePointAtPointer,postCoordinatePointCreationAbort};
+    const feature=registerVscodeCanvasFreePointAtPointerFeature({activeCanvasEndpoint:()=>endpoint});
+    feature.handleCoordinatePointCreationClick(null,2,{x:1,y:2},7);
+    expect(postCoordinatePointCreationAbort).toHaveBeenCalledExactlyOnceWith(7);
+    expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+    feature.handleCoordinatePointCreationClick(null,3,{x:1,y:2},7);
+    expect(postFreePointAtPointer).not.toHaveBeenCalled();
+    feature.handleCoordinatePointCreationClick(null,3,{x:1,y:2},8);
+    expect(postFreePointAtPointer).toHaveBeenCalledTimes(1);
     feature.dispose();
   });
 
@@ -314,7 +334,7 @@ describe("Canvas free point at pointer feature", () => {
     feature.dispose();
   });
 
-  it("preserves the last explicit Source caret across Canvas focus changes", () => {
+  it("uses the live visible Source caret even after a programmatic selection", () => {
     const document = documentFor();
     const editor = editorFor(document, 3, 4);
     const token = {};
@@ -333,18 +353,19 @@ describe("Canvas free point at pointer feature", () => {
     mocks.selectionListeners[0]?.({ textEditor: editor, kind: 1 });
     editor.selection.active = { line: 8, character: 9 };
     mocks.selectionListeners[0]?.({ textEditor: editor, kind: 3 });
+    mocks.visibleEditors=[editor];
     clickAt(feature, document, { x: 12, y: -8 });
     expect(postFreePointAtPointer).toHaveBeenCalledTimes(1);
     expect(postFreePointAtPointer).toHaveBeenCalledWith(expect.objectContaining({
       documentVersion: 1,
       pointer: { x: 12, y: -8 },
-      sourcePosition: { documentVersion: 1, line: 3, character: 4 }
+      sourcePosition: { documentVersion: 1, line: 8, character: 9 }
     }));
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
     feature.dispose();
   });
 
-  it("reconciles an idle stale session after an ordinary Source edit and current authoring confirmation", async () => {
+  it("ignores a reopened same-URI editor instead of using its remembered caret", async () => {
     const document = documentFor();
     const currentDocument = documentFor(2);
     const editor = editorFor(currentDocument, 10, 11);
@@ -378,19 +399,20 @@ describe("Canvas free point at pointer feature", () => {
       character: 11
     });
 
+    mocks.visibleEditors=[editor];
     clickAt(feature, document, { x: 91, y: -37 });
 
     expect(postFreePointAtPointer).toHaveBeenCalledTimes(1);
     expect(postFreePointAtPointer).toHaveBeenCalledWith(expect.objectContaining({
       documentVersion: 2,
       pointer: { x: 91, y: -37 },
-      sourcePosition: { documentVersion: 2, line: 10, character: 11 }
+      sourcePosition: { documentVersion: 2, line: document.lineCount-1, character: document.lineAt(document.lineCount-1).text.length }
     }));
     feature.dispose();
     sourceAuthoringPosition.dispose();
   });
 
-  it("retains a pending invocation through authoritative sync with its pointer and current anchor", () => {
+  it("does not retarget a delayed click when the visible Source editor changes", () => {
     const document = documentFor();
     const initialEditor = editorFor(document, 3, 4);
     const latestEditor = editorFor(document, 8, 6);
@@ -411,20 +433,19 @@ describe("Canvas free point at pointer feature", () => {
     });
 
     mocks.selectionListeners[0]?.({ textEditor: initialEditor, kind: 1 });
+    mocks.visibleEditors=[initialEditor];
     clickAt(feature, document, { x: 91, y: -37 });
     expect(postFreePointAtPointer).not.toHaveBeenCalled();
 
     latestPointer = { x: 100, y: 100 };
     mocks.selectionListeners[0]?.({ textEditor: latestEditor, kind: 1 });
+    mocks.visibleEditors=[latestEditor];
     authoritativeReady = true;
     feature.handleAuthoritativeDocumentReady(token, document, document.version);
     feature.handleAuthoritativeDocumentReady(token, document, document.version);
 
-    expect(postFreePointAtPointer).toHaveBeenCalledTimes(1);
-    expect(postFreePointAtPointer).toHaveBeenCalledWith(expect.objectContaining({
-      pointer: { x: 91, y: -37 },
-      sourcePosition: { documentVersion: 1, line: 8, character: 6 }
-    }));
+    expect(postFreePointAtPointer).not.toHaveBeenCalled();
+    expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
     feature.dispose();
   });
 
@@ -462,7 +483,7 @@ describe("Canvas free point at pointer feature", () => {
       line: 3,
       character: 4
     });
-    clickAt(feature, document, { x: 12, y: -8 });
+    clickAt(feature, document, { x: 12, y: -8 },2);
     current = false;
     authoritativeReady = true;
     feature.handleAuthoritativeDocumentReady(token, document, document.version);
@@ -815,7 +836,7 @@ describe("Canvas free point at pointer feature", () => {
     feature.dispose();
   });
 
-  it("retains explicit Source positions, uses the latest Canvas pointer, and advances after acceptance", () => {
+  it("uses the visible Source and advances from its acknowledged insertion after acceptance", () => {
     const document = documentFor();
     const editor = editorFor(document, 3, 4);
     const token = {};
@@ -832,6 +853,7 @@ describe("Canvas free point at pointer feature", () => {
       activeCanvasEndpoint: () => endpoint
     });
 
+    mocks.visibleEditors=[editor];
     mocks.selectionListeners[0]?.({ textEditor: editor, kind: 1 });
     clickAt(feature, document, { x: 12, y: -8 });
     expect(postFreePointAtPointer).toHaveBeenCalledWith(expect.objectContaining({
@@ -873,6 +895,7 @@ describe("Canvas free point at pointer feature", () => {
       })
     });
 
+    mocks.visibleEditors=[editor];
     mocks.selectionListeners[0]?.({ textEditor: editor, kind: 1 });
     clickAt(feature, document, { x: 12, y: -8 });
     const firstRequestId = postFreePointAtPointer.mock.calls[0]![0].requestId as number;
@@ -892,6 +915,8 @@ describe("Canvas free point at pointer feature", () => {
       reason: 1
     });
     clickAt(feature, document, { x: 12, y: -8 });
+    expect(postFreePointAtPointer).toHaveBeenCalledTimes(1);
+    clickAt(feature, document, { x: 12, y: -8 },2);
     expect(postFreePointAtPointer).toHaveBeenLastCalledWith(expect.objectContaining({
       documentVersion: 3,
       sourcePosition: { documentVersion: 3, line: 3, character: 4 }
@@ -915,6 +940,7 @@ describe("Canvas free point at pointer feature", () => {
       })
     });
 
+    mocks.visibleEditors=[editor];
     mocks.selectionListeners[0]?.({ textEditor: editor, kind: 1 });
     clickAt(feature, document, { x: 12, y: -8 });
     const requestId = postFreePointAtPointer.mock.calls[0]![0].requestId as number;
@@ -931,6 +957,9 @@ describe("Canvas free point at pointer feature", () => {
     document.version = 4;
     mocks.documentChangeListeners[0]?.({ document, contentChanges: [{}], reason: 2 });
     clickAt(feature, document, { x: 12, y: -8 });
+    expect(postFreePointAtPointer).toHaveBeenCalledTimes(1);
+    editor.selection.active={line:3,character:19};
+    clickAt(feature, document, { x: 12, y: -8 },2);
 
     expect(postFreePointAtPointer).toHaveBeenLastCalledWith(expect.objectContaining({
       documentVersion: 4,
@@ -1013,6 +1042,8 @@ describe("Canvas free point at pointer feature", () => {
     document.version = 4;
     mocks.documentChangeListeners[0]?.({ document, contentChanges: [{}], reason: 1 });
     clickAt(feature, document, { x: 12, y: -8 });
+    expect(postFreePointAtPointer).toHaveBeenCalledTimes(1);
+    clickAt(feature, document, { x: 12, y: -8 },2);
 
     expect(postFreePointAtPointer).toHaveBeenCalledTimes(2);
     const endLine = document.lineCount - 1;
@@ -1020,7 +1051,7 @@ describe("Canvas free point at pointer feature", () => {
       documentVersion: 4,
       sourcePosition: { documentVersion: 4, line: endLine, character: document.lineAt(endLine).text.length }
     }));
-    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+    expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
     feature.dispose();
   });
 
@@ -1050,13 +1081,14 @@ describe("Canvas free point at pointer feature", () => {
     feature.dispose();
   });
 
-  it("updates the retained Source position after a direct edit, but ignores programmatic selection", async () => {
+  it("uses the current visible caret after a direct edit, then advances from the acknowledged insertion", async () => {
     const document = documentFor();
     const editor = editorFor(document, 1, 0);
+    const token={};
     const postFreePointAtPointer = vi.fn();
     const feature = registerVscodeCanvasFreePointAtPointerFeature({
       activeCanvasEndpoint: () => ({
-        sessionToken: {},
+        sessionToken: token,
         document,
         isCurrent: () => true,
         isAuthoritativeReady: () => true,
@@ -1074,21 +1106,19 @@ describe("Canvas free point at pointer feature", () => {
     activeTextEditor.activeTextEditor = editor;
     mocks.documentChangeListeners[0]?.({ document, contentChanges: [{}] });
     await Promise.resolve();
+    mocks.visibleEditors=[editor];
     clickAt(feature, document, { x: 12, y: -8 });
     expect(postFreePointAtPointer).toHaveBeenCalledWith(expect.objectContaining({
       sourcePosition: { documentVersion: 2, line: 5, character: 2 }
     }));
 
-    feature.setExplicitSourceAuthoringPosition(document, {
-      documentVersion: 2,
-      line: 4,
-      character: 3
-    });
-    editor.selection.active = { line: 9, character: 9 };
-    mocks.selectionListeners[0]?.({ textEditor: editor, kind: 3 });
-    clickAt(feature, document, { x: 12, y: -8 });
+    const requestId=postFreePointAtPointer.mock.calls[0]![0].requestId;
+    observeCommandOwnedEdit(feature,document,requestId,3);
+    feature.handleResult(token,document,{type:"canvasFreePointAtPointerResult",requestId,status:"applied",documentVersion:3,nextSourcePosition:{line:5,character:19}});
+    editor.selection.active={line:9,character:9};
+    clickAt(feature,document,{x:12,y:-8});
     expect(postFreePointAtPointer).toHaveBeenLastCalledWith(expect.objectContaining({
-      sourcePosition: { documentVersion: 2, line: 4, character: 3 }
+      sourcePosition:{documentVersion:3,line:5,character:19}
     }));
     feature.dispose();
   });
