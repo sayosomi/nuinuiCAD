@@ -24,7 +24,7 @@ import {
   type DslCompletionContext,
   type DslGeometryReferenceKind
 } from "./dslCompletionContext";
-import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { dslStatementElementType } from "./dslCompletionMetadata";
 import {
   dslCallAuthoringContextAt,
@@ -84,6 +84,7 @@ import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import {
   scalarExpressionCandidates,
+  scalarOperandTypeAcceptance,
   scalarFunctionCandidates,
   scalarLiteralCandidates,
   scalarPrefixOperatorCandidates,
@@ -93,7 +94,7 @@ import {
 } from "../scalars/typedValueCandidates";
 import { formatBuiltinFunctionSignatures, getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
-import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext, type ScalarCoalesceOperand } from "../scalars/scalarExpressionPositionClassifier";
+import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext, type ScalarCoalesceOperand, type ScalarOperandTypeProof } from "../scalars/scalarExpressionPositionClassifier";
 import type { ScalarExpressionType, ScalarType } from "../scalars/types";
 import {
   numericGeometryPropertiesForStaticTarget,
@@ -1577,7 +1578,8 @@ const moduleBodyReferenceCandidates = (
   expectedGeometryInterfaceType?: "point" | "line" | "path",
   expectedScalarExpressionType?: ScalarExpressionType,
   requiresOptionalBinding?: true,
-  coalesceOperand?: ScalarCoalesceOperand
+  coalesceOperand?: ScalarCoalesceOperand,
+  typeProof?: ScalarOperandTypeProof
 ) => {
   if (!compiled || !semantic || !exact || !compiled.moduleSemanticAnalysis) return [];
   return moduleCompletionCandidates({
@@ -1590,6 +1592,7 @@ const moduleBodyReferenceCandidates = (
     expectedScalarType: expectedType,
     ...(expectedScalarExpressionType ? {expectedScalarExpressionType} : {}),
     ...(requiresOptionalBinding ? {requiresOptionalBinding,coalesceOperand} : {}),
+    ...(typeProof?{typeProof}:{}),
     ...(expectedGeometryInterfaceType ? { expectedGeometryInterfaceType } : {}),
     ...(statementIndex >= 0 ? { statementIndex } : {}),
   }).map(moduleCandidate);
@@ -1645,6 +1648,43 @@ const currentEmptyRootNumericInitializerBindings = (
     resolveSourceLexicalDeclaration(namespace,statementIndex,name),()=>null,{kind:"number"},statementIndex)
     .map(candidate=>({...moduleCandidate(candidate),identity:bindingIdForStableStatementId(candidate.identity!)}));
   return candidates.length && canCompleteEmptyRootNumericInitializer(compiled, position) ? candidates : [];
+};
+
+/** Recover the current catalog only when exactly one vacant scalar operand
+ * prevents compilation. A single canonical scratch compile proves the rest
+ * of the source; no candidate is compiled, no old snapshot is consulted. */
+const currentVacantScalarOperandBindings = (compiled:CompiledDslDocument,statementIndex:number,position:number,context:Extract<ScalarExpressionCompletionContext,{kind:"operand"}>):DslCompletionCandidate[] => {
+  const namespace=compiled.sourceLexicalNamespace,site=compiled.statements[statementIndex];
+  if(compiled.document||!namespace||!site||!context.typeProof||context.from!==context.to||
+     compiled.statements.some(statement=>statement.kind==="import"||statement.kind==="fileReExport"))return [];
+  const errors=compiled.diagnostics.filter(diagnostic=>diagnostic.severity==="error");
+  if(!errors.length||errors.some(diagnostic=>diagnostic.code!=="missing-operand"||diagnostic.line!==site.line))return [];
+  const ids=new Map(namespace.allDeclarations.map(declaration=>[declaration.statementIndex,declaration.statementId]));
+  const ownerIndex=moduleOwnerIndexOf(compiled.statements,statementIndex),header=ownerIndex===null?undefined:compiled.statements[ownerIndex];
+  const ownerId=ownerIndex===null?undefined:ids.get(ownerIndex);
+  const overlay=header?.kind==="moduleDefinition"&&ownerId?[{bodyScopeId:`module:${ownerId}`,value:header,
+    parameters:header.parameters.map((value,index)=>({index,name:value.name,value}))}]:[];
+  const resolve=(name:string):ScalarExpressionType|null=>{
+    const lookup=resolveModuleLexicalPath({sourceNamespace:namespace,stableStatementIdByIndex:ids,parameterOverlays:overlay},statementIndex,parseDslReferenceToken(name));
+    if(lookup.kind==="parameter")return scalarExpressionTypeOfDslValueType(lookup.parameter.value.valueType);
+    if(lookup.kind==="iteration")return lookup.valueType?scalarExpressionTypeOfDslValueType(lookup.valueType):{kind:"number"};
+    if(lookup.kind==="resolved"&&lookup.declaration.statement.kind==="typedDeclaration"&&lookup.declaration.statementIndex!==statementIndex)return scalarExpressionTypeOfDslValueType(lookup.declaration.statement.valueType);
+    return null;
+  };
+  const accepts=scalarOperandTypeAcceptance(context.typeProof,resolve);if(!accepts)return [];
+  const examples:{type:ScalarExpressionType;text:string}[]=[{type:{kind:"boolean"},text:"true"},{type:{kind:"number"},text:"0"},{type:{kind:"string"},text:'""'}];
+  const root=dslRequiredValueTypeOf(context.typeProof.rootType);
+  if(root?.kind==="choice"&&root.options.length)examples.push({type:root,text:`@${root.options[0]}`});
+  const sample=examples.find(example=>accepts(example.type));if(!sample)return [];
+  const {source,sourceRevision}=compiled.spans.sourceMap;
+  const scratch=source.slice(0,position)+sample.text+source.slice(position);
+  const probe=compileDslDocument(scratch,{...sourceInterpretationFor(compiled),sourceRevision,assignedStatementIds:ids});
+  if(!probe.document||probe.diagnostics.some(diagnostic=>diagnostic.severity==="error")||probe.statements.length!==compiled.statements.length)return [];
+  if(ownerId)return moduleCompletionCandidates({compiled:probe,cursorPosition:position,kind:"reference",statementIndex,
+    expectedScalarType:context.expectedType,typeProof:context.typeProof}).filter(candidate=>candidate.kind==="binding").map(moduleCandidate);
+  const analysis=probe.bindingAnalysis,scopeId=exactScopeIdFor(analysis,statementIndex);
+  return analysis&&scopeId?scalarExpressionCandidates(context,{catalog:analysis.catalog,entriesById:analysis.entriesById,
+    site:{scopeId,statementIndex},includeOperators:false}).filter(candidate=>candidate.kind==="reference").map(scalarCandidate):[];
 };
 
 const completionCategoriesWithReferencePrefix = new Set([
@@ -2522,15 +2562,19 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       : positionContext?[positionContext]:[];
     const moduleOperandRequests=moduleOperandContexts.length||context.kind==="templateHole"
       ? moduleOperandContexts.flatMap(site=>site.kind==="operand"&&!site.expectedGeometryType&&!site.expectedGeometryEndpoint
-        ?[{expectedType:site.expectedType,literalOnly:site.literalOnly,requiresOptionalBinding:site.requiresOptionalBinding,coalesceOperand:site.coalesceOperand}]:[])
-      :[{expectedType:expected,literalOnly:false,requiresOptionalBinding:undefined,coalesceOperand:undefined}];
+        ?[{expectedType:site.expectedType,literalOnly:site.literalOnly,requiresOptionalBinding:site.requiresOptionalBinding,coalesceOperand:site.coalesceOperand,typeProof:site.typeProof}]:[])
+      :[{expectedType:expected,literalOnly:false,requiresOptionalBinding:undefined,coalesceOperand:undefined,typeProof:undefined}];
     candidates=uniqueCandidates([
       ...candidates,
-      ...moduleOperandRequests.flatMap(({expectedType,literalOnly,requiresOptionalBinding,coalesceOperand})=>
-        moduleBodyReferenceCandidates(input,position,semantic,compiled,exact,statementIndex,expectedType,undefined,requiresOptionalBinding&&expectedType ? {kind:"optional",valueType:expectedType} : context.kind === "typedInitializer" && context.optionalInitializerStart ? {kind:"optional",valueType:context.declaredType} : undefined,requiresOptionalBinding,coalesceOperand)
+      ...moduleOperandRequests.flatMap(({expectedType,literalOnly,requiresOptionalBinding,coalesceOperand,typeProof})=>
+        moduleBodyReferenceCandidates(input,position,semantic,compiled,exact,statementIndex,expectedType,undefined,requiresOptionalBinding&&expectedType ? {kind:"optional",valueType:expectedType} : context.kind === "typedInitializer" && context.optionalInitializerStart ? {kind:"optional",valueType:context.declaredType} : undefined,requiresOptionalBinding,coalesceOperand,typeProof)
           .filter(candidate=>!literalOnly||candidate.kind==="literal")
       )
     ]);
+  }
+
+  if(context.kind==="typedInitializer"&&context.positionContext?.kind==="operand"&&compiled&&exact){
+    candidates=uniqueCandidates([...candidates,...currentVacantScalarOperandBindings(compiled,statementIndex,position,context.positionContext)]);
   }
 
   if (context.kind === "typedInitializer" && context.positionContext?.kind === "operand" &&
@@ -2566,7 +2610,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   // operators, template delimiters, and the next argument untouched.
   const scalarOperand=context.kind==="typedInitializer"||context.kind==="conditionExpression"||context.kind==="propertyScalarValue"||context.kind==="templateHole"||context.kind==="moduleArgumentValue"||context.kind==="parameter"&&context.parameter.definition.kind==="number";
   if(scalarOperand&&candidates.some(candidate=>candidate.kind==="binding")&&
-     /^[\p{L}_][\p{L}\p{N}_]*$/u.test(input.lineText.slice(logicalRange.from,input.localPosition))){
+     logicalRange.to===input.localPosition&&/^(?:[\p{L}_][\p{L}\p{N}_]*)?$/u.test(input.lineText.slice(logicalRange.from,input.localPosition))){
     const suffix=input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
     logicalRange.to+=suffix?.length??0;
   }

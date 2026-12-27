@@ -95,3 +95,25 @@ it("#3058 removal of any actual owner or nested/optional operand witness fails c
   expect(missingOperands(reduced)).toEqual([role]);
  }
 });
+
+it("#3058 complete scalar operand type, incompatible result and token-start safety",()=>{
+ for(const [marked,allow,deny] of [
+  ["const Result:number?=if (Fl|ag) { Count } else { Count }","Flag","Count"],
+  ["const Result:boolean=(Maybe??Count)==Co|unt","Count","Flag"],
+  ["const Result:number=|Count","Count","Flag"],
+  ["module M(width:number) {\n}\ninstance I=M(width:|Count)","Count","Flag"]
+ ] as const){const r=query(marked);expect(r?.candidates.filter(x=>x.kind==="binding").map(x=>x.label),marked).toContain(allow);expect(r?.candidates.filter(x=>x.kind==="binding").map(x=>x.label),marked).not.toContain(deny);expect(insertAndCheck(marked,allow)).toBe(queryInput(marked).raw);}
+ const vacant=query("const Result:number?=if (|) { Count } else { Count }")?.candidates.filter(x=>x.kind==="binding").map(x=>x.label);
+ expect(vacant).toContain("Flag");expect(vacant).not.toContain("Count");
+ const localVacant=query("module M(flag:boolean, count:number) {\nconst Result:number?=if (|) { count } else { count }\n}")?.candidates.filter(x=>x.kind==="binding").map(x=>x.label);
+ expect(localVacant).toContain("flag");expect(localVacant).not.toContain("count");
+ expect(query('const Result:number=MaybeT|ext??"s"')?.candidates.filter(x=>x.kind==="binding")).toEqual([]);
+ expect(query("module M(width:number) {\n}\ninstance I=M(width:Count |)")?.candidates.filter(x=>x.kind==="binding")??[]).toEqual([]);
+});
+
+it("#3058 excludes semantically invalid Module-local binding",()=>{
+ const value=query('module M(){\nconst Good:number=2\nconst Invalid:number="not number"\nconst Result:number=|Good\n}');
+ const names=value?.candidates.filter(x=>x.kind==="binding").map(x=>x.label);
+ expect(names).toContain("Good");
+ expect(names).not.toContain("Invalid");
+});

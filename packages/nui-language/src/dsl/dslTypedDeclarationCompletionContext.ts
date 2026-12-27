@@ -110,7 +110,7 @@ export const typedDeclarationInitializerCompletionContext = (
       }
     };
   }
-  const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, span, declaredType, authoredGeometry);
+  const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, span, declaredType, authoredGeometry, isDslOptionalValueType(statement.valueType)?{kind:"optional",valueType:declaredType}:declaredType);
   if (!positionContext) return null;
   return { declaredType, positionContext,
     ...(isDslOptionalValueType(statement.valueType) && positionContext.kind === "operand" &&

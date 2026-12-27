@@ -1128,7 +1128,7 @@ describe("queryDslCompletion", () => {
     expect(result?.category).toBe("templateHole");
     expect(result?.candidates.map((candidate) => candidate.label)).toEqual(expect.arrayContaining(["width", "local"]));
     expect(result?.candidates.map((candidate) => candidate.label)).not.toContain("outer");
-    expect(result?.replacementRange).toEqual({ from: position, to: position });
+    expect(result?.replacementRange).toEqual({ from: position, to: position + "width".length });
 
     const partialPosition = source.indexOf("${loc}") + "${loc".length;
     const partial = exactQuery(source, "${loc}", "${loc".length);

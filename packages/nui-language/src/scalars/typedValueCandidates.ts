@@ -21,7 +21,7 @@ import type { ScalarExpressionToken } from "./expressionTokenizer";
 import type { ScalarSpan } from "./literalScanner";
 import { isScalarCompletionBindingAssignable, isScalarExpressionTypeAssignable, isScalarTypeAssignable } from "./scalarAssignability";
 import { dslRequiredValueTypeOf, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
-import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext, type ScalarCoalesceOperand } from "./scalarExpressionPositionClassifier";
+import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext, type ScalarCoalesceOperand, type ScalarOperandTypeProof } from "./scalarExpressionPositionClassifier";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { typecheckScalarExpression } from "./expressionTypecheck";
 import { isChoiceScalarType, type ScalarExpressionType, type ScalarType } from "./types";
@@ -201,6 +201,29 @@ export const coalesceExpectedBindingType = (
   return required?{kind:"optional",valueType:required}:previous?.kind==="optional"?previous:null;
 };
 
+/** A finite scalar type class is checked at most once against the complete
+ * authored expression. Unknown sibling types keep the established partial
+ * context rather than claiming a proof. */
+export const scalarOperandTypeAcceptance = (proof:ScalarOperandTypeProof|undefined, resolve:(name:string)=>ScalarExpressionType|null):((type:ScalarExpressionType|null)=>boolean)|null => {
+  if(!proof)return null;
+  const references=collectScalarExpressionReferences(proof.ast,{authoredReceiversAreBoundSeparately:true});
+  const selected=references.findIndex(ref=>ref.span.start===proof.from&&ref.span.end===proof.to);
+  if(selected<0)return null;
+  const types=references.map((ref,index)=>index===selected?null:resolve(ref.name));
+  if(types.some((type,index)=>index!==selected&&!type))return null;
+  const results=new Map<string,boolean>();
+  return type=>{
+    if(!type)return false;
+    const key=JSON.stringify(type), previous=results.get(key);if(previous!==undefined)return previous;
+    let accepted=false;
+    try{
+      const result=typecheckScalarExpression(proof.ast,{expectedType:proof.rootType,references:types.map((value,index)=>({kind:"resolvedType" as const,bindingId:null,type:index===selected?type:value}))});
+      accepted=result.type!==null&&result.diagnostics.length===0;
+    }catch{/* A malformed operand is not a type proof. */}
+    results.set(key,accepted);return accepted;
+  };
+};
+
 export type ScalarExpressionCandidatesDeps = {
   catalog: BindingCatalog;
   entriesById: BindingAnalysis["entriesById"];
@@ -246,7 +269,7 @@ export const scalarExpressionCandidates = (
 
   const candidates: ScalarCompletionCandidate[] = [];
   const { expectedType } = context;
-  if (expectedType === null && !context.coalesceOperand) return candidates;
+  if (expectedType === null && !context.coalesceOperand && !context.typeProof) return candidates;
   if (context.literalOnly && expectedType?.kind !== "choice") return candidates;
   if (context.literalOnly && expectedType) {
     return scalarLiteralCandidates(expectedType).map((literal) => ({
@@ -259,20 +282,22 @@ export const scalarExpressionCandidates = (
 
   {
     const accepts = (type: ScalarType | null): boolean => type !== null && expectedType !== null && isScalarTypeAssignable(type, expectedType);
-    const visible=context.coalesceOperand?(deps.liveVisibleBindings??(deps.site?visibleBindingsAt(deps.catalog,deps.site):[])):undefined;
-    const expressionExpectedType = context.coalesceOperand ? coalesceExpectedBindingType(context.coalesceOperand,name=>{
+    const visible=(context.coalesceOperand||context.typeProof)?(deps.liveVisibleBindings??(deps.site?visibleBindingsAt(deps.catalog,deps.site):[])):undefined;
+    const resolve=(name:string)=>{
       const binding=visible?.find(row=>row.name===name);
       return binding&&deps.entriesById.get(binding.id)?.status.kind!=="invalid"&&
         !(deps.site&&binding.statementIndex===deps.site.statementIndex&&binding.effectiveScopeId===deps.site.scopeId)
         ?scalarExpressionTypeOfDslValueType(binding.declaredType)??declaredOrImplicitType(binding):null;
-    }) : deps.expectedBindingType ?? expectedType;
+    };
+    const proof=scalarOperandTypeAcceptance(context.typeProof,resolve);
+    const expressionExpectedType = context.coalesceOperand ? coalesceExpectedBindingType(context.coalesceOperand,resolve) : deps.expectedBindingType ?? expectedType;
     for (const reference of typedBindingReferenceCandidates({
       catalog: deps.catalog,
       entriesById: deps.entriesById,
       site: deps.site,
       liveVisibleBindings: visible??deps.liveVisibleBindings,
       accepts,
-      acceptsExpressionType: type => (!context.coalesceOperand||expressionExpectedType!==null)&&isScalarCompletionBindingAssignable(type, expressionExpectedType, context.requiresOptionalBinding)
+      acceptsExpressionType: type => proof ? proof(type) : (!context.coalesceOperand||expressionExpectedType!==null)&&isScalarCompletionBindingAssignable(type, expressionExpectedType, context.requiresOptionalBinding)
     })) {
       candidates.push({ kind: "reference", name: reference.name, bindingId: reference.bindingId });
     }
