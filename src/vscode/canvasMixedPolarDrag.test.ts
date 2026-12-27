@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { projectMixedPolarDrag } from "../model/mixedPolarDrag";
 import { mixedPolarDragConstraintFor } from "./canvasMixedPolarDrag";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 
 describe("Canvas mixed polar drag angle authority", () => {
   it("uses the evaluator's normalized downward direction, not its negative equivalent", () => {
@@ -22,11 +24,63 @@ describe("Canvas mixed polar drag angle authority", () => {
       compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
     }));
     expect(evaluation.errors).toEqual([]);
-    const constraint = mixedPolarDragConstraintFor(compiled, evaluation, point, 0);
+    const constraint = mixedPolarDragConstraintFor(compiled, evaluation, point);
     expect(constraint).toMatchObject({ fixed: "angle", angleDeg: 270 });
     if (!constraint) throw new Error("Expected the current point to be draggable");
     // The SVG coordinates can't distinguish opposite signs at this scale.
     // Check the geometry before projection to screen so -90 cannot pass.
     expect(projectMixedPolarDrag(constraint, 0, -6)?.point.x).toBeLessThan(0);
+  });
+  it.each([
+    {expr:"angle: K+330, distance: 10",constant:120,angleDeg:450,distance:10,admitted:true},
+    {expr:"angle: (K +\n  330), distance: 10",constant:120,angleDeg:450,distance:10,admitted:true},
+    {expr:"angle: 0, distance: K+5",constant:5,angleDeg:0,distance:10,admitted:true},
+    {expr:"angle: K+330, distance: 0",constant:120,angleDeg:450,distance:0,admitted:false},
+    {expr:"angle: 90, distance: K-15",constant:5,angleDeg:90,distance:-10,admitted:false}
+  ])("publishes actual fixed input even when final geometry alone loses it: $expr",async({expr,constant,angleDeg,distance,admitted})=>{
+    const source=["nui 1","point O = coordinate(x: 3, y: 4)",`const K: number = ${constant}`,
+      `point P = polar(from: O, ${expr})`].join("\n");
+    const compiled=compileFreshCanonicalText(source,true).currentCompiled;
+    if(!isLastGoodDslDocument(compiled))throw Error("expected compiled source");
+    const elements=compiled.document.elements;
+    const point=elements.find(element=>element.name==="P");
+    const origin=elements.find(element=>element.name==="O");
+    if(point?.type!=="polarOffsetPoint"||!origin)throw Error("expected polar and anchor");
+    const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+    const client=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const reference=evaluateElementsReference(elements,options);
+      const rust=evaluationPayloadToResult(await client.evaluate(elements,options));
+      const expected={elementId:point.id,kind:"polar",angleDeg,distance,origin:{x:3,y:4},originElementId:origin.id};
+      for(const evaluation of [reference,rust]){
+        expect(evaluation.errors).toEqual([]);
+        expect(evaluation.consumedGeometryInputs?.get(point.id)).toEqual(expected);
+        const constraint=mixedPolarDragConstraintFor(compiled,evaluation,point);
+        expect(Boolean(constraint)).toBe(admitted);
+        if(admitted){
+          expect(constraint).toMatchObject(typeof point.angleDeg==="number"?{fixed:"distance",distance}:{fixed:"angle",angleDeg});
+          expect(mixedPolarDragConstraintFor(compiled,{...evaluation,consumedGeometryInputs:new Map()},point)).toBeNull();
+          expect(mixedPolarDragConstraintFor(compiled,{...evaluation,geometryMutationExecutions:[{mutationElementId:"mutation",targetElementIds:[point.id]}]},point)).toBeNull();
+        }
+      }
+    }finally{client.dispose();}
+  });
+  it.each([
+    { body:["point P = polar(from: O, angle: 10/O#x, distance: 10)"], angles:[] },
+    { body:["for i in range(min:0,max:2,step:1) {","  point P = polar(from: O, angle: i*90, distance: 10)","}"], angles:[0,90,180] }
+  ])("publishes only actual successful occurrences: $body",async({body,angles})=>{
+    const source=["nui 1","point O = coordinate(x:0,y:0)",...body].join("\n");
+    const compiled=compileFreshCanonicalText(source,true).currentCompiled;
+    if(!isLastGoodDslDocument(compiled))throw Error("expected compiled input fixture");
+    const elements=compiled.document.elements, options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+    const client=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const reference=evaluateElementsReference(elements,options),rust=evaluationPayloadToResult(await client.evaluate(elements,options));
+      const rows=[...rust.consumedGeometryInputs?.values()??[]];
+      expect(rows.map(row=>row.angleDeg).sort((a,b)=>a-b)).toEqual(angles);
+      expect(new Map(reference.consumedGeometryInputs??[])).toEqual(new Map(rust.consumedGeometryInputs??[]));
+      expect(new Set(rows.map(row=>row.elementId)).size).toBe(rows.length);
+      for(const row of rows)expect(rust.computedGeometry.get(row.elementId)?.kind).toBe("point");
+    }finally{client.dispose();}
   });
 });

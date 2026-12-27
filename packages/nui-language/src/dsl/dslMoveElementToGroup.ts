@@ -539,6 +539,19 @@ export const namespaceMoveInsertionBoundaries=(compiled:CompiledDslDocument,targ
     !authoredExtents.some(extent=>extent.start<line&&line<extent.end)).sort((a,b)=>a-b);
 };
 
+/** Moving into the first boundary of an immediately following static
+ * sibling may cross its lexical header, never an intervening executable
+ * statement. Full reference/execution/presentation proof remains mandatory. */
+const followingNamespaceSiblingBoundary=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null)=>{
+  if(!namespaceSubtreeMove(compiled,target)||destinationId===null)return undefined;
+  const index=compiled.statementMap?.statementIndexByStatementId?.get(destinationId);
+  if(index===undefined||compiled.statements[index]?.kind!=="namespace")return undefined;
+  const owner=ordinaryOwner(compiled,index),start=compiled.statementMap?.statements[index]?.line,close=staticScopeCloseLine(compiled,target.statementIndex);
+  if(!owner||owner.module?.id!==target.module?.id||owner.groups.length!==target.groups.length||owner.groups.some((group,i)=>group.id!==target.groups[i]?.id)||
+    start===undefined||close===undefined||!onlyPhysicalTriviaBetween(compiled,close,start))return undefined;
+  return namespaceMoveInsertionBoundaries(compiled,target,destinationId)[0];
+};
+
 /** Preserve the historical single-sibling candidate/refusal flow. New
  * contiguous positions (including trivia between siblings) are offered only
  * after the complete common move plan proves them. */
@@ -577,7 +590,7 @@ const structuralMoveElementDestinations = (
     if(pureNamespace){
       const promotion=contiguousNamespaceLiftAnchor(compiled,target,declaration.statementId);
       if(promotion){destinations.push({id:declaration.statementId,path:[...owner.groups.map(group=>group.name),declaration.name],afterParent:promotion.parentName});continue;}
-      if(!contiguousNamespacePredecessor(compiled,target,owner,declaration.statementIndex))continue;
+      if(!contiguousNamespacePredecessor(compiled,target,owner,declaration.statementIndex)&&followingNamespaceSiblingBoundary(compiled,target,declaration.statementId)===undefined)continue;
     }else if (target.subtreeStatementIndices || adjacentFrom) {
       if(!legacyPrecedingSibling(compiled,target,owner,close)||
          adjacentFrom&&compiled.spans.sourceMap.lexicalLines[close-1]?.code.trim()!=="}")continue;
@@ -592,7 +605,7 @@ const structuralMoveElementDestinations = (
 export const queryMoveElementDestinations = (
   compiled: CompiledDslDocument,
   target: MoveElementSource,
-  onBodyLiftRefusal?: (parent: string, reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
+  onDestinationRefusal?: (destination: MoveElementDestination, reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ): MoveElementDestination[] => {
   const revision=compiled.statementMap?.sourceRevision;
   const source=revision===undefined?null:{normalizedSource:compiled.spans.sourceMap.source,sourceRevision:revision};
@@ -608,7 +621,7 @@ export const queryMoveElementDestinations = (
   const revision = compiled.statementMap?.sourceRevision;
   return revision !== undefined && planMoveElementReferenceProof(
     { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
-    (reason, detail) => { if (parent&&destination.id===null) onBodyLiftRefusal?.(parent, reason, detail); }
+    (reason, detail) => onDestinationRefusal?.(destination, reason, detail)
   ) !== null;
   });
 };
@@ -1484,7 +1497,8 @@ const prepareMoveElement = (
   if (compiled.typedDependencyGraph?.transformationPlans.some(plan =>
     plan.ownerIds.some(id => affectedOwners.has(id)))) return reject("dependent-operation");
   const before = provedMoveOccurrences(compiled);
-  const provisional = projectMove(source, compiled, target, destinationId, [], true,namespaceInsertion);
+  const selectedNamespaceInsertion=namespaceInsertion??followingNamespaceSiblingBoundary(compiled,target,destinationId);
+  const provisional = projectMove(source, compiled, target, destinationId, [], true,selectedNamespaceInsertion);
   if(provisional?.kind!=="lexical")return reject("source-boundary");
   const namespace=provisional.view.namespace;
   const movedStatement = compiled.statements[target.statementIndex];
@@ -1558,7 +1572,7 @@ const prepareMoveElement = (
     const replacement=text.startsWith("::")&&source.normalizedSource[site.from-1]===":"?" "+text:text;
     edits.push({ from: site.from, to: site.end, text:replacement });
   }
-  const projected = projectMove(source, compiled, target, destinationId, edits,false,namespaceInsertion);
+  const projected = projectMove(source, compiled, target, destinationId, edits,false,selectedNamespaceInsertion);
   if(projected?.kind!=="compiled")return reject("reference");
   if (!target.module && projected.candidate.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
   const moved = projected.candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);

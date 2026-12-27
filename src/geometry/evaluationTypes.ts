@@ -397,6 +397,16 @@ export type GeometryMutationExecution = {
   targetElementIds: ElementId[];
 };
 
+/** Parameters and anchor actually consumed by a successful drawable kernel. */
+export type ConsumedGeometryInputReceipt = {
+  elementId: ElementId;
+  kind: "polar";
+  angleDeg: number;
+  distance: number;
+  origin: { x: number; y: number };
+  originElementId?: ElementId;
+};
+
 export type EvaluationResult = {
   /** Host-local text presentation, not evaluator geometry or source identity. */
   labelPresentation?: LabelPresentation;
@@ -411,6 +421,8 @@ export type EvaluationResult = {
   geometryValueErrors?: GeometryValueEvaluationError[];
   /** Every successfully evaluated declaration, captured before later mutations. */
   preMutationGeometry?: Map<ElementId, ComputedGeometry>;
+  /** Runtime-occurrence input evidence; separate from final, possibly transformed geometry. */
+  consumedGeometryInputs?: ReadonlyMap<ElementId, ConsumedGeometryInputReceipt>;
   /** Successful in-place geometry mutations, preserving actual runtime execution order. */
   geometryMutationExecutions?: GeometryMutationExecution[];
   /** Concrete module-instance geometry captured at materialization end. */

@@ -5,6 +5,7 @@ import {
   prepareStaticSegmentOrderChange,
   queryMoveElementDestinations,
   queryMoveElementSource,
+  type MoveElementDestination,
   type MoveElementRefusal,
   type MoveElementRefusalDetail,
   type CompiledDslDocument
@@ -119,7 +120,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         warn("No editable ordinary drawable declaration was proven at the caret.", "カーソル位置で移動できる通常の図形宣言を確認できませんでした。");
         return;
       }
-      const warnRefusal = (refusal?: MoveElementRefusal, detail?: MoveElementRefusalDetail, parent?: string) => {
+      const warnRefusal = (refusal?: MoveElementRefusal, detail?: MoveElementRefusalDetail, destination?: MoveElementDestination) => {
         if (refusal === "stale") return stale();
         if (detail) {
           const position = document.positionAt(rawOffsetFromNormalized(raw, detail.from));
@@ -165,14 +166,20 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           diagnostic: ["An affected Source site has a diagnostic, or an existing diagnostic would change.", "影響範囲に診断があるか、移動すると既存の診断が変わります。"]
         };
         const [en, jp] = why[refusal ?? "reference"];
+        const parent = destination?.id === null ? destination.afterParent : undefined;
+        const path = destination?.path.join(" › ");
         warn(
-          `${parent ? `Module body after “${parent}”: ` : ""}${en} Nothing was changed.`,
-          `${parent ? `「${parent}」の直後のModule本体: ` : ""}${jp} 変更はありません。`
+          `${parent ? `Module body after “${parent}”: ` : path ? `Namespace “${path}”: ` : ""}${en} Nothing was changed.`,
+          `${parent ? `「${parent}」の直後のModule本体: ` : path ? `名前空間「${path}」: ` : ""}${jp} 変更はありません。`
         );
       };
-      let liftRefusal: { parent: string; reason: MoveElementRefusal; detail?: MoveElementRefusalDetail } | undefined;
-      const choices = queryMoveElementDestinations(compiled, target, (parent, reason, detail) => {
-        liftRefusal = { parent, reason, detail };
+      let destinationRefusal: { destination: MoveElementDestination; reason: MoveElementRefusal; detail?: MoveElementRefusalDetail } | undefined;
+      const choices = queryMoveElementDestinations(compiled, target, (destination, reason, detail) => {
+        // Prefer the existing Module-body refusal when present; otherwise use
+        // the first rejected candidate in the same canonical choice order.
+        if (!destinationRefusal || (destination.id === null && destination.afterParent)) {
+          destinationRefusal = { destination, reason, detail };
+        }
       }).map(destination => ({
         destination,
         label: destination.path.length ? destination.path.join(" › ")
@@ -181,10 +188,10 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           : ja ? "ルート（名前空間外）" : "Root (outside namespaces)"
       }));
       if (!choices.length) {
-        if (liftRefusal) return warnRefusal(liftRefusal.reason, liftRefusal.detail, liftRefusal.parent);
+        if (destinationRefusal) return warnRefusal(destinationRefusal.reason, destinationRefusal.detail, destinationRefusal.destination);
         if (target.subtreeStatementIndices) {
-          warn("There is no eligible preceding sibling namespace or verified Module body position after the parent. Nothing was moved.",
-            "直前の兄弟グループか、親の直後のModule本体に、安全な移動先を確認できませんでした。変更はありません。");
+          warn("There is no verified safe namespace destination or Module body position. Nothing was moved.",
+            "名前空間またはModule本体に、安全な移動先を確認できませんでした。変更はありません。");
         } else {
           warn("There is no other namespace in this file.", "このファイルに別の移動先名前空間はありません。");
         }

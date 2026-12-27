@@ -4210,6 +4210,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         for_group_expected_occurrence_count_by_template_id: HashMap::new(),
         computed_geometry_order: Vec::new(),
         pre_mutation_geometry: HashMap::new(),
+        consumed_geometry_inputs: HashMap::new(),
         geometry_mutation_executions: Vec::new(),
         condition_evaluation_traces: Vec::new(),
         instance_base_geometry: HashMap::new(),
@@ -8214,7 +8215,15 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     if let Some(ids) = &calculation_only_element_ids {
         effective_visible_element_ids.retain(|id| !ids.contains(id));
     }
+    let mut consumed_geometry_inputs = state
+        .consumed_geometry_inputs
+        .into_iter()
+        .filter(|(id, _)| state.computed_geometry.contains_key(id))
+        .map(|(_, receipt)| receipt)
+        .collect::<Vec<_>>();
+    consumed_geometry_inputs.sort_by(|left, right| left.element_id.cmp(&right.element_id));
     EvaluationPayload {
+        consumed_geometry_inputs,
         schedule_receipt:state.schedule_journal.take().map(schedule_journal::ScheduleJournal::finish),
         computed_geometry,
         mirror_copy_previews: state
