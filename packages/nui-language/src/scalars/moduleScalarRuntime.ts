@@ -41,7 +41,7 @@ import {
 } from "../dsl/moduleGeometryInterfaces";
 import { moduleOwnerIdFor, type ModuleMaterialization } from "../dsl/moduleMaterialization";
 import type { ModuleGeometryPropertyRuntimeTarget, ModuleGeometryRuntimeCompilation, ModuleParameterOccurrenceRequest, OptionalGeometryIterationSource } from "../dsl/moduleGeometryRuntime";
-import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget } from "../dsl/moduleGeometryRuntimeLowering";
+import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget, type GeneratedOccurrenceAuthoredInputSite } from "../dsl/moduleGeometryRuntimeLowering";
 import type {
   GeometryValueProgram,
   GeometryValueProgramEntry,
@@ -232,6 +232,7 @@ export type ModuleScalarRuntimeCompilation = {
   geometryValueProgram: GeometryValueProgram;
   geometryCarryNextPrograms: ReadonlyMap<string, GeometryValueProgramNode>;
   geometryInputTargetsByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
+  geometryInputAuthoredOccurrenceSitesByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>;
   parameterOccurrenceRequests: readonly ModuleParameterOccurrenceRequest[];
   geometryCollectionNodesByValueId: ReadonlyMap<string, GeometryInputCollectionNode>;
   immutableForGroups: ReadonlyMap<string, ImmutableForGroupPlan>;
@@ -9744,6 +9745,7 @@ export const compileModuleScalarRuntime = ({
   // A drawable input can lower a mapped geometry construction immediately.
   // Initialize every construction lowering helper before visiting inputs.
   const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
+  const geometryInputAuthoredOccurrenceSitesByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>();
   const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
     const target = lowerGeometryInputTarget(request.target, true);
     return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
@@ -9751,6 +9753,7 @@ export const compileModuleScalarRuntime = ({
   const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
   for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
     const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
+    const authoredOccurrenceSites = new Map<string, GeneratedOccurrenceAuthoredInputSite>();
     const consumedByModule = moduleMaterialization.originByRuntimeElementId.get(elementId)?.kind === "moduleBody";
     for (const [parameterKey, source] of sources) {
       if (isTargetList(source)) {
@@ -9761,10 +9764,19 @@ export const compileModuleScalarRuntime = ({
         if (lowered.length === source.length) targets.set(parameterKey, lowered);
       } else {
         const lowered = lowerGeometryInputTarget(source, consumedByModule);
-        if (lowered) targets.set(parameterKey, lowered);
+        if (lowered) {
+          targets.set(parameterKey, lowered);
+          // A successful singleton lowering preserves the exact target slot;
+          // a list requires a separate complete member map, never a guess at
+          // its ordinal after filtering or expansion.
+          if (source.kind === "forGroupOccurrenceSource" && source.authoredSite && lowered.kind === "forGroupOccurrence") {
+            authoredOccurrenceSites.set(parameterKey, source.authoredSite);
+          }
+        }
       }
     }
     if (targets.size > 0) geometryInputTargetsByRuntimeElementId.set(elementId, targets);
+    if (authoredOccurrenceSites.size > 0) geometryInputAuthoredOccurrenceSitesByRuntimeElementId.set(elementId, authoredOccurrenceSites);
   }
   for (const [elementId, targets] of moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId ?? []) {
     if (geometryInputTargetsByRuntimeElementId.has(elementId)) continue;
@@ -10956,6 +10968,7 @@ export const compileModuleScalarRuntime = ({
     }),
     geometryCarryNextPrograms,
     geometryInputTargetsByRuntimeElementId,
+    geometryInputAuthoredOccurrenceSitesByRuntimeElementId,
     parameterOccurrenceRequests,
     geometryCollectionNodesByValueId,
     immutableForGroups

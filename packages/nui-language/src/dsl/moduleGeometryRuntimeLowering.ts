@@ -2,7 +2,7 @@ import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { derivedAnchor, isDerivedPointKeyForGeometryCategory, isLineEndpointPointKey, referenceAnchor } from "../model/pointAnchors";
 import type { CadElement, ElementId, PointAnchor, GeometryInputTarget, GeometryValueOccurrence } from "../types/geometry";
 import { resolveAnchor as resolveAnchorFromDsl, resolveEndpoint as resolveEndpointFromDsl, resolveId as resolveIdFromDsl } from "./dslReferences";
-import type { DslDiagnostic, DslStatement } from "./dslTypes";
+import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
 import type { DslGeometryResolverOverrides } from "./dslApplyArgs";
 import type { MaterializedExecutionStatement, ModuleMaterialization } from "./moduleMaterialization";
 import type {
@@ -95,6 +95,18 @@ export type ForGroupOccurrenceInputTargetSource = {
   stagePath?: readonly string[];
   currentPath?: readonly string[];
   templateOwnerPath?: readonly string[];
+  /** Exact authored consumer site actually selected by resolverForBody.
+   * Compiler metadata only; never serialized as a geometry target. */
+  authoredSite?: GeneratedOccurrenceAuthoredInputSite;
+};
+
+export type GeneratedOccurrenceAuthoredInputSite = {
+  statementIndex: number;
+  parameterKey: string;
+  span: DslSpan;
+  role: ModuleGeometryReferenceSemantic["role"];
+  targetStatementId: string;
+  source: string;
 };
 
 export type GeometryCollectionInputTargetSource = {
@@ -1134,9 +1146,32 @@ export const resolverForBody = ({
   resolveLineReferenceTargetAt?: (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometrySourceTarget) => RuntimeGeometryInputTarget | null;
   resolvePointReferenceAt?: (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometrySourceTarget) => PointAnchor | RuntimeGeometryInputTarget | null;
 }): DslGeometryResolverOverrides => {
-  const siteFor = (token: string, role: ModuleGeometryReferenceSemantic["role"]) => sites.find((site) =>
-    site.reference.role === role && site.reference.source.trim() === token.trim()
-  );
+  const siteFor = (
+    token: string, roles: readonly ModuleGeometryReferenceSemantic["role"][], sourceSpan?: DslSpan
+  ) => {
+    // Argument text may recur in the same statement. Prefer the exact parser
+    // site across all eligible roles before legacy spelling-only fallback.
+    // Synthetic operands may not have a physical site; they retain their
+    // existing semantic priority and must not be used as a source-site proof.
+    const candidates = roles.flatMap(role => sites.filter(site =>
+      site.reference.role === role && site.reference.source.trim() === token.trim()));
+    return (sourceSpan ? candidates.find(site =>
+      site.span.start === sourceSpan.start && site.span.end === sourceSpan.end) : undefined) ?? candidates[0];
+  };
+  const occurrenceWithAuthoredSite = <T extends RuntimeGeometryInputTarget | PointAnchor | null | undefined>(
+    target: T, site: ModuleGeometryReferenceSite | undefined, sourceSpan?: DslSpan
+  ): T => {
+    if (!target || !("kind" in target) || target.kind !== "forGroupOccurrenceSource" ||
+        !sourceSpan || !site || site.runtimeOnly || !site.parameterKey ||
+        site.span.start !== sourceSpan.start || site.span.end !== sourceSpan.end ||
+        site.reference.target?.kind !== "forGroupOccurrence" || site.reference.target.index === null ||
+        sites.filter(candidate => !candidate.runtimeOnly && candidate.span.start === sourceSpan.start &&
+          candidate.span.end === sourceSpan.end).length !== 1) return target;
+    return { ...target, authoredSite: {
+      statementIndex, parameterKey: site.parameterKey, span: site.span, role: site.reference.role,
+      targetStatementId: site.reference.target.statementId, source: site.reference.source
+    } };
+  };
   const fallback = {
     resolveId: resolveIdFromDsl,
     resolveAnchor: resolveAnchorFromDsl,
@@ -1189,8 +1224,8 @@ export const resolverForBody = ({
       }
       return targets;
     },
-    resolveLineReferenceTarget: (token) => {
-      const site = siteFor(token, "lineReference") ?? siteFor(token, "lineReferenceList");
+    resolveLineReferenceTarget: (token, _parameterKey, _index, _line, _diagnostics, _currentElement, sourceSpan) => {
+      const site = siteFor(token, ["lineReference", "lineReferenceList"], sourceSpan);
       const carry = site?.reference.target?.kind === "geometryCarry" ? site.reference.target : undefined;
       if (carry) {
         return {
@@ -1202,17 +1237,17 @@ export const resolverForBody = ({
         } satisfies GeometryInputTarget;
       }
       const indexed = resolveLineReferenceTargetAt?.(token, statementIndex, currentPath, site?.reference.target ?? undefined);
-      if (indexed) return indexed;
+      if (indexed) return occurrenceWithAuthoredSite(indexed, site, sourceSpan);
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
       if (loweredTarget?.kind === "collectionIndex") return { ...loweredTarget, currentPath };
-      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath };
+      if (loweredTarget?.kind === "forGroupOccurrenceSource") return occurrenceWithAuthoredSite({ ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath }, site, sourceSpan);
       if (loweredTarget?.kind === "geometryValueMapPending") return { ...loweredTarget, currentPath };
       if (loweredTarget?.kind === "drawable" || loweredTarget?.kind === "geometryValue") return loweredTarget;
       return null;
     },
-    resolveLineEndpointTarget: (token, parameterKey, _index, _line, _diagnostics, currentElement) => {
-      const site = siteFor(token, "lineEndpointReference");
+    resolveLineEndpointTarget: (token, parameterKey, _index, _line, _diagnostics, currentElement, sourceSpan) => {
+      const site = siteFor(token, ["lineEndpointReference"], sourceSpan);
       const carry = site?.reference.target?.kind === "geometryCarry" ? site.reference.target : undefined;
       if (carry) {
         return {
@@ -1224,11 +1259,11 @@ export const resolverForBody = ({
         } satisfies GeometryInputTarget;
       }
       const indexed = resolvePointReferenceAt?.(token, statementIndex, currentPath, site?.reference.target ?? undefined);
-      if (indexed && "kind" in indexed) return indexed;
+      if (indexed && "kind" in indexed) return occurrenceWithAuthoredSite(indexed, site, sourceSpan);
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
       if (loweredTarget?.kind === "geometryValueMapPending") return { ...loweredTarget, currentPath };
-      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath };
+      if (loweredTarget?.kind === "forGroupOccurrenceSource") return occurrenceWithAuthoredSite({ ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath }, site, sourceSpan);
 
       if (currentElement?.type === "lineDivisionPoint" && parameterKey === "endpoint") {
         if (lowered?.kind === "point" && lowered.anchor.mode === "derived") {
@@ -1262,13 +1297,13 @@ export const resolverForBody = ({
       if (loweredTarget?.kind === "drawable" || loweredTarget?.kind === "geometryValue") return loweredTarget;
       return null;
     },
-    resolveId: (token, index, line, diagnostics, currentElement) => {
-      const site = siteFor(token, "lineReference") ?? siteFor(token, "lineReferenceList");
+    resolveId: (token, index, line, diagnostics, currentElement, sourceSpan) => {
+      const site = siteFor(token, ["lineReference", "lineReferenceList"], sourceSpan);
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       return lowered?.kind === "line" ? lowered.elementId : fallback.resolveId(token, index, line, diagnostics, currentElement);
     },
     resolveAnchor: (token, index, line, diagnostics, numeric, currentElement, sourceSpan) => {
-      const site = siteFor(token, "pointReference") ?? siteFor(token, "derivedPoint") ?? siteFor(token, "coordinatePoint");
+      const site = siteFor(token, ["pointReference", "derivedPoint", "coordinatePoint"], sourceSpan);
       const carry = site?.reference.target?.kind === "geometryCarry" ? site.reference.target : undefined;
       if (carry) {
         return {
@@ -1283,14 +1318,14 @@ export const resolverForBody = ({
       if (materializationSource) {
         const lowered = lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
         const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
-        if (loweredTarget && loweredTarget.kind !== "collectionIndex") return loweredTarget;
+        if (loweredTarget && loweredTarget.kind !== "collectionIndex") return occurrenceWithAuthoredSite(loweredTarget, site, sourceSpan);
       }
       const indexed = resolvePointReferenceAt?.(token, statementIndex, currentPath, site?.reference.target ?? undefined);
-      if (indexed) return indexed;
+      if (indexed) return occurrenceWithAuthoredSite(indexed, site, sourceSpan);
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const loweredTarget = lowered ? geometryInputTargetSourceForAlias(lowered) : null;
       if (loweredTarget?.kind === "collectionIndex") return { ...loweredTarget, currentPath };
-      if (loweredTarget?.kind === "forGroupOccurrenceSource") return { ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath };
+      if (loweredTarget?.kind === "forGroupOccurrenceSource") return occurrenceWithAuthoredSite({ ...loweredTarget, currentPath: loweredTarget.currentPath ?? currentPath }, site, sourceSpan);
       if (lowered?.kind === "point") return lowered.anchor;
       if (lowered?.kind === "value" && lowered.geometryType === "point") {
         return { mode: "geometryValue", occurrence: lowered.occurrence, ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}) };
@@ -1303,7 +1338,7 @@ export const resolverForBody = ({
       return fallback.resolveAnchor(token, index, line, diagnostics, numeric, currentElement, sourceSpan, endpoint);
     },
     resolveEndpoint: (token, index, line, diagnostics, currentElement, sourceSpan) => {
-      const site = siteFor(token, "lineEndpointReference");
+      const site = siteFor(token, ["lineEndpointReference"], sourceSpan);
       const lowered = site && lowerReference(site.reference, currentPath, statement, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       if (lowered?.kind === "point" && lowered.anchor.mode === "derived") {
         return { lineId: lowered.anchor.elementId, endpointKey: lowered.anchor.pointKey === "end" ? "end" : "start" };
