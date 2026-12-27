@@ -2493,8 +2493,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       completePendingCanvasSourceCommit();
     };
 
-    const runCanvasDuplicateAsSnapshot = (
-      message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
+    const prepareCanvasDuplicateAsSnapshot = (
+      message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>,
+      onPlanSent: () => void
     ) => {
       if (message.commandId !== "duplicateAsSnapshot") return;
       snapshotSaveAuthorityRef.current=null;
@@ -2667,6 +2668,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             evaluationRequestRevision: invocation.evaluationRequestRevision,
             ...(graphAuthority ? { graphAuthority } : {}), sourceText
           });
+          onPlanSent();
         },
         duplicateSnapshotGraphBacked: graphBacked,
         duplicateSnapshotCompiledDocument: graphBacked ? graphCompiled : undefined,
@@ -2685,7 +2687,25 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
         canvasHistory: requestCanvasHistory
       });
+    };
 
+    const runCanvasDuplicateAsSnapshot = (
+      message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
+    ) => {
+      if (message.commandId !== "duplicateAsSnapshot") return;
+      let planSent = false;
+      const previousError = useCadUiStore.getState().commandErrorEvent;
+      try {
+        prepareCanvasDuplicateAsSnapshot(message, () => { planSent = true; });
+      } finally {
+        if (!planSent && Number.isSafeInteger(message.snapshotSaveRequestId)) {
+          const event = useCadUiStore.getState().commandErrorEvent;
+          const explanation = event !== previousError ? event?.message : undefined;
+          if (explanation) useCadUiStore.getState().setCommandErrorMessage(explanation,{alreadyReportedByHost:true});
+          api.postMessage({type:"canvasSnapshotSaveRejected",requestId:message.snapshotSaveRequestId,
+            incarnationId:surfaceFeedbackIncarnationId, ...(explanation ? {explanation} : {})});
+        }
+      }
     };
 
     const runCanvasFreePointAtPointer = (
@@ -3257,7 +3277,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "canvasGridConfiguration") {
         setCanvasGridSettings(normalizeCanvasGridSettings(message.settings));
       } else if (message.type === "canvasCommand") {
-        if (!canvasModalCanvasCommandAllowed(message.commandId, canvasModalMode())) return;
+        if (!canvasModalCanvasCommandAllowed(message.commandId, canvasModalMode())) {
+          if (message.commandId === "duplicateAsSnapshot" && Number.isSafeInteger(message.snapshotSaveRequestId))
+            api.postMessage({type:"canvasSnapshotSaveRejected", requestId:message.snapshotSaveRequestId,
+              incarnationId:surfaceFeedbackIncarnationId});
+          return;
+        }
         if (message.commandId === "duplicateAsSnapshot") {
           runCanvasDuplicateAsSnapshot(message);
           return;

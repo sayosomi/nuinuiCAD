@@ -5661,9 +5661,13 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const operationFailures = () => api.postMessage.mock.calls
       .map(([message]) => message)
       .filter((message) => message?.type === "surfaceOperationFailure");
-    expect(operationFailures()).toEqual([
-      expect.objectContaining({ type: "surfaceOperationFailure", message: reason })
+    const snapshotRefusals = () => api.postMessage.mock.calls
+      .map(([message])=>message).filter(message=>message?.type==="canvasSnapshotSaveRejected");
+    expect(snapshotRefusals()).toEqual([
+      expect.objectContaining({type:"canvasSnapshotSaveRejected",requestId:1,
+        incarnationId:snapshotSelection.incarnationId,explanation:reason})
     ]);
+    expect(operationFailures()).toHaveLength(0);
     expect(useCadUiStore.getState().commandErrorMessage).toBe(reason);
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceBefore);
     expect(useCadDocumentStore.getState().past).toEqual(pastBefore);
@@ -5680,10 +5684,12 @@ describe("VSCodeApp Canvas history coordinator", () => {
       .filter((message) => message?.type === "canvasSnapshotSavePlan")).toHaveLength(0);
 
     await act(async () => { view.rerender(<VSCodeAppForTest api={api} />); });
-    expect(operationFailures()).toHaveLength(1);
+    expect(snapshotRefusals()).toHaveLength(1);
+    expect(operationFailures()).toHaveLength(0);
     act(() => useCadUiStore.getState().setCommandErrorMessage(reason));
-    expect(operationFailures()).toHaveLength(2);
-    expect(operationFailures()[1]).toMatchObject({ message: reason });
+    expect(snapshotRefusals()).toHaveLength(1);
+    expect(operationFailures()).toHaveLength(1);
+    expect(operationFailures()[0]).toMatchObject({ message: reason });
   });
 
   it.each(["LF at EOF", "CRLF at root boundary", "CRLF mid-declaration"] as const)(
