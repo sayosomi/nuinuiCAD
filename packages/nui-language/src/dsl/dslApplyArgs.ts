@@ -510,7 +510,10 @@ export const applyArgs = (
     // such as `line:start` endpoint spellings.
     if (isScalarNamedCallCandidateSource(source)) return false;
     const span = { start: 0, end: source.length };
-    const parsed = parseScalarExpression(source, span, { rolePostfix: stagedRoleCandidate });
+    // Candidate admission and syntax mode are different. A calculation
+    // inside a public Record selector may have no # property marker.
+    // Parse every admitted expression with the document's authored roles.
+    const parsed = parseScalarExpression(source, span, { rolePostfix: resolvers.stagedRootScalarReferenceRoles });
     if (!parsed.ast) {
       const issue = parsed.diagnostics[0];
       // An unfinished arithmetic field stays in the model so both
@@ -529,8 +532,8 @@ export const applyArgs = (
       return true;
     }
     if (containsScalarNamedCall(parsed.ast) || collectScalarExpressionReferences(parsed.ast).length > 0) return false;
-    const { tokens } = tokenizeScalarExpression(source, span);
-    if (tokens.some((token) => token.kind === "geometryProperty" || token.kind === "postfixProperty")) return false;
+    const { tokens } = tokenizeScalarExpression(source, span, {rolePostfix:resolvers.stagedRootScalarReferenceRoles});
+    if (tokens.some((token) => token.kind === "geometryProperty" || token.kind === "postfixProperty" || token.kind === "rolePostfixProperty")) return false;
     const checked = typecheckScalarExpression(parsed.ast, {
       expectedType: { kind: "number" },
       references: []
