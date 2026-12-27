@@ -993,13 +993,15 @@ right-hand sides, boolean conditions, scalar property values, text-template
 holes, and scalar module arguments/body expressions. Geometry-argument builtins
 (`distance`, `angle`, `pathDistance`, `tangentAngle`, `lineDistance`, and `lineAngle`) can be called directly
 only where the existing geometry-reference resolution path is available:
-typed declaration initializers, `next` right-hand sides, module scalar
-expressions, and numeric arguments of point, line, path, curve, and arc
-construction calls (including coordinate components and Bezier intermediate
-handle values). Calls may be composed with numeric arithmetic. Construction
-operands use the same typed geometry references, endpoint/prefix identities,
-and dependency graph as typed declarations; unrelated source positions do
-not impose evaluation order. The same catalog and signatures are used by
+typed declaration initializers, `next` right-hand sides, boolean conditions
+in root, Example, and Module bodies, module scalar expressions, and numeric
+arguments of point, line, path, curve, and arc construction calls (including
+coordinate components and Bezier intermediate handle values). Calls may be
+composed with numeric arithmetic. Condition and construction operands use
+the same typed geometry references, endpoint/prefix identities, and
+dependency graph as typed declarations; unrelated source positions do not
+impose evaluation order. Conditions preserve the existing short-circuit and
+inactive-branch evaluation rules. The same catalog and signatures are used by
 source completion.
 
 To use a geometry measurement result in a scalar property, text/image
