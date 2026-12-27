@@ -1240,7 +1240,11 @@ impl ConditionalDependencyGraph {
         let exact_read = |edge: &ConditionalDependencyEdge| {
             matches!(edge.kind.as_str(), "geometry" | "geometry-property")
                 && matches!(edge.from.kind.as_str(), "element" | "binding")
-                && (edge.requiredness.as_deref() == Some("required")
+                && ((edge.requiredness.as_deref() == Some("required")
+                    && edge
+                        .activation
+                        .as_ref()
+                        .map_or(true, |activation| activation.guards.is_empty()))
                     || (edge.requiredness.as_deref() == Some("conditional")
                         && edge
                             .activation
@@ -1278,6 +1282,12 @@ impl ConditionalDependencyGraph {
             let Some(group_id) = template_groups.get(template_id) else {
                 continue;
             };
+            if edge.to.stage_path.is_empty()
+                || edge.to.id != super::transformation_stage_key(template_id, &edge.to.stage_path)
+            {
+                continue;
+            }
+
             let consumer = endpoint_key(&edge.from);
             let Some(prerequisites) = group_edges.get(&(consumer.clone(), group_id.as_str()))
             else {

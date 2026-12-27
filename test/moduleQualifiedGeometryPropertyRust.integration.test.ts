@@ -181,7 +181,9 @@ describe("#2594 root read of an imported Module generated geometry export", () =
 
   it.each([
     ["minimal", [50], 2], ["unrelated root loop", [50], 3], ["distinct callers", [50, 30], 4],
-    ["future", [null], 2], ["absent", [null], 2], ["failed", [null], 2], ["empty iteration", [null], 0],
+    // #3261: the independent Module is scheduled and completed before its
+    // reader despite the authored declaration order. Absent/failed remain errors.
+    ["future", [50], 2], ["absent", [null], 2], ["failed", [null], 2], ["empty iteration", [null], 0],
     ["same file", [50], 2], ["unqualified root", [50], 2]
   ] as const)("checks ordinary TS and Rust values: %s", async (scenario, values, generatedRows) => {
     const header = "nui 1";

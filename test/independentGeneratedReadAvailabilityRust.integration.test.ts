@@ -7,9 +7,10 @@ import {buildRustEvaluationInput} from "../src/geometry/rustEvaluationInput";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
 import {createRustStdioParityClient} from "./evaluationParitySupport";
 
-const fixture=async(scope:string,invalid=false)=>{
+const fixture=async(scope:string,invalid=false,failed=false)=>{
   const mod=["export module M(N:number,I:number){","for i in range(min:0,max:2,step:1){",
-    "point P=coordinate(x:N+10+i*10,y:0)","line L=segment(start:(N+i*10,0),end:(N+i*10,10+i*5))","}",
+    "point P=coordinate(x:N+10+i*10,y:0)",
+    failed?"line L=segment(start:(N+i*10,0),end:(N+i*10,if (N > 0) { 10/(i-i) } else { 10+i*5 }))":"line L=segment(start:(N+i*10,0),end:(N+i*10,10+i*5))","}",
     "export {Dynamic:P[I],Path:L[I],Fixed:P[1]}","}"];
   const saved=scope.includes("saved"),nested=scope.includes("nested"),constant=scope.includes("const");
   const callee=saved?"Lib::M":"M",instance=constant?"const instance":"instance";
@@ -65,7 +66,7 @@ describe("#3261 independent generated producer availability",()=>{
       expect(output.computedGeometry.find(row=>row.name==="ReadDist")).toMatchObject({kind:"point",x:100});
     }
   });
-  it.each(["missing-stage","missing-loop","wrong-owner","missing-binding-census"] as const)("native rejects missing independent producer proof: %s",async mode=>{
+  it.each(["missing-stage","missing-loop","wrong-owner","missing-binding-census","wrong-stage-id","required-unselected"] as const)("native rejects missing independent producer proof: %s",async mode=>{
     const {wire}=await fixture("local-root");
     const candidate=structuredClone(wire),graph=candidate.scalarExpressionPayload?.conditionalDependencyGraph;
     if(!graph||!candidate.moduleMaterialization?.generatedReadBindingOwnership)throw Error("Missing graph authority");
@@ -77,6 +78,12 @@ describe("#3261 independent generated producer availability",()=>{
         (mode==="missing-loop"||edge.to.name.endsWith("P.final")));
       expect(removed.length).toBeGreaterThan(0);
       candidate.scalarExpressionPayload={...candidate.scalarExpressionPayload!,conditionalDependencyGraph:{...graph,edges:rawEdges.filter(edge=>!removed.includes(edge))}};
+    }else if(mode==="wrong-stage-id"||mode==="required-unselected"){
+      const stage=rawEdges.find(edge=>edge.from.kind==="element"&&edge.from.id===reader&&edge.to.kind==="geometry-stage"&&edge.to.name.endsWith("P.final"));
+      if(!stage||stage.to.kind!=="geometry-stage")throw Error("Missing exact stage");
+      const forged=mode==="wrong-stage-id"?{...stage,to:{...stage.to,id:"bogus"}}:
+        {...stage,activation:{guards:[{controllerId:"foreign",branch:"then",staticSelection:"unselected" as const}]}};
+      candidate.scalarExpressionPayload={...candidate.scalarExpressionPayload!,conditionalDependencyGraph:{...graph,edges:rawEdges.map(edge=>edge===stage?forged:edge)}};
     }else if(mode==="missing-binding-census"){
       candidate.moduleMaterialization.generatedReadBindingOwnership.rootBindingIds=[];
     }else{
@@ -128,6 +135,15 @@ describe("#3261 independent generated producer availability",()=>{
     for(const output of [evaluateElementsReferencePayload(elements,options),await rust.evaluateInput(buildRustEvaluationInput(elements,options))]){
       expect(output.errors.length).toBeGreaterThan(0);
       expect(output.computedGeometry.some(row=>row.name.endsWith("ReadFuture"))).toBe(false);
+    }
+  });
+
+  it.each(["local-root","saved-root","local-nested","local-root-const","local-nested-const"])("does not admit a failed producer instance with an earlier successful generated point: %s",async scope=>{
+    const {elements,options,wire}=await fixture(scope,false,true);
+    for(const output of [evaluateElementsReferencePayload(elements,options),await rust.evaluateInput(wire)]){
+      expect(output.errors.length).toBeGreaterThan(0);
+      expect(output.computedGeometry.find(row=>row.name.endsWith("ReadPoint"))).toBeUndefined();
+      expect(output.computedGeometry.find(row=>row.name.endsWith("ReadBuiltin"))).toBeUndefined();
     }
   });
 
