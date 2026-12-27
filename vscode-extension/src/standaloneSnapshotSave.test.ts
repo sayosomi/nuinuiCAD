@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveStandaloneSnapshot } from "./standaloneSnapshotSave";
+import { mayAliasStandaloneSnapshotPath, saveStandaloneSnapshot } from "./standaloneSnapshotSave";
 
 describe("new-file Snapshot save transaction (#3221)", () => {
   let folder: string;
@@ -24,6 +24,19 @@ describe("new-file Snapshot save transaction (#3221)", () => {
     openSource: vi.fn(async (_path:string) => {})
   });
 
+  const unicodeAliases=[["Σ","ς"],["ß","SS"],["ﬀ","ff"],["ſ","s"],["é","e\u0301"]] as const;
+  it.each(unicodeAliases)("recognizes potential Unicode unsaved pathname aliases on macOS: %s / %s",(a,b)=>{
+    expect(mayAliasStandaloneSnapshotPath(join(folder,a+".nui"),join(folder,b+".nui"),"darwin")).toBe(true);
+    expect(mayAliasStandaloneSnapshotPath(join(folder,a+".nui"),join(folder,b+"_2.nui"),"darwin")).toBe(false);
+  });
+  it.skipIf(process.platform!=="darwin").each(unicodeAliases)("never creates a new file aliasing an unsaved open macOS editor: %s / %s",async(a,b)=>{
+    const r=request(),open=join(folder,a+".nui"),candidate=join(folder,b+".nui");
+    r.openPaths.mockReturnValue([original,open]);
+    r.chooseDestination.mockResolvedValue({scheme:"file",fsPath:candidate});
+    expect(await saveStandaloneSnapshot(r)).toEqual({status:"destination-unavailable"});
+    expect(existsSync(candidate)).toBe(false);expect(existsSync(open)).toBe(false);
+    expect(r.openSource).not.toHaveBeenCalled();expect(readFileSync(original,"utf8")).toBe("original");
+  });
   it("suggests a free numbered path including unsaved open editors and opens only the new Source", async () => {
     const r = request();
     const first = join(folder,"face_snapshot.nui");
