@@ -53,6 +53,35 @@ The list separates equivalent spellings in the current Source context from a
 whole line or path offered as a different target when the selected reference
 is an endpoint.
 
+### Create coordinate points from Canvas
+
+Open Canvas and run **nuinuiCAD: Create Coordinate Points** (the Command
+Palette, Canvas blank-area context menu, or the assigned shortcut). If the
+Source editor for that exact document is visible, the first point is inserted
+at its current caret. Otherwise, points are appended to the current document,
+including its unsaved changes, without opening or focusing Source.
+
+Additional clicks insert points immediately after the previous point, in
+click order. Each successful click is a single native edit. If the Source
+version or its visible placement changes incompatibly, creation stops
+explicitly rather than inserting at another location.
+
+### Save a Canvas snapshot as a new pattern
+
+Select the editable geometry in Canvas and run **nuinuiCAD: Save Snapshot to
+New File** from the Command Palette or the Canvas right-click menu. The current
+evaluated coordinates are saved as independent, named primitives in a new
+`.nui` file. The suggested name for `face.nui` is `face_snapshot.nui`;
+existing or already-open names are skipped with `_2`, `_3`, and so on.
+Choose any unused local filename. The original file is never changed, and the
+new Source opens without opening its Canvas automatically.
+
+Names are kept where unique; duplicated names use their namespace and Module
+instance path, such as `Left_Sleeve_A`. Geometry retains its world coordinates
+but not its original dependency relationships or styles. Open the new Canvas
+when needed, convert points to Offset constructions and pick the line endpoints
+to reconnect only the relationships you want.
+
 ## Installation
 
 nuinuiCAD is not yet distributed for general use. Development currently targets the VS Code extension host.

@@ -544,7 +544,12 @@ it("#2714 stage1 cannot cross a later execution or unrelated namespace closing b
  ]);
  expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["Dest"]);
  const lift=await contiguousNamespaceFixture(["  namespace Outer {","    namespace Inner {","      namespace Moved {","        point P=offset(from:Base,dx:2,dy:0)","      }","      point Later=coordinate(x:X,y:3)","    }","  }"]);
- expect(queryMoveElementDestinations(lift.compiled,lift.target)).toEqual([]);
+ const alternatives=queryMoveElementDestinations(lift.compiled,lift.target);
+ expect(alternatives.map(row=>row.path.join("::"))).toEqual(["","Outer"]);
+ for(const destination of alternatives){
+  const plan=planMoveElementReferenceProof(lift.source,lift.compiled,lift.target,destination.id)!;
+  expect(plan.candidateSource.normalizedSource.indexOf("namespace Moved")).toBeLessThan(plan.candidateSource.normalizedSource.indexOf("point Later"));
+ }
 });
 it("#2714 stage1 new trivia-separated sibling is offered only with complete collision-free proof",async()=>{
  const {compiled,target}=await contiguousNamespaceFixture([
@@ -573,7 +578,7 @@ it("#2714 stage2 enumerates only exact whole-statement boundaries in static dest
  expect(namespaceMoveInsertionBoundaries(compiled,target,byName("After"))).toEqual([at("point A="),at("point B="),at("point B=")+1]);
  expect(namespaceMoveInsertionBoundaries(compiled,target,byName("Moved"))).toEqual([]);
  expect(namespaceMoveInsertionBoundaries(compiled,target,null)).toEqual([]);
- expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["Dest"]);
+ expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["Dest","After"]);
 });
 it("#2714 stage2 control boundaries remain outside dynamic bodies and reject forged destination ownership",async()=>{
  const {source,compiled,target}=await contiguousNamespaceFixture([
@@ -609,9 +614,9 @@ it("#2714 stage3 following sibling start can prove identical executable order, u
  expect(prepareNamespaceMoveAtBoundary(source,compiled,target,dest,boundaries[1]!,reason=>reasons.push(reason))).toBeNull();
  expect(prepareNamespaceMoveAtBoundary(source,compiled,target,dest,boundaries[2]!)).toBeNull();
  expect(reasons.length).toBe(1);
- // Stage 3 proves the explicit position; activation of new command
- // destinations is deferred to its registered native coverage in stage 4.
- expect(queryMoveElementDestinations(compiled,target)).toEqual([]);
+ // Stage 4 admits precisely the sibling start verified by the shared plan.
+ expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["After"]);
+ expect(planMoveElementReferenceProof(source,compiled,target,dest)?.candidateSource.normalizedSource).toBe(plan!.candidateSource.normalizedSource);
 });
 it("#2714 stage2 mutually forged local child ranges cannot split a multiline actual declaration",async()=>{
  const {compiled,target}=await contiguousNamespaceFixture([
@@ -624,6 +629,23 @@ it("#2714 stage2 mutually forged local child ranges cannot split a multiline act
  const falseEnd=child.line+1;
  const forged={...compiled,statements:compiled.statements.map((row,i)=>i===index?{...row,endLine:falseEnd,documentRange:{...row.documentRange,endLine:falseEnd}}:row),statementMap:{...map,statements:map.statements.map((row,i)=>i===index?{...row,endLine:falseEnd}:row)}};
  expect(namespaceMoveInsertionBoundaries(forged,target,dest)).toEqual([]);
+});
+it.each(["forward","backward"] as const)("#2714 stage5 nonadjacent branch %s is admitted only at unchanged execution cut",async(direction)=>{
+ const moved=["    namespace Moved {","      // owned comment","      point P=offset(from:Base,dx:2,dy:0)","    }"];
+ const lines=direction==="forward"?["  namespace Left {","    point Before=coordinate(x:X,y:1)",...moved,"  } // left","  namespace Gap {","  } // gap","  namespace Right {","    namespace Deep {","      point After=coordinate(x:X,y:2)","    }","  }"]:
+ ["  namespace Left {","    namespace Deep {","      point Before=coordinate(x:X,y:1)","    }","  } // left","  namespace Gap {","  } // gap","  namespace Right {",...moved,"    point After=coordinate(x:X,y:2)","  }"];
+ const {source,compiled,target}=await contiguousNamespaceFixture([...lines,`  point Read=offset(from:${direction==="forward"?"Left":"Right"}::Moved::P,dx:1,dy:0)`]);
+ const path=direction==="forward"?"Right::Deep":"Left::Deep";
+ const destination=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")===path);expect(destination).toBeDefined();
+ const plan=planMoveElementReferenceProof(source,compiled,target,destination!.id)!;expect(plan).not.toBeNull();
+ expect(plan.candidateSource.normalizedSource).toContain(`from:${path}::Moved::P`);
+ expect(plan.candidateSource.normalizedSource.indexOf("point Before")).toBeLessThan(plan.candidateSource.normalizedSource.indexOf("namespace Moved"));
+ expect(plan.candidateSource.normalizedSource.indexOf("namespace Moved")).toBeLessThan(plan.candidateSource.normalizedSource.indexOf("point After"));
+ for(const token of ["// left","// gap","// owned comment"])expect(plan.candidateSource.normalizedSource).toContain(token);
+ expect(planMoveElementReferenceProof(source,compiled,target,destination!.id)?.candidateSource.normalizedSource).toBe(plan.candidateSource.normalizedSource);
+ expect(planMoveElementReferenceProof({...source,sourceRevision:source.sourceRevision+1},compiled,target,destination!.id)).toBeNull();
+ const execution=(document:typeof compiled)=>document.moduleMaterialization!.executionStatements.map(row=>[row.runtimeElementId,row.sourceStatementId,row.parentGroupId,row.sourceBlockChild,document.moduleMaterialization!.sourceExecutionPositionByRuntimeElementId.get(row.runtimeElementId)]);
+ expect(execution(plan.candidate)).toEqual(execution(compiled));
 });
 
 
@@ -638,4 +660,19 @@ it("#2714 stage2 excludes projected declaration boundaries inside one direct aut
   expect(boundaries).toContain(at("export {"));
   expect(boundaries).toContain(at("point Later"));
   expect(boundaries.filter(line=>line>at("export {")&&line<at("point Later"))).toEqual([]);
+});
+
+it.each(["layer","style"] as const)("#2714 stage4 returns the actual rejected namespace and proof reason for %s",async kind=>{
+ const {source,compiled,target}=await contiguousNamespaceFixture([
+  ...(kind==="layer"?["  layer Mark"]:["  style Mark {","    width:2px,","  }"]),
+  "  group DestSet=Dest::*",`  apply DestSet(${kind}:Mark)`,
+  "  namespace Moved {","    point P=offset(from:Base,dx:2,dy:0)","  }",
+  "  namespace Dest {","    point Tail=coordinate(x:3,y:0)","  }"
+ ]);
+ const id=compiled.sourceLexicalNamespace!.allDeclarations.find(d=>d.kind==="namespace"&&d.name==="Dest")!.statementId;
+ const direct:string[]=[],reported:unknown[]=[];
+ expect(planMoveElementReferenceProof(source,compiled,target,id,reason=>direct.push(reason))).toBeNull();
+ expect(direct).toEqual([kind==="layer"?"dependent-operation":"drawing-gate"]);
+ expect(queryMoveElementDestinations(compiled,target,(destination,reason)=>reported.push({destination,reason}))).toEqual([]);
+ expect(reported).toEqual([{destination:{id,path:["Dest"]},reason:direct[0]}]);
 });
