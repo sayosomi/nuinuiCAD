@@ -40,7 +40,7 @@ describe("#1623 exact-base authority reproduction", () => {
 describe("#1623 bounded graph Pick matrix", () => {
   for (const relation of ["A", "B", "C", "D", "E", "F"] as const) {
     for (const empty of relation === "B" || relation === "C" || relation === "E" ? [false, true] : [false]) {
-      it(`${relation} ${empty ? "empty dependency" : "marker"}: target and Browse survive serialization`, async () => {
+      it(`${relation} ${empty ? "empty dependency" : "marker"}: target survives serialization; legacy Browse refused`, async () => {
         const f = await importedPickFixture(relation, empty);
         const runtime = projectVscodeMultiDocumentCanvasRuntime({ ...f, graphRevision: 41 });
         if (relation === "C" || relation === "F") expect(runtime).not.toBeNull();
@@ -50,6 +50,7 @@ describe("#1623 bounded graph Pick matrix", () => {
           const request = { ...f.request, mode, ...(mode === "browse" ? { targetProof: null, normalizedSourceOffset: f.source.normalizedSource.length } : {}) };
           for (let roundTrip = 0; roundTrip < 2; roundTrip++) {
             const snapshot = projectReferencePickGraphSnapshot({ request, semantic, evaluation: f.evaluation });
+            if (mode === "browse") { expect(snapshot).toBeNull(); continue; }
             expect(snapshot).not.toBeNull();
             const wire = JSON.parse(JSON.stringify(snapshot));
             expect(wire.result.status).toBe("started");
@@ -160,8 +161,7 @@ describe("#1623 bounded graph Pick matrix", () => {
       documentUri: sourceUri, documentVersion: 7, normalizedSourceOffset: source.length,
       mode: "browse" as const, targetProof: null };
     const browse = projectReferencePickGraphSnapshot({ request: browseRequest, semantic, evaluation });
-    expect(browse?.result.status).toBe("started");
-    expect((browse?.result.browseReferences ?? []).map(reference => reference.base)).toEqual(expect.arrayContaining(["side", "center"]));
+    expect(browse).toBeNull();
   });
 
   it("rejects wrong URI, version, target proof and Source revision", async () => {

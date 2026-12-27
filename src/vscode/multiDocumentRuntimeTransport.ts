@@ -594,12 +594,14 @@ const projectCanvasRuntime = ({
   graph,
   compiled,
   graphRevision,
-  unassignedDraft = false
+  unassignedDraft = false,
+  privatePickRecovery
 }: {
   graph: MultiDocumentImportGraph<unknown>;
   compiled: CompiledDslDocument;
   graphRevision: number;
   unassignedDraft?: boolean;
+  privatePickRecovery?: true;
 }): VscodeMultiDocumentCanvasRuntimeSnapshot | null => {
   if (!graph.valid || graph.rootSource.kind !== "root-current") return null;
   const isolatedFailure = hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics);
@@ -639,7 +641,7 @@ const projectCanvasRuntime = ({
   });
   const requiresModuleRuntime = hasCrossDocumentMaterialization || hasImportedInstance;
   const requiresRootOnlyRuntime = hasImportedNominalRecordDependency(graph, compiled);
-  if (!requiresModuleRuntime && (!requiresRootOnlyRuntime || evaluationOnly) && !unassignedDraft) return null;
+  if (!requiresModuleRuntime && (!requiresRootOnlyRuntime || evaluationOnly) && !unassignedDraft && !privatePickRecovery) return null;
 
   const provenMissingSegmentEndpoints = requiresModuleRuntime
     ? provenMissingSegmentEndpointsFor(document, graph)

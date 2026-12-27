@@ -9,7 +9,7 @@ import { candidateReferenceForSeed, retainedReferenceForSeed } from "./reference
 import { hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
-import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
+import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources, type TemporaryExtractGraphEvidence } from "./referencePickExtractProjectionProof";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   isUnassignedScalarGeometryName,
@@ -18,7 +18,7 @@ import {
   queryDslReferencePickTarget,
   completedStagePointSlotForTarget, pureConstructionDraftSourceAt, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, generatedDraftReferenceSourceAt, ordinaryConstructionDraftSource, occupiedConstructionPickSource, structuredAuthoredPickScope, numericVacancyDraftSourceAt, staticModuleOccurrencesFor, completedModuleScalarArgumentPickSource,
   wholeMeasurementCheckedSourceAtTarget,
-  wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
+  wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
   type DslReferencePickTarget,
   type SourceSnapshot
@@ -27,7 +27,6 @@ import {
   referencePickCandidates,
   referencePickSourceIdentityAtTarget,
   referencePickNumericSubgeometryKey,
-  referencePickCandidateOptionKey,
   type ReferencePickCandidate,
   type ReferencePickCandidateOption
 } from "../model/referencePickCandidates";
@@ -221,8 +220,11 @@ export type VscodeReferencePickCanvasSnapshot = {
   source: SourceSnapshot;
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
+  /** Retired projection flag: recognized only to reject pre-transition snapshots. */
   browseOnly?: true;
   temporaryExtract?: true;
+  /** Host-only graph proof for a private recovery candidate. */
+  temporaryExtractGraphEvidence?: TemporaryExtractGraphEvidence;
   terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
 };
 
@@ -519,32 +521,6 @@ const temporaryExtractCandidateFilter = (compiled: CompiledDslDocument, target: 
     !compiled.moduleMaterialization?.originByRuntimeElementId.has(candidate.elementId));
 };
 
-const mergeBrowseCandidates = (trusted: readonly ReferencePickCandidate[], browse: readonly ReferencePickCandidate[], current: boolean): ReferencePickCandidate[] => {
-  const keys = new Set(trusted.flatMap(c => c.options.map(referencePickCandidateOptionKey)));
-  const result: ReferencePickCandidate[] = trusted.map(c => ({ ...c, options: c.options.map(o => ({ ...o, authority: { status: "confirmed" as const, reason: "Current Source operand compatibility proven" } })) }));
-  for (const c of browse) {
-    const options = c.options.filter(o => !keys.has(referencePickCandidateOptionKey(o))).map(o => ({ ...o, authority: {
-      status: current ? "incompatible" as const : "unverified" as const,
-      reason: current ? "Not compatible with the current Source operand; explicit insertion is available" : "Pinned Canvas reference; compatibility with current Source is unverified"
-    } }));
-    if (!options.length) continue;
-    const existing = result.findIndex(item => item.elementId === c.elementId);
-    if (existing < 0) result.push({ ...c, options });
-    else result[existing] = { ...result[existing]!, options: [...result[existing]!.options, ...options] };
-  }
-  return result;
-};
-
-const startBrowseSession = (request: VscodeReferencePickStartRequest, canvas: VscodeReferencePickCanvasSnapshot, source: SourceSnapshot, currentCompiled: CompiledDslDocument, allow: (candidate: ReferencePickCandidate) => boolean = () => true): { session: VscodeReferencePickCanvasSession | null; result: VscodeReferencePickResult } => {
-  if (!coherentCanvasSnapshot(canvas)) return { session: null, result: { type: "referencePickResult", requestId: request.requestId, documentUri: request.documentUri, documentVersion: request.documentVersion, targetProof: request.targetProof, status: "rejected" } };
-  const matchesCurrentSource = canvas.source.normalizedSource === source.normalizedSource && sameSavedCandidateSources(currentCompiled, canvas.compiled);
-  const stagedAuthoredMembers = canvas.compiled.stagedRootScalarReferenceRoles;
-  const candidates = referencePickCandidates({ compiled: canvas.compiled, evaluation: canvas.evaluation, target: null, stagedAuthoredMembers }).filter(allow).map(c => ({ ...c, options: c.options.map(o => ({ ...o, authority: { status: "unverified" as const, reason: matchesCurrentSource ? "Browse has no proven destination operand" : canvas.browseOnly ? "Independently compiled unchanged Source prefix; current destination compatibility is unverified" : "Pinned Canvas differs from current Source" } })) }));
-  const snapshot = { sourceRevision: canvas.source.sourceRevision, matchesCurrentSource, origin: canvas.temporaryExtract ? "temporary-extract" as const : canvas.browseOnly ? "independent-prefix" as const : canvas.compiled === currentCompiled ? "current" as const : "pinned" as const };
-  const session: VscodeReferencePickCanvasSession = { request, target: null, mode: "browse", snapshot, stagedAuthoredMembers, candidates, draft: startReferencePickSession({ expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" }) };
-  return { session, result: { ...resultBase(session), status: "started", sessionMode: "browse", candidateReferences: [], browseReferences: referencePickCandidateReferences(candidates), browseNumericCandidates: uniqueNumericCandidates(candidates), snapshot } };
-};
-
 export const referencePickSelectedText = (session: VscodeReferencePickCanvasSessionLike): string | null => {
   if (!referencePickDraftProjectionIsCurrent(session.draft)) return null;
   const numeric = session.draft.numericProperty?.draft;
@@ -632,31 +608,21 @@ export const startVscodeReferencePickCanvasSession = ({
       compiled
     }
   });
-  if (request.mode !== "browse" && (!target || !request.targetProof || !referencePickTargetMatchesProof(source.normalizedSource, target, request.targetProof))) {
+  if (request.mode === "browse" || browseOnly || candidateSnapshot?.browseOnly) return { session: null, result: rejected("rejected") };
+  if (!target || !request.targetProof || !referencePickTargetMatchesProof(source.normalizedSource, target, request.targetProof)) {
     return { session: null, result: rejected("stale") };
   }
 
-  if (request.mode !== "browse" && target && hasInvalidClosedExamplePickArgument(compiled, target)) {
+  if (hasInvalidClosedExamplePickArgument(compiled, target)) {
     return { session: null, result: rejected("rejected") };
   }
-  if (request.mode === "browse" || browseOnly) {
-    const canvas = candidateSnapshot ?? { source, compiled, evaluation };
-    if (canvas.temporaryExtract) {
-      if (!target || !request.targetProof || !referencePickTargetMatchesProof(source.normalizedSource, target, request.targetProof)) return { session: null, result: rejected("stale") };
-      const proof = proveTemporarilyCompletedExtract({ target, currentCompiled: compiled, canvasSnapshot: canvas });
-      if (!proof || !canvas.compiled.typedDependencyGraph) return { session: null, result: rejected("rejected") };
-      return startBrowseSession(request, canvas, source, compiled, temporaryExtractCandidateFilter(canvas.compiled, proof));
-    }
-    return startBrowseSession(request, canvas, source, compiled);
-  }
-  if (!target || !request.targetProof) return { session: null, result: rejected("stale") };
-
   const authoringDraft = candidateSnapshot &&
     candidateSnapshot.compiled === referencePickDraftExecutionFor(compiled, target) &&
     candidateSnapshot.source.normalizedSource === source.normalizedSource &&
     candidateSnapshot.source.sourceRevision === source.sourceRevision;
-  const temporaryTarget = candidateSnapshot && sameSavedCandidateSources(compiled, candidateSnapshot.compiled)
-    ? proveTemporarilyCompletedExtract({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot }) : null;
+  const temporaryTarget = candidateSnapshot && (candidateSnapshot.temporaryExtractGraphEvidence || sameSavedCandidateSources(compiled, candidateSnapshot.compiled))
+    ? proveTemporarilyCompletedExtract({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot, graphEvidence: candidateSnapshot.temporaryExtractGraphEvidence }) : null;
+  if ((candidateSnapshot?.temporaryExtractGraphEvidence || candidateSnapshot?.temporaryExtract) && !temporaryTarget) return { session: null, result: rejected("rejected") };
   const candidateTarget = candidateSnapshot && !authoringDraft
     ? temporaryTarget ?? reanchorReferencePickTargetToCanvasSnapshot({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot }) ??
       reanchorInsertedReferencePickTargetToCanvasSnapshot({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot })
@@ -1070,10 +1036,6 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = stageSlot || moduleStage || parameterTuple || parameterMeasurementDraftSourceAtTarget(compiled,target) || exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId ||
-    temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates :
-    referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
-  const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);
   const session: VscodeReferencePickCanvasSession = {
     request,
     target,
@@ -1081,7 +1043,6 @@ export const startVscodeReferencePickCanvasSession = ({
     stagedAuthoredMembers: authoredRoles,
     snapshot,
     candidates,
-    browseCandidates: presentedCandidates,
     ...(retainedImmutableReferences.length?{retainedImmutableReferences}:{}),
     ...(orderedOccurrences?{orderedOccurrences:orderedConstructionReferenceSelectionCount(candidateCompiled,candidateTarget)}:{}),
     draft: seededDraft
@@ -1093,8 +1054,6 @@ export const startVscodeReferencePickCanvasSession = ({
     candidateReferences: referencePickCandidateReferences(candidates),
     ...(session.orderedOccurrences?{orderedOccurrences:session.orderedOccurrences}:{}),
     ...(retainedImmutableReferences.length?{retainedImmutableReferences}:{}),
-    browseReferences: referencePickCandidateReferences(presentedCandidates),
-    browseNumericCandidates: uniqueNumericCandidates(presentedCandidates),
     snapshot,
     ...(candidateTarget.role === "numericPropertyBase" ? { numericCandidates } : {})
   };
@@ -1222,6 +1181,7 @@ export const referencePickCanvasResultMatchesSession = (
   session: VscodeReferencePickCanvasSession,
   result: VscodeReferencePickResult
 ): boolean => {
+  if (!session.target || !session.request.targetProof || session.mode === "browse" || session.request.mode === "browse") return false;
   if (
     result.requestId !== session.request.requestId ||
     result.documentUri !== session.request.documentUri ||
@@ -1229,7 +1189,8 @@ export const referencePickCanvasResultMatchesSession = (
     !sameReferencePickTargetProof(result.targetProof, session.request.targetProof)
   ) return false;
   if (result.status === "started") {
-    if (!result.candidateReferences.every(isCanonicalReferencePickReference)) return false;
+    if (result.sessionMode === "browse" || result.browseReferences !== undefined || result.browseNumericCandidates !== undefined ||
+        !session.target || !result.candidateReferences.every(isCanonicalReferencePickReference)) return false;
     return session.target?.role !== "numericPropertyBase"
       ? result.numericCandidates === undefined
       : result.numericCandidates !== undefined &&
@@ -1244,11 +1205,7 @@ export const referencePickCanvasResultMatchesSession = (
           ))
         ));
   }
-  if (result.status === "copy" || result.status === "explicit-edit") {
-    return isCanonicalReferencePickReference(result.reference) && session.candidates.some(c => c.options.some(o =>
-      referencePickReferenceKey(o.reference) === referencePickReferenceKey(result.reference) &&
-      (result.property === undefined ? o.kind !== "numericProperty" : o.kind === "numericProperty" && o.properties.includes(result.property))));
-  }
+  if (result.status === "copy" || result.status === "explicit-edit") return false;
   if (result.status !== "confirmed") return true;
   if (!session.target) return false;
   if (result.resultKind === "numericProperty") {

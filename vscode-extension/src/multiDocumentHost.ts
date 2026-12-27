@@ -121,7 +121,8 @@ import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import { createOpenDocumentAnalysisRegistry, type OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
-import { buildTerminalReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
+import { buildTerminalReferencePickGraph, buildTemporaryExtractReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
+import { proveTemporarilyCompletedExtract } from "../../src/vscode/referencePickExtractProjectionProof";
 
 const currentCompiledFor = (
   session: NuiLanguageAnalysisSession,
@@ -252,6 +253,7 @@ export type VscodeMultiDocumentCanvasRuntimeProjector = (input: {
   graph: MultiDocumentImportGraph<unknown>;
   compiled: CompiledDslDocument;
   graphRevision: number;
+  privatePickRecovery?: true;
 }) => VscodeMultiDocumentCanvasRuntimeSnapshot | null;
 
 export type VscodeMultiDocumentLanguageSemanticSnapshot = {
@@ -1444,27 +1446,46 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   }
 
   /** Pick-only candidate authority; never publish it as the document's runtime. */
-  async terminalReferencePickGraphFor(document: vscode.TextDocument, normalizedSourceOffset: number) {
+  async privateRecoveryReferencePickGraphFor(document: vscode.TextDocument, normalizedSourceOffset: number) {
     const current = await this.currentRootSemanticStateFor(document);
     if (!current?.isCurrent() || !this.options.semanticRootCompiler || !this.options.canvasRuntimeProjector) return null;
     const state = this.diagnosticsStateFor(document);
-    if (state.status !== "current" || state.owner !== "multi-document" ||
-        state.snapshot.graph !== current.graph || state.snapshot.graphRevision !== current.graphRevision) return null;
-    const snapshot = state.snapshot;
-    const fenced = this.savedPickGraphCurrentFence(document, snapshot);
+    if (state.status !== "current" || state.documentVersion !== current.documentVersion ||
+      state.rootGeneration !== current.rootGeneration) return null;
+    const graph = current.graph;
+    const saved = state.owner === "multi-document" && state.snapshot.graph === graph &&
+      state.snapshot.graphRevision === current.graphRevision ? state.snapshot : undefined;
+    const local = state.owner === "local" && graph.nodes.size === 1 &&
+      graph.edges.length === 0 && graph.dependencyFingerprints.size === 0;
+    if (!saved && !local) return null;
+    const fenced = saved ? this.savedPickGraphCurrentFence(document, saved) : () => {
+      const latest = this.diagnosticsStateFor(document);
+      return latest.status === "current" && latest.owner === "local" &&
+        latest.documentVersion === current.documentVersion && latest.rootGeneration === current.rootGeneration;
+    };
     const isCurrent = () => current.isCurrent() && fenced();
     const verify = async () => isCurrent() && await this.savedGraphSourcesCurrent(current.graph, isCurrent) && isCurrent();
-    const projection = await buildTerminalReferencePickGraph({
+    const input = {
       originalGraph: current.graph, normalizedSourceOffset,
       declarationContributors: this.options.declarationContributors,
       stagedRootScalarReferenceRoles: this.options.stagedRootScalarReferenceRoles
-    });
+    };
+    const projection = await buildTerminalReferencePickGraph(input) ??
+      await buildTemporaryExtractReferencePickGraph(input);
     if (!projection || !(await verify())) return null;
     const candidate = this.options.semanticRootCompiler(projection.candidateGraph);
     if (!candidate || !isLastGoodDslDocument(candidate) || candidate.moduleRuntimeContext?.graph !== projection.candidateGraph ||
         [...candidate.diagnostics, ...(candidate.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error")) return null;
+    const temporaryExtractGraphEvidence = projection.kind === "temporary-extract"
+      ? { originalGraph: current.graph, candidateGraph: projection.candidateGraph } : undefined;
+    if (temporaryExtractGraphEvidence && !proveTemporarilyCompletedExtract({
+      target: projection.target, currentCompiled: projection.compiled,
+      canvasSnapshot: { source: projection.candidateGraph.rootSource, compiled: candidate },
+      graphEvidence: temporaryExtractGraphEvidence
+    })) return null;
     const runtime = this.options.canvasRuntimeProjector({
-      graph: projection.candidateGraph, compiled: candidate, graphRevision: current.graphRevision
+      graph: projection.candidateGraph, compiled: candidate, graphRevision: current.graphRevision,
+      ...(temporaryExtractGraphEvidence ? { privatePickRecovery: true as const } : {})
     });
     if (!runtime?.preparedRustEvaluation.rustEligible || !isCurrent()) return null;
     const verifyCompletion = async (
@@ -1475,6 +1496,20 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const completed = graph && this.options.semanticRootCompiler?.(graph);
       if (!graph || !completed || !isLastGoodDslDocument(completed) || completed.moduleRuntimeContext?.graph !== graph ||
           [...completed.diagnostics, ...(completed.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error")) return false;
+      if (projection.kind === "temporary-extract") {
+        const nextTarget = queryDslReferencePickTarget({ source: graph.rootSource, position: projection.target.range.from,
+          semantic: { compiled: completed, sourceRevision: graph.rootSource.sourceRevision } });
+        if (!nextTarget || !this.samePickAuthoringSlot(projection.target, nextTarget,
+          { range: projection.target.range, replacement }) || !await verify() || !isCurrent()) return false;
+        if (nativeProcess instanceof RustEvaluationProcess) {
+          recordNativeFence?.(isCurrent);
+          return isCurrent();
+        }
+        const prepared = prepareRustEvaluation(completed.document.elements, buildEvaluationOptions({
+          compiledDocument: completed, evaluationLimitIndex: undefined, purpose: "canvas-authoring"
+        }));
+        return prepared.rustEligible && (await evaluate(prepared)).errors.length === 0 && await verify();
+      }
       const resultOwner = completed.sourceElementsByStatementIndex.get(projection.target.sourceAnchor.statementIndex);
       const evaluationInput = this.options.canvasRuntimeProjector?.({ graph, compiled: completed, graphRevision: current.graphRevision });
       if (resultOwner?.type !== "lineTangentOffsetPoint" || !evaluationInput?.preparedRustEvaluation.rustEligible || !isCurrent()) return false;
@@ -1492,7 +1527,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         sourceRevision: current.graph.rootSource.sourceRevision, sourceText: current.graph.rootSource.normalizedSource,
         compiled: projection.compiled
       },
-      candidate, runtime, verify, isCurrent, verifyCompletion, evidence: projection.evidence,
+      candidate, runtime, verify, isCurrent, verifyCompletion, kind: projection.kind,
+      ...(projection.kind === "terminal-prefix" ? { evidence: projection.evidence } : { temporaryExtractGraphEvidence }),
       acquireNativeOpening:(process:RustEvaluationProcess)=>this.acquireNativePickOpening(candidate,candidate,runtime.preparedRustEvaluation,process,isCurrent)
     };
   }

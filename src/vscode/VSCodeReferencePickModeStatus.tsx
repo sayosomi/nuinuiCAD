@@ -13,9 +13,6 @@ export const VSCodeReferencePickModeStatus = ({
   onFinish,
   onMoveDraftEntry,
   onRemoveDraftEntry,
-  onBrowse,
-  onCopy,
-  onInsert,
   onCancel
 }: {
   session: VscodeReferencePickCanvasSession;
@@ -23,14 +20,11 @@ export const VSCodeReferencePickModeStatus = ({
   candidatePreview?: ReferencePickCandidatePreview | null;
   documentVersion?: number | null;
   onFinish: () => void;
-  onBrowse?: () => void;
-  onCopy?: () => void;
-  onInsert?: () => void;
   onCancel?: () => void;
   onMoveDraftEntry?: (key: string, toIndex: number) => void;
   onRemoveDraftEntry?: (key: string) => void;
 }) => {
-  if (!context || session.draft.status !== "active") return null;
+  if (!context || !session.target || session.draft.status !== "active") return null;
   const moveDraftEntry = onMoveDraftEntry ?? (() => undefined);
   const removeDraftEntry = onRemoveDraftEntry ?? (() => undefined);
   return (
@@ -40,9 +34,6 @@ export const VSCodeReferencePickModeStatus = ({
         context,
         candidatePreview: documentVersion === undefined || documentVersion === session.request.documentVersion ? candidatePreview : null,
         onFinish,
-        onBrowse,
-        onCopy,
-        onInsert,
         onCancel,
         onMoveDraftEntry: moveDraftEntry,
         onRemoveDraftEntry: removeDraftEntry

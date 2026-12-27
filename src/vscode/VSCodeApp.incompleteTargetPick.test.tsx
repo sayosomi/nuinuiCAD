@@ -1,6 +1,6 @@
 import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { forwardRef, useImperativeHandle } from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -483,15 +483,18 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
   });
 
   it.each(["[Missing, ]", "[C, @]", "[A.final, ]", "[A..bad, ]", "[A, @, @]", "[A,, ]", "[@A, ]"])(
-    "#1590: malformed prefixes %s enter Browse without automatic replacement", async list => {
+    "#1897 malformed prefixes %s cannot enter Browse or grant replacement authority", async list => {
       const api = apiFor();
       render(<VSCodeApp api={api} />);
       const sourceText = inserted(`move ${list}(from: (0, 0), to: (1, 0))`);
       await changeSource(sourceText, "cold");
       await send(requestFor(sourceText, 2, "move"));
-      await waitFor(() => expect(results(api).at(-1)).toMatchObject({ status: "started", sessionMode: "browse", candidateReferences: [] }));
-      expect(screen.getByText("参照を閲覧中（挿入先未確定）")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Sourceへ挿入…" })).toBeDisabled();
+      await waitFor(() => expect(results(api).at(-1)).toBeDefined());
+      const result = results(api).at(-1)!;
+      if (result.status === "started") expect(result).toMatchObject({ sessionMode: "target-bound", candidateReferences: [] });
+      else expect(["rejected", "stale"]).toContain(result.status);
+      expect(screen.queryByRole("button", { name: "Sourceへ挿入…" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "参照をコピー" })).toBeNull();
       expect(results(api).some(r => r.status === "confirmed")).toBe(false);
       expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
     }
@@ -833,13 +836,17 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     inserted("reverse (bogus: !)"),
     inserted("reverse @ as ()"),
     inserted("reverse ()\nreverse ()")
-  ])("#1590: browses independent geometry despite invalid Source: %s", async sourceText => {
+  ])("#1897 invalid Source cannot fall back to targetless Browse: %s", async sourceText => {
     const api = apiFor();
     render(<VSCodeApp api={api} />);
     await send({ type: "replaceTextDocument", sourceText, documentVersion: 2 });
     await send(requestFor(sourceText));
-    await waitFor(() => expect(results(api).at(-1)).toMatchObject({ status: "started", sessionMode: "browse", candidateReferences: [] }));
-    expect(screen.getByText("参照を閲覧中（挿入先未確定）")).toBeInTheDocument();
+    await waitFor(() => expect(results(api).at(-1)).toBeDefined());
+    const result = results(api).at(-1)!;
+    if (result.status === "started") expect(result).toMatchObject({ sessionMode: "target-bound", candidateReferences: [] });
+    else expect(["rejected", "stale"]).toContain(result.status);
+    expect(screen.queryByRole("button", { name: "Sourceへ挿入…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "参照をコピー" })).toBeNull();
     expect(results(api).some(r => r.status === "confirmed")).toBe(false);
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
   });
@@ -1051,7 +1058,7 @@ path Dependent = from(source: E.upper)`;
     expect(useCadDocumentStore.getState().sourceText).toBe(complete);
   });
 
-  it("#1590 preserves normal targets and explicitly switches to Browse for an incompatible reference", async () => {
+  it("#1897 target-bound Pick cannot switch to Browse, copy or arbitrary insertion", async () => {
     const sourceText = inserted("reverse ()");
     const api = apiFor();
     render(<VSCodeApp api={api} />);
@@ -1062,21 +1069,15 @@ path Dependent = from(source: E.upper)`;
     if (started.status !== "started") throw new Error("Pick not started");
     expect(started.candidateReferences.some(r => r.base === "C")).toBe(false);
     pickAt(5, 0, "A");
-    fireEvent.click(screen.getByRole("button", { name: "その他の参照操作" }));
-    fireEvent.click(screen.getByRole("button", { name: "参照をコピー" }));
-    expect(results(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "A" }, requestId: started.requestId, snapshot: started.snapshot });
-    fireEvent.click(screen.getByRole("button", { name: "参照を閲覧" }));
-    expect(screen.getByText("参照を閲覧中（挿入先未確定）")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "その他の参照操作" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "参照をコピー" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "参照を閲覧" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sourceへ挿入…" })).toBeNull();
     pickAt(50, 0);
-    const browseMenu = within(screen.getByRole("tree"));
-    fireEvent.click(browseMenu.getByRole("treeitem", { name: /^C\b/, expanded: false }));
-    fireEvent.click(browseMenu.getByRole("treeitem", { name: "C 正規参照 · 未検証" }));
-    expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
-    fireEvent.click(screen.getByRole("button", { name: "参照をコピー" }));
-    expect(results(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "C" }, requestId: started.requestId, snapshot: started.snapshot });
-    fireEvent.click(screen.getByRole("button", { name: "Sourceへ挿入…" }));
-    expect(results(api).at(-1)).toMatchObject({ status: "explicit-edit", reference: { base: "C" }, requestId: started.requestId, snapshot: started.snapshot });
-    expect(results(api).some(r => r.status === "confirmed")).toBe(false);
+    expect(screen.queryByRole("treeitem", { name: "C 正規参照 · 未検証" })).toBeNull();
+    expect(results(api).every(r => r.status === "started")).toBe(true);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(results(api).at(-1)).toMatchObject({ status: "canceled" });
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
   });
 

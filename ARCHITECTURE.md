@@ -940,11 +940,12 @@ parameter publications (including transformed receivers and unproved
 geometry-input sidecar remapping), broader partial candidate/occurrence admission,
 collection, dynamic occurrence, and unmigrated legacy reader proofs retain
 explicit admission boundaries.
-The same command enters target-bound Pick for a uniquely proven operand or
-Browse when no operand is proven. Browse uses compiler lexical references and
-materialized export/occurrence metadata from a coherent Canvas snapshot;
-compatibility with current Source is classified separately from canonical
-reference identity. For generated geometry passed to a Module, the compiler
+The Source command starts Pick only for a uniquely proven operand. An
+unproved insertion position does not open Canvas or cancel an existing
+session; ordinary Canvas Copy Reference is the separate canonical reference
+acquisition route. That route keeps the shared lexical and materialized
+export/occurrence inventory and its own current/stale publication authority.
+For generated geometry passed to a Module, the compiler
 supplies a binding key and typed occurrence target. Each evaluator resolves
 the target at the binding's call position and publishes the selected runtime
 drawable identity. Pick joins that proof to the rendered occurrence.
@@ -964,17 +965,29 @@ Language Core parser, compiler and reconciler. A single empty extract right
 boundary can receive a temporary `end` after the dedicated scoped identity and
 ownership proof in `referencePickExtractProjectionProof.ts`; typed dependency
 closure excludes the edited extract's synthetic members and their dependents.
-Other incomplete targets can use the existing omitted-statement artifact or an
-unchanged, independently compiled root prefix for Browse. These artifacts never
+Other incomplete targets can use a target-bound omitted-statement artifact
+only when the current operand remains proven. An unsuccessful projection does
+not fall back to a targetless prefix session. These artifacts never
 change saved Source or its history. The Webview evaluates them through the
-production evaluation context and existing engine routing.
+production evaluation context and existing engine routing. For native authoring,
+the Host proves a private recovery graph against the exact original root and
+saved dependency fingerprints. The terminal-prefix recovery and temporary
+Extract completion use the same receipt and private-frame transport, but
+their source transforms are checked separately (exact prefix versus one
+parser-owned insertion of `end`). Root-only private recovery materialization
+is enabled only for this request, not ordinary Canvas publication. The
+temporary source never becomes the edit target: the original range and graph
+fence remain authoritative, and the Extract's private generated members and
+their dependents cannot become candidates.
 
-The Source bridge has two edit authorities: exact-current target proof for
-automatic operand replacement, and explicit confirmation of document URI,
-version, selection range, old text and canonical inserted text for text insertion
-or replacement. The latter permits incomplete or semantically incompatible
-Source while preserving ordinary diagnostics. Both revalidate immediately before
-one native Source edit. Candidate selection and copying do not mutate Source.
+The Pick Source bridge accepts only an exact-current target-bound operand
+replacement. It revalidates the chosen canonical candidate and Source
+document/version/graph immediately before the single native edit. A valid
+reference may be written while downstream evaluation has diagnostics; this
+does not authorize arbitrary insertion or an incompatible candidate. The
+old Browse, clipboard and explicit-edit wire variants are rejection-only,
+and a matching old result cancels the outdated overlay. Ordinary Canvas
+Copy Reference is independent of this edit authority and never edits Source.
 
 ### Rust process ownership
 

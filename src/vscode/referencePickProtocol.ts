@@ -57,8 +57,8 @@ export type VscodeReferencePickStartRequest = {
   requestId: number;
   documentUri: string;
   documentVersion: number;
+  /** Legacy Browse messages are recognized only to reject them. */
   mode?: "target-bound" | "browse";
-  initialSelection?: { from: number; to: number; oldText: string };
   normalizedSourceOffset: number;
   targetProof: VscodeReferencePickTargetProof | null;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
@@ -125,6 +125,7 @@ export type VscodeReferencePickTerminalResult = VscodeReferencePickResultBase & 
   | { status: "stale" | "rejected" }
 );
 
+/** Retired wire variant: accepted by the decoder solely to reject it, never to edit or copy. */
 export type VscodeReferencePickExplicitResult = VscodeReferencePickResultBase & {
   status: "explicit-edit" | "copy";
   reference: CanonicalGeometrySourceReference;
