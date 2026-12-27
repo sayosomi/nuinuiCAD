@@ -227,11 +227,11 @@ it.each([
   }, undefined, undefined, undefined, undefined, { nativeTransition: true,...(ns?{namespaceTransition:true as const}:{}) });
 }, 60000);
 
-it.each(["no-instance","other-hole"] as const)("#3242 refuses unproved Module private recovery $reason",async reason=>{
+it.each(["no-instance","other-unproved-hole"] as const)("#3242 refuses unproved Module private recovery %s",async reason=>{
   const text=["nui 1","module Shape() {",
     "line Base=segment(start:(0,0),end:(200,0))",
     "point Cut40=coordinate(x:40,y:0)","point Cut100=coordinate(x:100,y:0)",
-    ...(reason==="other-hole"?["point Independent=from(source: <?>)"]:[]),
+    ...(reason==="other-unproved-hole"?["point Independent=from(source: <?>x)"]:[]),
     "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..,])",
     "}",...(reason==="no-instance"?[]:["example {","instance One=Shape()","}"])].join("\n");
   const from=text.indexOf("Cut40..,")+"Cut40..".length;
@@ -3894,7 +3894,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "line Trial = segment(start: <?>, end: Rail)",
     "point Trial = offset(from: <?>, dx: 1/0, dy: 0)",
     "transformCopy Drop(startPoint: A, parts:[Top: <?>, Other: Missing])",
-    "extract Trial(source: <?>, parts:[Part: start..end])"
+    "extract Trial(source: <?>, parts:[Part: Missing..end])"
   ])("#2693 Example without a local Module rejects ineligible sites %s",async line=>{
     const source=["nui 1","example {","point A = coordinate(x:1,y:2)",
       "line Rail = segment(start:(0,0),end:(10,0))",line,"}",""].join("\n");
@@ -5718,7 +5718,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   const extractLibrary = library + "export module Pin() {\n point Origin = coordinate(x:60,y:4)\n export { Out: Origin }\n}\n";
   type ExtractSlot = "source" | "left" | "right";
-  type ExtractProbeScope = "root" | "group" | "module";
+  type ExtractProbeScope = "root" | "group" | "module" | "example" | "example-namespace";
   const extractProbe = (scope: ExtractProbeScope, holes: readonly ExtractSlot[], useLocalRight = false) => {
     const local = [
       "instance Track = lib::Pin()",
@@ -5745,7 +5745,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "   point CutEarly = coordinate(x:235,y:90)", "  }", " }", "}",
         "example {", " instance Homonym = Shadow()", " instance Demo = Face(S:Settings)",
         " point Published = offset(from:Demo.Late#end,dx:3,dy:0)", "}"
-      ]:scope==="group"?["namespace Outer {"," namespace Inner {",...local.map(line=>"  "+line)," }","}"]:local)
+      ]:scope==="group"?["namespace Outer {"," namespace Inner {",...local.map(line=>"  "+line)," }","}"]:
+        scope==="example"?["example {",...local,"}"]:
+        scope==="example-namespace"?["example {","namespace Outer {","namespace Inner {",...local,"}","}","}"]:local)
     ].join("\n");
   };
 
@@ -6001,6 +6003,63 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(rig.doc.getText()).toBe(undoSource);
     }, undefined, undefined, extractLibrary);
   }, 15_000);
+
+  it.each((["example","example-namespace"] as const).flatMap(scope=>
+    ([
+      ["source","right","left"], ["left","right","source"], ["source","left","right"],
+      ["left","source","right"], ["right","source","left"], ["right","left","source"]
+    ] as const).map(order=>({scope,order}))))("#3253 exact Example Extract $scope $order",async({scope,order})=>{
+    const source=extractProbe(scope,order,true);
+    await setupNative(source,extractSlotStart(source,order[0]),"<?>",async rig=>{
+      let owner: Awaited<ReturnType<typeof generatedMarkerOwner>> | undefined;
+      let before=source;
+      for(const [step,slot] of order.entries()){
+        let pick=await startExtractPick(rig,slot);
+        if(owner)expect(pick.owner).toEqual(owner);
+        else owner=pick.owner;
+        expect(pick.started.candidateReferences.some(ref=>ref.base==="Outside")).toBe(false);
+        if(step===0){
+          await rig.emit({...pick.started,status:"canceled"});await pick.terminal;
+          await pick.confirm();expect(rig.doc.getText()).toBe(before);expect(rig.patches).toEqual([]);
+          pick=await startExtractPick(rig,slot);
+        }
+        const replacement=extractReplacement[slot];
+        await pick.complete();
+        expect(rig.patches[step]).toEqual({from:pick.from,to:pick.to,text:replacement});
+        expect(rig.doc.getText()).toBe(before.slice(0,pick.from)+replacement+before.slice(pick.to));
+        expect(rig.doc.getText().match(/<\?>/g)??[]).toHaveLength(order.length-step-1);
+        before=rig.doc.getText();
+      }
+      expect(rig.doc.getText()).toBe(extractProbe(scope,[],true));
+      await rig.currentCompleted(before);
+      await rig.undo();
+      expect((await rig.currentDraftAt(extractSlotStart(rig.doc.getText(),order[2])+3)).compiled.unassignedReferenceDraft).toBeDefined();
+      await rig.redo();
+      expect(rig.doc.getText()).toBe(before);
+    },undefined,undefined,extractLibrary,undefined,{nativeTransition:true});
+  },30000);
+
+  it.each(["source","left","right"] as const)("#3253 Example-only $slot",async slot=>{
+    const source=["nui 1","point Outside=coordinate(x:100,y:20)","example {",
+      "point Cut40=coordinate(x:40,y:0)","point Cut100=coordinate(x:100,y:0)",
+      "line Base=segment(start:(0,0),end:(200,0))",
+      `extract Work(source:${slot==="source"?"<?>":"Base"},parts:[lower:start..Cut40,upper:${slot==="left"?"<?>":"Cut40"}..${slot==="right"?"<?>":"Cut100"}])`,
+      "point Keep=offset(from:Work.lower#end,dx:0,dy:1)","point Dep=offset(from:Work.upper#end,dx:0,dy:2)","}"].join("\n");
+    const offset=source.indexOf("<?>"),name=slot==="source"?"Base":slot==="left"?"Cut40":"Cut100";
+    await setupNative(source,offset,"<?>",async rig=>{
+      const draft=await rig.currentDraftAt(offset+3);
+      expect(draft.compiled.unassignedReferenceDraft?.compiled.document).toBeTruthy();
+      const idle=rig.pickListenerCount(),request=await rig.runAndWaitForPickStart({requireGraphSnapshot:true});
+      const started=request.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({base:name});
+      expect(started.candidateReferences.some(ref=>ref.base==="Outside")).toBe(false);
+      await rig.emit(started);
+      await rig.emitAndWaitForPickRetirement(idle,{...started,status:"confirmed",resultKind:"geometry",references:[{base:name}]});
+      expect(rig.patches).toEqual([{from:offset,to:offset+3,text:name}]);
+      expect(rig.doc.getText()).toBe(source.replace("<?>",name));
+      await rig.currentCompleted(rig.doc.getText());
+    },undefined,undefined,undefined,undefined,{nativeTransition:true});
+  },30000);
 
   it("#2628 Extract preserves middle interval identity across a save/reopen", async () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2628-extract-reopen-")));
@@ -8257,3 +8316,60 @@ it.each(["root", "module", "saved", "namespace", "multi", "cancel", "source-stal
     },undefined,undefined,undefined,undefined,{nativeTransition:true});
   },60000
 );
+
+it.each(["root","root-after","withheld-after","example","module","saved","namespace","multi","numeric","ordinary","other-extract","cancel","source-stale","saved-stale"] as const)(
+  "#3247 composes a private Extract right boundary with the exact retained draft in %s",async mode=>{
+    const after=mode==="root-after"||mode==="withheld-after";
+    const module=mode!=="root"&&!after&&mode!=="example",saved=mode==="saved"||mode==="saved-stale";
+    const x=(n:number)=>module?`dx+${n}`:String(n);
+    const marker=mode==="withheld-after"?"point Unrelated=offset(from:<?>,dx:MissingScalar,dy:1)":mode==="numeric"?"point Unrelated=coordinate(x:,y:0)":mode==="ordinary"?
+      "point Unrelated=offset(from:,dx:1,dy:1)":mode==="other-extract"?
+      "extract Unrelated(source:Base,parts:[whole:start..<?>])":"point Unrelated=offset(from:<?>,dx:1,dy:1)";
+    const source=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(module?["module Shape(dx:number) {"]:mode==="example"?["example {"]:[]),
+      ...(mode==="namespace"?["namespace Outer {","namespace Inner {"]:[]),
+      `line Base=segment(start:(${x(0)},0),end:(${x(200)},0))`,`point Cut40=coordinate(x:${x(40)},y:0)`,
+      `point Cut100=coordinate(x:${x(100)},y:0)`,...(!after?[marker]:[]),
+      "extract E(source:Base,parts:[lower:start..Cut40,upper:Cut40..,])",
+      "move E.upper(from:(0,0),to:(0,10))","path Dependent=from(source:E.upper)",...(after?[marker]:[]),
+      ...(mode==="namespace"?["}","}"]:[]),...(module?["}","example {","instance One=Shape(dx:0)",
+        ...(mode==="multi"?["instance Two=Shape(dx:300)"]:[]),...(saved?["instance Other=lib::Mark()"]:[]),"}"]:mode==="example"?["}"]:[])].join("\n");
+    const offset=source.indexOf("Cut40..,")+"Cut40..".length;
+    await setupNative(source,offset,"",async({doc,proof,patches,rust,currentDraftAt,runAndWaitForPickStart,emit,
+        pickListenerCount,waitForPickRetirement,undo,redo,savedPath})=>{
+      const idle=pickListenerCount();
+      const request=await runAndWaitForPickStart({requireGraphSnapshot:true});
+      const started=request.graphSnapshot!.result;
+      expect(started.status).toBe("started");
+      expect(request.graphSnapshot!.terminalFrame).toMatchObject({recoveryKind:"temporary-extract",runtime:{evaluationOnly:true}});
+      const selected=started.candidateReferences.find(r=>r.base==="Cut100"&&!r.pointKey);
+      expect(selected).toBeDefined();
+      expect(started.candidateReferences.some(r=>r.base.includes("Dependent")||r.base.includes("E.upper")||r.base.includes("E.lower"))).toBe(false);
+      expect(doc.getText()).toBe(source);expect(patches).toEqual([]);
+      const retired=waitForPickRetirement(idle);
+      await emit(started);
+      if(mode==="source-stale"){doc.setSourceText(source+"\n// newer Source");doc.version++;emitDocumentChange(doc);}
+      if(mode==="saved-stale")await writeFile(savedPath,library.replace("31,y:41","32,y:41"));
+      await emit(mode==="cancel"?{...started,status:"canceled"}:{...started,status:"confirmed",resultKind:"geometry",references:[selected]});
+      await retired;
+      if(mode==="cancel"||mode==="source-stale"||mode==="saved-stale"){
+        expect(patches).toEqual([]);expect(doc.getText()).toBe(mode==="source-stale"?source+"\n// newer Source":source);return;
+      }
+      const expected=source.slice(0,offset)+"Cut100"+source.slice(offset);
+      expect(doc.getText()).toBe(expected);expect(patches).toEqual([{...proof,text:"Cut100"}]);
+      const residual=mode==="numeric"?expected.indexOf("x:,")+2:mode==="ordinary"?expected.indexOf("from:,")+5:expected.indexOf("<?>");
+      const after=await currentDraftAt(residual);
+      const execution=after.compiled.unassignedReferenceDraft?.compiled;
+      if(!execution?.document)throw Error("Missing retained execution after exact edit");
+      if(mode==="withheld-after"){
+        expect(after.compiled.diagnostics.some(d=>d.code==="numeric-binding-unresolved")).toBe(true);
+        expect(after.compiled.unassignedReferenceDraft?.withheldSourceDiagnostics?.some(d=>d.code==="numeric-binding-unresolved")).toBe(true);
+      }
+      const event=evaluationPayloadToResult(await rust.evaluate(execution.document.elements,
+        buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined})));
+      expect(event.errors).toEqual([]);
+      const rows=[...event.computedGeometry.values()].filter(row=>row.name==="Dependent");
+      expect(rows).toMatchObject((mode==="multi"?[0,300]:[0]).map(dx=>({start:{x:40+dx,y:10},end:{x:100+dx,y:10},length:60})));
+      await undo();expect(doc.getText()).toBe(source);
+      await redo();expect(doc.getText()).toBe(expected);
+    },undefined,undefined,undefined,undefined,{nativeTransition:true});
+  },60000);

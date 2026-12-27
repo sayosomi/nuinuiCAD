@@ -8,6 +8,7 @@ import {
   type SourceSnapshot
 } from "@nuinuicad/nui-language";
 
+import {retainedDraftSlotRoster} from "./referencePickDraftExecution";
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 
 export const sameSavedCandidateSources = (current: CompiledDslDocument, pinned: CompiledDslDocument): boolean => {
@@ -29,6 +30,9 @@ export const sameSavedCandidateSources = (current: CompiledDslDocument, pinned: 
 export type TemporaryExtractGraphEvidence = {
   originalGraph: MultiDocumentImportGraph<unknown>;
   candidateGraph: MultiDocumentImportGraph<unknown>;
+  /** Exact full authoring compile when the private candidate has another
+   * canonical typed hole. Never serialized as an ordinary Canvas frame. */
+  authoredCandidate?:CompiledDslDocument;
 };
 const samePrivateExtractSavedGraph = (current: CompiledDslDocument, candidate: CompiledDslDocument,
   evidence: TemporaryExtractGraphEvidence): boolean => {
@@ -152,11 +156,21 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
   canvasSnapshot: { source: SourceSnapshot; compiled: CompiledDslDocument };
   graphEvidence?: TemporaryExtractGraphEvidence;
 }): DslReferencePickTarget | null => {
-  const candidate = snapshot.compiled;
+  const execution=snapshot.compiled;
+  const candidate=graphEvidence?.authoredCandidate??execution;
+  const draft=candidate!==execution?candidate.unassignedReferenceDraft:undefined;
   const original = current.spans.sourceMap;
+  if(candidate!==execution&&(!draft||candidate.document!==null||draft.compiled!==execution||!execution.document||
+      !candidate.graphUnassignedReferenceTargets?.size||!draft.excludedStatementIds.size||
+      execution.moduleRuntimeContext?.graph.rootSource!==candidate.moduleRuntimeContext?.graph.rootSource||
+      !execution.moduleRuntimeContext?.graph.valid||
+      execution.moduleRuntimeContext.rootDocumentId!==candidate.moduleRuntimeContext?.rootDocumentId||
+      execution.moduleRuntimeContext.graph.dependencyFingerprints.size!==candidate.moduleRuntimeContext.graph.dependencyFingerprints.size||
+      [...candidate.moduleRuntimeContext.graph.dependencyFingerprints].some(([id,fingerprint])=>
+        execution.moduleRuntimeContext?.graph.dependencyFingerprints.get(id)!==fingerprint)))return null;
   if (graphEvidence ? !samePrivateExtractSavedGraph(current, candidate, graphEvidence) : !sameSavedCandidateSources(current, candidate)) return null;
   const { from, to } = target.range;
-  if (!isEmptyExtractRightBoundary(current, target) || !candidate.document ||
+  if (!isEmptyExtractRightBoundary(current, target) || !execution.document ||
     snapshot.source.sourceRevision !== original.sourceRevision + 1 ||
     candidate.spans.sourceMap.sourceRevision !== snapshot.source.sourceRevision ||
     candidate.statementMap?.sourceRevision !== snapshot.source.sourceRevision ||
@@ -171,9 +185,9 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
     referencePickStatementIdentityAt(current, headIndex) !== target.sourceAnchor.statementId ||
     current.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(headIndex) !== target.sourceAnchor.scopeId ||
     head.parts.length !== completed.parts.length) return null;
-  const moduleLookup = moduleExtractOccurrenceLookup(candidate);
+  const moduleLookup = draft?undefined:moduleExtractOccurrenceLookup(candidate);
   const headScope = extractFieldScopeFor(candidate, headIndex);
-  if (headScope?.kind === "module") {
+  if (!draft&&headScope?.kind === "module") {
     const calls = moduleLookup?.callsFor(headScope.definitionIndex);
     if (!calls?.some(call => call.rootScope === "example")) return null;
   }
@@ -181,6 +195,9 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
   const parts = new Set<number>();
   const currentInverseIndexes = new Set(current.statementMap?.statementIndexByStatementId?.values() ?? []);
   const candidateInverseIndexes = new Set(candidate.statementMap?.statementIndexByStatementId?.values() ?? []);
+  const candidateElementCounts=new Map<string,number>();
+  for(const id of candidate.statementMap?.elementIdByStatementIndex.values()??[])
+    candidateElementCounts.set(id,(candidateElementCounts.get(id)??0)+1);
   for (const [index, before] of current.statements.entries()) {
     const after = candidate.statements[index]!;
     const id = referencePickStatementIdentityAt(current, index);
@@ -215,11 +232,11 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
       const scope = extractFieldScopeFor(candidate, index, true);
       if (scope?.kind === "module") {
         if (elementId !== undefined || nextElementId !== undefined || !id || !draftRuntimeMap ||
-            !moduleLookup?.rowsFor(index, scope.definitionIndex)) return null;
-      } else if (!nextElementId || nextElementId !== id ||
+            (!draft&&!moduleLookup?.rowsFor(index, scope.definitionIndex))) return null;
+      } else if (!(draft&&id&&draft.excludedStatementIds.has(id)&&nextElementId===undefined) && (!nextElementId || nextElementId !== id ||
         (!draftRuntimeMap && (elementId !== nextElementId || current.statementMap!.byElementId.get(nextElementId)?.statementIndex !== index)) ||
         candidate.statementMap!.byElementId.get(nextElementId)?.statementIndex !== index ||
-        [...candidate.statementMap!.elementIdByStatementIndex.values()].filter(value => value === nextElementId).length !== 1) return null;
+        candidateElementCounts.get(nextElementId) !== 1)) return null;
       if (before.type !== after.type || before.category !== after.category ||
         JSON.stringify(before.extractPart) !== JSON.stringify(after.extractPart)) return null;
       if (before.extractPart?.declarationIndex === headIndex) {
@@ -242,7 +259,78 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
     } else if (oldText !== newText || b.from !== a.from + (a.from >= to ? 3 : 0) || b.to !== a.to + (a.to > to ? 3 : 0)) return null;
   }
   if (parts.size !== head.parts.length) return null;
-  return { ...target, sourceAnchor: { ...target.sourceAnchor, sourceRevision: snapshot.source.sourceRevision } };
+  if(!draft)return { ...target, sourceAnchor: { ...target.sourceAnchor, sourceRevision: snapshot.source.sourceRevision } };
+  // The canonical draft owns execution-only omissions. Remap only through
+  // the bidirectional authored stable ID; a shifted positional index is not
+  // evidence. Every retained ID must still describe the same source range.
+  const authoredMap=candidate.statementMap!,execMap=execution.statementMap;
+  if(!execMap?.statementIndexByStatementId||!execMap.statementIdByStatementIndex||
+     execMap.sourceRevision!==authoredMap.sourceRevision||execution.spans.sourceMap.source!==snapshot.source.normalizedSource)return null;
+  for(const [index,id] of authoredMap.statementIdByStatementIndex??[]){
+    const mapped=execMap.statementIndexByStatementId.get(id);
+    if(draft.excludedStatementIds.has(id)){if(mapped!==undefined)return null;continue;}
+    if(mapped===undefined||execMap.statementIdByStatementIndex.get(mapped)!==id)return null;
+    const before=candidate.statements[index],after=execution.statements[mapped];
+    if(!before||!after||before.kind!==after.kind||before.documentRange.from!==after.documentRange.from||
+       before.documentRange.to!==after.documentRange.to||
+       ("name" in before&&before.name!==("name" in after?after.name:undefined))||
+       candidate.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(index)!==
+         execution.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(mapped))return null;
+  }
+  for(const [index,id] of execMap.statementIdByStatementIndex){
+    const originalIndex=authoredMap.statementIndexByStatementId?.get(id);
+    if(originalIndex===undefined||authoredMap.statementIdByStatementIndex?.get(originalIndex)!==id||
+      execMap.statementIndexByStatementId.get(id)!==index||draft.excludedStatementIds.has(id))return null;
+  }
+  const execIndex=execMap.statementIndexByStatementId.get(target.sourceAnchor.statementId);
+  if(execIndex===undefined||execution.statements[execIndex]?.kind!=="extract")return null;
+  const execScope=execution.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(execIndex);
+  if(!execScope)return null;
+  const execTarget={...target,sourceAnchor:{...target.sourceAnchor,statementIndex:execIndex,
+    sourceOrderIndex:execIndex,scopeId:execScope,sourceRevision:snapshot.source.sourceRevision}};
+  return temporaryExtractCandidateAuthority(execution,execTarget)?execTarget:null;
+};
+
+/** Prove that the selected authored edit retained the same independent
+ * canonical draft. Compare the existing typed slot roster, omitted owner
+ * identities and diagnostic facts, not a repaired/evaluated whole drawing. */
+export const proveTemporaryExtractResidualCompletion=(
+  before:CompiledDslDocument,after:CompiledDslDocument,edit:{range:{from:number;to:number};replacement:string}
+):boolean=>{
+  const old=before.unassignedReferenceDraft,next=after.unassignedReferenceDraft;
+  const original=before.moduleRuntimeContext?.graph,candidate=after.moduleRuntimeContext?.graph;
+  if(!old||!next||!original||!candidate||!samePrivateExtractSavedGraph(before,after,{originalGraph:original,candidateGraph:candidate})||
+    before.document!==null||after.document!==null||!old.compiled.document||!next.compiled.document||
+    edit.range.to-edit.range.from!==3||original.rootSource.normalizedSource.slice(edit.range.from,edit.range.to)!=="end"||
+    candidate.rootSource.normalizedSource!==original.rootSource.normalizedSource.slice(0,edit.range.from)+edit.replacement+
+      original.rootSource.normalizedSource.slice(edit.range.to)||
+    old.excludedStatementIds.size!==next.excludedStatementIds.size||[...old.excludedStatementIds].some(id=>!next.excludedStatementIds.has(id)))return false;
+  const retained=retainedDraftSlotRoster(before,edit),actual=retainedDraftSlotRoster(after);
+  if(!retained.length||new Set(retained).size!==retained.length||JSON.stringify(retained)!==JSON.stringify(actual))return false;
+  // The physical source of every independent diagnostic remains identical.
+  // Only offsets after the literal replacement can move.
+  const shift=edit.replacement.length-3;
+  const diagnostics=(doc:CompiledDslDocument,sourceSide:boolean,entries:readonly import("@nuinuicad/nui-language").DslDiagnostic[])=>{
+    const rows:string[]=[];
+    for(const diagnostic of entries){
+      const owner=diagnostic.statementIndex===undefined?undefined:doc.statementMap?.statementIdByStatementIndex?.get(diagnostic.statementIndex);
+      const statement=diagnostic.statementIndex===undefined?undefined:doc.statements[diagnostic.statementIndex];
+      if(!owner||!statement||sourceSide&&statement.documentRange.from<edit.range.to&&statement.documentRange.to>edit.range.from)return null;
+      const physical=diagnostic.physicalSpan;
+      if(physical&&physical.segments.some(segment=>sourceSide&&segment.from<edit.range.to&&segment.to>edit.range.from))return null;
+      const {statementIndex,sourceRevision,physicalSpan,...fact}=diagnostic;
+      void statementIndex;void sourceRevision;void physicalSpan;
+      rows.push(JSON.stringify([owner,fact,physical?.segments.map(segment=>sourceSide&&segment.from>=edit.range.to?
+        {from:segment.from+shift,to:segment.to+shift}:segment)]));
+    }
+    return rows.sort();
+  };
+  const oldFacts=diagnostics(before,true,[...before.diagnostics,...before.bindingIssueDiagnostics??[]]);
+  const newFacts=diagnostics(after,false,[...after.diagnostics,...after.bindingIssueDiagnostics??[]]);
+  const oldWithheld=diagnostics(before,true,old.withheldSourceDiagnostics??[]);
+  const newWithheld=diagnostics(after,false,next.withheldSourceDiagnostics??[]);
+  return !!oldFacts&&!!newFacts&&!!oldWithheld&&!!newWithheld&&
+    JSON.stringify(oldFacts)===JSON.stringify(newFacts)&&JSON.stringify(oldWithheld)===JSON.stringify(newWithheld);
 };
 
 /** Exact candidate authority for the completed private snapshot. All parts in
@@ -250,7 +338,10 @@ export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: curr
  * still the edit authority; a generated body must never be admitted because
  * of the same-spelled name in a different call. */
 export const temporaryExtractCandidateAuthority = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
-  if (!compiled.statementMap || !compiled.typedDependencyGraph) return null;
+  if (!compiled.statementMap || !compiled.typedDependencyGraph ||
+      compiled.statementMap.sourceRevision!==target.sourceAnchor.sourceRevision||
+      referencePickStatementIdentityAt(compiled,target.sourceAnchor.statementIndex)!==target.sourceAnchor.statementId||
+      compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(target.sourceAnchor.statementIndex)!==target.sourceAnchor.scopeId) return null;
   const head = compiled.statements[target.sourceAnchor.statementIndex];
   if (head?.kind !== "extract") return null;
   const scope = extractFieldScopeFor(compiled, target.sourceAnchor.statementIndex);

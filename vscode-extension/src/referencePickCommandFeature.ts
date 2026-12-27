@@ -1488,6 +1488,8 @@ export const registerVscodeReferencePickFeature = ({
         !!(graphSemantic&&freshTarget&&pureConstructionDraftSourceAt(graphSemantic.compiled,freshTarget))) ? { preserveUnchangedSource: true as const } : {}),
       ...(validateGraphEdit?{validateGraphDraftEdit:validateGraphEdit}:{}),
       ...(recoveryGraph?.kind === "terminal-prefix" && recoveryGraph.evidence ? { terminalGraphRoot: recoveryGraph.evidence } : {}),
+      ...(recoveryGraph?.kind==="temporary-extract"&&recoveryGraph.temporaryExtractGraphEvidence?{temporaryExtractRecovery:{
+        candidate:recoveryGraph.candidate,evidence:recoveryGraph.temporaryExtractGraphEvidence}}:{}),
       ...(graphSemantic ? {
         semanticSnapshot: graphSemantic,
         validateSemanticSnapshot: async () => {

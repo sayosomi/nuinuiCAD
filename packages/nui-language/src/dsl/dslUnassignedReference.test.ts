@@ -358,8 +358,7 @@ describe("#2570 Extract head markers", () => {
 
   it.each([
     'extract E(source: "<?>" , parts:[Top: start..end])',
-    'extract E(source: L, parts:[Top: start.."<?>"])',
-    'example {\n extract E(source: <?>, parts:[Top: start..end])\n}'
+    'extract E(source: L, parts:[Top: start.."<?>"])'
   ])("does not promise unsupported Extract marker syntax: %s", async statement => {
     const { extractUnassignedSlotsFor } = await import("./dslUnassignedReference");
     const parsed = parseDsl(fixture+statement);

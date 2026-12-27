@@ -23,6 +23,8 @@ import {
   type ModuleGeometryInterfaceType
 } from "./moduleGeometryInterfaces";
 import { encodeIdentityTuple } from "../document/identityTuple";
+import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
+import type { InitializerReference } from "../scalars/bindingAnalysis";
 import type { RecordFieldIdentity } from "./recordSemanticAnalysis";
 import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 import { recordFieldCollectionValueIdFor } from "../scalars/recordScalarLowering";
@@ -147,7 +149,7 @@ export type ExportEntry = {
 export type ModuleGeometryPropertyRuntimeTarget =
   | { kind: "runtime"; elementId: ElementId; property: string; targetSourceOrder?: number; stagePath?: readonly string[] }
   | { kind: "carry"; bindingId: string; property: string; pointKey?: string; targetSourceOrder?: number }
-  | { kind: "forGroupOccurrence"; templateElementId: ElementId; property: string; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; pointKey?: string; stagePath?: readonly string[] }
+  | { kind: "forGroupOccurrence"; templateElementId: ElementId; property: string; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; indexPath?: readonly string[]; templateOwnerPath?: readonly string[]; loweredIndex?: { expression: TypedScalarExpression; references: InitializerReference[] }; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "value"; occurrence: GeometryValueOccurrence; property: string; pointKey?: string; targetSourceOrder?: number; stagePath?: readonly string[] }
   | { kind: "binder"; binderId: string; property: string; pointKey?: string; targetSourceOrder?: number; stagePath?: readonly string[] }
   | { kind: "expression"; expression: ModuleScalarExpressionSemantic };
@@ -455,6 +457,8 @@ export const propertyForAlias = (
       property,
       targetSourceOrder: alias.targetSourceOrder,
       index: alias.index,
+      ...(alias.indexPath ? { indexPath: alias.indexPath } : {}),
+      ...(alias.templateOwnerPath ? { templateOwnerPath: alias.templateOwnerPath } : {}),
       ...(alias.pointKey ? { pointKey: alias.pointKey } : {}),
       ...(alias.stagePath ? { stagePath: alias.stagePath } : {})
     };

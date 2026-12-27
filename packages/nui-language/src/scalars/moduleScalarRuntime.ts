@@ -2384,7 +2384,7 @@ export const lowerExpression = (
         ? semanticProperty.target.numericInputParameterKey
         : undefined;
       const loweredOccurrenceIndex = resolved.kind === "forGroupOccurrence" && resolved.index
-        ? lowerExpression(resolved.index, bindingForTarget, catalogBindings, geometryPropertyForTarget, collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor, recordParameterCollectionForTarget, rootInputTarget, enclosingMatchBinderIds)
+        ? resolved.loweredIndex ?? lowerExpression(resolved.index, bindingForTarget, catalogBindings, geometryPropertyForTarget, collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor, recordParameterCollectionForTarget, rootInputTarget, enclosingMatchBinderIds)
         : undefined;
       return {
         node: {
@@ -7056,6 +7056,38 @@ export const compileModuleScalarRuntime = ({
       targetSourceOrder
     };
   };
+  // Direct geometry operands and scalar properties of the same generated
+  // occurrence share its index expression's authored execution context.
+  function lowerOccurrenceIndex(
+    index: ModuleScalarExpressionSemantic,
+    currentPath: readonly string[],
+    sourceOrder: number,
+    captures: ReadonlyMap<BindingId,BindingId> = new Map()
+  ) {
+    const context=contextsByKey.get(pathKey(currentPath));
+    // A missing foreign occurrence is not a root occurrence.
+    if(currentPath.length&&!context)return undefined;
+    return context
+      ? lowerExpression(index,(target)=>resolvedBindingForContext(target,context),bindingsById,
+          target=>resolvedGeometryPropertyForContext(target,context),
+          target=>collectionLengthForTargetContext(target,context),
+          occurrence=>resolvedGeometryBuiltinForContext(occurrence,context),
+          valueId=>collectionValueIdFor(valueId,context),
+          order=>order>=0?executionPositionForValue(context.path,order):order,
+          target=>recordParameterCollectionForTargetContext(target,context),undefined,captures)
+      : lowerExpression(index,target=>rootBindingForTarget(target,sourceOrder),bindingsById,
+          rootGeometryPropertyFor,rootCollectionLengthFor,resolvedGeometryBuiltinForRoot,
+          valueId=>collectionValueIdFor(valueId,null),
+          order=>order>=0?executionPositionForValue([],order):order,undefined,undefined,captures);
+  }
+  function foreignOccurrencePropertyIndex(
+    target: Extract<ModuleGeometryPropertyRuntimeTarget,{kind:"forGroupOccurrence"}>,
+    callerPath: readonly string[]
+  ) {
+    if(!target.index||!target.indexPath||pathKey(target.indexPath)===pathKey(callerPath))return {};
+    const loweredIndex=lowerOccurrenceIndex(target.index,target.indexPath,target.targetSourceOrder);
+    return loweredIndex ? {loweredIndex} : undefined;
+  }
   const resolvedGeometryPropertyForContext = (
     target: ModuleGeometryPropertySourceTarget,
     context: InstanceContext,
@@ -7095,10 +7127,13 @@ export const compileModuleScalarRuntime = ({
       }
       if (lowered.kind === "binder") return lowered;
       if (lowered.kind === "forGroupOccurrence") {
+        const index=foreignOccurrencePropertyIndex(lowered,context.path);
+        if(!index)return undefined;
         return {
           ...lowered,
+          ...index,
           targetSourceOrder: lowered.targetSourceOrder >= 0
-            ? executionPositionForValue(context.path, lowered.targetSourceOrder)
+            ? executionPositionForValue(lowered.templateOwnerPath??context.path, lowered.targetSourceOrder)
             : lowered.targetSourceOrder
         };
       }
@@ -8101,6 +8136,8 @@ export const compileModuleScalarRuntime = ({
     }
     if (lowered.kind === "binder") return lowered;
     if (lowered.kind === "forGroupOccurrence") {
+      const index=foreignOccurrencePropertyIndex(lowered,[]);
+      if(!index)return undefined;
       const exportedIdentity = target.kind === "deferredModuleExportProperty" ? target.exportedIdentity : undefined;
       if (target.kind === "deferredModuleExportProperty" && exportedIdentity && moduleRuntimeContext &&
           target.instanceIdentity?.documentId === moduleRuntimeContext.rootDocumentId &&
@@ -8124,13 +8161,14 @@ export const compileModuleScalarRuntime = ({
           // For the already resolved caller/template use its materialized event
           // position, not a lookup into the root's unrelated authored indices.
           const order = elementOrderById.get(lowered.templateElementId);
-          return order === undefined ? undefined : { ...lowered, targetSourceOrder: order };
+          return order === undefined ? undefined : { ...lowered, ...index, targetSourceOrder: order };
         }
       }
       return {
         ...lowered,
+        ...index,
         targetSourceOrder: lowered.targetSourceOrder >= 0
-          ? executionPositionForValue([], lowered.targetSourceOrder)
+          ? executionPositionForValue(lowered.templateOwnerPath??[], lowered.targetSourceOrder)
           : lowered.targetSourceOrder
       };
     }
@@ -8602,30 +8640,11 @@ export const compileModuleScalarRuntime = ({
       const context = contextsByKey.get(pathKey(currentPath));
       const templateOwnerPath = source.templateOwnerPath ?? context?.path;
       const usesModuleEventOrder = context !== undefined || consumedByModule || Boolean(templateOwnerPath?.length);
-      const loweredIndex = source.index
-        ? context
-          ? lowerExpression(
-              source.index,
-              (target) => resolvedBindingForContext(target, context),
-              bindingsById,
-              (target) => resolvedGeometryPropertyForContext(target, context),
-              (target) => collectionLengthForTargetContext(target, context),
-              (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
-              (valueId) => collectionValueIdFor(valueId, context),
-              (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-              (target) => recordParameterCollectionForTargetContext(target, context),undefined,captures
-            ).expression
-          : lowerExpression(
-              source.index,
-              (target) => rootBindingForTarget(target, source.targetSourceOrder),
-              bindingsById,
-              rootGeometryPropertyFor,
-              rootCollectionLengthFor,
-              resolvedGeometryBuiltinForRoot,
-              (valueId) => collectionValueIdFor(valueId, null),
-              (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder,undefined,undefined,captures
-            ).expression
-        : null;
+      const lowered = source.index
+        ? lowerOccurrenceIndex(source.index,currentPath,source.targetSourceOrder,captures)
+        : undefined;
+      if(source.index&&!lowered)return null;
+      const loweredIndex=lowered?.expression??null;
       return {
         kind: "forGroupOccurrence",
         templateElementId: source.templateElementId,

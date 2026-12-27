@@ -226,3 +226,17 @@ export const referencePickDraftExampleOccurrenceMatches = (
       origin.runtimeInstancePath[0] === context.runtimePathComponent(context.rootDocumentId, id)
     : !context.qualifiesRuntimePaths;
 };
+
+
+/** The existing complete typed-hole roster in source identity/range order.
+ * An authored edit removes only its exact slot and shifts following slots. */
+export const retainedDraftSlotRoster=(document:CompiledDslDocument,edit?:{range:{from:number;to:number};replacement:string})=>
+  [...(document.graphUnassignedReferenceTargets??[])].flatMap(([index,slots])=>
+    slots.filter(slot=>!edit||slot.range.from!==edit.range.from||slot.range.to!==edit.range.to).map(slot=>{
+      const shift=edit&&slot.range.from>=edit.range.to?edit.replacement.length-(edit.range.to-edit.range.from):0;
+      return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index),slot.label,
+        slot.geometryInterface,slot.role,slot.multiplicity,slot.moduleArrayMemberIndex,slot.pureConstruction,slot.numericVacancy,
+        slot.exampleInstanceIds,slot.exampleRuntimePaths,slot.authoredExampleStatementId,slot.ordinaryExampleCandidatesOnly,
+        slot.structuredSlot,slot.phase,slot.stageOrdinal,slot.textLabelAnchor,slot.coordinateReceiverProperty,
+        slot.coordinateAngleFixedPointId,slot.coordinateDistanceFixedPointId,slot.range.from+shift,slot.range.to+shift]);
+    })).sort();
