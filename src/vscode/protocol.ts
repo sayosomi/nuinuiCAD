@@ -404,6 +404,7 @@ export type VscodeToExtensionMessage =
       incarnationId: string; selectionGeneration: number; selectedElementIds: readonly string[];
       compiledDocumentRevision: number; evaluationRequestRevision: number;
       graphAuthority?: VscodeCanvasGraphCommitAuthority; sourceText: string }
+  | { type: "canvasSnapshotSaveRejected"; requestId: number; incarnationId: string; explanation?: string }
   | { type: "canvasSnapshotSaveValidated"; requestId: number; validationId: number; current: boolean }
   | VscodeWebviewReady
   | { type: "webviewReady" }

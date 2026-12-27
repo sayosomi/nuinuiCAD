@@ -17257,6 +17257,40 @@ describe("VS Code production document lifecycle", () => {
     expect(posted()).toHaveLength(0);
   });
 
+  it.each(["timeout","delivery-false","delivery-rejection","disposed","explicit-rejection"] as const)(
+    "#3221 explicitly retires an unplanned Snapshot request: %s",async scenario=>{
+      const document=documentFor("/tmp/snapshot-refusal.nui","file:///tmp/snapshot-refusal.nui","nui 1\npoint P=coordinate(x:1,y:2)\n");
+      const editor=editorFor(document);setup(false,editor);document.languageId="nui";
+      const panel=openPanelFor(editor),handle=messageHandlerFor(panel);
+      await handle({type:"webviewReady"});await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:1});
+      await publishSingleNativeDefinitionSelection(panel,document,"point-p",13);
+      const stale="The Canvas selection, Source or dependencies changed. No snapshot was saved.";
+      const explanation="The evaluation is no longer current.";
+      panel.webview.postMessage.mockImplementation(message=>{
+        if(message.type==="canvasCommand"&&message.commandId==="duplicateAsSnapshot"){
+          if(scenario==="delivery-false")return Promise.resolve(false);
+          if(scenario==="delivery-rejection")return Promise.reject(Error("native delivery failed"));
+        }
+        return Promise.resolve(true);
+      });
+      vi.useFakeTimers();
+      try{
+        commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")?.();
+        const request=panel.webview.postMessage.mock.calls.map(([value])=>value).find(value=>value.commandId==="duplicateAsSnapshot");
+        expect(request).toBeDefined();
+        if(scenario==="disposed")panel.dispose();
+        if(scenario==="explicit-rejection"){
+          await handle({type:"canvasSnapshotSaveRejected",requestId:request.snapshotSaveRequestId,incarnationId:panel.incarnationId,explanation});
+          await handle({type:"canvasSnapshotSaveRejected",requestId:request.snapshotSaveRequestId,incarnationId:panel.incarnationId,explanation});
+        }
+        await vi.advanceTimersByTimeAsync(5001);
+        expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(scenario==="explicit-rejection"?explanation:stale);
+        expect(mocks.showSaveDialog).not.toHaveBeenCalled();expect(editor.edit).not.toHaveBeenCalled();
+        if(scenario!=="disposed")await handle({type:"canvasSnapshotSavePlan",requestId:request.snapshotSaveRequestId,
+          documentVersion:1,hostDocumentUri:document.uri.toString(),incarnationId:panel.incarnationId,sourceText:"nui 1\n"});
+        expect(mocks.showSaveDialog).not.toHaveBeenCalled();expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+      }finally{vi.useRealTimers();}
+    });
   it("accepts the direct Canvas TabInputWebview representation", () => {
     setup();
     const panel = openPanelFor();
