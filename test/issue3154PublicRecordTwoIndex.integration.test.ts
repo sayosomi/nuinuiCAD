@@ -26,6 +26,18 @@ describe("#3154 public Record collection with two indices",()=>{
     expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="Result")).toMatchObject({x:8,y:20});
    }
  });
+ for(const scope of ["root","example","module"] as const)for(const forms of [["I","J+1"],["J + 1","I"],["J+1","J + 1"]] as const)it(`${scope} arithmetic selectors ${forms.join("/")}`,async()=>{
+   const provider=["nui 1","export record Leaf(nums:number[])","export record Pack(xs:number[],node:Leaf)","export module Factory(N:number){","const Choice:Pack[]=[Pack(xs:[2,3],node:Leaf(nums:[4,5])),Pack(xs:[N,N+1],node:Leaf(nums:[N+2,N+3]))]","export {Choice}","}"].join("\n");
+   const lines=["const I:number=1","const J:number=0","instance A=lib::Factory(N:7)","instance B=lib::Factory(N:19)",
+    `point Result=coordinate(x:A.Choice[${forms[0]}].node.nums[${forms[1]}],y:B.Choice[${forms[0]}].xs[${forms[1]}])`];
+   const raw=["nui 1",'import "./provider.nui" as lib',...(scope==="root"?lines:[scope==="module"?"module Scan(){":"example {",...lines,"}",...(scope==="module"?["instance One=Scan()"]:[])])].join("\n");
+   const {compiled,errors}=await buildRecordImport(raw,{"provider.nui":provider},undefined,true);
+   expect(errors).toEqual([]);if(!isLastGoodDslDocument(compiled))throw Error("invalid graph");
+   const elements=compiled.document.elements,opts=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+   for(const payload of [evaluateElementsReferencePayload(elements,opts),await rust.evaluate(elements,opts)]){
+    expect(payload.errors).toEqual([]);expect(payload.computedGeometry.find(g=>g.name==="Result")).toMatchObject({x:10,y:20});
+   }
+ });
  for(const expr of ["A.Choice[9].xs[0]","A.Choice[0].xs[9]","A.Choice[0].xs[-1]"])it(`out of range must not manufacture a result ${expr}`,async()=>{
    const {compiled,errors}=await buildRecordImport(["nui 1",'import "./provider.nui" as lib',"instance A=lib::Factory(N:7)",`point Result=coordinate(x:${expr},y:100)`].join("\n"),{"provider.nui":lib},undefined,true);
    if(errors.length) { expect(errors.some(error=>error.severity==="error")).toBe(true);return; }
