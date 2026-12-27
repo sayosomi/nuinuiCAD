@@ -5795,3 +5795,28 @@ it.each(["confirmed", "Alt-primary", "OFF then ON", "Zero chosen", "source edite
   useCadDocumentStore.getState().undo();
   expect(useCadDocumentStore.getState().sourceText).toBe(source);
 });
+
+it("#2771 path station dispatches ordered world samples including reversal and unsnapped diagonal",()=>{
+ const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)","point P=between(start:A,end:B,ratio:0.5)"].join("\n");
+ useCadDocumentStore.getState().commitText(source,"test");
+ const doc=useCadDocumentStore.getState();
+ const id=doc.elements.find(element=>element.name==="P")!.id;
+ const move=vi.fn<CanvasHostAdapter["movePointElementByDelta"]>(()=>({status:"pending"}));
+ const {container,viewport}=renderWithHostAdapter({elements:doc.elements,canonicalElements:doc.elements,
+  showCanvasPoints:false,showCanvasDraggableTargets:true,draggableSourceProof:()=>false,
+  relativePathStationIds:new Set([id]),movePointElementByDelta:move});
+ const marker=container.querySelector(`[data-draggable-point="${id}"]`)!;
+ expect(marker).toBeTruthy();
+ const x=Number(marker.getAttribute("cx")),y=Number(marker.getAttribute("cy"));
+ fireEvent.pointerDown(viewport,{button:0,buttons:1,pointerId:34,clientX:x,clientY:y});
+ fireEvent.pointerMove(viewport,{buttons:1,pointerId:34,clientX:x+12,clientY:y+8,shiftKey:true});
+ fireEvent.pointerMove(viewport,{buttons:1,pointerId:34,clientX:x,clientY:y,shiftKey:true});
+ fireEvent.pointerUp(viewport,{button:0,buttons:0,pointerId:34,clientX:x,clientY:y});
+ const actions=move.mock.calls.map(([action])=>action);
+ expect(actions.map(action=>action.commitMode)).toEqual(["preview","preview","commit"]);
+ const samples=actions.at(-1)!.relativePathMotion!.samples;
+ expect(samples).toHaveLength(2);
+ expect(samples[0]!.dx).toBeGreaterThan(0);expect(samples[0]!.dy).toBeLessThan(0);
+ expect(samples[1]).toEqual({dx:-samples[0]!.dx,dy:-samples[0]!.dy});
+ expect(actions.every(action=>action.relativePathMotion?.gestureId===actions[0]!.relativePathMotion?.gestureId)).toBe(true);
+});

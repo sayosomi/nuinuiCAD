@@ -1,4 +1,4 @@
-import { isAuthoredDslName, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { isAuthoredDslName, isAuthoredDrawableDeclarationName, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { CadElement, ComputedGeometry } from "../types/geometry";
 import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import { canvasIdentityOwnerCaptionsFor } from "../model/referencePickPresentationPath";
@@ -48,14 +48,14 @@ export const allocateSnapshotNames = (items: readonly NamedPrimitive[]): string[
   for (const item of items) {
     if (isAuthoredDslName(item.name)) counts.set(item.name, (counts.get(item.name) ?? 0) + 1);
   }
-  const used = new Set([...counts].filter(([, count]) => count === 1).map(([name]) => name));
+  const used = new Set([...counts].filter(([name, count]) => count === 1 && isAuthoredDrawableDeclarationName(name)).map(([name]) => name));
   return items.map(item => {
-    if (counts.get(item.name) === 1) return item.name;
+    if (counts.get(item.name) === 1 && isAuthoredDrawableDeclarationName(item.name)) return item.name;
     const base = baseName(item);
     const owner = item.ownerPath.filter(isAuthoredDslName);
     const preferred = counts.has(item.name) && owner.length ? [...owner, base].join("_") : base;
     let candidate = preferred;
-    for (let suffix = 2; used.has(candidate); suffix++) candidate = `${preferred}_${suffix}`;
+    for (let suffix = 2; used.has(candidate) || !isAuthoredDrawableDeclarationName(candidate); suffix++) candidate = `${preferred}_${suffix}`;
     used.add(candidate);
     return candidate;
   });

@@ -9795,7 +9795,7 @@ describe("#2565 registered Move to Another Group", () => {
       }, source, true, { focus: point, name: "DraftBase", type: "materializedPoint", library });
   });
 
-  it.each(["safe", "underindented comments", "style", "layer", "visible", "stale", "forged", "nonadjacent", "public"] as const)(
+  it.each(["safe", "underindented comments", "descendant", "style", "layer", "visible", "stale", "forged", "nonadjacent", "public"] as const)(
     "#2714 registered static Group subtree: %s", async scenario => {
       const destination = "    namespace Dest {";
       const root = [
@@ -9804,7 +9804,7 @@ describe("#2565 registered Move to Another Group", () => {
         "  instance Base = Lib::Seed(X: X)", "  namespace Seam {",
         ...(scenario==="layer"||scenario==="visible"?["    group DestSet=Dest::*","    apply DestSet(layer: Other)"]:scenario==="style"?["    group DestSet=Dest::*","    apply DestSet(style: Guide)"]:[]),
         "    point Origin = offset(from: Base.Anchor, dx: 0, dy: 0)",
-        destination, "      point Origin = coordinate(x: 900, y: 40)"
+        destination, "      point Origin = coordinate(x: 900, y: 40)", ...(scenario==="descendant"?["      namespace Last {","        point TailSeed=coordinate(x:X,y:11)"]:[])
       ];
       const exactComments = scenario === "underindented comments"
         ? ["// column zero", "  // below Group indentation   "] : [];
@@ -9815,14 +9815,14 @@ describe("#2565 registered Move to Another Group", () => {
       ];
       const instances = ["}", "instance One = Face(X: 2)", "instance Two = Face(X: 7)"];
       const source = [
-        ...root, "    }",
+        ...root, ...(scenario==="descendant"?["      } // Last"]:[]), "    }",
         ...(scenario === "nonadjacent" ? ["    point Between = coordinate(x: 20, y: 30)"] : []),
         ...box, "    point Tail = coordinate(x: 80, y: 80)", "  }", "  point Read = offset(from: Seam::box::Tip, dx: 1, dy: 0)",
         ...(scenario === "public" ? ["  export { Result: Seam::box::Tip }"] : []), ...instances
       ].join("\n");
       const expected = [
-        ...root, ...box.map(line => exactComments.includes(line) ? line : "  " + line.replace("from: Origin", "from: Seam::Origin")),
-        "    }", "    point Tail = coordinate(x: 80, y: 80)", "  }", "  point Read = offset(from: Seam::Dest::box::Tip, dx: 1, dy: 0)", ...instances
+        ...root, ...box.map(line => exactComments.includes(line) ? line : (scenario==="descendant"?"    ":"  ") + line.replace("from: Origin", "from: Seam::Origin")),
+        ...(scenario==="descendant"?["      } // Last"]:[]), "    }", "    point Tail = coordinate(x: 80, y: 80)", "  }", `  point Read = offset(from: Seam::Dest::${scenario==="descendant"?"Last::":""}box::Tip, dx: 1, dy: 0)`, ...instances
       ].join("\n");
       const library = "nui 1\nexport module Seed(X: number) {\npoint Anchor = coordinate(x: X, y: 0)\nexport { Anchor }\n}\n";
       await inRegisteredHost(async ({ doc, editor, libPath, command, host }) => {
@@ -9840,17 +9840,17 @@ describe("#2565 registered Move to Another Group", () => {
           command: expect.objectContaining({ command: "nuinuiCAD.moveElementToGroup" })
         }));
         mocks.showQuickPick.mockImplementationOnce(async (rows: readonly { label: string }[]) => {
-          expect(rows.map(row => row.label)).toEqual([expect.stringMatching(/Dest$/)]);
+          expect(rows.map(row => row.label)).toEqual(scenario==="descendant"?["Seam › Dest","Seam › Dest › Last"]:[expect.stringMatching(/Dest$/)]);
           if (scenario === "stale") await writeFile(libPath, library + "// stale\n");
           if (scenario === "forged") {
             const id = before.sourceLexicalNamespace?.allDeclarations.find(declaration => declaration.kind === "namespace" && declaration.name === "Token")?.statementId;
             return { label: "Token", destination: { id, path: ["Seam", "box", "Token"] } };
           }
-          return rows[0];
+          return scenario==="descendant"?rows[1]:rows[0];
         });
         await command();
-        expect(mocks.showQuickPick).toHaveBeenCalledTimes(scenario === "nonadjacent" ? 0 : 1);
-        if (scenario !== "safe" && scenario !== "underindented comments") {
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(["nonadjacent","style","layer","visible","public"].includes(scenario)?0:1);
+        if (scenario !== "safe" && scenario !== "underindented comments" && scenario !== "descendant") {
           expect(editor.edit).not.toHaveBeenCalled();
           expect(doc.getText()).toBe(source);
           return;
@@ -9880,8 +9880,8 @@ describe("#2565 registered Move to Another Group", () => {
             };
           };
           const original = await evaluate(before);
-          expect(original.order).toHaveLength(20);
-          expect(original.geometry).toHaveLength(16);
+          expect(original.order).toHaveLength(scenario==="descendant"?22:20);
+          expect(original.geometry).toHaveLength(scenario==="descendant"?18:16);
           for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
             doc.setSourceText(bytes);
             doc.version++;
@@ -9893,10 +9893,11 @@ describe("#2565 registered Move to Another Group", () => {
     }
   );
 
-  it.each(["safe", "early", "layer", "style", "visible", "stale", "foreign", "collision", "collision-ja", "public", "nested", "sibling only"] as const)(
+  it.each(["safe", "early", "layer", "style", "visible", "stale", "foreign", "collision", "collision-ja", "public", "nested", "following", "following-layer", "following-style", "following-style-ja", "following-stale", "following-gap", "sibling only"] as const)(
     "#2714 registered Module-body Group lift: %s", async testCase => {
-      const scenario = testCase === "collision-ja" ? "collision" : testCase;
-      if (testCase === "collision-ja") mocks.displayLanguage = "ja";
+      const scenario = testCase === "collision-ja" ? "collision" : testCase === "following-style-ja" ? "following-style" : testCase;
+      if (testCase.endsWith("-ja")) mocks.displayLanguage = "ja";
+      const following=scenario.startsWith("following");
       const box = [
         "    namespace Box {  \t", "// internal column-zero comment  \t", "      // internal owned comment  \t",
         "      point Tip = offset(from: Origin, dx: 2, dy: 3)", "      namespace Sub {",
@@ -9908,6 +9909,7 @@ describe("#2565 registered Move to Another Group", () => {
         "  style Guide {", "    width: 3px,", "  }", "  instance Seed = lib::Seed(X: X)",
         "  point Origin = coordinate(x: 100, y: 200)",
         ...(["layer","style","visible","sibling only"].includes(scenario)?["  group SeamSet=Seam::*", scenario==="style"?"  apply SeamSet(style: Guide)":"  apply SeamSet(layer: Common)"]:[]),
+        ...(scenario==="following-layer"||scenario==="following-style"?["  group DestSet=Seam::Dest::*",scenario==="following-style"?"  apply DestSet(style: Guide)":"  apply DestSet(layer: Common)"]:[]),
         "  namespace Seam {",
         "    point Origin = offset(from: Seed.Anchor, dx: 0, dy: 0)"
       ];
@@ -9925,15 +9927,18 @@ describe("#2565 registered Move to Another Group", () => {
       const source = [
         ...head, ...(scenario === "sibling only" ? ["    namespace Dest {", "      point Mark = coordinate(x: 40, y: 20)", "    }"] : []),
         ...(scenario === "nested" ? ["    namespace Wrapper {"] : []), ...box,
+        ...(scenario==="following-gap"?["    namespace Gap {","    } // Gap"]:[]),
+        ...(following?["    namespace Dest {","      point TailSeed=coordinate(x:X,y:11)","    } // Dest"]:[]),
         ...(scenario === "nested" ? ["    }"] : []),
         ...(scenario === "early" ? ["    point Later = coordinate(x: 80, y: 2)"] : []),
         ...close,
         ...(scenario === "collision" ? ["  namespace Box {", "    point Decoy = coordinate(x: 80, y: 2)", "  }"] : []),
         ...(scenario === "public" ? ["  export { Result: Seam::Box::Tip }"] : []), ...tail
       ].join("\r\n");
-      const expected = [...head, ...close, ...box.map(line => line.startsWith("//") ? line :
+      const expected = following?[...head,...(scenario==="following-gap"?["    namespace Gap {","    } // Gap"]:[]),"    namespace Dest {",...box.map(line=>line.startsWith("//")?line:"  "+line),"      point TailSeed=coordinate(x:X,y:11)","    } // Dest",...close,...tail.map(line=>line.replace("from: Seam::Box::Tip","from: Seam::Dest::Box::Tip"))].join("\r\n"):
+        [...head, ...(scenario==="nested"?["    namespace Wrapper {","    }"]:[]), ...close, ...box.map(line => line.startsWith("//") ? line :
         line.slice(2).replace("from: Origin", "from: Seam::Origin")), ...tail.map(line =>
-          line.replace("from: Seam::Box::Tip", "from: Box::Tip"))].join("\r\n");
+          line.replace(scenario==="nested"?"from: Seam::Wrapper::Box::Tip":"from: Seam::Box::Tip", "from: Box::Tip"))].join("\r\n");
       const library = "nui 1\nexport module Seed(X: number) {\n point Anchor = coordinate(x: X, y: 0)\n export { Anchor }\n}\n";
       await inRegisteredHost(async ({ doc, editor, libPath, command, host }) => {
         const native = doc as unknown as vscode.TextDocument;
@@ -9950,14 +9955,14 @@ describe("#2565 registered Move to Another Group", () => {
         });
         const before = await capture(source);
         mocks.showQuickPick.mockImplementationOnce(async (rows: readonly { label: string }[]) => {
-          expect(rows.map(row => row.label)).toEqual(scenario === "sibling only" ? ["Seam › Dest"] : ["Module body (after “Seam”)"]);
+          expect(rows.map(row => row.label)).toEqual(scenario==="following-gap"?["Seam › Gap","Seam › Dest"]: scenario === "sibling only" || following ? ["Seam › Dest"] : scenario==="nested"?["Module body (after “Seam”)","Seam"]:["Module body (after “Seam”)"]);
           if (scenario === "sibling only") return undefined;
-          if (scenario === "stale") await writeFile(libPath, library + "// replaced during choice\n");
-          return rows[0];
+          if (scenario === "stale" || scenario==="following-stale") await writeFile(libPath, library + "// replaced during choice\n");
+          return scenario==="following-gap"?rows.find(row=>row.label==="Seam › Dest"):rows[0];
         });
         await command();
-        expect(mocks.showQuickPick).toHaveBeenCalledTimes(["safe", "stale", "foreign", "sibling only"].includes(scenario) ? 1 : 0);
-        if (scenario !== "safe" && scenario !== "foreign") {
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(["safe", "stale", "foreign", "sibling only", "nested", "following", "following-stale", "following-gap"].includes(scenario) ? 1 : 0);
+        if (scenario !== "safe" && scenario !== "foreign" && scenario !== "nested" && scenario!=="following" && scenario!=="following-gap") {
           expect(editor.edit).not.toHaveBeenCalled();
           expect(doc.getText()).toBe(source);
           if (scenario === "collision") {
@@ -9968,14 +9973,20 @@ describe("#2565 registered Move to Another Group", () => {
             expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(scenario === "style"
               ? "nuinuiCAD: Module body after “Seam”: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed."
               : "nuinuiCAD: Module body after “Seam”: A dependent operation could not be preserved. Nothing was changed.");
+          } else if (scenario === "following-layer" || scenario === "following-style") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(scenario === "following-layer"
+              ? "nuinuiCAD: Namespace “Seam › Dest”: A dependent operation could not be preserved. Nothing was changed."
+              : testCase === "following-style-ja"
+                ? "nuinuiCAD: 名前空間「Seam › Dest」: 表示・有効状態、または明示したStyle・Layerを維持できません。 変更はありません。"
+                : "nuinuiCAD: Namespace “Seam › Dest”: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed.");
           } else if (scenario === "public") {
             expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
               "nuinuiCAD: Module body after “Seam”: A dependent operation could not be preserved. Nothing was changed.");
           } else if (scenario === "sibling only") {
             expect(mocks.showWarningMessage).not.toHaveBeenCalled();
-          } else if (scenario === "early" || scenario === "nested") {
+          } else if (scenario === "early") {
             expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
-              "nuinuiCAD: There is no eligible preceding sibling namespace or verified Module body position after the parent. Nothing was moved.");
+              "nuinuiCAD: No namespace destination preserves the execution order and reference meaning. Nothing was moved.");
           }
           return;
         }
@@ -10028,7 +10039,7 @@ describe("#2565 registered Move to Another Group", () => {
             };
           };
           const original = await evaluate(before);
-          expect(original.geometry).toHaveLength(17);
+          expect(original.geometry).toHaveLength(following?19:17);
           expect(original.moved).toHaveLength(0);
           for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
             doc.setSourceText(bytes); doc.version++; doc.isDirty = true; emitDocumentChange(doc, reason);

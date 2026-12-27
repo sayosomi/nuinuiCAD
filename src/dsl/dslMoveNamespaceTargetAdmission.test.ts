@@ -1,7 +1,7 @@
 import { afterAll,expect,it } from "vitest";
 import { authoredInventory } from "../../packages/nui-language/test-support/identifierAuthoredInventory";
 import { stage2MoveTargetTables,verifyMoveTargetLedger } from "../../packages/nui-language/test-support/moveNamespaceRoleLedger";
-import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryMoveElementSource, queryMoveElementDestinations } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryMoveElementSource, queryMoveElementDestinations,namespaceMoveInsertionBoundaries } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import type { CadElement } from "../types/geometry";
 
@@ -97,7 +97,12 @@ it.each(admissionCases)("#2946 target %s separates single/namespace and Root/Mod
   if(scope){
    expect(scope.subtreeStatementIndices?.map(index=>compiled.statements[index]?.name)).toEqual(["Origin","Result"]);
    expect(scope.runtimeElementIds).toHaveLength(2);
-   expect(queryMoveElementDestinations(compiled,scope).some(row=>row.path.join("::")==="Destination")).toBe(true);
+   // The target-admission ledger proves structural ownership, separately
+   // from the now fully verified destination offer. This fixture deliberately
+   // spans all construction roles; it is not a full move-equivalence oracle.
+   const dest=compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name==="Destination")!;
+   const marker=source.normalizedSource.split("\n").findIndex(line=>line.includes("point Mark=coordinate"));
+   expect(namespaceMoveInsertionBoundaries(compiled,scope,dest.statementId)).toEqual([marker,marker+1]);
   }
  }
  if(kind==="materializedLine"||kind==="materializedPath")await adjacentPublicFrom(kind==="materializedLine"?"line":"path");
