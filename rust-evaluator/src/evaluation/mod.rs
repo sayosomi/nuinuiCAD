@@ -3844,6 +3844,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &input.elements,
                 binding_versions.as_ref(),
                 numeric_bindings.as_deref(),
+                input.module_materialization.as_ref(),
             )
         });
     let drawable_inspection_selector = input
@@ -8237,7 +8238,22 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     let generated_occurrence_input_inspection_result = state
         .generated_occurrence_input_inspection
         .as_ref()
-        .map(|request| request.result(&state, computed_scalar_binding_versions.as_deref()));
+        .map(|request| {
+            let resolver = scalar_mutation_resolver
+                .as_ref()
+                .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                .or_else(|| {
+                    scalar_binding_resolver
+                        .as_ref()
+                        .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                })
+                .unwrap_or(&empty_geometry_value_resolver);
+            request.result(
+                &state,
+                computed_scalar_binding_versions.as_deref(),
+                resolver,
+            )
+        });
     let generated_legacy_range_inspection_result = state
         .local_loop_inspection
         .as_ref()

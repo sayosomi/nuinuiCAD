@@ -7502,7 +7502,7 @@ export const activate = (
       let generatedOccurrenceReveal:GeneratedOccurrenceRevealReceipt|undefined;
       let generatedOccurrenceUnavailable=false;
       const generatedOccurrenceLocalQuery=target.graphRevision===null&&isDirectGeneratedOccurrenceReveal(target.target,compiled)&&
-        target.target.kind==="semantic"&&["element","typedDeclaration","next"].includes(compiled?.statements[target.target.semantic.sourceStatementIndex]?.kind??"");
+        target.target.kind==="semantic";
       if(!generatedOccurrenceLocalQuery&&isDirectGeneratedOccurrenceReveal(target.target,compiled)){
         if(!compiled||!isLastGoodDslDocument(compiled)||compiled.spans.sourceMap.sourceRevision!==target.sourceRevision){
           presentRevealInCanvasOutcome({status:"failed",reason:"source-mismatch"});return;

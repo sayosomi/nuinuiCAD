@@ -26,6 +26,7 @@ const fixtureBinaryPath = join(cargoTargetDirectory, "debug", "examples", fixtur
 type RustArtifact = "stdio" | "fixture";
 
 const stdioTargetTestFiles = new Set([
+  resolve(repositoryRoot, "src/dsl/generatedOccurrenceInputInspection.integration.test.ts"),
   resolve(repositoryRoot, "test/generatedGeometryInputExecutionDomainRust.integration.test.ts"),
   resolve(repositoryRoot, "test/independentGeneratedReadAvailabilityRust.integration.test.ts"),
   resolve(repositoryRoot, "test/standaloneSnapshotRust.integration.test.ts"),

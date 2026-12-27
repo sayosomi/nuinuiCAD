@@ -9,7 +9,9 @@ import { semanticInstancePaths,isGeneratedPublicScalarOperand } from "./dslRevea
 import { sourceOwnerForRuntimeElementId,authoredRuntimeSourceOccurrences,exactAuthoredRuntimeSourceOccurrenceFor } from "./sourceOwnership";
 import {moduleParameterScalarBindingIdFor,moduleScalarBindingIdFor,moduleScalarDeclarationVersionIdFor,moduleIterationIdFor} from "../scalars/moduleScalarRuntime";
 import {sourceCarryStatementIdFor} from "../scalars/immutableCarryIdentity";
-import {moduleOwnerIdFor} from "./moduleMaterialization";
+import {materializedRuntimeElementId,moduleOwnerIdFor} from "./moduleMaterialization";
+import {publicSlotTarget} from "./moduleSemanticEditor";
+import {resolveExactModuleGeometryExportOccurrence} from "./dslModuleExportPickSource";
 import {moduleCarryBindingIdFor} from "./moduleGeometryRuntimeLowering";
 import {propertyBindingOccurrenceKey} from "../scalars/propertyBindingCompiler";
 import type {BindingControlMetadata} from "../scalars/bindingVersions";
@@ -38,6 +40,8 @@ export type GeneratedOccurrenceInputProof = {
     };
     expectedScalarInitializer?:TypedScalarExpression;
     numericParameter?:string;
+    /** Standalone public-slot read, with no ordinary consumer. */
+    publicExport?:{sourceOrder:number};
     expectedNumericBinding?:CompiledNumericBinding;
     carryVersion?:{
       ownerStatementId:string;ownerTemplateId:string;bindingId:string;nextBindingId:string;nextSourceOrder:number;phase:"seed"|"next";
@@ -513,8 +517,62 @@ export const proveGeneratedCarrySite=(source:SourceSnapshot,compiled:CompiledDsl
   return JSON.stringify(proof).length<=1_048_576?proof:null;
 };
 
+/** Standalone authored export RHS has no ordinary consumer. Its
+ * canonical public-slot occurrence and compiler lowering authorize a
+ * selected-only read; an unused export must not create a normal consumer. */
+export const proveGeneratedExportOccurrenceSite=(
+  source:SourceSnapshot,compiled:CompiledDslDocument,selection:DslCanvasRevealSourceTarget
+)=>{
+  if(selection.kind!=="semantic"||selection.semantic.kind!=="geometry-reference"||
+    selection.semantic.exactOccurrence!=="export-entry"||selection.semantic.authoredEndpoint)return null;
+  const semantic=selection.semantic,reference=semantic.reference,target=reference.target;
+  if(target?.kind!=="forGroupOccurrence"||!target.index||reference.resolution!=="resolved")return null;
+  const authority=authoredGeometryReadOnlyAuthority(source,compiled),runtime=compiled.moduleGeometryRuntime;
+  const sourceIndex=semantic.sourceStatementIndex,statement=compiled.statements[sourceIndex];
+  if(!authority||!compiled.document||!compiled.statementMap||!runtime?.lowerSelectedGeneratedExportInput||
+    statement?.kind!=="moduleExportBlock"||authority.root&&(target.identity?.documentId!==authority.root.documentId||
+    target.identity.localIdentity!==target.statementId)||!isGeneratedRevealDeclaration(compiled,target.statementIndex))return null;
+  const matches=compiled.moduleSemanticAnalysis?.definitions.flatMap(definition=>definition.exports.flatMap(entry=>{
+    const slot=entry.sourceSlot;
+    return entry.kind==="geometry"&&slot&&slot.blockStatementIndex===sourceIndex&&
+      definition.sourceExportEntries?.[slot.entryIndex]===slot&&JSON.stringify(slot.geometryOperand)===JSON.stringify(reference)
+      ?[{definition,slot}]:[];
+  }))??[];
+  const matched=matches.length===1?matches[0]:undefined;
+  if(!matched||authority.root&&matched.definition.identity?.documentId!==authority.root.documentId)return null;
+  const {definition,slot}=matched,identity=publicSlotTarget(slot,definition.statementId);
+  const physical=slot.targetPhysicalSpan,segment=physical?.segments[0];
+  if(physical?.sourceRevision!==source.sourceRevision||physical.segments.length!==1||!segment)return null;
+  const site=authoredGeometrySiteOwner(authority,sourceIndex,segment);
+  if(!site||site.statementId!==slot.blockStatementId||site.expectedText.trim()!==reference.source.trim())return null;
+  const paths=semanticInstancePaths(compiled,sourceIndex,true);
+  if(!paths?.length||paths.length>1000)return null;
+  const addresses:GeneratedOccurrenceInputProof["addresses"][number][]=[];
+  for(const path of paths){
+    const resolved=resolveExactModuleGeometryExportOccurrence(compiled,authority.root?.documentId,identity,path.runtime,false);
+    const alias=resolved?.binding.input;
+    if(alias?.kind!=="forGroupOccurrenceSource"||!alias.index||JSON.stringify(alias.index)!==JSON.stringify(target.index)||
+      JSON.stringify(alias.templateOwnerPath??[])!==JSON.stringify(path.runtime))return null;
+    const lowered=runtime.lowerSelectedGeneratedExportInput(alias,sourceIndex);
+    const actual=lowered?.target;
+    if(!lowered||!actual?.index||actual.templateElementId!==alias.templateElementId)return null;
+    const producer=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},actual.templateElementId);
+    if(!producer||producer.sourceStatementId!==target.statementId||producer.sourceStatementIndex!==target.statementIndex||
+      JSON.stringify(producer.origin?.runtimeInstancePath??producer.origin?.instancePath??[])!==JSON.stringify(path.runtime))return null;
+    const instanceId=materializedRuntimeElementId("moduleInstance",path.runtime);
+    if(!compiled.document.elements.some(element=>element.id===instanceId&&element.type==="moduleInstance"))return null;
+    addresses.push({consumerTemplateId:instanceId,parameterKey:JSON.stringify([identity.moduleStatementId,identity.statementId,identity.entryIndex]),
+      targetMemberIndex:0,targetTemplateId:actual.templateElementId,publicExport:{sourceOrder:lowered.sourceOrder},expectedTarget:withoutSourceText(actual)});
+  }
+  const result={site,role:reference.role,addresses};
+  return JSON.stringify(result).length<=1_048_576?result:null;
+};
+
 export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourceTarget,compiled?:CompiledDslDocument):boolean=>{
   if(selection.kind==="semantic"){
+    if(compiled&&!["element","typedDeclaration","next","moduleExportBlock"].includes(compiled.statements[selection.semantic.sourceStatementIndex]?.kind??""))return false;
+    if(selection.semantic.kind==="geometry-reference"&&selection.semantic.exactOccurrence==="export-entry"&&
+      selection.semantic.reference.target?.kind==="forGroupOccurrence"&&selection.semantic.reference.target.index!==null)return true;
     const kind=compiled?.statements[selection.semantic.sourceStatementIndex]?.kind;
     const scalar=generatedScalarSelection(selection,compiled);
     if(scalar&&compiled&&(kind==="typedDeclaration"||kind==="next"||kind==="element")){
@@ -539,6 +597,8 @@ export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourc
 export const proveGeneratedOccurrenceInputSite = (
   source: SourceSnapshot, compiled: CompiledDslDocument, selection: DslCanvasRevealSourceTarget
 ): GeneratedOccurrenceInputProof | null => {
+  if(selection.kind==="semantic"&&selection.semantic.kind==="geometry-reference"&&selection.semantic.exactOccurrence==="export-entry")
+    return proveGeneratedExportOccurrenceSite(source,compiled,selection);
   if(selection.kind==="semantic"&&compiled.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration")
     return proveGeneratedScalarVersionSite(source,compiled,selection);
   const carry=proveGeneratedCarrySite(source,compiled,selection);

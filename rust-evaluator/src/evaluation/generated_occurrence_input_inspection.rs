@@ -1,7 +1,9 @@
 //! Explicit selected-consumer inspection. The evaluator's normal occurrence
-//! materializer owns the index result; this collector never re-evaluates it.
+//! materializer owns ordinary consumer index results. A standalone authored
+//! public export has no consumer and reads its exact selected index once
+//! against the completed provider, without changing ordinary evaluation.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -12,11 +14,13 @@ use serde_json::{json, Value};
 use super::local_loop_inspection::bounded_json_bytes;
 use super::numeric_binding_runtime::ValidatedNumericBinding;
 use super::scalars::{
-    TypedBuiltinArgument, TypedScalarExpression as Node, ValidatedBindingVersion,
-    ValidatedBindingVersionKind, ValidatedBindingVersions,
+    ScalarDocumentBindingResolver, ScalarEvaluation, TypedBuiltinArgument,
+    TypedScalarExpression as Node, ValidatedBindingVersion, ValidatedBindingVersionKind,
+    ValidatedBindingVersions,
 };
 use super::types::{
-    element_id, element_type, EvaluationState, ForGroupGeneratedOccurrenceStep, GeometryInputTarget,
+    element_id, element_type, EvaluationState, ForGroupGeneratedOccurrenceStep,
+    GeometryInputTarget, ModuleMaterializationInput,
 };
 
 const MAX_BYTES: usize = 1_048_576;
@@ -36,6 +40,14 @@ struct Address {
     numeric_parameter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     carry_version: Option<CarryVersionAddress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_export: Option<PublicExportAddress>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublicExportAddress {
+    source_order: f64,
+    target: Value,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -100,6 +112,12 @@ pub(crate) struct GeneratedOccurrenceInputInspection {
     numeric_by_parameter: HashMap<(String, String), usize>,
     local_by_scope: HashMap<String, Vec<usize>>,
     carry_by_phase: HashMap<(String, String, CarryPhase), usize>,
+    public_export_targets: HashMap<usize, GeometryInputTarget>,
+    public_export_bindings: HashMap<usize, HashSet<String>>,
+    selected_static_bindings: HashSet<String>,
+    static_binding_receipts: RefCell<HashMap<String, Option<ScalarEvaluation>>>,
+    static_binding_bytes: Cell<usize>,
+    static_binding_overflow: Cell<bool>,
     scalar_capture: Rc<RefCell<ScalarCapture>>,
 }
 #[derive(Default)]
@@ -281,6 +299,7 @@ impl GeneratedOccurrenceInputInspection {
         elements: &[Value],
         binding_versions: Option<&ValidatedBindingVersions>,
         numeric_bindings: Option<&[ValidatedNumericBinding]>,
+        materialization: Option<&ModuleMaterializationInput>,
     ) -> Option<Self> {
         let packet = packet.as_object()?;
         if packet.len() != 2 || packet.get("mode")?.as_str()? != "generatedOccurrenceInputs" {
@@ -308,6 +327,11 @@ impl GeneratedOccurrenceInputInspection {
         let mut numeric_by_parameter = HashMap::new();
         let mut local_by_scope: HashMap<String, Vec<usize>> = HashMap::new();
         let mut carry_by_phase = HashMap::new();
+        let mut public_export_targets = HashMap::new();
+        let mut public_export_keys = HashSet::new();
+        let mut public_export_bindings = HashMap::new();
+        let mut selected_static_bindings = HashSet::new();
+        let mut public_export_work = 0usize;
         let mut versions = HashMap::new();
         if selector
             .addresses
@@ -355,6 +379,107 @@ impl GeneratedOccurrenceInputInspection {
                 || !element_ids.contains(&address.target_template_id)
             {
                 return None;
+            }
+            if let Some(raw) = address.public_export.as_ref() {
+                if address.scalar_version.is_some()
+                    || address.numeric_parameter.is_some()
+                    || address.carry_version.is_some()
+                    || address.target_member_index != 0
+                    || !elements.iter().any(|element| {
+                        element_id(element).as_deref()
+                            == Some(address.consumer_template_id.as_str())
+                            && element_type(element) == Some("moduleInstance")
+                    })
+                    || !public_export_keys
+                        .insert((&address.consumer_template_id, &address.parameter_key))
+                {
+                    return None;
+                }
+                let target = super::line_geometry_input::decode_target(
+                    &raw.target,
+                    "selected public export",
+                )
+                .ok()?;
+                if !matches!(&target,GeometryInputTarget::ForGroupOccurrence{template_element_id,index:Some(_),target_source_order,..}
+                    if template_element_id==&address.target_template_id&&raw.source_order.is_finite()&&raw.source_order>*target_source_order)
+                {
+                    return None;
+                }
+                let materialization = materialization?;
+                public_export_work = public_export_work
+                    .saturating_add(materialization.instances.len())
+                    .saturating_add(
+                        materialization
+                            .generated_read_binding_ownership
+                            .as_ref()
+                            .map_or(0, |ownership| {
+                                ownership
+                                    .binding_owners
+                                    .len()
+                                    .saturating_add(ownership.root_binding_ids.len())
+                            }),
+                    );
+                if public_export_work > MAX_WORK {
+                    return None;
+                }
+                let mut snapshots = materialization
+                    .instances
+                    .iter()
+                    .filter(|s| s.instance_id == address.consumer_template_id);
+                let provider = snapshots.next()?;
+                if snapshots.next().is_some()
+                    || provider.instance_path.is_empty()
+                    || !provider
+                        .descendant_ids
+                        .contains(&address.target_template_id)
+                {
+                    return None;
+                }
+                let mut allowed = HashSet::new();
+                if let Some(ownership) = materialization.generated_read_binding_ownership.as_ref() {
+                    let related = materialization
+                        .instances
+                        .iter()
+                        .filter(|s| {
+                            s.instance_path.starts_with(&provider.instance_path)
+                                || provider.instance_path.starts_with(&s.instance_path)
+                        })
+                        .map(|s| s.instance_id.as_str())
+                        .collect::<HashSet<_>>();
+                    allowed.extend(ownership.root_binding_ids.iter().cloned());
+                    let mut foreign = HashSet::new();
+                    for owner in &ownership.binding_owners {
+                        if related.contains(owner.instance_id.as_str()) {
+                            allowed.insert(owner.binding_id.clone());
+                        } else {
+                            foreign.insert(owner.binding_id.as_str());
+                        }
+                    }
+                    // The compiler proves the complete selected tree. Native
+                    // additionally rejects any executable scalar binding
+                    // transplanted from an unrelated provider instance.
+                    let mut work = vec![raw.target.get("index")?];
+                    let mut remaining = MAX_WORK;
+                    while let Some(node) = work.pop() {
+                        remaining = remaining.checked_sub(1)?;
+                        if let Some(obj) = node.as_object() {
+                            if obj
+                                .get("bindingId")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| foreign.contains(id))
+                            {
+                                return None;
+                            }
+                            work.extend(obj.values());
+                        } else if let Some(items) = node.as_array() {
+                            work.extend(items);
+                        }
+                    }
+                }
+                selected_static_bindings.extend(allowed.iter().cloned());
+                public_export_bindings.insert(ordinal, allowed);
+                public_export_targets.insert(ordinal, target);
+                continue;
             }
             if let Some(carry) = address.carry_version.as_ref() {
                 if address.scalar_version.is_some()
@@ -574,8 +699,58 @@ impl GeneratedOccurrenceInputInspection {
             numeric_by_parameter,
             local_by_scope,
             carry_by_phase,
+            public_export_targets,
+            public_export_bindings,
+            selected_static_bindings,
+            static_binding_receipts: RefCell::new(HashMap::new()),
+            static_binding_bytes: Cell::new(0),
+            static_binding_overflow: Cell::new(false),
             scalar_capture: Rc::new(RefCell::new(ScalarCapture::default())),
         })
+    }
+    /// Keep actual successful static conditional version values only for
+    /// an explicitly selected export. For-group locals require their own
+    /// per-frame receipt and are deliberately not projected here.
+    pub(crate) fn observe_static_export_binding(
+        &self,
+        version: &ValidatedBindingVersion,
+        value: &ScalarEvaluation,
+    ) {
+        if !self.selected_static_bindings.contains(&version.binding_id)
+            || !matches!(value, ScalarEvaluation::Ok { .. })
+        {
+            return;
+        }
+        let Some(chain) = version.control.get("ownerChain").and_then(Value::as_array) else {
+            return;
+        };
+        if chain.is_empty()
+            || chain
+                .iter()
+                .any(|owner| owner.get("kind").and_then(Value::as_str) == Some("forGroup"))
+        {
+            return;
+        }
+        let mut receipts = self.static_binding_receipts.borrow_mut();
+        if self.static_binding_overflow.get() {
+            return;
+        }
+        let remaining = MAX_BYTES.saturating_sub(self.static_binding_bytes.get());
+        let bytes = bounded_json_bytes(&super::scalars::scalar_evaluation_json(value), remaining);
+        if receipts.len() >= MAX_WORK || bytes.is_none() {
+            self.static_binding_overflow.set(true);
+            receipts.clear();
+            return;
+        }
+        self.static_binding_bytes.set(
+            self.static_binding_bytes
+                .get()
+                .saturating_add(bytes.unwrap_or(remaining)),
+        );
+        receipts
+            .entry(version.binding_id.clone())
+            .and_modify(|old| *old = None)
+            .or_insert_with(|| Some(value.clone()));
     }
     pub(crate) fn scalar_scope(
         &self,
@@ -928,11 +1103,17 @@ impl GeneratedOccurrenceInputInspection {
             .or_insert(chosen);
     }
 
-    pub(super) fn result(&self, state: &EvaluationState, versions: Option<&[Value]>) -> Value {
+    pub(super) fn result(
+        &self,
+        state: &EvaluationState,
+        versions: Option<&[Value]>,
+        resolver: &dyn ScalarDocumentBindingResolver,
+    ) -> Value {
         let unavailable = || json!({"selector":self.selector,"status":"unavailable","rows":[]});
         let scalar = self.scalar_capture.borrow();
         if self.overflow
             || scalar.overflow
+            || self.static_binding_overflow.get()
             || state
                 .for_group_generated_rows
                 .len()
@@ -996,7 +1177,68 @@ impl GeneratedOccurrenceInputInspection {
                 })
                 .collect()
         };
+        // A standalone export has no ordinary consumer. Observe only the
+        // already materialized provider, using the canonical native index
+        // resolver against its successful immutable instance snapshot.
+        let export_work = self
+            .public_export_targets
+            .len()
+            .saturating_mul(state.for_group_generated_rows.len());
+        output_work = output_work.saturating_add(export_work);
+        if output_work > MAX_WORK {
+            return unavailable();
+        }
+        let _read_only = state.actual_reads.suspend();
+        drop(scalar);
+        let public_targets = self
+            .public_export_targets
+            .iter()
+            .filter_map(|(ordinal, target)| {
+                let address = &self.selector.addresses[*ordinal];
+                let GeometryInputTarget::ForGroupOccurrence {
+                    template_element_id,
+                    index,
+                    target_source_order,
+                    stage_path,
+                    ..
+                } = target
+                else {
+                    return None;
+                };
+                let snapshot = state
+                    .instance_base_geometry
+                    .get(&address.consumer_template_id)?;
+                let allowed = self.public_export_bindings.get(ordinal)?;
+                let receipts = self.static_binding_receipts.borrow();
+                let local = receipts
+                    .iter()
+                    .filter_map(|(binding, value)| {
+                        if !allowed.contains(binding) {
+                            return None;
+                        }
+                        Some((binding.clone(), value.as_ref()?.clone()))
+                    })
+                    .collect::<HashMap<_, _>>();
+                let scoped = resolver.selected_static_export_resolver(&local);
+                let id = super::scalar_expression_runtime::for_group_occurrence_element_id(
+                    state,
+                    scoped.as_deref().unwrap_or(resolver),
+                    template_element_id,
+                    index.as_deref(),
+                    *target_source_order,
+                    Some(address.public_export.as_ref()?.source_order),
+                    stage_path.as_deref(),
+                )
+                .ok()?;
+                snapshot
+                    .iter()
+                    .any(|row| row.get("elementId").and_then(Value::as_str) == Some(id.as_str()))
+                    .then_some((*ordinal, id))
+            })
+            .collect::<HashMap<_, _>>();
+        let scalar = self.scalar_capture.borrow();
         for (ordinal, address) in self.selector.addresses.iter().enumerate() {
+            let public_target = public_targets.get(&ordinal);
             let mut publish = |consumer: &str, path: Value| {
                 if rows.len() >= MAX_WORK {
                     return false;
@@ -1007,7 +1249,9 @@ impl GeneratedOccurrenceInputInspection {
                         .as_ref()
                         .and_then(|v| v.loop_owners.as_ref())
                         .is_some_and(|owners| !owners.is_empty());
-                let target = if address.scalar_version.is_some() && !local {
+                let target = if address.public_export.is_some() {
+                    public_target
+                } else if address.scalar_version.is_some() && !local {
                     scalar.selected.get(&ordinal).and_then(|id| id.as_ref())
                 } else if address.numeric_parameter.is_some() || local {
                     scalar
@@ -1028,7 +1272,9 @@ impl GeneratedOccurrenceInputInspection {
                                 .contains_key(&row.generated_element_id)
                     });
                 let row = target_row.filter(|_| {
-                    if local {
+                    if address.public_export.is_some() {
+                        state.instance_base_geometry.contains_key(consumer)
+                    } else if local {
                         scalar.local_keys.contains(&(ordinal, consumer.to_owned()))
                     } else if address.scalar_version.is_some() {
                         executed_versions.contains(consumer)
@@ -1077,7 +1323,7 @@ impl GeneratedOccurrenceInputInspection {
                     // execution frame. Keep successful sibling addresses.
                     unavailable_addresses.push(ordinal);
                 }
-            } else if address.scalar_version.is_some() {
+            } else if address.scalar_version.is_some() || address.public_export.is_some() {
                 if !publish(&address.consumer_template_id, json!([])) {
                     return unavailable();
                 }

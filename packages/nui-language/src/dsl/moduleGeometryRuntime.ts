@@ -106,6 +106,7 @@ export type ModuleGeometryRuntimeCompilation = {
   geometryInputTargetSourcesByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]>>;
   /** Exact authored sites carried through successful scalar lowering by runtime singleton slot. */
   geometryInputAuthoredOccurrenceSitesByRuntimeElementId?: ReadonlyMap<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>;
+  lowerSelectedGeneratedExportInput?: (source:RuntimeGeometryInputTarget,statementIndex:number)=>{target:Extract<GeometryInputTarget,{kind:"forGroupOccurrence"}>;sourceOrder:number}|null;
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
   optionalGeometryIterationSources?: ReadonlyMap<string, OptionalGeometryIterationSource>;
   parameterBindingsByDrawableId?: ReadonlyMap<ElementId, readonly ModuleDrawableParameterBinding[]>;

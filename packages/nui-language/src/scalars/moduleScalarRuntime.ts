@@ -240,6 +240,9 @@ export type ModuleScalarRuntimeCompilation = {
   geometryCarryNextPrograms: ReadonlyMap<string, GeometryValueProgramNode>;
   geometryInputTargetsByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   geometryInputAuthoredOccurrenceSitesByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>;
+  /** Selected-only public export lowering. No unused public operand is
+   * lowered or evaluated during ordinary compilation. */
+  lowerSelectedGeneratedExportInput: (source:RuntimeGeometryInputTarget,statementIndex:number)=>{target:Extract<GeometryInputTarget,{kind:"forGroupOccurrence"}>;sourceOrder:number}|null;
   parameterOccurrenceRequests: readonly ModuleParameterOccurrenceRequest[];
   geometryCollectionNodesByValueId: ReadonlyMap<string, GeometryInputCollectionNode>;
   immutableForGroups: ReadonlyMap<string, ImmutableForGroupPlan>;
@@ -11030,6 +11033,13 @@ export const compileModuleScalarRuntime = ({
     geometryCarryNextPrograms,
     geometryInputTargetsByRuntimeElementId,
     geometryInputAuthoredOccurrenceSitesByRuntimeElementId,
+    lowerSelectedGeneratedExportInput: (source,statementIndex)=>{
+      if(source.kind!=="forGroupOccurrenceSource"||!source.index||!source.currentPath?.length)return null;
+      const lowered=lowerGeometryInputTarget(source);
+      const sourceOrder=runtimeEventPositionForValue(source.currentPath,statementIndex);
+      return lowered?.kind==="forGroupOccurrence"&&lowered.index&&Number.isFinite(sourceOrder)&&sourceOrder>lowered.targetSourceOrder
+        ?{target:lowered,sourceOrder}:null;
+    },
     parameterOccurrenceRequests,
     geometryCollectionNodesByValueId,
     immutableForGroups

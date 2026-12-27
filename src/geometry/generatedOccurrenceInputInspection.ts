@@ -3,7 +3,9 @@ import {numericBindingRuntimeEntryFor} from "./numericBindingRuntime";
 import {selectedScalarGeneratedIndexAtPath,type GeneratedOccurrenceInputProof} from "@nuinuicad/nui-language";
 
 export type GeneratedOccurrenceInputSelector = {
-  addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId"|"scalarVersion"|"numericParameter"|"carryVersion">[];
+  addresses: readonly (Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId"|"scalarVersion"|"numericParameter"|"carryVersion"> & {
+    publicExport?:{sourceOrder:number;target:GeneratedOccurrenceInputProof["addresses"][number]["expectedTarget"]};
+  })[];
 };
 
 /** Admit a selected inspection only against the exact already prepared
@@ -24,6 +26,17 @@ export const prepareGeneratedOccurrenceInputInspection = (
     const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
     if(seen.has(key)||!Number.isSafeInteger(address.targetMemberIndex)||address.targetMemberIndex<0)return null;
     seen.add(key);
+    if(address.publicExport){
+      const instances=input.moduleMaterialization?.instances.filter(row=>row.instanceId===address.consumerTemplateId);
+      if(address.scalarVersion||address.carryVersion||address.numericParameter||address.targetMemberIndex!==0||
+        !address.expectedTarget.index||address.expectedTarget.templateElementId!==address.targetTemplateId||
+        !Number.isFinite(address.publicExport.sourceOrder)||address.publicExport.sourceOrder<=address.expectedTarget.targetSourceOrder||
+        instances?.length!==1||!instances[0]!.descendantIds.includes(address.targetTemplateId)||
+        input.elements.filter(row=>row.id===address.consumerTemplateId&&row.type==="moduleInstance").length!==1)return null;
+      addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,targetMemberIndex:0,
+        targetTemplateId:address.targetTemplateId,publicExport:{sourceOrder:address.publicExport.sourceOrder,target:address.expectedTarget}});
+      continue;
+    }
     if(address.scalarVersion){
       if(address.numericParameter!==undefined||address.carryVersion!==undefined)return null;
       const matches=input.bindingVersions?.versions.filter(v=>v.versionId===address.consumerTemplateId);
@@ -153,9 +166,18 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
      !value.selector.addresses.length||value.selector.addresses.length>1000||!Array.isArray(value.rows)||value.rows.length>20_000)return undefined;
   const addressKeys=new Set<string>();
   for(const address of value.selector.addresses){
-    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId",...(address.scalarVersion===undefined?[]:["scalarVersion"]),...(address.numericParameter===undefined?[]:["numericParameter"]),...(address.carryVersion===undefined?[]:["carryVersion"])])||
+    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId",...(address.scalarVersion===undefined?[]:["scalarVersion"]),...(address.numericParameter===undefined?[]:["numericParameter"]),...(address.carryVersion===undefined?[]:["carryVersion"]),...(address.publicExport===undefined?[]:["publicExport"])])||
        !id(address.consumerTemplateId)||!id(address.parameterKey)||!index(address.targetMemberIndex)||address.targetMemberIndex>=20_000||!id(address.targetTemplateId)||
        address.consumerTemplateId===address.targetTemplateId)return undefined;
+    if(address.publicExport!==undefined){
+      const exported=address.publicExport;
+      const target=record(exported)?exported.target:null;
+      if(address.scalarVersion!==undefined||address.numericParameter!==undefined||address.carryVersion!==undefined||
+        address.targetMemberIndex!==0||!record(exported)||!exactKeys(exported,["sourceOrder","target"])||
+        typeof exported.sourceOrder!=="number"||!Number.isFinite(exported.sourceOrder)||!record(target)||target.kind!=="forGroupOccurrence"||
+        target.templateElementId!==address.targetTemplateId||!record(target.index)||
+        typeof target.targetSourceOrder!=="number"||!Number.isFinite(target.targetSourceOrder)||exported.sourceOrder<=target.targetSourceOrder)return undefined;
+    }
     if(address.scalarVersion!==undefined){
       const scalar=address.scalarVersion;
       if(!record(scalar)||!exactKeys(scalar,["bindingId","sourceOrder",...(scalar.localControl===undefined?[]:["localControl","loopOwners"])])||

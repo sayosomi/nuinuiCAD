@@ -214,6 +214,14 @@ fn is_transient_unavailable_evaluation(evaluation: &ScalarEvaluation) -> bool {
 }
 
 pub(crate) trait ScalarDocumentBindingResolver {
+    /// Request-local read of actually executed static conditional bindings
+    /// after their ordinary scope retires. Ordinary resolution is unchanged.
+    fn selected_static_export_resolver<'a>(
+        &'a self,
+        _bindings: &'a HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<Box<dyn ScalarDocumentBindingResolver + 'a>> {
+        None
+    }
     fn peek_binding(&self, _binding_id: &str) -> Option<ScalarEvaluation> {
         None
     }

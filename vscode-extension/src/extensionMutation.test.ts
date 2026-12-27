@@ -10418,7 +10418,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "  next BodyCarry=BodyCarry+L[k]#length+lineAngle(L[k]#start,L[3-k]#end)",
     " }",
     " point BodyCarryRead=coordinate(x:BodyCarry,y:N+950)",
-    " export { Dynamic:L[I], Fixed:L[1+1] }",
+    " export { Dynamic:L[I], Fixed:L[1+1], Unused:L[0] }",
     "}"
   ];
   const library=scenario==="local-with-saved"
@@ -10617,6 +10617,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
       expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
       expect(selectedQueries()).toBe(2);
+      expect((await probe("Dynamic:L[I]",8,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("Fixed:L[1+1]",6,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("Unused:L[0]",7,[100,200].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect(selectedQueries()).toBe(5);
     }
     if(scenario!=="nested-root"){
       expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});

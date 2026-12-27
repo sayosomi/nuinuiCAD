@@ -730,3 +730,106 @@ it.each(["root","example","module"] as const)("public generated next read follow
     expect(receipt?.rows.map(r=>r.status==="resolved"?r.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual([1,1,1,1]);
   }finally{native.dispose();}
 });
+
+it.each([
+ ["I",[0,2],"complete"],["I+0",[0,2],"complete"],["distance(P,Q)-10",[1,1],"complete"],
+ ["Indices[0]",[0,2],"complete"],["I+1",[1,null],"partial"],["I+3",[null,null],"unavailable"],
+ ["P#x+I",[0,2],"complete"],["L[0]#length-9",[1,1],"complete"]
+] as const)("#2056 standalone generated export %s has exact selected-only native receipt",async (operand,expected,status)=>{
+ const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor}=await import("@nuinuicad/nui-language/workspace");
+ const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+ const source=["nui 1","module M(I:number){","point P=coordinate(x:0,y:0)","point Q=coordinate(x:11,y:0)","const Indices:number[]=[I]","for i in range(min:0,max:2,step:1){","line L=segment(start:(i*10,0),end:(i*10,10+i))","}","export { Dynamic:L["+operand+"] }","}","instance A=M(I:0)","instance B=M(I:2)"].join("\n");
+ const id=documentIdFromHost("file:///native/export.nui");
+ const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:9,normalizedSource:source},stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+ const context=createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}));
+ const artifact=graph.nodes.get(id)!.artifact;
+ const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:context});
+ expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+ const query=queryDslCanvasRevealSourceTarget({source:{normalizedSource:source,sourceRevision:9},compiled,position:source.indexOf("Dynamic:L[")+8});
+ expect(query).toMatchObject({status:"resolved",target:{kind:"semantic",semantic:{exactOccurrence:"export-entry"}}});
+ if(query.status!=="resolved"||!isLastGoodDslDocument(compiled))throw Error("No compiled source");
+ const proof=proveGeneratedOccurrenceInputSite({normalizedSource:source,sourceRevision:9},compiled,query.target);
+ expect(proof?.addresses).toHaveLength(2);
+ if(!proof)throw Error("No proof");
+ const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+ const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+ if(!selected)throw Error("No selected wire");
+ const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+ try{
+  const ordinary=await native.evaluateInput(prepared.input);
+  const actual=await native.evaluateInput(selected);
+  const {generatedOccurrenceInputInspectionResult:raw,...same}=actual;
+  const norm=(payload:typeof ordinary)=>({...payload,computedScalarBindings:[...payload.computedScalarBindings??[]].sort((a,b)=>a.bindingId.localeCompare(b.bindingId))});
+  expect(norm(same)).toEqual(norm(ordinary));
+  const receipt=parseGeneratedOccurrenceInputInspectionResult(raw);
+  expect(receipt?.status).toBe(status);
+  expect(receipt?.rows.map(r=>r.status==="resolved"?r.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual(expected);
+  const evaluation=evaluationPayloadToResult(ordinary);
+  const index=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame:{}});
+  const eligibility=new Map([...index].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+  if(!receipt)throw Error("No receipt");
+  const resolve=(candidate:typeof receipt)=>resolveGeneratedOccurrenceReveal({receipt:{proof,native:candidate},input:prepared.input,evaluation,index,eligibility}).result;
+  expect(resolve(receipt)).toMatchObject({status:status==="unavailable"?"failed":"resolved"});
+  expect(proveGeneratedOccurrenceInputSite({normalizedSource:source,sourceRevision:10},compiled,query.target)).toBeNull();
+  const selector=selected.inspectionSelector;
+  if(selector?.mode!=="generatedOccurrenceInputs")throw Error("No selected wire");
+  const cross={...selector,selector:{addresses:selector.selector.addresses.map((a,i)=>i===0?{...a,
+    publicExport:selector.selector.addresses[1]!.publicExport,targetTemplateId:selector.selector.addresses[1]!.targetTemplateId}:a)}};
+  const forged=parseGeneratedOccurrenceInputInspectionResult((await native.evaluateInput({...selected,inspectionSelector:cross})).generatedOccurrenceInputInspectionResult);
+  if(operand==="I"){
+    // A valid provider template cannot be paired with another concrete
+    // provider's scalar parameter identity. The exact graph wire supplies
+    // the native owner partition independently of the selected query.
+    const [a,b]=selector.selector.addresses;
+    if(!a?.publicExport||!b?.publicExport)throw Error("Missing public export");
+    const swapped={...selector,selector:{addresses:[{...a,publicExport:{...a.publicExport,
+      target:{...a.publicExport.target,index:b.publicExport.target.index}}},b]}};
+    expect((await native.evaluateInput({...selected,inspectionSelector:swapped})).generatedOccurrenceInputInspectionResult).toBeUndefined();
+  }
+  if(forged){
+    expect(forged.rows[0]?.status).toBe("unavailable");
+    expect(resolve(forged)).toMatchObject({status:"failed"});
+  }
+ }finally{native.dispose();}
+});
+
+
+it.each(["I","Indices[0]"] as const)("#2056 an inactive nested provider does not suppress the active export (%s)",async operand=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor}=await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  const source=["nui 1","module M(I:number){","const Indices:number[]=[I]","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i))","}",`export { Dynamic:L[${operand}] }`,"}",
+    "module Outer(I:number){","if(I>0){","instance In=M(I:I)","}","}","instance A=Outer(I:0)","instance B=Outer(I:2)"].join("\n");
+  const id=documentIdFromHost("file:///native/conditional-export.nui"),snapshot={normalizedSource:source,sourceRevision:9};
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,...snapshot},stagedAuthoredEndpoint:true,
+    declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"failed",reason:"missing"})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled source");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("Dynamic:L[")+8});
+  const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
+  expect(proof?.addresses).toHaveLength(2);
+  if(!proof)throw Error("No export proof");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("No native query");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:raw,...same}=actual;
+    const norm=(payload:typeof ordinary)=>({...payload,computedScalarBindings:[...payload.computedScalarBindings??[]].sort((a,b)=>a.bindingId.localeCompare(b.bindingId))});
+    expect(norm(same)).toEqual(norm(ordinary));
+    expect(actual.errors).toEqual([]);
+    const receipt=parseGeneratedOccurrenceInputInspectionResult(raw);
+    expect(receipt?.status).toBe("partial");
+    expect(receipt?.rows.map(row=>row.status==="resolved"?row.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual([null,2]);
+    const evaluation=evaluationPayloadToResult(ordinary);
+    const index=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame:{}});
+    const eligibility=new Map([...index].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    if(!receipt)throw Error("No native receipt");
+    expect(resolveGeneratedOccurrenceReveal({receipt:{proof,native:receipt},input:prepared.input,evaluation,index,eligibility}).result)
+      .toMatchObject({status:"resolved",degradations:[{kind:"partial-targets",omittedCount:1}]});
+  }finally{native.dispose();}
+});

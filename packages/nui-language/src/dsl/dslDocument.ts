@@ -6248,6 +6248,7 @@ const compileDslDocumentCore = (
               ...compiled.moduleGeometryRuntime,
               geometryInputTargetsByRuntimeElementId: moduleScalarCompilation.geometryInputTargetsByRuntimeElementId,
               geometryInputAuthoredOccurrenceSitesByRuntimeElementId: moduleScalarCompilation.geometryInputAuthoredOccurrenceSitesByRuntimeElementId,
+              lowerSelectedGeneratedExportInput: moduleScalarCompilation.lowerSelectedGeneratedExportInput,
               parameterOccurrenceRequests: moduleScalarCompilation.parameterOccurrenceRequests,
               geometryCollectionNodesByValueId: moduleScalarCompilation.geometryCollectionNodesByValueId
             }

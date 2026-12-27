@@ -231,7 +231,9 @@ export const resolveGeneratedOccurrenceReveal = ({
     expected.delete(key);
     if(item.status==="unavailable"){omitted++;continue;}
     const target=byId.get(item.generatedElementId);
-    const consumerReady=localAddressIndexes.has(item.addressIndex)?true:address.scalarVersion
+    const consumerReady=address.publicExport
+      ? evaluation.instanceBaseGeometry?.get(item.runtimeConsumerId)?.some(geometry=>geometry.elementId===item.generatedElementId)
+      : localAddressIndexes.has(item.addressIndex)?true:address.scalarVersion
       ? evaluation.computedScalarBindingVersions?.get(item.runtimeConsumerId)?.status==="executed"
       : evaluation.computedGeometry.has(item.runtimeConsumerId);
     if(!consumerReady||!target||target.templateElementId!==address.targetTemplateId||
