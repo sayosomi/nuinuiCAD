@@ -1709,6 +1709,14 @@ const compileDslDocumentCore = (
     switch (ast.kind) {
       case "collectionIndex": return true;
       case "recordFieldCollectionIndex": return true;
+      case "referenceAccess":
+        // The authored member-index chain may not be representable by the
+        // legacy parser. Geometry (#) property access alone is not evidence
+        // of a generic collection-program read: it already has an ordinary
+        // geometry evaluator and must not force ordered execution.
+        return ast.postfix.some(part=>part.kind==="member")&&ast.postfix.some(part=>part.kind==="index") ||
+          containsCollectionIndex(ast.receiver) ||
+          ast.postfix.some(part=>part.kind==="index"&&containsCollectionIndex(part.index));
       case "unary": return containsCollectionIndex(ast.operand);
       case "binary": return containsCollectionIndex(ast.left) || containsCollectionIndex(ast.right);
       case "group": return containsCollectionIndex(ast.expression);
@@ -1718,16 +1726,21 @@ const compileDslDocumentCore = (
       default: return false;
     }
   };
+  const sourceHasCollectionIndex = (source:string):boolean => {
+    const span={start:0,end:source.length};
+    return containsCollectionIndex(parseScalarExpression(source,span).ast) ||
+      Boolean(options.stagedRootScalarReferenceRoles&&containsCollectionIndex(parseScalarExpression(source,span,{rolePostfix:true}).ast));
+  };
   const hasGenericCollectionIndexStatements = parsed.statements.some((statement) =>
     statement.kind === "typedDeclaration" && statement.initializer
-      ? containsCollectionIndex(parseScalarExpression(statement.initializer, { start: 0, end: statement.initializer.length }).ast)
+      ? sourceHasCollectionIndex(statement.initializer)
       : false
   );
   const hasGeometryCollectionIndexStatements = parsed.statements.some((statement, statementIndex) =>
     isElementDslStatement(statement) && includeStatement(statement, statementIndex) && statement.attrs.some((attribute) => {
       const sources = [attribute.value, ...splitDslList(attribute.value)];
       return sources.some((source) =>
-        containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }).ast) ||
+        sourceHasCollectionIndex(source) ||
         Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(source)?.occurrenceRange)
       );
     })

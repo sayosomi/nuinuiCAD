@@ -833,6 +833,14 @@ for(const scope of ["root","module","example","saved"] as const) {
   },30000);
 }
 
+for(const scope of ["root","example","module"] as const)it.each(["Outer","Inner"] as const)(`#3154 registered public Record index identity ${scope} %s`,async index=>{
+ const lib=["nui 1","export record Pack(xs:number[],value:number)","export module Factory(){","const Choice:Pack[]=[Pack(xs:[2,3],value:3),Pack(xs:[7,8],value:8)]","export {Choice}","}"].join("\n");
+ const body=["const Outer:number=1","const Inner:number=1","instance A=lib::Factory()","point Marker=coordinate(x:A.Choice[Outer].xs[Inner],y:0)"];
+ const root=["nui 1",'import "./lib.nui" as lib',...(scope==="root"?body:[scope==="example"?"example {":"module Pattern(){",...body,"}",...(scope==="module"?["instance One=Pattern()"]:[])])].join("\n");
+ const edits=[occurrence("root.nui",root,`const ${index}`,index,"Selected"),occurrence("root.nui",root,index==="Outer"?"Choice[Outer]":"xs[Inner]",index,"Selected")];
+ await rename({"root.nui":root,"lib.nui":lib},edits,edits,undefined,{requestedName:"Selected",selected:edits,undoRedo:true});
+},30000);
+
 it.each(["root","example"] as const)("#3174 next Record field retains definition and rename identity (%s)",async scope=>{
  const body=["const Inputs:number[]=[7,99,23]","for item in Inputs carry total:number=0 {",
    "const typed:Pair?=Pair(x:item)","const chosen:Pair=typed ?? Pair(x:0)","point Mark=coordinate(x:chosen.x,y:0)","next total=total+chosen.x","}","point Total=coordinate(x:total,y:0)"];
