@@ -6760,6 +6760,14 @@ const compileDslDocumentCore = (
       iterationBindingId: `binding:iteration:${ownerStatementId}`
     } as const;
   };
+  // A source-only value is available between executable events. The integer
+  // event/control map intentionally collapses those sites into the next
+  // boundary; using it for read prerequisites makes a prior Record value
+  // appear simultaneous with its consuming next. Keep the existing value
+  // owner projection for read targets and the integer clock for commit.
+  const carryReadSourceOrder = (useStatementIndex:number) =>
+    moduleScalarCompilation ? (sourceOrder:number) => moduleScalarCompilation.rootValueExecutionPositionForStatementIndex(sourceOrder,useStatementIndex) :
+    sourceOrderByStatementIndex ? (sourceOrder:number) => sourceOrderByStatementIndex.get(sourceOrder) ?? sourceOrder : undefined;
   if (bindingVersionsBase && immutableCarryCompilation && scalarAnalysis && stableStatementIdByIndex) {
     for (const input of immutableCarryCompilation.carries) {
       if (!input.nextBindingId) continue;
@@ -6774,21 +6782,18 @@ const compileDslDocumentCore = (
       };
       const existing = plan.carries.find((carry) => carry.bindingId === input.bindingId);
       if (existing) continue;
+      const seedReadOrder=carryReadSourceOrder(input.ownerStatementIndex),nextReadOrder=carryReadSourceOrder(input.nextSourceOrder);
       immutableForGroups.set(ownerStatementId, {
         ...plan,
         carries: [...plan.carries, {
           bindingId: input.bindingId,
-          initializer: sourceOrderByStatementIndex
-            ? remapTypedExpressionSourceOrders(initializer, (sourceOrder) =>
-                sourceOrderByStatementIndex.get(sourceOrder) ?? sourceOrder
-              )
+          initializer: seedReadOrder
+            ? remapTypedExpressionSourceOrders(initializer, seedReadOrder)
             : initializer,
           ...(input.nextBindingId ? { nextBindingId: input.nextBindingId } : {}),
           declaredType: input.declaredType,
-          nextExpression: sourceOrderByStatementIndex
-            ? remapTypedExpressionSourceOrders(nextExpression, (sourceOrder) =>
-                sourceOrderByStatementIndex.get(sourceOrder) ?? sourceOrder
-              )
+          nextExpression: nextReadOrder
+            ? remapTypedExpressionSourceOrders(nextExpression, nextReadOrder)
             : nextExpression,
           nextSourceOrder: sourceOrderByStatementIndex?.get(input.nextSourceOrder) ?? input.nextSourceOrder
         }]
