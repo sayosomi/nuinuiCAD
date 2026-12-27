@@ -6,6 +6,7 @@ use super::payload::{
 use super::{
     label_font::{self, LocalFace},
     label_font_pdf::{unicode_hex, PdfEmbeddedFont},
+    PdfCalibrationFactors,
 };
 use std::f64::consts::PI;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
@@ -786,6 +787,7 @@ fn page_content(
     payload: &ResolvedPrintOutputPayload,
     page_index: usize,
     embedded: Option<&PdfEmbeddedFont>,
+    calibration: Option<PdfCalibrationFactors>,
 ) -> Result<String, String> {
     let page = &payload.pages[page_index];
     let width = pdf_number(pt(payload.paper.width_mm));
@@ -793,10 +795,24 @@ fn page_content(
     let mut content = String::new();
     content.push_str("q\n");
     content.push_str(&format!("0 0 {width} {height} re W n\n"));
+    // Establish the physical sheet clip in original PDF coordinates. A
+    // single local CTM then applies independently to every drawing primitive.
+    // Use the round-trip factor, not the coordinate formatter's 3 decimals.
+    let matrix = calibration.map(|factor| format!("{} 0 0 {} 0 0 cm\n", factor.x, factor.y));
+    if let Some(matrix) = &matrix {
+        content.push_str(matrix);
+    }
     for drawable in &payload.drawables {
         push_drawable(&mut content, drawable, page.origin, embedded)?;
     }
     content.push_str("Q\n");
+    // Guides retain their original drawing order and their original clipping
+    // boundary. The drawables' graphics state has already been restored.
+    let guide_matrix = matrix.as_ref().filter(|_| !page.guides.is_empty());
+    if let Some(matrix) = guide_matrix {
+        content.push_str("q\n");
+        content.push_str(matrix);
+    }
     for guide in &page.guides {
         push_guide(
             &mut content,
@@ -805,6 +821,9 @@ fn page_content(
             payload.paper.height_mm,
             embedded,
         )?;
+    }
+    if guide_matrix.is_some() {
+        content.push_str("Q\n");
     }
     Ok(content)
 }
@@ -844,16 +863,130 @@ fn stream_object(content: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// A fixed, uncalibrated A4 measurement sheet. It is not derived from a
+/// Source/layout, and is sent through the same PDF encoder as print output.
+pub(super) fn encode_calibration_sheet(local: Option<&LocalFace>) -> Result<Vec<u8>, String> {
+    use super::payload::{OutputBounds, OutputPrintPage, PaperSize};
+
+    let point = |x, y| OutputPoint { x, y };
+    let stroke = OutputStroke {
+        width_mm: PRINT_LINE_WIDTH_MM,
+        style: "solid".into(),
+        color_hex: "#000000".into(),
+    };
+    let corners = [
+        point(15.0, 55.0),
+        point(195.0, 55.0),
+        point(195.0, 235.0),
+        point(15.0, 235.0),
+    ];
+    let mut drawables: Vec<_> = (0..4)
+        .map(|index| OutputDrawable::Line {
+            element_id: format!("measurement-{index}"),
+            name: format!("measurement-{index}"),
+            start: corners[index],
+            end: corners[(index + 1) % 4],
+            stroke: stroke.clone(),
+            fill: None,
+        })
+        .collect();
+    let labels = [
+        ("Printer calibration - 180 mm x 180 mm", 260.0),
+        ("Print at 100% / Actual size. Disable Fit to page.", 251.0),
+        (
+            "Measure horizontally and vertically, line center to line center.",
+            45.0,
+        ),
+        ("Enter the measured lengths (mm) in nuinuiCAD.", 36.0),
+    ];
+    let font_size = 3.5;
+    let shaped = local
+        .map(|face| label_font::shape_texts(face, labels.iter().map(|(text, _)| text.to_string())))
+        .transpose()?;
+    for (index, (text, y)) in labels.into_iter().enumerate() {
+        let (advances, lengths): (Vec<f64>, Vec<usize>) = if let Some(shaped) = &shaped {
+            let line = &shaped[text][0];
+            (
+                line.iter()
+                    .flat_map(|cluster| {
+                        cluster
+                            .advances_em
+                            .iter()
+                            .map(|advance| advance * font_size)
+                    })
+                    .collect(),
+                line.iter()
+                    .map(|cluster| cluster.text.chars().count())
+                    .collect(),
+            )
+        } else {
+            // The low-level fixture path has the same existing PDF fallback.
+            (
+                vec![font_size / 2.0; text.chars().count()],
+                vec![1; text.chars().count()],
+            )
+        };
+        let width: f64 = advances.iter().sum();
+        drawables.push(OutputDrawable::Text {
+            element_id: format!("measurement-label-{index}"),
+            name: format!("measurement-label-{index}"),
+            text: text.into(),
+            anchor: point(15.0, y),
+            font_size_mm: font_size,
+            width_mm: width,
+            line_widths_mm: vec![width],
+            line_advances_mm: vec![advances],
+            line_cluster_lengths: vec![lengths],
+            line_height_mm: font_size * OUTPUT_TEXT_LINE_HEIGHT,
+            rotation_deg: 0.0,
+            mirror_x: false,
+            color_hex: "#000000".into(),
+            background: None,
+        });
+    }
+    let payload = ResolvedPrintOutputPayload {
+        version: 1,
+        kind: "print".into(),
+        bounds: OutputBounds {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 210.0,
+            max_y: 297.0,
+            width: 210.0,
+            height: 297.0,
+        },
+        drawables,
+        paper: PaperSize {
+            width_mm: 210.0,
+            height_mm: 297.0,
+        },
+        overlap_mm: 0.0,
+        stride: point(210.0, 297.0),
+        pages: vec![OutputPrintPage {
+            index: 0,
+            column: 0,
+            row: 0,
+            origin: point(0.0, 0.0),
+            guides: vec![],
+        }],
+    };
+    encode_pdf_with_font(&payload, local, None)
+}
+
 #[cfg(test)]
 pub fn encode_pdf(payload: &ResolvedPrintOutputPayload) -> Result<Vec<u8>, String> {
-    encode_pdf_with_font(payload, None)
+    encode_pdf_with_font(payload, None, None)
 }
 
 pub(super) fn encode_pdf_with_font(
     payload: &ResolvedPrintOutputPayload,
     local: Option<&LocalFace>,
+    calibration: Option<PdfCalibrationFactors>,
 ) -> Result<Vec<u8>, String> {
     validate_print_payload(payload)?;
+    if let Some(factors) = calibration {
+        factors.validate()?;
+    }
     let texts: Vec<_> = payload
         .drawables
         .iter()
@@ -963,6 +1096,7 @@ pub(super) fn encode_pdf_with_font(
             payload,
             page_index,
             embedded.as_ref(),
+            calibration,
         )?));
     }
     for opacity in fill_opacities {
@@ -1220,6 +1354,61 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn printer_compensation_is_local_to_drawing_and_guide_graphics_state() {
+        let source = payload();
+        let calibration = PdfCalibrationFactors {
+            x: 180.0 / 179.2,
+            y: 180.0 / 180.2,
+        };
+        let ordinary = encode_pdf(&source).unwrap();
+        let corrected = encode_pdf_with_font(&source, None, Some(calibration)).unwrap();
+        let normal = String::from_utf8_lossy(&ordinary);
+        let corrected = String::from_utf8_lossy(&corrected);
+        let matrix = format!("{} 0 0 {} 0 0 cm", calibration.x, calibration.y);
+        assert_eq!(corrected.matches(&matrix).count(), 4);
+        assert_eq!(
+            corrected.matches("/MediaBox [0 0 595.276 841.89]").count(),
+            2
+        );
+        assert_eq!(normal.matches("/MediaBox [0 0 595.276 841.89]").count(), 2);
+        assert!(corrected.contains(&format!("0 0 595.276 841.89 re W n\n{matrix}")));
+        assert_eq!(encode_pdf_with_font(&source, None, None).unwrap(), ordinary);
+        for bad in [
+            PdfCalibrationFactors { x: 0.0, y: 1.0 },
+            PdfCalibrationFactors { x: 1.0, y: 3.0 },
+            PdfCalibrationFactors {
+                x: f64::NAN,
+                y: 1.0,
+            },
+        ] {
+            assert!(encode_pdf_with_font(&source, None, Some(bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn uncalibrated_measurement_sheet_is_one_a4_page() {
+        let pdf = encode_calibration_sheet(None).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Count 1"));
+        assert!(text.contains("/MediaBox [0 0 595.276 841.89]"));
+        let start = page_point(
+            OutputPoint { x: 15.0, y: 55.0 },
+            OutputPoint { x: 0.0, y: 0.0 },
+        );
+        let end = page_point(
+            OutputPoint { x: 195.0, y: 55.0 },
+            OutputPoint { x: 0.0, y: 0.0 },
+        );
+        let tokens = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(tokens.contains(&format!(
+            "{} {} m {} {} l S",
+            start.0, start.1, end.0, end.1
+        )));
+        // No compensation is included in the measurement sheet itself.
+        assert!(!text.contains("1.0044642857142858 0 0"));
     }
 
     #[test]
