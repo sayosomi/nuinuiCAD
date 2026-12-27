@@ -2140,7 +2140,8 @@ describe("VS Code production document lifecycle", () => {
     const modulePolar = auditPolar?.startsWith("local-module-");
     const polarScopes = auditPolar === "local-namespace-angle" ? ["NS"] : ["NS","A","B","C","D"];
     const literalPolar = auditPolar === "local-both-literals";
-    const tiltedPolar = auditPolar === "local-tilted-angle" || auditPolar === "local-downward-angle";
+    const perpendicular = auditPolar === "local-zero-perpendicular-angle" || auditPolar === "local-negative-perpendicular-angle";
+    const tiltedPolar = perpendicular || auditPolar === "local-tilted-angle" || auditPolar === "local-downward-angle";
     const polarDirection = auditPolar === "local-downward-angle" ? -1 : 1;
     const heading = tiltedPolar ? `point Heading = coordinate(x:0,y:${40 * polarDirection})`
       : auditPolar === "local-coincident-heading" ? "point Heading = coordinate(x:0,y:0)" : "point Heading = coordinate(x:40,y:0)";
@@ -2152,8 +2153,8 @@ describe("VS Code production document lifecycle", () => {
     const boundDistance = auditPolar?.endsWith("distance");
     const negativeFixed = auditPolar === "local-negative-fixed-distance";
     const zeroFixed = auditPolar === "local-zero-fixed-distance";
-    const negativeFree = auditPolar === "local-negative-free-angle" || auditPolar === "local-crossing-angle";
-    const zeroFree = auditPolar === "local-zero-free-angle";
+    const negativeFree = auditPolar === "local-negative-free-angle" || auditPolar === "local-crossing-angle" || auditPolar === "local-negative-perpendicular-angle";
+    const zeroFree = auditPolar === "local-zero-free-angle" || auditPolar === "local-zero-perpendicular-angle";
     const crossing = auditPolar === "local-crossing-angle";
     const initialPolarDistance = negativeFixed || negativeFree ? -10 : zeroFixed || zeroFree ? 0 : 10;
 
@@ -4591,12 +4592,12 @@ describe("VS Code production document lifecycle", () => {
         }
         const screenFor = (x:number,y:number) => worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
         const center = auditPolar === "center-distance";
-        const start = tiltedPolar ? screenFor(0, 10 * polarDirection) : screenFor(initialPolarDistance, 0);
-        const target = center ? screenFor(0, 0) : screenFor(negativeFree&&!crossing?-19:19, 14 * polarDirection);
+        const start = tiltedPolar ? screenFor(0, initialPolarDistance * polarDirection) : screenFor(initialPolarDistance, 0);
+        const target = center ? screenFor(0, 0) : perpendicular ? screenFor(negativeFree?-19:19, 0) : screenFor(negativeFree&&!crossing?-19:19, 14 * polarDirection);
         await act(async () => { fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2726}); });
         await act(async () => { fireEvent.pointerMove(viewport,{button:0,buttons:1,clientX:target.x,clientY:target.y,pointerId:2726}); });
         expect(editor.edit).not.toHaveBeenCalled();
-        if (auditPolar === "external-dependent-distance" || auditPolar === "local-dependent-angle" || auditPolar === "local-module-shared-angle" || auditPolar === "local-module-dependent-angle" || zeroFixed) {
+        if (auditPolar === "external-dependent-distance" || auditPolar === "local-dependent-angle" || auditPolar === "local-module-shared-angle" || auditPolar === "local-module-dependent-angle" || zeroFixed || perpendicular) {
           await act(async () => { fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:target.x,clientY:target.y,pointerId:2726}); });
           await settleDeliveredTransport();
           expect(editor.edit).not.toHaveBeenCalled();
