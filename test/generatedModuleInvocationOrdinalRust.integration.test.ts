@@ -28,6 +28,8 @@ const evaluate=async (body:readonly string[],provider?:readonly string[])=>{
   return [evaluateElementsReferencePayload(compiled.document.elements,options),await rust.evaluateInput(prepared.input)];
 };
 const consumers=[
+  {name:"UseP",statement:"line UseP=from(source:L[Guide#x])",expected:[0,110,220]},
+  {name:"UseD",statement:"line UseD=from(source:L[distance(Base,Guide)-1])",expected:[0,110,220]},
   {name:"Use",statement:"line Use=from(source:L[I])",expected:[0,110,220]},
   {name:"Read",statement:"point Read=coordinate(x:L[I]#length,y:I)",expected:[10,111,212]},
   {name:"Measure",statement:"point Measure=coordinate(x:distance(L[I]#start,L[I]#end),y:I)",expected:[10,111,212]},
@@ -36,7 +38,7 @@ const consumers=[
 ] as const;
 it.each(["generated","ordinary","saved-generated"].flatMap(scope=>consumers.map(c=>({scope,...c}))))(
   "#3271 $scope/$name resolves the exact invocation ordinal",async({scope,name,statement,expected})=>{
-    const provider=["export module M(I:number){","point Base=coordinate(x:-1,y:-1)","for n in range(min:0,max:2,step:1){",
+    const provider=["export module M(I:number){","point Base=coordinate(x:-1,y:0)","point Guide=coordinate(x:I,y:0)","for n in range(min:0,max:2,step:1){",
       "line L=segment(start:(I*100+n*10,0),end:(I*100+n*10,10+I*100+n))","point P=coordinate(x:I*100+n*10,y:20)","}",
       statement,"export { Dynamic:L[I] }","}"];
     const callee=scope==="saved-generated"?"p::M":"M";
