@@ -2149,9 +2149,16 @@ describe("VS Code production document lifecycle", () => {
     const fullyBoundPolar = auditPolar === "local-both-bound";
     const constPolar = auditPolar?.includes("const");
     const boundDistance = auditPolar?.endsWith("distance");
+    const negativeFixed = auditPolar === "local-negative-fixed-distance";
+    const zeroFixed = auditPolar === "local-zero-fixed-distance";
+    const negativeFree = auditPolar === "local-negative-free-angle" || auditPolar === "local-crossing-angle";
+    const zeroFree = auditPolar === "local-zero-free-angle";
+    const crossing = auditPolar === "local-crossing-angle";
+    const initialPolarDistance = negativeFixed || negativeFree ? -10 : zeroFixed || zeroFree ? 0 : 10;
+
     const fixedAngleText = auditPolar === "local-dependent-angle" ? "(P#input#distance-10)*3" : auditPolar === "local-complex-angle" ? "angle(O, Heading)+0"
       : auditPolar === "local-complex-const-angle" ? "K+0" : literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)";
-    const fixedDistanceText = auditPolar === "local-complex-distance" ? "B+5"
+    const fixedDistanceText = negativeFixed ? "-Guide#length" : zeroFixed ? "Guide#length-10" : auditPolar === "local-complex-distance" ? "B+5"
       : (auditPolar === "external-distance"||auditPolar === "external-dependent-distance") ? "N.Out#length" : constPolar ? "K" : "Guide#length";
     const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe==="relative local module"?["nui 1","module Shape(X:number) {","point Start=coordinate(x:X,y:0)","point End=coordinate(x:X+100,y:0)","line Rail=segment(start:Start,end:End)","point Follow=onLine(from:Rail#start,ratio:0.5)","}","example {","instance A=Shape(X:0)","instance B=Shape(X:180)","}",""].join("\n"):lockedBezierProbe==="relative local joined"?["nui 1","line L=segment(start:(-100,0),end:(0,0))","arc A=arc(center:(0,10),radius:10,start:270,end:360,direction:@counterclockwise)","curve B=bezier(start:(10,10),startAngle:0,startLength:3,end:(20,10),endAngle:0,endLength:3)","line Rail=join(paths:[L,A,B],closed:false)","point Follow=onLine(from:Rail#start,ratio:0.5)",""].join("\n"):lockedBezierProbe?.startsWith("relative local")?["nui 1",...(lockedBezierProbe.endsWith("namespace")?["namespace NS {"]:[]),"point Start=coordinate(x:0,y:0)","point End=coordinate(x:100,y:0)","line Rail=segment(start:Start,end:End)",
       ...(lockedBezierProbe==="relative local reverse"?["reverse Rail()"]:[]),
@@ -2168,12 +2175,12 @@ describe("VS Code production document lifecycle", () => {
     ].join("\n") : auditPolar ? [
       "nui 1", ...(imported ? ['import "./library.nui" as lib', ...(auditPolar==="external-dependent-distance"?["const K:number=P#input#angle+10","instance N = lib::M(y:K)"]:["instance N = lib::M(y:70)"])] : []),
       ...(groupPolar ? ["namespace G {"] : namespacePolar ? polarScopes.map(name => `namespace ${name} {`) : []),
-      "point O = coordinate(x:0,y:0)", heading,
+      ...(zeroFree||zeroFixed?["layer Anchor","point O in Anchor = coordinate(x:0,y:0)"]:["point O = coordinate(x:0,y:0)"]), heading,
       ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"]
         : auditPolar === "local-complex-distance" ? ["const B: number = 5"] : boundDistance && auditPolar !== "external-distance" && auditPolar !== "external-dependent-distance" ? [guide] : []),
       fullyBoundPolar ? "point P = polar(from: O, angle: A, distance: D) // fixed bytes" :
       boundDistance ? `point P = polar(from: O, angle: 0, distance: ${fixedDistanceText}) // fixed bytes`
-      : `point P = polar(from: O, angle: ${fixedAngleText}, distance: 10) // fixed bytes`,
+      : `point P = polar(from: O, angle: ${fixedAngleText}, distance: ${initialPolarDistance}) // fixed bytes`,
       "point Follower = offset(from: P, dx:23, dy:21)", ...(groupPolar ? ["}"] : namespacePolar ? polarScopes.map(() => "}") : []), ""].join("\n") : layerRecoveryProbe ? [
       "nui 1", 'import "./library.nui" as lib',
       "example {",
@@ -2402,7 +2409,7 @@ describe("VS Code production document lifecycle", () => {
       mocks.evaluateRust = evaluate;
       mocks.writeReferenceClipboard.mockClear();
       if (lockedBezierProbe) mocks.canvasGridSettings = {snapEnabled:false};
-      if (auditPolar) mocks.canvasGridSettings = { snapEnabled: auditPolar === "local-snap-angle" };
+      if (auditPolar) mocks.canvasGridSettings = { snapEnabled: auditPolar === "local-snap-angle" || negativeFixed || negativeFree || zeroFree };
       copyTestReferenceRoles.staged = true;
       setup(false, editor, [document], undefined,
         () => { registry.start(); graphHost.start(); },
@@ -4565,16 +4572,23 @@ describe("VS Code production document lifecycle", () => {
         const geometry = (name: string, x = 10) => toView.filter(m => m.type === "rustEvaluationResponse")
           .flatMap(m => (m.payload as EvaluationPayload).computedGeometry)
           .findLast((g): g is RenderedPoint => g.kind === "point" && g.name === name && Math.abs(g.x - x) < 1e-8);
-        await vi.waitFor(() => expect(geometry("P", tiltedPolar ? 0 : 10)).toBeDefined(), { timeout: 3000 });
+        await vi.waitFor(() => expect(geometry("P", tiltedPolar ? 0 : initialPolarDistance)).toBeDefined(), { timeout: 3000 });
         await vi.waitFor(() => expect(toHost.some(m=>m.type==="canvasFrameDrawn")).toBe(true));
+        if (zeroFree || zeroFixed) {
+          const row=await screen.findByRole("checkbox",{name:/^Show (?:all layers named|layer) Anchor$/});
+          await act(async()=>{fireEvent.click(row);await Promise.all([...pending]);});
+          const origin=geometry("O",0);
+          expect(origin).toBeDefined();
+          await vi.waitFor(()=>expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(origin!.elementId)).toBe(false));
+        }
         const screenFor = (x:number,y:number) => worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
         const center = auditPolar === "center-distance";
-        const start = tiltedPolar ? screenFor(0, 10 * polarDirection) : screenFor(10, 0);
-        const target = center ? screenFor(0, 0) : screenFor(19, 14 * polarDirection);
+        const start = tiltedPolar ? screenFor(0, 10 * polarDirection) : screenFor(initialPolarDistance, 0);
+        const target = center ? screenFor(0, 0) : screenFor(negativeFree&&!crossing?-19:19, 14 * polarDirection);
         await act(async () => { fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2726}); });
         await act(async () => { fireEvent.pointerMove(viewport,{button:0,buttons:1,clientX:target.x,clientY:target.y,pointerId:2726}); });
         expect(editor.edit).not.toHaveBeenCalled();
-        if (auditPolar === "external-dependent-distance" || auditPolar === "local-dependent-angle") {
+        if (auditPolar === "external-dependent-distance" || auditPolar === "local-dependent-angle" || zeroFixed) {
           await act(async () => { fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:target.x,clientY:target.y,pointerId:2726}); });
           await settleDeliveredTransport();
           expect(editor.edit).not.toHaveBeenCalled();
@@ -4582,7 +4596,7 @@ describe("VS Code production document lifecycle", () => {
           expect(document.getText()).toBe(source);
           return;
         }
-        const x = tiltedPolar ? 0 : center || fullyBoundPolar ? 10 : boundDistance ? 190/Math.hypot(19,14) : 19;
+        const x = tiltedPolar ? 0 : crossing ? initialPolarDistance : center || fullyBoundPolar ? 10 : boundDistance ? 190/Math.hypot(19,14) : negativeFree ? -19 : 19;
         const y = tiltedPolar || literalPolar ? 14 * polarDirection :
           center || fullyBoundPolar ? 0 : boundDistance ? 140 / Math.hypot(19, 14) : 0;
         const expectedPreview = screenFor(x,y);
@@ -4613,7 +4627,7 @@ describe("VS Code production document lifecycle", () => {
           expect(toHost.some(m=>m.type==="canvasCommit")).toBe(true);
           return;
         }
-        if (center || fullyBoundPolar || auditPolar === "stale-angle" || auditPolar === "namespace-stale-angle") {
+        if (crossing || center || fullyBoundPolar || auditPolar === "stale-angle" || auditPolar === "namespace-stale-angle") {
           expect(editor.edit).not.toHaveBeenCalled();
           expect(toHost.some(m=>m.type==="canvasCommit")).toBe(false);
           expect(document.getText()).toBe(auditPolar.endsWith("stale-angle") ? staleBytes : source);
@@ -4625,7 +4639,7 @@ describe("VS Code production document lifecycle", () => {
         const actual = document.getText();
         if (boundDistance) {
           const token = actual.match(/polar\(from: O, angle: ([-.0-9]+), distance: [^)]+\)/)?.[1];
-          expect(Number(token)).toBeCloseTo(angle,9);
+          expect(Number(token)).toBeCloseTo(angle+(negativeFixed?180:0),9);
           expect(actual).toBe(source.replace("angle: 0,", `angle: ${token},`));
         } else if (literalPolar) {
           const values = compileFreshCanonicalText(actual, true).doc.document?.elements
@@ -4636,8 +4650,8 @@ describe("VS Code production document lifecycle", () => {
           expect(values.distance).toBeCloseTo(Math.hypot(19, 14), 9);
         } else {
           const token = actual.match(/distance: ([-.0-9]+)\)/)?.[1];
-          expect(Number(token)).toBeCloseTo(tiltedPolar ? 14 : 19, 9);
-          expect(actual).toBe(source.replace("distance: 10)", `distance: ${token})`));
+          expect(Number(token)).toBeCloseTo(tiltedPolar ? 14 : negativeFree ? -19 : 19, 9);
+          expect(actual).toBe(source.replace(`distance: ${initialPolarDistance})`, `distance: ${token})`));
         }
         await vi.waitFor(() => expect(geometry("P",x)?.y).toBeCloseTo(y,9));
         await vi.waitFor(() => expect(geometry("Follower",x+23)?.y).toBeCloseTo(y+21,9));
