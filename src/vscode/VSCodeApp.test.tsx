@@ -903,6 +903,41 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(drawingCanvasProps.imageResources).toEqual({});
   });
 
+  it("#3227 applies image-only publications to the exact source without replacing it", async () => {
+    const root = "file:///workspace/image.nui";
+    const source = 'nui 1\nimage Ref = image(source: "a.png", origin: (0, 0))';
+    const nextSource = source + "\n// changed";
+    const first = { "a.png": "https://resource/first/a.png" };
+    const resolved = { "a.png": "https://resource/evaluated/a.png" };
+    const api = { postMessage: vi.fn() };
+    render(<VSCodeAppForTest api={api} />);
+    const publish = async (data: unknown) => {
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { data })); });
+    };
+    await publish({ type: "replaceTextDocument", hostDocumentUri: root, documentVersion: 1, sourceText: source, imageResources: first });
+    const before = useCadDocumentStore.getState();
+    const message = { type: "canvasImageResources", hostDocumentUri: root, documentVersion: 2, sourceText: nextSource, imageResources: resolved };
+    api.postMessage.mockClear();
+    await publish(message);
+    expect(drawingCanvasProps.imageResources).toEqual(first);
+    expect(useCadDocumentStore.getState().sourceRevision).toBe(before.sourceRevision);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(api.postMessage.mock.calls.some(([item]) => item.type === "webviewAuthoritativeDocumentReady")).toBe(false);
+    await publish({ type: "commitText", hostDocumentUri: root, documentVersion: 2, sourceText: nextSource, reason: "edit", imageResources: first });
+    expect(drawingCanvasProps.imageResources).toEqual(resolved);
+    const committed = useCadDocumentStore.getState();
+    await publish({ ...message, hostDocumentUri: "file:///workspace/other.nui", imageResources: {} });
+    await publish({ ...message, documentVersion: 1, sourceText: source, imageResources: {} });
+    await publish({ ...message, sourceText: source, imageResources: {} });
+    expect(drawingCanvasProps.imageResources).toEqual(resolved);
+    await publish({ type: "replaceTextDocument", hostDocumentUri: root, documentVersion: 2, sourceText: nextSource, imageResources: first });
+    expect(drawingCanvasProps.imageResources).toEqual(resolved);
+    expect(useCadDocumentStore.getState().sourceRevision).toBe(committed.sourceRevision);
+    expect(useCadDocumentStore.getState().past).toBe(committed.past);
+    await publish({ type: "commitText", hostDocumentUri: root, documentVersion: 3, sourceText: "nui 1", reason: "edit" });
+    expect(drawingCanvasProps.imageResources).toEqual({});
+  });
+
   it("wires the host capture config to production draw observation and reports graphless paints", async () => {
     const api = { postMessage: vi.fn() };
     render(<VSCodeAppForTest api={api} />);
@@ -6547,7 +6582,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     });
   });
 
-  it.each(["off", "off-no-regrip", "delayed-release", "deferred-stale", "wheel", "deferred-wheel", "toggle-fills", "on", "on-mixed", "on-mixed-short", "on-mixed-line", "single", "unselected", "fixed", "writable-derived", "ordinary-fixed-menu", "short", "later-selection", "dependency", "document"] as const)(
+  it.each(["off", "off-repeat", "delayed-release", "deferred-stale", "wheel", "deferred-wheel", "toggle-fills", "on", "on-mixed", "on-mixed-short", "on-mixed-line", "single", "unselected", "fixed", "writable-derived", "ordinary-fixed-menu", "short", "later-selection", "dependency", "document"] as const)(
     "#2648 carries only an explicit writable overlap choice into the next drag (%s)", async (mode) => {
       act(() => {
         useCadUiStore.setState(initialCadUiState());
@@ -6755,7 +6790,7 @@ export module Anchor(base: point) {
         const deferred = mode === "delayed-release" || mode === "deferred-stale" || mode === "deferred-wheel";
         if (deferred) dragReleaseIntegration.holdPointerEvaluation = true;
         await act(async () => down(250, 1));
-        const movesWritable = mode === "off" || mode === "off-no-regrip" || mode === "delayed-release" || mode === "on" || mode === "on-mixed" || mode === "single" || mode === "dependency";
+        const movesWritable = mode === "off" || mode === "off-repeat" || mode === "delayed-release" || mode === "on" || mode === "on-mixed" || mode === "single" || mode === "dependency";
         if (movesWritable) expect(selected(), "pointerdown must keep the exact writable target").toBe(writable.id);
         if (!short) await act(async () => move(265, 1));
         if (mode === "dependency") await settle(await publicationFor(source, initialVersion, 42, true), 0);
@@ -6805,14 +6840,19 @@ export module Anchor(base: point) {
           await act(async () => fireEvent.pointerCancel(viewport, { pointerId: 2 }));
           expect(messages("canvasCommit")).toHaveLength(1);
         }
-        // A short click opens the same menu in both modes. An actual second
-        // movement without a fresh choice distinguishes OFF from ON.
-        if (mode === "off-no-regrip") {
+        // #3227: the successful explicit hidden grip refreshes exactly one
+        // subsequent operation, including when the marker display remains off.
+        if (mode === "off-repeat") {
           await act(async () => { down(265, 2); move(280, 2); });
-          expect(selected()).toBe(derived.id);
+          expect(selected()).toBe(writable.id);
+          expect(viewport).toHaveClass("is-point-dragging");
           await act(async () => up(280, 2));
-          expect(messages("canvasCommit")).toHaveLength(1);
-          expect(useCadDocumentStore.getState().sourceText).toBe(updated);
+          const twiceUpdated = source.replace("x: 0,", "x: 30,");
+          expect(messages("canvasCommit")).toHaveLength(2);
+          expect(messages("canvasCommit")[1]).toMatchObject({
+            sourceText: twiceUpdated, expectedDocumentVersion: 8,
+            graphAuthority: { rootDocumentId: rootUri, graphRevision: 42 }
+          });
           return;
         }
         await send({ type: "canvasCommand", commandId: "undo" });
