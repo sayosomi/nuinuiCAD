@@ -75,6 +75,8 @@ export type ModuleGeometryBuiltinRuntimeTarget =
       templateElementId: ElementId;
       targetSourceOrder: number;
       index: ModuleScalarExpressionSemantic | null;
+      indexPath?: readonly string[];
+      templateOwnerPath?: readonly string[];
       geometryType: ModuleGeometryInterfaceType;
       pointKey?: string;
       stagePath?: readonly string[];
@@ -926,6 +928,8 @@ export const buildModuleGeometryRuntime = ({
         templateElementId: alias.templateElementId,
         targetSourceOrder: alias.targetSourceOrder,
         index: alias.index,
+        ...(alias.indexPath ? { indexPath: alias.indexPath } : {}),
+        ...(alias.templateOwnerPath ? { templateOwnerPath: alias.templateOwnerPath } : {}),
         geometryType: expectedGeometryType,
         ...(alias.pointKey ? { pointKey: alias.pointKey } : {}),
         ...(alias.stagePath ? { stagePath: alias.stagePath } : {})

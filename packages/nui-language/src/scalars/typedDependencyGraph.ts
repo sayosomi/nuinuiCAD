@@ -1,3 +1,4 @@
+import { staticGeneratedReadOwnership } from "./generatedReadOwnership";
 import { mapCollectionSelection } from "./typedExpressionAst";
 import { collectionCardinalityUpperBound } from "./collectionCardinality";
 import { isSingletonScalarExpressionMember } from "./scalarExpressionCollection";
@@ -1733,13 +1734,36 @@ export const buildTypedDependencyGraph = ({
     return true;
   };
 
+  const generatedReadOwnership=moduleMaterialization?staticGeneratedReadOwnership(elementsById,moduleMaterialization.instanceBaseGeometrySnapshots):null;
+  const independentlyOwnedGeneratedRead=(from:TypedDependencyEndpoint,template:ElementId)=>{
+    const producer=generatedReadOwnership?.producer(template);
+    if(!producer)return false;
+    const binding=from.kind==="binding"?from.id:from.kind==="version"?from.bindingId:undefined;
+    if(binding&&bindingVersions?.versionIdsByBindingId.get(binding)?.some(id=>
+       bindingVersions.versionsById.get(id)?.control.ownerChain.some(owner=>owner.kind==="forGroup")))return false;
+    const owner=from.kind==="element"?generatedReadOwnership?.elementConsumerOwner(from.id):
+      binding?generatedReadOwnership?.staticBindingOwner(moduleBindingOwnerById?.get(binding)):undefined;
+    return owner!==undefined&&owner!==producer.instance;
+  };
   const deferIndexedGeometryOwner = (from:TypedDependencyEndpoint,reference:TypedDependencyGeometryPropertyNode,namespace?:string,readerSourceOrder?:number):boolean=>{
     if(!reference.forGroupOccurrenceTemplateElementId||!reference.forGroupOccurrenceIndex)return false;
     // Scheduling an expansion is not authority to read a future occurrence.
     // Ordered scalar readers already carry the compiler's authored execution
     // positions; retain the existing unavailable-read semantics for them.
+    const independent=independentlyOwnedGeneratedRead(from,reference.forGroupOccurrenceTemplateElementId);
     if(reference.targetSourceOrder===null||
-      (readerSourceOrder!==undefined&&reference.targetSourceOrder>=readerSourceOrder))return true;
+      (readerSourceOrder!==undefined&&reference.targetSourceOrder>=readerSourceOrder&&!independent))return true;
+    // A graph-scheduled independent Module read needs both the generation
+    // owner and the exact selected template stage, not merely a loop edge.
+    if(independent){
+      deferredStageEdges.push({...demandMetadata(),kind:"geometry-property",from,
+        ownerId:reference.forGroupOccurrenceTemplateElementId,stagePath:reference.stagePath??["final"],span:reference.span,
+        generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,
+          stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],
+        requiredness:reference.lazy?"conditional":"required",...(reference.activation?{activation:reference.activation}:{}),
+        ...(namespace?{occurrenceNamespace:namespace}:{})});
+      return true;
+    }
     deferredGenerationEdges.push({...demandMetadata(),from,ownerId:reference.forGroupOccurrenceTemplateElementId,
       generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,
         stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],

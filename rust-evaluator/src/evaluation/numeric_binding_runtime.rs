@@ -2191,6 +2191,7 @@ mod tests {
 
     fn geometry_state(element: Value) -> EvaluationState {
         EvaluationState {
+            generated_read_availability: Default::default(),
             actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),
@@ -2264,6 +2265,7 @@ mod tests {
 
     fn state(element: Value) -> EvaluationState {
         EvaluationState {
+            generated_read_availability: Default::default(),
             actual_reads: Default::default(),
             local_loop_inspection: None,
             effective_style: Default::default(),

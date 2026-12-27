@@ -1,3 +1,4 @@
+import { createGeneratedReadAvailability } from "./generatedReadAvailability";
 import {geometryCollectionCarryReleaseOccurrenceKeys} from "@nuinuicad/nui-language";
 import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
 import { ActualReads } from "../scalars/actualReads";
@@ -535,8 +536,20 @@ export const evaluateElements = (
     if(owner)errors.push(geometryError(owner,"Record反復の参照元を確認できません。"));
     else errors.push({elementId:id,elementName:"Record反復",missingDependencyId:id,message:"Record反復の参照元を確認できません。"});
   }
+  const generatedReadAvailability=instanceSnapshots.length&&options.typedDependencyGraph&&elements.some(element=>element.type==="forGroup")
+    ?createGeneratedReadAvailability({
+      elements:elementsById,snapshots:instanceSnapshots,graph:options.typedDependencyGraph,
+      bindingIds:new Set(options.bindingVersions?.versions.map(version=>version.bindingId)??options.scalarProgram?.statements.map(row=>row.bindingId)??[]),
+      orderedBindingIds:new Set(options.bindingVersions?.versions.filter(version=>version.control.ownerChain.some(owner=>owner.kind==="forGroup")).map(version=>version.bindingId)
+        ??options.scalarProgram?.statements.filter(row=>row.iterationOwnerBindingId).map(row=>row.bindingId)??[]),
+      facts:()=>conditionalBranchSelections,
+      isCompleted:(group,instance)=>completedElementIds.has(group)&&!failedElementIds.has(group)&&!conditionInactiveElementIds.has(group)&&
+        !evaluationLimitExcludedElementIds.has(group)&&moduleInstanceIdsWithinEvaluationLimit.has(instance)&&!failedModuleInstanceIds.has(instance)&&!conditionInactiveElementIds.has(instance),
+      ...(moduleDemand?{isDemandEdgeActive:moduleDemand.allowsEdge,selectedDemands:moduleDemand.generatedSelections}:{})
+    }):undefined;
   const geometryRuntime = {
     actualReads,
+    generatedReadAvailability,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
     resolveIterationRecord: (aliasValueId: string) => {
       const memberValueId = activeIterationRecordValues.get(aliasValueId);
@@ -1233,7 +1246,8 @@ export const evaluateElements = (
     target: Parameters<typeof resolveDocumentGeometryTarget>[1],
     sourceOrder: number,
     lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([]),
-    carryValues: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult> = geometryCarryValues
+    carryValues: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult> = geometryCarryValues,
+    mode:Parameters<typeof resolveDocumentGeometryTarget>[4]="ordered-read"
   ): ReturnType<typeof resolveDocumentGeometryTarget> => {
     if (target.kind === "geometryCarry") {
       actualReads?.read(`binding:${target.bindingId}`);
@@ -1291,10 +1305,14 @@ export const evaluateElements = (
       geometryRuntime,
       target,
       sourceOrder,
-      (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding)
+      (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding),
+      mode
     );
   };
-  let resolveCarryNext = resolveGeometryTargetForEvaluation;
+  let resolveCarryNext = (
+    target:Parameters<typeof resolveGeometryTargetForEvaluation>[0],order:number,
+    binding:Parameters<typeof resolveGeometryTargetForEvaluation>[2],snapshot:Parameters<typeof resolveGeometryTargetForEvaluation>[3]
+  )=>resolveGeometryTargetForEvaluation(target,order,binding,snapshot,"immutable-carry-snapshot");
   const resolveGeometryCarryPropertyForEvaluation = (
     reference: Parameters<typeof resolveDocumentGeometryProperty>[1]
   ): ScalarEvaluation | null => {
@@ -1619,14 +1637,15 @@ export const evaluateElements = (
         };
       }
       if (target.kind === "forGroupOccurrence") {
-        if (target.targetSourceOrder >= sourceOrder) {
+        const requiresDependencyProof=target.targetSourceOrder>=sourceOrder;
+        if (requiresDependencyProof&&!generatedReadAvailability?.mayRead(target.templateElementId,target.stagePath)) {
           invalid(target, "evaluation-collection-index-unavailable");
           return null;
         }
         const readsIterationLine = element?.type === "materializedLine" && parameterKey === "source" &&
           (target.geometryType === "line" || target.geometryType === "path") &&
           target.pointKey === undefined && target.index === null;
-        let elementId = readsIterationLine ? activeForGroupElementIdMap.get(target.templateElementId) : undefined;
+        let elementId = readsIterationLine&&!requiresDependencyProof ? activeForGroupElementIdMap.get(target.templateElementId) : undefined;
         if (elementId !== undefined) {
           // The active frame is authoritative even when its drawable failed.
           if (!computedGeometry.has(elementId)) {
@@ -1652,7 +1671,11 @@ export const evaluateElements = (
             invalid(target, target.index ? "evaluation-collection-index-invalid" : "evaluation-collection-index-unavailable");
             return null;
           }
-          elementId = rows[ordinal]!.generatedElementId;
+          const row=rows[ordinal]!;
+          if(requiresDependencyProof&&(!computedGeometry.has(row.generatedElementId)||!generatedReadAvailability?.allowsRow(target.templateElementId,target.stagePath,row,ordinal))){
+            invalid(target,"evaluation-collection-index-unavailable");return null;
+          }
+          elementId = row.generatedElementId;
         }
         actualReads?.stage(elementId, target.stagePath);
         return {
@@ -2107,8 +2130,11 @@ export const evaluateElements = (
   const evaluateGeometryValueEntry = (...args: Parameters<typeof evaluateValue>): void => {
     const key = geometryValueOccurrenceKey(args[0].occurrence);
     // Lazy loop templates are materialized under the concrete consumer.
-    if (!actualReads || lazyFrameGeometryValues.has(key)) return evaluateValue(...args);
-    actualReads.within(`geometry-value:${key}`, () => evaluateValue(...args));
+    const restoreGeneratedReadConsumer=generatedReadAvailability?.suspend();
+    try {
+      if (!actualReads || lazyFrameGeometryValues.has(key)) return evaluateValue(...args);
+      actualReads.within(`geometry-value:${key}`, () => evaluateValue(...args));
+    } finally {restoreGeneratedReadConsumer?.();}
   };
   const evaluateValue = (
     entry: import("@nuinuicad/nui-language").GeometryValueProgramEntry,
@@ -2927,6 +2953,7 @@ export const evaluateElements = (
     ancestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = []
   ) => {
     const previousOwner = actualReads?.owner;
+    const restoreGeneratedReadConsumer=generatedReadAvailability?.enter("element",element.id);
     if (actualReads) actualReads.owner = `element:${element.id}`;
     const previousFrameElementIds=activeForGroupElementIdMap;
     try {
@@ -3601,7 +3628,8 @@ export const evaluateElements = (
             carry.initializerTarget,
             sourceOrder,
             lookupBinding,
-            geometryCarryValues
+            geometryCarryValues,
+            "immutable-carry-snapshot"
           );
           const initial = actualReads ? actualReads.carry(carry.bindingId, seeds!, evaluate) : evaluate();
           if (initial && initial.kind !== "unavailable") geometryCarryValues.set(carry.bindingId, initial);
@@ -4766,6 +4794,7 @@ export const evaluateElements = (
         captureReadyModuleInstanceBases();
       }
       if (actualReads) actualReads.owner = previousOwner;
+      restoreGeneratedReadConsumer?.();
       activeForGroupElementIdMap=previousFrameElementIds;
     }
   };

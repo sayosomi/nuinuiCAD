@@ -411,6 +411,7 @@ fn iteration_declarations_require_the_exact_owner_and_do_not_escape_to_the_docum
 
 fn empty_state() -> EvaluationState {
     EvaluationState {
+        generated_read_availability: Default::default(),
         actual_reads: Default::default(),
         local_loop_inspection: None,
         effective_style: Default::default(),

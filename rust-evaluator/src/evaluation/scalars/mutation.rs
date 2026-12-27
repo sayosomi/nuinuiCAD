@@ -1067,6 +1067,9 @@ impl<'a> ScalarMutationResolver<'a> {
             .generated_occurrence_input_inspection
             .as_ref()
             .and_then(|request| request.scalar_scope(version));
+        let _generated_read_consumer = state
+            .generated_read_availability
+            .enter_binding(&version.binding_id);
         let mut capture = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)

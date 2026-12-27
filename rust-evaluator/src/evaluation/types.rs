@@ -240,6 +240,7 @@ pub struct EvaluationInput {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModuleMaterializationInput {
     pub(crate) instances: Vec<ModuleMaterializationSnapshotInput>,
+    pub(crate) generated_read_binding_ownership: Option<GeneratedReadBindingOwnershipInput>,
     // Deserialized only when admitting a requested Module loop batch.
     pub(crate) loop_inspection_census: Option<Value>,
     /// Only evaluated when the exact selected Graph declaration was requested.
@@ -247,6 +248,20 @@ pub(crate) struct ModuleMaterializationInput {
     pub(crate) extract_failure_isolation: Option<ExtractFailureIsolation>,
     #[serde(default)]
     pub(crate) parameter_occurrence_requests: Vec<ModuleParameterOccurrenceRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GeneratedReadBindingOwnershipInput {
+    pub(crate) binding_owners: Vec<GeneratedReadBindingOwnerInput>,
+    pub(crate) root_binding_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GeneratedReadBindingOwnerInput {
+    pub(crate) binding_id: String,
+    pub(crate) instance_id: ElementId,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -516,6 +531,8 @@ pub(crate) enum Token {
 pub(crate) type GeometryFrameMapSources = HashMap<String, HashMap<String, HashSet<Vec<String>>>>;
 
 pub(crate) struct EvaluationState {
+    pub(crate) generated_read_availability:
+        super::generated_read_availability::GeneratedReadAvailability,
     pub(crate) actual_reads: super::module_demand::ActualReads,
     pub(crate) local_loop_inspection: Option<super::local_loop_inspection::LocalLoopInspection>,
     pub(crate) effective_style:

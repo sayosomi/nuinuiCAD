@@ -972,6 +972,7 @@ fn point_references_project_drawable_geometry_values_and_selected_stages() {
     ]);
     let entries = decode_geometry_value_program(Some(&program)).expect("valid point references");
     let mut state = EvaluationState {
+        generated_read_availability: Default::default(),
         actual_reads: Default::default(),
         local_loop_inspection: None,
         effective_style: Default::default(),
@@ -1270,6 +1271,7 @@ fn geometry_references_project_selected_drawable_stages_and_immutable_aliases() 
     let path_named = path_geometry("drawable:path", 20.0, 30.0);
     let path_final = path_geometry("drawable:path", 40.0, 50.0);
     let mut state = EvaluationState {
+        generated_read_availability: Default::default(),
         actual_reads: Default::default(),
         local_loop_inspection: None,
         effective_style: Default::default(),
@@ -1668,6 +1670,7 @@ fn geometry_references_project_exact_identity_free_values_from_drawables_and_val
     let entries = decode_geometry_value_program(Some(&Value::Array(program)))
         .expect("valid drawable and value references");
     let mut state = EvaluationState {
+        generated_read_availability: Default::default(),
         actual_reads: Default::default(),
         local_loop_inspection: None,
         effective_style: Default::default(),
