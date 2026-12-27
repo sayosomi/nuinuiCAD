@@ -65,13 +65,12 @@ export const configuredCanvasReadonly = (
   return true;
 };
 
-export const nativeCanvasWritePermission = async (document: vscode.TextDocument): Promise<boolean> => {
+/** Synchronous final guard for the local resource and current settings.
+ * Do not introduce an async gap after the saved-graph authority check. */
+export const nativeCanvasWritePermissionIsCurrent = (document: vscode.TextDocument): boolean => {
   if (document.uri.scheme !== "file" || vscode.workspace.fs.isWritableFileSystem(document.uri.scheme) === false) return false;
   try {
-    const stat = await vscode.workspace.fs.stat(document.uri);
-    if (stat.permissions !== undefined && (stat.permissions & vscode.FilePermission.Readonly) !== 0) return false;
     // The local provider omits Locked from public FileStat.permissions.
-    // Recheck actual permissions immediately before native dispatch.
     if (!isNativeCanvasFileWritable(document.uri.fsPath)) return false;
     const config = vscode.workspace.getConfiguration("files", document.uri);
     const include = config.get<ReadonlyGlobs>("readonlyInclude", {});
@@ -80,6 +79,19 @@ export const nativeCanvasWritePermission = async (document: vscode.TextDocument)
     const folder = vscode.workspace.getWorkspaceFolder(document.uri);
     const relativePath = folder ? relative(folder.uri.fsPath, document.uri.fsPath) : undefined;
     return !configuredCanvasReadonly(document.uri.fsPath, relativePath, include, exclude);
+  } catch {
+    return false;
+  }
+};
+
+/** Provider flag is checked before the asynchronous graph proof; local file
+ * and config state are checked once more at native edit dispatch. */
+export const nativeCanvasWritePermission = async (document: vscode.TextDocument): Promise<boolean> => {
+  if (!nativeCanvasWritePermissionIsCurrent(document)) return false;
+  try {
+    const stat = await vscode.workspace.fs.stat(document.uri);
+    return (stat.permissions === undefined || (stat.permissions & vscode.FilePermission.Readonly) === 0) &&
+      nativeCanvasWritePermissionIsCurrent(document);
   } catch {
     return false;
   }

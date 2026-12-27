@@ -55,7 +55,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import * as vscode from "vscode";
-import { nativeCanvasWritePermission } from "./canvasNativeWritePermission";
+import { nativeCanvasWritePermission, nativeCanvasWritePermissionIsCurrent } from "./canvasNativeWritePermission";
 import { applyLineSplices, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   outputPreviewLayoutSourceRangeFor,
@@ -4239,6 +4239,7 @@ export const activate = (
       reject();
       return;
     }
+    if (nativeWorkspaceWrite && !await nativeCanvasWritePermission(document)) { reject("canvas.dragSourceEdit"); return; }
 
     const lineEdits: Array<{ range: vscode.Range; replacement: string }> = [];
     let textInsertionEdit: { position: vscode.Position; insertedText: string } | null = null;
@@ -4326,7 +4327,7 @@ export const activate = (
     }
     if ((candidateIsCurrent||message.coordinatePointConversionRequestId!==undefined) && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
     if(pointCreation&&(!canvasSessionAndDocumentAreCurrent()||pointPlacementForCommit()!==pointPlacement)){reject();return;}
-    if (nativeWorkspaceWrite && !await nativeCanvasWritePermission(document)) { reject("canvas.dragSourceEdit"); return; }
+    if (nativeWorkspaceWrite && !nativeCanvasWritePermissionIsCurrent(document)) { reject("canvas.dragSourceEdit"); return; }
     if(!canvasSessionAndDocumentAreCurrent() || (placement&&!placement.observe()) ||
         (pointCreation && pointPlacementForCommit()!==pointPlacement)){reject();return;}
     let appliedVersion: number | undefined;

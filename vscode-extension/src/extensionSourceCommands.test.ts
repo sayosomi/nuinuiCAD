@@ -7134,7 +7134,7 @@ it.each(["round trip", "pending dependency"] as const)(
 it.each([
   "hidden point", "hidden Bezier handle", "already visible", "no tab", "same group",
   "wrong URI", "not a drag", "stale version", "wrong incarnation", "reopened document",
-  "layout race", "focus leaves and returns", "window blurs and returns", "graph stale", "graph Source edit", "graph recheck Source ABA",
+  "layout race", "focus leaves and returns", "window blurs and returns", "graph stale", "graph Source edit", "graph recheck Source ABA", "graph physical permission flip", "graph readonly config flip",
   "readonly returns true", "physical readonly", "provider readonly", "configured readonly", "unrelated configured readonly", "configured exclude", "unsupported configured readonly", "edit returns false", "native edit throws",
   "native focus moves after apply", "later intervening Source edit"
 ] as const)("#3147 #2261 respects the native shared Source target: %s", async scenario => {
@@ -7173,6 +7173,13 @@ it.each([
       graphCheck.mockImplementationOnce(async()=>{
         a.setSourceText(source+"\n// intervening");a.version++;emitDocumentChange(a);
         if(scenario==="graph recheck Source ABA"){a.setSourceText(source);a.version++;emitDocumentChange(a);}
+        return true;
+      });
+    }
+    if(scenario==="graph physical permission flip"||scenario==="graph readonly config flip"){
+      graphCheck.mockImplementationOnce(async()=>{
+        if(scenario==="graph physical permission flip")mocks.nativeCanvasPhysicalWritable=false;
+        else mocks.nativeCanvasReadonlyInclude={"**/nui2261-a.nui":true};
         return true;
       });
     }
