@@ -2,6 +2,7 @@ import {completedPointConversionDirectionLedger,pointConversionConstructionInven
   from "../../packages/nui-language/test-support/pointConversionDirectionLedger";
 import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import {
+  canvasTabInputFor,
   canvasObservationSnapshotFor,
   canvasUpdateStatusItemFor,
   commandHandlerFor,
@@ -257,7 +258,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
 
     expect(host.navigateCanvasToSourceOffset(endpoint, 0)).toEqual({ accepted: false, retryable: true });
 
-    mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
     expect(host.navigateCanvasToSourceOffset(endpoint, 0)).toEqual({ accepted: true });
     expect(panel.webview.postMessage).toHaveBeenCalledWith({
       type: "canvasNavigationRequest",
@@ -697,7 +698,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
 
     commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
   });
 
   it("reports source analysis unavailable for a fatal exact-current source without opening Canvas", () => {
@@ -709,7 +710,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
 
     commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).toHaveBeenCalledWith(
       "Reveal in Canvas is unavailable because source analysis is not ready."
     );
@@ -979,7 +980,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     panelB.active = false;
     mocks.activeTextEditor = editorA;
     mocks.visibleTextEditors = [editorA, editorB];
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor(documentA);
     await publishSingleNativeDefinitionSelection(panelA, documentA, "point-a");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panelA.webview.postMessage.mock.calls
@@ -1787,7 +1788,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     );
 
     panel.active = true;
-    mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
     await messageHandlerFor(panel)({
       type: "canvasPointerPublication",
       documentVersion: 1,
@@ -1862,7 +1863,7 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     const context = setup(false, null, [document]);
     const collection = collectionFor();
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(mocks.createDiagnosticCollection).toHaveBeenCalledWith("nuinuiCAD");
     expect(collection.set).toHaveBeenCalledWith(document.uri, [
       expect.objectContaining({
@@ -2867,7 +2868,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     const document = documentFor("/tmp/contrast-no-canvas.nui", "file:///tmp/contrast-no-canvas.nui", sourceFor("#eeeeee"));
     setup(false, null, [document]);
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(warningCodesFor(mocks.diagnosticCollections[0]!)).not.toContain("style-fixed-color-low-contrast");
   });
 });
@@ -2913,7 +2914,7 @@ describe("VS Code native completion lifecycle", () => {
 
     const items = provider.provideCompletionItems(document, { line: 1, character: "point P = co".length }, undefined, undefined) as Array<{ label: string }>;
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(items.map((item) => item.label)).toContain("coordinate");
   });
 });
@@ -3266,7 +3267,7 @@ describe("VS Code native definition lifecycle", () => {
     expect(fromSource).toHaveBeenCalledTimes(1);
     expect(links).toHaveLength(1);
     expect(links?.[0]?.targetSelectionRange.start).toEqual({ line: 1, character: "point ".length });
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(mocks.rustProcesses).toHaveLength(0);
     fromSource.mockRestore();
   });
@@ -3307,7 +3308,7 @@ describe("VS Code native rename lifecycle", () => {
 
     expect(fromSource).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ placeholder: "A" });
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(mocks.rustProcesses).toHaveLength(0);
     fromSource.mockRestore();
   });
@@ -4174,7 +4175,7 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   const sessions = [...observationInstrumentation.languageSessions];
   expect(sessions).toHaveLength(1);
   expect([...mocks.commandHandlers.keys()].filter(name => /modulepreview/i.test(name))).toEqual([]);
-  expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+  expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
 
   const position = document.positionAt(exampleLibrary.indexOf("export module") + 14);
   editor.selection = { active: position, anchor: position, start: position, end: position };
@@ -4187,7 +4188,7 @@ it("#1760 production activation and Source events reuse the ordinary analysis se
   ])));
   expect(observationInstrumentation.languageSessions).toEqual(sessions);
   expect(observationInstrumentation.diagnosticCallSites.some(site => /registerModulePreview|modulePreviewFeature/.test(site))).toBe(false);
-  expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+  expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
 
   document.version += 1;
   document.setSourceText(exampleLibrary);
@@ -6260,7 +6261,7 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
     await vi.waitFor(()=>expect(host?.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({status:"current",documentVersion:document.version}));
     await commandHandlerFor("nuinuiCAD.openCanvas")!();
     const panel=mocks.panels.at(-1)!;
-    mocks.activeTabInput=new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTabInput=canvasTabInputFor();
     mocks.activeTextEditor=null;
     emitTabGroupsChange();emitPanelViewState(panel);
     // Production registers both its protocol and editable-focus listeners.
@@ -6377,7 +6378,7 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
         // history boundary (not the extension) owns the actual undo/redo.
         const converted=document.getText();
         editor.viewColumn=2;
-        const canvasTab={input:new mocks.TabInputWebview("nuinuiCAD.canvas")};
+        const canvasTab={input:canvasTabInputFor()};
         const sourceTab={input:new mocks.TabInputText(document.uri),isPreview:false};
         const canvasGroup={viewColumn:1,tabs:[canvasTab],activeTab:canvasTab};
         const sourceGroup={viewColumn:2,tabs:[sourceTab],activeTab:sourceTab};
@@ -8650,7 +8651,7 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
         } else if (scenario === "Canvas tab leaves and returns during proof") {
           observe.afterProof(() => {
             const sourceTabInput = mocks.activeTabInput;
-            mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+            mocks.activeTabInput = canvasTabInputFor();
             emitTabsChange();
             mocks.activeTabInput = sourceTabInput;
             emitTabsChange();

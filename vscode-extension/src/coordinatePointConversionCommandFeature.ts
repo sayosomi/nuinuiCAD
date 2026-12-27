@@ -1,3 +1,4 @@
+import { revealExistingCanvas } from "./canvasCustomEditorLifecycle";
 import { verifiedNativeScheduleForPayload } from "../../src/node/nativeRuntimePublication";
 import { ordinaryCanvasSelectionGenerationFor } from "./canvasSelectionAuthority";
 import { confirmApproximatePointSource,polarConversionTicketFrom, type PolarConversionTicket } from "./coordinateOffsetConversionCommandFeature";
@@ -608,7 +609,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         // without reviving its renderer Pick or authorizing a Source write.
         current.started = true;
         current.awaitingStartCheck = false;
-        current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
+        revealExistingCanvas(current.endpoint.panel, false);
         return;
       }
       if ((message as { type?: string }).type === "coordinatePointConversionResult") {
@@ -976,7 +977,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       }
     }
     if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
-    endpoint.panel.reveal(vscode.ViewColumn.Beside, true);
+    revealExistingCanvas(endpoint.panel, true);
     if (current.sourceAdmission && !hasCurrentSourceProof(current)) return;
     if (current.request.origin === "canvas" && !currentCanvasAdmission(current.canvasEndpoint)) return;
     const sourceStatementIndex = current.sourceStatementIndex;

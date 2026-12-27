@@ -3,6 +3,7 @@ import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import { registeredCanvasCases } from "../../test/registeredCanvasCases";
 import {
   acceptCoordinatePointCreationStart,
+  canvasTabInputFor,
   canvasObservationSnapshotFor,
   canvasUpdateStatusItemFor,
   commandHandlerFor,
@@ -1693,7 +1694,7 @@ describe("VS Code production document lifecycle", () => {
           });
           expect(useCadUiStore.getState().activePickModeSession?.draft).toEqual(draft);
         }
-        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        mocks.activeTabInput = canvasTabInputFor();
         if (documentFocus) {
           expect(window.document.activeElement).toBe(window.document.body);
           const explicitInput = window.document.createElement("input");
@@ -1914,7 +1915,7 @@ describe("VS Code production document lifecycle", () => {
         canvasPanel.reveal.mockImplementation((_column, preserveFocus) => {
           if (preserveFocus === false) {
             canvasPanel.active = true;
-            mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+            mocks.activeTabInput = canvasTabInputFor();
             mocks.activeTextEditor = null;
             emitActiveEditorChange(undefined);
           }
@@ -3353,7 +3354,7 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(() => expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(target.elementId)).toBe(true));
         const screenPoint = worldToScreen({ x: targetedPoint ? -14 : 5, y: selectedY },
           {width:500,height:400}, useCadUiStore.getState().canvasViewport);
-        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        mocks.activeTabInput = canvasTabInputFor();
         await act(async () => {
           viewport.focus();
           fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:screenPoint.x,clientY:screenPoint.y,pointerId:2701});
@@ -3520,7 +3521,7 @@ describe("VS Code production document lifecycle", () => {
         const focus = trackMock(vi.spyOn(window.document, "hasFocus")).mockReturnValue(true);
         const previousGroups = mocks.tabGroupsForDefinition;
         const previousActiveGroup = mocks.historyActiveGroupOverride;
-        const canvasInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        const canvasInput = canvasTabInputFor();
         const canvasTab = { input: canvasInput };
         const sourceTab = { input: new mocks.TabInputText(document.uri) };
         const canvasGroup = { ...mockTabGroup(1,true), tabs:[canvasTab], activeTab:canvasTab };
@@ -3547,7 +3548,7 @@ describe("VS Code production document lifecycle", () => {
         const nativeF12 = async () => {
           const manifest = JSON.parse(await readFile("vscode-extension/package.json","utf8")).contributes;
           const context = {
-            activeWebviewPanelId: "nuinuiCAD.canvas", inputFocus: false, terminalFocus: false,
+            activeCustomEditorId: "nuinuiCAD.canvas", activeWebviewPanelId: undefined, inputFocus: false, terminalFocus: false,
             nuinuiCAD: Object.fromEntries([
               "canvasHasSelection", "canvasHasMultipleSelection", "canvasCanDefineGeneratedSelection",
               "canvasCanExplainOverlap", "canvasCanExplainMissingDefinition", "canvasCanExplainEmptyDefinition",
@@ -3649,7 +3650,7 @@ describe("VS Code production document lifecycle", () => {
               // and reveals the panel, including for the supersession tests.
               // Only the deliberate before-host-start negative omits this.
               await vi.waitFor(() => expect(panel!.reveal.mock.calls.slice(revealsBeforeStart))
-                .toContainEqual([vscode.ViewColumn.Beside, false]), { timeout: 3000 });
+                .toContainEqual([2, false]), { timeout: 3000 });
             }
             viewport.focus();
           };
@@ -4790,7 +4791,7 @@ describe("VS Code production document lifecycle", () => {
           };
         }).contributes : undefined;
       const f12Context = (surface = "nuinuiCAD.canvas", inputFocus = false, terminalFocus = false) => ({
-        activeWebviewPanelId: surface, inputFocus, terminalFocus,
+        activeCustomEditorId: surface === "nuinuiCAD.canvas" ? surface : undefined, activeWebviewPanelId: surface === "nuinuiCAD.canvas" ? undefined : surface, inputFocus, terminalFocus,
         nuinuiCAD: Object.fromEntries([
           "canvasHasSelection", "canvasHasMultipleSelection", "canvasCanDefineGeneratedSelection",
           "canvasCanExplainOverlap", "canvasCanExplainMissingDefinition", "canvasCanExplainEmptyDefinition",
@@ -5553,7 +5554,7 @@ describe("VS Code production document lifecycle", () => {
         expect(Object.values(manifest.menus).flat().some(item => item.command === emptyId)).toBe(false);
         const enablement = manifest.commands.find(item => item.command === id)!.enablement;
         const context = (editable = false, surface = "nuinuiCAD.canvas", input = false, terminal = false) => ({
-          activeWebviewPanelId: surface, inputFocus: input, terminalFocus: terminal,
+          activeCustomEditorId: surface === "nuinuiCAD.canvas" ? surface : undefined, activeWebviewPanelId: surface === "nuinuiCAD.canvas" ? undefined : surface, inputFocus: input, terminalFocus: terminal,
           nuinuiCAD: Object.fromEntries(["canvasCanCopyReference", "canvasCanExplainOverlap", "canvasCanExplainPrivateCopy",
             "canvasCanExplainEmptyCopy", "canvasCanExplainMultiCopy", "webviewEditableFocus"].map(key => [
             key, key === "webviewEditableFocus" ? editable : latestContextValueFor("nuinuiCAD." + key) === true
@@ -5595,7 +5596,7 @@ describe("VS Code production document lifecycle", () => {
         const ja = "nuinuiCAD: コピーする図形を選択してください。";
         expect(binding).toMatchObject({ key: "ctrl+c", mac: "cmd+c" });
         expect(runInNewContext(enablement, context())).toBe(false);
-        expect(manifest.menus.commandPalette.find(item => item.command === id)?.when).toBe("activeWebviewPanelId == 'nuinuiCAD.canvas'");
+        expect(manifest.menus.commandPalette.find(item => item.command === id)?.when).toBe("activeCustomEditorId == 'nuinuiCAD.canvas'");
         expect(manifest.menus["webview/context"].filter(item => item.command === id).every(item => !item.when.includes("blank"))).toBe(true);
         // The platform condition is intersected with the contributed command precondition.
         await vi.waitFor(() => expect(emptyGate()).toBe(true));
@@ -6743,7 +6744,7 @@ describe("VS Code production document lifecycle", () => {
         });
         await act(async () => {
           panel!.active = true;
-          mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+          mocks.activeTabInput = canvasTabInputFor();
           emitPanelViewState(panel!);
         });
         await replayLate(panelChanged);
@@ -7326,7 +7327,7 @@ describe("VS Code production document lifecycle", () => {
       const commandEnablement = manifest.contributes.commands.find(item => item.command === command)?.enablement;
       const paletteWhen = manifest.contributes.menus.commandPalette.find(item => item.command === command)?.when;
       expect(f12When).toContain("!inputFocus");
-      expect(paletteWhen).toBe("activeWebviewPanelId == 'nuinuiCAD.canvas'");
+      expect(paletteWhen).toBe("activeCustomEditorId == 'nuinuiCAD.canvas'");
       expect(manifest.contributes.menus["webview/context"].find(item => item.command === command)?.when).toBe(
         "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)"
       );
@@ -7337,7 +7338,7 @@ describe("VS Code production document lifecycle", () => {
         const editable = latestContextValueFor("nuinuiCAD.webviewEditableFocus") === true;
         const feedback = latestContextValueFor("nuinuiCAD.canvasCanExplainMissingDefinition") === true;
         const context = {
-          activeWebviewPanelId: panel?.active ? "nuinuiCAD.canvas" : undefined,
+          activeCustomEditorId: panel?.active ? "nuinuiCAD.canvas" : undefined, activeWebviewPanelId: undefined,
           inputFocus: false,
           nuinuiCAD: {
             canvasHasSelection: ordinary, canvasCanDefineGeneratedSelection: generated,
@@ -13051,7 +13052,7 @@ describe("VS Code production document lifecycle", () => {
     expect(latestContextValueFor("nuinuiCAD.extractModuleCanvasTarget")).toBe(false);
 
     panel.active = true;
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
     (panel as TestPanel & { viewStateHandler: () => void }).viewStateHandler();
     await vi.waitFor(() => {
       expect(latestContextValueFor("nuinuiCAD.inlineModuleCanvasTarget")).toBe(true);
@@ -14836,7 +14837,7 @@ describe("VS Code production document lifecycle", () => {
       expect(latestContextValueFor("nuinuiCAD.revealInOutputPreviewSourceTarget")).toBe(false);
     });
     commandHandlerFor("nuinuiCAD.revealInOutputPreview")?.();
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
 
     diagnosticsState = {
       ...current, rootGeneration: 2,
@@ -15763,12 +15764,12 @@ describe("VS Code production document lifecycle", () => {
     setup(false, editorA, [documentA]);
     const canvas = openPanelFor(editorA);
     canvas.active = true;
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
 
     commandHandlerFor("nuinuiCAD.openOutputPreview")?.();
 
     const preview = mocks.panels.at(-1)!;
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(2);
+    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(1);
     expect(preview.webview.html).toContain('<html lang="en" data-nuinui-surface="outputPreview">');
 
     await messageHandlerFor(preview)({ type: "webviewReady" });
@@ -15790,11 +15791,11 @@ describe("VS Code production document lifecycle", () => {
     const previewB = openOutputPreviewPanelFor(editorB);
     canvasA.active = true;
     previewB.active = false;
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
 
     commandHandlerFor("nuinuiCAD.openOutputPreview")?.();
 
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(3);
+    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(2);expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(1);
     expect(mocks.createWebviewPanel.mock.calls.at(-1)?.[1]).toBe("a.nui — Output Preview");
     expect(mocks.panels.at(-1)?.webview.html).toContain('<html lang="en" data-nuinui-surface="outputPreview">');
     expect(previewB.reveal).not.toHaveBeenCalled();
@@ -15809,7 +15810,7 @@ describe("VS Code production document lifecycle", () => {
 
     commandHandlerFor("nuinuiCAD.openCanvas")?.();
 
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(2);
+    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(1);
     expect(mocks.panels.at(-1)?.webview.html).toContain('<html lang="en" data-nuinui-surface="canvas">');
     expect(preview.reveal).not.toHaveBeenCalled();
   });
@@ -15820,7 +15821,7 @@ describe("VS Code production document lifecycle", () => {
 
     commandHandlerFor("nuinuiCAD.openCanvas")?.();
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).toHaveBeenCalledWith(
       "nuinuiCAD: Activate a .nui Text Editor or Output Preview before running this command."
     );
@@ -15838,8 +15839,8 @@ describe("VS Code production document lifecycle", () => {
 
     commandHandlerFor("nuinuiCAD.openCanvas")?.();
 
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(2);
-    expect(canvas.reveal).toHaveBeenCalledWith(2);
+    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(1);
+    expect(canvas.reveal).toHaveBeenCalledWith(2,false);
   });
 
   it("never resolves a cross-surface open command through another document", () => {
@@ -15856,18 +15857,18 @@ describe("VS Code production document lifecycle", () => {
 
     commandHandlerFor("nuinuiCAD.openCanvas")?.();
 
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(3);
+    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(2);
     expect(mocks.panels.at(-1)?.webview.html).toContain('<html lang="en" data-nuinui-surface="canvas">');
     expect(canvasB.reveal).not.toHaveBeenCalled();
   });
 
   it("fails closed when the active webview has no matching live session", () => {
     setup();
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
 
     commandHandlerFor("nuinuiCAD.openOutputPreview")?.();
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).toHaveBeenCalledWith("nuinuiCAD: Output Preview requires an active .nui Text Editor or Canvas.");
   });
 
@@ -15878,7 +15879,7 @@ describe("VS Code production document lifecycle", () => {
 
     preview.dispose();
 
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(2);
+    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(1);
     expect(canvas.dispose).not.toHaveBeenCalled();
   });
 
@@ -16625,7 +16626,7 @@ describe("VS Code production document lifecycle", () => {
       }
       panel.active = false;
       if (scenario === "Source tab") mocks.activeTabInput = new mocks.TabInputText(document.uri);
-      if (scenario === "Canvas tab") mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+      if (scenario === "Canvas tab") mocks.activeTabInput = canvasTabInputFor();
       if (scenario === "unrelated tab") mocks.activeTabInput = new mocks.TabInputWebview("unrelated.webview");
       if (scenario === "hidden panel") panel.visible = false;
       if (scenario === "disposed panel") (panel.dispose as unknown as () => void)();
@@ -16856,10 +16857,10 @@ describe("VS Code production document lifecycle", () => {
   it("does not create a panel during normal startup, then uses the command path", () => {
     setup();
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(mocks.registerCommand).toHaveBeenCalledWith("nuinuiCAD.openCanvas", expect.any(Function));
     commandHandlerFor("nuinuiCAD.openCanvas")?.();
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
+    expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(1);expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
   });
 
   it("uses the production canvas view type and a unique document title", () => {
@@ -16867,7 +16868,7 @@ describe("VS Code production document lifecycle", () => {
     setup(false, editorFor(document));
     const panel = openPanelFor();
 
-    expect(mocks.createWebviewPanel.mock.calls[0]?.[0]).toBe("nuinuiCAD.canvas");
+    expect(mocks.registerCustomEditorProvider.mock.calls[0]?.[0]).toBe("nuinuiCAD.canvas");expect(mocks.executeCommand).toHaveBeenCalledWith("vscode.openWith",document.uri,"nuinuiCAD.canvas",expect.objectContaining({viewColumn:2}));
     expect(panel.title).toBe("front.nui — nuinuiCAD");
   });
 
@@ -17168,14 +17169,14 @@ describe("VS Code production document lifecycle", () => {
     mocks.activeTabInput = new mocks.TabInputText(mocks.activeTextEditor!.document.uri);
     commandHandlerFor("nuinuiCAD.openCanvas")?.();
 
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
-    expect(panel.reveal).toHaveBeenCalledWith(2);
+    expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(1);
+    expect(panel.reveal).toHaveBeenCalledWith(2,false);
   });
 
   it("routes Canvas command palette commands to the active Canvas webview", () => {
     setup();
     const panel = openPanelFor();
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
 
     for (const command of [
       "nuinuiCAD.clearCanvasSelection",
@@ -17223,7 +17224,7 @@ describe("VS Code production document lifecycle", () => {
     otherEditor.selection.active.character = 3;
     for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 2 });
 
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
     const invoke = commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")!;
     const posted = () => panel.webview.postMessage.mock.calls.flatMap(([message]) =>
       message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot" ? [message] : []);
@@ -17720,7 +17721,7 @@ describe("VS Code production document lifecycle", () => {
     panelA.active = true;
     panelB.active = false;
     panelB.visible = false;
-    mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
     const native = enforceNativePanelLifetime(panelA);
     native.access.mockClear();
 
@@ -18525,13 +18526,13 @@ describe("VS Code production document lifecycle", () => {
   it("auto-starts once when benchmark config exists and an active .nui editor becomes ready", () => {
     setup(true, null);
 
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     mocks.activeTextEditor = editorFor();
     mocks.visibleTextEditors = [mocks.activeTextEditor];
     mocks.textDocuments = [mocks.activeTextEditor.document];
     emitActiveEditorChange(mocks.activeTextEditor);
     emitActiveEditorChange(mocks.activeTextEditor);
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
+    expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(1);
   });
 
   it("keeps benchmark lifecycle behavior without document sync or canvas edits", async () => {
@@ -19149,7 +19150,7 @@ describe("VS Code production document lifecycle", () => {
     }
 
     panel.active = true;
-    mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
     emitPanelViewState(panel);
     expect(latestContextValueFor("nuinuiCAD.canvasCoordinatePointCreationAvailable")).toBe(true);
 
@@ -19184,7 +19185,7 @@ describe("VS Code production document lifecycle", () => {
       expect(latestContextValueFor("nuinuiCAD.activeCanvasTab")).toBe(false);
     }
 
-    mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
     emitTabsChange();
     expect(latestContextValueFor("nuinuiCAD.activeCanvasTab")).toBe(true);
     panel.dispose();
@@ -19685,7 +19686,7 @@ describe("VS Code production document lifecycle", () => {
       range: { from: sourceDefinitionStart, to: sourceDefinitionStart + "Guide".length }
     });
     panel.active = true;
-    mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
 
     await handler({
       type: "canvasPointerPublication",
@@ -19880,7 +19881,7 @@ describe("VS Code production document lifecycle", () => {
     const panelB = openPanelFor(editor);
     await messageHandlerFor(panelB)({ type: "webviewReady" });
 
-    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(2);
+    expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(2);
     expect(panelB).not.toBe(panelA);
     expect(panelB.webview.postMessage).toHaveBeenCalledWith({
       type: "replaceTextDocument",
@@ -20342,7 +20343,7 @@ describe("VS Code production document lifecycle", () => {
       matchOnDescription: true,
       matchOnDetail: true
     });
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(editor.edit).toHaveBeenCalledTimes(1);
     expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
     }finally{await rust.dispose();}
@@ -21101,7 +21102,7 @@ describe("VS Code production document lifecycle", () => {
 
     mocks.activeTextEditor = null;
     mocks.visibleTextEditors = [];
-    mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+    mocks.activeTabInput = canvasTabInputFor();
     emitActiveEditorChange(undefined);
 
     const terminalResult = {

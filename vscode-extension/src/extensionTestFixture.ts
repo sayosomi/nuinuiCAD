@@ -78,6 +78,8 @@ type TestEditor = {
 type TestPanel = {
   title: string;
   viewType?: string;
+  documentUri?: TestDocument["uri"];
+  viewColumn?: number;
   active: boolean;
   visible: boolean;
   incarnationId?: string;
@@ -231,6 +233,8 @@ const mocks = vi.hoisted(() => ({
   workspaceEdits: [] as Array<{ replacements: Array<{ uri: unknown; range: unknown; replacement: string }> }>,
   executeCommand: trackMock(vi.fn()),
   createWebviewPanel: trackMock(vi.fn()),
+  createCustomEditorPanel: trackMock(vi.fn()),
+  registerCustomEditorProvider: trackMock(vi.fn()),
   createEvaluationResultPicker: undefined as (() => vscode.QuickPick<vscode.QuickPickItem>) | undefined,
   createStatusBarItem: trackMock(vi.fn()),
   createDiagnosticCollection: trackMock(vi.fn()),
@@ -270,6 +274,9 @@ const mocks = vi.hoisted(() => ({
   tabGroupsForDefinition: [] as Array<{ viewColumn: number; tabs: Array<{ input: unknown }> }>,
   TabInputText: class {
     constructor(public readonly uri: unknown) {}
+  },
+  TabInputCustom: class {
+    constructor(public readonly uri: unknown, public readonly viewType: string) {}
   },
   TabInputWebview: class {
     constructor(public readonly viewType: string) {}
@@ -499,6 +506,7 @@ vi.mock("vscode", () => {
         return mocks.visibleTextEditors;
       },
       createWebviewPanel: mocks.createWebviewPanel,
+      registerCustomEditorProvider: mocks.registerCustomEditorProvider,
       get createQuickPick() { return mocks.createEvaluationResultPicker; },
       createStatusBarItem: mocks.createStatusBarItem,
       onDidChangeActiveTextEditor: mocks.onDidChangeActiveTextEditor,
@@ -563,7 +571,17 @@ vi.mock("vscode", () => {
       onDidChangeConfiguration: mocks.onDidChangeConfiguration,
       asRelativePath: mocks.asRelativePath
     },
-    commands: { registerCommand: mocks.registerCommand, executeCommand: mocks.executeCommand },
+    commands: { registerCommand: mocks.registerCommand, executeCommand: (command: string,...args: unknown[]) => {
+      const recorded = mocks.executeCommand(command,...args);
+      if (command === "vscode.openWith" && args[1] === "nuinuiCAD.canvas") {
+        const document=mocks.textDocuments.find(candidate=>candidate.uri.toString()===String(args[0]));
+        const provider=mocks.registerCustomEditorProvider.mock.calls.find(([type])=>type===args[1])?.[1];
+        if (!document || !provider) throw Error("Missing custom editor document/provider");
+        const panel=mocks.createCustomEditorPanel(document);
+        provider.resolveCustomTextEditor(document,panel,{isCancellationRequested:false});
+      }
+      return recorded;
+    } },
     Disposable: {
       from: (...items: Array<{ dispose: () => void }>) => ({
         dispose: () => {
@@ -646,6 +664,7 @@ vi.mock("vscode", () => {
     TextEditorSelectionChangeKind: { Keyboard: 1, Mouse: 2 },
     TabInputText: mocks.TabInputText,
     TabInputWebview: mocks.TabInputWebview,
+    TabInputCustom: mocks.TabInputCustom,
     Position,
     Range,
     MarkdownString: class {
@@ -1234,6 +1253,10 @@ const setup = (
     mocks.commandHandlers.set(name, handler);
     return disposable();
   });
+  mocks.registerCustomEditorProvider.mockImplementation(()=>disposable());
+  mocks.createCustomEditorPanel.mockImplementation((document:TestDocument)=>{
+    const panel=panelFor();panel.viewType="nuinuiCAD.canvas";panel.documentUri=document.uri;panel.viewColumn=2;return panel;
+  });
   mocks.createWebviewPanel.mockImplementation((viewType: string) => {
     const panel = panelFor();
     panel.viewType = viewType;
@@ -1435,13 +1458,18 @@ const emitTabGroupsChange = (event?: vscode.TabGroupChangeEvent): void => {
   for (const listener of mocks.tabGroupListeners) listener(event);
 };
 
+const canvasTabInputFor = (document?: TestDocument) => new mocks.TabInputCustom(
+  document?.uri ?? mocks.panels.findLast(panel=>panel.viewType==="nuinuiCAD.canvas")?.documentUri ?? mocks.activeTextEditor?.document.uri,
+  "nuinuiCAD.canvas"
+);
+
 const openPanelFor = (editor = mocks.activeTextEditor!): TestPanel => {
   mocks.activeTextEditor = editor;
   mocks.visibleTextEditors = [editor];
-  mocks.textDocuments = [editor.document];
+  if (!mocks.textDocuments.includes(editor.document)) mocks.textDocuments = [...mocks.textDocuments, editor.document];
   mocks.activeTabInput = new mocks.TabInputText(editor.document.uri);
   commandHandlerFor("nuinuiCAD.openCanvas")?.();
-  mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+  mocks.activeTabInput = canvasTabInputFor(editor.document);
   return mocks.panels.at(-1)!;
 };
 
@@ -1482,7 +1510,7 @@ const prepareExactHistoryTab = async (panel: TestPanel, document: TestDocument, 
 const openOutputPreviewPanelFor = (editor = mocks.activeTextEditor!): TestPanel => {
   mocks.activeTextEditor = editor;
   mocks.visibleTextEditors = [editor];
-  mocks.textDocuments = [editor.document];
+  if (!mocks.textDocuments.includes(editor.document)) mocks.textDocuments = [...mocks.textDocuments, editor.document];
   mocks.activeTabInput = new mocks.TabInputText(editor.document.uri);
   commandHandlerFor("nuinuiCAD.openOutputPreview")?.();
   mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.outputPreview");
@@ -1712,6 +1740,8 @@ afterEach(() => {
   mocks.workspaceEdits.length = 0;
   mocks.executeCommand.mockReset();
   mocks.createWebviewPanel.mockReset();
+  mocks.createCustomEditorPanel.mockReset();
+  mocks.registerCustomEditorProvider.mockReset();
   mocks.createStatusBarItem.mockReset();
   mocks.createDiagnosticCollection.mockReset();
   mocks.registerTextDocumentContentProvider.mockReset();
@@ -1772,6 +1802,7 @@ const setupAuthoredNativeGraph = (editor: TestEditor, document: TestDocument) =>
 
 export {
   acceptCoordinatePointCreationStart,
+  canvasTabInputFor,
   canvasObservationSnapshotFor,
   canvasUpdateStatusItemFor,
   commandHandlerFor,

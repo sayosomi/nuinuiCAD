@@ -220,15 +220,15 @@ const outputPreviewOpenFallbackContextWhen = `${sourcePaletteWhen} && !nuinuiCAD
 const referencePickContextWhen = sourcePaletteWhen;
 const coordinatePointConversionSourceContextWhen = `${sourcePaletteWhen} && !editorReadonly`;
 const coordinatePointConversionCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasCoordinatePointConversionTarget";
-const coordinatePointConversionEnablement = `(${coordinatePointConversionSourceContextWhen}) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`;
+const coordinatePointConversionEnablement = `(${coordinatePointConversionSourceContextWhen}) || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasCoordinatePointConversionTarget)`;
 const outputPreviewRevealEnablement = `${sourcePaletteWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`;
 const sourceValueStepKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen} && !editorReadonly`;
 const sourceValueStepContextWhen = `${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`;
 const inlineModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.inlineModuleCanvasTarget";
 const extractModuleCanvasContextWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.extractModuleCanvasTarget";
-const sourceOrCanvasPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.canvas'";
+const sourceOrCanvasPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeCustomEditorId == 'nuinuiCAD.canvas'";
 const sourceOrOutputPreviewPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
-const canvasPaletteWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas'";
+const canvasPaletteWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const activeCanvasTabPaletteWhen = "nuinuiCAD.activeCanvasTab";
 const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
@@ -246,7 +246,7 @@ const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
 const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
-const canvasHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas'";
+const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
 const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
@@ -1041,7 +1041,7 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commands.find(({ command }) => command === "nuinuiCAD.revealInCanvas")?.enablement)
       .toBe(`${sourcePaletteWhen} && nuinuiCAD.revealInCanvasSourceTarget`);
     expect(commands.find(({command})=>command==="nuinuiCAD.convertGeometryToConst")?.enablement)
-      .toBe("(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && activeWebviewPanelId != 'nuinuiCAD.canvas') || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)");
+      .toBe("(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && activeCustomEditorId != 'nuinuiCAD.canvas') || (activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)");
     expect(commands.find(({ command }) => command === "nuinuiCAD.openCanvas")?.enablement).toBeUndefined();
     expect(commands.find(({ command }) => command === "nuinuiCAD.revealInOutputPreview")?.enablement)
       .toBe(outputPreviewRevealEnablement);
@@ -1317,26 +1317,26 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.copyCanvasReference",
         key: "ctrl+c",
         mac: "cmd+c",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        when: "activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
         args: { canvasCopyShortcut: true }
       },
       {
         command: "nuinuiCAD.explainEmptyCanvasCopyShortcut",
         key: "ctrl+c",
         mac: "cmd+c",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !nuinuiCAD.canvasCanExplainMultiCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        when: "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !nuinuiCAD.canvasCanExplainMultiCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         command: "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut",
         key: "f12",
         mac: "f12",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && !inputFocus && !terminalFocus && !nuinuiCAD.webviewEditableFocus"
+        when: "activeCustomEditorId == 'nuinuiCAD.canvas' && !inputFocus && !terminalFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         command: "nuinuiCAD.explainEmptyCanvasDefinitionShortcut",
         key: "f12",
         mac: "f12",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyDefinition && !nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.canvasCanDefineGeneratedSelection && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus && !inputFocus && !terminalFocus",
+        when: "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyDefinition && !nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.canvasCanDefineGeneratedSelection && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus && !inputFocus && !terminalFocus",
         args: { canvasDefinitionShortcut: true }
       },
       {
@@ -1378,7 +1378,7 @@ describe("VS Code extension manifest keybindings", () => {
     )).toBe(true);
     expect(denseLetterBindings.some(({ mac }) => typeof mac === "string" && /^shift\+alt\+[a-z]$/.test(mac))).toBe(false);
     expect(keybindings.some(({ command }) => command.includes("toggle"))).toBe(false);
-    expect(denseLetterBindings.filter(({ when }) => when.includes("activeWebviewPanelId"))
+    expect(denseLetterBindings.filter(({ when }) => when.includes("activeWebviewPanelId") || when.includes("activeCustomEditorId"))
       .every(({ when }) => when.includes("!inputFocus") && when.includes("!nuinuiCAD.webviewEditableFocus"))).toBe(true);
     for (const command of ["nuinuiCAD.openCanvas", "nuinuiCAD.openOutputPreview", "nuinuiCAD.inlineModuleInstance", "nuinuiCAD.extractModule"]) {
       const when = expectedNewBindings.find((binding) => binding.command === command)?.when;
@@ -1411,7 +1411,7 @@ describe("VS Code Canvas fixed Ribbon contract", () => {
                     inputFocus = false, activeWebviewPanelId = "nuinuiCAD.canvas",
                     canvasHasSelection = true, canvasCanDefineGeneratedSelection = false,
                     canvasCanExplainMissingDefinition = false) => runInNewContext(when, {
-      activeWebviewPanelId, inputFocus, terminalFocus: false, nuinuiCAD: {
+      activeCustomEditorId: activeWebviewPanelId === "nuinuiCAD.canvas" ? activeWebviewPanelId : undefined, activeWebviewPanelId: activeWebviewPanelId === "nuinuiCAD.canvas" ? undefined : activeWebviewPanelId, inputFocus, terminalFocus: false, nuinuiCAD: {
         canvasHasMultipleSelection: false, canvasCanExplainMultiDefinition: false,
         canvasHasSelection, canvasCanExplainOverlap, canvasCanDefineGeneratedSelection,
         canvasCanExplainMissingDefinition, webviewEditableFocus
@@ -1624,7 +1624,7 @@ describe("VS Code native Canvas copy keybinding admission", () => {
     const resolveShortcut = (platform: "mac" | "other", flags: Record<string, boolean>, inputFocus = false,
         terminalFocus = false, activeWebviewPanelId = "nuinuiCAD.canvas") => {
       const shortcut = platform === "mac" ? "cmd+c" : "ctrl+c";
-      const context = { activeWebviewPanelId, inputFocus, terminalFocus, nuinuiCAD: {
+      const context = { activeCustomEditorId: activeWebviewPanelId === "nuinuiCAD.canvas" ? activeWebviewPanelId : undefined, activeWebviewPanelId: activeWebviewPanelId === "nuinuiCAD.canvas" ? undefined : activeWebviewPanelId, inputFocus, terminalFocus, nuinuiCAD: {
         canvasCanCopyReference: false, canvasCanExplainOverlap: false, canvasCanExplainPrivateCopy: false,
         canvasCanExplainEmptyCopy: false, canvasCanExplainMultiCopy: false, webviewEditableFocus: false, ...flags
       } };

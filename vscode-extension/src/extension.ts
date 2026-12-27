@@ -1,3 +1,4 @@
+import { createCanvasCustomEditorLifecycle, revealExistingCanvas } from "./canvasCustomEditorLifecycle";
 import { saveStandaloneSnapshot } from "./standaloneSnapshotSave";
 import {resolveCalculationOnlyReveal} from "../../src/vscode/calculationOnlyReveal";
 import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
@@ -661,19 +662,16 @@ const activeEditorTabInput = (): vscode.Tab["input"] | undefined =>
   vscode.window.tabGroups.activeTabGroup.activeTab?.input;
 
 const nuiCanvasViewType = "nuinuiCAD.canvas";
-const dynamicNuiCanvasViewType = `mainThreadWebview-${nuiCanvasViewType}`;
 const nuiOutputPreviewViewType = "nuinuiCAD.outputPreview";
 const dynamicNuiOutputPreviewViewType = `mainThreadWebview-${nuiOutputPreviewViewType}`;
 
 const providerViewTypeForTabInput = (viewType: string): string =>
-  viewType === dynamicNuiCanvasViewType
-    ? nuiCanvasViewType
-    : viewType === dynamicNuiOutputPreviewViewType
-      ? nuiOutputPreviewViewType
-      : viewType;
+  viewType === dynamicNuiOutputPreviewViewType ? nuiOutputPreviewViewType : viewType;
 
-const isNuiCanvasTab = (input: vscode.Tab["input"] | undefined): input is vscode.TabInputWebview =>
-  input instanceof vscode.TabInputWebview && providerViewTypeForTabInput(input.viewType) === nuiCanvasViewType;
+const isNuiCanvasTab = (input: vscode.Tab["input"] | undefined): input is vscode.TabInputCustom =>
+  input instanceof vscode.TabInputCustom && input.viewType === nuiCanvasViewType;
+const canvasTabForDocument = (input: vscode.Tab["input"] | undefined, document: vscode.TextDocument): boolean =>
+  isNuiCanvasTab(input) && input.uri.toString() === document.uri.toString();
 
 const isNuiOutputPreviewTab = (input: vscode.Tab["input"] | undefined): input is vscode.TabInputWebview =>
   input instanceof vscode.TabInputWebview && providerViewTypeForTabInput(input.viewType) === nuiOutputPreviewViewType;
@@ -1291,7 +1289,7 @@ export const activate = (
 
   const activeCanvasTabContextAvailable = (): boolean =>
     isNuiCanvasTab(activeEditorTabInput()) && sessions.valuesForSurface("canvas").some((session) =>
-      sessions.get(session.documentUri, "canvas") === session && session.panel.visible
+      sessions.get(session.documentUri, "canvas") === session && session.panel.visible && canvasTabForDocument(activeEditorTabInput(), session.document)
     );
 
   const canvasMissingDefinitionFor = (session: DocumentSession) => {
@@ -1516,14 +1514,14 @@ export const activate = (
 
   const canvasSessionForCommand = (): DocumentSession | null => {
     if (!isNuiCanvasTab(activeEditorTabInput())) return null;
-    const activeSession = sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active);
+    const activeSession = sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active && canvasTabForDocument(activeEditorTabInput(), candidate.document));
     if (activeSession) {
       lastActiveCanvasSession = activeSession;
       return activeSession;
     }
     const remembered = lastActiveCanvasSession;
-    return remembered && sessions.get(remembered.documentUri, "canvas") === remembered && remembered.panel.visible
-      ? remembered
+    return remembered && sessions.get(remembered.documentUri, "canvas") === remembered && remembered.panel.visible &&
+      canvasTabForDocument(activeEditorTabInput(), remembered.document) ? remembered
       : null;
   };
 
@@ -1562,7 +1560,7 @@ export const activate = (
 
   updateCoordinatePointCreationContext = (): void => {
     const activeSession = isNuiCanvasTab(activeEditorTabInput())
-      ? sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active) ?? null
+      ? sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active && canvasTabForDocument(activeEditorTabInput(), candidate.document)) ?? null
       : null;
     const active = activeSession !== null && coordinatePointCreationModeRuns.has(activeSession);
     const available = activeSession !== null &&
@@ -1578,7 +1576,7 @@ export const activate = (
 
   const activeCanvasSessionForOpenCommand = (): DocumentSession | null => {
     if (!isNuiCanvasTab(activeEditorTabInput())) return null;
-    return sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active) ?? null;
+    return sessions.valuesForSurface("canvas").find((candidate) => candidate.panel.active && canvasTabForDocument(activeEditorTabInput(), candidate.document)) ?? null;
   };
 
   const normalizedPositionAt = (source: string, offset: number): vscode.Position => {
@@ -3079,7 +3077,7 @@ export const activate = (
     // VS Code can update panel.visible in reveal() before delivering view-state
     // events. Record the actual hidden state first so old ACKs cannot be reused.
     syncCanvasVisibility(session);
-    session.panel.reveal(vscode.ViewColumn.Beside, true);
+    revealExistingCanvas(session.panel, true);
     syncCanvasVisibility(session);
   };
   const postCanvasCompilerFailure = (session: DocumentSession): void => {
@@ -4086,7 +4084,7 @@ export const activate = (
       presentRevealInCanvasOutcome({ status: "resolved", degradations: message.degradations });
       if (inFlight.focusSent) return;
       session.pendingCanvasFocus = { requestId: message.requestId };
-      session.panel.reveal(vscode.ViewColumn.Beside, false);
+      revealExistingCanvas(session.panel, false);
       flushPendingCanvasFocus(session);
       return;
     }
@@ -4786,6 +4784,7 @@ export const activate = (
     // Native onDidDispose can run while the tab still denotes this Canvas.
     // Retire exact registry and remembered ownership before any callbacks.
     sessions.delete(session.documentUri, "canvas");
+    canvasLifecycle.retireDocument(session.document);
     if (lastActiveCanvasSession === session) lastActiveCanvasSession = null;
     session.inFlightCanvasHistory = null;
     session.pendingCanvasFocus = null;
@@ -4864,38 +4863,22 @@ export const activate = (
     status: Extract<VscodeToExtensionMessage, { type: "canvasOpenFrameStatus" }>
   ) => void = () => undefined;
 
-  const createCanvasPanel = (
+  const initializeCanvasPanel = (
     document: vscode.TextDocument,
-    preserveFocus = false,
+    panel: vscode.WebviewPanel,
     canvasOpenPanelConfig?: CanvasOpenPanelConfig
   ): DocumentSession | undefined => {
     const documentUri = documentKey(document);
-    const existing = sessions.get(documentUri, "canvas");
-    if (existing) {
-      if (canvasOpenPanelConfig) {
-        failCanvasOpenRun("panel-already-open", { phase: canvasOpenPanelConfig.phase, sampleIndex: canvasOpenPanelConfig.sampleIndex });
-        return undefined;
-      }
-      if (preserveFocus) existing.panel.reveal(vscode.ViewColumn.Beside, true);
-      else existing.panel.reveal(vscode.ViewColumn.Beside);
-      return existing;
-    }
-
+    if (sessions.get(documentUri, "canvas") || !isSupportedNuiDocument(document) ||
+        !vscode.workspace.textDocuments.includes(document)) return undefined;
     const graphAuthorityAtPanelOpen = canvasOpenPanelConfig
       ? activeVscodeMultiDocumentHost()?.canvasOpenMeasurementAuthorityFor(document) ?? null
       : null;
     const canvasOpenStartedAt = canvasOpenPanelConfig ? performance.now() : null;
-    const panel = vscode.window.createWebviewPanel(
-      "nuinuiCAD.canvas",
-      `${basename(document.fileName)} — nuinuiCAD`,
-      preserveFocus
-        ? { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }
-        : vscode.ViewColumn.Beside,
-      {
-        enableScripts: true,
-        localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, "dist")]
-      }
-    );
+    panel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, "dist")]
+    };
     const configuration = canvasConfiguration();
     const initialDisplay = resolveCanvasDisplayDefaults(setting => configuration?.get<unknown>(setting));
     panel.webview.html = webviewHtml(panel, context, "canvas", initialDisplay);
@@ -6171,6 +6154,26 @@ export const activate = (
     return session;
   };
 
+  const canvasLifecycle = createCanvasCustomEditorLifecycle<
+    vscode.TextDocument, vscode.WebviewPanel, DocumentSession, CanvasOpenPanelConfig
+  >({
+    key: documentKey,
+    isLiveDocument: document => isSupportedNuiDocument(document) && vscode.workspace.textDocuments.includes(document),
+    currentSession: key => sessions.get(key, "canvas"),
+    documentForSession: session => session.document,
+    openNative: (document, preserveFocus) => vscode.commands.executeCommand("vscode.openWith",
+      document.uri, nuiCanvasViewType, { viewColumn: vscode.ViewColumn.Beside, preserveFocus, preview:false }),
+    reveal: (session, preserveFocus) => revealExistingCanvas(session.panel,preserveFocus),
+    initialize: initializeCanvasPanel,
+    disposePanel: panel => panel.dispose()
+  });
+  const canvasProvider = vscode.window.registerCustomEditorProvider(nuiCanvasViewType, {
+    resolveCustomTextEditor(document, panel, token) {
+      canvasLifecycle.resolve(document, panel, token.isCancellationRequested);
+    }
+  });
+  const createCanvasPanel = canvasLifecycle.open;
+
   const writeCanvasOpenStatus = (status: Record<string, unknown>): void => {
     const run = canvasOpenRun;
     if (!run) return;
@@ -6234,7 +6237,9 @@ export const activate = (
       expectedDocumentVersion: document.version,
       fixture: run.config.fixture
     };
-    createCanvasPanel(document, false, panelConfig);
+    void createCanvasPanel(document, false, panelConfig).then(session => {
+      if (!session) failCanvasOpenRun("canvas-provider-open-unavailable", { phase, sampleIndex });
+    });
   };
   openNextCanvasPanel = startCanvasOpenPanel;
 
@@ -6650,12 +6655,12 @@ export const activate = (
     sourceToPolar: coordinateOffsetConversionFeature.sourceToPolar,
     languageAnalysisSessionFor,
     rustProcessOwner,
-    ensureCanvas: (document): CoordinatePointConversionCanvasEndpoint | null => {
+    ensureCanvas: async (document): Promise<CoordinatePointConversionCanvasEndpoint | null> => {
       const key = documentKey(document);
       let session = sessions.get(key, "canvas");
       if (canvasSourceHandoffSession !== null || (session && session.inFlightCanvasHistory !== null)) return null;
-      if (!session) session = createCanvasPanel(document, true);
-      if (!session || !sameDocument(session.document, document)) return null;
+      if (!session) session = await createCanvasPanel(document, true);
+      if (!session || session.document !== document || canvasSourceHandoffSession !== null || session.inFlightCanvasHistory !== null) return null;
       const matchingSession = session;
       return {
         document: matchingSession.document,
@@ -6713,12 +6718,12 @@ export const activate = (
     languageAnalysisSessionFor,
     rustTransport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
     nativeProcess:()=>rustProcessOwner.get(),
-    ensureCanvas: (document): VscodeReferencePickCanvasEndpoint | null => {
+    ensureCanvas: async (document): Promise<VscodeReferencePickCanvasEndpoint | null> => {
       const key = documentKey(document);
       let session = sessions.get(key, "canvas");
       if (canvasSourceHandoffSession !== null || (session && session.inFlightCanvasHistory !== null)) return null;
-      if (!session) session = createCanvasPanel(document, true);
-      if (!session || !sameDocument(session.document, document)) return null;
+      if (!session) session = await createCanvasPanel(document, true);
+      if (!session || session.document !== document || canvasSourceHandoffSession !== null || session.inFlightCanvasHistory !== null) return null;
       const matchingSession = session;
       return {
         document: matchingSession.document,
@@ -6821,7 +6826,7 @@ export const activate = (
         return null;
       }
       const existing = sessions.get(key, "canvas");
-      const session = existing ?? createCanvasPanel(document, true);
+      const session = existing ?? await createCanvasPanel(document, true);
       if (!session || session.document !== document || session.inFlightCanvasHistory !== null) {
         unavailable();
         return null;
@@ -6926,7 +6931,7 @@ export const activate = (
             admittedCanvasIndexes = new Set(indexes);
             started = true;
             clearTimeout(timer);
-            panel.reveal(vscode.ViewColumn.Beside, false);
+            revealExistingCanvas(panel, false);
           } else if (message.status === "confirmationRequested" && started && panel.active && ownsFrame() &&
                      admittedCanvasIndexes.has(message.candidateIndex)) {
             if (pendingConfirmation || settling) return;
@@ -6959,7 +6964,7 @@ export const activate = (
         }), vscode.workspace.onDidCloseTextDocument(closed => {
           if (closed === document) cancel();
         }));
-        if (existing && !panel.visible) panel.reveal(vscode.ViewColumn.Beside, true);
+        if (existing && !panel.visible) revealExistingCanvas(panel, true);
         tryStart();
       });
     }
@@ -7705,8 +7710,8 @@ export const activate = (
         presentRevealInCanvasOutcome({ status: "failed", reason: "canvas-history-busy" });
         return;
       }
-      if (!session) session = createCanvasPanel(editor.document, true);
-      if (!session) return;
+      if (!session) session = await createCanvasPanel(editor.document, true);
+      if (!session || !targetCurrent() || session.document !== document || session.inFlightCanvasHistory !== null) return;
 
       const baseRequest = {
         type: "canvasNavigationRequest" as const,
@@ -7763,7 +7768,7 @@ export const activate = (
     benchmarkStarted = true;
     benchmarkEditorListener?.dispose();
     benchmarkEditorListener = null;
-    createCanvasPanel(editor.document);
+    void createCanvasPanel(editor.document);
   };
 
   const startCanvasOpenBenchmark = (editor: vscode.TextEditor): void => {
@@ -7779,10 +7784,11 @@ export const activate = (
     );
   };
 
-  const command = vscode.commands.registerCommand("nuinuiCAD.openCanvas", () => {
+  const command = vscode.commands.registerCommand("nuinuiCAD.openCanvas", async () => {
     const outputPreviewSession = activeOutputPreviewSessionForOpenCommand();
     if (outputPreviewSession) {
-      createCanvasPanel(outputPreviewSession.document);
+      if (!await createCanvasPanel(outputPreviewSession.document))
+        void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas",extensionDisplayLanguage()));
       return;
     }
 
@@ -7801,7 +7807,8 @@ export const activate = (
         startBenchmark(editor);
         return;
       }
-      createCanvasPanel(editor.document);
+      if (!await createCanvasPanel(editor.document))
+        void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas",extensionDisplayLanguage()));
       return;
     }
 
@@ -7953,6 +7960,7 @@ export const activate = (
   const webviewContextCommandAliases = registerWebviewContextCommandAliases();
 
   const closeDocumentListener = vscode.workspace.onDidCloseTextDocument((document) => {
+    canvasLifecycle.retireDocument(document);
     const key = documentKey(document);
     const reopened = vscode.workspace.textDocuments.some(candidate =>
       candidate !== document && documentKey(candidate) === key
@@ -7976,6 +7984,7 @@ export const activate = (
     dispose: () => rustProcessOwner.dispose()
   };
   context.subscriptions.push(
+    canvasProvider,
     command,
     outputPreviewFeature,
     coordinatePointConversionFeature,
