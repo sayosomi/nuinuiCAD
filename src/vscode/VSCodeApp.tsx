@@ -47,11 +47,11 @@ import {
   queryDslCanvasSourceDefinition,
   sourceOwnerForRuntimeElementId, authoredNamespaceRuntimeDescendants
 } from "@nuinuicad/nui-language";
-import { projectDslRevealImmutableGeometry, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
+import { isGeneratedRevealDeclaration, projectDslRevealImmutableGeometry, projectDslRevealRuntimeStatementOwner, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
   queryDslCanvasRevealRuntimeSemantic,
   queryDslCanvasRevealRuntimeStatementOwner,
-  queryDslCanvasRevealRuntimeTarget
+  queryDslCanvasRevealRuntimeTarget, resolveGeneratedDeclarationReveal
 } from "../dsl/dslCanvasRevealRuntime";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
@@ -68,7 +68,7 @@ import {
   type VscodeCanvasRibbonPositions
 } from "./vscodeCanvasRibbonConfig";
 import { getSelectedElementIds } from "../commands/commandRuntime";
-import { replaceCanvasSelection, resolveOwningModuleInstanceId } from "../commands/selectionCommands";
+import { replaceCanvasSelection, replaceCanvasSelectionMembers, resolveOwningModuleInstanceId } from "../commands/selectionCommands";
 import { canvasObservationSnapshot } from "./canvasObservation";
 import { canvasRevealHiddenLayers } from "./canvasRevealHiddenLayers";
 import { canvasNavigationContainerTarget } from "./canvasNavigationContainerTarget";
@@ -3689,9 +3689,34 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
               });
           return { mirrorBounds, revealEligibility, revealResult };
         };
-        const { mirrorBounds, revealEligibility, revealResult } = resolveRevealForLayers(layerPresentation);
+        const declarationProjection = statementIndex === undefined ? undefined : graphBackedProjectedRequest
+          ? runtimeProjection : revealCompiled ? projectDslRevealRuntimeStatementOwner(revealCompiled, statementIndex) : undefined;
+        const generatedDeclaration = declarationProjection?.generatedDeclaration === true;
+        // Only the actual current drawing publication can authorize generated
+        // selection. The hypothetical layer query below is for ordinary
+        // Reveal diagnostics, not a means to manufacture visibility tokens.
+        const declarationId = statementIndex===undefined ? undefined : authoredCompile?.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+        const generatedOwnersMatch = generatedDeclaration && statementIndex!==undefined && declarationId && authoredCompile?.statementMap &&
+          isGeneratedRevealDeclaration(authoredCompile,statementIndex) && declarationProjection!.candidates.every(id=>{
+            if(id===null)return true; // An unavailable owner is counted as partial.
+            const owner=sourceOwnerForRuntimeElementId({...authoredCompile,statementMap:authoredCompile.statementMap!,
+              moduleMaterialization:runtimeModuleMaterialization},id);
+            return owner?.sourceStatementIndex===statementIndex && owner.sourceStatementId===declarationId &&
+              (owner.kind==="ordinary" || owner.kind==="moduleBody" && (!graphBackedProjectedRequest ||
+                owner.sourceDocumentId===runtimePresentation?.rootDocumentId &&
+                owner.source?.kind==="root-current" && owner.source.sourceRevision===message.sourceRevision));
+          });
+        const generatedFrame = generatedOwnersMatch
+          ? drawingCanvasRef.current?.generatedRevealPresentationFor?.(currentEvaluation) : null;
+        const generatedReveal = generatedFrame && declarationProjection
+          ? resolveGeneratedDeclarationReveal({candidates:declarationProjection.candidates,
+              evaluation:currentEvaluation,...generatedFrame}) : null;
+        const { mirrorBounds, revealEligibility, revealResult } = generatedDeclaration
+          ? { mirrorBounds:null, revealEligibility:undefined,
+              revealResult:generatedReveal?.result ?? {status:"failed" as const,reason:"no-revealable-runtime-target" as const} }
+          : resolveRevealForLayers(layerPresentation);
         if (revealResult.status === "failed") {
-          const hiddenLayers = revealResult.reason === "no-revealable-runtime-target" &&
+          const hiddenLayers = !generatedDeclaration && revealResult.reason === "no-revealable-runtime-target" &&
               !canvasModalMode() && currentEvaluation.computedGeometry instanceof Map
             ? canvasRevealHiddenLayers(layerPresentation, (layers) => {
                 const proposed = resolveRevealForLayers(layers);
@@ -3737,7 +3762,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const selectionIds = [...revealResult.runtimeElementIds];
         const primarySelectionId = revealResult.primaryRuntimeElementId;
         let revealBounds = primarySelectionId === revealMirror?.id ? mirrorBounds : null;
-        if (selectionIds.length === 1 && !revealBounds) {
+        if (!generatedDeclaration && selectionIds.length === 1 && !revealBounds) {
           const containerTarget = canvasNavigationContainerTarget({
             runtimeElementIds: selectionIds,
             elements: runtimeElements,
@@ -3754,15 +3779,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         }
 
         drawingCanvasRef.current?.cancelProvisionalOverlap?.();
-        if (!replaceCanvasSelection(
-          selectionIds,
-          primarySelectionId,
-          true,
-          "requested",
-          currentEvaluationIsCurrent ? revealEligibility : undefined,
-          runtimeElements,
-          { preservePickMode: canvasModalCanvasOperationAllowed("reveal", canvasModalMode()) }
-        )) {
+        const selectionOptions = { preservePickMode: canvasModalCanvasOperationAllowed("reveal", canvasModalMode()) };
+        const selected = generatedDeclaration
+          ? !!generatedReveal && replaceCanvasSelectionMembers(generatedReveal.members,runtimeElements,true,selectionOptions)
+          : replaceCanvasSelection(
+              selectionIds, primarySelectionId, true, "requested",
+              currentEvaluationIsCurrent ? revealEligibility : undefined, runtimeElements, selectionOptions
+            );
+        if (!selected) {
           api.postMessage({
             type: "canvasNavigationResult",
             requestId: message.requestId,

@@ -27,10 +27,12 @@ export type DslRevealRuntimeProjection = {
   candidates: readonly (ElementId | null)[];
   /** The authored statement-owner candidates used by Reveal fallback. */
   ownerCandidates: readonly (ElementId | null)[];
+  /** Statement-owner candidates are generated templates, not ordinary IDs. */
+  generatedDeclaration?: true;
 };
 
 /** JSON-safe raw candidates for an authored statement-owner target. */
-export type DslRevealRuntimeStatementOwnerProjection = Pick<DslRevealRuntimeProjection, "candidates">;
+export type DslRevealRuntimeStatementOwnerProjection = Pick<DslRevealRuntimeProjection, "candidates" | "generatedDeclaration">;
 
 /** Exact graph-side semantic projection; Canvas still owns live revealability. */
 export type DslRevealRuntimeSemanticProjection = DslRevealRuntimeProjection & {
@@ -441,6 +443,33 @@ const ownerCandidates = (
   return direct ? [direct] : [];
 };
 
+/** Only a declaration/envelope of a named drawable inside an authored for
+ * requests its generated roster. A semantic occurrence/reference is not this
+ * declaration operation. The parser's enclosing chain is the authority. */
+export const isGeneratedRevealDeclaration = (
+  compiled: DslRevealRuntimeProjectionInput["compiled"],
+  statementIndex: number,
+  authoredSourceDocumentId?: string
+): boolean => {
+  const context = compiled.moduleRuntimeContext;
+  if (context && authoredSourceDocumentId !== undefined && authoredSourceDocumentId !== context.rootDocumentId) return false;
+  const statements = context?.documentFor(context.rootDocumentId)?.statements ?? compiled.statements;
+  const declaration = statements?.[statementIndex];
+  if (declaration?.kind !== "element" || !declaration.type || !declaration.name || declaration.extractPart ||
+      declaration.type === "forGroup" || declaration.type === "conditionalGroup" || declaration.type === "group") return false;
+  const visited = new Set<number>([statementIndex]);
+  let enclosing = declaration.enclosing;
+  while (enclosing) {
+    if (visited.has(enclosing.statementIndex)) return false;
+    visited.add(enclosing.statementIndex);
+    const parent = statements?.[enclosing.statementIndex];
+    if (!parent) return false;
+    if (parent.kind === "element" && parent.type === "forGroup") return true;
+    enclosing = parent.enclosing;
+  }
+  return false;
+};
+
 /**
  * Projects one authored statement-owner target through the exact current
  * module materialization. Hosts may transport this plain-data result without
@@ -452,7 +481,8 @@ export const projectDslRevealRuntimeStatementOwner = (
   sourceStatementIndex: number,
   authoredSourceDocumentId?: string
 ): DslRevealRuntimeStatementOwnerProjection => ({
-  candidates: ownerCandidates(compiled, sourceStatementIndex, authoredSourceDocumentId)
+  candidates: ownerCandidates(compiled, sourceStatementIndex, authoredSourceDocumentId),
+  ...(isGeneratedRevealDeclaration(compiled, sourceStatementIndex, authoredSourceDocumentId) ? {generatedDeclaration:true as const} : {})
 });
 
 /**
@@ -463,11 +493,8 @@ export const projectDslRevealRuntimeTarget = (
   input: DslRevealRuntimeProjectionInput
 ): DslRevealRuntimeProjection => {
   if (input.target.kind === "statement-owner") {
-    const candidates = projectDslRevealRuntimeStatementOwner(
-      input.compiled,
-      input.target.sourceStatementIndex
-    ).candidates;
-    return { candidates, ownerCandidates: candidates };
+    const projection = projectDslRevealRuntimeStatementOwner(input.compiled, input.target.sourceStatementIndex);
+    return { ...projection, ownerCandidates: projection.candidates };
   }
 
   const exact=input.target.semantic.kind==="geometry-reference"&&!!input.target.semantic.exactOccurrence;

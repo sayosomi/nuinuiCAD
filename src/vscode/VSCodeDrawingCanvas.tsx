@@ -16,7 +16,7 @@ import type { NativeReleaseCanvasPointerObservation } from "../performance/nativ
 import type { CanvasDragReleaseReceipt } from "../components/canvasHostAdapter";
 import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidateBoundary";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
-import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
+import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds, evaluationWithCanvasPresentationVisibility } from "../geometry/canvasDrawingBounds";
 import { canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
@@ -268,6 +268,7 @@ const mutationFeedbackMessage = (value: unknown): string | null =>
 
 export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
   hasCurrentCanvasLayerViewFrame?: (frame: VscodeCanvasFrameIdentity) => boolean;
+  generatedRevealPresentationFor?: (evaluation: EvaluationResult) => {index:GeneratedCanvasSelectionIndex;eligibility:GeneratedCanvasSelectionIndex}|null;
   receiveLockedBezierStartLength?: (message: LockedBezierStartLengthResult) => void;
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
   isReferencePickActive: () => boolean;
@@ -3518,13 +3519,18 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       receiveLockedBezierStartLength: message => lockedBezierClient?.receive(message),
       receiveCanvasReferenceCopy: referenceCopy.receive,
       hasCurrentCanvasLayerViewFrame,
+      generatedRevealPresentationFor: expected => {
+        const published=useCadUiStore.getState().generatedCanvasSelectionEligibility;
+        return generatedFrameIsCurrent && expected===evaluation && generatedIndex && published &&
+          published===publishedGeneratedEligibility.current ? {index:generatedIndex,eligibility:published} : null;
+      },
       hasCurrentMissingDefinitionDisplay,
       hasCurrentEmptyCopyDisplay,
       hasCurrentMultiCopyRefusal,
       hasCurrentMultiDefinitionRefusal,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient]);
+    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient, generatedFrameIsCurrent, evaluation, generatedIndex]);
     useLayoutEffect(() => {
       if (frameIdentity && hasCurrentCanvasLayerViewFrame(frameIdentity)) {
         onCanvasLayerViewFrameEligible?.(frameIdentity, false);

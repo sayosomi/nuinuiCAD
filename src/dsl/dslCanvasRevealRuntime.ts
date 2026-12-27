@@ -1,7 +1,10 @@
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { ModuleGeometryRuntimeCompilation } from "@nuinuicad/nui-language";
 import { projectDslRevealRuntimeTarget } from "@nuinuicad/nui-language";
-import type { ElementId, CadElement } from "../types/geometry";
+import type { ElementId, CadElement, EvaluationResult, ForGroupGeneratedRow } from "../types/geometry";
+import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
+import { generatedOccurrenceRowsWithOrdinals } from "../model/runtimeOccurrence";
+import type { CanvasSelectionMember } from "../state/cadUiStore";
 import type {
   DslCanvasRevealDegradation,
   DslCanvasRevealOwnerFallbackCause,
@@ -102,6 +105,55 @@ const resolvedResult = (
         degradations
       }
     : { status: "failed", reason: "no-revealable-runtime-target" };
+};
+
+/** Expand an authored declaration through the current frame's actual
+ * generated roster, in compiler declaration and canonical ordinal order.
+ * A semantic occurrence or ordinary owner fallback does not use this path. */
+export const resolveGeneratedDeclarationReveal = ({
+  candidates, evaluation, index, eligibility
+}: {
+  candidates: readonly RuntimeCandidate[];
+  evaluation: EvaluationResult;
+  index: GeneratedCanvasSelectionIndex;
+  eligibility: GeneratedCanvasSelectionIndex;
+}): {result: DslCanvasRevealResult; members: readonly CanvasSelectionMember[]} => {
+  const members: CanvasSelectionMember[] = [];
+  const seenTemplates = new Set<ElementId>(), seenIds = new Set<ElementId>();
+  const causes: DslCanvasRevealRuntimeOmissionCause[] = [];
+  let omittedCount = 0;
+  const omit = (cause: DslCanvasRevealRuntimeOmissionCause) => { omittedCount++; causes.push(cause); };
+  const byTemplate=new Map<ElementId,Array<{row:ForGroupGeneratedRow;ordinal:number}>>();
+  for(const item of generatedOccurrenceRowsWithOrdinals(evaluation.forGroupGeneratedRows)){
+    const list=byTemplate.get(item.row.templateElementId)??[];
+    list.push(item);byTemplate.set(item.row.templateElementId,list);
+  }
+  for (const template of candidates) {
+    if (!template) { omit("runtime-target-unavailable"); continue; }
+    if (seenTemplates.has(template)) continue;
+    seenTemplates.add(template);
+    const roster = byTemplate.get(template)??[];
+    if (!roster.length) { omit("runtime-target-unavailable"); continue; }
+    for (const {row,ordinal} of roster) {
+      const id = row.generatedElementId;
+      const exact = index.get(id), visible = eligibility.get(id);
+      if (evaluation.effectiveEnabledElementIds?.has(id)===false) { omit("disabled"); continue; }
+      if (!exact || exact.templateElementId!==template || exact.ordinal!==ordinal) {
+        omit("runtime-target-unavailable"); continue;
+      }
+      if (!visible || !visible.visibilityToken) { omit("hidden"); continue; }
+      if (visible.frame!==exact.frame || visible.templateElementId!==template || visible.ordinal!==ordinal) {
+        omit("runtime-target-unavailable"); continue;
+      }
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      members.push({...visible,kind:"generated"});
+    }
+  }
+  const ids=members.flatMap(member=>member.kind==="generated"?[member.generatedElementId]:[]);
+  const set={ids,omittedCount,causes:uniqueCauses(causes)};
+  const partial=partialDegradation(set);
+  return {result:resolvedResult(set,partial?[partial]:[]),members};
 };
 
 /**
