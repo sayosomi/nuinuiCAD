@@ -1,19 +1,44 @@
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
-import { sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, numericConstructionInputBindingIdFor, moduleNumericConstructionInputSlotIdFor, moduleScalarBindingIdFor, authoredRuntimeSourceOccurrences, exactMaterializedExecutionRoster, moduleDemandGraphWithTemporal, walkTypedValuePrerequisites, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { sourceOwnerForRuntimeElementId, staticSourceOwnerForStatement, numericConstructionInputBindingIdFor, moduleNumericConstructionInputSlotIdFor, moduleScalarBindingIdFor, authoredRuntimeSourceOccurrences, exactMaterializedExecutionRoster, moduleDemandGraphWithTemporal, walkTypedValuePrerequisites, geometryValueOccurrenceKey, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { polarPointGeometryKernel } from "../geometry/geometryValueKernels";
+import { immutablePointInputForAnchor, runtimeGeometryValuePointAtOccurrence } from "../geometry/runtimeGeometryValuePublication";
 import type { MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 
 export type MixedPolarInputInvariantProof = {
-  elementId:string;sourceStatementId:string;ownerKind:"ordinary"|"moduleBody";originId:string;freeKey:"distance"|"angleDeg";
+  elementId:string;sourceStatementId:string;ownerKind:"ordinary"|"moduleBody";originDependencyId:string;originPointKey?:string;freeKey:"distance"|"angleDeg";
+};
+
+/** The authored origin is a canonical graph endpoint, not necessarily a
+ * drawable. The immutable occurrence and derived point (if any) must agree
+ * across compiler proof and evaluation. */
+const polarOrigin = (compiled: CompiledDslDocument, point: Extract<CadElement, { type: "polarOffsetPoint" }>) => {
+  const anchor = point.fromPoint;
+  if (!anchor) return null;
+  const runtimeTarget = compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(point.id)?.get("fromPoint");
+  const target = runtimeTarget ?? compiled.geometryInputTargetsByElementId?.get(point.id)?.get("fromPoint");
+  const materialized = Boolean(runtimeTarget &&
+    compiled.moduleMaterialization?.originByRuntimeElementId.get(point.id)?.kind === "moduleBody");
+  const immutable = immutablePointInputForAnchor(anchor, target, materialized);
+  if (immutable) {
+    const valueKey = geometryValueOccurrenceKey(immutable.occurrence);
+    return { kind: "immutable" as const, dependencyId: `geometry-value:${valueKey}`, ...immutable };
+  }
+  if (anchor.mode === "reference" &&
+      (!target || ("kind" in target && target.kind === "drawable" && target.elementId === anchor.pointId && !target.pointKey))) {
+    return { kind: "drawable" as const, dependencyId: `element:${anchor.pointId}`, drawableId: anchor.pointId };
+  }
+  return null;
 };
 
 /** The complete compiler graph is the authority; the saved-graph Host
  * transports this narrow identity proof rather than reconstructing graph
  * dependencies in the Webview. */
 export const mixedPolarInputInvariantFor=(compiled:CompiledDslDocument,point:CadElement):MixedPolarInputInvariantProof|null=>{
-  if(point.type!=="polarOffsetPoint"||point.fromPoint?.mode!=="reference"||!compiled.statementMap)return null;
+  if (point.type !== "polarOffsetPoint" || !compiled.statementMap) return null;
+  const origin = polarOrigin(compiled, point);
+  if (!origin) return null;
   const angleLiteral=typeof point.angleDeg==="number",distanceLiteral=typeof point.distance==="number";
   if(angleLiteral===distanceLiteral)return null;
   const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},point.id);
@@ -34,7 +59,7 @@ export const mixedPolarInputInvariantFor=(compiled:CompiledDslDocument,point:Cad
       if(rows?.length!==1||rows[0]?.runtimeElementId!==point.id)return null;
     }
   }
-  const freeKey=angleLiteral?"angleDeg":"distance",originId=point.fromPoint.pointId;
+  const freeKey=angleLiteral?"angleDeg":"distance";
   // Only one operand is a literal; every numeric dependency of the point
   // belongs to the fixed operand or the origin. The editable #input value
   // is exposed under its canonical compiler backing identity when read.
@@ -46,11 +71,11 @@ export const mixedPolarInputInvariantFor=(compiled:CompiledDslDocument,point:Cad
       moduleNumericConstructionInputSlotIdFor(owner.sourceStatementId,freeKey)):
     numericConstructionInputBindingIdFor(owner.sourceStatementId,freeKey);
   if(!graph||!graph.directByEndpointId.has(`element:${point.id}`))return null;
-  const prerequisites=walkTypedValuePrerequisites(moduleDemandGraphWithTemporal(graph),[`element:${point.id}`,`element:${originId}`],
+  const prerequisites=walkTypedValuePrerequisites(moduleDemandGraphWithTemporal(graph),[`element:${point.id}`, origin.dependencyId],
     edge=>edge.reason?"reject":edge.activation?.guards.some(guard=>guard.staticSelection==="unselected")?"skip":"follow");
   if(prerequisites.status!=="reached"||prerequisites.endpointIds.has(`binding:${freeBindingId}`)||
     prerequisites.reached.some(endpoint=>endpoint.kind==="version"&&endpoint.bindingId===freeBindingId))return null;
-  return {elementId:point.id,sourceStatementId:owner.sourceStatementId,ownerKind:owner.kind,originId,freeKey};
+  return {elementId:point.id,sourceStatementId:owner.sourceStatementId,ownerKind:owner.kind,originDependencyId:origin.dependencyId,...(origin.kind === "immutable" && origin.pointKey ? {originPointKey:origin.pointKey}:{}),freeKey};
 };
 
 export const mixedPolarDragConstraintFor = (
@@ -62,7 +87,7 @@ export const mixedPolarDragConstraintFor = (
 ): MixedPolarDragConstraint | null => {
   const map = compiled.statementMap;
   if (!map || map.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
-      !point.name || point.fromPoint?.mode !== "reference" ||
+      !point.name ||
       evaluation.errors.length || evaluation.geometryValueErrors?.length) return null;
 
   const owner=sourceOwnerForRuntimeElementId({...compiled,statementMap:map},point.id);
@@ -87,8 +112,12 @@ export const mixedPolarDragConstraintFor = (
       value.physicalSpan.segments.length > 0 ? value.value : undefined;
   };
 
-  const originId=point.fromPoint.pointId;
-  const origin = runtimePoint(originId);
+  const anchor = polarOrigin(compiled, point);
+  if (!anchor) return null;
+  const originValue = anchor.kind === "drawable"
+    ? runtimePoint(anchor.drawableId)
+    : runtimeGeometryValuePointAtOccurrence(evaluation, anchor.occurrence, anchor.pointKey);
+  const origin = originValue && { x: originValue.x, y: originValue.y };
   const start = runtimePoint(point.id);
   if (!origin || !start || !attr("from")) return null;
   const fixed = typeof point.angleDeg === "number" ? "distance" : "angle";
@@ -104,28 +133,31 @@ export const mixedPolarDragConstraintFor = (
 
   const graphEntries = graphBindings?.filter(entry => entry.elementId === point.id && entry.parameterKey === fixedKey);
   const materializedEntries=compiled.materializedNumericBindings?.filter(row=>row.elementId===point.id&&row.binding.parameterKey===fixedKey);
+  // Root geometry-value builtin operands can also be materialized. The
+  // canonical occurrence is the element and parameter, not the owner kind.
+  const sourceBinding = owner.kind === "ordinary" ? compiled.numericBindings?.get(`${target.index}:${fixedKey}`) : undefined;
+  const localEntries = [...(materializedEntries?.map(row => row.binding) ?? []), ...(sourceBinding ? [sourceBinding] : [])];
   const binding = graphBindings
     ? graphEntries?.length === 1 ? graphEntries[0] : undefined
-    : owner.kind==="moduleBody"?materializedEntries?.length===1?materializedEntries[0]?.binding:undefined:
-      compiled.numericBindings?.get(`${target.index}:${fixedKey}`);
+    : localEntries.length === 1 ? localEntries[0] : undefined;
   const expression = binding?.typedExpression;
   if (binding?.expression !== fixedInput.expression || expression?.type?.kind !== "number") return null;
   const invariantRows=graphInvariants?.filter(proof=>proof.elementId===point.id);
   const invariant = graphInvariants === undefined ? mixedPolarInputInvariantFor(compiled, point) :
     invariantRows?.length===1?invariantRows[0]:null;
-  if (!invariant||invariant.sourceStatementId!==target.statementId||invariant.ownerKind!==owner.kind||invariant.originId!==originId||invariant.freeKey!==freeKey) return null;
+  if (!invariant||invariant.sourceStatementId!==target.statementId||invariant.ownerKind!==owner.kind||invariant.originDependencyId!==anchor.dependencyId||invariant.originPointKey!==(anchor.kind === "immutable" ? anchor.pointKey : undefined)||invariant.freeKey!==freeKey) return null;
   // A fixed operand may be any compiled numeric expression. Only consume
   // the exact values receipted by the successful runtime kernel; do not
   // infer a value from the final coordinates or evaluate the expression again.
   const receipt = evaluation.consumedGeometryInputs?.get(point.id);
-  if (receipt?.kind !== "polar" || receipt.elementId !== point.id || receipt.originElementId !== originId ||
+  if (receipt?.kind !== "polar" || receipt.elementId !== point.id || receipt.originElementId !== (anchor.kind === "drawable" ? anchor.drawableId : undefined) ||
       ![receipt.angleDeg,receipt.distance,receipt.origin.x,receipt.origin.y].every(Number.isFinite) ||
       receipt.origin.x !== origin.x || receipt.origin.y !== origin.y ||
       (fixed === "angle" ? receipt.distance : receipt.angleDeg) !== initialValue) return null;
   // The current drawable must still be the geometry that consumed these inputs.
   // A later processing operation can change a point without changing its ID.
   const processed = evaluation.geometryMutationExecutions?.some(row =>
-    row.targetElementIds.includes(point.id) || row.targetElementIds.includes(originId));
+    row.targetElementIds.includes(point.id) || (anchor.kind === "drawable" && row.targetElementIds.includes(anchor.drawableId)));
   const originalPoint = evaluation.preMutationGeometry?.get(point.id);
   if (processed || (originalPoint && (originalPoint.kind !== "point" || originalPoint.x !== start.x || originalPoint.y !== start.y))) return null;
   const boundValue = fixed === "angle" ? receipt.angleDeg : receipt.distance;

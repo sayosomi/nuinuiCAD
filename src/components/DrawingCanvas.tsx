@@ -6,7 +6,7 @@ import {
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { useLocalLabelFont } from "./useLocalLabelFont";
 import { labelReceiptForNumericProjection, labelReceiptForText } from "../geometry/labelFontPresentation";
-import { projectMixedPolarDrag } from "../model/mixedPolarDrag";
+import { projectMixedPolarDrag, type MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
 import type {
@@ -41,6 +41,7 @@ import type {
   EvaluationResult
 } from "../types/geometry";
 import { divisionPointGeometryKernel, polarPointGeometryKernel } from "../geometry/geometryValueKernels";
+import { MixedPolarDragGuide } from "./MixedPolarDragGuide";
 import { CanvasCandidateMenus } from "./CanvasCandidateMenus";
 import { candidateWheelDeltaFor, canvasCandidatePopupForWheel, canvasCandidatePopupScrollport, canvasCandidateWheelPixels } from "./canvasCandidateWheel";
 import { CanvasOverlay, type MirrorCopySelectionPath, type MirrorCopyPreviewLabel } from "./CanvasOverlay";
@@ -696,6 +697,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const [isPanning, setIsPanning] = useState(false);
   const [isPointDragging, setIsPointDragging] = useState(false);
   const [pointDragFeedback, setPointDragFeedback] = useState<PointDragAxisLockFeedbackState | null>(null);
+  const [mixedPolarDragFeedback, setMixedPolarDragFeedback] = useState<MixedPolarDragConstraint | null>(null);
   const [isBezierHandleDragging, setIsBezierHandleDragging] = useState(false);
   useLayoutEffect(()=>{
     onNativeDragBusyChanged?.(isPointDragging||isBezierHandleDragging||Boolean(releasedDrag));
@@ -1134,15 +1136,22 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     releasedDrag.action.baseEvaluation === evaluation && canRenderReleasedDrag?.(releasedDrag.receipt));
   // When the markers are off, prove only the explicitly chosen point.
   // Do not build or expose the marker/handle sets for the rest of the Canvas.
+  const overlapPointSourceProof = hostAdapter.pointOverlapDragSourceProof;
+  const overlapMixedPolarConstraintFor = hostAdapter.mixedPolarDragFor;
   const canGripHiddenExplicitPoint = useCallback((elementId: ElementId) => {
-    const proof = hostAdapter.pointOverlapDragSourceProof;
+    const proof = overlapPointSourceProof;
     if (!proof || canvasModalMode || selectStaleReference || previewElementIds.has(elementId) ||
         !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return false;
     const element = elements.find(item => item.id === elementId);
-    return element?.type === "freePoint" && evaluation.computedGeometry.get(elementId)?.kind === "point" &&
-      proof(element, ["x", "y"]);
-  }, [canvasModalMode, compiledDocumentRevision, elements, evaluation, evaluationState, hostAdapter.pointOverlapDragSourceProof,
-    previewElementIds, selectStaleReference]);
+    if (!element || evaluation.computedGeometry.get(elementId)?.kind !== "point") return false;
+    if (element.type === "freePoint") return proof(element, ["x", "y"]);
+    // Use the same exact mixed-polar authority as the normal draggable
+    // marker and commit. An explicit overlap grip must not silently fall
+    // back to another drawable simply because the general markers are off.
+    return element.type === "polarOffsetPoint" && Boolean(overlapMixedPolarConstraintFor?.(element)) &&
+      proof(element, ["angleDeg", "distance"]);
+  }, [canvasModalMode, compiledDocumentRevision, elements, evaluation, evaluationState, overlapPointSourceProof,
+    overlapMixedPolarConstraintFor, previewElementIds, selectStaleReference]);
 
   const hiddenGripPresentationIsCurrent = useCallback((grip: HiddenExplicitPointGrip) =>
     !showCanvasDraggableTargets && grip.panX === canvasViewport.panX && grip.panY === canvasViewport.panY &&
@@ -1793,6 +1802,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const clearPointDragFeedback = useCallback(() => {
     shiftKeyRef.current = false;
     setPointDragFeedback(null);
+    setMixedPolarDragFeedback(null);
   }, []);
 
   const dragIsCurrent = useCallback((drag: DragBase | PointDragState) => {
@@ -1838,6 +1848,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       cancelGeometryDrag(drag.pointerId);
       return;
     }
+    if (drag.mixedPolar) setMixedPolarDragFeedback(drag.mixedPolar);
     if(drag.relativePathGestureId!==undefined&&drag.relativePathTrace){
       const samples=canvasPointerWorldSamples(drag.relativePathTrace,drag.zoom);
       if(!samples){cancelGeometryDrag(drag.pointerId);return;}
@@ -2418,9 +2429,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const hasEditableOverlapPoint = useCallback((candidates: readonly CanvasIdentityCandidate[], front: ElementId) =>
     candidates.some(candidate => candidate.kind === "point" && candidate.elementId !== front &&
       !canvasReadOnlyIds?.has(candidate.elementId) &&
-      elements.some(element => element.id === candidate.elementId && element.type === "freePoint") &&
       (draggablePointIds?.has(candidate.elementId) || canGripHiddenExplicitPoint(candidate.elementId))),
-  [canGripHiddenExplicitPoint, canvasReadOnlyIds, draggablePointIds, elements]);
+  [canGripHiddenExplicitPoint, canvasReadOnlyIds, draggablePointIds]);
 
   const confirmOverlapCandidate = useCallback((index: number, menuIdentity: number, rowIdentity: CanvasOverlapRowIdentity) => {
     const session = overlapCandidateSessionRef.current;
@@ -4704,6 +4714,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             isNumericReferencePickActive={isNumericReferencePickActive}
             isLinePickActive={isLinePickActive}
           />
+          {mixedPolarDragFeedback ? (
+            <MixedPolarDragGuide constraint={mixedPolarDragFeedback} viewportSize={viewportSize}
+              viewport={canvasViewport} canvasTheme={canvasTheme} />
+          ) : null}
           {pointDragFeedback ? (
             <PointDragAxisLockFeedback
               feedback={pointDragFeedback}

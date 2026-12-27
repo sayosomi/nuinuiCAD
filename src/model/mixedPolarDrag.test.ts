@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectMixedPolarDrag, type MixedPolarDragConstraint } from "./mixedPolarDrag";
+import { mixedPolarDragLocus, projectMixedPolarDrag, type MixedPolarDragConstraint } from "./mixedPolarDrag";
 
 describe("fixed-operand polar drag", () => {
   const angled: MixedPolarDragConstraint = {
@@ -60,4 +60,22 @@ describe("fixed-operand polar drag", () => {
     const zero:MixedPolarDragConstraint={...radial,fixed:"distance",distance:0,start:radial.origin};
     expect(projectMixedPolarDrag(zero,10,20)).toBeNull();
   });
+});
+
+it("shows the same oblique signed ray or circle used by projection", () => {
+  const ray: MixedPolarDragConstraint = { fixed: "angle", angleDeg: 30, initialValue: -35,
+    origin: { x: 3, y: 4 }, start: { x: 3 - 35 * Math.cos(Math.PI / 6), y: 4 - 35 * Math.sin(Math.PI / 6) } };
+  const trajectory = mixedPolarDragLocus(ray);
+  expect(trajectory.kind).toBe("ray");
+  if (trajectory.kind !== "ray") return;
+  const projected = projectMixedPolarDrag(ray, -10, -12);
+  expect(projected?.value).toBeLessThan(-35);
+  expect(projected?.point.x).toBeCloseTo(ray.origin.x + trajectory.direction.x * Math.abs(projected!.value), 10);
+  expect(projected?.point.y).toBeCloseTo(ray.origin.y + trajectory.direction.y * Math.abs(projected!.value), 10);
+  const circle: MixedPolarDragConstraint = { fixed: "distance", distance: -35, initialValue: 30,
+    origin: ray.origin, start: ray.start };
+  const circular = mixedPolarDragLocus(circle);
+  expect(circular).toEqual({ kind: "circle", origin: ray.origin, radius: 35 });
+  const moved = projectMixedPolarDrag(circle, -10, 12);
+  expect(Math.hypot(moved!.point.x - circle.origin.x, moved!.point.y - circle.origin.y)).toBeCloseTo(35,10);
 });
