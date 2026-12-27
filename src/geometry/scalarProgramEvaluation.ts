@@ -1,4 +1,4 @@
-import {generatedOrdinalRoster,hasUniqueGeneratedOrdinal} from "./generatedOrdinalRows";
+import {generatedOrdinalRoster,hasUniqueGeneratedOrdinal,type ScopedGeneratedExpectedCounts} from "./generatedOrdinalRows";
 import type { ScalarInspectionCapture } from "../scalars/scalarInspection";
 import type { CadElement, ComputedGeometry, ElementId } from "../types/geometry";
 import type { ComputedGeometryValue } from "./evaluationTypes";
@@ -152,7 +152,7 @@ export type DocumentGeometryRuntime = {
    * accidentally selecting the first row evaluated so far. */
   forGroupExpectedOccurrenceCountByTemplateId?: ReadonlyMap<ElementId, number>;
   /** Concrete generated Module owner -> template cardinality within that call. */
-  scopedGeneratedExpectedCounts?:ReadonlyMap<ElementId,ReadonlyMap<ElementId,number>>;
+  scopedGeneratedExpectedCounts?:ScopedGeneratedExpectedCounts;
 };
 
 const geometrySnapshotFor = (

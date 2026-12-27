@@ -5,6 +5,7 @@ import {analyzeMultiDocumentModuleSemantics,buildMultiDocumentImportGraph,docume
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
 import {prepareRustEvaluation} from "../src/geometry/rustEvaluationRunner";
 import {evaluateElementsReferencePayload} from "../src/geometry/evaluationEngine";
+import {ScopedGeneratedExpectedCounts} from "../src/geometry/generatedOrdinalRows";
 import {createRustStdioParityClient} from "./evaluationParitySupport";
 
 let rust:ReturnType<typeof createRustStdioParityClient>;
@@ -164,4 +165,52 @@ it("#3286 retains forward proof refusal for a not-yet-materialized generated poi
     expect(output.errors.every(row=>row.message.includes("evaluation-collection-index-unavailable"))).toBe(true);
     expect(output.computedGeometry.filter(row=>row.name?.endsWith("Probe"))).toEqual([]);
   }
+});
+
+
+it.each(["empty collection","invalid range","inactive branch"] as const)("#3286 nested %s followed by one occurrence uses completed cardinality receipts",async mode=>{
+  const loop=mode==="empty collection"?["const Items:number[]=if(n==1){[]}else{[1]}","for j in Items{"]:
+    mode==="invalid range"?["for j in range(min:1,max:n-1,step:1){"]:["if(n==2){","for j in range(min:1,max:1,step:1){"];
+  const body=["module M(X:number){","for n in range(min:1,max:2,step:1){",...loop,
+    "point Anchor=coordinate(x:X*100+j,y:4)","point Probe=from(source:Anchor)","}",...(mode==="inactive branch"?["}"]:[]),"}","}",
+    "for i in range(min:1,max:2,step:1){","instance A=M(X:i)","}"];
+  const outputs=await evaluate(body);
+  for(const result of outputs){
+    if(mode!=="invalid range")expect(result.errors).toEqual([]);
+    else {
+      expect(result.errors).toHaveLength(2);
+      expect(result.errors.every(row=>row.message.includes("min は max 以下"))).toBe(true);
+    }
+    const points=result.computedGeometry.filter(row=>row.name?.endsWith("Probe"));
+    expect(points.map(row=>row.kind==="point"?row.x:null)).toEqual([101,201]);
+  }
+  expect(outputs[0].errors).toEqual(outputs[1].errors);
+});
+
+it("#3286 incomplete nested roster is not a proven singleton until all enclosing frame counts retire",()=>{
+  const counts=new ScopedGeneratedExpectedCounts();
+  counts.record("module-one","outer","outer-one",undefined,2,["inner"]);
+  counts.record("module-one","inner","inner-zero","outer",1,["target"],{runtimeLoop:"outer-one",ordinal:0});
+  // #3287: a later unknown frame is not a proved empty frame.
+  expect(counts.expected("module-one","target")).toBeUndefined();
+  counts.record("module-two","outer","outer-two",undefined,2,["inner"]);
+  counts.record("module-two","inner","inner-zero-two","outer",0,["target"],{runtimeLoop:"outer-two",ordinal:0});
+  counts.record("module-two","inner","inner-one-two","outer",1,["target"],{runtimeLoop:"outer-two",ordinal:1});
+  expect(counts.expected("module-two","target")).toBe(1);
+  expect(counts.expected("module-one","target")).toBeUndefined();
+  counts.record("module-one","inner","inner-one","outer",0,["target"],{runtimeLoop:"outer-one",ordinal:1});
+  expect(counts.expected("module-one","target")).toBe(1);
+  counts.record("module-one","inner","inner-one","outer",0,["target"],{runtimeLoop:"outer-one",ordinal:1});
+  expect(counts.expected("module-one","target")).toBe(1); // same frame replay is not a new occurrence
+  counts.record("module-one","inner","inner-one","outer",1,["target"],{runtimeLoop:"outer-one",ordinal:1});
+  expect(counts.expected("module-one","target")).toBeUndefined(); // inconsistent cardinality is not authority
+  expect(counts.expected("module-two","target")).toBe(1);
+  counts.record("duplicate-parent","outer","outer-three",undefined,2,["inner"]);
+  counts.record("duplicate-parent","inner","inner-first","outer",0,["target"],{runtimeLoop:"outer-three",ordinal:0});
+  counts.record("duplicate-parent","inner","inner-duplicate","outer",1,["target"],{runtimeLoop:"outer-three",ordinal:0});
+  expect(counts.expected("duplicate-parent","target")).toBeUndefined();
+  counts.record("foreign-parent","outer","outer-four",undefined,2,["inner"]);
+  counts.record("foreign-parent","inner","inner-first-four","outer",0,["target"],{runtimeLoop:"outer-four",ordinal:0});
+  counts.record("foreign-parent","inner","inner-foreign","outer",1,["target"],{runtimeLoop:"outer-three",ordinal:1});
+  expect(counts.expected("foreign-parent","target")).toBeUndefined();
 });
