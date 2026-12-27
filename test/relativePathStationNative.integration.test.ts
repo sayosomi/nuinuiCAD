@@ -185,3 +185,33 @@ it("real Rust mixed joined path retains tiny analytic endpoint differences and r
   }
  }finally{client.dispose();}
 });
+
+it("#2771 exact two-path Human fixture publishes both relative draggable points",async()=>{
+  const source=`nui 1
+point A = coordinate(x: 0, y: 40)
+point B = coordinate(x: 100, y: 40)
+line Rail = segment(start: A, end: B)
+point Slide = onLine(from: Rail#start, distance: 35)
+
+point C = coordinate(x: 0, y: 0)
+point D = coordinate(x: 100, y: 0)
+line Lower = segment(start: C, end: D)
+point Middle = between(start: C, end: D, ratio: 0.6)
+`;
+  const f=fixtureFromSource(source,true,true);
+  expect(f.compiled?.diagnostics).toEqual([]);
+  const prepared=prepareRustEvaluation(f.elements,optionsFor(f));
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const native=await rust.evaluateInput(prepared.input);
+    const evaluated=evaluationPayloadToResult(native);
+    expect(evaluated.errors).toEqual([]);
+    for(const [name,x,y] of [["Slide",35,40],["Middle",60,0]] as const){
+      const element=f.elements.find(e=>e.name===name)!;
+      expect(evaluated.computedGeometry.get(element.id)).toMatchObject({x,y});
+      const proof=relativePathStationSourceProofFor(f.compiled!.doc);
+      expect(proof(element),name).not.toBeNull();
+      expect(resolveRelativePathStation(prepared.input,evaluated,element.id),name).not.toBeNull();
+    }
+  }finally{await rust.dispose();}
+});

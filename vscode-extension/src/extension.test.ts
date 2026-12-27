@@ -2149,7 +2149,7 @@ describe("VS Code production document lifecycle", () => {
     const fullyBoundPolar = auditPolar === "local-both-bound";
     const constPolar = auditPolar?.includes("const");
     const boundDistance = auditPolar?.endsWith("distance");
-    const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe==="relative local module"?["nui 1","module Shape(X:number) {","point Start=coordinate(x:X,y:0)","point End=coordinate(x:X+100,y:0)","line Rail=segment(start:Start,end:End)","point Follow=onLine(from:Rail#start,ratio:0.5)","}","example {","instance A=Shape(X:0)","instance B=Shape(X:180)","}",""].join("\n"):lockedBezierProbe==="relative local joined"?["nui 1","line L=segment(start:(-100,0),end:(0,0))","arc A=arc(center:(0,10),radius:10,start:270,end:360,direction:@counterclockwise)","curve B=bezier(start:(10,10),startAngle:0,startLength:3,end:(20,10),endAngle:0,endLength:3)","line Rail=join(paths:[L,A,B],closed:false)","point Follow=onLine(from:Rail#start,ratio:0.5)",""].join("\n"):lockedBezierProbe?.startsWith("relative local")?["nui 1",...(lockedBezierProbe.endsWith("namespace")?["namespace NS {"]:[]),"point Start=coordinate(x:0,y:0)","point End=coordinate(x:100,y:0)","line Rail=segment(start:Start,end:End)",
+    const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe==="relative local module"?["nui 1","module Shape(X:number) {","point Start=coordinate(x:X,y:0)","point End=coordinate(x:X+100,y:0)","line Rail=segment(start:Start,end:End)","point Follow=onLine(from:Rail#start,ratio:0.5)","}","example {","instance A=Shape(X:0)","instance B=Shape(X:180)","}",""].join("\n"):lockedBezierProbe==="relative local joined"?["nui 1","line L=segment(start:(-100,0),end:(0,0))","arc A=arc(center:(0,10),radius:10,start:270,end:360,direction:@counterclockwise)","curve B=bezier(start:(10,10),startAngle:0,startLength:3,end:(20,10),endAngle:0,endLength:3)","line Rail=join(paths:[L,A,B],closed:false)","point Follow=onLine(from:Rail#start,ratio:0.5)",""].join("\n"):lockedBezierProbe==="relative local manual distance"?["nui 1","point A = coordinate(x: 0, y: 40)","point B = coordinate(x: 100, y: 40)","line Rail = segment(start: A, end: B)","point Slide = onLine(from: Rail#start, distance: 35)","","point C = coordinate(x: 0, y: 0)","point D = coordinate(x: 100, y: 0)","line Lower = segment(start: C, end: D)","point Middle = between(start: C, end: D, ratio: 0.6)",""].join("\n"):lockedBezierProbe?.startsWith("relative local")?["nui 1",...(lockedBezierProbe.endsWith("namespace")?["namespace NS {"]:[]),"point Start=coordinate(x:0,y:0)","point End=coordinate(x:100,y:0)","line Rail=segment(start:Start,end:End)",
       ...(lockedBezierProbe==="relative local reverse"?["reverse Rail()"]:[]),
       lockedBezierProbe==="relative local between distance"?"point Follow=between(start:Start,end:End,distance:50)":lockedBezierProbe.endsWith("between")?"point Follow=between(start:Start,end:End,ratio:0.5)":`point Follow=onLine(from:Rail#${lockedBezierProbe.endsWith(" end")?"end":"start"},${lockedBezierProbe.endsWith("distance")?"distance:50":"ratio:0.5"})`,
       ...(lockedBezierProbe==="relative local reverse after"?["reverse Rail()"]:[]),...(lockedBezierProbe.endsWith("namespace")?["}"]:[]),""].join("\n"):lockedBezierProbe ? [
@@ -4134,19 +4134,24 @@ describe("VS Code production document lifecycle", () => {
         return;
       }
       if(lockedBezierProbe?.startsWith("relative")){
+        const manual=lockedBezierProbe==="relative local manual distance",pointName=manual?"Slide":"Follow";
         const count=lockedBezierProbe.startsWith("relative local")&&!lockedBezierProbe.endsWith("module")?1:2;
         const opening=await vi.waitFor(()=>{
-          const response=toView.findLast(m=>m.type==="rustEvaluationResponse"&&(m.payload as EvaluationPayload).computedGeometry.filter(g=>g.kind==="point"&&g.name==="Follow").length===count);
+          const response=toView.findLast(m=>m.type==="rustEvaluationResponse"&&(m.payload as EvaluationPayload).computedGeometry.filter(g=>g.kind==="point"&&g.name===pointName).length===count);
           if(response?.type!=="rustEvaluationResponse"||!toHost.some(m=>m.type==="canvasFrameDrawn"&&m.documentVersion===document.version))throw Error("No current native drawing");
           return response.payload as EvaluationPayload;
         },{timeout:10000});
-        const point=opening.computedGeometry.find(g=>g.kind==="point"&&g.name==="Follow"&&g.x<100);
+        const point=opening.computedGeometry.find(g=>g.kind==="point"&&g.name===pointName&&g.x<100);
         if(point?.kind!=="point")throw Error("Missing Follow");
         await act(async()=>{useCadUiStore.getState().setShowCanvasPoints(false);useCadUiStore.getState().setShowCanvasDraggableTargets(true);});
         const ring=await vi.waitFor(()=>{
           const marker=viewport.querySelector(`[data-draggable-point="${point.elementId}"]`);
           expect(marker).toBeInTheDocument();return marker!;
         });
+        if(manual){
+          const middle=opening.computedGeometry.find(g=>g.kind==="point"&&g.name==="Middle")!;
+          expect(viewport.querySelector(`[data-draggable-point="${middle.elementId}"]`)).toBeInTheDocument();
+        }
         const pos={x:Number(ring.getAttribute("cx")),y:Number(ring.getAttribute("cy"))};
         const pointer={pointerId:2771,button:0,clientX:pos.x,clientY:pos.y};
         const dx=lockedBezierProbe==="relative local reverse"||lockedBezierProbe==="relative local end"?-16:16;
@@ -4157,8 +4162,8 @@ describe("VS Code production document lifecycle", () => {
           return response.payload;
         },{timeout:10000});
         expect(document.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
-        for(const g of preview.computedGeometry.filter(g=>g.name==="Follow"))expect(g).not.toEqual(opening.computedGeometry.find(before=>before.elementId===g.elementId));
-        expect(preview.computedGeometry.filter(g=>g.name==="Follow")).toHaveLength(count);
+        for(const g of preview.computedGeometry.filter(g=>g.name===pointName))expect(g).not.toEqual(opening.computedGeometry.find(before=>before.elementId===g.elementId));
+        expect(preview.computedGeometry.filter(g=>g.name===pointName)).toHaveLength(count);
         if(lockedBezierProbe==="relative local superseded receipt"){
           const old=toHost.findLast(m=>m.type==="lockedBezierStartLengthRequest");
           const formal=toHost.findLast(m=>m.type==="rustEvaluationRequest"&&m.canvasLocalDragIdentity);
@@ -4198,9 +4203,9 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:10000});
         const actual=document.getText();const key=lockedBezierProbe.endsWith("distance")?"distance":"ratio";
         const literal=actual.match(new RegExp(key+":([^)]*)[)]"))?.[1];
-        const initial=key==="distance"?50:0.5;
+        const initial=manual?35:key==="distance"?50:0.5;
         expect(Number(literal)).toBeGreaterThan(initial);
-        expect(actual.replace(key+":"+literal+")",key+":"+initial+")")).toBe(source);
+        expect(actual.replace(key+":"+literal+")",key+":"+(manual?" ":"")+initial+")")).toBe(source);
         expect(editor.edit.mock.calls[0]?.[1]).toEqual({undoStopBefore:true,undoStopAfter:true});
         await vi.waitFor(()=>{
           const reply=toView.findLast(m=>m.type==="rustEvaluationResponse");
