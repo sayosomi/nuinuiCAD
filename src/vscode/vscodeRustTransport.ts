@@ -2,6 +2,7 @@ import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { EvaluationPayload } from "../geometry/evaluationPayload";
 import type { RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
+import { requestsGeneratedOccurrenceInspection } from "./protocol";
 import type { ExtensionToVscodeMessage, VscodeCanvasStaleRustIdentity, VscodeCanvasLocalDragIdentity, VscodeToExtensionMessage } from "./protocol";
 import type { CanvasOpenPhaseIdentityPatch } from "../performance/canvasOpenPhaseTracker";
 
@@ -68,7 +69,7 @@ export class VscodeRustTransport {
   /** Selected inspection is independent of the normal source/drag queue.
    * A newer inspection may supersede only the previous inspection. */
   evaluateSelectedInspection(input:EvaluateDocumentInput):Promise<EvaluationPayload>{
-    if(this.disposed||input.inspectionSelector?.mode!=="generatedOccurrenceInputs")
+    if(this.disposed||!requestsGeneratedOccurrenceInspection(input))
       return Promise.reject(new Error("Selected inspection unavailable"));
     const id=this.nextRequestId++;
     this.inspectionInFlight?.reject(new Error("Selected inspection superseded"));

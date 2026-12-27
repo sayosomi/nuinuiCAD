@@ -178,7 +178,7 @@ import {
   type VscodeCanvasFreePointAtPointerFeature
 } from "./canvasFreePointAtPointerFeature";
 import { registerVscodeSourceAuthoringPositionFeature } from "./sourceAuthoringPositionFeature";
-import { isVscodeCanvasPointer } from "../../src/vscode/protocol";
+import { isVscodeCanvasPointer, requestsGeneratedOccurrenceInspection } from "../../src/vscode/protocol";
 import type { VscodeCanvasPointer } from "../../src/vscode/protocol";
 import { registerVscodeSourceValueStepFeature } from "./sourceValueStepCommandFeature";
 import { registerVscodeGenerateRandomNumberFeature } from "./generateRandomNumberCommandFeature";
@@ -1119,9 +1119,18 @@ export const activate = (
         surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession, staleIncarnationId))
     );
     if (senderRetired()) return;
+    // The structured native request cannot be dispatched with a non-object
+    // payload. Reject before either publication lane acquires state.
+    if (typeof message.input !== "object" || message.input === null || Array.isArray(message.input)) {
+      void session.panel.webview.postMessage({
+        type: "rustEvaluationError", id: message.id, error: "Invalid native evaluation input",
+        ...(staleIdentity ? { staleIncarnationId } : {})
+      } satisfies ExtensionToVscodeMessage);
+      return;
+    }
     // Explicit selected Reveal uses an isolated native request, not the
     // ordinary Canvas evaluation/diagnostics/drag publication lane.
-    if(message.input.inspectionSelector?.mode==="generatedOccurrenceInputs"){
+    if(requestsGeneratedOccurrenceInspection(message.input)){
       try{
         const payload=await requestCorrelatedNativeEvaluation(rustProcessOwner.get(),message.input);
         if(!senderRetired())void session.panel.webview.postMessage({type:"rustEvaluationResponse",id:message.id,payload} satisfies ExtensionToVscodeMessage);

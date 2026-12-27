@@ -45,6 +45,7 @@ import { compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocum
 import { compileDslDocument, parseDslSnapshot, queryDslFormatting, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { useVSCodeReferencePickSession } from "../../src/vscode/useVSCodeReferencePickSession";
+import { requestsGeneratedOccurrenceInspection } from "../../src/vscode/protocol";
 import type { ExtensionToVscodeMessage, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
 import { startVscodeReferencePickCanvasSession, selectVscodeReferencePickCanvasDraft, referencePickHoverForCanvasOption, moveVscodeReferencePickCanvasDraft, removeVscodeReferencePickCanvasDraft, confirmVscodeReferencePickCanvasSession, cancelVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
 import { evaluationPayloadToResult, evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
@@ -10614,16 +10615,16 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect(shown.result).toMatchObject({status:"resolved",degradations:[]});
     expect(shown.ids).toEqual(pointRows);
     expect(toHost.filter(m=>m.type==="rustEvaluationRequest")).toHaveLength(nativeCount);
-    const selectedQueries=()=>inspected.mock.calls.filter(([input])=>(input as {inspectionSelector?:{mode:string}}).inspectionSelector?.mode==="generatedOccurrenceInputs").length;
+    const selectedQueries=()=>inspected.mock.calls.filter(([input])=>requestsGeneratedOccurrenceInspection(input)).length;
     expect(selectedQueries()).toBe(0);
     const rootSelected=await probe("source:L[3]",7,[expectedRoot[3]!]);
     expect(rootSelected.result).toMatchObject({status:"resolved",degradations:[]});
     if(external)expect(rootSelected.req).toMatchObject({generatedOccurrenceReveal:{native:{status:"complete"}}});
     else expect(rootSelected.req).toMatchObject({generatedOccurrenceLocalQuery:true});
     expect(selectedQueries()).toBe(1);
-    const selectedWire=inspected.mock.calls.map(([wire])=>wire).find(wire=>wire.inspectionSelector?.mode==="generatedOccurrenceInputs");
+    const selectedWire=inspected.mock.calls.map(([wire])=>wire).find(requestsGeneratedOccurrenceInspection);
     expect(selectedWire).toBeDefined();
-    const ordinaryWire={...selectedWire!};delete ordinaryWire.inspectionSelector;
+    const ordinaryWire=Object.fromEntries(Object.entries(selectedWire!).filter(([key])=>key!=="inspectionSelector"));
     expect(ordinaryWire).toEqual(input?.input);
     if(localModule){
       const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
@@ -10685,7 +10686,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     const generatedFallback=await probe("start:P[k]",6,generatedOwners);
     expect(generatedFallback.result).toMatchObject({status:"resolved",degradations:[{kind:"owner-fallback",cause:"runtime-target-unavailable"}]});
     await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
-    expect(toHost.filter(m=>m.type==="rustEvaluationRequest"&&m.input.inspectionSelector?.mode!=="generatedOccurrenceInputs")).toHaveLength(nativeCount);
+    expect(toHost.filter(m=>m.type==="rustEvaluationRequest"&&!requestsGeneratedOccurrenceInspection(m.input))).toHaveLength(nativeCount);
     const prior=rootSelected.req;
     expect((await probe("line Normal",6,[expectedNormal])).ids).toEqual([expectedNormal]);
     const originalRequest=RustEvaluationProcess.prototype.requestWithWireReceipt.bind(actualNative);
@@ -10718,6 +10719,18 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
       expect(selectionIds()).toEqual(before);
     }
 
+
+    if(scenario==="nested-root"){
+      const beforeMalformed=selectionIds(),beforeMessages=toView.length;
+      await act(async()=>{await handle({type:"rustEvaluationRequest",id:99001,input:{elements:[],inspectionSelector:{mode:"generatedOccurrenceInputs",selector:null}}});});
+      const malformed=toView.slice(beforeMessages).find(m=>m.type==="rustEvaluationResponse"&&m.id===99001);
+      expect(malformed?.type).toBe("rustEvaluationResponse");
+      if(malformed?.type!=="rustEvaluationResponse")throw Error("Malformed inspection did not return its bounded native result");
+      expect((malformed.payload as EvaluationPayload).generatedOccurrenceInputInspectionResult).toBeUndefined();
+      expect(selectionIds()).toEqual(beforeMalformed);
+      await act(async()=>{await handle({type:"rustEvaluationRequest",id:99002,input:null});});
+      expect(toView.slice(beforeMessages)).toContainEqual(expect.objectContaining({type:"rustEvaluationError",id:99002}));
+    }
 
     if(external){
       let releaseClose!:()=>void,done!:()=>void;
