@@ -637,8 +637,7 @@ const structuralMoveElementDestinations = (
 export const queryMoveElementDestinations = (
   compiled: CompiledDslDocument,
   target: MoveElementSource,
-  onBodyLiftRefusal?: (parent: string, reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void,
-  onNamespaceRefusal?: (reason:MoveElementRefusal,detail?:MoveElementRefusalDetail)=>void
+  onDestinationRefusal?: (destination: MoveElementDestination, reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ): MoveElementDestination[] => {
   const revision=compiled.statementMap?.sourceRevision;
   const source=revision===undefined?null:{normalizedSource:compiled.spans.sourceMap.source,sourceRevision:revision};
@@ -650,7 +649,7 @@ export const queryMoveElementDestinations = (
   const revision = compiled.statementMap?.sourceRevision;
   return revision !== undefined && planMoveElementReferenceProof(
     { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
-    (reason, detail) => { if (parent&&destination.id===null) onBodyLiftRefusal?.(parent, reason, detail); else if(namespaceSubtreeMove(compiled,target)&&reason!=="source-boundary")onNamespaceRefusal?.(reason,detail); }
+    (reason, detail) => onDestinationRefusal?.(destination, reason, detail)
   ) !== null;
   });
 };
