@@ -316,6 +316,7 @@ export const resolveDocumentGeometryProperty = (
     index: number,
     sourceOrder: number
   ) => GeometryCollectionEndpointLookupResult,
+  mode:"ordered-read"|"verified-publication"="ordered-read"
  ): ScalarEvaluation => {
   currentFrameElementIds ??= geometry.currentFrameElementIds?.();
   if(reference.elementId&&currentFrameElementIds?.has(reference.elementId))reference={...reference,elementId:currentFrameElementIds.get(reference.elementId)!};
@@ -400,7 +401,7 @@ export const resolveDocumentGeometryProperty = (
     if (selected.kind === "error") return { status: "error", type: reference.type, issueCode: selected.issueCode };
     const selectedGeometry = selected.kind === "value"
       ? selected.geometry
-      : resolveDocumentGeometryTarget(geometry, selected.target, sourceOrder, resolveOccurrenceIndex);
+      : resolveDocumentGeometryTarget(geometry, selected.target, sourceOrder, resolveOccurrenceIndex,mode);
     if (!selectedGeometry || selectedGeometry.kind === "unavailable") {
       return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     }
@@ -455,7 +456,7 @@ export const resolveDocumentGeometryProperty = (
       reference.forGroupOccurrenceIndex ?? null,
       sourceOrder,
       resolveOccurrenceIndex,
-      reference.targetSourceOrder===null?undefined:{targetSourceOrder:reference.targetSourceOrder,stagePath:reference.stagePath}
+      mode==="verified-publication"||reference.targetSourceOrder===null?undefined:{targetSourceOrder:reference.targetSourceOrder,stagePath:reference.stagePath}
     );
     if (!row) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     geometry.actualReads?.read(`element:${row.generatedElementId}`);
@@ -875,7 +876,8 @@ export const resolveDocumentGeometryTarget = (
   geometry: DocumentGeometryRuntime,
   target: ScalarExpressionResolvedGeometryTarget,
   sourceOrder: number,
-  resolveOccurrenceIndex?: OccurrenceIndexResolver
+  resolveOccurrenceIndex?: OccurrenceIndexResolver,
+  mode:"ordered-read"|"immutable-carry-snapshot"|"verified-publication"="ordered-read"
 ): GeometryBuiltinTargetLookupResult | undefined => {
   if (target.kind === "geometryCarry") {
     geometry.actualReads?.read(`binding:${target.bindingId}`);
@@ -902,9 +904,14 @@ export const resolveDocumentGeometryTarget = (
     return point ? { kind:"point", x:point.x, y:point.y } : undefined;
   }
   if (target.kind === "forGroupOccurrence") {
-    const exact=target.index===null&&target.targetSourceOrder<sourceOrder?geometry.currentFrameElementIds?.().get(target.templateElementId):undefined;
+    // Immutable carry captures a materialized snapshot at its scheduled frame
+    // boundary (the same lane as Rust). Its selector still evaluates using
+    // the authored binding/source-order context. Ordinary property/builtin
+    // reads require the ordered generated-read proof.
+    const snapshot=mode!=="ordered-read";
+    const exact=target.index===null&&(snapshot||target.targetSourceOrder<sourceOrder)?geometry.currentFrameElementIds?.().get(target.templateElementId):undefined;
     const row = exact?{generatedElementId:exact}:generatedOccurrenceRowFor(geometry, target.templateElementId, target.index, sourceOrder, resolveOccurrenceIndex,
-      {targetSourceOrder:target.targetSourceOrder,stagePath:target.stagePath});
+      snapshot?undefined:{targetSourceOrder:target.targetSourceOrder,stagePath:target.stagePath});
     if (!row) return undefined;
     geometry.actualReads?.read(`element:${row.generatedElementId}`);
     if (geometry.activities.get(row.generatedElementId)?.activity === "disabled") {

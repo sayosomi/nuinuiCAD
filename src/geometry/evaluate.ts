@@ -1246,7 +1246,8 @@ export const evaluateElements = (
     target: Parameters<typeof resolveDocumentGeometryTarget>[1],
     sourceOrder: number,
     lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([]),
-    carryValues: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult> = geometryCarryValues
+    carryValues: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult> = geometryCarryValues,
+    mode:Parameters<typeof resolveDocumentGeometryTarget>[4]="ordered-read"
   ): ReturnType<typeof resolveDocumentGeometryTarget> => {
     if (target.kind === "geometryCarry") {
       actualReads?.read(`binding:${target.bindingId}`);
@@ -1304,10 +1305,14 @@ export const evaluateElements = (
       geometryRuntime,
       target,
       sourceOrder,
-      (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding)
+      (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding),
+      mode
     );
   };
-  let resolveCarryNext = resolveGeometryTargetForEvaluation;
+  let resolveCarryNext = (
+    target:Parameters<typeof resolveGeometryTargetForEvaluation>[0],order:number,
+    binding:Parameters<typeof resolveGeometryTargetForEvaluation>[2],snapshot:Parameters<typeof resolveGeometryTargetForEvaluation>[3]
+  )=>resolveGeometryTargetForEvaluation(target,order,binding,snapshot,"immutable-carry-snapshot");
   const resolveGeometryCarryPropertyForEvaluation = (
     reference: Parameters<typeof resolveDocumentGeometryProperty>[1]
   ): ScalarEvaluation | null => {
@@ -3623,7 +3628,8 @@ export const evaluateElements = (
             carry.initializerTarget,
             sourceOrder,
             lookupBinding,
-            geometryCarryValues
+            geometryCarryValues,
+            "immutable-carry-snapshot"
           );
           const initial = actualReads ? actualReads.carry(carry.bindingId, seeds!, evaluate) : evaluate();
           if (initial && initial.kind !== "unavailable") geometryCarryValues.set(carry.bindingId, initial);
