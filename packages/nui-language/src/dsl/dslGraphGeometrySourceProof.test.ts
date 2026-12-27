@@ -4,8 +4,8 @@ import {
   moduleDeclarationContributor, savedSourceFingerprintFromHost
 } from "../workspace-entry";
 import { compileDslDocument } from "./dslDocument";
-import { proveGraphLineRead } from "./dslGraphGeometrySourceProof";
-import { queryDslEvaluationResult, readDslEvaluationResult } from "./dslEvaluationResultQuery";
+import { proveGraphLineRead,proveGraphPublicLengthRead } from "./dslGraphGeometrySourceProof";
+import { queryDslEvaluationResult,queryDslGraphPublicValueEvaluationResult, readDslEvaluationResult } from "./dslEvaluationResultQuery";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 
 const provider = [
@@ -95,36 +95,32 @@ describe("Graph selected line authority", () => {
 
   it("preserves a distinct caller receipt when two callers share an active root backing", async () => {
     const { compiled, first, second } = await fixture();
-    const prove = (use: typeof first, doc = compiled) => proveGraphLineRead(doc, use.id, use.node, {
-      kind: "property", span: use.node.propertySpan
-    });
-    const a = prove(first);
-    const b = prove(second);
-    const index = compiled.statements.findIndex(s => s.kind === "element" && s.name === "Axis");
-    const sourceId = compiled.statementMap!.statementIdByStatementIndex!.get(index);
-    expect(a?.backingSource).toEqual({ documentId: "file:///proof/main.nui", localIdentity: sourceId });
-    expect(b?.backingSource).toEqual(a?.backingSource);
-    expect(b?.stagePath).toEqual(["final"]);
-    expect(b?.elementId).toBe(a?.elementId);
-    expect(a?.selectedModuleInstanceIds).toEqual([a?.callerInstanceId]);
-    expect(b?.selectedModuleInstanceIds).toEqual([b?.callerInstanceId]);
+    const prove = (use: typeof first, doc = compiled) => proveGraphPublicLengthRead(doc,use.id,use.node);
+    const a=prove(first),b=prove(second);
+    expect(a).toBeDefined();expect(b).toBeDefined();
     expect(b?.callerInstanceId).not.toBe(a?.callerInstanceId);
-    expect(proveGraphLineRead(compiled, second.id, first.node, {
-      kind: "property", span: first.node.propertySpan
-    })).toBeNull();
-    const runtime = compiled.moduleGeometryRuntime!;
-    expect(prove(second, {
-      ...compiled, moduleGeometryRuntime: { ...runtime, compiledLineExport: (path, name) => {
-        const entry = runtime.compiledLineExport?.(path, name);
-        return entry && { ...entry, stagePath: ["base"] };
-      } }
-    })).toBeNull();
-    const materialization = compiled.moduleMaterialization!;
-    const elementIdBySourceStatementIndex = new Map(materialization.elementIdBySourceStatementIndex);
+    expect(b?.occurrence.sourceStatementId).toBe(a?.occurrence.sourceStatementId);
+    expect(b?.occurrence.instancePath).not.toEqual(a?.occurrence.instancePath);
+    const index=compiled.statements.findIndex(s=>s.kind==="element"&&s.name==="Axis");
+    const backing=compiled.statementMap!.elementIdByStatementIndex.get(index);
+    for(const proof of [a,b]){
+      const entry=compiled.geometryValueProgram?.find(row=>JSON.stringify(row.occurrence)===JSON.stringify(proof!.occurrence));
+      expect(entry?.construction).toMatchObject({kind:"reference",target:{statementId:backing,geometryType:"line",stagePath:["final"]}});
+    }
+    expect(proveGraphPublicLengthRead(compiled,second.id,first.node)).toBeNull();
+    const runtime=compiled.moduleGeometryRuntime!;
+    expect(prove(second,{...compiled,moduleGeometryRuntime:{...runtime,resolvePublishedGeometryInput:(...args)=>{
+      const entry=runtime.resolvePublishedGeometryInput?.(...args);
+      return entry&&{...entry,input:{kind:"drawable",elementId:backing!,geometryType:"line",stagePath:["base"]}};
+    }}})).toBeNull();
+    const materialization=compiled.moduleMaterialization!;
+    const elementIdBySourceStatementIndex=new Map(materialization.elementIdBySourceStatementIndex);
     elementIdBySourceStatementIndex.delete(index);
-    expect(prove(second, {
-      ...compiled, moduleMaterialization: { ...materialization, elementIdBySourceStatementIndex }
-    })).toBeNull();
+    expect(prove(second,{...compiled,moduleMaterialization:{...materialization,elementIdBySourceStatementIndex}})).toBeNull();
+    const statementMap=compiled.statementMap!;
+    const elementIdByStatementIndex=new Map(statementMap.elementIdByStatementIndex);
+    elementIdByStatementIndex.delete(index);
+    expect(prove(second,{...compiled,statementMap:{...statementMap,elementIdByStatementIndex}})).toBeNull();
   });
 
   it("selects actual Graph Source roles without publishing an owner value", async () => {
@@ -145,25 +141,25 @@ describe("Graph selected line authority", () => {
     expect(builtin?.selector?.targetPath).toEqual([]);
     expect(at("Distance", "B.B#end")).toBeNull();
     expect(at("BLength", "B.B")).toBeNull();
-    const first = at("FirstLength", "length");
-    const second = at("SecondLength", "length");
-    expect(first?.graphLineRead?.elementId).toBe(second?.graphLineRead?.elementId);
-    expect(first?.graphLineRead?.callerInstanceId).not.toBe(second?.graphLineRead?.callerInstanceId);
-    expect(second?.graphLineRead?.selectedModuleInstanceIds).toEqual([second?.graphLineRead?.callerInstanceId]);
-    expect(readDslEvaluationResult(first!, {
-      get computedScalarBindings(): never { throw new Error("legacy binding publication must not be consulted"); }
-    })).toBeNull();
-    const stale = { ...compiled, statementMap: { ...compiled.statementMap!, sourceRevision: 2 } };
-    expect(at("ALength", "length", stale)).toBeNull();
-    const runtimeProjection = compiled.moduleGeometryRuntime!;
-    const wrongCaller = {
-      ...compiled, moduleGeometryRuntime: { ...runtimeProjection, compiledLineExport: (
-        _path: readonly string[], name: string
-      ) => runtimeProjection.compiledLineExport?.(
-        compiled.moduleMaterialization!.runtimeIdentityByElementId.get(direct!.graphLineRead!.callerInstanceId)!.path, name
-      ) }
+    const publicAt=(declaration:string,doc=compiled)=>{
+      const lines=source.split("\n"),line=lines.findIndex(row=>row.startsWith(`const ${declaration}:`));
+      return queryDslGraphPublicValueEvaluationResult(doc,{line,character:lines[line]!.indexOf("length")+1});
     };
-    expect(at("SecondLength", "length", wrongCaller)).toBeNull();
+    const first=publicAt("FirstLength"),second=publicAt("SecondLength");
+    if(first?.kind!=="scalar"||second?.kind!=="scalar")throw Error("No exact public value read");
+    expect(at("FirstLength","length")).toBeNull();
+    expect(first.target.graphPublicLengthRead?.callerInstanceId).not.toBe(second.target.graphPublicLengthRead?.callerInstanceId);
+    expect(second.target.selectedModuleInstanceIds).toEqual([second.instanceId]);
+    expect(second.target.selector).toBeUndefined();
+    expect(readDslEvaluationResult(first.target,{})).toBeNull();
+    const stale={...compiled,statementMap:{...compiled.statementMap!,sourceRevision:2}};
+    expect(at("ALength","length",stale)).toBeNull();expect(publicAt("SecondLength",stale)).toBeNull();
+    const runtimeProjection=compiled.moduleGeometryRuntime!;
+    const wrongCaller={...compiled,moduleGeometryRuntime:{...runtimeProjection,resolvePublishedGeometryInput:(...args:Parameters<NonNullable<typeof runtimeProjection.resolvePublishedGeometryInput>>)=>{
+      const result=runtimeProjection.resolvePublishedGeometryInput?.(...args);
+      return result&&{...result,instancePath:first.target.graphPublicLengthRead!.occurrence.instancePath};
+    }}};
+    expect(publicAt("SecondLength",wrongCaller)).toBeNull();
 
     let projectionCalls = 0;
     const runtime = compiled.moduleGeometryRuntime!;
