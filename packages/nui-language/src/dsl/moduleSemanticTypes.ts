@@ -1413,6 +1413,8 @@ export type ModuleSemanticAnalysis = {
   rootScalarExpressionsByStatementId: ReadonlyMap<StatementIdentity, ModuleScalarExpressionSite>;
   /** Authored scalar sites without their own declaration identity (e.g. next). */
   rootNonDeclarationScalarExpressionsByStatementIndex?: ReadonlyMap<number, ModuleScalarExpressionSite>;
+  /** Each authored scalar carry initializer is a separate exact slot on its loop head. */
+  rootCarryInitializerScalarExpressionsByStatementIndex?:ReadonlyMap<number,readonly ModuleScalarExpressionSite[]>;
   /** Authored numeric input sites selected by the same-Module scalar resolver. */
   numericConstructionInputSites?: readonly import("./dslConstructionInputMetadata").NumericConstructionInputSourceSite[];
   /** Source-only numeric scalar expressions in root geometry inputs. */
@@ -1529,5 +1531,6 @@ export const moduleSemanticIdentityKey = (
 // the same field as a carry's next expression.
 export const rootAuthoredScalarExpressionSites = (analysis: ModuleSemanticAnalysis) => [
   ...analysis.rootScalarExpressionsByStatementId.values(),
-  ...analysis.rootNonDeclarationScalarExpressionsByStatementIndex?.values() ?? []
+  ...analysis.rootNonDeclarationScalarExpressionsByStatementIndex?.values() ?? [],
+  ...[...analysis.rootCarryInitializerScalarExpressionsByStatementIndex?.values()??[]].flat()
 ];

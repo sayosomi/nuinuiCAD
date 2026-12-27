@@ -211,6 +211,9 @@ export type ModuleScalarRuntimeCompilation = {
   controlByScopeId: ReadonlyMap<string, BindingControlMetadata>;
   scalarExecutionPositionByRuntimeElementId: ReadonlyMap<ElementId, number>;
   scalarExecutionPositionByStatementIndex: ReadonlyMap<number, number>;
+  /** Read-target availability at a source-only declaration between events.
+   * Distinct from the integer event/control position of the consuming statement. */
+  rootValueExecutionPositionForStatementIndex: (statementIndex: number, useStatementIndex: number) => number;
   scalarExecutionPositionByBindingId: ReadonlyMap<BindingId, number>;
   /** Direct runtime call owner of the actual lowered binding, including
    * parameters and frame-local binders. Forwarded caller bindings retain
@@ -10961,6 +10964,14 @@ export const compileModuleScalarRuntime = ({
     controlByScopeId,
     scalarExecutionPositionByRuntimeElementId,
     scalarExecutionPositionByStatementIndex: sourceOrderByStatementIndex,
+    rootValueExecutionPositionForStatementIndex: (statementIndex,useStatementIndex) => {
+      const valueOrder=executionPositionForValue([],statementIndex);
+      const useOrder=sourceOrderByStatementIndex.get(useStatementIndex);
+      // Source-only sites can collapse into the same event. A later authored
+      // value has not entered this ordered consumer's frame yet even when
+      // its eventual availability projects to the preceding half-boundary.
+      return statementIndex>=useStatementIndex&&useOrder!==undefined?Math.max(valueOrder,useOrder):valueOrder;
+    },
     scalarExecutionPositionByBindingId: sourceOrderByBindingId,
     materializedPropertyBindings,
     materializedNumericBindings,
