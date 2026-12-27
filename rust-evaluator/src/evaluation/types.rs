@@ -466,6 +466,8 @@ pub struct EvaluationPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) generated_legacy_range_inspection_result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) generated_occurrence_input_inspection_result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) module_loop_inspection_batch_result: Option<Value>,
     /// Source-ordered runtime history for every executed or poisoned binding
     /// version, when binding-version evaluation is present.
@@ -555,6 +557,8 @@ pub(crate) struct EvaluationState {
     pub(crate) schedule_journal: Option<super::schedule_journal::ScheduleJournal>,
     pub(crate) pre_mutation_geometry: HashMap<ElementId, Value>,
     pub(crate) consumed_geometry_inputs: HashMap<ElementId, ConsumedGeometryInputReceipt>,
+    pub(crate) generated_occurrence_input_inspection:
+        Option<super::generated_occurrence_input_inspection::GeneratedOccurrenceInputInspection>,
     pub(crate) geometry_mutation_executions: Vec<GeometryMutationExecution>,
     pub(crate) condition_evaluation_traces: Vec<Value>,
     pub(crate) instance_base_geometry: HashMap<ElementId, Vec<Value>>,

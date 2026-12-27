@@ -1,0 +1,87 @@
+import type { EvaluateDocumentInput } from "./rustEvaluationInput";
+import type { GeneratedOccurrenceInputProof } from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
+
+export type GeneratedOccurrenceInputSelector = {
+  addresses: readonly Pick<GeneratedOccurrenceInputProof["addresses"][number],"consumerTemplateId"|"parameterKey"|"targetMemberIndex"|"targetTemplateId">[];
+};
+
+/** Admit a selected inspection only against the exact already prepared
+ * production input. A source index or a template id alone is not evidence. */
+export const prepareGeneratedOccurrenceInputInspection = (
+  proof: GeneratedOccurrenceInputProof, input: EvaluateDocumentInput
+): EvaluateDocumentInput | null => {
+  if (input.inspectionSelector || input.evaluationLimitIndex !== undefined || !proof.addresses.length ||
+      proof.addresses.length>1000 || input.elements.length>20_000) return null;
+  const tables=new Map<string,NonNullable<EvaluateDocumentInput["geometryInputTargets"]>[number]["parameters"]>();
+  for(const row of input.geometryInputTargets??[]){
+    if(tables.has(row.elementId))return null;
+    tables.set(row.elementId,row.parameters);
+  }
+  const seen=new Set<string>();
+  const addresses:GeneratedOccurrenceInputSelector["addresses"][number][]=[];
+  for(const address of proof.addresses){
+    const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
+    if(seen.has(key)||address.targetMemberIndex!==0)return null;
+    seen.add(key);
+    const parameters=tables.get(address.consumerTemplateId)?.filter(p=>p.parameterKey===address.parameterKey);
+    if(parameters?.length!==1||JSON.stringify(parameters[0]!.target)!==JSON.stringify(address.expectedTarget))return null;
+    addresses.push({consumerTemplateId:address.consumerTemplateId,parameterKey:address.parameterKey,
+      targetMemberIndex:0,targetTemplateId:address.targetTemplateId});
+  }
+  const selector={addresses};
+  if(new TextEncoder().encode(JSON.stringify(selector)).length>1_048_320)return null;
+  return {...input,inspectionSelector:{mode:"generatedOccurrenceInputs",selector}};
+};
+
+export type GeneratedOccurrenceInputInspectionResult = {
+  selector: GeneratedOccurrenceInputSelector;
+  status: "complete" | "partial" | "unavailable";
+  rows: readonly ({
+    addressIndex: number;
+    runtimeConsumerId: string;
+    consumerOccurrencePath: readonly {templateForGroupId:string;iterationIndex:number}[];
+  } & ({status:"unavailable"}|{status:"resolved";generatedElementId:string;
+    targetOccurrencePath:readonly {templateForGroupId:string;iterationIndex:number}[]}))[];
+};
+
+const record=(value:unknown):value is Record<string,unknown>=>Boolean(value&&typeof value==="object"&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype);
+const exactKeys=(value:Record<string,unknown>,keys:readonly string[])=>Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+const id=(value:unknown):value is string=>typeof value==="string"&&value.length>0;
+const index=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
+const path=(value:unknown):boolean=>Array.isArray(value)&&value.length<=20_000&&value.every(step=>record(step)&&
+  exactKeys(step,["templateForGroupId","iterationIndex"])&&id(step.templateForGroupId)&&index(step.iterationIndex));
+
+export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):GeneratedOccurrenceInputInspectionResult|undefined=>{
+  if(!record(value)||!exactKeys(value,["selector","status","rows"])||
+     !record(value.selector)||!exactKeys(value.selector,["addresses"])||!Array.isArray(value.selector.addresses)||
+     !value.selector.addresses.length||value.selector.addresses.length>1000||!Array.isArray(value.rows)||value.rows.length>20_000)return undefined;
+  const addressKeys=new Set<string>();
+  for(const address of value.selector.addresses){
+    if(!record(address)||!exactKeys(address,["consumerTemplateId","parameterKey","targetMemberIndex","targetTemplateId"])||
+       !id(address.consumerTemplateId)||!id(address.parameterKey)||address.targetMemberIndex!==0||!id(address.targetTemplateId)||
+       address.consumerTemplateId===address.targetTemplateId)return undefined;
+    const key=JSON.stringify([address.consumerTemplateId,address.parameterKey,address.targetMemberIndex]);
+    if(addressKeys.has(key))return undefined;addressKeys.add(key);
+  }
+  const rowKeys=new Set<string>(),covered=new Set<number>();
+  let resolved=0, work=value.selector.addresses.length;
+  for(const row of value.rows){
+    if(!record(row)||!index(row.addressIndex)||row.addressIndex>=value.selector.addresses.length||
+       !id(row.runtimeConsumerId)||!path(row.consumerOccurrencePath))return undefined;
+    const base=["addressIndex","runtimeConsumerId","consumerOccurrencePath","status"];
+    work+=1+(row.consumerOccurrencePath as unknown[]).length;
+    if(row.status==="resolved"){
+      if(!exactKeys(row,[...base,"generatedElementId","targetOccurrencePath"])||!id(row.generatedElementId)||
+         !path(row.targetOccurrencePath)||!Array.isArray(row.targetOccurrencePath)||!row.targetOccurrencePath.length)return undefined;
+      resolved++;
+      work+=row.targetOccurrencePath.length;
+    }else if(row.status!=="unavailable"||!exactKeys(row,base))return undefined;
+    if(work>20_000)return undefined;
+    const key=JSON.stringify([row.addressIndex,row.runtimeConsumerId]);
+    if(rowKeys.has(key))return undefined;rowKeys.add(key);covered.add(row.addressIndex);
+  }
+  const expected=resolved===0?"unavailable":resolved===value.rows.length?"complete":"partial";
+  if(value.status!==expected||value.rows.length&&covered.size!==value.selector.addresses.length)return undefined;
+  if(new TextEncoder().encode(JSON.stringify(value)).length>1_048_576)return undefined;
+  return value as GeneratedOccurrenceInputInspectionResult;
+};

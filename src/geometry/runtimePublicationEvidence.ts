@@ -1,3 +1,4 @@
+import { parseGeneratedOccurrenceInputInspectionResult } from "./generatedOccurrenceInputInspection";
 import { geometryValueOccurrenceKey, type GeometryValueOccurrence } from "@nuinuicad/nui-language";
 import { evaluationResultToPayload, evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, isGeneratedOccurrencePublicationShape, isConsumedGeometryInputPublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
 import { equalFinite, isRuntimePublicationData } from "./runtimePublicationEquality";
@@ -47,6 +48,7 @@ export const runtimePublicationFields = {
   inspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
   localLoopInspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
   generatedLegacyRangeInspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
+  generatedOccurrenceInputInspectionResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
   moduleLoopInspectionBatchResult: { role: "inspection", collection: "scalar", validation: "specialized-decoder" },
   computedScalarBindings: { role: "value", collection: "map", wireIdentity: "bindingId", validation: "specialized-decoder" },
   computedScalarBindingVersions: { role: "value", collection: "map", wireIdentity: "versionId", validation: "specialized-decoder" },
@@ -142,6 +144,7 @@ export const validateDecodedRuntimePublication=(result:EvaluationResultWithDrawi
         !row||!isComputedGeometryValuePublicationShape(row.value))))return malformed();
       if(validation==="mirror-preview"&&(!(table instanceof Map)||[...table.values()].some(row=>!isMirrorCopyPreviewPublicationShape(row))))return malformed();
       if(validation==="generated-occurrences"&&!isGeneratedOccurrencePublicationShape(table))return malformed();
+      if(field==="generatedOccurrenceInputInspectionResult"&&!parseGeneratedOccurrenceInputInspectionResult(table))return malformed();
       if(field==="consumedGeometryInputs"&&(!(table instanceof Map)||[...table].some(([id,row])=>
         !isConsumedGeometryInputPublicationShape(row)||row.elementId!==id||result.computedGeometry.get(id)?.kind!=="point")))return malformed();
     }catch{return malformed();}

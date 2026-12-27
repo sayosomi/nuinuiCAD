@@ -1,3 +1,4 @@
+import type { GeneratedOccurrenceInputSelector } from "./generatedOccurrenceInputInspection";
 import { queryEndpointsForEvaluation } from "./calculationOnlyQuery";
 import { parseGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "./generatedLegacyRangeInspection";
 import { moduleLoopMaterializationCensus, type ModuleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
@@ -51,7 +52,8 @@ const isGeometryInputTargetList = (
 export type EvaluateDocumentInput = {
   inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector } |
     {mode: "moduleLoopBatch"; selector: ModuleLoopInspectionBatchSelector} |
-    {mode: "generatedLegacyRange"; selector: GeneratedLegacyRangeSelector};
+    {mode: "generatedLegacyRange"; selector: GeneratedLegacyRangeSelector} |
+    {mode: "generatedOccurrenceInputs"; selector: GeneratedOccurrenceInputSelector};
   elements: CadElement[];
   evaluationOrder?: readonly ElementId[];
   transformationRecipes?: readonly import("@nuinuicad/nui-language").TransformationRecipe[] | {

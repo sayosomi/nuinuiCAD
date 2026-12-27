@@ -1,0 +1,115 @@
+import {expect,inject,it} from "vitest";
+import {compileDslDocument,parseDslSnapshot,queryDslCanvasRevealSourceTarget} from "@nuinuicad/nui-language";
+import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
+import {proveGeneratedOccurrenceInputSite} from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
+import {prepareGeneratedOccurrenceInputInspection} from "../geometry/generatedOccurrenceInputInspection";
+import {prepareRustEvaluation} from "../geometry/rustEvaluationRunner";
+import {buildEvaluationOptions} from "../geometry/productionEvaluationContext";
+import {createRustStdioParityClient} from "../../test/evaluationParitySupport";
+import {evaluationPayloadToResult} from "../geometry/evaluationPayload";
+
+it.each(["root","module","generated-consumer"] as const)("captures the actual native selected occurrence, not a re-resolved index: %s",async mode=>{
+  const index=mode==="root"?"1":mode==="module"?"I":"j";
+  const source=["nui 1",...(mode==="module"?["module M(I:number) {"]:[]),
+    "for n in range(min:0,max:2,step:1) {", "point P=coordinate(x:10+n*10,y:20)", "}",
+    ...(mode==="generated-consumer"?["for j in range(min:0,max:2,step:1) {"]:[]),
+    `line Consumer=segment(start:P[${index}],end:(80,0))`,
+    ...(mode==="generated-consumer"?["}"]:[]),...(mode==="module"?["}","instance A=M(I:0)","instance B=M(I:2)"]:[])].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9};
+  const parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,stagedRootScalarReferenceRoles:true,
+    assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`occurrence:${i}`]))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No compiled document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("start:P[")+6});
+  if(query.status!=="resolved")throw Error("No source site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  if(!proof)throw Error("No exact consumer slot proof");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepared.rustEligible).toBe(true);
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("No exact native input proof");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    expect(ordinary.generatedOccurrenceInputInspectionResult).toBeUndefined();
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);
+    expect(actual.errors).toEqual([]);
+    const result=receipt as {status:string;rows:Array<{addressIndex:number;runtimeConsumerId:string;status:string;generatedElementId:string}>};
+    expect(result.status).toBe("complete");
+    expect(result.rows).toHaveLength(mode==="root"?1:mode==="module"?2:3);
+    const geometry=evaluationPayloadToResult(actual).computedGeometry;
+    const selectedX=result.rows.map(row=>{
+      expect(row.status).toBe("resolved");
+      const target=geometry.get(row.generatedElementId),consumer=geometry.get(row.runtimeConsumerId);
+      expect(target?.kind).toBe("point");expect(consumer?.kind).toBe("line");
+      if(target?.kind!=="point"||consumer?.kind!=="line")throw Error("Missing resolved shapes");
+      expect(consumer.start).toMatchObject({x:target.x,y:target.y});
+      expect(actual.forGroupGeneratedRows?.find(g=>g.generatedElementId===row.generatedElementId)?.templateElementId)
+        .toBe(proof.addresses[row.addressIndex]!.targetTemplateId);
+      return target.x;
+    }).sort((a,b)=>a-b);
+    expect(selectedX).toEqual(mode==="root"?[20]:mode==="module"?[10,30]:[10,20,30]);
+    const selector=selected.inspectionSelector;
+    if(selector?.mode!=="generatedOccurrenceInputs")throw Error("No selector");
+    const forged={...selected,inspectionSelector:{...selector,selector:{addresses:selector.selector.addresses.map(a=>({...a,targetTemplateId:"foreign"}))}}};
+    expect((await native.evaluateInput(forged)).generatedOccurrenceInputInspectionResult).toBeUndefined();
+    const changed={...prepared.input,geometryInputTargets:prepared.input.geometryInputTargets?.filter(row=>row.elementId!==proof.addresses[0]!.consumerTemplateId)};
+    expect(prepareGeneratedOccurrenceInputInspection(proof,changed)).toBeNull();
+    // A valid consumer address whose native index cannot select a row must
+    // not manufacture an owner or a nearest-coordinate selection.
+    const address=proof.addresses[0]!;
+    const invalid={...selected,geometryInputTargets:selected.geometryInputTargets?.map(row=>row.elementId!==address.consumerTemplateId?row:{...row,
+      parameters:row.parameters.map(param=>param.parameterKey!==address.parameterKey?param:{...param,target:{...address.expectedTarget,
+        index:{kind:"numberLiteral" as const,value:99,span:{start:0,end:2},type:{kind:"number" as const}}}})})};
+    const invalidResult=await native.evaluateInput(invalid);
+    expect(invalidResult.generatedOccurrenceInputInspectionResult).toMatchObject({status:mode==="module"?"partial":"unavailable"});
+    const invalidRows=(invalidResult.generatedOccurrenceInputInspectionResult as {rows:Array<{addressIndex:number;status:string;generatedElementId?:string}>}).rows;
+    expect(invalidRows.filter(row=>row.addressIndex===0).every(row=>row.status==="unavailable"&&row.generatedElementId===undefined)).toBe(true);
+  }finally{native.dispose();}
+});
+
+it("native selected inspection on a saved graph does not read the foreign same-named instance",async()=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}
+    =await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  const id=documentIdFromHost("file:///native/main.nui");
+  const source=["nui 1",'import "./lib.nui" as lib',"module M(I:number) {",
+    "for n in range(min:0,max:2,step:1) {","point P=coordinate(x:10+n*10,y:20)","}",
+    "line Consumer=segment(start:P[I],end:(80,0))","}","instance A=M(I:0)","instance B=M(I:2)","instance Foreign=lib::M(I:1)"].join("\n");
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:9,normalizedSource:source},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{
+      kind:"dependency-saved",documentId:documentIdFromHost("file:///native/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("lib:1"),
+      normalizedSource:"nui 1\nexport module M(I:number) {\nfor n in range(min:0,max:2,step:1) {\npoint P=coordinate(x:100+n*10,y:20)\n}\nline Consumer=segment(start:P[I],end:(80,0))\n}"}})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No saved graph");
+  const snapshot={normalizedSource:source,sourceRevision:9};
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("start:P[")+6});
+  if(query.status!=="resolved")throw Error("No exact source site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  if(!proof)throw Error("No direct graph addresses");
+  expect(proof.addresses).toHaveLength(2);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected||!prepared.rustEligible)throw Error("Expected exact native graph wire");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);
+    const result=receipt as {status:string;rows:Array<{addressIndex:number;generatedElementId:string;status:string}>};
+    expect(result.status).toBe("complete");expect(result.rows).toHaveLength(2);
+    const ev=evaluationPayloadToResult(actual);
+    const xs=result.rows.map(row=>{
+      expect(row.status).toBe("resolved");
+      const point=ev.computedGeometry.get(row.generatedElementId);
+      expect(point?.kind).toBe("point");
+      return point?.kind==="point"?point.x:null;
+    });
+    expect(xs.sort()).toEqual([10,30]);
+  }finally{native.dispose();}
+});

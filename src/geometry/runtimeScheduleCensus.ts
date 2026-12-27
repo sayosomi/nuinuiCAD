@@ -81,6 +81,7 @@ const projectors={
   inspectionResult:(e:EvaluationResult)=>e.inspectionResult,
   localLoopInspectionResult:(e:EvaluationResult)=>e.localLoopInspectionResult,
   generatedLegacyRangeInspectionResult:(e:EvaluationResult)=>e.generatedLegacyRangeInspectionResult,
+  generatedOccurrenceInputInspectionResult:(e:EvaluationResult)=>e.generatedOccurrenceInputInspectionResult,
   moduleLoopInspectionBatchResult:(e:EvaluationResult)=>e.moduleLoopInspectionBatchResult,
   computedScalarBindings:(e:EvaluationResult)=>map(e.computedScalarBindings,scalar),
   computedScalarBindingVersions:(e:EvaluationResult)=>map(e.computedScalarBindingVersions,version)
@@ -103,7 +104,7 @@ export const verifyRuntimeScheduleCensusWithRoster=(compiled:LastGoodDslDocument
   if(!prepared.rustEligible||!expectedInput.rustEligible||!equalFinite(prepared.input,expectedInput.input))return {status:"input-mismatch"};
   const schema=validateDecodedRuntimePublication(native);
   if(schema.status!=="valid-decoded-publication")return {status:"malformed-schedule-publication",...(schema.status==="malformed-publication"&&schema.field?{field:schema.field}:{})};
-  if(native.inspectionResult||native.localLoopInspectionResult||native.generatedLegacyRangeInspectionResult||native.moduleLoopInspectionBatchResult)
+  if(native.inspectionResult||native.localLoopInspectionResult||native.generatedLegacyRangeInspectionResult||native.generatedOccurrenceInputInspectionResult||native.moduleLoopInspectionBatchResult)
     return {status:"unsupported-inspection"};
   const expected=evaluateElements(compiled.document.elements,options);
   if(expected.errors.length||native.errors.length||expected.geometryValueErrors?.length||native.geometryValueErrors?.length)

@@ -427,7 +427,7 @@ export class NuiRuntimeEvaluationService {
     }
     if (captured.graphLineInspection && !prepared.input.moduleMaterialization?.selectedGraphLineProof) return undefined;
     const wire = prepared.input.inspectionSelector;
-    if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" || wire?.mode === "moduleLoopBatch" || wire?.mode === "generatedLegacyRange" ||
+    if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" || wire?.mode === "moduleLoopBatch" || wire?.mode === "generatedLegacyRange" || wire?.mode === "generatedOccurrenceInputs" ||
         !sameScalarInspectionSelector(selector, wire))) return undefined;
     if (loop && (wire?.mode !== "localRange" || !sameLocalLoopInspectionSelector(loop, wire.selector))) return undefined;
     if (batch && (wire?.mode !== "moduleLoopBatch" || !sameModuleLoopInspectionBatchSelector(batch, wire.selector))) return undefined;

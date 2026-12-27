@@ -47,6 +47,7 @@ mod for_group_generic_runtime_tests;
 #[cfg(test)]
 mod for_group_tests;
 mod generated_legacy_range_inspection;
+mod generated_occurrence_input_inspection;
 mod geometry_collection_authority;
 mod geometry_value_kernels;
 mod geometry_value_runtime;
@@ -3831,6 +3832,17 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         &geometry_collection_nodes,
         binding_versions.as_ref(),
     );
+    let generated_occurrence_input_inspection = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| input.evaluation_limit_index.is_none())
+        .and_then(|packet| {
+            generated_occurrence_input_inspection::GeneratedOccurrenceInputInspection::parse(
+                packet,
+                &geometry_input_targets,
+                &input.elements,
+            )
+        });
     let drawable_inspection_selector = input
         .inspection_selector
         .as_ref()
@@ -4211,6 +4223,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         computed_geometry_order: Vec::new(),
         pre_mutation_geometry: HashMap::new(),
         consumed_geometry_inputs: HashMap::new(),
+        generated_occurrence_input_inspection,
         geometry_mutation_executions: Vec::new(),
         condition_evaluation_traces: Vec::new(),
         instance_base_geometry: HashMap::new(),
@@ -8095,6 +8108,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         &state.computed_geometry_values,
     );
 
+    let generated_occurrence_input_inspection_result = state
+        .generated_occurrence_input_inspection
+        .as_ref()
+        .map(|request| request.result(&state));
     let generated_legacy_range_inspection_result = state
         .local_loop_inspection
         .as_ref()
@@ -8277,6 +8294,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         computed_scalar_binding_versions,
         inspection_result,
         generated_legacy_range_inspection_result,
+        generated_occurrence_input_inspection_result,
         module_loop_inspection_batch_result,
         local_loop_inspection_result,
     }
