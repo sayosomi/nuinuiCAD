@@ -23,12 +23,29 @@ const observe = (request: object, prepared = point(), raw = payload(), current =
 
 describe("runtime publication evidence (consistency, not edit authority)", () => {
   it("covers the full typed wire and result field inventory, including scalar versions and modifier inspection", () => {
-    expect(Object.keys(runtimePublicationFields)).toHaveLength(29);
+    expect(Object.keys(runtimePublicationFields)).toHaveLength(30);
     expect(runtimePublicationFields.calculationOnlyElementIds).toEqual({ role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive" });
     expect(runtimePublicationFields.computedScalarBindingVersions).toEqual({ role: "value", collection: "map", wireIdentity: "versionId", validation: "specialized-decoder" });
     expect(runtimePublicationFields.effectiveDrawingModifierResolutions.role).toBe("inspection");
     expect(runtimePublicationFields.labelPresentation.role).toBe("presentation");
     expect(inspectRuntimePublication(payload()).status).toBe("decoded");
+  });
+
+  it("publishes only strict exact consumed kernel input evidence",()=>{
+    const row={elementId:"p",kind:"polar" as const,angleDeg:450,distance:-10,origin:{x:0,y:0},originElementId:"o"};
+    const raw={...payload(),consumedGeometryInputs:[row]};
+    const decoded=inspectRuntimePublication(raw);
+    expect(decoded.status).toBe("decoded");
+    expect(evaluationPayloadToResult(raw).consumedGeometryInputs).toEqual(new Map([["p",row]]));
+    expect(inspectRuntimePublication({...raw,consumedGeometryInputs:[row,row]})).toEqual({status:"duplicate-publication",field:"consumedGeometryInputs"});
+    for(const invalid of [{...row,distance:Infinity},{...row,origin:{x:0,y:NaN}},{...row,elementId:"missing"},{...row,unproved:true}]) {
+      expect(inspectRuntimePublication({...raw,consumedGeometryInputs:[invalid]}).status).toBe("malformed-publication");
+    }
+    expect(validateDecodedRuntimePublication({...evaluationPayloadToResult(raw),consumedGeometryInputs:new Map([["wrong",row]])})).toEqual({status:"malformed-publication",field:"consumedGeometryInputs"});
+    const start=payload().computedGeometry[0] as Extract<EvaluationPayload["computedGeometry"][number],{kind:"point"}>;
+    const line={kind:"line" as const,elementId:"p",name:"L",startPointId:null,endPointId:null,
+      start,end:{...start,x:10},length:10,startAngleDeg:0,endAngleDeg:0,startTangentAngleDeg:0,endTangentAngleDeg:0};
+    expect(inspectRuntimePublication({...raw,computedGeometry:[line]})).toEqual({status:"malformed-publication",field:"consumedGeometryInputs"});
   });
 
   it("validates all decoded collection domains and rejects non-wire data before projection",()=>{

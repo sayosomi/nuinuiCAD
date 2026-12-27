@@ -701,6 +701,19 @@ export const proveGeometryConstConversion = async (
     mirrorCopyPreviews:previewsRetained,
     transformationStageGeometry:()=>geometryRows(before.transformationStageGeometry,after.transformationStageGeometry),
     preMutationGeometry:()=>geometryRows(before.preMutationGeometry,after.preMutationGeometry,true),
+    consumedGeometryInputs:()=>mapMatches(withoutConverted(drawnResult.consumedGeometryInputs),
+      withoutConverted(immutableResult.consumedGeometryInputs),(drawn,immutable)=>{
+        if(equalFinite(drawn,immutable))return true;
+        // A converted anchor is consumed as an immutable point rather than a
+        // drawable identity. Join the exact typed fromPoint slot to the
+        // proven conversion pair; all numeric inputs and coordinates stay exact.
+        const target=immutableTargets.get(drawn.elementId)?.find(row=>row.parameterKey==="fromPoint")?.target;
+        if(!target||Array.isArray(target)||!("kind" in target)||target.kind!=="geometryValue")return false;
+        const pair=pairFor(target),point=pair&&convertedPointWitness(pair,target.pointKey);
+        if(!point||drawn.originElementId!==point.elementId||immutable.originElementId!==undefined)return false;
+        const {originElementId:removed,...retained}=drawn;
+        return removed===point.elementId&&equalFinite(retained,immutable);
+      }),
     instanceBaseGeometry:()=>instanceRows(before.instanceBaseGeometry,after.instanceBaseGeometry),
     geometryMutationExecutions:()=>exact("geometryMutationExecutions"),
     evaluatedElementIds:()=>equalFinite(withoutDrawableIds(before.evaluatedElementIds),withoutDrawableIds(after.evaluatedElementIds)),
