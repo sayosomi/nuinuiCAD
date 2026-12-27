@@ -444,6 +444,7 @@ fn empty_state() -> EvaluationState {
         computed_geometry_order: Vec::new(),
         pre_mutation_geometry: HashMap::new(),
         consumed_geometry_inputs: HashMap::new(),
+        generated_occurrence_input_inspection: None,
         geometry_mutation_executions: Vec::new(),
         condition_evaluation_traces: Vec::new(),
         instance_base_geometry: HashMap::new(),

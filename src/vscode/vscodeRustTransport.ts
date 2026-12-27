@@ -36,6 +36,7 @@ const SOURCE_QUIET_WINDOW_MS = 200;
 export class VscodeRustTransport {
   private nextRequestId = 1;
   private inFlight: QueuedRequest | null = null;
+  private inspectionInFlight: Pick<QueuedRequest,"id"|"resolve"|"reject"> | null = null;
   private latestPending: QueuedRequest | null = null;
   private retainedSourcePending: QueuedRequest | null = null;
   private sourceQuietTimer: ReturnType<typeof setTimeout> | null = null;
@@ -62,6 +63,20 @@ export class VscodeRustTransport {
 
   evaluate(input: EvaluateDocumentInput): Promise<EvaluationPayload> {
     return this.enqueue(input, false);
+  }
+
+  /** Selected inspection is independent of the normal source/drag queue.
+   * A newer inspection may supersede only the previous inspection. */
+  evaluateSelectedInspection(input:EvaluateDocumentInput):Promise<EvaluationPayload>{
+    if(this.disposed||input.inspectionSelector?.mode!=="generatedOccurrenceInputs")
+      return Promise.reject(new Error("Selected inspection unavailable"));
+    const id=this.nextRequestId++;
+    this.inspectionInFlight?.reject(new Error("Selected inspection superseded"));
+    return new Promise((resolve,reject)=>{
+      this.inspectionInFlight={id,resolve,reject};
+      try{this.postMessage({type:"rustEvaluationRequest",id,input});}
+      catch(error){this.inspectionInFlight=null;reject(error);}
+    });
   }
 
   evaluateSource(input: EvaluateDocumentInput): Promise<EvaluationPayload> {
@@ -174,6 +189,13 @@ export class VscodeRustTransport {
 
   handleMessage(message: ExtensionToVscodeMessage): boolean {
     if (message.type !== "rustEvaluationResponse" && message.type !== "rustEvaluationError") return false;
+    const inspection=this.inspectionInFlight;
+    if(inspection?.id===message.id&&!message.staleIncarnationId){
+      this.inspectionInFlight=null;
+      if(message.type==="rustEvaluationError")inspection.reject(new Error(message.error));
+      else inspection.resolve(message.payload as EvaluationPayload);
+      return true;
+    }
     const request = this.inFlight;
     if (!request || request.id !== message.id || request.staleGraph?.incarnationId !== message.staleIncarnationId) return false;
     this.observePhase("rustResponseReceived", request);
@@ -194,6 +216,8 @@ export class VscodeRustTransport {
     this.disposed = true;
     this.clearSourceQuietTimer();
     const error = new Error("VS Code Rust transport disposed");
+    this.inspectionInFlight?.reject(error);
+    this.inspectionInFlight=null;
     this.inFlight?.reject(error);
     this.latestPending?.reject(error);
     this.retainedSourcePending?.reject(error);

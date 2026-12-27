@@ -1,3 +1,4 @@
+import type { GeneratedOccurrenceRevealReceipt } from "./generatedOccurrenceReveal";
 import type {ImmutableGeometryReveal} from "./canvasImmutableGeometryReveal";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel, LockedBezierStartLengthResult } from "./lockedBezierStartLengthProtocol";
 import type { GeometryRetargetCanvasCandidateProof } from "./geometryReferenceRetargetCanvasProof";
@@ -312,6 +313,9 @@ export type VscodeCanvasNavigationRequest =
       documentVersion: number;
       normalizedSourceOffset: number;
       calculationOnlyReveal?: ImmutableGeometryReveal;
+      generatedOccurrenceReveal?: GeneratedOccurrenceRevealReceipt;
+      generatedOccurrenceUnavailable?: true;
+      generatedOccurrenceLocalQuery?: true;
       sourceTarget?: never;
       sourceRevision?: never;
       graphRevision?: never;
@@ -322,6 +326,8 @@ export type VscodeCanvasNavigationRequest =
       documentVersion: number;
       normalizedSourceOffset: number;
       calculationOnlyReveal?: ImmutableGeometryReveal;
+      generatedOccurrenceReveal?: GeneratedOccurrenceRevealReceipt;
+      generatedOccurrenceUnavailable?: true;
       sourceTarget: DslCanvasRevealSourceTarget;
       sourceRevision: number;
       graphRevision: number;

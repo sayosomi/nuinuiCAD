@@ -357,6 +357,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             self.branch_selections,
             loop_id.as_deref().map(|id| (id, &owned_template_ids)),
             ancestor_element_id_map,
+            ancestor_occurrence_path,
             sparse
                 .and_then(|demand| {
                     demand.frame_demands(loop_id.as_deref().unwrap_or(&template_for_group_id))
@@ -392,6 +393,22 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                                 );
                             }
                         }
+                    }
+                    if let Some(request) = state
+                        .generated_occurrence_input_inspection
+                        .as_ref()
+                        .filter(|request| {
+                            request.has_public_exports()
+                                && expanded_iteration == Some(context.iteration_index)
+                        })
+                    {
+                        let _no_new_demand = resolver.suspend_geometry_demand_for_selected_read();
+                        let loop_resolver = resolver.for_group_binding_resolver(environment);
+                        request.capture_public_exports_for_frame(
+                            state,
+                            &loop_resolver,
+                            &current_occurrence_path,
+                        );
                     }
                     // Snapshot resolved authored input slots before leaving this frame.
                     // The frame identity is the generated loop instance plus its ordinal.
@@ -578,7 +595,15 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
         let _consumer = state.actual_reads.enter("element", &generated_id);
+        let _selected_geometry_consumer = state
+            .generated_occurrence_input_inspection
+            .as_ref()
+            .and_then(|request| request.geometry_consumer_scope(&generated_id));
+
         if self.module_demand.is_some() && state.computed_geometry.contains_key(&generated_id) {
+            if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+                request.confirm_retained_geometry_consumer(&generated_id, current_occurrence_path);
+            }
             return Ok(ForGroupExecutionRunOutcome::Completed);
         }
         if let (Some(demand), Some(graph)) = (self.module_demand, self.dependency_graph) {

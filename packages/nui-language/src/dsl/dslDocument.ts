@@ -1812,7 +1812,7 @@ const compileDslDocumentCore = (
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if ((statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
-          statement.kind === "moduleExportBlock") && !stableStatementIdByIndex.has(statementIndex)) {
+          statement.kind === "moduleExportBlock" || statement.kind === "next") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if (statement.kind === "transformation" && !stableStatementIdByIndex.has(statementIndex)) {
@@ -6258,6 +6258,8 @@ const compileDslDocumentCore = (
             moduleGeometryRuntime: {
               ...compiled.moduleGeometryRuntime,
               geometryInputTargetsByRuntimeElementId: moduleScalarCompilation.geometryInputTargetsByRuntimeElementId,
+              geometryInputAuthoredOccurrenceSitesByRuntimeElementId: moduleScalarCompilation.geometryInputAuthoredOccurrenceSitesByRuntimeElementId,
+              lowerSelectedGeneratedExportInput: moduleScalarCompilation.lowerSelectedGeneratedExportInput,
               parameterOccurrenceRequests: moduleScalarCompilation.parameterOccurrenceRequests,
               geometryCollectionNodesByValueId: moduleScalarCompilation.geometryCollectionNodesByValueId
             }
@@ -6643,16 +6645,18 @@ const compileDslDocumentCore = (
     for (const [elementId, targets] of remapOccurrenceTargets(geometryInputTargetsByElementId)) {
       geometryInputTargetsByElementId.set(elementId, targets);
     }
-    // Root-authored targets above still use root statement positions.
-    // The module scalar compiler emitted materialized execution positions
-    // for its own targets and typed indices. Do not lower those again.
+    // Module scalar lowering emits execution-clock targets and the exact
+    // authored-slot witnesses together. Root-authored input targets above
+    // are separate; do not run either module projection through root indices.
     if (compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId) {
       compiled = {
         ...compiled,
         moduleGeometryRuntime: {
           ...compiled.moduleGeometryRuntime,
           geometryInputTargetsByRuntimeElementId: moduleScalarCompilation?.geometryInputTargetsByRuntimeElementId ??
-            remapOccurrenceTargets(compiled.moduleGeometryRuntime.geometryInputTargetsByRuntimeElementId)
+            remapOccurrenceTargets(compiled.moduleGeometryRuntime.geometryInputTargetsByRuntimeElementId),
+          geometryInputAuthoredOccurrenceSitesByRuntimeElementId:moduleScalarCompilation?.geometryInputAuthoredOccurrenceSitesByRuntimeElementId??
+            compiled.moduleGeometryRuntime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId
         }
       };
     }

@@ -149,6 +149,7 @@ export const verifyRuntimeRetention=(before:Impact,after:Impact,
     inspectionResult:()=>equalFinite(old.inspectionResult,next.inspectionResult),
     localLoopInspectionResult:()=>equalFinite(old.localLoopInspectionResult,next.localLoopInspectionResult),
     generatedLegacyRangeInspectionResult:()=>equalFinite(old.generatedLegacyRangeInspectionResult,next.generatedLegacyRangeInspectionResult),
+    generatedOccurrenceInputInspectionResult:()=>equalFinite(old.generatedOccurrenceInputInspectionResult,next.generatedOccurrenceInputInspectionResult),
     moduleLoopInspectionBatchResult:()=>equalFinite(old.moduleLoopInspectionBatchResult,next.moduleLoopInspectionBatchResult),
     // The independent schedule verifies presence on each source separately.
     // A representation change can remove the last scalar program; empty

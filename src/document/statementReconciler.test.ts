@@ -80,6 +80,20 @@ const reconcileElements = (
 ) => reconcileSources(dslTextForElements(oldElements), dslTextForElements(newElements));
 
 describe("statementReconciler 仕様表", () => {
+  it("#2056 reconciles an authored carry next as a non-geometry identity", () => {
+    const source = "nui 1\nconst N:number=2\nfor i in range(min:0,max:N,step:1) carry Sum:number=0 {\n next Sum=Sum+i\n}\npoint R=coordinate(x:Sum,y:0)";
+    const {old,next,result}=reconcileSources(source,source.replace("Sum+i","Sum+i+1"));
+    const oldIndex=old.statements.findIndex(statement=>statement.kind==="next");
+    const newIndex=next.statements.findIndex(statement=>statement.kind==="next");
+    expect(oldIndex).toBeGreaterThanOrEqual(0);
+    expect(newIndex).toBeGreaterThanOrEqual(0);
+    const id=old.statementMap!.statementIdByStatementIndex!.get(oldIndex);
+    expect(id).toMatch(/^initial-statement-/);
+    expect(result.assignedIds.get(newIndex)).toBe(id);
+    expect(next.statementMap!.statementIdByStatementIndex!.get(newIndex)).toBe(id);
+    expect(next.statementMap!.elementIdByStatementIndex.has(newIndex)).toBe(false);
+  });
+
   it("#2398 keeps the adjacent same-line const identity when the first initializer changes", () => {
     const source = 'nui 1\nmodule M() {\n  export { const A: number = 12, const B: number = 19 }\n}';
     const result = reconcileSources(source, source.replace("= 12", "= 13"));

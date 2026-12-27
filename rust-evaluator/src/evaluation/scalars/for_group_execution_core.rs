@@ -74,6 +74,19 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         }
     }
 
+    pub(crate) fn selected_frame_contexts(&self) -> Vec<(&str, &str, usize)> {
+        self.frames
+            .iter()
+            .map(|frame| {
+                (
+                    frame.loop_scope_id.as_str(),
+                    frame.iteration_binding_id.as_str(),
+                    frame.iteration_index,
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn read(&self, binding_id: &str) -> Option<LoopRead<T>> {
         for frame in self.frames.iter().rev() {
             if binding_id == frame.iteration_binding_id {

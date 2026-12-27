@@ -39,6 +39,7 @@ export const isIdentityStatement = (statement: DslStatement) =>
   statement.kind === "extract" ||
   statement.kind === "transformation" ||
   statement.kind === "typedDeclaration" ||
+  statement.kind === "next" ||
   statement.kind === "moduleDefinition" ||
   statement.kind === "example" ||
   statement.kind === "moduleInstance" ||
@@ -77,6 +78,7 @@ export type ReconcileOptions = {
       | "transformation"
       | "extract"
       | "typedDeclaration"
+      | "next"
       | "moduleDefinition"
       | "example"
       | "moduleInstance"
@@ -235,6 +237,7 @@ export const reconcileStatements = (
     statement.kind === "extract" ||
     statement.kind === "transformation" ||
     statement.kind === "typedDeclaration" ||
+    statement.kind === "next" ||
     statement.kind === "moduleDefinition" ||
     statement.kind === "example" ||
     statement.kind === "moduleInstance" ||
@@ -652,6 +655,7 @@ export const reconcileStatements = (
     const id = statement.kind === "extract" ||
       statement.kind === "transformation" ||
       statement.kind === "typedDeclaration" ||
+      statement.kind === "next" ||
       statement.kind === "moduleDefinition" ||
       statement.kind === "example" ||
       statement.kind === "moduleInstance" ||

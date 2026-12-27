@@ -300,6 +300,38 @@ export const replaceCanvasSelection = (
   return true;
 };
 
+/** Commit an ordered current selection atomically. A retired generated
+ * proof rejects the entire mutation before selection/history changes. */
+export const replaceCanvasSelectionMembers = (
+  members: readonly CanvasSelectionMember[],
+  activeElements: readonly CadElement[],
+  recordHistory: boolean,
+  options: CanvasSelectionMutationOptions = {}
+): boolean => {
+  const state = useCadUiStore.getState();
+  const ordinary = state.canvasSelectionEligibleElementIds;
+  const current = state.generatedCanvasSelectionEligibility;
+  const ids = new Set<string>();
+  for (const member of members) {
+    const id = canvasSelectionMemberId(member);
+    if (ids.has(id)) return false;
+    ids.add(id);
+    if (member.kind === "generated") {
+      const proof = current?.get(id);
+      if (!proof?.visibilityToken || proof.visibilityToken!==member.visibilityToken || proof.frame!==member.frame) return false;
+    } else if (!ordinary?.has(id)) return false;
+  }
+  const first = members[0];
+  if (!first) return false;
+  const primary = canvasSelectionMemberId(first);
+  mutateCanvasSelection(recordHistory, () => state.applySelection([...activeElements], {
+    selectedElementId:null,selectedElementIds:[],selectionAnchorElementId:null,
+    canvasMembers:[...members],canvasPrimaryId:primary,canvasAnchorId:primary
+  }));
+  if (!options.preservePickMode) clearTransientSelectionUi();
+  return true;
+};
+
 export type SelectInstanceResolutionInput = {
   selectedElementId: ElementId | null | undefined;
   elements: readonly CadElement[];

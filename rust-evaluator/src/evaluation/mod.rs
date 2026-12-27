@@ -47,6 +47,7 @@ mod for_group_generic_runtime_tests;
 #[cfg(test)]
 mod for_group_tests;
 mod generated_legacy_range_inspection;
+mod generated_occurrence_input_inspection;
 mod generated_ordinal_rows;
 mod generated_read_availability;
 mod geometry_collection_authority;
@@ -3840,6 +3841,21 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         &geometry_collection_nodes,
         binding_versions.as_ref(),
     );
+    let generated_occurrence_input_inspection = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| input.evaluation_limit_index.is_none())
+        .and_then(|packet| {
+            generated_occurrence_input_inspection::GeneratedOccurrenceInputInspection::parse(
+                packet,
+                &geometry_input_targets,
+                &input.elements,
+                binding_versions.as_ref(),
+                numeric_bindings.as_deref(),
+                input.module_materialization.as_ref(),
+                input.geometry_value_program.as_ref(),
+            )
+        });
     let drawable_inspection_selector = input
         .inspection_selector
         .as_ref()
@@ -4282,6 +4298,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         computed_geometry_order: Vec::new(),
         pre_mutation_geometry: HashMap::new(),
         consumed_geometry_inputs: HashMap::new(),
+        generated_occurrence_input_inspection,
         geometry_mutation_executions: Vec::new(),
         condition_evaluation_traces: Vec::new(),
         instance_base_geometry: HashMap::new(),
@@ -5538,6 +5555,11 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         for owner in demand.expanded_frame_demand_owners() {
                             if completed_element_ids.remove(owner) {
                                 state.generated_read_availability.retire_group(owner);
+                                if let Some(request) =
+                                    state.generated_occurrence_input_inspection.as_ref()
+                                {
+                                    request.retire_loop_attempt(owner, &state.computed_geometry);
+                                }
                                 if let Some(journal) = state.schedule_journal.as_mut() {
                                     journal.retire_demand_attempt(owner);
                                 }
@@ -6956,6 +6978,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         .as_ref()
                         .is_some_and(|demand| demand.has_frame_receipts())
                 {
+                    if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+                        request.retire_loop_attempt(&id, &state.computed_geometry);
+                    }
                     if let Some(journal) = state.schedule_journal.as_mut() {
                         journal.retire_demand_attempt(&id);
                     }
@@ -7041,6 +7066,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .as_ref()
                     .is_some_and(|demand| demand.has_frame_receipts())
             {
+                if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+                    request.retire_loop_attempt(&id, &state.computed_geometry);
+                }
                 if let Some(journal) = state.schedule_journal.as_mut() {
                     journal.retire_demand_attempt(&id);
                 }
@@ -8226,6 +8254,25 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         &state.computed_geometry_values,
     );
 
+    let generated_occurrence_input_inspection_result = state
+        .generated_occurrence_input_inspection
+        .as_ref()
+        .map(|request| {
+            let resolver = scalar_mutation_resolver
+                .as_ref()
+                .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                .or_else(|| {
+                    scalar_binding_resolver
+                        .as_ref()
+                        .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                })
+                .unwrap_or(&empty_geometry_value_resolver);
+            request.result(
+                &state,
+                computed_scalar_binding_versions.as_deref(),
+                resolver,
+            )
+        });
     let generated_legacy_range_inspection_result = state
         .local_loop_inspection
         .as_ref()
@@ -8408,6 +8455,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         computed_scalar_binding_versions,
         inspection_result,
         generated_legacy_range_inspection_result,
+        generated_occurrence_input_inspection_result,
         module_loop_inspection_batch_result,
         local_loop_inspection_result,
     }

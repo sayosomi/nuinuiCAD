@@ -1,3 +1,4 @@
+import {parseGeneratedOccurrenceInputInspectionResult} from "./generatedOccurrenceInputInspection";
 import type { LabelPresentation } from "./labelFontPresentation";
 import { parseGeneratedLegacyRangeResult, type GeneratedLegacyRangeResult } from "./generatedLegacyRangeInspection";
 import type { ModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionBatch";
@@ -392,6 +393,8 @@ export type EvaluationPayload = {
   inspectionResult?: ScalarInspectionResult;
   localLoopInspectionResult?: LocalLoopInspectionResult;
   generatedLegacyRangeInspectionResult?: GeneratedLegacyRangeResult;
+  /** Selective native receipt, decoded only by the caller of that inspection. */
+  generatedOccurrenceInputInspectionResult?: unknown;
   moduleLoopInspectionBatchResult?: ModuleLoopInspectionBatchResult;
   computedScalarBindings?: ScalarBindingEvaluationPayload[];
   computedScalarBindingVersions?: ScalarBindingVersionEvaluationPayload[];
@@ -456,6 +459,7 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
     ...(result.inspectionResult ? { inspectionResult: result.inspectionResult } : {}),
     ...(result.localLoopInspectionResult ? { localLoopInspectionResult: result.localLoopInspectionResult } : {}),
     ...(result.generatedLegacyRangeInspectionResult ? { generatedLegacyRangeInspectionResult: result.generatedLegacyRangeInspectionResult } : {}),
+    ...(result.generatedOccurrenceInputInspectionResult ? { generatedOccurrenceInputInspectionResult: result.generatedOccurrenceInputInspectionResult } : {}),
     ...(result.moduleLoopInspectionBatchResult ? { moduleLoopInspectionBatchResult: result.moduleLoopInspectionBatchResult } : {}),
     computedScalarBindings: result.computedScalarBindings
       ? Array.from(result.computedScalarBindings, ([bindingId, evaluation]) => ({ bindingId, evaluation }))
@@ -642,6 +646,9 @@ export const evaluationPayloadToResult = (
   ...localLoopInspectionFieldFor(payload.localLoopInspectionResult),
   ...(payload.generatedLegacyRangeInspectionResult === undefined ? {}
     : generatedLegacyRangeFieldFor(payload.generatedLegacyRangeInspectionResult)),
+  ...(payload.generatedOccurrenceInputInspectionResult===undefined?{}:{
+    generatedOccurrenceInputInspectionResult:parseGeneratedOccurrenceInputInspectionResult(payload.generatedOccurrenceInputInspectionResult)
+  }),
   ...moduleLoopInspectionBatchFieldFor(payload.moduleLoopInspectionBatchResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
   ...(payload.consumedGeometryInputs===undefined?{}:{consumedGeometryInputs:parseConsumedGeometryInputs(payload.consumedGeometryInputs)}),

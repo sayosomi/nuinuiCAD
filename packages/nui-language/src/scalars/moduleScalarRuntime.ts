@@ -42,7 +42,7 @@ import {
 } from "../dsl/moduleGeometryInterfaces";
 import { moduleOwnerIdFor, type ModuleMaterialization } from "../dsl/moduleMaterialization";
 import type { ModuleGeometryPropertyRuntimeTarget, ModuleGeometryRuntimeCompilation, ModuleParameterOccurrenceRequest, OptionalGeometryIterationSource } from "../dsl/moduleGeometryRuntime";
-import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget } from "../dsl/moduleGeometryRuntimeLowering";
+import { geometryInputTargetForAlias, geometryValueOccurrenceForRecordField, moduleCarryBindingIdFor, type GeometryAlias, type RuntimeGeometryCollectionNode, type RuntimeGeometryInputTarget, type GeneratedOccurrenceAuthoredInputSite } from "../dsl/moduleGeometryRuntimeLowering";
 import type {
   GeometryValueProgram,
   GeometryValueProgramEntry,
@@ -239,6 +239,10 @@ export type ModuleScalarRuntimeCompilation = {
   geometryValueProgram: GeometryValueProgram;
   geometryCarryNextPrograms: ReadonlyMap<string, GeometryValueProgramNode>;
   geometryInputTargetsByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
+  geometryInputAuthoredOccurrenceSitesByRuntimeElementId: ReadonlyMap<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>;
+  /** Selected-only public export lowering. No unused public operand is
+   * lowered or evaluated during ordinary compilation. */
+  lowerSelectedGeneratedExportInput: (source:RuntimeGeometryInputTarget,statementIndex:number)=>{target:Extract<GeometryInputTarget,{kind:"forGroupOccurrence"}>;sourceOrder:number}|null;
   parameterOccurrenceRequests: readonly ModuleParameterOccurrenceRequest[];
   geometryCollectionNodesByValueId: ReadonlyMap<string, GeometryInputCollectionNode>;
   immutableForGroups: ReadonlyMap<string, ImmutableForGroupPlan>;
@@ -1019,7 +1023,7 @@ const declarationVersionIdFor = (kind: "parameter" | "local", context: InstanceC
 const moduleScopeIdFor = (path: readonly string[], sourceScopeId: string) =>
   `module-instance-scope:${encodeIdentityTuple([...path, sourceScopeId])}`;
 
-const moduleIterationIdFor = (path: readonly string[], sourceOwnerId: string) =>
+export const moduleIterationIdFor = (path: readonly string[], sourceOwnerId: string) =>
   `module-iteration:${encodeIdentityTuple([...path, sourceOwnerId])}`;
 
 type AuthoredGeometryBinder = {
@@ -3734,6 +3738,11 @@ export const compileModuleScalarRuntime = ({
     const index = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
     const ids = new Set<string>([context.bodyScopeId]);
     for (const body of context.definition.bodyStatements) {
+      // A next statement owns an authored source identity, not a separate
+      // ordinary execution scope. Its operation is already represented by
+      // the immutable carry phase. Let the actual bindings/drawables (or
+      // the carry-only execution owner) establish the scope's runtime clock.
+      if (body.statementKind === "next") continue;
       ids.add(index?.scopeOfStatement.get(body.statementIndex) ?? context.bodyScopeId);
     }
     for (const id of bindingSourceScopeIdsByContext.get(context.key) ?? []) {
@@ -9820,6 +9829,7 @@ export const compileModuleScalarRuntime = ({
   // A drawable input can lower a mapped geometry construction immediately.
   // Initialize every construction lowering helper before visiting inputs.
   const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
+  const geometryInputAuthoredOccurrenceSitesByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeneratedOccurrenceAuthoredInputSite>>();
   const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
     const target = lowerGeometryInputTarget(request.target);
     return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
@@ -9827,19 +9837,36 @@ export const compileModuleScalarRuntime = ({
   const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
   for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
     const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
+    const authoredOccurrenceSites = new Map<string, GeneratedOccurrenceAuthoredInputSite>();
     for (const [parameterKey, source] of sources) {
       if (isTargetList(source)) {
         const lowered = source.flatMap((item) => {
           const target = lowerGeometryInputTarget(item);
           return target ? [target] : [];
         });
-        if (lowered.length === source.length) targets.set(parameterKey, lowered);
+        if (lowered.length === source.length) {
+          targets.set(parameterKey, lowered);
+          for(const [index,item] of source.entries()){
+            if(item.kind==="forGroupOccurrenceSource"&&item.authoredSite&&lowered[index]?.kind==="forGroupOccurrence"){
+              authoredOccurrenceSites.set(JSON.stringify([parameterKey,index]),{...item.authoredSite,wireMember:{parameterKey,index},loweredTarget:lowered[index],loweredParameterTargets:lowered});
+            }
+          }
+        }
       } else {
         const lowered = lowerGeometryInputTarget(source);
-        if (lowered) targets.set(parameterKey, lowered);
+        if (lowered) {
+          targets.set(parameterKey, lowered);
+          // A successful singleton lowering preserves the exact target slot;
+          // a list requires a separate complete member map, never a guess at
+          // its ordinal after filtering or expansion.
+          if (source.kind === "forGroupOccurrenceSource" && source.authoredSite && lowered.kind === "forGroupOccurrence") {
+            authoredOccurrenceSites.set(parameterKey, {...source.authoredSite,loweredTarget:lowered});
+          }
+        }
       }
     }
     if (targets.size > 0) geometryInputTargetsByRuntimeElementId.set(elementId, targets);
+    if (authoredOccurrenceSites.size > 0) geometryInputAuthoredOccurrenceSitesByRuntimeElementId.set(elementId, authoredOccurrenceSites);
   }
   for (const [elementId, targets] of moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId ?? []) {
     if (geometryInputTargetsByRuntimeElementId.has(elementId)) continue;
@@ -11034,6 +11061,14 @@ export const compileModuleScalarRuntime = ({
     }),
     geometryCarryNextPrograms,
     geometryInputTargetsByRuntimeElementId,
+    geometryInputAuthoredOccurrenceSitesByRuntimeElementId,
+    lowerSelectedGeneratedExportInput: (source,statementIndex)=>{
+      if(source.kind!=="forGroupOccurrenceSource"||!source.index||!source.currentPath?.length)return null;
+      const lowered=lowerGeometryInputTarget(source);
+      const sourceOrder=runtimeEventPositionForValue(source.currentPath,statementIndex);
+      return lowered?.kind==="forGroupOccurrence"&&lowered.index&&Number.isFinite(sourceOrder)&&sourceOrder>lowered.targetSourceOrder
+        ?{target:lowered,sourceOrder}:null;
+    },
     parameterOccurrenceRequests,
     geometryCollectionNodesByValueId,
     immutableForGroups
