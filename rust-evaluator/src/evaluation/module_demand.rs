@@ -92,6 +92,32 @@ pub(super) fn validate_scope(
     if known != classified {
         return Err("incomplete calculation-only runtime binding partition".into());
     }
+    // Geometry snapshots omit control containers. Recover the complete
+    // Module ownership roster from actual materialized parent links so an
+    // ordinary Module loop is never mistaken for a document-root phase.
+    let mut children: HashMap<ElementId, Vec<ElementId>> = HashMap::new();
+    for element in elements {
+        if let (Some(parent), Some(id)) =
+            (super::types::parent_group_id(element), element_id(element))
+        {
+            children.entry(parent).or_default().push(id);
+        }
+    }
+    let mut materialized_descendants = snapshots
+        .iter()
+        .flat_map(|snapshot| snapshot.descendant_ids.iter().cloned())
+        .collect::<HashSet<_>>();
+    let mut frontier = module_ids.iter().cloned().collect::<Vec<_>>();
+    let mut visited = HashSet::new();
+    while let Some(parent) = frontier.pop() {
+        if !visited.insert(parent.clone()) {
+            continue;
+        }
+        for child in children.get(&parent).into_iter().flatten() {
+            materialized_descendants.insert(child.clone());
+            frontier.push(child.clone());
+        }
+    }
     let mut expected = HashMap::new();
     let mut optional = HashMap::new();
     let mut collection_values = HashMap::new();
@@ -106,6 +132,16 @@ pub(super) fn validate_scope(
                 {
                     if scope.binding_owners.contains_key(binding) {
                         expected.insert(binding.clone(), element.clone());
+                    }
+                }
+                // An ordinary authored loop has its own exact plan, never an
+                // invented sparse-instance identity. Module-owned loops remain
+                // subject to the existing sparse binding partition.
+                if !materialized_descendants.contains(element) {
+                    for carry in &plan.carries {
+                        if scope.ordinary_binding_ids.contains(&carry.binding_id) {
+                            expected.insert(carry.binding_id.clone(), element.clone());
+                        }
                     }
                 }
                 for carry in &plan.collection_carries {
@@ -141,7 +177,8 @@ pub(super) fn validate_scope(
             return Err("unproved collection carry phase value identity".into());
         }
         if expected.get(&phase.binding_id) == Some(&phase.owner_element_id) {
-            if phase.access_endpoint_id != format!("binding:{}", phase.binding_id)
+            if phase.instance_id.is_none() != scope.ordinary_binding_ids.contains(&phase.binding_id)
+                || phase.access_endpoint_id != format!("binding:{}", phase.binding_id)
                 || supplied
                     .insert(phase.binding_id.clone(), phase.owner_element_id.clone())
                     .is_some()
@@ -216,6 +253,7 @@ pub(super) struct ModuleDemandExecution {
     pending_frame_indices: HashMap<ElementId, HashMap<usize, Vec<Arc<ModuleDemandIndex>>>>,
     frame_controller_ids: HashSet<String>,
     carry_bindings_by_owner: HashMap<ElementId, Vec<String>>,
+    ordinary_carry_demand_owners: HashSet<ElementId>,
     carry_scopes: HashMap<ElementId, CarryExecutionScope>,
     binding_frame_owner: HashMap<String, ElementId>,
     carry_scope_receipts: RefCell<Vec<(ElementId, CarryExecutionScope)>>,
@@ -233,6 +271,7 @@ pub(super) struct ModuleDemandExecution {
 
 impl ModuleDemandExecution {
     pub(super) fn new(
+        graph: &ConditionalDependencyGraph,
         scope: &ModuleDemandScope,
         snapshots: &[ModuleMaterializationSnapshotInput],
         elements: &[serde_json::Value],
@@ -295,6 +334,20 @@ impl ModuleDemandExecution {
                 ordinary_value_roots.push(id);
             }
         }
+        let ordinary_carry_demand_owners = scope
+            .carry_phases
+            .iter()
+            .filter(|phase| {
+                phase.instance_id.is_none()
+                    && graph.carry_phase_has_direct_sparse_read(
+                        phase,
+                        &sparse_elements,
+                        &sparse_bindings,
+                        &sparse_values,
+                    )
+            })
+            .map(|phase| phase.owner_element_id.clone())
+            .collect::<HashSet<_>>();
         let mut carry_bindings_by_owner: HashMap<ElementId, Vec<String>> = HashMap::new();
         for phase in &scope.carry_phases {
             carry_bindings_by_owner
@@ -448,6 +501,7 @@ impl ModuleDemandExecution {
             pending_frame_indices: HashMap::new(),
             frame_controller_ids: HashSet::new(),
             carry_bindings_by_owner,
+            ordinary_carry_demand_owners,
             carry_scopes: HashMap::new(),
             binding_frame_owner,
             carry_scope_receipts: RefCell::new(Vec::new()),
@@ -608,33 +662,6 @@ impl ModuleDemandExecution {
                 return Err(error);
             }
         };
-        let mut requested = graph.module_completion_wait_instances(&projection);
-        let required_binding_ids = self
-            .sparse_bindings
-            .iter()
-            .filter(|id| projection.endpoint_ids.contains(&format!("binding:{id}")))
-            .collect::<HashSet<_>>();
-        for (id, path) in &self.instance_paths {
-            let geometry = self.snapshot_members.get(id).is_some_and(|members| {
-                members.iter().any(|member| {
-                    projection
-                        .endpoint_ids
-                        .contains(&format!("element:{member}"))
-                })
-            });
-            let value = self.value_owner_paths.iter().any(|(value, owner_path)| {
-                owner_path.starts_with(path) && projection.endpoint_ids.contains(value)
-            });
-            let binding = required_binding_ids.iter().any(|binding| {
-                self.binding_owners
-                    .get(*binding)
-                    .and_then(|owner| self.instance_paths.get(owner))
-                    .is_some_and(|owner_path| owner_path.starts_with(path))
-            });
-            if geometry || value || binding {
-                requested.insert(id.clone());
-            }
-        }
         // Exact selected template closures belong to their iteration frame,
         // not to every occurrence of the authored template. The same graph
         // traversal composes prerequisites for every independently selected
@@ -819,9 +846,18 @@ impl ModuleDemandExecution {
                 } else {
                     final_carry_accesses.clone()
                 };
+                let ordinary = bindings
+                    .iter()
+                    .filter(|id| {
+                        self.carry_phases_by_access
+                            .get(*id)
+                            .is_some_and(|phase| phase.instance_id.is_none())
+                    })
+                    .cloned()
+                    .collect::<HashSet<_>>();
                 let mut needed = bindings
                     .iter()
-                    .filter(|id| final_accesses.contains(*id))
+                    .filter(|id| final_accesses.contains(*id) || ordinary.contains(*id))
                     .cloned()
                     .collect::<HashSet<_>>();
                 let incoming = incoming_carry_accesses.get(owner).cloned();
@@ -992,6 +1028,7 @@ impl ModuleDemandExecution {
                         .filter(|id| frame.endpoint_ids.contains(*id))
                         .cloned()
                         .chain(body_reads)
+                        .chain(ordinary.iter().cloned())
                         .collect();
                     self.frame_demands
                         .entry(owner.clone())
@@ -1153,6 +1190,35 @@ impl ModuleDemandExecution {
             }
         }
         projection.endpoint_ids.extend(frame_endpoint_ids);
+        // Frame-selected prerequisites can request a new provider. Publish
+        // completion against the final union, just as the reference scheduler.
+        let mut requested = graph.module_completion_wait_instances(&projection);
+        let required_binding_ids = self
+            .sparse_bindings
+            .iter()
+            .filter(|id| projection.endpoint_ids.contains(&format!("binding:{id}")))
+            .collect::<HashSet<_>>();
+        for (id, path) in &self.instance_paths {
+            let geometry = self.snapshot_members.get(id).is_some_and(|members| {
+                members.iter().any(|member| {
+                    projection
+                        .endpoint_ids
+                        .contains(&format!("element:{member}"))
+                })
+            });
+            let value = self.value_owner_paths.iter().any(|(value, owner_path)| {
+                owner_path.starts_with(path) && projection.endpoint_ids.contains(value)
+            });
+            let binding = required_binding_ids.iter().any(|binding| {
+                self.binding_owners
+                    .get(*binding)
+                    .and_then(|owner| self.instance_paths.get(owner))
+                    .is_some_and(|owner_path| owner_path.starts_with(path))
+            });
+            if geometry || value || binding {
+                requested.insert(id.clone());
+            }
+        }
         self.expanded_frame_demand_owners
             .extend(self.changed_frame_owners.drain());
         self.expanded_frame_demand_owners.sort_unstable();
@@ -1381,8 +1447,11 @@ impl ModuleDemandExecution {
             .cloned()
             .unwrap_or_default()
     }
+    fn has_ordinary_carry_phases(&self, owner: &str) -> bool {
+        self.ordinary_carry_demand_owners.contains(owner)
+    }
     pub(super) fn register_carry_frames(&mut self, owner: &str, count: usize) -> bool {
-        if !self.sparse_elements.contains(owner)
+        if (!self.sparse_elements.contains(owner) && !self.has_ordinary_carry_phases(owner))
             || self
                 .carry_scopes
                 .get(owner)
@@ -1478,7 +1547,7 @@ impl ModuleDemandExecution {
     ) -> bool {
         // A carry-free query is projected at actual frame entry. Stopping to
         // register a carry scope here would replay its enclosing inspection.
-        if !self.sparse_elements.contains(template)
+        if (!self.sparse_elements.contains(template) && !self.has_ordinary_carry_phases(template))
             || self.generated_query_frames.contains_key(template)
             || self
                 .carry_scopes

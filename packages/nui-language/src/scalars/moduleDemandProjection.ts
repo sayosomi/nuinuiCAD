@@ -63,7 +63,7 @@ export const moduleDemandWireFor = (
 ): ModuleDemandWire | null => {
   const sparse=moduleDemandScope(snapshots,calculationOnlyIds);
   if(!sparse)return null;
-  return {sparseInstanceIds:[...sparse],carryPhases:(graph.moduleCarryPhases??[]).filter(phase=>sparse.has(phase.instanceId)),
+  return {sparseInstanceIds:[...sparse],carryPhases:(graph.moduleCarryPhases??[]).filter(phase=>phase.instanceId===null||sparse.has(phase.instanceId)),
     bindingOwners:[...(graph.moduleBindingOwnerById??[])].flatMap(([bindingId,instanceId])=>
       sparse.has(instanceId)?[{bindingId,instanceId}]:[])};
 };
@@ -236,7 +236,7 @@ export const projectModuleDemand = (
       const ordinal=selector&&selectedOrdinal(selector);
       if(ordinal===undefined)return "reject";
       const phase=dispatchPhaseByKey.get(encodeIdentityTuple([dispatch.bindingId,dispatch.accessKind,String(ordinal)]));
-      if(!phase||!sparse.has(phase.instanceId))return "reject";
+      if(!phase||phase.instanceId===null||!sparse.has(phase.instanceId))return "reject";
       if(!demandedSeeds.has(phase.accessEndpointId)){demandedSeeds.add(phase.accessEndpointId);dispatchChanged=true;}
     }
     {

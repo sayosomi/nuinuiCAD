@@ -3393,7 +3393,7 @@ export const evaluateElements = (
       // external prerequisites join the same document demand before entering
       // the existing generated-body scheduler.
       const carryRuntimeOwner=element.id;
-      if(moduleDemand&&moduleDemand.isSparseTemplate(sourceForGroup.id)&&ancestorOccurrencePath.length){
+      if(moduleDemand&&(moduleDemand.isSparseTemplate(sourceForGroup.id)||moduleDemand.hasOrdinaryCarryPhases(sourceForGroup.id))&&ancestorOccurrencePath.length){
         const parent=ancestorOccurrencePath.at(-1)!;
         const parentOwner=ancestorElementIdMap.get(parent.templateForGroupId)??parent.templateForGroupId;
         if(moduleDemand.registerCarryFrames(carryRuntimeOwner,iterationValues.length,sourceForGroup.id,{owner:parentOwner,ordinal:parent.iterationIndex})){
@@ -3401,7 +3401,7 @@ export const evaluateElements = (
         }
       }
       if(moduleDemand){
-        let registered=moduleDemand.isSparseTemplate(sourceForGroup.id)&&!ancestorOccurrencePath.length&&moduleDemand.registerCarryFrames(carryRuntimeOwner,iterationValues.length,sourceForGroup.id);
+        let registered=(moduleDemand.isSparseTemplate(sourceForGroup.id)||moduleDemand.hasOrdinaryCarryPhases(sourceForGroup.id))&&!ancestorOccurrencePath.length&&moduleDemand.registerCarryFrames(carryRuntimeOwner,iterationValues.length,sourceForGroup.id);
         if(registered)refreshModuleDemand();
         let changed=true;
         while(changed){

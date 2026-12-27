@@ -4660,9 +4660,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     let mut controller_evaluations = HashMap::<String, ScalarEvaluation>::new();
     let mut module_demand_execution = conditional_dependency_graph
         .as_ref()
-        .and_then(|graph| graph.module_demand())
-        .map(|scope| {
+        .and_then(|graph| graph.module_demand().map(|scope| (graph, scope)))
+        .map(|(graph, scope)| {
             module_demand::ModuleDemandExecution::new(
+                graph,
                 scope,
                 &instance_snapshots,
                 &state.elements,
