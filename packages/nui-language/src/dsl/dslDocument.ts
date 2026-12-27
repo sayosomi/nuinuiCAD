@@ -5035,13 +5035,17 @@ const compileDslDocumentCore = (
         return (id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined)
           ?? moduleSemanticCompilation.rootNonDeclarationScalarExpressionsByStatementIndex?.get(statementIndex);
       };
+      const rootScalarSitesForStatementIndex=(statementIndex:number)=>[
+        ...[rootScalarSiteForStatementIndex(statementIndex)].filter((site):site is NonNullable<typeof site>=>!!site),
+        ...moduleSemanticCompilation.rootCarryInitializerScalarExpressionsByStatementIndex?.get(statementIndex)??[]
+      ];
       const authoredScalarReferences = (statementIndex: number) => {
         if (!options.stagedRootScalarReferenceRoles) return [];
         const id = stableStatementIdByIndex.get(statementIndex);
-        const site = rootScalarSiteForStatementIndex(statementIndex);
+        const sites = rootScalarSitesForStatementIndex(statementIndex);
         const drawableReferences = id ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id)
           ?.flatMap(entry => entry.expression.references) : undefined;
-        return [...site?.expression.references ?? [], ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? [],
+        return [...sites.flatMap(site=>site.expression.references), ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? [],
           ...(id ? [...authoredRecordArgumentReferences(statementIndex, id), ...authoredRecordDefaultReferences(statementIndex)] : [])]
           .filter(ref => (ref.authoredMember || ref.optionalGeometryMatch) && (ref.resolution === "resolved" || ref.blockedAuthoredMember));
       };
@@ -5188,17 +5192,25 @@ const compileDslDocumentCore = (
         node: Extract<import("../scalars/expressionAst").ScalarExpressionAst, { kind: "geometryProperty" }>;
       }) => {
         const statementId = stableStatementIdByIndex.get(statementIndex);
-        const scalarSite = rootScalarSiteForStatementIndex(statementIndex);
         const sites = [
-          ...(scalarSite ? [scalarSite] : []),
+          ...rootScalarSitesForStatementIndex(statementIndex),
           ...(statementId ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(statementId) ?? [] : [])
         ];
         const candidates = sites.flatMap((site) => site.expression.geometryProperties
           .filter((candidate) => candidate.geometryName === node.elementName && candidate.property === node.property)
           .map((candidate) => ({ site, property: candidate })));
-        const matched = candidates.find(({ site, property }) =>
-          property.span.start === node.span.start || property.span.start - site.span.start === node.span.start
-        ) ?? (candidates.length === 1 ? candidates[0] : undefined);
+        // Carry initializer AST spans are statement-relative. Their exact
+        // clause must win over unrelated drawing or sibling carry sites;
+        // never guess a carry from a same-spelled receiver.
+        const carrySites=new Set(moduleSemanticCompilation.rootCarryInitializerScalarExpressionsByStatementIndex?.get(statementIndex)??[]);
+        const isCarryNode=[...carrySites].some(site=>site.span.start<=node.span.start&&site.span.end>=node.span.end);
+        const carryMatches=candidates.filter(({site,property})=>carrySites.has(site)&&
+          property.span.start===node.span.start&&property.span.end===node.span.end);
+        const ordinary=candidates.filter(({site})=>!carrySites.has(site));
+        const matched = isCarryNode ? carryMatches.length===1?carryMatches[0]:undefined :
+          ordinary.find(({ site, property }) =>
+            property.span.start === node.span.start || property.span.start - site.span.start === node.span.start
+          ) ?? (ordinary.length === 1 ? ordinary[0] : undefined);
         const property = matched?.property;
         const target = property?.target;
         if (!property?.type || !target) return null;
@@ -5441,20 +5453,20 @@ const compileDslDocumentCore = (
           return reference?.target?.kind === "deferredModuleScalarExport" ? reference.target.exportName : undefined;
         } : undefined,
         authoredStaticNames: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
-          return rootScalarSiteForStatementIndex(statementIndex)?.expression.staticNames;
+          return rootScalarSitesForStatementIndex(statementIndex).flatMap(site=>site.expression.staticNames??[]);
         } : undefined,
         authoredPublicCollections: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
-          const site = rootScalarSiteForStatementIndex(statementIndex);
-          return new Map(site?.expression.references.flatMap(ref => ref.target?.kind === "deferredModuleCollectionExport" &&
+          const sites = rootScalarSitesForStatementIndex(statementIndex);
+          return new Map(sites.flatMap(site=>site.expression.references).flatMap(ref => ref.target?.kind === "deferredModuleCollectionExport" &&
             ref.resolution === "resolved" && ref.authoredCollectionIndexSpan
             ? [[ref.authoredCollectionIndexSpan.start, ref.authoredCollectionIndexSpan.end] as const] : []) ?? []);
         } : undefined,
         authoredOrdinaryMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
-          const site = rootScalarSiteForStatementIndex(statementIndex);
+          const sites = rootScalarSitesForStatementIndex(statementIndex);
           const value = id ? moduleSemanticCompilation.rootRecordValuesByStatementId.get(id) : undefined;
           const reads = [
-            ...site?.expression.geometryProperties ?? [],
+            ...sites.flatMap(site=>site.expression.geometryProperties),
             ...value?.fieldExpressions.flatMap(field => field.expression?.geometryProperties ?? []) ?? []
           ];
           return new Map(reads.filter(read => read.authoredOrdinaryMember || read.authoredRecordGeometry ||
@@ -5796,13 +5808,12 @@ const compileDslDocumentCore = (
         },
         additionalGeometryResolver: (input) => {
           const { statementIndex, node, expectedGeometryType } = input;
-          const statementId = stableStatementIdByIndex.get(statementIndex);
-          const site = statementId
-            ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(statementId)
-            : undefined;
-          const occurrence = site?.expression.geometryBuiltinArguments.find((candidate) =>
-            candidate.span.start === node.span.start && candidate.expectedGeometryType === expectedGeometryType
-          );
+          const carrySites=new Set(moduleSemanticCompilation.rootCarryInitializerScalarExpressionsByStatementIndex?.get(statementIndex)??[]);
+          const isCarryNode=[...carrySites].some(site=>site.span.start<=node.span.start&&site.span.end>=node.span.end);
+          const candidates=rootScalarSitesForStatementIndex(statementIndex).flatMap(site=>site.expression.geometryBuiltinArguments
+            .filter(candidate=>candidate.span.start===node.span.start&&candidate.expectedGeometryType===expectedGeometryType&&
+              (isCarryNode?carrySites.has(site)&&candidate.span.end===node.span.end:!carrySites.has(site))));
+          const occurrence=candidates.length===1?candidates[0]:undefined;
           const target = occurrence?.reference.target;
           if (!occurrence || !target || (occurrence.reference.resolution !== "resolved" && occurrence.reference.resolution !== "deferred")) {
             return node.kind === "geometryProperty" && node.occurrenceIndex
@@ -6749,6 +6760,14 @@ const compileDslDocumentCore = (
       iterationBindingId: `binding:iteration:${ownerStatementId}`
     } as const;
   };
+  // A source-only value is available between executable events. The integer
+  // event/control map intentionally collapses those sites into the next
+  // boundary; using it for read prerequisites makes a prior Record value
+  // appear simultaneous with its consuming next. Keep the existing value
+  // owner projection for read targets and the integer clock for commit.
+  const carryReadSourceOrder = (useStatementIndex:number) =>
+    moduleScalarCompilation ? (sourceOrder:number) => moduleScalarCompilation.rootValueExecutionPositionForStatementIndex(sourceOrder,useStatementIndex) :
+    sourceOrderByStatementIndex ? (sourceOrder:number) => sourceOrderByStatementIndex.get(sourceOrder) ?? sourceOrder : undefined;
   if (bindingVersionsBase && immutableCarryCompilation && scalarAnalysis && stableStatementIdByIndex) {
     for (const input of immutableCarryCompilation.carries) {
       if (!input.nextBindingId) continue;
@@ -6763,23 +6782,20 @@ const compileDslDocumentCore = (
       };
       const existing = plan.carries.find((carry) => carry.bindingId === input.bindingId);
       if (existing) continue;
+      const seedReadOrder=carryReadSourceOrder(input.ownerStatementIndex),nextReadOrder=carryReadSourceOrder(input.nextSourceOrder);
       immutableForGroups.set(ownerStatementId, {
         ...plan,
         carries: [...plan.carries, {
           bindingId: input.bindingId,
-          initializer: rootScalarExecutionOrder
-            ? remapTypedExpressionSourceOrders(initializer, (sourceOrder) =>
-                rootScalarExecutionOrder.sourceOrderByStatementIndex.get(sourceOrder) ?? sourceOrder
-              )
+          initializer: seedReadOrder
+            ? remapTypedExpressionSourceOrders(initializer, seedReadOrder)
             : initializer,
           ...(input.nextBindingId ? { nextBindingId: input.nextBindingId } : {}),
           declaredType: input.declaredType,
-          nextExpression: rootScalarExecutionOrder
-            ? remapTypedExpressionSourceOrders(nextExpression, (sourceOrder) =>
-                rootScalarExecutionOrder.sourceOrderByStatementIndex.get(sourceOrder) ?? sourceOrder
-              )
+          nextExpression: nextReadOrder
+            ? remapTypedExpressionSourceOrders(nextExpression, nextReadOrder)
             : nextExpression,
-          nextSourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(input.nextSourceOrder) ?? input.nextSourceOrder
+          nextSourceOrder: sourceOrderByStatementIndex?.get(input.nextSourceOrder) ?? input.nextSourceOrder
         }]
       });
     }
@@ -7380,6 +7396,37 @@ const compileDslDocumentCore = (
       ...(owner.entrySourceOrder !== undefined ? { entrySourceOrder: owner.entrySourceOrder } : {}),
       ...(owner.iterationBindingId ? { iterationBindingId: owner.iterationBindingId } : {})
     });
+  }
+  // An ordered immutable carry executes within all of its enclosing
+  // lexical loop frames, including an otherwise ordinary outer range with
+  // no local const/carry of its own. Publish those canonical owner scopes,
+  // not just the innermost carry owner; otherwise its binder is absent from
+  // native validation and the seed cannot read the actual outer frame.
+  if(bindingVersionsBase&&bindingControlMetadata&&sourceLexicalNamespace&&stableStatementIdByIndex&&sourceOrderByStatementIndex){
+    for(const plan of [...immutableForGroups.values()]){
+      const control=plan.executionOwner&&bindingControlMetadata.get(plan.executionOwner.scopeId);
+      if(!control)continue;
+      const carryBindings=new Set(plan.carries.flatMap(carry=>[carry.bindingId,carry.nextBindingId].filter((id):id is string=>!!id)));
+      const readBindings=new Set(scalarAnalysis?.bindingAnalysis.initializerReferences.flatMap(reference=>
+        carryBindings.has(reference.fromBindingId)&&reference.resolution.kind==="resolved"?[reference.resolution.binding.id]:[])??[]);
+      const loops:Extract<import("../scalars/bindingVersions").BindingControlOwner,{kind:"forGroup"}>[] = control.ownerChain.filter((owner:import("../scalars/bindingVersions").BindingControlOwner)=>owner.kind==="forGroup");
+      const first=loops.findIndex(owner=>readBindings.has(owner.iterationBindingId??`binding:iteration:${owner.ownerStatementId}`));
+      // Leave the established generic outer dispatcher alone when the
+      // carry's own seed/next doesn't read an ancestor binder (#2556).
+      if(first<0)continue;
+      for(const owner of loops.slice(first)){
+        if(immutableForGroups.has(owner.ownerStatementId)||moduleForGroupExecutionOwnersByStatementId.has(owner.ownerStatementId))continue;
+        const scope=sourceLexicalNamespace.scopeIndex.scopes.get(owner.scopeId),opening=scope?.openingStatementIndex;
+        if(!scope||opening==null||stableStatementIdByIndex.get(opening)!==owner.ownerStatementId||
+          compiled.elementIdsByStatementIndex?.get(opening)!==owner.ownerStatementId||
+          compiled.elements.find(element=>element.id===owner.ownerStatementId)?.type!=="forGroup")continue;
+        const entry=sourceOrderByStatementIndex.get(opening),exit=sourceOrderByStatementIndex.get(scope.exitStatementIndex);
+        if(entry===undefined||exit===undefined||entry>exit||exit!==owner.exitSourceOrder)continue;
+        immutableForGroups.set(owner.ownerStatementId,{ownerStatementId:owner.ownerStatementId,
+          executionOwner:{scopeId:owner.scopeId,entrySourceOrder:entry,exitSourceOrder:exit,
+            iterationBindingId:owner.iterationBindingId??`binding:iteration:${owner.ownerStatementId}`},carries:[]});
+      }
+    }
   }
   // A plain authored range nested in an ordered literal-record loop enters
   // that loop's scheduler too. Give it the existing empty immutable plan,
