@@ -4,6 +4,7 @@ type PrintExportFileNameInput = {
   outputName: string;
   documentPath: string | null;
   extension: "pdf" | "svg";
+  calibrationProfileName?: string;
 };
 
 const sanitizeExportBaseName = (name: string, fallback: string) => {
@@ -36,9 +37,16 @@ const directoryName = (path: string | null) => {
 export const defaultOutputExportFileName = ({
   outputName,
   documentPath,
-  extension
-}: PrintExportFileNameInput) =>
-  `${documentBaseName(documentPath)}_${outputBaseName(outputName)}.${extension}`;
+  extension,
+  calibrationProfileName
+}: PrintExportFileNameInput) => {
+  const hasCalibration = extension === "pdf" && calibrationProfileName !== undefined;
+  const safeName = hasCalibration && Array.from(calibrationProfileName.trim()).some(character =>
+    character.charCodeAt(0) >= 32 && !/[<>:"/\\|?*]/.test(character))
+    ? sanitizeExportBaseName(calibrationProfileName, "プロファイル") : "プロファイル";
+  const suffix = hasCalibration ? `__補正-${safeName}` : "";
+  return `${documentBaseName(documentPath)}_${outputBaseName(outputName)}${suffix}.${extension}`;
+};
 
 export const defaultOutputExportPath = (input: PrintExportFileNameInput) => {
   const fileName = defaultOutputExportFileName(input);

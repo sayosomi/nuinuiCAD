@@ -1,3 +1,6 @@
+import { choosePrintCalibration } from "./printCalibrationPicker";
+import type { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
+import type { PrintCalibrationFactors } from "../../src/output/printCalibration";
 import { basename } from "node:path";
 import * as vscode from "vscode";
 import {
@@ -137,9 +140,11 @@ export type OutputPreviewFeatureHost = {
     input: Extract<VscodeToExtensionMessage, { type: "rustEvaluationRequest" }> ["input"]
   ) => Promise<EvaluationPayload>;
   exportValidity: OutputPreviewExportValidity;
+  printCalibrationProfiles: ReturnType<typeof createPrintCalibrationProfiles>;
   exportOutput: (request: {
     path: string;
-    payload: VscodeOutputPreviewExportRequest["payload"];
+    payload: VscodeOutputPreviewExportRequest["payload"] | {kind:"printCalibrationSheet"};
+    pdfCalibration?: PrintCalibrationFactors;
   }) => Promise<void>;
   activeNuiTextEditorForCommand: () => vscode.TextEditor | undefined;
   outputPreviewRevealSourceTargetForEditor: (
@@ -757,11 +762,6 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     session.lastConsumedExportRequest = { incarnationId: message.incarnationId, requestId: message.requestId };
     session.inFlightExportRequestId = message.requestId;
     refreshExportContext();
-    const defaultPath = defaultOutputExportPath({
-      outputName: message.outputName,
-      documentPath: session.document.fileName,
-      extension: message.format
-    });
     try {
       if ((message.graphAuthority && !await revalidateActionAuthority(session, message.graphAuthority)) ||
         !await host.exportValidity.revalidate(session.document) || !exportRequestIsCurrent(session, message)) {
@@ -769,6 +769,24 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         void vscode.window.showErrorMessage(translator("outputPreview.changed"));
         return;
       }
+      const calibration = message.format === "pdf" ? await choosePrintCalibration({
+        profiles: host.printCalibrationProfiles,displayLanguage:displayLanguage(),documentPath:session.document.fileName,
+        exportSheet:path=>host.exportOutput({path,payload:{kind:"printCalibrationSheet"}})
+      }) : null;
+      if (calibration === undefined) {
+        postExportResult(session,message.requestId,"cancelled");
+        return;
+      }
+      if (message.format === "pdf" && ((message.graphAuthority && !await revalidateActionAuthority(session,message.graphAuthority))
+        || !await host.exportValidity.revalidate(session.document) || !exportRequestIsCurrent(session,message))) {
+        postExportResult(session,message.requestId,"failed");
+        void vscode.window.showErrorMessage(translator("outputPreview.changed"));
+        return;
+      }
+      const defaultPath = defaultOutputExportPath({
+        outputName:message.outputName,documentPath:session.document.fileName,extension:message.format,
+        ...(calibration?{calibrationProfileName:calibration.name}:{})
+      });
       const selected = await vscode.window.showSaveDialog({
         defaultUri: vscode.Uri.file(defaultPath),
         filters: message.format === "pdf"
@@ -790,7 +808,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       }
       if (selected.scheme !== "file") throw new Error(translator("outputPreview.localFileOnly"));
       const path = ensureOutputExportExtension(selected.fsPath, message.format);
-      await host.exportOutput({ path, payload: message.payload });
+      await host.exportOutput({ path, payload: message.payload, ...(calibration?{pdfCalibration:calibration.factors}:{}) });
       postExportResult(session, message.requestId, "saved");
       void vscode.window.showInformationMessage(translator("outputPreview.saved", { fileName: basename(path) }));
     } catch (error) {

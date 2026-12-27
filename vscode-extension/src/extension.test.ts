@@ -16553,6 +16553,88 @@ describe("VS Code production document lifecycle", () => {
     }
   );
 
+  it("#1786 freezes the selected device profile through the PDF save dialog, leaving default and current source unchanged",async()=>{
+    const source=["nui 1","namespace Piece {","  line Seam = segment(start: (0,0), end: (10,0))","}",
+      "group PiecePrint = Piece::*","layout L {","  place PiecePrint(at: (0,0))","}",
+      "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"].join("\n");
+    const document=documentFor("/tmp/normal_print.nui","file:///tmp/normal_print.nui",source),editor=editorFor(document);
+    setup(false,editor,[document]);
+    const key="nuinuiCAD.localPrintCalibration.v1",measurements={targetMm:180,measuredXmm:179.2,measuredYmm:180.2};
+    const original={id:"printer",name:"Brother 自宅",measurements,factors:{x:180/179.2,y:180/180.2}};
+    const changed={...original,name:"Renamed",measurements:{...measurements,measuredXmm:178},factors:{x:180/178,y:180/180.2}};
+    mocks.globalStateValues[key]={version:1,profiles:[original],defaultProfileId:"printer"};
+    const panel=openOutputPreviewPanelFor(editor);
+    await messageHandlerFor(panel)({type:"webviewReady"});
+    await messageHandlerFor(panel)({type:"webviewAuthoritativeDocumentReady",documentVersion:document.version});
+    await messageHandlerFor(panel)({type:"outputPreviewExportAvailability",documentVersion:document.version,outputKey:"print:output-a",format:"pdf"});
+    mocks.showQuickPick.mockImplementationOnce(async items=>{
+      const choices=await items;
+      expect(choices[0]).toMatchObject({calibrationAction:"profile",label:original.name,detail:"Device default"});
+      return choices[0];
+    });
+    mocks.showSaveDialog.mockImplementationOnce(async options=>{
+      expect(options.defaultUri.fsPath).toBe("/tmp/normal_print_A4__補正-Brother 自宅.pdf");
+      mocks.globalStateValues[key]={version:1,profiles:[changed],defaultProfileId:"printer"};
+      return {scheme:"file",fsPath:"/tmp/manual-name"};
+    });
+    const payload={version:1,kind:"print"};
+    await messageHandlerFor(panel)({type:"outputPreviewExportRequest",requestId:5,documentVersion:document.version,
+      outputKey:"print:output-a",outputName:"A4",format:"pdf",payload});
+    expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({path:"/tmp/manual-name.pdf",payload,pdfCalibration:original.factors});
+    expect(mocks.globalStateUpdates.filter(update=>update.key===key)).toEqual([]);
+    expect(mocks.globalStateValues[key]).toEqual({version:1,profiles:[changed],defaultProfileId:"printer"});
+    expect(document.getText()).toBe(source);
+  });
+
+  it.each(["cancel-picker","stale-picker","standard-once","svg","measurement-sheet"] as const)("#1786 registered PDF boundary: %s",async mode=>{
+    const source=["nui 1","namespace Piece {","  line Seam = segment(start: (0,0), end: (10,0))","}",
+      "group PiecePrint = Piece::*","layout L {","  place PiecePrint(at: (0,0))","}",
+      "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)",
+      "svg Art(layout: L, layers: [default])"].join("\n");
+    const document=documentFor("/tmp/normal_print.nui","file:///tmp/normal_print.nui",source),editor=editorFor(document);
+    setup(false,editor,[document]);
+    const key="nuinuiCAD.localPrintCalibration.v1",measurements={targetMm:180,measuredXmm:179.2,measuredYmm:180.2};
+    const profile={id:"printer",name:"Brother",measurements,factors:{x:180/179.2,y:180/180.2}};
+    const state={version:1,profiles:[profile],defaultProfileId:"printer"};
+    mocks.globalStateValues[key]=state;
+    const panel=openOutputPreviewPanelFor(editor);
+    await messageHandlerFor(panel)({type:"webviewReady"});
+    await messageHandlerFor(panel)({type:"webviewAuthoritativeDocumentReady",documentVersion:document.version});
+    const format=mode==="svg"?"svg":"pdf",kind=format==="svg"?"svg":"print",outputKey=kind+":output-a";
+    await messageHandlerFor(panel)({type:"outputPreviewExportAvailability",documentVersion:document.version,outputKey,format});
+    mocks.showQuickPick.mockClear();
+    if(mode==="measurement-sheet"){
+      mocks.showQuickPick.mockImplementationOnce(async items=>(await items).find((item:{calibrationAction?:string})=>item.calibrationAction==="sheet"))
+        .mockResolvedValueOnce(undefined);
+    }else if(mode==="cancel-picker")mocks.showQuickPick.mockResolvedValueOnce(undefined);
+    else if(mode==="stale-picker")mocks.showQuickPick.mockImplementationOnce(async items=>{
+      document.version++;return (await items)[0];
+    });
+    else if(mode==="standard-once")mocks.showQuickPick.mockImplementationOnce(async items=>(await items).find((item:{calibrationAction?:string})=>item.calibrationAction==="standard"));
+    mocks.showSaveDialog.mockResolvedValueOnce({scheme:"file",fsPath:"/tmp/device-output"});
+    const payload={version:1,kind};
+    await messageHandlerFor(panel)({type:"outputPreviewExportRequest",requestId:6,documentVersion:document.version,outputKey,
+      outputName:format==="svg"?"Art":"A4",format,payload});
+    if(mode==="cancel-picker"||mode==="stale-picker"){
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      expect(mocks.rustProcesses[0]?.exportOutput).not.toHaveBeenCalled();
+      expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"outputPreviewExportResult",requestId:6,
+        status:mode==="cancel-picker"?"cancelled":"failed"});
+    }else if(mode==="measurement-sheet"){
+      expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({path:"/tmp/device-output.pdf",payload:{kind:"printCalibrationSheet"}});
+      expect(panel.webview.postMessage).toHaveBeenCalledWith({type:"outputPreviewExportResult",requestId:6,status:"cancelled"});
+    }else{
+      expect(mocks.rustProcesses[0]?.exportOutput).toHaveBeenCalledExactlyOnceWith({path:"/tmp/device-output."+format,payload});
+      expect(mocks.showSaveDialog).toHaveBeenCalledWith(expect.objectContaining({defaultUri:expect.objectContaining({
+        fsPath:format==="svg"?"/tmp/normal_print_Art.svg":"/tmp/normal_print_A4.pdf"
+      })}));
+    }
+    if(mode==="svg")expect(mocks.showQuickPick).not.toHaveBeenCalled();
+    expect(mocks.globalStateUpdates.filter(update=>update.key===key)).toEqual([]);
+    expect(mocks.globalStateValues[key]).toEqual(state);
+    expect(document.getText()).toBe(source);
+  });
+
   it.each([true, false])("saves the current PDF on the first request with panel.active=%s", async (panelActive) => {
     const source = [
       "nui 1",
