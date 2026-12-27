@@ -394,6 +394,36 @@ export const exactMaterializedExecutionRoster=(
 ):readonly ModuleMaterialization["executionStatements"][number][]|null=>
   exactMaterializedExecutionRosterForRows(materialization,matches);
 
+/** The complete concrete-call census of one qualified Module definition.
+ * Consumers must distinguish an exact empty census from missing evidence. */
+export const exactModuleDefinitionRuntimePaths = (
+  document: SourceOwnershipDocument,
+  definition: DocumentQualifiedSemanticIdentity<StatementIdentity>
+): readonly { source: readonly string[]; runtime: readonly string[] }[] | null => {
+  const context=document.moduleRuntimeContext,materialization=document.moduleMaterialization;
+  if(!context?.valid||context.analysis.graph!==context.graph||!materialization||
+     materialization.rootDocumentId!==context.rootDocumentId||!context.definitionFor(definition))return null;
+  const roster=exactMaterializedExecutionRoster(materialization,origin=>origin.kind==="moduleInstance"&&
+    origin.moduleDefinitionIdentity?.documentId===definition.documentId&&origin.moduleDefinitionIdentity.localIdentity===definition.localIdentity);
+  if(!roster)return null;
+  const paths:{source:readonly string[];runtime:readonly string[]}[]=[];
+  const runtimePaths=new Set<string>();
+  const same=(a:readonly string[],b:readonly string[])=>a.length===b.length&&a.every((part,i)=>part===b[i]);
+  for(const entry of roster){
+    const origin=entry.origin;
+    if(entry.type!=="moduleInstance"||origin?.kind!=="moduleInstance")return null;
+    const owner=sourceOwnerForRuntimeElementId(document,entry.runtimeElementId);
+    if(!owner||owner.kind!=="moduleInstance"||owner.origin!==origin||
+       !same(entry.instancePath,origin.instancePath)||
+       !same(entry.runtimeInstancePath??entry.instancePath,origin.runtimeInstancePath??origin.instancePath)||
+       context.qualifiesRuntimePaths&&!origin.runtimeInstancePath)return null;
+    const runtime=origin.runtimeInstancePath??origin.instancePath,key=JSON.stringify(runtime);
+    if(runtimePaths.has(key))return null;
+    runtimePaths.add(key);paths.push({source:origin.instancePath,runtime});
+  }
+  return paths;
+};
+
 const sourceRosterKey=(documentId:DocumentId,statementIndex:number)=>JSON.stringify([documentId,statementIndex]);
 /** Fresh per-publication index. Index both sides of every execution row,
  * including disagreement, so malformed rows cannot disappear from the exact

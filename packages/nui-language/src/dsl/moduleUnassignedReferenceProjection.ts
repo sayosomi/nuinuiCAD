@@ -7,6 +7,9 @@ import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { canonicalTransformationStageIdentity } from "./moduleSegmentMoveProof";
+import { collectTransformationPrefixDeclarationsForSource } from "./dslCompiler";
+import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
+import { transformationPrefixName, transformationStageKey } from "./transformationRecipes";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor, documentMeasurementCompletionWitness } from "./dslMeasurementDraftSource";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, transformCopyHeadFor } from "./dslUnassignedReference";
@@ -24,7 +27,7 @@ import { createModuleRuntimeContext, type ModuleRuntimeContext, type ModuleRunti
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
-import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { authoredRuntimeSourceOccurrences, exactModuleDefinitionRuntimePaths, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { typedDependencyEndpointId, type TypedDependencyEdge, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -32,11 +35,52 @@ import type { DslDiagnostic, ParseDslResult } from "./dslTypes";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 
-const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
+type AuthoredAnonymousStage = {
+  documentId: ModuleRuntimeContext["rootDocumentId"];
+  ownerId: string;
+  ownerIndex: number;
+  definitionId: string | null;
+  transformationId: string;
+  transformationIndex: number;
+  stagePath: readonly string[];
+  identity: readonly unknown[];
+};
+
+const authoredGeometryEdges = (context: ModuleRuntimeContext, proveAnonymous = false) => {
   const root = context.documentFor(context.rootDocumentId);
   if (!root) return [];
   const parsed = context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed;
-  const result: { consumer: string; producer: string; key: string; readsOwnFinalGeometry: boolean;
+  let prefixes: ReturnType<typeof collectTransformationPrefixDeclarationsForSource> | undefined;
+  const anonymousStageFor = (ownerId: string, ownerIndex: number, stagePath?: readonly string[]): AuthoredAnonymousStage | undefined => {
+    if (stagePath?.length !== 1) return;
+    const match = /^\$prefix:(0|[1-9]\d*)$/.exec(stagePath[0]!);
+    if (!match) return;
+    const transformationIndex = Number(match[1]);
+    prefixes ??= collectTransformationPrefixDeclarationsForSource({
+      statements: root.statements, stableStatementIdByIndex: root.statementIdByStatementIndex,
+      sourceNamespace: root.sourceLexicalNamespace,
+      stagedAuthoredEndpoint: root.moduleSemanticAnalysis.stagedRootScalarReferenceRoles
+    });
+    const author = root.statements[transformationIndex];
+    const transformationId = root.statementIdByStatementIndex.get(transformationIndex);
+    if (!transformationId || root.statementMap.statementIndexByStatementId?.get(transformationId) !== transformationIndex ||
+        author?.kind !== "transformation" || author.stageName !== null ||
+        stagePath[0] !== transformationPrefixName(transformationIndex) ||
+        prefixes.get(ownerId)?.filter(declaration => declaration.occurrenceIndex === undefined &&
+          declaration.stagePath.length === 1 && declaration.stagePath[0] === stagePath[0]).length !== 1) return;
+    const authorSource = parsed?.logicalStatementByRangeFrom.get(author.documentRange.from);
+    if (!authorSource || authorSource.range.to !== author.documentRange.to ||
+        authorSource.range.sourceRevision !== author.sourceRevision) return;
+    const definitionIndex = moduleOwnerIndexOf(root.statements, transformationIndex);
+    if (moduleOwnerIndexOf(root.statements, ownerIndex) !== definitionIndex) return;
+    const definitionId = definitionIndex === null ? null : root.statementIdByStatementIndex.get(definitionIndex);
+    if (definitionId === undefined) return;
+    return { documentId: root.documentId, ownerId, ownerIndex, definitionId, transformationId, transformationIndex, stagePath,
+      identity: [root.documentId, ownerId, definitionId, transformationId, author.construction,
+        author.sourceRevision, author.documentRange.from, author.documentRange.to, authorSource.logicalText] };
+  };
+  const result: { consumer: string; producer: string; key: string; canonicalKey: string;
+    anonymousStage?: AuthoredAnonymousStage; readsOwnFinalGeometry: boolean;
     rejectedTypeSpan?: DslPhysicalSpan }[] = [];
   const add = (consumer: string, sites: readonly ModuleGeometryReferenceSite[]) => {
     const consumerIndex = root.statementMap.statementIndexByStatementId?.get(consumer);
@@ -56,10 +100,16 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
         ? exactPhysicalSpan({ sourceMap: parsed.sourceMap, logicalStatementByRangeFrom: parsed.logicalStatementByRangeFrom },
           consumerStatement, site.reference.nameSpan) : undefined;
       if (rejected && !rejectedTypeSpan) continue;
+      const anonymousStage = proveAnonymous && target.kind === "sourceGeometry" && !rejected
+        ? anonymousStageFor(producer, target.statementIndex, target.stagePath) : undefined;
+      const keyFor = (stage: unknown) => JSON.stringify([consumer, producer, site.parameterKey, site.span,
+        target.kind === "sourceGeometry" ? target.category : target.declaredInterfaceType, stage, resolved.pointKey,
+        ...(rejected ? ["rejected-type"] : [])]);
       result.push({
         consumer, producer,
-        key: JSON.stringify([consumer, producer, site.parameterKey, site.span, target.kind==="sourceGeometry"?target.category:target.declaredInterfaceType, target.stagePath, resolved.pointKey,
-          ...(rejected ? ["rejected-type"] : [])]),
+        key: keyFor(target.stagePath),
+        canonicalKey: keyFor(anonymousStage ? { authoredStage: anonymousStage.identity } : target.stagePath),
+        ...(anonymousStage ? { anonymousStage } : {}),
         readsOwnFinalGeometry: consumer === producer && target.stagePath?.length === 1 && target.stagePath[0] === "final",
         ...(rejectedTypeSpan ? { rejectedTypeSpan } : {})
       });
@@ -705,8 +755,39 @@ export const projectGraphUnassignedReferenceDraft = (
   const graph = projectAuthoringRootOnSavedGraph(context.graph, parsed, ids, [moduleDeclarationContributor]);
   if (!graph) return;
   const projectedContext = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
-  if (!projectedContext.valid || JSON.stringify(authoredGeometryEdges(projectedContext).map(edge => edge.key).sort()) !==
-    JSON.stringify(authoredEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort())) return;
+  if (!projectedContext.valid) return;
+  const retainedAuthoredEdges = authoredEdges.filter(edge => !excluded.has(edge.consumer));
+  const projectedAuthoredEdges = authoredGeometryEdges(projectedContext);
+  const edgeKeysEqual = (key: "key" | "canonicalKey") => JSON.stringify(projectedAuthoredEdges.map(edge => edge[key]).sort()) ===
+    JSON.stringify(retainedAuthoredEdges.map(edge => edge[key]).sort());
+  const movedAnonymousStages = edgeKeysEqual("key") ? [] : (() => {
+    // The ordinary raw-equality path does not rebuild the prefix inventory.
+    const beforeProven=authoredGeometryEdges(context,true).filter(edge=>!excluded.has(edge.consumer));
+    const afterProven=authoredGeometryEdges(projectedContext,true);
+    if (JSON.stringify(beforeProven.map(edge=>edge.canonicalKey).sort())!==
+        JSON.stringify(afterProven.map(edge=>edge.canonicalKey).sort())) return null;
+    const group = (edges: typeof projectedAuthoredEdges) => {
+      const grouped = new Map<string, typeof edges>();
+      for (const edge of edges) {
+        const list = grouped.get(edge.canonicalKey) ?? [];
+        list.push(edge);
+        grouped.set(edge.canonicalKey, list);
+      }
+      return grouped;
+    };
+    const beforeByCanonical = group(beforeProven);
+    const changed = new Map<string, AuthoredAnonymousStage>();
+    for (const [key, after] of group(afterProven)) {
+      const before = beforeByCanonical.get(key);
+      if (!before) return null;
+      if (JSON.stringify(before.map(edge => edge.key).sort()) === JSON.stringify(after.map(edge => edge.key).sort())) continue;
+      const stage = after[0]?.anonymousStage;
+      if (before.length !== 1 || after.length !== 1 || !before[0]?.anonymousStage || !stage) return null;
+      changed.set(JSON.stringify(stage.identity), stage);
+    }
+    return changed.size ? [...changed.values()] : null;
+  })();
+  if (!movedAnonymousStages) return;
 
   const projectedDocument = projectedContext.documentFor(projectedContext.rootDocumentId);
   if ((scalarDefinitionId || activeMeasurement || pureSeed) && (!projectedDocument || JSON.stringify(authoredScalarEdges(projectedDocument, scalarDefinitionId, includeAdditionalConsumers).map(edge => edge.key).sort()) !==
@@ -732,6 +813,36 @@ export const projectGraphUnassignedReferenceDraft = (
   });
   if (!projected.document || projected.diagnostics.some(item => item.severity === "error") ||
       [...ids].some(([index, id]) => projected.statementMap?.statementIdByStatementIndex?.get(index) !== id)) return;
+  // Source-stage positional normalization is not a runtime proof. Check
+  // every concrete retained owner against the canonical recipe/plan
+  // publication of the exact unchanged authored transformation.
+  if (movedAnonymousStages.length) {
+    const canonical = canonicalTransformationStageIdentity(projected);
+    if (!canonical || !projected.statementMap) return;
+    const recipes = projected.runtimeTransformationRecipes ?? projected.transformationRecipes ?? [];
+    for (const stage of movedAnonymousStages) {
+      const owners = authoredRuntimeSourceOccurrences({ ...projected, statementMap: projected.statementMap },
+        stage.ownerIndex, stage.documentId);
+      if (!owners) return;
+      // Static authored drawables have exactly one template per concrete
+      // call, including zero for a genuinely dormant definition. Prove the
+      // complete call roster; a missing owner in one of many is not absence.
+      const paths = stage.definitionId ? exactModuleDefinitionRuntimePaths({ ...projected, statementMap: projected.statementMap },
+        {documentId:stage.documentId,localIdentity:stage.definitionId}) : [{source:[],runtime:[]}];
+      if (!paths || JSON.stringify(paths.map(path=>JSON.stringify([path.source,path.runtime])).sort()) !==
+        JSON.stringify(owners.map(owner=>JSON.stringify([owner.sourceInstancePath,owner.runtimeInstancePath])).sort())) return;
+      for (const { owner, runtimeInstancePath } of owners) {
+        if (owner.sourceStatementId !== stage.ownerId ||
+            (owner.origin?.kind === "moduleBody" ? owner.origin.moduleDefinitionStatementId : null) !== stage.definitionId ||
+            !canonical.has(transformationStageKey(owner.runtimeElementId, undefined, stage.stagePath))) return;
+        const publications = recipes.filter(recipe => recipe.sourceStatementId === stage.transformationId &&
+          recipe.sourceStatementIndex === stage.transformationIndex && recipe.stageName === stage.stagePath[0] &&
+          JSON.stringify(recipe.runtimeInstancePath ?? []) === JSON.stringify(runtimeInstancePath) &&
+          recipe.targets.some(target => target.ownerId === owner.runtimeElementId && target.occurrenceIndex === undefined));
+        if (publications.length !== 1) return;
+      }
+    }
+  }
   if(documentMeasurementWitness){
     const before=canonicalTransformationStageIdentity(documentMeasurementWitness),after=canonicalTransformationStageIdentity(projected);
     if(!before||!after||!projected.typedDependencyGraph||!documentMeasurementWitness.typedDependencyGraph||

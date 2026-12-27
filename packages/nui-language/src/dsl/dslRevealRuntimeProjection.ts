@@ -3,7 +3,7 @@ import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import type { ElementId, CadElement } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
-import { authoredRuntimeSourceOccurrences,exactMaterializedExecutionRoster,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { authoredRuntimeSourceOccurrences,exactModuleDefinitionRuntimePaths,sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import { authoredGeometryOperandTarget } from "./dslAuthoredGeometrySemanticSites";
@@ -89,25 +89,7 @@ const semanticInstancePaths = (
        !compiled.statementMap||compiled.moduleMaterialization?.rootDocumentId!==context.rootDocumentId)return null;
     const ownership={statementMap:compiled.statementMap,moduleMaterialization:compiled.moduleMaterialization,
       moduleRuntimeContext:context,statements:compiled.statements};
-    const paths:RevealOccurrencePath[]=[];
-    const runtimePaths=new Set<string>();
-    const roster=exactMaterializedExecutionRoster(compiled.moduleMaterialization,origin=>
-      origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===context.rootDocumentId&&
-      origin.moduleDefinitionIdentity.localIdentity===definition.statementId);
-    if(!roster)return null;
-    for(const entry of roster){
-      const origin=entry.origin;
-      if(entry.type!=="moduleInstance"||origin?.kind!=="moduleInstance")return null;
-      const owner=sourceOwnerForRuntimeElementId(ownership,entry.runtimeElementId);
-      if(!owner||owner.kind!=="moduleInstance"||owner.origin!==origin||
-        !sameInstancePath(entry.instancePath,origin.instancePath)||
-        !sameInstancePath(entry.runtimeInstancePath??entry.instancePath,origin.runtimeInstancePath??origin.instancePath)||
-        context.qualifiesRuntimePaths&&!origin.runtimeInstancePath)return null;
-      const runtime=origin.runtimeInstancePath??origin.instancePath,key=JSON.stringify(runtime);
-      if(runtimePaths.has(key))return null;
-      runtimePaths.add(key);paths.push({source:origin.instancePath,runtime});
-    }
-    return paths;
+    return exactModuleDefinitionRuntimePaths(ownership,definition.identity);
   }
   const paths = compiled.moduleMaterialization?.executionStatements
     .filter((entry) =>
