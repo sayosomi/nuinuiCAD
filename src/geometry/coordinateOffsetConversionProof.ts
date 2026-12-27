@@ -261,7 +261,7 @@ export const proveCoordinateOffsetConversion = async (
       return check(a,b,plan.candidate,plan.before)&&check(b,a,plan.before,plan.candidate);
     };
     const partition = (result: EvaluationResult, rewritten: ReadonlySet<string>) => {
-      const { computedGeometry, computedGeometryValues, transformationStageGeometry, preMutationGeometry,
+      const { computedGeometry, computedGeometryValues, transformationStageGeometry, preMutationGeometry, consumedGeometryInputs,
         mirrorCopyPreviews, instanceBaseGeometry, forGroupGeneratedRows, computedScalarBindings, ...rest } = result;
       // Version histories are checked separately against compiler-owned
       // publication authority by historiesMatch.
@@ -269,7 +269,12 @@ export const proveCoordinateOffsetConversion = async (
       // Geometry-property expressions can enable empty scalar tables in an
       // otherwise scalar-free graph. Empty and omitted have identical rows;
       // any real binding or history must still match exactly.
-      return { rest: {...rest, computedScalarBindings: computedScalarBindings ?? new Map()}, computedGeometry, computedGeometryValues, transformationStageGeometry, preMutationGeometry,
+      // Construction inputs of the rewritten point are intentionally replaced
+      // by a different representation; its actual geometry is proved below.
+      // All other consumed input receipts must remain exact, including origin
+      // identity and fixed values. An absent table is an empty publication.
+      const retainedInputs = new Map([...consumedGeometryInputs ?? []].filter(([id]) => !rewritten.has(id)));
+      return { rest: {...rest, computedScalarBindings: computedScalarBindings ?? new Map(), consumedGeometryInputs: retainedInputs}, computedGeometry, computedGeometryValues, transformationStageGeometry, preMutationGeometry,
         mirrorCopyPreviews, instanceBaseGeometry, generated: forGroupGeneratedRows?.map(row => ({
           ...row, elementType: rewritten.has(row.generatedElementId) ? undefined : row.elementType
         })) };

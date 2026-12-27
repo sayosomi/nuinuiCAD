@@ -1350,6 +1350,19 @@ export const walkTypedDependencyPrerequisites=(
   decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
 )=>walkTypedDependencyEdges(graph.directByEndpointId,edge=>edge.to,seeds,decide);
 
+/** Value dependence is distinct from waiting for an ordinary foreign Module
+ * to finish. The compiler explicitly tags aggregate snapshot-reader fences;
+ * it retains separate concrete value-read edges, and removes the tag if a
+ * scheduling edge coincides with a genuine read. Keep all actual value and
+ * temporal relationships, and leave the full schedule graph intact. */
+export const walkTypedValuePrerequisites=(
+  graph:TypedDependencyGraph,seeds:readonly string[],
+  decide:(edge:TypedDependencyEdge)=>"follow"|"skip"|"reject"
+)=>walkTypedDependencyPrerequisites(graph,seeds,edge=>{
+  const decision=decide(edge);
+  return decision==="follow"&&edge.moduleCompletion==="snapshot-reader"?"skip":decision;
+});
+
 /** Canonical geometry stages that would carry a dependency back to an
  * authored drawable. Match the compiler's static cycle admission and index. */
 export const typedGeometryStagesDependingOnOwners = (

@@ -187,6 +187,7 @@ fn state_with_element(id: &str, element: Value) -> EvaluationState {
         lazy_geometry_value_programs: HashMap::new(),
         computed_geometry_order: Vec::new(),
         pre_mutation_geometry: HashMap::new(),
+        consumed_geometry_inputs: HashMap::new(),
         geometry_mutation_executions: Vec::new(),
         condition_evaluation_traces: Vec::new(),
         instance_base_geometry: HashMap::new(),

@@ -2272,7 +2272,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return (element: CadElement) => {
         if (element.type !== "polarOffsetPoint" ||
             (typeof element.angleDeg === "number" && typeof element.distance === "number")) return undefined;
-        if (canvasGridSettings.snapEnabled || canvasModalMode || !mixedPolarCompiled ||
+        if (canvasModalMode || !mixedPolarCompiled ||
             compilerEditingBlocked || graphFramePinned || runtimeOnlyElementIds.has(element.id) ||
             suppressUnverifiedGeometry || !canvasPresentation.hasCoherentSnapshot ||
             (runtimePresentation && !graphSourceEditingIsCurrent) ||
@@ -2285,13 +2285,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             : mixedPolarCompiled.statements.some(statement => statement.kind === "import") ? undefined : 0;
           if (dependencyCount === undefined) return null;
           cache.set(element.id, mixedPolarDragConstraintFor(
-            mixedPolarCompiled, canvasPresentation.renderEvaluation, element, dependencyCount,
-            runtimePresentation?.polarNumericBindings
+            mixedPolarCompiled, canvasPresentation.renderEvaluation, element,
+            runtimePresentation ? runtimePresentation.polarNumericBindings ?? [] : undefined,
+            runtimePresentation ? runtimePresentation.mixedPolarInputInvariants ?? [] : undefined
           ));
         }
         return cache.get(element.id);
       };
-    }, [canvasGridSettings.snapEnabled, canvasModalMode, canvasPresentation.hasCoherentSnapshot, canvasPresentation.renderEvaluation,
+    }, [canvasModalMode, canvasPresentation.hasCoherentSnapshot, canvasPresentation.renderEvaluation,
       canvasPresentation.renderEvaluationState, compiledDocumentRevision, compilerEditingBlocked, graphFramePinned,
       graphSourceEditingIsCurrent, mixedPolarCompiled, runtimeOnlyElementIds, runtimePresentation, suppressUnverifiedGeometry]);
 
@@ -2425,7 +2426,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           compiled.spans.sourceMap.source !== sourceText.replace(/\r\n/g, "\n") ||
           compiled.statementMap.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return rejected;
       const owner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, before.id);
-      if (owner?.kind !== "ordinary") return rejected;
+      if (!owner || owner.kind === "moduleInstance" || owner.source?.kind === "dependency-saved") return rejected;
       const projected = projectMixedPolarDrag(action.mixedPolar, action.dx, action.dy);
       if (!projected) return { status: "noop" as const };
       const after = action.mixedPolar.fixed === "angle" ? { ...before, distance: projected.value } :

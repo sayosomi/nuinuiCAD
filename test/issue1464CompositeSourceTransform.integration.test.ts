@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, planDslRenameEditsResult, queryDslSourceValueStep } from "@nuinuicad/nui-language";
-import { applyLineSplices, buildSourceSemanticRenameSplices, compileCanonicalText, planExtractModule, planInlineModule, regenerateCanonicalFromModel, type LastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, buildSourceSemanticRenameSplices, compileCanonicalText, compileFreshCanonicalText, planExtractModule, planInlineModule, regenerateCanonicalFromModel, type LastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
 import { registerSourceEditSession } from "../src/editor/sourceEditSession";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
@@ -240,7 +240,7 @@ const assertOracle = (oracle: Oracle, scalars: Record<string,number>, payload: E
     closeMatch((evaluation as { value: { value: number } }).value.value,value);
   }
 };
-type SnapshotGeometryOracle = { elementId: string; expected: Record<string, unknown> };
+type SnapshotGeometryOracle = { elementId: string; expected: Record<string, unknown>; doc: LastGoodDslDocument };
 const assertSnapshotGeometryOracles = (oracles: readonly SnapshotGeometryOracle[], payload: EvaluationPayload) => {
   expect(payload.errors).toEqual([]);
   for (const oracle of oracles) {
@@ -307,7 +307,7 @@ const snapshotInvocation = (target: string, payload: EvaluationPayload): Snapsho
       baseEvaluation: evaluation,
       evaluationIsCurrent: authorityIsCurrent(),
       duplicateSnapshotSelectedElementIds: selectedElementIds,
-      duplicateSnapshotSourceCursor: { line: sourceText.split("\n").length - 1, character: sourceText.split("\n").at(-1)!.length },
+      duplicateSnapshotSaveSource: () => {},
       duplicateSnapshotAuthorityIsCurrent: authorityIsCurrent,
       duplicateSnapshotSelectionIsCurrent: selectionIsCurrent,
       recordSelectionHistory: true
@@ -324,63 +324,30 @@ const commitSnapshot = async (
 ) => {
   const invocation = snapshotInvocation(target, payload);
   const before = state();
-  const beforeIds = new Set(before.doc.document.elements.map(({ id }) => id));
-  const result = dispatchSnapshot(invocation);
-  expect(result).toMatchObject({ status: "applied" });
-  atomic(before, true);
-  clean();
-  const committedSource = state().sourceText;
-  expect(committedSource.startsWith(before.sourceText)).toBe(true);
+  let standaloneSource="";
+  invocation.context.duplicateSnapshotSaveSource=source=>{standaloneSource=source;};
+  expect(dispatchSnapshot(invocation)).toBe(true);
+  atomic(before,false);
+  expect(state().sourceText).toBe(before.sourceText);
   expect(useCadUiStore.getState().selectedElementIds).toEqual([invocation.selectedElementId]);
-  const added = state().doc.document.elements.filter(({ id }) => !beforeIds.has(id));
-  expect(added).toHaveLength(1);
-  const child = added[0]!;
-  let committedChildId = child.id;
-  expect(child).toMatchObject({ name: "" });
+  const compiled=compileFreshCanonicalText(standaloneSource,true);
+  expect(compiled.status).not.toBe("fatal");
+  if(compiled.status==="fatal")throw Error("snapshot failed independent compilation");
+  const doc=compiled.doc;
+  expect(doc.document.elements).toHaveLength(1);
+  const child=doc.document.elements[0]!;
+  expect(child.name).toBeTruthy();
   expect(child.parentGroupId).toBeUndefined();
-  expect(child?.modifierNames ?? []).toEqual([]);
-  for (const key of ["styleId", "layerId", "style", "layer"]) {
-    expect(child).not.toHaveProperty(key);
+  expect(child.modifierNames??[]).toEqual([]);
+  for(const key of ["styleId","layerId","style","layer"])expect(child).not.toHaveProperty(key);
+  const evaluated=await production(doc);
+  assertSnapshotGeometryOracles([{elementId:child.id,expected,doc}],evaluated.payload);
+  assertSnapshotGeometryOracles([{elementId:child.id,expected,doc}],evaluated.reference);
+  if(verifyUndoRedo){
+    // New file creation deliberately does not add an undo/redo entry to the old document.
+    expect(state().past).toBe(before.past);expect(state().future).toBe(before.future);
   }
-  const appendedSource = committedSource.slice(before.sourceText.length);
-  expect(appendedSource).not.toMatch(/\[[^\]]+\]/);
-  expect(appendedSource).not.toMatch(/\b(?:style|layer)\s*:/i);
-  for (const id of beforeIds) expect(state().doc.document.elements.some((element) => element.id === id)).toBe(true);
-
-  const evaluated = await production();
-  expect(evaluated.payload.errors).toEqual([]);
-  expect(evaluated.reference.errors).toEqual([]);
-  const rustGeometry = evaluated.payload.computedGeometry.find(({ elementId }) => elementId === child!.id);
-  const referenceGeometry = evaluated.reference.computedGeometry.find(({ elementId }) => elementId === child!.id);
-  expect(rustGeometry).toBeDefined();
-  expect(referenceGeometry).toBeDefined();
-  closeMatch(rustGeometry, expected);
-  closeMatch(referenceGeometry, expected);
-
-  if (verifyUndoRedo) {
-    state().undo();
-    expect(state().sourceText).toBe(before.sourceText);
-    expect(state().doc.document.elements.some(({ id }) => id === child.id)).toBe(false);
-    state().redo();
-    expect(state().sourceText).toBe(committedSource);
-    const redoneElements = state().doc.document.elements;
-    const redoneAdded = redoneElements.filter(({ id }) => !beforeIds.has(id));
-    expect(redoneAdded).toHaveLength(1);
-    const redoneChild = redoneAdded[0]!;
-    expect(redoneChild).toMatchObject({ name: "" });
-    expect(redoneChild.parentGroupId).toBeUndefined();
-    expect(redoneChild?.modifierNames ?? []).toEqual([]);
-    for (const key of ["styleId", "layerId", "style", "layer"]) {
-      expect(redoneChild).not.toHaveProperty(key);
-    }
-    const redoneEvaluation = await production();
-    expect(redoneEvaluation.payload.errors).toEqual([]);
-    expect(redoneEvaluation.reference.errors).toEqual([]);
-    closeMatch(redoneEvaluation.payload.computedGeometry.find(({ elementId }) => elementId === redoneChild!.id), expected);
-    closeMatch(redoneEvaluation.reference.computedGeometry.find(({ elementId }) => elementId === redoneChild!.id), expected);
-    committedChildId = redoneChild!.id;
-  }
-  return { childId: committedChildId, committedSource };
+  return {childId:child.id,doc};
 };
 
 describe("Issue #1464 frozen composite transformations", () => {
@@ -414,6 +381,11 @@ describe("Issue #1464 frozen composite transformations", () => {
     let staleSnapshot: SnapshotInvocation | undefined;
     let rejected=false;
     const evaluateWithOracles = async () => {
+      for(const snapshot of snapshotGeometryOracles){
+        const generated=await production(snapshot.doc);
+        assertSnapshotGeometryOracles([snapshot],generated.payload);
+        assertSnapshotGeometryOracles([snapshot],generated.reference);
+      }
       const result = await production();
       assertOracle(oracle, scalars, result.payload);
       assertOracle(oracle, scalars, result.reference);
@@ -421,8 +393,6 @@ describe("Issue #1464 frozen composite transformations", () => {
         expect(payload.computedGeometry.some(g=>runtimePath(state().doc,g.elementId).startsWith("Disabled::"))).toBe(false);
         expect(state().sourceText).toContain("if (false) {");
       }
-      assertSnapshotGeometryOracles(snapshotGeometryOracles, result.payload);
-      assertSnapshotGeometryOracles(snapshotGeometryOracles, result.reference);
       return result;
     };
     try {
@@ -586,7 +556,7 @@ describe("Issue #1464 frozen composite transformations", () => {
             evaluated=await evaluateWithOracles();
           }
           const committedSnapshot = await commitSnapshot(action.target, action.expected, evaluated.payload, action.kind === "history");
-          snapshotGeometryOracles.push({ elementId: committedSnapshot.childId, expected: action.expected });
+          snapshotGeometryOracles.push({ elementId: committedSnapshot.childId, expected: action.expected,doc:committedSnapshot.doc });
           step.snapshotGeneratedElementIds = [committedSnapshot.childId];
         }
         clean();

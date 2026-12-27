@@ -1,5 +1,6 @@
 import type { SourceLexicalCaption } from "../model/sourceLexicalCaptions";
 import { canvasIdentityOwnerCaptionsFor,canvasIdentityOwnerPathsFromCaptions } from "../model/referencePickPresentationPath";
+import { mixedPolarInputInvariantFor, type MixedPolarInputInvariantProof } from "./canvasMixedPolarDrag";
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
 import { createCanvasExampleCopyOccurrenceLookup, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
@@ -157,6 +158,7 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     /** Host-proven current local authored expression/length sites. */
     lockedBezierStartLengthIds?: readonly ElementId[];
     relativePathStationIds?: readonly ElementId[];
+    mixedPolarInputInvariants?: readonly MixedPolarInputInvariantProof[];
   };
 };
 
@@ -189,6 +191,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   revealMaterialization?: ModuleMaterialization;
   sourceEditing?: VscodeMultiDocumentCanvasSourceEditingDocument;
   polarNumericBindings?: readonly NumericBindingRuntimeEntry[];
+  mixedPolarInputInvariants?: readonly MixedPolarInputInvariantProof[];
   lockedBezierStartLengthIds?: ReadonlySet<ElementId>;
   relativePathStationIds?: ReadonlySet<ElementId>;
   savedDependencyCount?: number;
@@ -670,6 +673,10 @@ const projectCanvasRuntime = ({
   const lockedBezierStartLengthIds = !evaluationOnly && !provenMissingSegmentEndpoints?.size && graph.dependencyFingerprints.size > 0
     ? document.document.elements.filter(element => lockedBezierStartLengthSourceProof(document, element)).map(element => element.id)
     : [];
+  const mixedPolarInputInvariants=!evaluationOnly&&!provenMissingSegmentEndpoints?.size
+    ?document.document.elements.flatMap(element=>{
+      const proof=mixedPolarInputInvariantFor(document,element);return proof?[proof]:[];
+    }):[];
   const stationProof=relativePathStationSourceProofFor(document);
   const relativePathStationIds=!evaluationOnly&&!provenMissingSegmentEndpoints?.size
     ?document.document.elements.filter(element=>stationProof(element)).map(element=>element.id):[];
@@ -706,7 +713,7 @@ const projectCanvasRuntime = ({
         instanceBaseGeometrySnapshots: [],
         layerSourceDocuments: [rootLayerSourceDocument],
         origins: [],
-        ...(!unassignedDraft ? { sourceEditing } : {}),
+        ...(!unassignedDraft ? { sourceEditing, mixedPolarInputInvariants } : {}),
         ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
         ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
         sourceOwnership
@@ -745,7 +752,7 @@ const projectCanvasRuntime = ({
         ...(origin.sourceDocumentId ? { sourceDocumentId: String(origin.sourceDocumentId) } : {}),
         ...(origin.runtimeInstancePath ? { runtimeInstancePath: [...origin.runtimeInstancePath] } : {})
       })),
-      ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document) } : {}),
+      ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document), mixedPolarInputInvariants } : {}),
       ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
       ...(identityOwnerCaptions.length ? { identityOwnerCaptions } : {}),
       sourceOwnership,
@@ -902,6 +909,8 @@ export const canvasRuntimePresentationFor = (
     rootSourceRevision: snapshot.rootSourceRevision,
     elements: snapshot.preparedRustEvaluation.input.elements,
     ...(!snapshot.evaluationOnly && polarNumericBindings?.length ? { polarNumericBindings } : {}),
+    ...(!snapshot.identityOnly&&!snapshot.evaluationOnly&&!snapshot.partialEvaluation&&snapshot.modulePresentation.mixedPolarInputInvariants
+      ?{mixedPolarInputInvariants:snapshot.modulePresentation.mixedPolarInputInvariants}:{}),
     ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
         snapshot.modulePresentation.lockedBezierStartLengthIds?.length
       ? { lockedBezierStartLengthIds: new Set(snapshot.modulePresentation.lockedBezierStartLengthIds) } : {}),

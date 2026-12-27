@@ -93,7 +93,7 @@ export const stepDslNumericLiteral = (literal: string, step: number, direction: 
   numericLiteral.test(literal) ? stepDecimal(literal, step, direction) : null;
 
 /** Formats a finite JavaScript number as the exponent-free DSL numeric grammar requires. */
-const finiteDslNumericLiteral = (value: number): string | null => {
+export const finiteDslNumericLiteral = (value: number): string | null => {
   if (!Number.isFinite(value)) return null;
   const source = `${value}`;
   const exponentMarker = source.search(/e/i);
