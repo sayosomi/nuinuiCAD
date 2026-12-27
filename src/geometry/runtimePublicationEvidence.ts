@@ -143,7 +143,7 @@ export const validateDecodedRuntimePublication=(result:EvaluationResultWithDrawi
       if(validation==="mirror-preview"&&(!(table instanceof Map)||[...table.values()].some(row=>!isMirrorCopyPreviewPublicationShape(row))))return malformed();
       if(validation==="generated-occurrences"&&!isGeneratedOccurrencePublicationShape(table))return malformed();
       if(field==="consumedGeometryInputs"&&(!(table instanceof Map)||[...table].some(([id,row])=>
-        !isConsumedGeometryInputPublicationShape(row)||row.elementId!==id||!result.computedGeometry.has(id))))return malformed();
+        !isConsumedGeometryInputPublicationShape(row)||row.elementId!==id||result.computedGeometry.get(id)?.kind!=="point")))return malformed();
     }catch{return malformed();}
   }
   return {status:"valid-decoded-publication"};

@@ -2286,7 +2286,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           if (dependencyCount === undefined) return null;
           cache.set(element.id, mixedPolarDragConstraintFor(
             mixedPolarCompiled, canvasPresentation.renderEvaluation, element,
-            runtimePresentation ? runtimePresentation.polarNumericBindings ?? [] : undefined
+            runtimePresentation ? runtimePresentation.polarNumericBindings ?? [] : undefined,
+            runtimePresentation ? runtimePresentation.mixedPolarInputInvariants ?? [] : undefined
           ));
         }
         return cache.get(element.id);

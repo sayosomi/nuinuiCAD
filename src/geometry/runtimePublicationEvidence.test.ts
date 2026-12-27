@@ -42,6 +42,10 @@ describe("runtime publication evidence (consistency, not edit authority)", () =>
       expect(inspectRuntimePublication({...raw,consumedGeometryInputs:[invalid]}).status).toBe("malformed-publication");
     }
     expect(validateDecodedRuntimePublication({...evaluationPayloadToResult(raw),consumedGeometryInputs:new Map([["wrong",row]])})).toEqual({status:"malformed-publication",field:"consumedGeometryInputs"});
+    const start=payload().computedGeometry[0] as Extract<EvaluationPayload["computedGeometry"][number],{kind:"point"}>;
+    const line={kind:"line" as const,elementId:"p",name:"L",startPointId:null,endPointId:null,
+      start,end:{...start,x:10},length:10,startAngleDeg:0,endAngleDeg:0,startTangentAngleDeg:0,endTangentAngleDeg:0};
+    expect(inspectRuntimePublication({...raw,computedGeometry:[line]})).toEqual({status:"malformed-publication",field:"consumedGeometryInputs"});
   });
 
   it("validates all decoded collection domains and rejects non-wire data before projection",()=>{

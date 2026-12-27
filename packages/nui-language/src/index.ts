@@ -93,6 +93,7 @@ export * from "./dsl/dslCompiledGeometryProperty";
 export * from "./dsl/dslCompletionContext";
 export * from "./dsl/dslCompletionMetadata";
 export * from "./dsl/dslConstructions";
+export { numericConstructionInputBindingIdFor } from "./dsl/rootNumericConstructionInputs";
 export * from "./dsl/dslConstructionsSettings";
 export * from "./dsl/dslDeclarationSerializer";
 export * from "./dsl/dslDeclaredTypeCompletionContext";
