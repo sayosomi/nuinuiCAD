@@ -158,6 +158,7 @@ impl ScalarEvaluationEnvironment for TextTemplateRuntimeContext<'_> {
     ) -> ScalarEvaluation {
         super::scalar_expression_runtime::lookup_geometry_value_property(
             self.state,
+            self.resolver,
             occurrence,
             point_key,
             property,
@@ -227,6 +228,18 @@ impl NumericExpressionHoleEvaluator for TextTemplateRuntimeContext<'_> {
     /// never the generic numeric-expression wording `evaluate_numeric_or_push`'s
     /// own `numeric_error` would otherwise produce - and never a second,
     /// duplicate error.
+    fn evaluate_typed_expression_hole(
+        &mut self,
+        expression: &super::scalars::TypedScalarExpression,
+    ) -> ScalarEvaluation {
+        if let Some(resolver) = self.resolver {
+            super::scalar_expression_runtime::evaluate_document_typed_expression_with_geometry_demands(
+                expression, resolver, self.state, Some(f64::INFINITY), None,
+            )
+        } else {
+            super::scalars::evaluate_typed_expression(expression, self)
+        }
+    }
     fn evaluate_numeric_expression_hole(&mut self, raw: &str) -> Option<String> {
         let normalized = normalize_text_expression(raw.trim(), self.state);
         let value = json!({ "kind": "expression", "expression": normalized });

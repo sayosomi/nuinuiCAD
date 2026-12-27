@@ -7,7 +7,7 @@
 
 import type { ScalarSpan } from "@nuinuicad/nui-language";
 import type { TextTemplateAst } from "@nuinuicad/nui-language";
-import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "./expressionEvaluator";
+import { evaluateTypedExpressionWithGeometryDemands, type GeometryMaterializationService, type ScalarEvaluationEnvironment } from "./expressionEvaluator";
 
 export type EvaluateNumericExpressionHoleResult =
   | { ok: true; text: string }
@@ -50,7 +50,8 @@ export const evaluateTextTemplate = (
   ast: TextTemplateAst,
   scalarEnvironment: ScalarEvaluationEnvironment,
   evaluateNumericExpressionHole: EvaluateNumericExpressionHole,
-  formatNumber: (value: number) => string
+  formatNumber: (value: number) => string,
+  serviceGeometryDemand?: GeometryMaterializationService
 ): TextTemplateEvaluationResult => {
   let text = "";
 
@@ -78,7 +79,7 @@ export const evaluateTextTemplate = (
       continue;
     }
 
-    const evaluation = evaluateTypedExpression(segment.expression, scalarEnvironment);
+    const evaluation = evaluateTypedExpressionWithGeometryDemands(segment.expression, scalarEnvironment, serviceGeometryDemand);
     if (evaluation.status !== "ok") {
       return typedHoleError(
         segment.span,

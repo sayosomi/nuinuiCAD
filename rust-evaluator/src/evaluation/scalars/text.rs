@@ -52,6 +52,15 @@ pub(crate) struct TextTemplateEvalError {
 /// (e.g. onto `state.errors`) and this module must not record a second one.
 pub(crate) trait NumericExpressionHoleEvaluator {
     fn evaluate_numeric_expression_hole(&mut self, raw: &str) -> Option<String>;
+    fn evaluate_typed_expression_hole(
+        &mut self,
+        expression: &super::types::TypedScalarExpression,
+    ) -> ScalarEvaluation
+    where
+        Self: ScalarEvaluationEnvironment + Sized,
+    {
+        evaluate_typed_expression(expression, self)
+    }
 }
 
 fn typed_error(message: String) -> TextTemplateEvalError {
@@ -94,7 +103,7 @@ where
                 }
             }
             ValidatedTextTemplateSegment::StringHole { expression } => {
-                match evaluate_typed_expression(expression, &*context) {
+                match context.evaluate_typed_expression_hole(expression) {
                     ScalarEvaluation::Ok {
                         value: ScalarValue::String(value),
                         ..
@@ -112,7 +121,7 @@ where
                 }
             }
             ValidatedTextTemplateSegment::NumberHole { expression } => {
-                match evaluate_typed_expression(expression, &*context) {
+                match context.evaluate_typed_expression_hole(expression) {
                     ScalarEvaluation::Ok {
                         value: ScalarValue::Number(value),
                         ..
@@ -130,7 +139,7 @@ where
                 }
             }
             ValidatedTextTemplateSegment::BooleanHole { expression } => {
-                match evaluate_typed_expression(expression, &*context) {
+                match context.evaluate_typed_expression_hole(expression) {
                     ScalarEvaluation::Ok {
                         value: ScalarValue::Boolean(value),
                         ..

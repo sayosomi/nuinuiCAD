@@ -4,7 +4,7 @@ import type { CadElement, ComputedGeometry, ElementId } from "../types/geometry"
 import type { ComputedGeometryValue } from "./evaluationTypes";
 import { geometryValuePoint } from "./geometryValueKernels";
 import { geometryValueOccurrenceKey, scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
-import type { GeometryValueOccurrenceKey } from "@nuinuicad/nui-language";
+import type { GeometryValueOccurrenceKey, GeometryValueOccurrence, GeometryValueProgramEntry } from "@nuinuicad/nui-language";
 import { computedReferencePathValue } from "./numericExpressions";
 import { resolveDerivedPoint } from "../model/pointAnchors";
 import { getParameterValue } from "@nuinuicad/nui-language";
@@ -132,7 +132,7 @@ export type DocumentGeometryRuntime = {
   geometryValueErrors?: readonly import("./evaluationTypes").GeometryValueEvaluationError[];
   serviceGeometryDemand?: GeometryMaterializationService;
   attemptedGeometryValueOccurrences?: ReadonlySet<GeometryValueOccurrenceKey>;
-  lazyGeometryValueOccurrences?: ReadonlyMap<GeometryValueOccurrenceKey, unknown>;
+  lazyGeometryValueOccurrences?: ReadonlyMap<GeometryValueOccurrenceKey, GeometryValueProgramEntry>;
   computedGeometry: ReadonlyMap<ElementId, ComputedGeometry>;
   baseTransformationGeometry?: ReadonlyMap<ElementId, ComputedGeometry>;
   transformationStageGeometry?: ReadonlyMap<string, ComputedGeometry>;
@@ -153,6 +153,20 @@ export type DocumentGeometryRuntime = {
   forGroupExpectedOccurrenceCountByTemplateId?: ReadonlyMap<ElementId, number>;
   /** Concrete generated Module owner -> template cardinality within that call. */
   scopedGeneratedExpectedCounts?:ScopedGeneratedExpectedCounts;
+};
+
+// The same reached immutable occurrence may be read through a property or
+// a geometry argument. Neither lookup should force unrelated frame values.
+const demandLazyGeometryValue = (
+  geometry: DocumentGeometryRuntime, occurrence: GeometryValueOccurrence, sourceOrder: number
+): void => {
+  const key = geometryValueOccurrenceKey(occurrence);
+  const lazy = geometry.lazyGeometryValueOccurrences?.get(key);
+  if (lazy && !geometry.computedGeometryValues?.has(key) && !geometry.explicitNoneGeometryValues?.has(key) &&
+      !geometry.attemptedGeometryValueOccurrences?.has(key) &&
+      !geometry.geometryValueErrors?.some(error => geometryValueOccurrenceKey(error.occurrence) === key)) {
+    throw new GeometryMaterializationDemand({kind: "geometryValue", occurrence, geometryType: lazy.declaredInterfaceType}, sourceOrder);
+  }
 };
 
 const geometrySnapshotFor = (
@@ -486,7 +500,10 @@ export const resolveDocumentGeometryProperty = (
   if (reference.geometryValueOccurrence) {
     geometry.actualReads?.read(`geometry-value:${geometryValueOccurrenceKey(reference.geometryValueOccurrence)}`);
     const entry = geometry.computedGeometryValues?.get(geometryValueOccurrenceKey(reference.geometryValueOccurrence));
-    if (!entry) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+    if (!entry) {
+      if (mode === "ordered-read") demandLazyGeometryValue(geometry, reference.geometryValueOccurrence, sourceOrder);
+      return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
+    }
     if (reference.type.kind === "number") {
       const value = (() => {
         if (entry.value.kind === "point") return reference.property === "x" ? entry.value.x : reference.property === "y" ? entry.value.y : undefined;
@@ -894,10 +911,7 @@ export const resolveDocumentGeometryTarget = (
     geometry.actualReads?.read(`geometry-value:${key}`);
     const entry = geometry.computedGeometryValues?.get(key);
     if (!entry) {
-      if(geometry.lazyGeometryValueOccurrences?.has(key)&&!geometry.explicitNoneGeometryValues?.has(key)&&
-        !geometry.attemptedGeometryValueOccurrences?.has(key)&&!geometry.geometryValueErrors?.some(error=>geometryValueOccurrenceKey(error.occurrence)===key))
-        throw new GeometryMaterializationDemand({kind:"geometryValue",occurrence:target.occurrence,geometryType:target.geometryType,
-          ...(target.pointKey?{pointKey:target.pointKey}:{}),...(target.stagePath?{stagePath:target.stagePath}:{})},sourceOrder);
+      if (mode !== "verified-publication") demandLazyGeometryValue(geometry, target.occurrence, sourceOrder);
       // Only explicit absence is a successful optional read. Ordinary builtin
       // lookup retains its unavailable diagnostic for not-yet-evaluated values.
       return geometry.explicitNoneGeometryValues && !geometry.explicitNoneGeometryValues.has(key)

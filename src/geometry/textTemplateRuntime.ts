@@ -144,6 +144,7 @@ export type TextTemplateElementContext = {
   resolveGeometryProperty?: ScalarEvaluationEnvironment["lookupGeometryProperty"];
   resolveGeometryTarget?: ScalarEvaluationEnvironment["lookupGeometryTarget"];
   collectionLookups?: TextTemplateCollectionLookups;
+  serviceGeometryDemand?: import("../scalars/expressionEvaluator").GeometryMaterializationService;
 };
 
 /** Evaluation result consumed by textEvaluator.ts. */
@@ -188,7 +189,7 @@ export const evaluateElementTextTemplate = (
     lookupGeometryProperty: context.resolveGeometryProperty,
     lookupGeometryTarget: context.resolveGeometryTarget,
     ...context.collectionLookups
-  }, evaluateNumericExpressionHole, textNumber);
+  }, evaluateNumericExpressionHole, textNumber, context.serviceGeometryDemand);
   if (result.status === "ok") return { text: result.text };
 
   if (result.error.origin === "numeric") {
