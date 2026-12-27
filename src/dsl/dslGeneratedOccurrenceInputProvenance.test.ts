@@ -247,3 +247,21 @@ it("rejects a same-name index binding swapped across Module instances and a wron
   expect(prepareGeneratedOccurrenceInputInspection(proof!,prepared.input)).not.toBeNull();
   expect(prepareGeneratedOccurrenceInputInspection({...proof!,addresses:proof!.addresses.map(a=>({...a,parameterKey:JSON.stringify(["right","property"])}))},prepared.input)).toBeNull();
 });
+
+it("refuses malformed scalar child-path ordinals before sending an inspection",()=>{
+  const source=["nui 1","for i in range(min:0,max:1,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10))","}",
+    "const N:number=abs(L[0]#length)","point P=coordinate(x:N,y:0)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"scalar-path:"+i])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing scalar carrier");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("L[0]#length")+2});
+  if(query.status!=="resolved")throw Error("Missing exact scalar site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses[0]?.parameterKey).toEqual(JSON.stringify(["arg","0","property"]));
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepareGeneratedOccurrenceInputInspection(proof!,prepared.input)).not.toBeNull();
+  for(const ordinal of ["","00","-0","0.0","0e0","+0","999999999999999999999"]){
+    expect(prepareGeneratedOccurrenceInputInspection({...proof!,addresses:proof!.addresses.map(a=>({...a,parameterKey:JSON.stringify(["arg",ordinal,"property"])}))},prepared.input)).toBeNull();
+  }
+});

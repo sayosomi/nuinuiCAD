@@ -252,3 +252,29 @@ it.each(["root","module"] as const)("linear scalar exact authored AST site obser
     }
   }finally{native.dispose();}
 });
+
+it("native rejects noncanonical selected scalar argument ordinal before observing the index",async()=>{
+  const source=["nui 1","for i in range(min:0,max:1,step:1){","line L=segment(start:(i*10,0),end:(i*10,10))","}",
+    "const N:number=abs(L[0]#length)","point P=coordinate(x:N,y:0)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,"scalar-path:"+i])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing scalar document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("L[0]#length")+2});
+  if(query.status!=="resolved")throw Error("Missing source scalar site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  if(!proof)throw Error("Missing canonical scalar proof");
+  const input=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})).input;
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,input);
+  if(selected?.inspectionSelector?.mode!=="generatedOccurrenceInputs")throw Error("Missing selected request");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    expect((await native.evaluateInput(selected)).generatedOccurrenceInputInspectionResult).toMatchObject({status:"complete"});
+    const selector=selected.inspectionSelector;
+    for(const ordinal of ["","00","-0","0.0","0e0","+0"]){
+      const changed={...selected,inspectionSelector:{...selector,selector:{
+        addresses:selector.selector.addresses.map(a=>({...a,parameterKey:JSON.stringify(["arg",ordinal,"property"])}))
+      }}};
+      expect((await native.evaluateInput(changed)).generatedOccurrenceInputInspectionResult).toBeUndefined();
+    }
+  }finally{native.dispose();}
+});

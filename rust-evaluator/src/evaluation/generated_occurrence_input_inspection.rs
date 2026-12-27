@@ -65,6 +65,18 @@ impl Drop for ScalarOccurrenceScope {
     }
 }
 
+fn canonical_ordinal(token: &str) -> Option<usize> {
+    if token.is_empty()
+        || (token.len() > 1 && token.starts_with('0'))
+        || !token.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    token
+        .parse::<usize>()
+        .ok()
+        .filter(|ordinal| *ordinal < MAX_WORK)
+}
 /// Resolve an authored AST child path against the actual decoded initializer.
 /// The returned borrowed index is used only during this exact execution.
 fn selected_scalar_index<'a>(
@@ -87,7 +99,10 @@ fn selected_scalar_index<'a>(
         return None;
     };
     let path: Vec<String> = serde_json::from_str(&address.parameter_key).ok()?;
-    if path.is_empty() || path.len() > 256 {
+    if path.is_empty()
+        || path.len() > 256
+        || serde_json::to_string(&path).ok()? != address.parameter_key
+    {
         return None;
     }
     let mut node = mut_node;
@@ -103,10 +118,10 @@ fn selected_scalar_index<'a>(
             ("else", Node::ValueIf { else_branch, .. }) => else_branch,
             ("scrutinee", Node::ValueMatch { scrutinee, .. }) => scrutinee,
             ("arm", Node::ValueMatch { arms, .. }) => {
-                &arms.get(steps.next()?.parse::<usize>().ok()?)?.expression
+                &arms.get(canonical_ordinal(steps.next()?)?)?.expression
             }
             ("arg", Node::Call { args, .. }) => {
-                match args.get(steps.next()?.parse::<usize>().ok()?)? {
+                match args.get(canonical_ordinal(steps.next()?)?)? {
                     TypedBuiltinArgument::Scalar { expression } => expression,
                     _ => return None,
                 }
@@ -123,7 +138,7 @@ fn selected_scalar_index<'a>(
                     .then_some(index.as_ref())
             }
             ("geometryArg", Node::Call { args, .. }) => {
-                let argument = args.get(steps.next()?.parse::<usize>().ok()?)?;
+                let argument = args.get(canonical_ordinal(steps.next()?)?)?;
                 let target = match argument {
                     TypedBuiltinArgument::GeometryReference {
                         target: Some(target),

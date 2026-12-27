@@ -92,7 +92,8 @@ const scalarOccurrenceNodes=(root:TypedScalarExpression,template:string,site:Non
 export const selectedScalarGeneratedIndexAtPath=(root:TypedScalarExpression,encoded:string)=>{
   let path:unknown;
   try{path=JSON.parse(encoded);}catch{return null;}
-  if(!Array.isArray(path)||!path.length||path.length>256||!path.every(step=>typeof step==="string"))return null;
+  if(!Array.isArray(path)||!path.length||path.length>256||!path.every(step=>typeof step==="string")||JSON.stringify(path)!==encoded)return null;
+  const ordinalFor=(value:unknown)=>typeof value==="string"&&/^(0|[1-9]\d*)$/.test(value)&&Number.isSafeInteger(Number(value))&&Number(value)<20_000?Number(value):null;
   let node:TypedScalarExpression|undefined=root;
   for(let i=0;i<path.length&&node;i++){
     const step=path[i];
@@ -100,9 +101,9 @@ export const selectedScalarGeneratedIndexAtPath=(root:TypedScalarExpression,enco
        node.forGroupOccurrenceTemplateElementId&&node.targetSourceOrder!==null)
       return {index:node.forGroupOccurrenceIndex,template:node.forGroupOccurrenceTemplateElementId,sourceOrder:node.targetSourceOrder};
     if(step==="geometryArg"&&node.kind==="call"&&i+1===path.length-1){
-      const ordinal=path[i+1];
-      if(!/^(0|[1-9]\d*)$/.test(ordinal))return null;
-      const arg=node.args[Number(ordinal)];
+      const ordinal=ordinalFor(path[i+1]);
+      if(ordinal===null)return null;
+      const arg=node.args[ordinal];
       if(arg&&arg.kind!=="scalar"&&arg.target?.kind==="forGroupOccurrence"&&arg.target.index)
         return {index:arg.target.index,template:arg.target.templateElementId,sourceOrder:arg.target.targetSourceOrder};
       return null;
@@ -115,9 +116,12 @@ export const selectedScalarGeneratedIndexAtPath=(root:TypedScalarExpression,enco
     else if(step==="then"&&node.kind==="valueIf")node=node.thenBranch;
     else if(step==="else"&&node.kind==="valueIf")node=node.elseBranch??undefined;
     else if(step==="scrutinee"&&node.kind==="valueMatch")node=node.scrutinee;
-    else if(step==="arm"&&node.kind==="valueMatch")node=node.arms[Number(path[++i])]?.expression;
+    else if(step==="arm"&&node.kind==="valueMatch"){
+      const ordinal=ordinalFor(path[++i]);if(ordinal===null)return null;node=node.arms[ordinal]?.expression;
+    }
     else if(step==="arg"&&node.kind==="call"){
-      const argument:TypedBuiltinArgument|undefined=node.args[Number(path[++i])];
+      const ordinal=ordinalFor(path[++i]);if(ordinal===null)return null;
+      const argument:TypedBuiltinArgument|undefined=node.args[ordinal];
       node=argument?.kind==="scalar"?argument.expression:undefined;
     }else return null;
   }
