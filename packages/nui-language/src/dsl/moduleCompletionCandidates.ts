@@ -1,3 +1,4 @@
+import { scalarCompletionResolvedOperandTypes } from "./dslScalarCompletionOperandAuthority";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { recordConstructorLabelContextAt } from "./dslTypedDeclarationCompletionContext";
 import { languageModuleDefinitionForInstance,exportSlotCompletionKey,exportIdentityForCandidate } from "./moduleLanguageAuthority";
@@ -860,7 +861,7 @@ const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number
       return lookup;
     },
     parameter => scalarExpressionTypeOfDslValueType(parameter.valueType),
-    expressionType,statementIndex,request?.requiresOptionalBinding,request?.coalesceOperand,request?.typeProof
+    expressionType,statementIndex,request?.requiresOptionalBinding,request?.coalesceOperand,request?.typeProof?{...request.typeProof,resolvedOperands:scalarCompletionResolvedOperandTypes(compiled,statementIndex)}:undefined
   ));
   const wordKind = scalarWordKindAtRequest(request);
   if (wordKind === "choiceLiteral") {
@@ -1459,7 +1460,7 @@ const moduleScalarExpectedType = (
     request.liveStatementText,
     request.logicalCursorPosition,
     valueSpan,
-    rootType,undefined,rootExpressionType
+    rootType,true,rootExpressionType
   );
   if(context?.kind!=="operand")return {type:rootType,notOperand:true};
   if(context.coalesceOperand)return {type:context.expectedType,requiresOptionalBinding:true,coalesceOperand:context.coalesceOperand,typeProof:context.typeProof};

@@ -303,18 +303,17 @@ export const isWholeScalarReferenceOperand = (text: string, span: ScalarSpan, po
  * scalar type using its own lexical authority rather than the outer result. */
 /** Exact parsed scalar operand; consumers substitute only its type into the
  * common typechecker. The AST remains unchanged and no document is recompiled. */
-export type ScalarOperandTypeProof = {ast:ScalarExpressionAst; from:number; to:number; rootType:ScalarExpressionType|null};
+export type ScalarOperandTypeProof = {ast:ScalarExpressionAst; from:number; to:number; rootType:ScalarExpressionType|null; resolvedOperands?:ReadonlyMap<string,ScalarExpressionType>};
 const scalarOperandTypeProofAt = (text:string,span:ScalarSpan,from:number,to:number,rootType:ScalarExpressionType|null):ScalarOperandTypeProof|undefined => {
   const parsed=parseScalarExpression(text,span,{rolePostfix:true});
   if(!parsed.ast||parsed.diagnostics.length)return undefined;
-  let found=false, supported=true;
+  let found=false;
   const visit=(node:ScalarExpressionAst) => {
     if(node.kind==="reference"&&node.span.start===from&&node.span.end===to)found=true;
-    if(["referenceAccess","geometryProperty","collectionIndex","recordFieldCollectionIndex","optionalMember","pointOffset"].includes(node.kind))supported=false;
     for(const child of scalarExpressionChildren(node))visit(child);
   };
   visit(parsed.ast);
-  return found&&supported?{ast:parsed.ast,from,to,rootType}:undefined;
+  return found?{ast:parsed.ast,from,to,rootType}:undefined;
 };
 export type ScalarCoalesceOperand = {right:ScalarExpressionAst;leftName?:string};
 const scalarReferenceCoalesceOperandAt = (text: string, span: ScalarSpan, position: number): ScalarCoalesceOperand|null => {

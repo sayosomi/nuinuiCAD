@@ -1,3 +1,4 @@
+import { scalarCompletionResolvedOperandTypes } from "./dslScalarCompletionOperandAuthority";
 import { recordConstructorLabelContextAt,recordIdentifierEditAt } from "./dslTypedDeclarationCompletionContext";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
@@ -1344,7 +1345,8 @@ const scalarCandidatesAt = (
         ...(analysisInfo.site ? { site: analysisInfo.site } : {}),
         // Module bindings are supplied by the overlay-aware Module owner below.
         ...(insideModuleBody ? { liveVisibleBindings: [] } : {}),
-        includeOperators: true
+        includeOperators: true,
+        ...(compiled&&exact?{resolvedOperands:scalarCompletionResolvedOperandTypes(compiled,statementIndex)}:{})
       }
     : null;
 
@@ -1658,7 +1660,8 @@ const currentVacantScalarOperandBindings = (compiled:CompiledDslDocument,stateme
   if(compiled.document||!namespace||!site||!context.typeProof||context.from!==context.to||
      compiled.statements.some(statement=>statement.kind==="import"||statement.kind==="fileReExport"))return [];
   const errors=compiled.diagnostics.filter(diagnostic=>diagnostic.severity==="error");
-  if(!errors.length||errors.some(diagnostic=>diagnostic.code!=="missing-operand"||diagnostic.line!==site.line))return [];
+  if(!errors.length||errors.some(diagnostic=>!["missing-operand","empty-declaration-initializer"].includes(diagnostic.code??"")||diagnostic.line!==site.line))return [];
+  if(site.kind==="typedDeclaration"&&site.valueType?.kind==="number"&&site.initializer.trim()==="")return []; // existing canonical empty-number receipt
   const ids=new Map(namespace.allDeclarations.map(declaration=>[declaration.statementIndex,declaration.statementId]));
   const ownerIndex=moduleOwnerIndexOf(compiled.statements,statementIndex),header=ownerIndex===null?undefined:compiled.statements[ownerIndex];
   const ownerId=ownerIndex===null?undefined:ids.get(ownerIndex);
@@ -1675,9 +1678,15 @@ const currentVacantScalarOperandBindings = (compiled:CompiledDslDocument,stateme
   const examples:{type:ScalarExpressionType;text:string}[]=[{type:{kind:"boolean"},text:"true"},{type:{kind:"number"},text:"0"},{type:{kind:"string"},text:'""'}];
   const root=dslRequiredValueTypeOf(context.typeProof.rootType);
   if(root?.kind==="choice"&&root.options.length)examples.push({type:root,text:`@${root.options[0]}`});
+  for(const example of [...examples])if(example.type.kind!=="optional")examples.push({type:{kind:"optional",valueType:example.type},text:"none"});
   const sample=examples.find(example=>accepts(example.type));if(!sample)return [];
+  // `none` without a complete optional context is not a valid typed value.
+  // Use one currently visible compatible optional declaration as the scratch
+  // witness instead (not a compile per possible completion candidate).
+  const sampleText=sample.type.kind==="optional"?[...new Set([...namespace.allDeclarations.map(row=>row.name),...(header?.kind==="moduleDefinition"?header.parameters.map(row=>row.name):[])])].find(name=>accepts(resolve(name))):sample.text;
+  if(!sampleText)return [];
   const {source,sourceRevision}=compiled.spans.sourceMap;
-  const scratch=source.slice(0,position)+sample.text+source.slice(position);
+  const scratch=source.slice(0,position)+sampleText+source.slice(position);
   const probe=compileDslDocument(scratch,{...sourceInterpretationFor(compiled),sourceRevision,assignedStatementIds:ids});
   if(!probe.document||probe.diagnostics.some(diagnostic=>diagnostic.severity==="error")||probe.statements.length!==compiled.statements.length)return [];
   if(ownerId)return moduleCompletionCandidates({compiled:probe,cursorPosition:position,kind:"reference",statementIndex,
@@ -2502,7 +2511,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         const parameterKind=parameter?.type?.kind;
         const scalarParameter=scalarTypeOfDslValueType(parameter?.type);
         if(context.kind==="moduleArgumentValue"&&scalarParameter){
-          const operand=scalarExpressionCompletionContextAt(lineText,localPosition,argument.valueSpan,scalarParameter);
+          const operand=scalarExpressionCompletionContextAt(lineText,localPosition,argument.valueSpan,scalarParameter,true);
           if(operand?.kind==="operand")moduleScalarOperandRange={from:operand.from,to:operand.to};
         }
         if(context.kind==="moduleArgumentValue"&&argument.valueSpan.start===context.from)moduleArgumentRecordTypeIdentity=parameter?.recordTypeIdentity??null;

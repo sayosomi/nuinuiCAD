@@ -9,7 +9,7 @@ const expressionRoles={argumentName:"labels only",operand:"compatible names",ope
 const contexts={layerReference:"layer",layerVisibilityOperand:"retired",publicLayerMember:"layer",exportLayerTarget:"layer",knotArgument:"label",transformCopyArgument:"label",keyword:"keyword",construction:"geometry",argument:"label",parameter:"scalar or geometry parameter",elementParameter:"member property",declaredType:"type",typedInitializer:"scalar expression",geometryValueInitializer:"geometry",recordInitializer:"record",geometryArrayValue:"geometry collection",conditionExpression:"scalar expression",numericLiteralOption:"literal",propertyScalarValue:"scalar expression",templateHole:"scalar expression",moduleCallee:"callee",moduleParameterType:"type",moduleArgumentLabel:"label",moduleArgumentValue:"scalar or typed argument",moduleQualifiedMember:"qualified member",moduleReference:"module reference",transformationTarget:"geometry",transformationAs:"stage",transformationStageName:"stage",transformationStageReference:"geometry",modifierReference:"style",modifierProperty:"style",modifierValue:"style"} as const satisfies Record<NonNullable<DslCompletionContext>["kind"],string>;
 const common=["nui 1","const Count:number=2",'const Caption:string="hello"',"const Flag:boolean=true","const Maybe:number?=none","const MaybeText:string?=none","const Side:choice(left,right)=@left"].join("\n");
 const typeCases={number:"const Result:number=|Count",string:"const Result:string=|Caption",boolean:"const Result:boolean=|Flag",choice:"const Result:choice(left,right)=|Side",optional:"const Result:number?=|Maybe"} as const satisfies Record<keyof typeof scalarTypes,string>;
-const ownerCases={typedInitializer:{text:"const Result:number=|Count",labels:["Count"]},conditionExpression:{text:"if (|Flag) {\npoint X=coordinate(x:0,y:0)\n}",labels:["Flag"]},templateHole:{text:'text T=label(text:"${|Count}",anchor:none,size:1)',labels:["Count","Caption"]},moduleArgumentValue:{text:"module M(width:number) {\n}\ninstance I=M(width:|Count)",labels:["Count"]},parameter:{text:'text T=label(text:"x",anchor:none,size:Co|unt)',labels:["Count"]},propertyScalarValue:{text:"text T=label(text:Ca|ption,anchor:none,size:1)",labels:["Caption"]}} as const;
+const ownerCases={typedInitializer:{text:"const Result:number=|Count",labels:["Count"]},conditionExpression:{text:"if (|Flag) {\npoint X=coordinate(x:0,y:0)\n}",labels:["Flag"]},templateHole:{text:'text T=label(text:"${|Count}",anchor:none,size:1)',labels:["Count","Caption","Flag"]},moduleArgumentValue:{text:"module M(width:number) {\n}\ninstance I=M(width:|Count)",labels:["Count"]},parameter:{text:'text T=label(text:"x",anchor:none,size:Co|unt)',labels:["Count"]},propertyScalarValue:{text:"text T=label(text:Ca|ption,anchor:none,size:1)",labels:["Caption"]}} as const;
 const requiredOwners=Object.entries(contexts).filter(([,role])=>role.startsWith("scalar")).map(([key])=>key);
 const missing=(table:Partial<typeof ownerCases>)=>requiredOwners.filter(role=>!Object.hasOwn(table,role));
 const queryInput=(marked:string)=>({raw:common+"\n"+marked.replace("|",""),position:common.length+1+marked.indexOf("|")});
@@ -116,4 +116,18 @@ it("#3058 excludes semantically invalid Module-local binding",()=>{
  const names=value?.candidates.filter(x=>x.kind==="binding").map(x=>x.label);
  expect(names).toContain("Good");
  expect(names).not.toContain("Invalid");
+});
+
+it("#3058 canonical mixed-operand type proofs and vacant required/optional scalar declarations",()=>{
+ const mixed=[
+  ["point P=coordinate(x:0,y:0)\nconst Result:boolean=(P#x==Co|unt)","Count","Flag"],
+  ["point P=coordinate(x:0,y:0)\nconst Result:number=if (Fl|ag) {P#x} else {Count}","Flag","Count"],
+  ["module M(width:boolean) {\n}\npoint P=coordinate(x:0,y:0)\ninstance I=M(width:P#x==Co|unt)","Count","Flag"],
+  ["point P=coordinate(x:0,y:0)\ntext T=label(text:\"${P#x+Co|unt}\",anchor:none,size:1)","Count","Flag"]
+ ] as const;
+ for(const [marked,allow,deny] of mixed){const labels=query(marked)?.candidates.filter(row=>row.kind==="binding").map(row=>row.label);expect(labels,marked).toContain(allow);expect(labels,marked).not.toContain(deny);expect(insertAndCheck(marked,allow)).toBe(queryInput(marked).raw);}
+ expect(insertAndCheck('text T=label(text:"${Fl|ag}",anchor:none,size:1)',"Flag")).toContain("${Flag}");
+ for(const [marked,allow] of [["const Result:number?=|","Maybe"],["const Result:boolean=|","Flag"],["const Result:string=|","Caption"],["module M(width:number?) {\nconst Result:number?=|\n}","width"],["const Result:number=|??0","Maybe"]] as const){
+  expect(query(marked)?.candidates.filter(row=>row.kind==="binding").map(row=>row.label),marked).toContain(allow);
+ }
 });
