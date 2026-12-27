@@ -219,7 +219,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let disposed = false;
   let closeActive: (() => void) | undefined;
   let flight: {
-    captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
+    captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean; requireNativeWireReceipt: boolean;
     calculationOnlyQueryEndpointId?: string;
     loop?: LocalLoopInspectionSelector;
     batch?: ModuleLoopInspectionBatchSelector;
@@ -272,7 +272,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     externalDocument?: vscode.TextDocument,
     graphSelectedCaret?: { line: number; character: number },
     generatedLegacyRange?: { caret: { line: number; character: number }; selector: GeneratedLegacyRangeSelector },
-    calculationOnlyQueryEndpointId?: string
+    calculationOnlyQueryEndpointId?: string,
+    requireNativeWireReceipt = false
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -302,6 +303,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         session: captured.session,
         ...(graph ? { graphAuthority: graph } : {}),
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
+        ...(requireNativeWireReceipt ? { requireNativeWireReceipt: true } : {}),
         ...(selector ? { inspectionSelector: selector } : {}),
         ...(calculationOnlyQueryEndpointId?{calculationOnlyQueryEndpointId}:{}),
         ...(graphSelectedCaret ? { graphSelectedCaret } : {}),
@@ -324,7 +326,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       if (flight?.result === result) flight = undefined;
     });
     const active = {
-      captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds, calculationOnlyQueryEndpointId,
+      captured, selector, allowRustFallback, requireNativeWireReceipt, waiter, joinable: true, result, selectedModuleInstanceIds, calculationOnlyQueryEndpointId,
       loop: localLoopInspection?.selector, batch: moduleLoopInspection?.selector, generated: generatedLegacyRange?.selector, externalDocument
     };
     flight = active;
@@ -628,8 +630,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
           ?calculationOnlyQueryEndpointFor(semantic,{kind:"binding",bindingId:(target.value.moduleExport??target.value.reference??target.value.owner).bindingId})
           :undefined);
 
+    const requireNativeWireReceipt = target.kind === "graphExample";
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
-      flight.allowRustFallback !== allowRustFallback || flight.calculationOnlyQueryEndpointId!==calculationOnlyQueryEndpointId || !sameScalarInspectionSelector(flight.selector, selector) ||
+      flight.allowRustFallback !== allowRustFallback || flight.requireNativeWireReceipt !== requireNativeWireReceipt || flight.calculationOnlyQueryEndpointId!==calculationOnlyQueryEndpointId || !sameScalarInspectionSelector(flight.selector, selector) ||
       !sameLocalLoopInspectionSelector(flight.loop, loop) ||
       !sameModuleLoopInspectionBatchSelector(flight.batch, batch) ||
       !sameGeneratedLegacyRangeSelector(flight.generated, generatedSelector) ||
@@ -648,7 +651,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       batch ? { caret, selector: batch,
         ...(selectedRoot ? {external:{artifact:selectedRoot.artifact,isCurrent:selectedRoot.isCurrent}} : {}) } : undefined,
       selectedRoot ? document : undefined, declaration?.graphLineRead || declaration?.graphMappedRead || declaration?.graphGeneratedRead ? caret : undefined,
-      generatedSelector ? { caret, selector: generatedSelector } : undefined, calculationOnlyQueryEndpointId);
+      generatedSelector ? { caret, selector: generatedSelector } : undefined, calculationOnlyQueryEndpointId, requireNativeWireReceipt);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();

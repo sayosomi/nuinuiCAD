@@ -1,3 +1,4 @@
+import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { isAbsolute } from "node:path";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
@@ -5407,30 +5408,30 @@ it.each(["one", "zero", "two", "coeff", "coeff-left", "compact", "namespace", "i
   const compiled = h.authority()?.graphAuthority?.compiled;
   if (!compiled?.document) throw new Error("No graph compiled");
   expect(compiled.diagnostics).toEqual([]);
-  const rust = createRustStdioParityClient(process.cwd(), {
-    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
-  });
+  const rust = new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+  h.rust.get.mockReturnValue(rust as unknown as typeof h.sharedProcess);
   try {
     const options = buildEvaluationOptions({compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex});
     const wire = buildRustEvaluationInput(compiled.document.elements, options);
-    const ordinary = await rust.evaluateInput(wire);
+    const ordinary = await rust.request(wire) as EvaluationPayload;
     expect(ordinary.errors).toEqual([]);
     const admitted = mode !== "zero" && mode !== "two" && mode !== "root" && mode !== "indirect";
-    h.request.mockImplementation(async input => {
+    const nativeRequest = rust.requestWithWireReceipt.bind(rust);
+    const request = vi.spyOn(rust, "requestWithWireReceipt").mockImplementation((input, invocation) => {
       if (admitted) expect(input).toEqual(wire);
-      return rust.evaluateInput(input);
+      return nativeRequest(input, invocation);
     });
-    expect(h.request).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
     const difference = mode.startsWith("coeff") ? "0" : "-90";
     const expected = ["90","90","180","180",difference,difference,"90","180"];
     for (const [index, cell] of graphExampleCarets2824.entries()) {
-      const before = h.request.mock.calls.length;
+      const before = request.mock.calls.length;
       h.fixture.editor.selection.active = select2824(lines, [cell[0] + (mode === "namespace" ? 1 : 0), cell[1]]);
       await h.run();
       const picker = h.pickers.at(-1)!;
       const rows = picker.items.flatMap(row => row.copy === undefined ? [] : [row.copy]);
       if (admitted) {
-        expect(h.request.mock.calls.length - before).toBe(1);
+        expect(request.mock.calls.length - before).toBe(1);
         if (index < 8) expect(rows).toEqual([expected[index]]);
         else {
           expect(rows).toHaveLength(3);
@@ -5444,25 +5445,24 @@ it.each(["one", "zero", "two", "coeff", "coeff-left", "compact", "namespace", "i
         expect(mocks.clipboard.mock.calls.at(-1)).toEqual([rows[0]]);
       } else {
         expect(rows).toEqual([]);
-        if (mode !== "root") expect(h.request.mock.calls.length - before).toBe(0);
+        if (mode !== "root") expect(request.mock.calls.length - before).toBe(0);
         picker.esc();
       }
     }
     expect(h.fixture.editor.document.getText()).toBe(lines.join("\n"));
-  } finally { await rust.dispose(); }
+  } finally { rust.dispose(); }
 });
 
-it.each(["missing-history","wrong-history","missing-base","wrong-angle","missing-point",
-  "wrong-const-owner","missing-instance","evaluation-error","stale-before","stale-result","stale-source","stale-copy","cancel"] as const)(
+it.each(["missing-history","wrong-history","missing-base","wrong-angle","wrapped-angle","wrong-stage","missing-point","wrong-point","wrong-const-point",
+  "wrong-const-owner","missing-instance","evaluation-error","detached-wire","wrong-invocation","retired-process","stale-before","stale-result","stale-source","stale-copy","cancel"] as const)(
   "#2824 registered receipt refusal %s", async fault => {
     const lines = graphExampleInspectionFixture2824("one");
     const h = await graphSetup(lines.join("\n"));
-    const rust = createRustStdioParityClient(process.cwd(), {
-      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
-    });
+    const rust = new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string);
+    h.rust.get.mockReturnValue(rust as unknown as typeof h.sharedProcess);
     try {
-      h.request.mockImplementation(async input => {
-        const payload = await rust.evaluateInput(input);
+      const nativeRequest = rust.requestWithWireReceipt.bind(rust);
+      const corrupt = (payload: EvaluationPayload): EvaluationPayload => {
         switch (fault) {
           case "missing-history": return {...payload, computedScalarBindingVersions: []};
           case "wrong-history": return {...payload, computedScalarBindingVersions:
@@ -5478,11 +5478,28 @@ it.each(["missing-history","wrong-history","missing-base","wrong-angle","missing
           case "missing-instance": return {...payload, instanceBaseGeometry: []};
           case "evaluation-error": return {...payload, errors: [{elementId:"other",elementName:"Other",missingDependencyId:"missing",message:"failure"}]};
           case "stale-source": h.retire(); return payload;
+          case "wrapped-angle": return {...payload, preMutationGeometry: payload.preMutationGeometry?.map(row =>
+            row.kind === "bezierCurve" && row.name === "C" ? {...row,startHandleAngleDeg:row.startHandleAngleDeg+360} : row)};
+          case "wrong-stage": return {...payload, preMutationGeometry: payload.preMutationGeometry?.map(row =>
+            row.name === "C" ? payload.computedGeometry.find(final => final.elementId === row.elementId)! : row)};
+          case "wrong-point": return {...payload, preMutationGeometry: payload.preMutationGeometry?.map(row =>
+            row.kind === "point" && row.name === "Offset" ? {...row,x:123,y:456} : row)};
+          case "wrong-const-point": return {...payload, computedGeometryValues: payload.computedGeometryValues?.map(row =>
+            row.value.kind === "point" ? {...row,value:{kind:"point",x:123,y:456}} : row)};
           default: return payload;
         }
+      };
+      vi.spyOn(rust, "requestWithWireReceipt").mockImplementation(async (input, invocation) => {
+        const wire = await nativeRequest(input, fault === "wrong-invocation" ? {} : invocation);
+        if (fault === "detached-wire") return {...wire};
+        if (fault === "retired-process") rust.dispose();
+        // Modify the actual decoded response object, leaving request identity
+        // unchanged. The retained raw native wire must detect the discrepancy.
+        Object.assign(wire.payload as EvaluationPayload, corrupt(wire.payload as EvaluationPayload));
+        return wire;
       });
-      const cell = fault === "missing-base" || fault === "wrong-angle" ? graphExampleCarets2824[4]
-        : fault === "missing-point" ? graphExampleCarets2824[8] : fault === "wrong-const-owner" ? graphExampleCarets2824[9]
+      const cell = ["missing-base","wrong-angle","wrapped-angle","wrong-stage"].includes(fault) ? graphExampleCarets2824[4]
+        : ["missing-point","wrong-point"].includes(fault) ? graphExampleCarets2824[8] : ["wrong-const-owner","wrong-const-point"].includes(fault) ? graphExampleCarets2824[9]
         : graphExampleCarets2824[0];
       h.fixture.editor.selection.active = select2824(lines, cell);
       if (fault === "stale-before") h.verifySaved.mockResolvedValueOnce(false);
@@ -5504,6 +5521,6 @@ it.each(["missing-history","wrong-history","missing-base","wrong-angle","missing
       }
       expect(mocks.clipboard.mock.calls.length).toBe(previousCopies);
       expect(h.fixture.editor.document.getText()).toBe(lines.join("\n"));
-    } finally { await rust.dispose(); }
+    } finally { rust.dispose(); }
   }
 );

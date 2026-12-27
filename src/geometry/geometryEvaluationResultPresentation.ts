@@ -346,24 +346,13 @@ export const graphExampleImmutablePointEvaluationResultRows = (
   return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) ? pointRows(point.x, point.y) : null;
 };
 
-/** The source query proves the owner; only the construction-stage angle is
- * returned. Corroborate the raw authored angle against the actual first
- * control vector without changing or normalizing the returned value. */
+/** The source query proves the owner; the caller has verified the native
+ * wire receipt. Read the raw construction-stage field, never a normalized
+ * tangent or the post-transformation geometry. */
 export const graphExampleBezierStartAngle = (evaluation: EvaluationResult, elementId: string): number | null => {
   if (currentDrawable(evaluation, elementId, ["bezierCurve"])?.kind !== "bezierCurve") return null;
   const base = runtimeDrawableAtStage(evaluation, elementId, ["base"]);
-  if (base?.kind !== "bezierCurve" || !Number.isFinite(base.startHandleAngleDeg) ||
-      !Number.isFinite(base.startHandleLength)) return null;
-  const first = base.segments[0];
-  if (!first || first.startPointId !== base.startPointId) return null;
-  const {x, y} = first.start;
-  const dx = first.control1.x - x, dy = first.control1.y - y;
-  const radians = base.startHandleAngleDeg * Math.PI / 180;
-  const tolerance = 1e-9 * Math.max(1, Math.abs(x), Math.abs(y), Math.abs(base.startHandleLength));
-  if (!Number.isFinite(dx) || !Number.isFinite(dy) ||
-      Math.abs(dx - Math.cos(radians) * base.startHandleLength) > tolerance ||
-      Math.abs(dy - Math.sin(radians) * base.startHandleLength) > tolerance) return null;
-  return base.startHandleAngleDeg;
+  return base?.kind === "bezierCurve" && Number.isFinite(base.startHandleAngleDeg) ? base.startHandleAngleDeg : null;
 };
 
 const currentImmutablePoint = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) => {
