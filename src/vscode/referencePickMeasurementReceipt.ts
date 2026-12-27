@@ -1028,6 +1028,7 @@ export const measurementDraftRetainedRuntimeMatches=(
 ):boolean=>!beforeEvaluation.errors.length && !afterEvaluation.errors.length && !beforeEvaluation.geometryValueErrors?.length && !afterEvaluation.geometryValueErrors?.length &&
     equal(beforeEvaluation.computedGeometry,afterEvaluation.computedGeometry)&&
     equal(beforeEvaluation.preMutationGeometry,afterEvaluation.preMutationGeometry)&&
+    equal(beforeEvaluation.consumedGeometryInputs,afterEvaluation.consumedGeometryInputs)&&
     equal(beforeEvaluation.transformationStageGeometry,afterEvaluation.transformationStageGeometry)&&
     equal(beforeEvaluation.computedGeometryValues,afterEvaluation.computedGeometryValues)&&
     equal(beforeEvaluation.computedScalarBindings,afterEvaluation.computedScalarBindings)&&
@@ -1215,6 +1216,7 @@ const draftReleaseRetentionMatches=(
   return retainedStages&&requiredReleasedPublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal,previewIds,generated)&&
     retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement,key=>changed("elements",key))&&
     retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement,key=>changed("elements",key))&&
+    retain(beforeEvaluation.consumedGeometryInputs,after.consumedGeometryInputs,releasedElement,key=>changed("elements",key))&&
     retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key),key=>changed("values",key))&&
     retain(beforeEvaluation.computedScalarBindings,after.computedScalarBindings,key=>affected.bindings.has(key),key=>changed("bindings",key))&&
     retainSet(beforeEvaluation.evaluatedElementIds,after.evaluatedElementIds)&&

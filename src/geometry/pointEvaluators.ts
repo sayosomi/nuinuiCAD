@@ -123,6 +123,7 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
         break;
       }
       case "polarOffsetPoint": {
+        context.consumedGeometryInputs?.delete(element.id);
         const fromAnchor = pointAnchorForElement(element);
         if (!fromAnchor) break;
         const resolvedFromPoint =
@@ -151,6 +152,13 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
           name: element.name,
           ...end
         });
+        if (element.id && [angleDeg,distance,resolvedFromPoint.x,resolvedFromPoint.y,end.x,end.y].every(Number.isFinite)) {
+          context.consumedGeometryInputs?.set(element.id, {
+            elementId:element.id,kind:"polar",angleDeg,distance,
+            origin:{x:resolvedFromPoint.x,y:resolvedFromPoint.y},
+            ...(fromAnchor.mode==="reference"?{originElementId:fromAnchor.pointId}:{})
+          });
+        }
         const observer = context.observeLiteralNumericParameter;
         if (observer?.key === "angleDeg") observer.applied(angleDeg);
         if (observer?.key === "distance") observer.applied(distance);

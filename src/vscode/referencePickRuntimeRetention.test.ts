@@ -1,11 +1,13 @@
 import { describe,expect,it } from "vitest";
 import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
-import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { PointAnchor } from "../types/geometry";
 import { equalFinite } from "../geometry/runtimePublicationEquality";
-import { affectedRuntimeFromSeeds } from "./referencePickRuntimeRetention";
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { exactRuntimePublicationsMatch } from "./referencePickNumericPublication";
 import { retainedStageReaderInputsMatch } from "../geometry/runtimePublicationOwners";
 
 describe("occupied stage header reader input transition",()=>{
@@ -62,4 +64,21 @@ it("seeds an actual new recipe and reaches coupled outputs and a later recipe th
   expect(changed?.recipes).toEqual(new Set(recipes.slice(1).map(recipe=>recipe.id)));
   expect([...changed!.elements].map(id=>compiled.document.elements.find(element=>element.id===id)?.name).sort()).toEqual(["A","B","C","Post"]);
   expect(affectedRuntimeFromSeeds(compiled,{recipes:["not-an-authored-recipe"]})).toBeNull();
+});
+
+it("retains the new consumed input publication even when the final geometry is unchanged",()=>{
+  const compiled=compileFreshCanonicalText("nui 1\npoint O=coordinate(x:0,y:0)\npoint P=polar(from:O,angle:0,distance:10)\npoint Other=coordinate(x:50,y:0)",true).currentCompiled;
+  if(!isLastGoodDslDocument(compiled))throw Error("expected compiled fixture");
+  const elements=compiled.document.elements,options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  const prepared=prepareRustEvaluation(elements,options),actual=evaluateElementsReference(elements,options);
+  const id=elements.find(element=>element.name==="P")!.id,other=elements.find(element=>element.name==="Other")!.id;
+  const row=actual.consumedGeometryInputs?.get(id);if(!row)throw Error("missing receipt");
+  const changed={...actual,consumedGeometryInputs:new Map([[id,{...row,angleDeg:360}]])};
+  expect(exactRuntimePublicationsMatch(actual,actual)).toBe(true);
+  expect(exactRuntimePublicationsMatch(actual,changed)).toBe(false);
+  const retained=affectedRuntimeFromSeeds(compiled,{elements:[other]});
+  expect(retainedAffectedRuntimeMatches(compiled,prepared,actual,compiled,prepared,actual,retained,retained,equalFinite)).toBe(true);
+  expect(retainedAffectedRuntimeMatches(compiled,prepared,actual,compiled,prepared,changed,retained,retained,equalFinite)).toBe(false);
+  const affected=affectedRuntimeFromSeeds(compiled,{elements:[id]});
+  expect(retainedAffectedRuntimeMatches(compiled,prepared,actual,compiled,prepared,changed,affected,affected,equalFinite)).toBe(true);
 });

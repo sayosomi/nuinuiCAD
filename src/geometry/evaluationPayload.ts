@@ -16,7 +16,8 @@ import type {
   EvaluationWarning,
   ForGroupGeneratedRow,
   GeometryValueEvaluationError,
-  GeometryMutationExecution
+  GeometryMutationExecution,
+  ConsumedGeometryInputReceipt
 } from "../types/geometry";
 import type { ForGroupGeneratedOccurrenceStep, ComputedBezierSegment, ComputedGeometryValue, ComputedGeometryValueEntry, ComputedGeometryValueOffsetLineSegment,
   ComputedGeometryValueBezierSegment, ComputedGeometryValuePolylineSegment, ComputedOffsetLineSegment,
@@ -40,7 +41,7 @@ export type ScalarBindingVersionEvaluationPayload = BindingVersionRuntimeHistory
 
 /** A Rust scalar-output failure is never eligible for reference fallback. */
 type DuplicateSpecializedPublicationField = "computedScalarBindings" | "computedScalarBindingVersions" |
-  "conditionEvaluationTraces" | "effectiveDrawingModifierResolutions" | "dependencyActivationSelections";
+  "conditionEvaluationTraces" | "effectiveDrawingModifierResolutions" | "dependencyActivationSelections" | "consumedGeometryInputs";
 
 export class ScalarOutputDecodeError extends Error {
   readonly duplicatePublicationField?: DuplicateSpecializedPublicationField;
@@ -48,6 +49,14 @@ export class ScalarOutputDecodeError extends Error {
     super(`invalid computedScalarBindings payload: ${message}`);
     this.name = "ScalarOutputDecodeError";
     if(duplicatePublicationField)this.duplicatePublicationField=duplicatePublicationField;
+  }
+}
+
+export class ConsumedGeometryInputsDecodeError extends ScalarOutputDecodeError {
+  constructor(message: string, duplicate = false) {
+    super(message, duplicate ? "consumedGeometryInputs" : undefined);
+    this.name = "ConsumedGeometryInputsDecodeError";
+    this.message = `invalid consumedGeometryInputs payload: ${message}`;
   }
 }
 
@@ -121,6 +130,28 @@ const parseComputedScalarBindingVersions = (value: unknown): Map<BindingVersionI
     }
   }
   return history;
+};
+
+export const isConsumedGeometryInputPublicationShape = (entry: unknown): entry is ConsumedGeometryInputReceipt => {
+  if (!isPlainObject(entry) || entry.kind !== "polar" || typeof entry.elementId !== "string" || !entry.elementId ||
+      typeof entry.angleDeg !== "number" || !Number.isFinite(entry.angleDeg) ||
+      typeof entry.distance !== "number" || !Number.isFinite(entry.distance) || !isPlainObject(entry.origin) ||
+      Object.keys(entry.origin).length !== 2 || typeof entry.origin.x !== "number" || !Number.isFinite(entry.origin.x) ||
+      typeof entry.origin.y !== "number" || !Number.isFinite(entry.origin.y)) return false;
+  const keys = Object.keys(entry);
+  return Object.hasOwn(entry, "originElementId")
+    ? keys.length === 6 && typeof entry.originElementId === "string" && !!entry.originElementId
+    : keys.length === 5;
+};
+const parseConsumedGeometryInputs = (value: unknown): ReadonlyMap<ElementId, ConsumedGeometryInputReceipt> => {
+  if (!Array.isArray(value)) throw new ConsumedGeometryInputsDecodeError("expected an array");
+  const rows = new Map<ElementId, ConsumedGeometryInputReceipt>();
+  for (const entry of value) {
+    if (!isConsumedGeometryInputPublicationShape(entry)) throw new ConsumedGeometryInputsDecodeError("malformed receipt");
+    if (rows.has(entry.elementId)) throw new ConsumedGeometryInputsDecodeError("duplicate runtime element", true);
+    rows.set(entry.elementId, entry);
+  }
+  return rows;
 };
 
 const parseDependencyActivationSelections=(value:unknown):ReadonlyMap<string,string>=>{
@@ -337,6 +368,7 @@ export type EvaluationPayload = {
   computedGeometryValues?: ComputedGeometryValueEntry[];
   geometryValueErrors?: GeometryValueEvaluationError[];
   preMutationGeometry?: ComputedGeometry[];
+  consumedGeometryInputs?: ConsumedGeometryInputReceipt[];
   geometryMutationExecutions?: GeometryMutationExecution[];
   instanceBaseGeometry?: Array<{ instanceId: ElementId; geometry: ComputedGeometry[] }>;
   errors: DependencyError[];
@@ -369,6 +401,8 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
   const modifierResolutions = effectiveDrawingModifierResolutionsFromResult(result);
   return {
     computedGeometry: Array.from(result.computedGeometry.values()),
+    ...(result.consumedGeometryInputs?.size?{consumedGeometryInputs:[...result.consumedGeometryInputs.values()]
+      .sort((left,right)=>left.elementId<right.elementId?-1:left.elementId>right.elementId?1:0)}:{}),
     ...(result.labelPresentation ? { labelPresentation: result.labelPresentation } : {}),
     mirrorCopyPreviews: result.mirrorCopyPreviews?.size
       ? Array.from(result.mirrorCopyPreviews, ([elementId, preview]) => ({ elementId, preview }))
@@ -610,6 +644,7 @@ export const evaluationPayloadToResult = (
     : generatedLegacyRangeFieldFor(payload.generatedLegacyRangeInspectionResult)),
   ...moduleLoopInspectionBatchFieldFor(payload.moduleLoopInspectionBatchResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
+  ...(payload.consumedGeometryInputs===undefined?{}:{consumedGeometryInputs:parseConsumedGeometryInputs(payload.consumedGeometryInputs)}),
   ...(payload.labelPresentation ? { labelPresentation: payload.labelPresentation } : {}),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),
   transformationStageGeometry: new Map(

@@ -31,6 +31,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/relativePathStationNative.integration.test.ts"),
   resolve(repositoryRoot, "test/nativeScheduleReceipt.integration.test.ts"),
   resolve(repositoryRoot, "src/vscode/VSCodeDrawingCanvas.test.tsx"),
+  resolve(repositoryRoot, "src/vscode/canvasMixedPolarDrag.test.ts"),
   resolve(repositoryRoot, "src/vscode/referencePickMeasurementReceipt.test.ts"),
   resolve(repositoryRoot, "src/dsl/dslAuthoredRuntimeOwnership.test.ts"),
   resolve(repositoryRoot, "src/dsl/revealCopyRoleLedger.test.ts"),
