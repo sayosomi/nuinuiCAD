@@ -1505,3 +1505,55 @@ describe("#2835 conditional point exports", () => {
     }
   });
 });
+
+describe("#3255 public generated geometry property preserves definition-owned index",()=>{
+  let rust:ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(()=>{
+    const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+    if(typeof binary!=="string"||!binary)throw Error("Missing native evaluator");
+    rust=createRustStdioParityClient(repoRoot,{prebuiltBinaryPath:binary});
+  });
+  afterAll(()=>rust?.dispose());
+  it.each(["local","saved"].flatMap(origin=>["root","nested"].flatMap(scope=>
+    ["parameter","computed","literal","out-of-range"].map(index=>({origin,scope,index})))))(
+    "exact occurrence $origin/$scope/$index",async({origin,scope,index})=>{
+      const provider=[
+        "export module Pattern(I:number){",
+        "for i in range(min:0,max:2,step:1){",
+        "line L=segment(start:(i*10,0),end:(i*10,10+i*5))","}",
+        ...(index==="computed"?["const J:number=I+1"]:[]),
+        `export { Out:L[${index==="computed"?"J-1":index==="literal"?"1":index==="out-of-range"?"I+3":"I"}] }`,"}"
+      ];
+      const name=origin==="saved"?"defs::Pattern":"Pattern";
+      const callers=[
+        `instance A=${name}(I:0)`,`instance B=${name}(I:2)`,
+        "const Len:number=B.Out#length",
+        "point Use=coordinate(x:Len,y:A.Out#length)"
+      ];
+      const source=["nui 1",...(origin==="saved"?['import "./provider.nui" as defs']:provider),
+        "const I:number=1",...(scope==="nested"?["module Wrapper(I:number){",...callers,"export { Result:Use }","}","instance W=Wrapper(I:1)","point Final=from(source:W.Result)"]:callers)].join("\n");
+      const root={kind:"root-current" as const,sourceRevision:1,normalizedSource:source,documentId:documentIdFromHost("file:///3255/main.nui")};
+      const graph=await buildMultiDocumentImportGraph({root,declarationContributors:[moduleDeclarationContributor],
+        loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{kind:"dependency-saved",
+          documentId:documentIdFromHost("file:///3255/provider.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("3255-provider"),
+          normalizedSource:["nui 1",...provider].join("\n")}})}});
+      const artifact=graph.nodes.get(root.documentId)!.artifact;
+      const compiled=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,
+        sourceRevision:1,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph))});
+      expect(compiled.diagnostics).toEqual([]);
+      if(!compiled.document)throw Error("Missing compiled source");
+      const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}),elements=compiled.document.elements;
+      const wire=buildRustEvaluationInput(elements,options);
+      for(const payload of [evaluateElementsReferencePayload(elements,options),await rust.evaluateInput(wire)]){
+        const name=scope==="nested"?"Final":"Use";
+        const result=payload.computedGeometry.find(row=>row.name===name);
+        if(index==="out-of-range"){
+          expect(payload.errors.length).toBeGreaterThan(0);
+          expect(result).toBeUndefined();
+        }else{
+          expect(payload.errors).toEqual([]);
+          expect(result).toMatchObject({kind:"point",x:index==="literal"?15:20,y:index==="literal"?15:10});
+        }
+      }
+    });
+});
