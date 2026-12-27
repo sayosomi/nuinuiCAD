@@ -4,7 +4,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import {prepareGeneratedOccurrenceInputInspection} from "../geometry/generatedOccurrenceInputInspection";
-import { proveGeneratedOccurrenceInputSite,selectedGeometryValueGeneratedIndexAtPath } from "../../packages/nui-language/src/dsl/dslGeneratedOccurrenceInputProof";
+import { proveGeneratedOccurrenceInputSite,selectedGeometryValueGeneratedIndexAtPath } from "@nuinuicad/nui-language";
 
 it.each(["root", "module"] as const)("preserves the exact authored index position of repeated generated operands in %s wire slots", scope => {
   const index = scope === "root" ? "1" : "I";
