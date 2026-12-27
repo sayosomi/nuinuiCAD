@@ -33,7 +33,7 @@ export const groupOperationFamilies = {
     "webview.enableCanvasGridSnap", "webview.disableCanvasGridSnap"
   ],
   "transaction-or-no-group-semantics": [
-    "generateRandomNumber", "canvasUndo", "canvasRedo", "outputPreviewUndo", "outputPreviewRedo"
+    "generateRandomNumber", "outputPreviewUndo", "outputPreviewRedo"
   ]
 } as const;
 
@@ -63,6 +63,7 @@ const nativeRegistrationGroups: readonly {
   { file: "extension.ts", method: "registerFoldingRangeProvider", family: "ui-lexical-hierarchy", arguments: ["nuiFoldingSelector"] },
   { file: "extension.ts", method: "registerDocumentSymbolProvider", family: "ui-lexical-hierarchy", arguments: ["nuiDocumentSymbolSelector"] },
   { file: "extension.ts", method: "registerColorProvider", family: "canvas-presentation", arguments: ["nuiColorSelector"] },
+  { file: "extension.ts", method: "registerCommand", family: "transaction-or-no-group-semantics", arguments: ["\"nuinuiCAD.canvasNativeEditBusy\""] },
   { file: "extension.ts", method: "registerCommand", family: "canvas-presentation", arguments: ["\"nuinuiCAD.openCanvas\"", "\"nuinuiCAD.toggleCanvasGridSnap\""] },
   { file: "extension.ts", method: "registerCommand", family: "runtime-selection-presentation-transaction-dispatch", arguments: ["command"] },
   { file: "extension.ts", method: "registerCommand", family: "runtime-selection-and-mutation", arguments: ["\"nuinuiCAD.webview.duplicateAsSnapshot\""] },

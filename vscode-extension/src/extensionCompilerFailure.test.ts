@@ -48,6 +48,9 @@ vi.mock("vscode", () => {
   class TabInputText {
     constructor(public readonly uri: unknown) {}
   }
+  class TabInputCustom {
+    constructor(public readonly uri: unknown, public readonly viewType: string) {}
+  }
   class TabInputWebview {
     constructor(public readonly viewType: string) {}
   }
@@ -134,6 +137,7 @@ vi.mock("vscode", () => {
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
     EventEmitter,
     TabInputText,
+    TabInputCustom,
     TabInputWebview,
     Disposable: { from: (...items: Array<{ dispose: () => void }>) => ({ dispose: () => items.forEach((item) => item.dispose()) }) },
     TextDocumentChangeReason: { Undo: 1, Redo: 2 },
