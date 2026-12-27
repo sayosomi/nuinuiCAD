@@ -2,7 +2,7 @@ import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { EvaluationPayload } from "../geometry/evaluationPayload";
 import type { RustEvaluationTransport } from "../geometry/rustEvaluationRunner";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
-import type { ExtensionToVscodeMessage, VscodeCanvasStaleRustIdentity, VscodeToExtensionMessage } from "./protocol";
+import type { ExtensionToVscodeMessage, VscodeCanvasStaleRustIdentity, VscodeCanvasLocalDragIdentity, VscodeToExtensionMessage } from "./protocol";
 import type { CanvasOpenPhaseIdentityPatch } from "../performance/canvasOpenPhaseTracker";
 
 type CanvasGraphIdentity = Extract<VscodeToExtensionMessage, { type: "rustEvaluationRequest" }>["canvasGraphIdentity"];
@@ -44,6 +44,7 @@ export class VscodeRustTransport {
   private readonly requestIdByInput = new WeakMap<EvaluateDocumentInput, number>();
   private readonly canvasGraphIdentityByInput = new WeakMap<EvaluateDocumentInput, NonNullable<CanvasGraphIdentity>>();
   private readonly staleGraphIdentityByInput = new WeakMap<EvaluateDocumentInput, VscodeCanvasStaleRustIdentity>();
+  private readonly localDragIdentityByInput=new WeakMap<EvaluateDocumentInput,VscodeCanvasLocalDragIdentity>();
   private readonly phaseIdentityByInput = new WeakMap<EvaluateDocumentInput, CanvasOpenPhaseIdentityPatch>();
   private readonly now: () => number;
   private onPhase: VscodeRustTransportOptions["onPhase"];
@@ -79,6 +80,10 @@ export class VscodeRustTransport {
   /** Attach passive current-document identity before this exact input is enqueued. */
   setPhaseIdentityForInput(input: EvaluateDocumentInput, identity: CanvasOpenPhaseIdentityPatch): void {
     this.phaseIdentityByInput.set(input, identity);
+  }
+
+  setCanvasLocalDragIdentityForInput(input:EvaluateDocumentInput,identity:VscodeCanvasLocalDragIdentity):void{
+    this.localDragIdentityByInput.set(input,identity);
   }
 
   setCanvasGraphIdentityForInput(input: EvaluateDocumentInput, identity: NonNullable<CanvasGraphIdentity>): void {
@@ -159,10 +164,11 @@ export class VscodeRustTransport {
   private send(request: QueuedRequest): void {
     this.observePhase("rustRequestSent", request);
     const canvasGraphIdentity = this.canvasGraphIdentityByInput.get(request.input);
+    const canvasLocalDragIdentity=this.localDragIdentityByInput.get(request.input);
     this.postMessage({
       type: "rustEvaluationRequest", id: request.id, input: request.input,
       ...(request.staleGraph ? { canvasStaleGraphIdentity: request.staleGraph } :
-        canvasGraphIdentity ? { canvasGraphIdentity } : {})
+        canvasGraphIdentity ? { canvasGraphIdentity } : canvasLocalDragIdentity?{canvasLocalDragIdentity}:{})
     });
   }
 

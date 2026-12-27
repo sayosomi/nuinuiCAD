@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   beginPendingCanvasPointer,
+  canvasPointerWorldSamples,
   cancelPendingCanvasPointer,
   createCanvasPointerCaptureLedger,
   initialPendingCanvasPointerState,
@@ -40,6 +41,20 @@ describe("pending canvas pointer state machine", () => {
     state = movePendingCanvasPointer(state, 1, { clientX: 44, clientY: 55 }).state;
     const released = releasePendingCanvasPointer(state, 1, { clientX: 50, clientY: 60 });
     expect(resolvePendingCanvasPointer(released.state).resolve?.latest).toEqual({ clientX: 50, clientY: 60 });
+  });
+
+  it("retains each coalesced sample, reverse movement and exactly one release", () => {
+    let state=beginPendingCanvasPointer(initialPendingCanvasPointerState(),intent()).state;
+    const end={clientX:20,clientY:30};
+    state=movePendingCanvasPointer(state,1,end,[{clientX:14,clientY:24},end]).state;
+    state=movePendingCanvasPointer(state,1,{clientX:16,clientY:26}).state;
+    state=releasePendingCanvasPointer(state,1,{clientX:16,clientY:26}).state;
+    expect(movePendingCanvasPointer(state,1,{clientX:99,clientY:99}).state).toBe(state);
+    expect(releasePendingCanvasPointer(state,1,{clientX:99,clientY:99}).state).toBe(state);
+    const trace=resolvePendingCanvasPointer(state).resolve!.trace!;
+    expect(trace).toEqual([{clientX:10,clientY:20},{clientX:14,clientY:24},end,{clientX:16,clientY:26}]);
+    expect(canvasPointerWorldSamples(trace,2)).toEqual([{dx:2,dy:-2},{dx:3,dy:-3},{dx:-2,dy:2}]);
+    expect(canvasPointerWorldSamples(trace,0)).toBeNull();
   });
 
   it("retargets normal revisions but clears terminal cancel, unmount, and replacement states", () => {

@@ -159,6 +159,7 @@ export const useCanvasOverlayData = ({
   showCanvasPoints = true,
   draggableSourceProof,
   activeAdmittedPointId,
+  relativePathStationIds,
   resolveImageSourceUrl
 }: {
   compiledDocument?: CompiledDslDocument;
@@ -174,6 +175,7 @@ export const useCanvasOverlayData = ({
   showCanvasPoints?: boolean;
   draggableSourceProof?: (element: CadElement, parameterKeys: readonly string[]) => boolean;
   activeAdmittedPointId?: ElementId;
+  relativePathStationIds?: ReadonlySet<ElementId>;
   resolveImageSourceUrl: (sourcePath: string, elementId?: ElementId) => string;
 }): CanvasOverlayData => {
   const visibleElementIds = useMemo(
@@ -205,7 +207,8 @@ export const useCanvasOverlayData = ({
     const curveIds = new Set<ElementId>();
     for (const element of elements) {
       if (element.type !== "bezierCurve") {
-        if (supports(element, { kind: "point", elementId: element.id })) pointIds.add(element.id);
+        if ((relativePathStationIds?.has(element.id)&&eligible.has(element.id)&&!excludedInteractionElementIds?.has(element.id))||
+            supports(element, { kind: "point", elementId: element.id })) pointIds.add(element.id);
         continue;
       }
       if (!eligible.has(element.id)) continue;
@@ -223,7 +226,7 @@ export const useCanvasOverlayData = ({
       }
     }
     return { pointIds, handleIds, curveIds };
-  }, [canvasLayerPresentation, compiledDocument, draggableSourceProof, elements, evaluation, excludedInteractionElementIds, moduleMaterialization]);
+  }, [canvasLayerPresentation, compiledDocument, draggableSourceProof, elements, evaluation, excludedInteractionElementIds, moduleMaterialization, relativePathStationIds]);
   const ordinarySelectionEligibleIds = useMemo(() => canvasSelectionEligibleElementIds({
     elements, evaluation, moduleMaterialization, showCanvasPoints, canvasLayerPresentation
   }), [canvasLayerPresentation, elements, evaluation, moduleMaterialization, showCanvasPoints]);
