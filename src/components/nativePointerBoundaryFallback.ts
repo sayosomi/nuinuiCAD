@@ -32,6 +32,9 @@ const nativePointerEventFor = <T extends HTMLElement>(event: PointerEvent, curre
   const adapted = new Proxy(event, {
     get(target, property) {
       if (property === "currentTarget") return currentTarget;
+      // Preserve React's native-event contract for pointer samples and
+      // event-identity deduplication, even when React delegation is skipped.
+      if (property === "nativeEvent") return target;
       if (property === "preventDefault") return target.preventDefault.bind(target);
       if (property === "stopPropagation") return target.stopPropagation.bind(target);
       if (property === "stopImmediatePropagation") return target.stopImmediatePropagation.bind(target);

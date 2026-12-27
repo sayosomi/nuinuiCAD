@@ -400,6 +400,12 @@ export type VscodeToExtensionMessage =
   | VscodeCanvasLayerDeclarationDefinition
   | VscodeCanvasLayerBindingDefinition
   | CanvasReferenceCopyFromWebview
+  | { type: "canvasSnapshotSavePlan"; requestId: number; documentVersion: number; hostDocumentUri: string;
+      incarnationId: string; selectionGeneration: number; selectedElementIds: readonly string[];
+      compiledDocumentRevision: number; evaluationRequestRevision: number;
+      graphAuthority?: VscodeCanvasGraphCommitAuthority; sourceText: string }
+  | { type: "canvasSnapshotSaveRejected"; requestId: number; incarnationId: string; explanation?: string }
+  | { type: "canvasSnapshotSaveValidated"; requestId: number; validationId: number; current: boolean }
   | VscodeWebviewReady
   | { type: "webviewReady" }
   | VscodeSurfaceFeedbackIncarnationAcknowledgement
@@ -490,6 +496,7 @@ export type VscodeToExtensionMessage =
       nativeReleaseCapture?: { runId: string; purpose: "release" | "reset" };
       dragOrigin?: { incarnationId: string };
       coordinatePointConversionRequestId?: number;
+      coordinatePointCreationRequestId?: number;
       coordinatePointConversionBaseReference?: string;
     }
   | ({ type: "coordinatePointConversionStarted"; checked?: true } & VscodeCoordinatePointConversionStartIdentity)
@@ -597,6 +604,7 @@ export type ExtensionToVscodeMessage =
       documentVersion: number;
       hostDocumentUri: string;
     }
+  | { type: "canvasCoordinatePointCreationAbort"; modeRunId: number }
   | { type: "replaceTextDocument"; sourceText: string; documentVersion: number; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
   | VscodeMultiDocumentGraphPublication
@@ -614,6 +622,8 @@ export type ExtensionToVscodeMessage =
   | VscodeInlineModuleSelectionRequest
   | { type: "focusCanvas"; requestId: number }
   | { type: "canvasOverlapFocusLost"; documentVersion: number; incarnationId: string; menuToken: number }
+  | { type: "canvasSnapshotSaveValidate"; requestId: number; validationId: number }
+  | { type: "canvasSnapshotSaveFinished"; requestId: number }
   | { type: "canvasOperationRefusalCheck"; requestId: number; documentVersion: number; incarnationId: string;
       reason: "overlap" | "private-module" | "missing-dependency" | "no-copy-selection" | "multi-copy-selection" | "no-definition-selection" | "multi-definition-selection"; operation: "copy" | "source-definition"; gate: number; phase?: "final";
       definitionFrame?: { graphRevision: number; sourceRevision: number; compiledDocumentRevision: number;
@@ -672,14 +682,13 @@ export type ExtensionToVscodeMessage =
       type: "canvasCommand";
       commandId: "duplicateAsSnapshot";
       hostDocumentUri: string;
-      sourcePosition: { documentVersion: number; line: number; character: number } | null;
+      snapshotSaveRequestId: number;
       /** Native Snapshot must operate on the whole selection observed at invocation. */
       snapshotSelection: {
         incarnationId: string;
         generation: number;
         compiledDocumentRevision: number;
         evaluationRequestRevision: number;
-        overlapMenuToken?: number;
       };
     }
   | {
