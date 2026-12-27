@@ -146,7 +146,7 @@ type ExtractUnassignedSlot = Omit<TransformCopyUnassignedSlot, "structuredSlot">
 export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: number): ExtractUnassignedSlot[] => {
   const head = authored.statements[index];
   const owner = head && authoredReferenceSlotOwnerFor(authored.statements, head);
-  if (head?.kind !== "extract" || head.declaration !== "extract" || !owner || owner.kind === "example" ||
+  if (head?.kind !== "extract" || head.declaration !== "extract" || !owner ||
       !head.parts.length ||
       head.parts.some(part => part.kind !== "interval" || !part.nameSpan) ||
       new Set(head.parts.map(part => part.name)).size !== head.parts.length) return [];

@@ -136,7 +136,7 @@ import { authoredReferenceSlotOwnerFor } from "./dslUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
-import { resolveGraphUnassignedReferences, pureConstructionGraphDraftSlotsFor, unassignedSlotBlankDiagnosticMatches, aggregateMarkerDiagnosticMatches, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { resolveGraphUnassignedReferences, isExactExtractDraftRoster, pureConstructionGraphDraftSlotsFor, unassignedSlotBlankDiagnosticMatches, aggregateMarkerDiagnosticMatches, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -1466,9 +1466,14 @@ const compileDslDocumentCore = (
       }
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
       const exactCoordinateDistance = [...targets.values()].some(slots => slots.some(slot => slot.coordinateDistanceFixedPointId));
-      const exampleConstructions=[...targets].every(([index,slots])=>
-        (authored.statements[index]?.kind==="element"||slots.every(slot=>slot.pureConstruction||slot.numericVacancy))&&slots.every(slot=>slot.authoredExampleStatementId&&
-          !slot.phase&&!slot.parameterMeasurement&&(slot.structuredSlot?.field===undefined||slot.structuredSlot.field==="point")));
+      const exampleConstructions=[...targets].every(([index,slots])=>{
+        const statement=authored.statements[index];
+        const extract=isExactExtractDraftRoster(authored,index,slots);
+        return (extract || statement?.kind==="element" || slots.every(slot=>slot.pureConstruction||slot.numericVacancy)) &&
+          slots.every(slot=>slot.authoredExampleStatementId&&!slot.phase&&!slot.parameterMeasurement&&
+            (extract ? slot.ordinaryExampleCandidatesOnly
+              : slot.structuredSlot?.field===undefined||slot.structuredSlot.field==="point"));
+      });
       if (targets.size && (!(exactExampleSlot || exactCoordinateDistance) ||
           (targets.size === 1 && [...targets.values()][0]?.length === 1 || exampleConstructions&&!exactCoordinateDistance))) {
         // Only the graph-proved Example endpoint borrows an ordinary
