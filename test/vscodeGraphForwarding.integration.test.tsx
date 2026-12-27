@@ -4966,10 +4966,13 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(useCadUiStore.getState().selectionSubject).toMatchObject({
         kind: "generated", generatedElementId: last.elementId, ordinal: 2
       });
+      // #3147: native document history does not undo selection-only actions.
+      const selectionHistory = useCadDocumentStore.getState().selectionPast;
       await send({ type: "canvasCommand", commandId: "undo" });
-      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: hit.elementId });
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: last.elementId });
       await send({ type: "canvasCommand", commandId: "redo" });
       expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: last.elementId });
+      expect(useCadDocumentStore.getState().selectionPast).toBe(selectionHistory);
       expect(api.postMessage.mock.calls.some(([call]) => call.type === "canvasHistoryRequest")).toBe(false);
       const click = (pointerId: number, clientX: number, clientY: number) => act(async () => {
         fireEvent.pointerDown(viewport, { pointerId, button: 0, buttons: 1, clientX, clientY });
@@ -5113,7 +5116,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       await send({ type: "rustEvaluationResponse", id: freshRequest.id, payload: freshPayload });
       await waitFor(() => expect(useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(movedLast!.elementId)?.ordinal).toBe(2));
       expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
-      // The old local entries can be consumed but cannot select a new-frame occurrence.
+      // Retired local history commands cannot restore a stale occurrence.
       await send({ type: "canvasCommand", commandId: "undo" });
       expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
       expect(useCadDocumentStore.getState().sourceText).toBe(movedSource);
@@ -5282,7 +5285,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
         await send({ type: "canvasCommand", commandId: "undo" });
         expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
-        expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeShow - 1);
+        expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeShow);
         await send({ type: "canvasCommand", commandId: "redo" });
         expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
         expect(useCadDocumentStore.getState().selectionPast).toHaveLength(historyBeforeShow);
