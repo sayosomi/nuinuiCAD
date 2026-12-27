@@ -16863,7 +16863,7 @@ describe("VS Code production document lifecycle", () => {
       buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }))));
     await messageHandlerFor(panel)({ type: "webviewReady" });
     await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "replaceTextDocument", sourceText, documentVersion: 1,
+      type: "canvasImageResources", sourceText, documentVersion: 1,
       imageResources: { "./bound.png": "https://file.vscode-resource.test/tmp/bound.png" }
     })));
     expect(process.request).toHaveBeenCalledTimes(2);
@@ -16926,14 +16926,14 @@ describe("VS Code production document lifecycle", () => {
       panel.webview.asWebviewUri = (uri) => `https://file.vscode-resource.test${new URL(String(uri)).pathname}`;
       await messageHandlerFor(panel)({ type: "webviewReady" });
       await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: "replaceTextDocument",
+        type: "canvasImageResources",
         sourceText: issue1654CaseCSource,
         documentVersion: 1,
         imageResources: { "./reference.png": "https://file.vscode-resource.test/tmp/reference.png" }
       })));
       expect(panel.webview.options.localResourceRoots?.map(String)).toEqual(["extension/dist", "file:///tmp"]);
       const publications = panel.webview.postMessage.mock.calls.map(([message]) => message)
-        .filter((message) => message.type === "replaceTextDocument");
+        .filter((message) => message.type === "replaceTextDocument" || message.type === "canvasImageResources");
       expect(publications[0]?.imageResources ?? {}).toEqual({});
       expect(canvasImageSourceUrl("./reference.png", publications.at(-1)?.imageResources ?? {}))
         .toBe("https://file.vscode-resource.test/tmp/reference.png");
@@ -16965,7 +16965,7 @@ describe("VS Code production document lifecycle", () => {
     panel.webview.asWebviewUri = (uri) => `https://file.vscode-resource.test${new URL(String(uri)).pathname}`;
     await messageHandlerFor(panel)({ type: "webviewReady" });
     await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "replaceTextDocument",
+      type: "canvasImageResources",
       documentVersion: 1,
       imageResources: { "./reference.png": "https://file.vscode-resource.test/tmp/reference.png" }
     })));
@@ -16990,7 +16990,7 @@ describe("VS Code production document lifecycle", () => {
       imageResources: { "./reference.png": "https://file.vscode-resource.test/tmp/reference.png" }
     });
     await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "replaceTextDocument",
+      type: "canvasImageResources",
       documentVersion: 3,
       imageResources: { "./reference.png": "https://file.vscode-resource.test/tmp/reference.png" }
     })));
@@ -17045,7 +17045,7 @@ describe("VS Code production document lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(authorityCheck).not.toHaveBeenCalled();
     expect(panel.webview.postMessage.mock.calls.map(([message]) => message).some((message) =>
-      message.type === "replaceTextDocument" && message.documentVersion === 1 &&
+      message.type === "canvasImageResources" && message.documentVersion === 1 &&
       message.imageResources?.["./reference.png"] !== undefined
     )).toBe(false);
 
@@ -17061,7 +17061,7 @@ describe("VS Code production document lifecycle", () => {
       imageResources: { "./edited.png": "https://file.vscode-resource.test/tmp/edited.png" }
     }));
     expect(panel.webview.postMessage.mock.calls.map(([message]) => message).some((message) =>
-      message.type === "replaceTextDocument" && message.documentVersion === 3 &&
+      message.type === "canvasImageResources" && message.documentVersion === 3 &&
       message.imageResources?.["./reference.png"] !== undefined
     )).toBe(false);
 
