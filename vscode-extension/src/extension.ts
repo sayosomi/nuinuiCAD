@@ -7510,7 +7510,8 @@ export const activate = (
         if(!publication||!prepared?.rustEligible||publication.graph.revision!==target.graphRevision){
           presentRevealInCanvasOutcome({status:"failed",reason:"source-mismatch"});return;
         }
-        const exactCurrent=()=>queryCurrent()&&currentCanvasGraphRuntimePublicationFor(document)===publication;
+        const exactCurrent=()=>queryCurrent()&&currentCanvasGraphRuntimePublicationFor(document)===publication&&
+          (!existing||sessions.get(key,"canvas")===existing);
         const query=await resolveGeneratedOccurrenceReveal(compiled,target.target,prepared.input,
           input=>requestCorrelatedNativeEvaluation(rustProcessOwner.get(),input),exactCurrent,
           graphAuthority?()=>graphAuthority.verifySaved(exactCurrent):undefined);
