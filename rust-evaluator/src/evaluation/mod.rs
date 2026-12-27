@@ -4734,9 +4734,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     let mut controller_evaluations = HashMap::<String, ScalarEvaluation>::new();
     let mut module_demand_execution = conditional_dependency_graph
         .as_ref()
-        .and_then(|graph| graph.module_demand())
-        .map(|scope| {
+        .and_then(|graph| graph.module_demand().map(|scope| (graph, scope)))
+        .map(|(graph, scope)| {
             module_demand::ModuleDemandExecution::new(
+                graph,
                 scope,
                 &instance_snapshots,
                 &state.elements,
@@ -6863,8 +6864,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     .iter()
                     .copied()
                     .filter(|index| {
-                        element_id(&state.elements[*index])
-                            .is_some_and(|id| prerequisites.contains(&id))
+                        element_id(&state.elements[*index]).is_some_and(|id| {
+                            prerequisites.contains(&id)
+                                && module_demand_execution
+                                    .as_ref()
+                                    .is_some_and(|d| d.allows_element(&id))
+                        })
                     })
                     .collect::<Vec<_>>();
                 if !ready.is_empty() {
@@ -7018,6 +7023,18 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 &[],
                 &mut state,
             );
+            if generic_runtime.replay_requested
+                && module_demand_execution
+                    .as_ref()
+                    .is_some_and(|demand| demand.has_frame_receipts())
+            {
+                if let Some(journal) = state.schedule_journal.as_mut() {
+                    journal.retire_demand_attempt(&id);
+                }
+                state.generated_read_availability.retire_group(&id);
+                pending_indices.insert(0, index);
+                continue 'elements;
+            }
             state.generated_read_availability.complete_group(&id);
             run_ready_transformation_recipes!();
             complete_attempt_and_continue!();
