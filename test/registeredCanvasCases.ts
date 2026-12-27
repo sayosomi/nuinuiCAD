@@ -25,6 +25,7 @@ type RegisteredCanvasCase = {
   lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late" | "rejection before release" | "rejection after release" | "relative onLine" | "relative between" | "relative local onLine" | "relative local between" | "relative local between distance" | "relative local reverse" | "relative local reverse after" | "relative local end" | "relative local cancel" | "relative local distance" | "relative local manual distance" | "relative local namespace" | "relative local module" | "relative local joined" | "relative local stale" | "relative local forged frame" | "relative local superseded receipt";
   auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance" | "namespace-angle" | "namespace-distance" | "namespace-stale-angle" | "namespace-cancel-angle" | "local-namespace-angle" | "local-namespace-const-angle" | "local-namespace-const-distance" | "local-complex-angle" | "local-complex-const-angle" | "local-complex-distance" | "external-distance" | "external-dependent-distance" | "external-independent-distance" | "local-dependent-angle" | "local-negative-fixed-distance" | "local-zero-fixed-distance" | "local-negative-free-angle" | "local-crossing-angle" | "local-zero-free-angle" | "local-module-angle" | "local-module-distance" | "local-module-shared-angle" | "local-module-dependent-angle" | "local-module-stale-angle" | "local-zero-perpendicular-angle" | "local-negative-perpendicular-angle" | "local-immutable-zero-free-angle" | "local-negative-overlap-angle" | "local-negative-marker-overlap-angle" | "local-oblique-overlap-angle" | "local-module-immutable-angle";
   namespaceCanvasProbe?: true;
+  generatedOrdinalProbe?: "local" | "saved";
   publicExampleCopy?: true;
   publicGeneratedPath?: "segment" | "bezier";
   generatedPathOutsideContract?: "derived source" | "deep instance";
@@ -36,6 +37,10 @@ type RegisteredCanvasCase = {
   draftIdlePhase?: "never" | "cancel" | "restart-cancel";
 };
 export const registeredCanvasCases: RegisteredCanvasCase[] = [
+  ...(["local", "saved"] as const).map(generatedOrdinalProbe => ({
+    name: "#3271 ordinal " + generatedOrdinalProbe, generatedOrdinalProbe, imported: generatedOrdinalProbe === "saved",
+    generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+  })),
   ...(["segment", "bezier"] as const).flatMap(publicGeneratedPath => ([
     "line", "other-owner", ...(publicGeneratedPath === "segment"
       ? ["stale", "stale-source", "stale-selection", "stale-focus", "cancel", "private"] as const : [])

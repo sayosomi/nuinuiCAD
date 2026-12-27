@@ -1,3 +1,4 @@
+import {generatedOrdinalRows} from "./generatedOrdinalRows";
 import type { ScalarInspectionCapture } from "../scalars/scalarInspection";
 import type { CadElement, ComputedGeometry, ElementId } from "../types/geometry";
 import type { ComputedGeometryValue } from "./evaluationTypes";
@@ -191,9 +192,10 @@ const selectGeneratedOccurrenceRow = (
   resolveIndex?: OccurrenceIndexResolver,
   read?:{targetSourceOrder:number;stagePath?:readonly string[]}
 ): { row?: import("./evaluationTypes").ForGroupGeneratedRow; error?: Extract<ScalarEvaluation, { status: "error" }> } => {
-  const rows = geometry.forGroupGeneratedRows?.filter((row) => row.templateElementId === templateElementId) ?? [];
+  const rows = generatedOrdinalRows(templateElementId,geometry.forGroupGeneratedRows??[],geometry.elementsById,geometry.currentFrameElementIds?.());
   const error = (issueCode: Extract<ScalarEvaluation, { status: "error" }>["issueCode"]) =>
     ({ status: "error" as const, type: { kind: "number" as const }, issueCode });
+  if(!rows)return {error:error("evaluation-collection-index-unavailable")};
   const requiresDependencyProof=read!==undefined&&read.targetSourceOrder>=sourceOrder;
   if(requiresDependencyProof&&!geometry.generatedReadAvailability?.mayRead(templateElementId,read?.stagePath))
     return {error:error("evaluation-collection-index-unavailable")};
