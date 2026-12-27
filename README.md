@@ -53,6 +53,21 @@ The list separates equivalent spellings in the current Source context from a
 whole line or path offered as a different target when the selected reference
 is an endpoint.
 
+### Save and undo directly in Canvas
+
+Open Canvas beside Source, or close Source and keep working in Canvas. Both
+views share the same document. Use the standard VS Code Save, Undo, and Redo
+shortcuts while Canvas has focus. Selecting or deselecting a figure does not
+create an Undo entry. A completed point drag creates one document edit. If an
+edit is still settling, wait for its completion before retrying a rejected
+save or history shortcut. Use native menu or Command Palette save/history
+commands only after the edit has settled; those built-in commands cannot be
+intercepted safely by a custom text editor.
+When Source is closed, Canvas respects filesystem permissions and configured
+read-only patterns. VS Code’s temporary, session-only read-only toggle is not
+observable through the stable extension API; it is not a Canvas-only edit
+restriction. Keep Source visible to use native editor read-only enforcement.
+
 ### Create coordinate points from Canvas
 
 Open Canvas and run **nuinuiCAD: Create Coordinate Points** (the Command

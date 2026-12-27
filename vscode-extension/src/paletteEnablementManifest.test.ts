@@ -26,7 +26,7 @@ type ExtensionManifest = {
 const manifestPath = resolve(process.cwd(), "vscode-extension/package.json");
 const agentsPath = resolve(process.cwd(), "AGENTS.md");
 const sourceWhen = "editorLangId == nui && resourceScheme == file && resourceExtname == .nui";
-const canvasWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas'";
+const canvasWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const outputPreviewWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
@@ -49,7 +49,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.shortenReference", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.expandReference", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.convertPointToCoordinate", `${sourceWhen} && !editorReadonly`],
-  ["nuinuiCAD.convertGeometryToConst", `(${sourceWhen} && !editorReadonly && activeWebviewPanelId != 'nuinuiCAD.canvas') || (${canvasWhen} && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)`],
+  ["nuinuiCAD.convertGeometryToConst", `(${sourceWhen} && !editorReadonly && activeCustomEditorId != 'nuinuiCAD.canvas') || (${canvasWhen} && nuinuiCAD.canvasHasGeometryConstConversionTarget) || (webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasSnapshotReady && nuinuiCAD.canvasSnapshotSelectionCount == 1)`],
   ["nuinuiCAD.convertConstToDrawableGeometry", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.stepSourceValueForward", `${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`],
   ["nuinuiCAD.stepSourceValueBackward", `${sourceWhen} && !editorReadonly && nuinuiCAD.sourceValueStepTarget`],
@@ -126,7 +126,7 @@ describe("VS Code contextual Command Palette enablement", () => {
     const command = manifest.contributes?.commands?.find(({ command }) => command === "nuinuiCAD.goToSourceDefinition");
     const palette = manifest.contributes?.menus?.commandPalette?.find(({ command }) => command === "nuinuiCAD.goToSourceDefinition");
     const context = (activeWebviewPanelId: string, inputFocus: boolean, webviewEditableFocus: boolean) => ({
-      activeWebviewPanelId, inputFocus,
+      activeCustomEditorId: activeWebviewPanelId === "nuinuiCAD.canvas" ? activeWebviewPanelId : undefined, activeWebviewPanelId: activeWebviewPanelId === "nuinuiCAD.canvas" ? undefined : activeWebviewPanelId, inputFocus,
       nuinuiCAD: { canvasCanExplainMissingDefinition: true, canvasHasSelection: false,
         canvasCanDefineGeneratedSelection: false, canvasCanExplainOverlap: false, webviewEditableFocus }
     });
@@ -154,7 +154,7 @@ describe("VS Code contextual Command Palette enablement", () => {
       expect(runInNewContext(command!.enablement!, context)).toBe(available);
     }
     expect(runInNewContext(palette!.when, {
-      activeWebviewPanelId: "nuinuiCAD.canvas",
+      activeCustomEditorId: "nuinuiCAD.canvas", activeWebviewPanelId: undefined,
       nuinuiCAD: { outputPreviewExportAvailable: false }
     })).toBe(false);
   });
@@ -188,7 +188,7 @@ describe("VS Code contextual Command Palette enablement", () => {
       {
         name: "ready Canvas tab with Webview-interior focus",
         context: {
-          activeWebviewPanelId: "nuinuiCAD.canvas",
+          activeCustomEditorId: "nuinuiCAD.canvas", activeWebviewPanelId: undefined,
           nuinuiCAD: { canvasCoordinatePointCreationAvailable: true, canvasCoordinatePointCreationActive: false }
         },
         visible: true
@@ -228,7 +228,7 @@ describe("VS Code contextual Command Palette enablement", () => {
       {
         name: "coordinate-point mode already active",
         context: {
-          activeWebviewPanelId: "nuinuiCAD.canvas",
+          activeCustomEditorId: "nuinuiCAD.canvas", activeWebviewPanelId: undefined,
           nuinuiCAD: { canvasCoordinatePointCreationAvailable: true, canvasCoordinatePointCreationActive: true }
         },
         visible: false

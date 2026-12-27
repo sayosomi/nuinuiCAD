@@ -1,3 +1,4 @@
+import { revealExistingCanvas } from "./canvasCustomEditorLifecycle";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { evaluateStructuredPick, isOccupiedConstructionGraphPick, isConstructionDraftGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -1655,7 +1656,7 @@ export const registerVscodeReferencePickFeature = ({
       if (semantic && current.graphPickResult && !current.browse) {
         current.startedDraftCanvasFence = current.endpoint.captureDraftCanvasFence?.(semantic) ?? undefined;
       }
-      current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
+      revealExistingCanvas(current.endpoint.panel, false);
       return;
     }
     if (outcome === "ignored" || outcome === "active") return;
@@ -1792,7 +1793,7 @@ export const registerVscodeReferencePickFeature = ({
     } catch {
       return;
     }
-    endpoint.panel.reveal(vscode.ViewColumn.Beside, true);
+    revealExistingCanvas(endpoint.panel, true);
 
     const current: ActiveReferencePick = {
       editor,

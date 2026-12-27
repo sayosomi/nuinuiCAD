@@ -101,7 +101,6 @@ import type { BenchmarkRenderSurface } from "../performance/benchmarkResultSchem
 import type {
   CanvasRefusalDisplayIdentity,
   ExtensionToVscodeMessage,
-  VscodeToExtensionMessage,
   VscodeBenchmarkConfig,
   VscodeWebviewApi,
   VscodeCanvasPointer,
@@ -130,10 +129,7 @@ import {
   webviewPresentationTextFor
 } from "./webviewPresentation";
 
-type CanvasHistoryDirection = "undo" | "redo";
-type CanvasHistoryEntry = "selection" | "source";
 
-type CanvasHistoryInFlight = Extract<VscodeToExtensionMessage, { type: "canvasHistoryRequest" }>;
 
 type AuthoritativeHostSourceSnapshot = {
   hoverSourceGeneration?: number;
@@ -439,15 +435,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const discardCanvasDragRelease = useCallback((operationId: number) => {
     setCanvasDragReleaseHostStatus(current => current?.operationId === operationId ? null : current);
   }, []);
-  const lastCanvasSourceHistoryCommitRef = useRef<{
-    documentVersion: number;
-    normalizedSource: string;
-  } | null>(null);
-  const canvasHistoryPastRef = useRef<CanvasHistoryEntry[]>([]);
-  const canvasHistoryFutureRef = useRef<CanvasHistoryEntry[]>([]);
-  const canvasHistoryStoreMutationRef = useRef(false);
-  const canvasHistoryInFlightRef = useRef<CanvasHistoryInFlight | null>(null);
-  const nextCanvasHistoryIdRef = useRef(0);
   const canvasFocusRef = useRef<HTMLDivElement>(null);
   const latestRevealStartRef = useRef(0);
   const [immutableGeometryReveal, setImmutableGeometryReveal] = useState<{
@@ -466,6 +453,24 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
   const drawingCanvasRef = useRef<VSCodeDrawingCanvasHandle>(null);
+  const [nativeDragBusy,setNativeDragBusy]=useState(false);
+  const isNativeEditPending=useCallback(()=>Boolean(pendingCanvasSourceCommitRef.current||drawingCanvasRef.current?.hasUnsettledNativeEdit?.()),[]);
+  useEffect(()=>{
+    const guard=(event:KeyboardEvent)=>{
+      const key=event.key.toLowerCase();
+      if(!(event.metaKey||event.ctrlKey)||event.altKey||!["s","z","y"].includes(key)||
+          (key!=="s"&&isEditableFocusTarget(document.activeElement))||!isNativeEditPending())return;
+      event.preventDefault();event.stopImmediatePropagation();
+      api.postMessage({type:"canvasNativeEditBusy",incarnationId:surfaceFeedbackIncarnationId});
+    };
+    window.addEventListener("keydown",guard,true);
+    return()=>window.removeEventListener("keydown",guard,true);
+  },[api,isNativeEditPending,surfaceFeedbackIncarnationId]);
+  useLayoutEffect(()=>{
+    api.postMessage({type:"canvasNativeEditFence",incarnationId:surfaceFeedbackIncarnationId,
+      busy:nativeDragBusy||Boolean(pendingCanvasSourceCommitRef.current)});
+  },[api,nativeDragBusy,canvasDragReleaseHostStatus,surfaceFeedbackIncarnationId]);
+
   const canvasLayerViewReceiptMatchesAuthority = useCallback((receipt: VscodeCanvasLayerViewRestore) => {
     const host = lastAuthoritativeHostSourceSnapshotRef.current;
     const publication = multiDocumentGraphPublicationRef.current;
@@ -1270,125 +1275,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     };
   }, [tryCompleteCanvasFocus]);
 
-  const resetCanvasHistoryChronology = useCallback((selectionCount = 0) => {
-    canvasHistoryPastRef.current = Array.from({ length: selectionCount }, () => "selection" as const);
-    canvasHistoryFutureRef.current = [];
-  }, []);
-
-  const syncCanvasHistoryChronologyToSelection = useCallback(() => {
-    resetCanvasHistoryChronology(useCadDocumentStore.getState().selectionPast.length);
-  }, [resetCanvasHistoryChronology]);
-
-  const invalidateCanvasHistory = useCallback(() => {
-    canvasHistoryInFlightRef.current = null;
-    resetCanvasHistoryChronology();
-  }, [resetCanvasHistoryChronology]);
-
-  const recordAcceptedCanvasSourceHistory = useCallback((documentVersion: number, sourceText: string) => {
-    const normalizedSource = normalizedSourceFor(sourceText);
-    const lastCommit = lastCanvasSourceHistoryCommitRef.current;
-    if (lastCommit?.documentVersion === documentVersion && lastCommit.normalizedSource === normalizedSource) return;
-
-    const documentState = useCadDocumentStore.getState();
-    if (canvasHistoryPastRef.current.length === 0 && documentState.selectionPast.length === 0) {
-      const adjacentSelectionPast = documentState.past.at(-1)?.selectionPast.length ?? 0;
-      if (adjacentSelectionPast > 0) {
-        canvasHistoryPastRef.current = Array.from({ length: adjacentSelectionPast }, () => "selection" as const);
-      }
-    }
-    canvasHistoryFutureRef.current = [];
-    canvasHistoryPastRef.current.push("source");
-    lastCanvasSourceHistoryCommitRef.current = { documentVersion, normalizedSource };
-  }, []);
-
   const completePendingCanvasSourceCommit = useCallback(() => {
     const pending = pendingCanvasSourceCommitRef.current;
     if (!pending || !pending.accepted || pending.authoritativeDocumentVersion === null) return false;
-    recordAcceptedCanvasSourceHistory(
-      pending.authoritativeDocumentVersion,
-      pending.expectedSourceText
-    );
     pendingCanvasSourceCommitRef.current = null;
+    api.postMessage({type:"canvasNativeEditFence",incarnationId:surfaceFeedbackIncarnationId,busy:Boolean(drawingCanvasRef.current?.hasUnsettledNativeEdit?.())});
     return true;
-  }, [recordAcceptedCanvasSourceHistory]);
-
-  const moveCanvasSourceHistory = useCallback((direction: CanvasHistoryDirection) => {
-    if (direction === "undo") {
-      if (canvasHistoryPastRef.current.at(-1) !== "source") return false;
-      canvasHistoryPastRef.current.pop();
-      canvasHistoryFutureRef.current.unshift("source");
-      return true;
-    }
-    if (canvasHistoryFutureRef.current[0] !== "source") return false;
-    canvasHistoryFutureRef.current.shift();
-    canvasHistoryPastRef.current.push("source");
-    return true;
-  }, []);
-
-  const applyLocalCanvasHistory = useCallback((direction: CanvasHistoryDirection) => {
-    canvasHistoryStoreMutationRef.current = true;
-    try {
-      const appliedLocally = direction === "undo"
-        ? useCadDocumentStore.getState().undoCanvasSelection()
-        : useCadDocumentStore.getState().redoCanvasSelection();
-      if (!appliedLocally) return false;
-      if (direction === "undo") {
-        if (canvasHistoryPastRef.current.at(-1) === "selection") {
-          canvasHistoryPastRef.current.pop();
-          canvasHistoryFutureRef.current.unshift("selection");
-        }
-      } else if (canvasHistoryFutureRef.current[0] === "selection") {
-        canvasHistoryFutureRef.current.shift();
-        canvasHistoryPastRef.current.push("selection");
-      }
-      return true;
-    } finally {
-      canvasHistoryStoreMutationRef.current = false;
-    }
-  }, []);
-
-  useEffect(() => {
-    resetCanvasHistoryChronology(useCadDocumentStore.getState().selectionPast.length);
-    const unsubscribe = useCadDocumentStore.subscribe((state, previous) => {
-      if (canvasHistoryStoreMutationRef.current) return;
-      if (state.selectionPast.length <= previous.selectionPast.length) return;
-      const added = state.selectionPast.length - previous.selectionPast.length;
-      canvasHistoryPastRef.current.push(...Array.from({ length: added }, () => "selection" as const));
-      canvasHistoryFutureRef.current = [];
-    });
-    return unsubscribe;
-  }, [resetCanvasHistoryChronology]);
-
-  const completeCanvasHistoryResult = useCallback((
-    message: Extract<ExtensionToVscodeMessage, { type: "canvasHistoryResult" }>
-  ) => {
-    const inFlight = canvasHistoryInFlightRef.current;
-    if (!inFlight || inFlight.requestId !== message.requestId || inFlight.direction !== message.direction ||
-        inFlight.incarnationId !== message.incarnationId ||
-        inFlight.expectedDocumentVersion !== message.expectedDocumentVersion) return;
-    canvasHistoryInFlightRef.current = null;
-  }, []);
-
-  const requestCanvasHistory = useCallback((direction: CanvasHistoryDirection) => {
-    if (canvasHistoryInFlightRef.current) return;
-    pendingCanvasFocusRequestRef.current = null;
-    latestCanvasNavigationRequestRef.current = null;
-    deferredCanvasNavigationRequestRef.current = null;
-    drawingCanvasRef.current?.finalizeCanvasInteraction();
-    const localEntry = direction === "undo"
-      ? canvasHistoryPastRef.current.at(-1)
-      : canvasHistoryFutureRef.current[0];
-    if (localEntry === "selection" && applyLocalCanvasHistory(direction)) return;
-
-    const expectedDocumentVersion = latestHostDocumentVersionRef.current;
-    if (expectedDocumentVersion === null) return;
-    const request: CanvasHistoryInFlight = {
-      type: "canvasHistoryRequest", direction, expectedDocumentVersion,
-      requestId: ++nextCanvasHistoryIdRef.current, incarnationId: surfaceFeedbackIncarnationId
-    };
-    canvasHistoryInFlightRef.current = request;
-    api.postMessage(request);
-  }, [api, applyLocalCanvasHistory, surfaceFeedbackIncarnationId]);
+  }, [api,surfaceFeedbackIncarnationId]);
 
   const currentGraphIsEvaluationOnly = useCallback((documentVersion: number) => {
     const partial = evaluationOnlySourceRef.current;
@@ -1437,6 +1330,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       accepted: operationId === undefined,
       authoritativeDocumentVersion: null
     };
+    api.postMessage({type:"canvasNativeEditFence",incarnationId:surfaceFeedbackIncarnationId,busy:true});
     const publication = multiDocumentGraphPublicationRef.current;
     const baseGraph = publication?.status === "current" && publication.documentVersion === expectedDocumentVersion
       ? publication
@@ -1588,7 +1482,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (!current || !proof?.canDefine || proof.generation !== generation || !current.isStillSelected() ||
         isEditableFocusTarget(document.activeElement) || proof.documentEpoch !== canvasDocumentEpochRef.current ||
         proof.incarnationId !== surfaceFeedbackIncarnationId ||
-        canvasHistoryInFlightRef.current !== null ||
+        pendingCanvasSourceCommitRef.current !== null ||
         useCadDocumentStore.getState().currentSourceRevision !== proof.sourceRevision ||
         proof.evaluationRequestRevision !== evaluationStateRef.current.evaluationRequestRevision) return null;
     const source = currentHostSourceAuthorityFor(proof.documentVersion);
@@ -1855,7 +1749,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       !coordinatePointCreationActive ||
       !modeRun ||
       documentVersion === null ||
-      canvasHistoryInFlightRef.current !== null
+      pendingCanvasSourceCommitRef.current !== null
     ) return;
     api.postMessage({
       type: "canvasCoordinatePointCreationClick",
@@ -2464,6 +2358,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       if (!pending || pending.operationId !== message.operationId) return;
       if (message.status === "rejected") {
         pendingCanvasSourceCommitRef.current = null;
+        api.postMessage({type:"canvasNativeEditFence",incarnationId:surfaceFeedbackIncarnationId,busy:Boolean(drawingCanvasRef.current?.hasUnsettledNativeEdit?.())});
         setCanvasDragReleaseHostStatus(current => current?.operationId === message.operationId ? null : current);
         useCadUiStore.getState().setCommandErrorMessage(staleSourceAnchorError);
         return;
@@ -2685,7 +2580,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         },
         recordSelectionHistory: true,
         finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
-        canvasHistory: requestCanvasHistory
+        nativeDocumentHistory: true
       });
     };
 
@@ -3013,7 +2908,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           message.documentVersion === latestHostDocumentVersionRef.current &&
           currentHostSourceAuthorityFor(message.documentVersion) !== null &&
           !isEditableFocusTarget(document.activeElement) &&
-          canvasHistoryInFlightRef.current === null &&
+          pendingCanvasSourceCommitRef.current === null &&
           (!carriesDefinitionSelection || definitionFrameIsCurrent()) &&
           (message.reason === "overlap"
             ? drawingCanvasRef.current?.hasProvisionalOverlap?.(message.gate) === true
@@ -3277,6 +3172,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "canvasGridConfiguration") {
         setCanvasGridSettings(normalizeCanvasGridSettings(message.settings));
       } else if (message.type === "canvasCommand") {
+        if (message.commandId === "undo" || message.commandId === "redo") return;
         if (!canvasModalCanvasCommandAllowed(message.commandId, canvasModalMode())) {
           if (message.commandId === "duplicateAsSnapshot" && Number.isSafeInteger(message.snapshotSaveRequestId))
             api.postMessage({type:"canvasSnapshotSaveRejected", requestId:message.snapshotSaveRequestId,
@@ -3302,10 +3198,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           recordSelectionHistory: true,
           selectInstance: selectActiveCanvasInstance,
           finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
-          canvasHistory: requestCanvasHistory
+          nativeDocumentHistory: true
         });
-      } else if (message.type === "canvasHistoryResult") {
-        completeCanvasHistoryResult(message);
+
       } else if (message.type === "canvasGeneratedDefinitionConfirm") {
         const pending = lastGeneratedDefinitionRequest.current;
         const matches = pending?.requestId === message.requestId && pending.generation === message.generation;
@@ -3339,7 +3234,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           key.runtimeElementId === id && key.selectionGeneration === nativeSelectionGenerationRef.current &&
           key.activePickRequestId === undefined && drawingCanvasRef.current?.activeEditPickRequestId?.() === undefined &&
           latestHostDocumentVersionRef.current === version && document.hasFocus() &&
-          canvasFocusRef.current === document.activeElement && canvasHistoryInFlightRef.current === null &&
+          canvasFocusRef.current === document.activeElement && pendingCanvasSourceCommitRef.current === null &&
           !drawingCanvasRef.current?.hasProvisionalOverlap?.() && state.selectionSubject.kind === "elements" &&
           state.selectedElementIds.length === 1 && id && state.canvasSelectionEligibleElementIds?.has(id)
           ? { documentVersion: version, runtimeElementId: id, selectionGeneration: key.selectionGeneration }
@@ -3357,7 +3252,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           frameAtKey.evaluationRequestId === frameNow.evaluationRequestId &&
           key.documentVersion === version && latestHostDocumentVersionRef.current === version &&
           document.hasFocus() && canvasFocusRef.current === document.activeElement &&
-          !isEditableFocusTarget(document.activeElement) && canvasHistoryInFlightRef.current === null &&
+          !isEditableFocusTarget(document.activeElement) && pendingCanvasSourceCommitRef.current === null &&
           drawingCanvasRef.current?.activeEditPickRequestId?.() === activePickRequestId;
         if (activePick && keys?.length === 0) {
           activePickDefinitionReceipt.current = {
@@ -3380,7 +3275,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           frame.evaluationRequestId === receipt.frame.evaluationRequestId &&
           latestHostDocumentVersionRef.current === receipt.documentVersion && document.hasFocus() &&
           canvasFocusRef.current === document.activeElement && !isEditableFocusTarget(document.activeElement) &&
-          canvasHistoryInFlightRef.current === null &&
+          pendingCanvasSourceCommitRef.current === null &&
           drawingCanvasRef.current?.activeEditPickRequestId?.() === receipt.requestId;
         api.postMessage({ type: "canvasActivePickDefinitionFocusProof", probeId: message.probeId,
           confirmationId: message.confirmationId, current });
@@ -3398,7 +3293,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const currentSelection = useCadUiStore.getState();
         const singleOrdinary = currentSelection.selectionSubject.kind === "elements" &&
           canvasSelectionMemberCount(currentSelection.selectionSubject, currentSelection.selectedElementIds.length) === 1;
-        if (!shortcutProbeIsCurrent || expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
+        if (!shortcutProbeIsCurrent || expectedDocumentVersion === null || pendingCanvasSourceCommitRef.current !== null ||
             drawingCanvasRef.current?.hasProvisionalOverlap?.() ||
             (generatedGeneration !== undefined ? !generatedProof :
               message.selectionGeneration !== nativeSelectionGenerationRef.current)) {
@@ -3540,7 +3435,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         pendingCanvasFocusRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
         latestCanvasNavigationRequestRef.current = message.requestId;
-        if (canvasHistoryInFlightRef.current !== null) {
+        if (pendingCanvasSourceCommitRef.current !== null) {
           api.postMessage({
             type: "canvasNavigationResult",
             requestId: message.requestId,
@@ -4002,9 +3897,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           sourceRevision: replacedSourceRevision
         });
         pendingCanvasSourceCommitRef.current = null;
+        api.postMessage({type:"canvasNativeEditFence",incarnationId:surfaceFeedbackIncarnationId,busy:Boolean(drawingCanvasRef.current?.hasUnsettledNativeEdit?.())});
         setCanvasDragReleaseHostStatus(null);
-        lastCanvasSourceHistoryCommitRef.current = null;
-        invalidateCanvasHistory();
         recordCanvasOpenWebviewPhase("documentReadyAcknowledgementDispatched", {
           documentVersion: message.documentVersion,
           sourceRevision: replacedSourceRevision
@@ -4046,7 +3940,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         if (hostDocumentUri) nativeReleaseCaptureRef.current?.observeSource(
           { rootUri: hostDocumentUri, documentVersion: message.documentVersion }, message.sourceText
         );
-        const pendingCanvasSourceObserved = observePendingCanvasSourceCommit(message);
+        observePendingCanvasSourceCommit(message);
         if (isDuplicateHostSourceMessage(message)) {
           const previous = lastAuthoritativeHostSourceSnapshotRef.current;
           if (previous && message.hoverSourceGeneration !== undefined &&
@@ -4103,7 +3997,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 selectionAnchorElementId: adjacentCheckpoint.selection.selectionAnchorElementId
               }
             : null;
-          canvasHistoryStoreMutationRef.current = true;
           let historyOutcome: "reconciled" | "reset";
           try {
             historyOutcome = stateBeforeHistory.reconcileAuthoritativeHistory(
@@ -4112,8 +4005,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           } catch (error) {
             recordLocalCompilerFailure(hostDocumentUri, message.documentVersion, error);
             return;
-          } finally {
-            canvasHistoryStoreMutationRef.current = false;
           }
           if (historyOutcome === "reconciled" && adjacentSelection) {
             const reconciledState = useCadDocumentStore.getState();
@@ -4125,13 +4016,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             };
             tryApplyPendingCanvasSelectionRestore();
           }
-          if (historyOutcome === "reconciled") {
-            if (!moveCanvasSourceHistory(message.reason)) syncCanvasHistoryChronologyToSelection();
-          } else {
-            resetCanvasHistoryChronology();
+          if (historyOutcome !== "reconciled") {
             pendingCanvasSourceCommitRef.current = null;
+            api.postMessage({type:"canvasNativeEditFence",incarnationId:surfaceFeedbackIncarnationId,busy:Boolean(drawingCanvasRef.current?.hasUnsettledNativeEdit?.())});
             pendingCanvasFreePointSelectionRef.current = null;
-            lastCanvasSourceHistoryCommitRef.current = null;
           }
         } else {
           try {
@@ -4142,7 +4030,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             recordLocalCompilerFailure(hostDocumentUri, message.documentVersion, error);
             return;
           }
-          if (!pendingCanvasSourceObserved) resetCanvasHistoryChronology();
         }
         const committedSourceText = useCadDocumentStore.getState().sourceText;
         if (normalizedSourceFor(committedSourceText) !== normalizedSourceFor(message.sourceText)) {
@@ -4246,7 +4133,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, finishCoordinatePointCreation, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, finishCoordinatePointCreation, recordCanvasOpenWebviewPhase, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish
@@ -4552,6 +4439,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         onConfigureCanvasGrid={() => api.postMessage({ type: "configureCanvasGrid" })}
         onToggleCanvasGridSnap={() => api.postMessage({ type: "toggleCanvasGridSnap" })}
         postLockedBezierStartLength={benchmarkConfig ? undefined : api.postMessage}
+        onNativeDragBusyChanged={setNativeDragBusy}
         postCanvasReferenceCopy={benchmarkConfig ? undefined : postCanvasReferenceCopy}
         publishGeneratedSelection={benchmarkConfig ? undefined : publishGeneratedSelection}
         generatedLocalGraphIdentityOnly={multiDocumentGraphPublication?.status === "current" &&
