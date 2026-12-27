@@ -2104,6 +2104,7 @@ fn capture_geometry_collection_target(
                 index.as_ref(),
                 target.get("targetSourceOrder")?.as_f64()?,
                 None,
+                None,
             )
             .ok()?;
         return Some(GeometryInputTarget::Drawable {

@@ -47,6 +47,7 @@ fn state_with_geometry(
         elements_by_id.insert(id.to_owned(), 0);
     }
     EvaluationState {
+        generated_read_availability: Default::default(),
         actual_reads: Default::default(),
         local_loop_inspection: None,
         effective_style: Default::default(),

@@ -731,6 +731,9 @@ impl<'a> ScalarBindingResolver<'a> {
             let _consumer = state
                 .actual_reads
                 .enter("binding", &endpoint(&statement.binding_id));
+            let _generated_read_consumer = state
+                .generated_read_availability
+                .enter_binding(&statement.binding_id);
             let environment = ResolvingEnvironment {
                 resolver: self,
                 state,

@@ -206,7 +206,8 @@ export const createIncrementalLinearMutationEvaluator = (
   serviceGeometryDemand?: GeometryMaterializationService,
   inspection?: ScalarInspectionCapture,
   resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined,
-  reads?: import("./actualReads").ActualReads
+  reads?: import("./actualReads").ActualReads,
+  withGeneratedReadBinding?: <T>(bindingId:BindingId,evaluate:()=>T)=>T
 ): IncrementalLinearMutationEvaluator => {
   const evaluateTypedExpression: typeof import("./expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
     evaluateTypedExpressionWithGeometryDemands(expression, environment, serviceGeometryDemand);
@@ -364,7 +365,8 @@ export const createIncrementalLinearMutationEvaluator = (
             : target => resolveGeometryTarget(target, version.sourceOrder)
         } : {})
       }), version.declaredType);
-    const evaluation = reads ? reads.version(version.bindingId, version.id, evaluate) : evaluate();
+    const evaluateWithinReads=()=>reads ? reads.version(version.bindingId, version.id, evaluate) : evaluate();
+    const evaluation=withGeneratedReadBinding?withGeneratedReadBinding(version.bindingId,evaluateWithinReads):evaluateWithinReads();
     currentByBindingId.set(version.bindingId, evaluation);
     if (version.kind === "declare" && version.control.ownerChain.length) {
       const scopeId = version.control.ownerChain.at(-1)!.scopeId;
