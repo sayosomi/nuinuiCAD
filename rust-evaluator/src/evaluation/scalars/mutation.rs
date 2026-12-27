@@ -1063,6 +1063,9 @@ impl<'a> ScalarMutationResolver<'a> {
             return;
         }
         let _consumer = state.actual_reads.enter("version", &version.version_id);
+        let _generated_read_consumer = state
+            .generated_read_availability
+            .enter_binding(&version.binding_id);
         let mut capture = None;
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)

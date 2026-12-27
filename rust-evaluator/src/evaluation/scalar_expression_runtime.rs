@@ -69,37 +69,60 @@ pub(crate) fn for_group_occurrence_element_id(
     index: Option<&TypedScalarExpression>,
     target_source_order: f64,
     current_source_order: Option<f64>,
+    stage_path: Option<&[String]>,
 ) -> Result<String, String> {
     for_group_occurrence_element_id_observed(
         state,
         resolver,
-        template_element_id,
-        index,
-        target_source_order,
-        current_source_order,
+        GeneratedOccurrenceRead {
+            template_element_id,
+            index,
+            target_source_order,
+            current_source_order,
+            stage_path,
+        },
         None,
     )
+}
+
+struct GeneratedOccurrenceRead<'a, 'node> {
+    template_element_id: &'a str,
+    index: Option<&'node TypedScalarExpression>,
+    target_source_order: f64,
+    current_source_order: Option<f64>,
+    stage_path: Option<&'a [String]>,
 }
 
 fn for_group_occurrence_element_id_observed<'node>(
     state: &EvaluationState,
     resolver: &dyn ScalarDocumentBindingResolver,
-    template_element_id: &str,
-    index: Option<&'node TypedScalarExpression>,
-    target_source_order: f64,
-    current_source_order: Option<f64>,
+    request: GeneratedOccurrenceRead<'_, 'node>,
     observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> Result<String, String> {
-    if current_source_order.is_some_and(|source_order| target_source_order >= source_order) {
+    let GeneratedOccurrenceRead {
+        template_element_id,
+        index,
+        target_source_order,
+        current_source_order,
+        stage_path,
+    } = request;
+    let requires_dependency_proof =
+        current_source_order.is_some_and(|source_order| target_source_order >= source_order);
+    let stage = stage_path.unwrap_or_default();
+    if requires_dependency_proof
+        && !state
+            .generated_read_availability
+            .may_read(template_element_id, stage)
+    {
         return Err("evaluation-collection-index-unavailable".to_owned());
     }
-    if index.is_none() {
+    if index.is_none() && !requires_dependency_proof {
         if let Some(runtime_id) = resolver.current_geometry_element_id(template_element_id) {
             state.actual_reads.read("element", &runtime_id);
             return Ok(runtime_id);
         }
     }
-    let row = for_group_occurrence_row(
+    let (row, ordinal) = for_group_occurrence_row(
         state,
         resolver,
         template_element_id,
@@ -110,6 +133,13 @@ fn for_group_occurrence_element_id_observed<'node>(
     if !state
         .computed_geometry
         .contains_key(&row.generated_element_id)
+        || (requires_dependency_proof
+            && !state.generated_read_availability.allows_row(
+                template_element_id,
+                stage,
+                row,
+                ordinal,
+            ))
     {
         return Err("evaluation-collection-index-unavailable".to_owned());
     }
@@ -126,7 +156,7 @@ fn for_group_occurrence_row<'a, 'node>(
     index: Option<&'node TypedScalarExpression>,
     current_source_order: Option<f64>,
     observer: Option<&mut ExpressionObserver<'node, '_>>,
-) -> Result<&'a super::types::ForGroupGeneratedRow, String> {
+) -> Result<(&'a super::types::ForGroupGeneratedRow, usize), String> {
     let rows = state
         .for_group_generated_rows
         .iter()
@@ -170,7 +200,7 @@ fn for_group_occurrence_row<'a, 'node>(
         return Err("evaluation-collection-index-unavailable".to_owned());
     };
     rows.get(ordinal)
-        .copied()
+        .map(|row| (*row, ordinal))
         .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())
 }
 
@@ -209,7 +239,7 @@ fn lookup_generated_property<'node>(
             request.current_source_order,
             None,
         )
-        .and_then(|row| {
+        .and_then(|(row, _)| {
             state
                 .generated_input_values
                 .get(&(row.for_group_id.clone(), row.iteration_index))
@@ -234,10 +264,13 @@ fn lookup_generated_property<'node>(
         match for_group_occurrence_element_id_observed(
             state,
             resolver,
-            request.template_element_id,
-            request.index,
-            request.target_source_order,
-            request.current_source_order,
+            GeneratedOccurrenceRead {
+                template_element_id: request.template_element_id,
+                index: request.index,
+                target_source_order: request.target_source_order,
+                current_source_order: request.current_source_order,
+                stage_path: request.stage_path,
+            },
             observer,
         ) {
             Ok(id) => id,
@@ -387,10 +420,13 @@ fn resolve_for_group_geometry_target_with_mode<'node>(
             Some((index, observe)) => for_group_occurrence_element_id_observed(
                 state,
                 resolver,
-                template_element_id,
-                Some(index),
-                order,
-                Some(current_source_order),
+                GeneratedOccurrenceRead {
+                    template_element_id,
+                    index: Some(index),
+                    target_source_order: order,
+                    current_source_order: Some(current_source_order),
+                    stage_path: target.stage_path.as_deref(),
+                },
                 Some(observe),
             ),
             None => for_group_occurrence_element_id(
@@ -400,6 +436,7 @@ fn resolve_for_group_geometry_target_with_mode<'node>(
                 target.for_group_index.as_deref(),
                 order,
                 Some(current_source_order),
+                target.stage_path.as_deref(),
             ),
         }
         .map_err(|issue_code| match issue_code.as_str() {
@@ -1070,6 +1107,7 @@ fn resolve_effective_style_paint_cell(
                 for_group_index.as_deref(),
                 for_group_target_source_order.unwrap_or(*target_source_order),
                 None,
+                stage_path.as_deref(),
             )
             .ok()?;
             &generated
@@ -1585,6 +1623,7 @@ fn optional_geometry_target_present(
                 .for_group_target_source_order
                 .unwrap_or(target.statement_index),
             Some(current_source_order),
+            target.stage_path.as_deref(),
         )
         .map_err(GeometryBuiltinRuntimeError::EvaluationIssue)?;
         return Ok(state.computed_geometry.contains_key(&generated_id));
