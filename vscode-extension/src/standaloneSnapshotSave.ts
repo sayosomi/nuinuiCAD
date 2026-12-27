@@ -22,13 +22,19 @@ const pathIdentity = (path: string): string => {
   }
 };
 
-const samePath = (left: string, right: string) => {
-  const a = pathIdentity(left);
-  const b = pathIdentity(right);
-  // On macOS and Windows, a not-yet-created editor path may have a casing
-  // different from the selected destination on a case-insensitive volume.
-  if (process.platform === "darwin") return a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+// An unsaved editor has no inode for realpath to compare. On macOS we
+// conservatively decline ambiguous Unicode spellings rather than claiming a
+// lexical lowercase key models every filesystem. Upper/lower expands full
+// case variants (ß, ligatures, final sigma); ICU base comparison also covers
+// combining/compatibility ambiguities. Existing entries remain governed by
+// the OS, with exclusive creation as the final disk collision boundary.
+const unicodePathFold=(value:string)=>value.normalize("NFKC").toUpperCase().toLowerCase().normalize("NFC");
+const macPathEquivalence=new Intl.Collator("und",{usage:"search",sensitivity:"base",ignorePunctuation:false});
+export const mayAliasStandaloneSnapshotPath=(left:string,right:string,platform:NodeJS.Platform=process.platform)=>{
+  const a=pathIdentity(left),b=pathIdentity(right);
+  if(a===b)return true;
+  if(platform==="darwin")return unicodePathFold(a)===unicodePathFold(b)||macPathEquivalence.compare(a,b)===0;
+  return platform==="win32"&&unicodePathFold(a)===unicodePathFold(b);
 };
 
 export const defaultStandaloneSnapshotPath = (
@@ -39,7 +45,7 @@ export const defaultStandaloneSnapshotPath = (
   for (let ordinal = 1; ; ordinal++) {
     const name = `${stem}_snapshot${ordinal === 1 ? "" : `_${ordinal}`}.nui`;
     const candidate = join(folder, name);
-    if (!hasEntry(candidate) && !openPaths.some(path => samePath(path, candidate))) return candidate;
+    if (!hasEntry(candidate) && !openPaths.some(path => mayAliasStandaloneSnapshotPath(path, candidate))) return candidate;
   }
 };
 
@@ -74,7 +80,7 @@ export const saveStandaloneSnapshot = async (request: SnapshotSaveRequest): Prom
     if (destination.scheme !== "file" || !destination.fsPath) return { status: "destination-unavailable" };
     path = /\.nui$/i.test(destination.fsPath) ? destination.fsPath : destination.fsPath + ".nui";
     if (!await request.revalidateDependencies() || !request.isCurrent()) return { status: "stale" };
-    if (samePath(path, request.sourcePath) || request.openPaths().some(open => samePath(open, path))) {
+    if (mayAliasStandaloneSnapshotPath(path, request.sourcePath) || request.openPaths().some(open => mayAliasStandaloneSnapshotPath(open, path))) {
       return { status: "destination-unavailable" };
     }
     // The suggestion is not authority. EEXIST at the actual write is the
