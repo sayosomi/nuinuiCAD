@@ -37,7 +37,7 @@ export type GeometryAlias =
   | { kind: "point"; anchor: PointAnchor; coordinate?: ModulePointCoordinateSemantic; coordinatePath?: readonly string[]; stagePath?: readonly string[] }
   | { kind: "value"; occurrence: GeometryValueOccurrence; geometryType: "point" | "line"; interfaceType: "point" | "line" | "path"; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "mappedValue"; occurrence: GeometryValueOccurrence; geometryType: "point" | "line"; interfaceType: "point" | "line" | "path"; source: Exclude<GeometryAlias, { kind: "collectionIndex" }>; mapValueId: string; binderId: string; executionPosition: number; pointKey?: string; stagePath?: readonly string[] }
-  | { kind: "forGroupOccurrence"; templateElementId: ElementId; geometryType: "point" | "line" | "path"; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; indexPath?: readonly string[]; templateOwnerPath?: readonly string[]; bindingInstancePath?: readonly string[]; immutableAliasOrigins?:readonly GeneratedOccurrenceImmutableAliasOrigin[]; pointKey?: string; stagePath?: readonly string[] }
+  | { kind: "forGroupOccurrence"; templateElementId: ElementId; geometryType: "point" | "line" | "path"; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; indexPath?: readonly string[]; templateOwnerPath?: readonly string[]; bindingInstancePath?: readonly string[]; immutableAliasOrigins?:readonly GeneratedOccurrenceImmutableAliasOrigin[]; publishedAliasBinding?:GeneratedOccurrencePublishedAliasBinding; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "collectionIndex"; target: Extract<ModuleGeometrySourceTarget, { kind: "collectionIndex" }>; members: readonly GeometryAlias[]; value?: RuntimeGeometryCollectionNode };
 
 export type RuntimeGeometryCollectionNode =
@@ -105,7 +105,14 @@ export type ForGroupOccurrenceInputTargetSource = {
 
 /** The actual transparent alias traversal, retained only as compiler proof.
  * Each entry owns its source declaration and the backing reference it read. */
+export type GeneratedOccurrencePublishedAliasBinding={
+  instancePath:readonly string[];
+  instanceStatementId:string;
+  instanceDocumentId?:import("../document/multiDocumentPrimitives").DocumentId;
+  exportedIdentity?:Extract<ResolvedModuleExport,{kind:"geometry"}>["exportedIdentity"];
+};
 export type GeneratedOccurrenceImmutableAliasOrigin={
+  publishedBinding?:GeneratedOccurrencePublishedAliasBinding;
   occurrence:GeometryValueOccurrence;
   declaration:Extract<ModuleGeometrySourceTarget,{kind:"geometryValue"}>;
 };
@@ -743,7 +750,15 @@ export const sourceAliasForTarget = (
   };
   const aliasFromBinding=(binding:ReturnType<typeof boundModuleGeometryExport>):GeometryAlias|undefined=>{
     if(!binding){if(preserve?.seen.size)preserve.state.invalid=true;return undefined;}
-    if(!preserve||!binding.exported.backingTarget)return binding.alias;
+    if(!preserve||!binding.exported.backingTarget){
+      if(!preserve&&target.kind==="deferredModuleExport"&&binding.alias.kind==="forGroupOccurrence"){
+        const child=contextsByPath.get(pathKey(binding.instancePath));
+        if(child&&child.instanceStatementId===target.instanceStatementId)
+          return {...binding.alias,publishedAliasBinding:{instancePath:binding.instancePath,instanceStatementId:child.instanceStatementId,
+            instanceDocumentId:child.instanceDocumentId,exportedIdentity:binding.exported.exportedIdentity}};
+      }
+      return binding.alias;
+    }
     const identity=binding.exported.exportedIdentity;
     const expected="exportedIdentity" in target?target.exportedIdentity:undefined;
     if(expected&&(!identity||expected.documentId!==identity.documentId||expected.localIdentity!==identity.localIdentity)){
@@ -834,7 +849,8 @@ export const sourceAliasForTarget = (
         const occurrence={sourceStatementId:target.statementId,instancePath:owners[0]?.path??[]};
         const origins=lowered.immutableAliasOrigins??[];
         if(origins.length>=256)return lowered;
-        return {...lowered,immutableAliasOrigins:[...origins,{occurrence,declaration:target}]};
+        return {...lowered,immutableAliasOrigins:[...origins,{occurrence,declaration:target,
+          ...(backing.kind==="deferredModuleExport"&&lowered.publishedAliasBinding?{publishedBinding:lowered.publishedAliasBinding}:{})}]};
       }
       if (!alias) {
         // A statement-for binder is not a statically materialized geometry.

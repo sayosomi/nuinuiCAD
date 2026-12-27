@@ -1053,3 +1053,103 @@ it("#2056 generated Module immutable construction records its own actual caller 
     expect(resolveGeneratedOccurrenceReveal({receipt:{proof,native:result},input:prepared.input,evaluation,index:selectionIndex,eligibility}).result.status).toBe("resolved");
   }finally{native.dispose();}
 });
+
+it.each(["local","saved"] as const)("#2056 identical provider index ASTs retain exact immutable measurement argument paths: %s",async mode=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}=await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  const provider=[mode==="saved"?"export module M(I:number){":"module M(I:number){","for n in range(min:0,max:2,step:1){",
+    "line L=segment(start:(10+n*10,0),end:(10+n*10,10+n))","}","export { Dynamic:L[I] }","}"];
+  const source=["nui 1",...(mode==="saved"?['import "./lib.nui" as lib']:provider),
+    `instance A=${mode==="saved"?"lib::":""}M(I:2)`,
+    "const V:point=coordinate(x:distance(A.Dynamic#start,A.Dynamic#end),y:0)",
+    "point Use=coordinate(x:V#x,y:V#y)"].join("\n");
+  const id=documentIdFromHost("file:///native/immutable-measure/main.nui");
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:9,normalizedSource:source},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>mode==="saved"?({status:"loaded",snapshot:{
+      kind:"dependency-saved",documentId:documentIdFromHost("file:///native/immutable-measure/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("measure:1"),
+      normalizedSource:["nui 1",...provider].join("\n")}}):({status:"missing"})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing graph");
+  const snapshot={normalizedSource:source,sourceRevision:9};
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input);
+    expect(ordinary.errors).toEqual([]);
+    const keys:string[]=[];
+    for(const token of ["A.Dynamic#start","A.Dynamic#end"]){
+      const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(token)+2});
+      if(query.status!=="resolved")throw Error("Missing operand "+token);
+      const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+      if(!proof)throw Error("Missing immutable operand proof "+token);
+      keys.push(proof.addresses[0]!.parameterKey);
+      const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+      if(!selected)throw Error("Missing operand admission");
+      const actual=await native.evaluateInput(selected);
+      const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+      expect(sameOutput).toEqual(ordinary);
+      const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+      expect(result?.status).toBe("complete");
+      expect(result?.rows).toHaveLength(1);
+      const row=result?.rows[0];
+      expect(row?.status).toBe("resolved");
+      const evaluation=evaluationPayloadToResult(ordinary),geometry=row?.status==="resolved"?evaluation.computedGeometry.get(row.generatedElementId):undefined;
+      expect(geometry).toMatchObject({kind:"line",start:{x:30,y:0},end:{x:30,y:12}});
+    }
+    expect(keys[0]).not.toBe(keys[1]);
+  }finally{native.dispose();}
+});
+
+it.each((["local","saved"] as const).flatMap(origin=>[false,true].map(nested=>({origin,nested}))))("#2056 immutable public alias uses exact consumed slot $origin nested=$nested",async({origin,nested})=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}=await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  // Nested fixed-index is an ordinary published-geometry control. Dynamic
+  // public value lowering for nested aliases is independently tracked #3281.
+  const provider=[origin==="saved"?"export module M(I:number){":"module M(I:number){","for n in range(min:0,max:2,step:1){",
+    "line L=segment(start:(10+n*10,0),end:(10+n*10,10+n))","}",nested?"export { Dynamic:L[1] }":"export { Dynamic:L[I] }","}"];
+  const body=[`instance A=${origin==="saved"?"lib::":""}M(I:${nested?"I":"2"})`,
+    "const V:line=A.Dynamic","const W:line=V","line Read=from(source:W)","line Decoy=from(source:A.Dynamic)"];
+  const source=["nui 1",...(origin==="saved"?['import "./lib.nui" as lib']:provider),
+    ...(nested?["module Caller(I:number){",...body,"export { Read }","}","instance One=Caller(I:0)","instance Two=Caller(I:2)","line OutOne=from(source:One.Read)","line OutTwo=from(source:Two.Read)"]:body)].join("\n");
+  const id=documentIdFromHost("file:///native/public-immutable/main.nui");
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:9,normalizedSource:source},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>origin==="saved"?({status:"loaded",snapshot:{
+      kind:"dependency-saved",documentId:documentIdFromHost("file:///native/public-immutable/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("alias:1"),
+      normalizedSource:["nui 1",...provider].join("\n")}}):({status:"missing"})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing graph");
+  const snapshot={normalizedSource:source,sourceRevision:9},query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("A.Dynamic")+2});
+  if(query.status!=="resolved")throw Error("Missing alias site");
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  if(!proof)throw Error("Missing public alias proof");
+  expect(proof.addresses).toHaveLength(nested?2:1);
+  expect(proof.addresses.every(a=>compiled.document!.elements.find(e=>e.id===a.consumerTemplateId)?.name==="Read")).toBe(true);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("Missing alias admission");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);
+    expect(actual.errors).toEqual([]);
+    const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+    expect(result?.status).toBe("complete");
+    const evaluation=evaluationPayloadToResult(ordinary);
+    expect(result?.rows.flatMap(r=>{
+      if(r.status!=="resolved")return [];
+      const g=evaluation.computedGeometry.get(r.generatedElementId);
+      return g?.kind==="line"?[g.start.x]:[];
+    })).toEqual(nested?[20,20]:[30]);
+    if(!result)throw Error("Missing receipt");
+    const frame={},selectionIndex=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame});
+    const eligibility=new Map([...selectionIndex].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    expect(resolveGeneratedOccurrenceReveal({receipt:{proof,native:result},input:prepared.input,evaluation,index:selectionIndex,eligibility}).result.status).toBe("resolved");
+  }finally{native.dispose();}
+});

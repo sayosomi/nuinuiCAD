@@ -146,6 +146,25 @@ struct GeometryCapture {
     overflow: bool,
     work: usize,
 }
+impl GeometryCapture {
+    fn retire_address(&mut self, ordinal: usize) {
+        if let Some(roster) = self.roster.remove(&ordinal) {
+            for (consumer, _) in roster {
+                let key = (ordinal, consumer);
+                self.frame_keys.remove(&key);
+                self.selected.remove(&key);
+            }
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|attempt| attempt.ordinal == ordinal)
+        {
+            self.active = None;
+        }
+        // The scheduler's withdrawal does not reset any cumulative budget.
+    }
+}
 pub(crate) struct GeometryFrameScope {
     capture: Rc<RefCell<GeometryCapture>>,
     previous: Vec<ForGroupGeneratedOccurrenceStep>,
@@ -405,47 +424,13 @@ fn geometry_index_parent<'a>(
     }
     Some((parent, parent.get(last)?))
 }
-fn unique_geometry_index(
-    construction: &Value,
-    template: &str,
-    index: &Value,
-    work: &mut usize,
-) -> Option<()> {
-    let mut stack = vec![construction];
-    let mut matches = 0;
-    while let Some(node) = stack.pop() {
-        *work = work.checked_add(1)?;
-        if *work > MAX_WORK {
-            return None;
-        }
-        if let Some(object) = node.as_object() {
-            let kind = node.get("kind").and_then(Value::as_str);
-            if (kind == Some("forGroupOccurrence")
-                && node.get("templateElementId").and_then(Value::as_str) == Some(template)
-                && node.get("index") == Some(index))
-                || (kind == Some("geometryProperty")
-                    && node
-                        .get("forGroupOccurrenceTemplateElementId")
-                        .and_then(Value::as_str)
-                        == Some(template)
-                    && node.get("forGroupOccurrenceIndex") == Some(index))
-            {
-                matches += 1;
-            }
-            stack.extend(object.values());
-        } else if let Some(items) = node.as_array() {
-            stack.extend(items);
-        }
-    }
-    (matches == 1).then_some(())
-}
-
-// Resolve the selected node to the actual decoded allocation at execution.
-// A structurally identical index in a nested scalar/binding is not evidence.
+// Walk the exact compiler wire child path on the decoded constructor. Equal
+// provider-authored ASTs in distinct call arguments remain distinct addresses.
 fn find_geometry_index_pointer(
     construction: &super::geometry_value_runtime::GeometryValueConstruction,
     expected: &Node,
     template: &str,
+    encoded_path: &str,
     work: &mut usize,
 ) -> Option<usize> {
     use super::geometry_value_runtime::{
@@ -458,467 +443,346 @@ fn find_geometry_index_pointer(
         Scalar(&'a Node),
         Point(&'a P),
         Target(&'a T),
+        Path(&'a T),
         Resolved(&'a super::scalars::ScalarExpressionResolvedGeometryTarget),
         Placement(&'a V),
         Bound(&'a B),
         Input(&'a GeometryInputTarget),
         Collection(&'a L),
         Arg(&'a TypedBuiltinArgument),
+        Index(&'a Node, &'a str),
     }
-    let mut stack = vec![Item::Construction(construction)];
-    let mut matches = Vec::new();
-    let mut add = |id: Option<&str>, node: Option<&Node>| {
-        if let Some(node) = node {
-            if id == Some(template) && node == expected {
-                matches.push(node as *const Node as usize);
+    let path: Vec<String> = serde_json::from_str(encoded_path).ok()?;
+    if path.is_empty() || path.len() > 256 || serde_json::to_string(&path).ok()? != encoded_path {
+        return None;
+    }
+    *work = work.checked_add(path.len() + 1)?;
+    if *work > MAX_WORK {
+        return None;
+    }
+    let mut steps = path.iter().map(String::as_str).peekable();
+    let mut item = Item::Construction(construction);
+    macro_rules! require {
+        ($key:expr) => {
+            if steps.next() != Some($key) {
+                return None;
             }
-        }
-    };
-    while let Some(item) = stack.pop() {
-        *work = work.checked_add(1)?;
-        if *work > MAX_WORK {
-            return None;
-        }
-        macro_rules! push { ($($kind:ident($value:expr)),* $(,)?) => { $(stack.push(Item::$kind($value));)* } }
-        match item {
-            Item::Construction(c) => match c {
-                C::None => {}
-                C::Reference { target } => {
-                    push!(Target(target));
+        };
+    }
+    macro_rules! ordinal {
+        () => {
+            canonical_ordinal(steps.next()?)?
+        };
+    }
+    loop {
+        // These Rust wrappers have no separate wire node.
+        item = match item {
+            Item::Target(T::Resolved(target)) => Item::Resolved(target),
+            Item::Bound(B::Point(point)) => Item::Point(point),
+            Item::Index(index, receiver) => {
+                if steps.peek().is_none() {
+                    return (receiver == template && index == expected)
+                        .then_some(index as *const Node as usize);
                 }
-                C::Coalesce { left, right } => {
-                    push!(Construction(left), Construction(right));
+                Item::Scalar(index)
+            }
+            other => other,
+        };
+        let field = steps.next()?;
+        item = match (item, field) {
+            (Item::Construction(c), field) => match (c, field) {
+                (C::Reference { target }, "target") => Item::Target(target),
+                (C::Coalesce { left, .. }, "left") => Item::Construction(left),
+                (C::Coalesce { right, .. }, "right") => Item::Construction(right),
+                (C::If { condition, .. }, "condition") => Item::Scalar(condition),
+                (C::If { then_branch, .. }, "thenBranch") => Item::Construction(then_branch),
+                (C::If { else_branch, .. }, "elseBranch") => Item::Construction(else_branch),
+                (C::Match { scrutinee, .. }, "scrutinee") => Item::Scalar(scrutinee),
+                (C::Match { arms, .. }, "arms") => {
+                    let arm = arms.get(ordinal!())?;
+                    require!("expression");
+                    Item::Construction(&arm.expression)
                 }
-                C::If {
-                    condition,
-                    then_branch,
-                    else_branch,
-                } => {
-                    push!(
-                        Scalar(condition),
-                        Construction(then_branch),
-                        Construction(else_branch)
-                    );
+                (C::Coordinate { x, .. }, "x") => Item::Scalar(x),
+                (C::Coordinate { y, .. }, "y") => Item::Scalar(y),
+                (C::OffsetPoint { from, .. } | C::PolarPoint { from, .. }, "from") => {
+                    Item::Point(from)
                 }
-                C::Match { scrutinee, arms } => {
-                    push!(Scalar(scrutinee));
-                    for arm in arms {
-                        push!(Construction(&arm.expression));
+                (C::OffsetPoint { dx, .. }, "dx") => Item::Scalar(dx),
+                (C::OffsetPoint { dy, .. }, "dy") => Item::Scalar(dy),
+                (
+                    C::PolarPoint { angle_deg, .. }
+                    | C::PolarLine { angle_deg, .. }
+                    | C::TransformCopy { angle_deg, .. },
+                    "angleDeg",
+                ) => Item::Scalar(angle_deg),
+                (
+                    C::PolarPoint { distance, .. }
+                    | C::TangentOffset { distance, .. }
+                    | C::OffsetPath { distance, .. },
+                    "distance",
+                ) => Item::Scalar(distance),
+                (
+                    C::Between { start, .. }
+                    | C::Segment { start, .. }
+                    | C::Bezier { start, .. }
+                    | C::PolarLine { start, .. },
+                    "start",
+                ) => Item::Point(start),
+                (
+                    C::Between { end, .. } | C::Segment { end, .. } | C::Bezier { end, .. },
+                    "end",
+                ) => Item::Point(end),
+                (C::Between { placement, .. } | C::OnLine { placement, .. }, "placement") => {
+                    Item::Placement(placement)
+                }
+                (C::OnLine { line, .. } | C::TangentOffset { line, .. }, "line") => {
+                    Item::Path(line)
+                }
+                (C::Intersection { line1, .. }, "line1") => Item::Path(line1),
+                (C::Intersection { line2, .. }, "line2") => Item::Path(line2),
+                (C::Intersection { index, .. }, "index") => Item::Scalar(index),
+                (C::Intersection { extensions, .. }, "extensions") => Item::Scalar(extensions),
+                (C::CommonTangent { first, .. }, "first") => Item::Path(first),
+                (C::CommonTangent { second, .. }, "second") => Item::Path(second),
+                (C::CommonTangent { tangent_kind, .. }, "tangentKind") => {
+                    Item::Scalar(tangent_kind)
+                }
+                (C::CommonTangent { side, .. } | C::OffsetPath { side, .. }, "side") => {
+                    Item::Scalar(side)
+                }
+                (C::TangentOffset { base, .. }, "base") => Item::Point(base),
+                (C::TangentOffset { angle_deg, .. }, "angleDeg") => {
+                    Item::Scalar(angle_deg.as_deref()?)
+                }
+                (C::TangentOffset { curve_side, .. }, "curveSide") => {
+                    Item::Scalar(curve_side.as_deref()?)
+                }
+                (
+                    C::BezierExtremePoint { source, .. }
+                    | C::BezierBulgePoint { source, .. }
+                    | C::ExtractInterval { source, .. }
+                    | C::TransformCopy { source, .. },
+                    "source",
+                ) => Item::Path(source),
+                (
+                    C::BezierExtremePoint { segment_index, .. }
+                    | C::BezierBulgePoint { segment_index, .. },
+                    "segmentIndex",
+                ) => Item::Scalar(segment_index),
+                (
+                    C::BezierExtremePoint { direction, .. } | C::Arc { direction, .. },
+                    "direction",
+                ) => Item::Scalar(direction),
+                (C::PolarLine { length, .. }, "length") => Item::Scalar(length),
+                (C::Arc { center, .. }, "center") => Item::Point(center),
+                (C::Arc { radius, .. }, "radius") => Item::Scalar(radius),
+                (
+                    C::Arc {
+                        start_angle_deg, ..
+                    }
+                    | C::Through {
+                        start_angle_deg, ..
+                    }
+                    | C::Bezier {
+                        start_angle_deg, ..
+                    },
+                    "startAngleDeg",
+                ) => Item::Scalar(start_angle_deg),
+                (
+                    C::Arc { end_angle_deg, .. }
+                    | C::Through { end_angle_deg, .. }
+                    | C::Bezier { end_angle_deg, .. },
+                    "endAngleDeg",
+                ) => Item::Scalar(end_angle_deg),
+                (C::Through { point1, .. }, "point1") => Item::Point(point1),
+                (C::Through { point2, .. }, "point2") => Item::Point(point2),
+                (C::Through { point3, .. }, "point3") => Item::Point(point3),
+                (C::Bezier { start_length, .. }, "startLength") => Item::Scalar(start_length),
+                (C::Bezier { end_length, .. }, "endLength") => Item::Scalar(end_length),
+                (C::Bezier { intermediates, .. }, "intermediates") => {
+                    let i = intermediates.get(ordinal!())?;
+                    match steps.next()? {
+                        "point" => Item::Point(&i.point),
+                        "angleDeg" => Item::Scalar(&i.angle_deg),
+                        "incomingLength" => Item::Scalar(&i.incoming_length),
+                        "outgoingLength" => Item::Scalar(&i.outgoing_length),
+                        _ => return None,
                     }
                 }
-                C::Coordinate { x, y } => {
-                    push!(Scalar(x), Scalar(y));
+                (C::Polyline { points, .. }, "points") => Item::Point(points.get(ordinal!())?),
+                (
+                    C::Polyline { collection, .. }
+                    | C::OffsetPath { collection, .. }
+                    | C::JoinedPath { collection, .. },
+                    "collection",
+                ) => {
+                    require!("value");
+                    Item::Collection(collection.as_deref()?)
                 }
-                C::OffsetPoint { from, dx, dy } => {
-                    push!(Point(from), Scalar(dx), Scalar(dy));
+                (
+                    C::Polyline { closed, .. }
+                    | C::OffsetPath { closed, .. }
+                    | C::JoinedPath { closed, .. },
+                    "closed",
+                ) => Item::Scalar(closed),
+                (C::OffsetPath { sources, .. }, "sources") => Item::Path(sources.get(ordinal!())?),
+                (
+                    C::OffsetPath {
+                        suppress_trim_warnings,
+                        ..
+                    },
+                    "suppressTrimWarnings",
+                ) => Item::Scalar(suppress_trim_warnings),
+                (C::ExtractInterval { left, .. }, "left") => Item::Bound(left),
+                (C::ExtractInterval { right, .. }, "right") => Item::Bound(right),
+                (C::JoinedPath { paths, .. }, "paths") => Item::Path(paths.get(ordinal!())?),
+                (C::TransformCopy { start_point, .. }, "startPoint") => Item::Point(start_point),
+                (C::TransformCopy { end_point, .. }, "endPoint") => {
+                    Item::Point(end_point.as_deref()?)
                 }
-                C::PolarPoint {
-                    from,
-                    angle_deg,
-                    distance,
-                } => {
-                    push!(Point(from), Scalar(angle_deg), Scalar(distance));
+                (C::TransformCopy { scale, .. }, "scale") => Item::Scalar(scale),
+                (C::TransformCopy { mirror_x, .. }, "mirrorX") => Item::Scalar(mirror_x),
+                (C::MirrorCopy { axis1, .. }, "axis1") => Item::Point(axis1),
+                (C::MirrorCopy { axis2, .. }, "axis2") => Item::Point(axis2),
+                (C::MirrorCopy { base_lines, .. }, "baseLines") => {
+                    Item::Path(base_lines.get(ordinal!())?)
                 }
-                C::Between {
-                    start,
-                    end,
-                    placement,
-                } => {
-                    push!(Point(start), Point(end), Placement(placement));
-                }
-                C::OnLine {
-                    line, placement, ..
-                } => {
-                    push!(Target(line), Placement(placement));
-                }
-                C::Intersection {
-                    line1,
-                    line2,
-                    index,
-                    extensions,
-                } => {
-                    push!(
-                        Target(line1),
-                        Target(line2),
-                        Scalar(index),
-                        Scalar(extensions)
-                    );
-                }
-                C::CommonTangent {
-                    first,
-                    second,
-                    tangent_kind,
-                    side,
-                } => {
-                    push!(
-                        Target(first),
-                        Target(second),
-                        Scalar(tangent_kind),
-                        Scalar(side)
-                    );
-                }
-                C::TangentOffset {
-                    line,
-                    base,
-                    angle_deg,
-                    curve_side,
-                    distance,
-                } => {
-                    push!(Target(line), Point(base), Scalar(distance));
-                    if let Some(e) = angle_deg {
-                        push!(Scalar(e));
-                    }
-                    if let Some(e) = curve_side {
-                        push!(Scalar(e));
-                    }
-                }
-                C::BezierExtremePoint {
-                    source,
-                    segment_index,
-                    direction,
-                } => {
-                    push!(Target(source), Scalar(segment_index), Scalar(direction));
-                }
-                C::BezierBulgePoint {
-                    source,
-                    segment_index,
-                } => {
-                    push!(Target(source), Scalar(segment_index));
-                }
-                C::Segment { start, end } => {
-                    push!(Point(start), Point(end));
-                }
-                C::PolarLine {
-                    start,
-                    angle_deg,
-                    length,
-                } => {
-                    push!(Point(start), Scalar(angle_deg), Scalar(length));
-                }
-                C::Arc {
-                    center,
-                    radius,
-                    start_angle_deg,
-                    end_angle_deg,
-                    direction,
-                } => {
-                    push!(
-                        Point(center),
-                        Scalar(radius),
-                        Scalar(start_angle_deg),
-                        Scalar(end_angle_deg),
-                        Scalar(direction)
-                    );
-                }
-                C::Through {
-                    point1,
-                    point2,
-                    point3,
-                    start_angle_deg,
-                    end_angle_deg,
-                } => {
-                    push!(
-                        Point(point1),
-                        Point(point2),
-                        Point(point3),
-                        Scalar(start_angle_deg),
-                        Scalar(end_angle_deg)
-                    );
-                }
-                C::Bezier {
-                    start,
-                    end,
-                    start_angle_deg,
-                    start_length,
-                    end_angle_deg,
-                    end_length,
-                    intermediates,
-                } => {
-                    push!(
-                        Point(start),
-                        Point(end),
-                        Scalar(start_angle_deg),
-                        Scalar(start_length),
-                        Scalar(end_angle_deg),
-                        Scalar(end_length)
-                    );
-                    for i in intermediates {
-                        push!(
-                            Point(&i.point),
-                            Scalar(&i.angle_deg),
-                            Scalar(&i.incoming_length),
-                            Scalar(&i.outgoing_length)
-                        );
-                    }
-                }
-                C::Polyline {
-                    points,
-                    collection,
-                    closed,
-                } => {
-                    push!(Scalar(closed));
-                    for point in points {
-                        push!(Point(point));
-                    }
-                    if let Some(c) = collection {
-                        push!(Collection(c));
-                    }
-                }
-                C::OffsetPath {
-                    sources,
-                    collection,
-                    distance,
-                    side,
-                    closed,
-                    suppress_trim_warnings,
-                } => {
-                    push!(
-                        Scalar(distance),
-                        Scalar(side),
-                        Scalar(closed),
-                        Scalar(suppress_trim_warnings)
-                    );
-                    for src in sources {
-                        push!(Target(src));
-                    }
-                    if let Some(c) = collection {
-                        push!(Collection(c));
-                    }
-                }
-                C::ExtractInterval {
-                    source,
-                    left,
-                    right,
-                } => {
-                    push!(Target(source), Bound(left), Bound(right));
-                }
-                C::JoinedPath {
-                    paths,
-                    collection,
-                    closed,
-                } => {
-                    push!(Scalar(closed));
-                    for path in paths {
-                        push!(Target(path));
-                    }
-                    if let Some(c) = collection {
-                        push!(Collection(c));
-                    }
-                }
-                C::TransformCopy {
-                    start_point,
-                    end_point,
-                    scale,
-                    angle_deg,
-                    mirror_x,
-                    source,
-                } => {
-                    push!(
-                        Point(start_point),
-                        Scalar(scale),
-                        Scalar(angle_deg),
-                        Scalar(mirror_x),
-                        Target(source)
-                    );
-                    if let Some(p) = end_point {
-                        push!(Point(p));
-                    }
-                }
-                C::MirrorCopy {
-                    axis1,
-                    axis2,
-                    base_lines,
-                } => {
-                    push!(Point(axis1), Point(axis2));
-                    for line in base_lines {
-                        push!(Target(line));
-                    }
-                }
+                _ => return None,
             },
-            Item::Point(P::Coordinate { x, y }) => {
-                push!(Scalar(x), Scalar(y));
+            (Item::Point(P::Coordinate { x, .. }), "x") => Item::Scalar(x),
+            (Item::Point(P::Coordinate { y, .. }), "y") => Item::Scalar(y),
+            (Item::Point(P::Target(target)), "target") | (Item::Path(target), "target") => {
+                Item::Target(target)
             }
-            Item::Point(P::Target(target)) => {
-                push!(Target(target));
-            }
-            Item::Target(T::Resolved(target)) => {
-                push!(Resolved(target));
-            }
-            Item::Target(T::CollectionIndex { target, .. }) => {
-                push!(Input(target));
-            }
-            Item::Resolved(target) => {
-                add(
-                    target.for_group_template_element_id.as_deref(),
-                    target.for_group_index.as_deref(),
-                );
-                if let Some(index) = target.for_group_index.as_deref() {
-                    push!(Scalar(index));
+            (Item::Target(T::CollectionIndex { target, .. }), "target") => Item::Input(target),
+            (Item::Resolved(target), "index") => Item::Index(
+                target.for_group_index.as_deref()?,
+                target.for_group_template_element_id.as_deref()?,
+            ),
+            (Item::Placement(V::Distance(n) | V::Ratio(n)), "value") => Item::Scalar(n),
+            (Item::Scalar(node), field) => match (node, field) {
+                (
+                    Node::GeometryProperty {
+                        for_group_index,
+                        for_group_template_element_id,
+                        ..
+                    },
+                    "forGroupOccurrenceIndex",
+                ) => Item::Index(
+                    for_group_index.as_deref()?,
+                    for_group_template_element_id.as_deref()?,
+                ),
+                (
+                    Node::GeometryProperty {
+                        geometry_collection_property_argument,
+                        ..
+                    },
+                    "geometryCollectionPropertyArgument",
+                ) => Item::Arg(geometry_collection_property_argument.as_deref()?),
+                (Node::CollectionIndex { index, .. }, "index") => Item::Scalar(index),
+                (
+                    Node::CollectionIndex {
+                        collection_selection,
+                        ..
+                    },
+                    "collectionSelection",
+                ) => {
+                    require!("index");
+                    Item::Scalar(&collection_selection.as_ref()?.0)
                 }
-            }
-            Item::Placement(V::Distance(n) | V::Ratio(n)) => {
-                push!(Scalar(n));
-            }
-            Item::Bound(B::Point(p)) => {
-                push!(Point(p));
-            }
-            Item::Bound(_) => {}
-            Item::Scalar(node) => match node {
-                Node::GeometryProperty {
-                    for_group_template_element_id,
-                    for_group_index,
-                    geometry_collection_property_argument,
-                    ..
-                } => {
-                    add(
-                        for_group_template_element_id.as_deref(),
-                        for_group_index.as_deref(),
-                    );
-                    if let Some(index) = for_group_index.as_deref() {
-                        push!(Scalar(index));
-                    }
-                    if let Some(arg) = geometry_collection_property_argument {
-                        push!(Arg(arg));
-                    }
+                (Node::Unary { operand, .. }, "operand") => Item::Scalar(operand),
+                (Node::Group { expression, .. }, "expression") => Item::Scalar(expression),
+                (Node::Binary { left, .. }, "left") => Item::Scalar(left),
+                (Node::Binary { right, .. }, "right") => Item::Scalar(right),
+                (Node::ValueIf { condition, .. }, "condition") => Item::Scalar(condition),
+                (Node::ValueIf { then_branch, .. }, "thenBranch") => Item::Scalar(then_branch),
+                (Node::ValueIf { else_branch, .. }, "elseBranch") => Item::Scalar(else_branch),
+                (Node::ValueMatch { scrutinee, .. }, "scrutinee") => Item::Scalar(scrutinee),
+                (Node::ValueMatch { arms, .. }, "arms") => {
+                    let arm = arms.get(ordinal!())?;
+                    require!("expression");
+                    Item::Scalar(&arm.expression)
                 }
-                Node::CollectionIndex {
-                    index,
-                    collection_selection,
-                    ..
-                } => {
-                    push!(Scalar(index));
-                    if let Some((expr, _)) = collection_selection {
-                        push!(Scalar(expr));
-                    }
-                }
-                Node::Unary { operand, .. } => {
-                    push!(Scalar(operand));
-                }
-                Node::Group { expression, .. } => {
-                    push!(Scalar(expression));
-                }
-                Node::Binary { left, right, .. } => {
-                    push!(Scalar(left), Scalar(right));
-                }
-                Node::ValueIf {
-                    condition,
-                    then_branch,
-                    else_branch,
-                    ..
-                } => {
-                    push!(Scalar(condition), Scalar(then_branch), Scalar(else_branch));
-                }
-                Node::ValueMatch {
-                    scrutinee, arms, ..
-                } => {
-                    push!(Scalar(scrutinee));
-                    for arm in arms {
-                        push!(Scalar(&arm.expression));
-                    }
-                }
-                Node::Call { args, .. } => {
-                    for arg in args {
-                        push!(Arg(arg));
-                    }
-                }
-                _ => {}
+                (Node::Call { args, .. }, "args") => Item::Arg(args.get(ordinal!())?),
+                _ => return None,
             },
-            Item::Arg(TypedBuiltinArgument::Scalar { expression }) => {
-                push!(Scalar(expression));
+            (Item::Arg(TypedBuiltinArgument::Scalar { expression }), "expression") => {
+                Item::Scalar(expression)
             }
-            Item::Arg(
-                TypedBuiltinArgument::GeometryReference { target, .. }
-                | TypedBuiltinArgument::GeometryEndpoint { target, .. },
+            (
+                Item::Arg(
+                    TypedBuiltinArgument::GeometryReference { target, .. }
+                    | TypedBuiltinArgument::GeometryEndpoint { target, .. },
+                ),
+                "target",
+            ) => Item::Resolved(target.as_ref()?),
+            (
+                Item::Arg(TypedBuiltinArgument::GeometryCollectionArgument { index, .. }),
+                "index",
+            ) => Item::Scalar(index),
+            (
+                Item::Input(GeometryInputTarget::ForGroupOccurrence {
+                    template_element_id,
+                    index,
+                    ..
+                }),
+                "index",
+            ) => Item::Index(index.as_deref()?, template_element_id),
+            (Item::Input(GeometryInputTarget::CollectionIndex { index, .. }), "index") => {
+                Item::Scalar(index)
+            }
+            (Item::Input(GeometryInputTarget::CollectionIndex { members, .. }), "members") => {
+                Item::Input(members.get(ordinal!())?)
+            }
+            (Item::Input(GeometryInputTarget::CollectionIndex { value, .. }), "value") => {
+                Item::Collection(value.as_ref()?)
+            }
+            (Item::Input(GeometryInputTarget::CollectionValue { value, .. }), "value") => {
+                Item::Collection(value)
+            }
+            (Item::Input(GeometryInputTarget::GeometryValueMap { source, .. }), "source") => {
+                Item::Input(source)
+            }
+            (Item::Input(GeometryInputTarget::GeometryValueMap { program, .. }), "program") => {
+                Item::Construction(program)
+            }
+            (Item::Collection(L::Leaf { targets }), "targets") => {
+                Item::Input(targets.get(ordinal!())?)
+            }
+            (
+                Item::Collection(L::GeometryValueMap {
+                    source: S::Node(n), ..
+                }),
+                "source",
             ) => {
-                if let Some(target) = target {
-                    push!(Resolved(target));
-                }
+                require!("node");
+                Item::Collection(n)
             }
-            Item::Arg(TypedBuiltinArgument::GeometryCollectionArgument { index, .. }) => {
-                push!(Scalar(index));
+            (Item::Collection(L::GeometryValueMap { program, .. }), "program") => {
+                Item::Construction(program)
             }
-            Item::Input(GeometryInputTarget::ForGroupOccurrence {
-                template_element_id,
-                index,
-                ..
-            }) => {
-                add(Some(template_element_id), index.as_deref());
-                if let Some(index) = index {
-                    push!(Scalar(index));
-                }
+            (Item::Collection(L::If { condition, .. }), "condition") => Item::Scalar(condition),
+            (Item::Collection(L::If { then_branch, .. }), "thenBranch") => {
+                Item::Collection(then_branch)
             }
-            Item::Input(GeometryInputTarget::CollectionIndex {
-                index,
-                members,
-                value,
-                ..
-            }) => {
-                push!(Scalar(index));
-                for m in members {
-                    push!(Input(m));
-                }
-                if let Some(v) = value {
-                    push!(Collection(v));
-                }
+            (Item::Collection(L::If { else_branch, .. }), "elseBranch") => {
+                Item::Collection(else_branch)
             }
-            Item::Input(GeometryInputTarget::CollectionValue { value, .. }) => {
-                push!(Collection(value));
+            (Item::Collection(L::Match { scrutinee, .. }), "scrutinee") => Item::Scalar(scrutinee),
+            (Item::Collection(L::Match { arms, .. }), "arms") => {
+                let (_, arm) = arms.get(ordinal!())?;
+                require!("value");
+                Item::Collection(arm)
             }
-            Item::Input(GeometryInputTarget::GeometryValueMap {
-                source, program, ..
-            }) => {
-                push!(Input(source), Construction(program));
+            (Item::Collection(L::Coalesce { left_branch, .. }), "leftBranch") => {
+                Item::Collection(left_branch)
             }
-            Item::Input(_) => {}
-            Item::Collection(L::Leaf { targets: members }) => {
-                for m in members {
-                    push!(Input(m));
-                }
+            (Item::Collection(L::Coalesce { right_branch, .. }), "rightBranch") => {
+                Item::Collection(right_branch)
             }
-            Item::Collection(L::GeometryValueMap {
-                source, program, ..
-            }) => {
-                push!(Construction(program));
-                if let S::Node(n) = source {
-                    push!(Collection(n));
-                }
-            }
-            Item::Collection(L::If {
-                condition,
-                then_branch,
-                else_branch,
-                ..
-            }) => {
-                push!(
-                    Scalar(condition),
-                    Collection(then_branch),
-                    Collection(else_branch)
-                );
-            }
-            Item::Collection(L::Match {
-                scrutinee, arms, ..
-            }) => {
-                push!(Scalar(scrutinee));
-                for (_, arm) in arms {
-                    push!(Collection(arm));
-                }
-            }
-            Item::Collection(L::Coalesce {
-                left_branch,
-                right_branch,
-            }) => {
-                push!(Collection(left_branch), Collection(right_branch));
-            }
-            Item::Collection(L::CapturedMatch { branch, .. }) => {
-                push!(Collection(branch));
-            }
-            Item::Collection(_) => {}
-        }
-    }
-    if matches.len() == 1 {
-        matches.pop()
-    } else {
-        None
+            _ => return None,
+        };
     }
 }
 
@@ -1102,12 +966,12 @@ impl GeneratedOccurrenceInputInspection {
                 }
                 let path: Vec<String> = serde_json::from_str(&address.parameter_key).ok()?;
                 let (_, index) = geometry_index_parent(entry, &path, &address.target_template_id)?;
-                unique_geometry_index(
-                    entry.get("construction")?,
-                    &address.target_template_id,
-                    index,
-                    &mut geometry_work,
-                )?;
+                geometry_work = geometry_work.checked_add(path.len() + 1)?;
+                if geometry_work > MAX_WORK
+                    || serde_json::to_string(&path).ok()? != address.parameter_key
+                {
+                    return None;
+                }
                 let decoded = super::scalars::validate_typed_expression_payload(index).ok()?;
                 if geometry_value_indices
                     .insert(occurrence, (ordinal, Rc::new(decoded)))
@@ -1576,6 +1440,23 @@ impl GeneratedOccurrenceInputInspection {
     /// replay can retain. Keep the cumulative bounds and never clear a real
     /// duplicate/overflow verdict; only reopen the exact retired roster.
     pub(crate) fn retire_loop_attempt(&self, owner: &str) {
+        {
+            let mut geometry = self.geometry_capture.borrow_mut();
+            if !geometry.overflow {
+                for (ordinal, address) in self.selector.addresses.iter().enumerate() {
+                    if address
+                        .geometry_value
+                        .as_ref()
+                        .and_then(|entry| entry.frame_owners.first())
+                        .map(String::as_str)
+                        == Some(owner)
+                    {
+                        geometry.retire_address(ordinal);
+                    }
+                }
+            }
+        }
+
         // Only the explicit scheduler retirement can reopen a captured
         // generated provider occurrence; a duplicate within one live
         // attempt remains ambiguous. Cumulative budgets are never reset.
@@ -2032,6 +1913,7 @@ impl GeneratedOccurrenceInputInspection {
                     self.selector.addresses[*ordinal]
                         .target_template_id
                         .as_str(),
+                    &self.selector.addresses[*ordinal].parameter_key,
                     &mut capture.work,
                 )?;
                 Some(GeometryAttempt {
@@ -2471,5 +2353,37 @@ impl GeneratedOccurrenceInputInspection {
         } else {
             result
         }
+    }
+}
+
+#[cfg(test)]
+mod geometry_capture_tests {
+    use super::*;
+    #[test]
+    fn retired_frame_does_not_publish_old_immutable_read_and_keeps_budget() {
+        let mut capture = GeometryCapture {
+            work: 12,
+            roster_bytes: 94,
+            ..Default::default()
+        };
+        let path = vec![ForGroupGeneratedOccurrenceStep {
+            template_for_group_id: "owner".into(),
+            iteration_index: 0,
+        }];
+        for (address, consumer) in [(0, "old"), (1, "other")] {
+            capture.frame_keys.insert((address, consumer.to_owned()));
+            capture
+                .roster
+                .insert(address, vec![(consumer.to_owned(), path.clone())]);
+            capture
+                .selected
+                .insert((address, consumer.to_owned()), Some("old-selected".into()));
+        }
+        capture.retire_address(0);
+        assert!(!capture.roster.contains_key(&0));
+        assert!(!capture.frame_keys.contains(&(0, "old".into())));
+        assert!(!capture.selected.contains_key(&(0, "old".into())));
+        assert!(capture.selected.contains_key(&(1, "other".into())));
+        assert_eq!((capture.work, capture.roster_bytes), (12, 94));
     }
 }

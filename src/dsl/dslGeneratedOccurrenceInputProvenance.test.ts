@@ -377,3 +377,83 @@ it("conditional frame alias records both exact ordinary consumer slots, not an u
  expect(proof?.addresses.every(a=>a.geometryValue===undefined&&a.parameterKey==="startPoint")).toBe(true);
  expect(new Set(proof?.addresses.map(a=>a.consumerTemplateId)).size).toBe(2);
 });
+
+it.each([false,true])("root graph frame alias consumes exact nested-provider slot with saved decoy=%s",async saved=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}
+    =await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  const id=documentIdFromHost("file:///alias/main.nui");
+  const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance Foreign=lib::M()"]:[]),
+    "for i in range(min:0,max:1,step:1){"," for j in range(min:0,max:1,step:1){",
+    "  point P=coordinate(x:10+i*10+j,y:30)"," }","}",
+    "for k in range(min:0,max:1,step:1){"," const RootLocalValue:point=P[k]",
+    " line RootLocalValueUse=segment(start:RootLocalValue,end:(93,93))"," line Decoy=segment(start:P[k],end:(94,94))","}"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:11};
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,...snapshot},
+    stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{
+      kind:"dependency-saved",documentId:documentIdFromHost("file:///alias/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("lib:1"),
+      normalizedSource:"nui 1\nexport module M(){\nfor i in range(min:0,max:1,step:1){\npoint P=coordinate(x:100+i,y:30)\n}\n}"}})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:11,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing exact graph document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("const RootLocalValue:point=P[k]")+28});
+  expect(query.status).toBe("resolved");
+  if(query.status!=="resolved")return;
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.site.sourceDocumentId).toBe(id);
+  expect(proof?.addresses).toHaveLength(1);
+  const address=proof!.addresses[0]!;
+  expect(address.geometryValue).toBeUndefined();
+  expect(compiled.document.elements.find(e=>e.id===address.consumerTemplateId)?.name).toBe("RootLocalValueUse");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepareGeneratedOccurrenceInputInspection(proof!,prepared.input)).not.toBeNull();
+  const runtime=compiled.moduleGeometryRuntime!,original=runtime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId!;
+  const decoy=compiled.document.elements.find(e=>e.name==="Decoy")!;
+  const receipts=new Map(original),slots=new Map(receipts.get(decoy.id)),row=slots.get("startPoint")!;
+  slots.set("startPoint",{...row,immutableAliasOrigins:original.get(address.consumerTemplateId)!.get(address.parameterKey)!.immutableAliasOrigins});
+  receipts.set(decoy.id,slots);
+  expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...runtime,geometryInputAuthoredOccurrenceSitesByRuntimeElementId:receipts}},query.target)).toBeNull();
+});
+
+it.each(["local","saved","nested-local","nested-saved"] as const)("transparent public generated alias proves actual consuming slot (%s)",async mode=>{
+  const {buildMultiDocumentImportGraph,analyzeMultiDocumentModuleSemantics,documentIdFromHost,moduleDeclarationContributor,savedSourceFingerprintFromHost}
+    =await import("@nuinuicad/nui-language/workspace");
+  const {createModuleRuntimeContext}=await import("@nuinuicad/nui-language");
+  const id=documentIdFromHost("file:///public-alias/main.nui"),saved=mode.endsWith("saved"),nested=mode.startsWith("nested");
+  const provider=["export module M(I:number){","for n in range(min:0,max:2,step:1){",
+    "line L=segment(start:(n*10,0),end:(n*10,10+n))","}","export { Dynamic:L[I] }","}"];
+  const body=[`instance A=${saved?"lib::":""}M(I:${nested?"K":"2"})`,`instance B=${saved?"lib::":""}M(I:0)`,
+    "const V:line=A.Dynamic","const W:line=V","line Read=from(source:W)","line Decoy=from(source:A.Dynamic)","line Foreign=from(source:B.Dynamic)"];
+  const source=["nui 1",...(saved?['import "./lib.nui" as lib']:provider),...(nested?["module Caller(K:number){",...body,"}","instance X=Caller(K:1)","instance Y=Caller(K:2)"]:body)].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:11};
+  const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,...snapshot},stagedAuthoredEndpoint:true,
+    declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>({status:"loaded",snapshot:{
+      kind:"dependency-saved",documentId:documentIdFromHost("file:///public-alias/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("lib:1"),normalizedSource:["nui 1",...provider].join("\n")}})}});
+  const artifact=graph.nodes.get(id)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision:11,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing graph document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("const V:line=A.Dynamic")+14});
+  expect(query.status).toBe("resolved");
+  if(query.status!=="resolved")return;
+  const proof=proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target);
+  expect(proof?.addresses).toHaveLength(nested?2:1);
+  expect(proof?.addresses.every(a=>a.geometryValue===undefined&&compiled.document.elements.find(e=>e.id===a.consumerTemplateId)?.name==="Read")).toBe(true);
+  expect(new Set(proof?.addresses.map(a=>a.targetTemplateId)).size).toBe(nested?2:1);
+  // Transparent optimization may entirely omit this source value from the
+  // executable program. The real lowered consumer receipt still proves it.
+  const optimized={...compiled,geometryValueProgram:compiled.geometryValueProgram?.filter(entry=>entry.sourceStatementId!==proof!.site.statementId)};
+  expect(proveGeneratedOccurrenceInputSite(snapshot,optimized,query.target)?.addresses).toEqual(proof?.addresses);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  expect(prepareGeneratedOccurrenceInputInspection(proof!,prepared.input)).not.toBeNull();
+  const runtime=compiled.moduleGeometryRuntime!,original=runtime.geometryInputAuthoredOccurrenceSitesByRuntimeElementId!;
+  const address=proof!.addresses[0]!,sourceReceipt=original.get(address.consumerTemplateId)!.get(address.parameterKey)!;
+  const decoy=compiled.document.elements.find(e=>e.name==="Decoy")!;
+  const receipts=new Map(original),slots=new Map(receipts.get(decoy.id));
+  const [key,row]=[...slots][0]!;
+  slots.set(key,{...row,immutableAliasOrigins:sourceReceipt.immutableAliasOrigins});receipts.set(decoy.id,slots);
+  expect(proveGeneratedOccurrenceInputSite(snapshot,{...compiled,moduleGeometryRuntime:{...runtime,geometryInputAuthoredOccurrenceSitesByRuntimeElementId:receipts}},query.target)).toBeNull();
+});

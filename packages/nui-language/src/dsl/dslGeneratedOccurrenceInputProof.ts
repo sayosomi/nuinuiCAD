@@ -683,17 +683,100 @@ const proveGeneratedGeometryValueSite=(source:SourceSnapshot,compiled:CompiledDs
   const entries=(compiled.geometryValueProgram??[]).filter(entry=>entry.sourceStatementId===site.statementId&&entry.sourceStatementIndex===sourceIndex&&
     entry.occurrence.sourceStatementId===site.statementId&&entry.declaredInterfaceType===operands.value.declaredInterfaceType&&
     entry.occurrence.mappedMemberIndex===undefined&&entry.occurrence.runtimeGeneration===undefined);
-  if(entries.length!==paths.length)return null;
+  // The compiler may omit a transparent public generated alias from the
+  // geometry-value program entirely; its actual consumer retains the
+  // lowered ordinal and the declaration-origin chain. Only a bare authored
+  // alias (not a constructor/guard) can use that proof.
+  const bare=operands.value.valueExpression?.kind==="reference"?operands.value.valueExpression.reference:
+    !operands.value.valueExpression&&!operands.value.construction?operands.value.initializer:null;
+  const transparent=!!direct&&!!bare&&JSON.stringify(bare)===JSON.stringify(direct);
+  const pathKeys=new Set(paths.map(row=>JSON.stringify(row.runtime)));
+  const entryKeys=entries.map(entry=>JSON.stringify(entry.occurrence.instancePath));
+  if(pathKeys.size!==paths.length||new Set(entryKeys).size!==entryKeys.length||
+    entryKeys.some(key=>!pathKeys.has(key))||(!transparent&&entries.length!==paths.length))return null;
+  const proveAliasConsumers=(occurrence:GeometryValueOccurrence,operand:NonNullable<ReturnType<typeof generatedScalarOperand>>)=>{
+    if(!direct||!direct.target)return null;
+    const {template,index,indexPath,indexDefinition}=operand;
+      const producer=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},template);
+      if(!producer)return null;
+      const recorded=compiled.moduleGeometryRuntime?.geometryInputAuthoredOccurrenceSitesByRuntimeElementId;
+      const aliasAddresses:GeneratedOccurrenceInputProof["addresses"][number][]=[];
+      let work=0;
+      for(const [id,slots] of recorded??[])for(const [slot,receipt] of slots){
+        if(++work>20_000)return null;
+        const origins=receipt.immutableAliasOrigins?.filter(origin=>geometryValueOccurrenceKey(origin.occurrence)===geometryValueOccurrenceKey(occurrence))??[];
+        if(!origins.length)continue;
+        if(origins.length!==1)return null;
+        const origin=origins[0]!,decl=origin.declaration;
+        if(decl.statementId!==site.statementId||decl.statementIndex!==sourceIndex||
+          (authority.root&&(decl.identity?.documentId!==authority.root.documentId||decl.identity.localIdentity!==site.statementId))||
+          decl.ownerModuleDefinitionStatementId!==operands.value.ownerModuleDefinitionStatementId)return null;
+        if(direct.target.kind==="deferredModuleExport"){
+          const backing=decl.backingTarget,publication=origin.publishedBinding;
+          const published=compiled.moduleGeometryRuntime?.resolvePublishedGeometryInput?.(direct.target,occurrence.instancePath);
+          if(backing?.kind!=="deferredModuleExport"||!publication||!published||
+            JSON.stringify(publication.instancePath)!==JSON.stringify(published.instancePath)||
+            publication.instanceStatementId!==direct.target.instanceStatementId||
+            (authority.root&&(!direct.target.instanceIdentity||publication.instanceDocumentId!==direct.target.instanceIdentity.documentId||
+              publication.instanceStatementId!==direct.target.instanceIdentity.localIdentity||
+              !direct.target.exportedIdentity||JSON.stringify(publication.exportedIdentity)!==JSON.stringify(direct.target.exportedIdentity)))||
+            JSON.stringify(publication.exportedIdentity)!==JSON.stringify(published.exported.exportedIdentity))return null;
+          // The nested semantic alias can omit the instance qualifier. The
+          // actual bound publication above must prove it before normalizing
+          // only that field; all authored operand fields still match exactly.
+          if(backing.instanceIdentity&&JSON.stringify(backing.instanceIdentity)!==JSON.stringify(direct.target.instanceIdentity))return null;
+          if(JSON.stringify({...backing,instanceIdentity:direct.target.instanceIdentity})!==JSON.stringify(direct.target))return null;
+        }else if(JSON.stringify(decl.backingTarget)!==JSON.stringify(direct.target))return null;
+        const consumerOwner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap!},id);
+        if(!consumerOwner)return null;
+        const ctx=compiled.moduleRuntimeContext;
+        // Ordinary root reverse owners intentionally have no materialized
+        // origin/documentId. The current graph's root document is their
+        // authority only after its exact statement identity agrees.
+        const consumerDocument=ctx?.documentFor(consumerOwner.sourceDocumentId??
+          (consumerOwner.kind==="ordinary"?ctx.rootDocumentId:undefined));
+        if(ctx&&(!consumerDocument||consumerDocument.statementIdByStatementIndex.get(consumerOwner.sourceStatementIndex)!==consumerOwner.sourceStatementId))return null;
+        const consumerAnalysis=ctx?consumerDocument?.moduleSemanticAnalysis:analysis;
+        const consumerDefinition=consumerOwner.origin?.moduleDefinitionStatementId?
+          ctx?ctx.definitionFor(consumerOwner.origin.moduleDefinitionIdentity):consumerAnalysis?.definitionsByStatementId.get(consumerOwner.origin.moduleDefinitionStatementId):undefined;
+        if(consumerOwner.origin?.moduleDefinitionStatementId&&!consumerDefinition)return null;
+        const consumerSites=consumerDefinition?.bodyStatements.find(body=>body.statementId===consumerOwner.sourceStatementId)?.geometryReferences??
+          consumerAnalysis?.rootGeometryReferencesByStatementId.get(consumerOwner.sourceStatementId)??[];
+        const outer=receipt.immutableAliasOrigins?.at(-1);
+        const exactConsumer=consumerSites.filter(row=>!row.runtimeOnly&&sameSpan(row.span,receipt.span)&&row.parameterKey===receipt.parameterKey&&
+          row.reference.source===receipt.source&&row.reference.role===receipt.role&&
+          row.reference.target?.kind==="geometryValue"&&JSON.stringify(row.reference.target)===JSON.stringify(outer?.declaration));
+        if(exactConsumer.length!==1)return null;
+        const admitted=admitRecordedGeometryInputSlot(compiled,id,slot,receipt);
+        if(!admitted||admitted.actual.templateElementId!==template||receipt.targetStatementId!==producer.sourceStatementId||
+          (direct.target?.kind==="deferredModuleExport"&&(admitted.actual.pointKey??null)!==(direct.target.pointKey??null))||
+          !admitted.actual.index||!proveGeneratedIndexTree(compiled,index,admitted.actual.index,indexPath,indexDefinition))return null;
+        const {actual,key,targetMemberIndex,expectedParameterTargets,aliasParameterKeys}=admitted;
+        aliasAddresses.push({consumerTemplateId:id,parameterKey:key,targetMemberIndex,targetTemplateId:template,
+          ...(expectedParameterTargets?{expectedParameterTargets}:{}),...(aliasParameterKeys.length?{aliasParameterKeys}:{}),expectedTarget:withoutSourceText(actual)});
+      }
+    return aliasAddresses;
+  };
   const addresses:GeneratedOccurrenceInputProof["addresses"][number][]=[];
   for(const row of paths){
     const path=row.runtime;
     if(definition?!path.length:path.length>0)return null;
     const matches=entries.filter(entry=>JSON.stringify(entry.occurrence.instancePath)===JSON.stringify(path));
-    if(matches.length!==1)return null;
-    const entry=matches[0]!;
+    if(matches.length>1)return null;
+    const entry=matches[0];
     const operand=generatedScalarOperand(compiled,selected,path,definition);
     if(!operand)return null;
     const {template,index,indexPath,indexDefinition}=operand;
+    if(transparent&&(!entry||direct?.target?.kind==="deferredModuleExport"||entry.lazy&&entry.construction.kind==="reference")){
+      const aliasAddresses=proveAliasConsumers({sourceStatementId:site.statementId,instancePath:path},operand);
+      if(!aliasAddresses)return null;
+      if(aliasAddresses.length){
+        if(addresses.length+aliasAddresses.length>1000)return null;
+        addresses.push(...aliasAddresses);
+        continue;
+      }
+    }
+    if(!entry)return null;
     const candidates:{path:string[];index:TypedScalarExpression;sourceOrder:number}[]=[];
     const work:{node:unknown;path:string[];builtin?:{name:string;span:{start:number;end:number};ordinal:number;endpoint?:string}}[]=[{node:entry.construction,path:[]}];
     let remaining=20_000;
@@ -736,46 +819,6 @@ const proveGeneratedGeometryValueSite=(source:SourceSnapshot,compiled:CompiledDs
     }
     if(candidates.length!==1)return null;
     const candidate=candidates[0]!;
-    if(entry.lazy&&direct?.target?.kind==="forGroupOccurrence"&&entry.construction.kind==="reference"){
-      const recorded=compiled.moduleGeometryRuntime?.geometryInputAuthoredOccurrenceSitesByRuntimeElementId;
-      const aliasAddresses:GeneratedOccurrenceInputProof["addresses"][number][]=[];
-      let work=0;
-      for(const [id,slots] of recorded??[])for(const [slot,receipt] of slots){
-        if(++work>20_000)return null;
-        const origins=receipt.immutableAliasOrigins?.filter(origin=>geometryValueOccurrenceKey(origin.occurrence)===geometryValueOccurrenceKey(entry.occurrence))??[];
-        if(!origins.length)continue;
-        if(origins.length!==1)return null;
-        const origin=origins[0]!,decl=origin.declaration;
-        if(decl.statementId!==site.statementId||decl.statementIndex!==sourceIndex||
-          (authority.root&&(decl.identity?.documentId!==authority.root.documentId||decl.identity.localIdentity!==site.statementId))||
-          decl.ownerModuleDefinitionStatementId!==operands.value.ownerModuleDefinitionStatementId||
-          decl.backingTarget?.kind!=="forGroupOccurrence"||JSON.stringify(decl.backingTarget)!==JSON.stringify(direct.target))return null;
-        const consumerOwner=sourceOwnerForRuntimeElementId({...compiled,statementMap:compiled.statementMap},id);
-        if(!consumerOwner)return null;
-        const ctx=compiled.moduleRuntimeContext;
-        const consumerAnalysis=ctx?ctx.analysisFor(consumerOwner.sourceDocumentId):analysis;
-        const consumerDefinition=consumerOwner.origin?.moduleDefinitionStatementId?
-          ctx?.definitionFor(consumerOwner.origin.moduleDefinitionIdentity)??consumerAnalysis?.definitionsByStatementId.get(consumerOwner.origin.moduleDefinitionStatementId):undefined;
-        const consumerSites=consumerDefinition?.bodyStatements.find(body=>body.statementId===consumerOwner.sourceStatementId)?.geometryReferences??
-          consumerAnalysis?.rootGeometryReferencesByStatementId.get(consumerOwner.sourceStatementId)??[];
-        const outer=receipt.immutableAliasOrigins?.at(-1);
-        const exactConsumer=consumerSites.filter(row=>!row.runtimeOnly&&sameSpan(row.span,receipt.span)&&row.parameterKey===receipt.parameterKey&&
-          row.reference.source===receipt.source&&row.reference.role===receipt.role&&
-          row.reference.target?.kind==="geometryValue"&&JSON.stringify(row.reference.target)===JSON.stringify(outer?.declaration));
-        if(exactConsumer.length!==1)return null;
-        const admitted=admitRecordedGeometryInputSlot(compiled,id,slot,receipt);
-        if(!admitted||admitted.actual.templateElementId!==template||receipt.targetStatementId!==direct.target.statementId||
-          !admitted.actual.index||!proveGeneratedIndexTree(compiled,index,admitted.actual.index,indexPath,indexDefinition))return null;
-        const {actual,key,targetMemberIndex,expectedParameterTargets,aliasParameterKeys}=admitted;
-        aliasAddresses.push({consumerTemplateId:id,parameterKey:key,targetMemberIndex,targetTemplateId:template,
-          ...(expectedParameterTargets?{expectedParameterTargets}:{}),...(aliasParameterKeys.length?{aliasParameterKeys}:{}),expectedTarget:withoutSourceText(actual)});
-      }
-      if(aliasAddresses.length){
-        if(addresses.length+aliasAddresses.length>1000)return null;
-        addresses.push(...aliasAddresses);
-        continue;
-      }
-    }
     addresses.push({consumerTemplateId:geometryValueOccurrenceKey(entry.occurrence),parameterKey:JSON.stringify(candidate.path),targetMemberIndex:0,targetTemplateId:template,
       geometryValue:{occurrence:entry.occurrence},expectedGeometryValueEntry:entry,
       expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,geometryType:operand.geometryType,targetSourceOrder:candidate.sourceOrder,index:candidate.index}});
@@ -802,7 +845,8 @@ export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourc
   if(target?.kind==="forGroupOccurrence")return target.index!==null;
   if(target?.kind!=="deferredModuleExport"||!compiled)return false;
   const sourceIndex=selection.semantic.sourceStatementIndex;
-  if(compiled.statements[sourceIndex]?.kind==="typedDeclaration"&&(compiled.geometryValueProgram??[]).some(entry=>entry.sourceStatementIndex===sourceIndex)&&
+  if(compiled.statements[sourceIndex]?.kind==="typedDeclaration"&&
+    (compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis)?.geometryValuesByStatementIndex.has(sourceIndex)&&
     isGeneratedPublicScalarOperand(compiled,sourceIndex,target))return true;
   const site=selection.semantic.reference;
   // Only an actually lowered generated export triggers selected inspection;
