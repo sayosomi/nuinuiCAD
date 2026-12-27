@@ -140,3 +140,7 @@ it("#3061 Module numeric ordinal parameter is resolved inside its own lexical sc
  const marked="nui 1\nmodule M(N:number){\nfor i in range(min:0,max:1,step:1){\nline Marks=segment(start:(0,i),end:(10,i))\n}\nconst Result:number=Marks[N]#style#|\n}\ninstance X=M(N:1)",res=query(marked);
  expect(res?.candidates.map(row=>row.label).sort()).toEqual(["fillOpacity","width"]);assertCompleted(marked,res!,"width");
 });
+it.each(["Index#x","Index#x+0"])("#3061 local Module geometry property ordinal %s requires no materialized model ID",ordinal=>{
+ const marked=`nui 1\nmodule M(){\npoint Index=coordinate(x:1,y:0)\nfor i in range(min:0,max:1,step:1){\nline Local=segment(start:(0,i),end:(10,i))\n}\nconst Result:number=Local[${ordinal}]#style#|\n}\ninstance X=M()`,res=query(marked);
+ expect(res?.candidates.map(row=>row.label).sort()).toEqual(["fillOpacity","width"]);assertCompleted(marked,res!,"width");
+});
