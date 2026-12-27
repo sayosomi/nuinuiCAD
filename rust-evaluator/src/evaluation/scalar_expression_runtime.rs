@@ -157,11 +157,11 @@ fn for_group_occurrence_row<'a, 'node>(
     current_source_order: Option<f64>,
     observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> Result<(&'a super::types::ForGroupGeneratedRow, usize), String> {
-    let rows = state
-        .for_group_generated_rows
-        .iter()
-        .filter(|row| row.template_element_id == template_element_id)
-        .collect::<Vec<_>>();
+    let rows = super::generated_ordinal_rows::generated_ordinal_rows(
+        state,
+        resolver,
+        template_element_id,
+    )?;
     let ordinal = if let Some(index) = index {
         let evaluation = if let Some(observer) = observer {
             evaluate_typed_expression_internal(
@@ -1639,6 +1639,22 @@ fn optional_geometry_target_present(
     .is_some())
 }
 
+impl ResolverEnvironment<'_> {
+    // Every direct scalar geometry operand observes the same concrete
+    // generated identity as the ordinary input resolver, including when it
+    // is evaluated recursively inside an explicit ordinal.
+    fn frame_element_id<'a>(&'a self, element_id: &str) -> Option<std::borrow::Cow<'a, str>> {
+        self.geometry_element_ids
+            .and_then(|ids| ids.get(element_id))
+            .map(|id| std::borrow::Cow::Borrowed(id.as_str()))
+            .or_else(|| {
+                self.resolver
+                    .current_geometry_element_id(element_id)
+                    .map(std::borrow::Cow::Owned)
+            })
+    }
+}
+
 impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
     fn has_deferred_binding(&self) -> bool {
         self.resolver.has_geometry_materialization_demand()
@@ -1678,11 +1694,8 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        let element_id = self
-            .geometry_element_ids
-            .and_then(|ids| ids.get(element_id))
-            .map(String::as_str)
-            .unwrap_or(element_id);
+        let generated_id = self.frame_element_id(element_id);
+        let element_id = generated_id.as_deref().unwrap_or(element_id);
         lookup_geometry_property(
             self.state,
             element_id,
@@ -1701,11 +1714,8 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         _target_source_order: f64,
         property_type: &ScalarType,
     ) -> ScalarEvaluation {
-        let element_id = self
-            .geometry_element_ids
-            .and_then(|ids| ids.get(element_id))
-            .map(String::as_str)
-            .unwrap_or(element_id);
+        let generated_id = self.frame_element_id(element_id);
+        let element_id = generated_id.as_deref().unwrap_or(element_id);
         lookup_geometry_property_with_resolver(
             self.state,
             Some(self.resolver),
@@ -1870,12 +1880,9 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         let Some(source_order) = self.current_source_order else {
             return Err(GeometryBuiltinRuntimeError::Unavailable);
         };
-        if let Some(generated_id) = self
-            .geometry_element_ids
-            .and_then(|ids| ids.get(&target.statement_id))
-        {
+        if let Some(generated_id) = self.frame_element_id(&target.statement_id) {
             let mut target = target.clone();
-            target.statement_id = generated_id.clone();
+            target.statement_id = generated_id.into_owned();
             target.statement_index = -1.0;
             return resolve_for_group_geometry_builtin_target(
                 self.state,
