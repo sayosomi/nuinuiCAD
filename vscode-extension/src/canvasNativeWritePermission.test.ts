@@ -30,7 +30,17 @@ describe("#3147 hidden native Source write permission", () => {
     ["/root/a.nui", "a.nui", { "**/a.nui": false }, {}, false],
     ["/root/a.nui", "a.nui", { "**/{a,b}.nui": true }, {}, true],
     ["/root/a.nui", "a.nui", { "**/a.nui": true }, { "**/{a,b}.nui": true }, true],
-    ["/outside/a.nui", undefined, { "**/b.nui": true }, {}, true],
+    ["/outside/a.nui", undefined, { "**/b.nui": true }, {}, false],
+    ["/root/a.nui", "a.nui", { " a.nui ": true }, {}, true],
+    ["/root/a.nui", "a.nui", { "**/a.nui ": true }, {}, true],
+    ["/root/a.nui", "a.nui", { "a.nui/**": true }, {}, true],
+    ["/root/a.nui", "a.nui", { "a.nui/": true }, {}, true],
+    ["/root/a.nui", "a.nui", { "**/root/a.nui": true, "/other/*": true }, {}, true],
+    ["/root/a.nui", "a.nui", { "**/root/a.nui": true }, { " /root/a.nui": true }, true],
+    ["/root/a.nui", "a.nui", { "**/a.nui": true }, { "a.nui/**": true }, true],
+    ["/root/a.nui", "a.nui", { "**/**/a.nui": true }, { "**/**/a.nui": true }, true],
+    ["/root/b.nui", "b.nui", { "**/*.md": true }, {}, false],
+    ["/root/a.nui", "a.nui", { "different/a.nui": true }, {}, true],
     ["/outside/a.nui", undefined, {}, {}, false]
   ] as const)("guards scoped glob %s, path %s", (path, relative, include, exclude, expected) => {
     expect(configuredCanvasReadonly(path, relative, include, exclude)).toBe(expected);

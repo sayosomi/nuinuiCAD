@@ -30,8 +30,12 @@ const simpleGlob = (pattern: string, ignoreCase: boolean): RegExp | null => {
   return new RegExp(expression + "$", ignoreCase ? "i" : "");
 };
 
-/** Includes are intentionally conservative; exclusions grant write only
- * when the relative/absolute path matches a known, case-exact pattern. */
+/** Include patterns are only used to prove that a file's final name
+ * cannot match. This is intentionally a superset of the native resource
+ * matcher: it covers relative/absolute fallback, case differences and
+ * same-named files, without duplicating VS Code's private glob semantics.
+ * Ambiguous patterns are refused. Exclusions grant permission only for a
+ * strict match of a supported raw pattern in its canonical path domain. */
 export const configuredCanvasReadonly = (
   filePath: string,
   relativeFilePath: string | undefined,
@@ -40,29 +44,28 @@ export const configuredCanvasReadonly = (
 ): boolean => {
   const absolute = normalizedPath(filePath);
   const relative = relativeFilePath === undefined ? undefined : normalizedPath(relativeFilePath);
-  const matches = (pattern: string, isInclude: boolean): boolean | undefined => {
-    const matcher = simpleGlob(pattern, isInclude);
-    if (!matcher) return undefined;
-    const target = isAbsoluteGlob(pattern) ? absolute : relative;
-    if (target === undefined) return undefined;
-    return matcher.test(target) || (isInclude && !pattern.includes("/") && matcher.test(absolute.split("/").at(-1)!));
+  const fileName = absolute.split("/").at(-1)!;
+  const ambiguous = (pattern: string) => pattern.endsWith("/") ||
+    pattern.split("/").some((segment, index, all) => segment === "**" && all[index+1] === "**");
+  const includeMayMatch = (raw: string): boolean => {
+    const pattern = raw.trim();
+    if (ambiguous(pattern) || !simpleGlob(pattern, true)) return true;
+    const terminal = pattern.split("/").at(-1)!;
+    if (terminal === "**") return true;
+    const matcher = simpleGlob(terminal, true);
+    return !matcher || matcher.test(fileName);
   };
-  let uncertain = false;
-  let readonly = false;
-  for (const [pattern, enabled] of Object.entries(include)) {
-    if (!enabled) continue;
-    if (enabled !== true) uncertain = true;
-    else {
-      const matched = matches(pattern, true);
-      if (matched === undefined) uncertain = true;
-      else readonly ||= matched;
-    }
-  }
-  if (!uncertain && !readonly) return false;
-  for (const [pattern, enabled] of Object.entries(exclude)) {
-    if (enabled === true && matches(pattern, false) === true) return false;
-  }
-  return true;
+  const exclusionProven = (raw: string): boolean => {
+    if (raw !== raw.trim() || ambiguous(raw) || raw.endsWith("/**")) return false;
+    const matcher = simpleGlob(raw, false);
+    const target = isAbsoluteGlob(raw) ? absolute : relative;
+    return !!matcher && target !== undefined && matcher.test(target);
+  };
+  const readonly = Object.entries(include).some(([pattern, enabled]) =>
+    Boolean(enabled) && (enabled !== true || includeMayMatch(pattern)));
+  if (!readonly) return false;
+  return !Object.entries(exclude).some(([pattern, enabled]) =>
+    enabled === true && exclusionProven(pattern));
 };
 
 /** Synchronous final guard for the local resource and current settings.
