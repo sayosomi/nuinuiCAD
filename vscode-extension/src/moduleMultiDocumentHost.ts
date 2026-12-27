@@ -1,4 +1,3 @@
-import { isStaticNamedAuthoredScope } from "@nuinuicad/nui-language";
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision, untouchedBezierKnotIdsForCandidate } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, scanWholeGeometryMeasurement, pureConstructionGraphDraftSlotsFor, numericVacancySlotsFor, isOrdinaryBlankReferenceArgument } from "@nuinuicad/nui-language";
@@ -365,120 +364,72 @@ export const projectVscodeModuleDiagnostics = (
 
   const root = graph.rootSource;
   const draftGraph = compiled?.unassignedReferenceDraft?.compiled.moduleRuntimeContext?.graph;
-  const targets = compiled?.graphUnassignedReferenceTargets;
-  const roots = targets?.size === 1 ? [...targets][0] : undefined;
-  const owner = roots ? compiled?.statements[roots[0]] : undefined;
-  const slot = roots?.[1].length === 1 ? roots[1][0] : undefined;
-  let authored = owner?.enclosing;
-  while (authored && isStaticNamedAuthoredScope(compiled?.statements[authored.statementIndex]) &&
-      authored.branch === "then") {
-    authored = compiled?.statements[authored.statementIndex]?.enclosing;
-  }
-  const ordinaryExample = authored && authored.branch === "then" &&
-    compiled?.statements[authored.statementIndex]?.kind === "example" && !compiled.statements[authored.statementIndex]?.enclosing &&
-    slot?.authoredExampleStatementId === compiled.statementMap?.statementIdByStatementIndex?.get(authored.statementIndex) &&
-    !!slot?.authoredExampleStatementId;
-  // This ordinary slice was proved with no saved input or one independent
-  // saved Module that still materializes in the exact editing projection.
-  const draft = compiled?.unassignedReferenceDraft?.compiled;
-  const usedSavedModule = graph.dependencyFingerprints.size === 1 &&
-    compiled?.moduleSemanticAnalysis?.instances.some(instance => {
-      const callee = instance.callee?.definitionIdentity;
-      const alias = instance.authoredCalleeImport;
-      if (!callee || !alias || callee.documentId === graph.rootDocumentId ||
-          instance.calleeResolution !== "resolved" || instance.identity?.documentId !== graph.rootDocumentId ||
-          !graph.dependencyFingerprints.has(callee.documentId) ||
-          !graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === graph.rootDocumentId &&
-            edge.targetDocumentId === callee.documentId && edge.importIdentity.localIdentity === alias.statementId)) return false;
-      return Array.from(draft?.moduleMaterialization?.originByRuntimeElementId.values() ?? []).some(origin =>
-        origin.kind === "moduleInstance" && origin.sourceDocumentId === graph.rootDocumentId &&
-        origin.sourceStatementId === instance.statementId && origin.moduleDefinitionIdentity?.documentId === callee.documentId &&
-        origin.moduleDefinitionIdentity.localIdentity === callee.localIdentity);
-    });
-  // A retained saved instance alone does not establish independent
-  // coexistence: the unfinished segment could still read its public end.
-  const ownerId = roots && compiled?.statementMap?.statementIdByStatementIndex?.get(roots[0]);
-  const scopes = compiled?.sourceLexicalNamespace?.scopeIndex.scopeOfStatement;
-  const ownerScope = roots && scopes?.get(roots[0]);
-  const numericLiteral = (value: string, requireFinite: boolean) =>
-    /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim()) &&
-    (!requireFinite || Number.isFinite(Number(value)));
-  const independentCoordinateAt = (parameterKey: "startPoint" | "endPoint", requireFinite = false) => {
-    const sites = ownerId && compiled?.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(ownerId)
-      ?.filter(site => !site.runtimeOnly && site.parameterKey === parameterKey);
-    const reference = sites && sites.length === 1 ? sites[0]?.reference : undefined;
-    const target = reference?.target;
-    const node = target?.kind === "sourceGeometry" ? compiled?.statements[target.statementIndex] : undefined;
-    return !!ownerScope && reference?.resolution === "resolved" && target?.kind === "sourceGeometry" &&
-      target.identity?.documentId === graph.rootDocumentId && !target.pointKey &&
-      target.stagePath?.length === 1 && target.stagePath[0] === "final" &&
-      compiled?.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) === target.statementId &&
-      scopes?.get(target.statementIndex) === ownerScope &&
-      node?.kind === "element" && node.category === "point" && node.construction === "coordinate" &&
-      node.attrs.filter(attr => attr.key === "x" || attr.key === "y").length === 2 &&
-      node.attrs.filter(attr => attr.key === "x" || attr.key === "y").every(attr =>
-        numericLiteral(attr.value, requireFinite));
-  };
-  const ordinaryOwner = !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
-    !slot?.exampleInstanceIds;
-  const ordinaryStart = ordinaryOwner && (graph.dependencyFingerprints.size === 0 ||
-    usedSavedModule && independentCoordinateAt("endPoint")) &&
-    (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);
-  // End slots require a materialized independent saved Module and the
-  // sole exact core diagnostic. The typed graph has already proved the
-  // fixed start and authoring scope of its Example end slot.
   const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
-  const onlyPlaceholderDiagnostic = compiled?.diagnostics.length === 1 && !compiled.bindingIssueDiagnostics?.length &&
-    graph.diagnostics.length === 0 && analysis.diagnostics.length === 0;
-  const ordinaryEnd = ordinaryOwner && slot?.label === "end" && usedSavedModule &&
-    (authored ? !!ordinaryExample && slot.ordinaryExampleCandidatesOnly === true
-      : slot.authoredExampleStatementId === undefined && independentCoordinateAt("startPoint", true)) &&
-    onlyPlaceholderDiagnostic;
-  // Warn only for the existing typed XY Offset operand in the exact ordinary
-  // Example envelope. Pick and formal compilation keep their own contracts.
-  // A single saved file is not necessarily a single used Module. For this
-  // Offset slice require one authored instance, even if two calls would use
-  // the same declaration. Keep the established segment admission separate.
-  const singleSavedOffsetInstance = usedSavedModule &&
-    compiled?.statements.filter(statement => statement.kind === "moduleInstance").length === 1;
-  const ordinaryExampleOffset = ordinaryOwner && !!ordinaryExample && slot?.label === "from" &&
-    slot.role === "geometry" && slot.ordinaryExampleCandidatesOnly === true &&
-    owner?.kind === "element" && owner.category === "point" && owner.construction === "offset" && !!owner.name &&
-    (graph.dependencyFingerprints.size === 0 || singleSavedOffsetInstance) &&
-    ["dx", "dy"].every(key => {
-      const attrs = owner.attrs.filter(attribute => attribute.key === key);
-      return attrs.length === 1 && numericLiteral(attrs[0]!.value, true);
-    }) &&
-    onlyPlaceholderDiagnostic;
-  const moduleE1 = graph.dependencyFingerprints.size > 0 && slot?.exampleInstanceIds?.length === 1;
-  const marker = stagedRootScalarReferenceRoles && (slot?.label === "start" && (moduleE1 || ordinaryStart) || ordinaryEnd || ordinaryExampleOffset) &&
-    compiled?.document === null && compiled.moduleRuntimeContext?.graph === graph &&
-    compiled.spans.sourceMap.source === root.normalizedSource &&
-    compiled.spans.sourceMap.sourceRevision === root.sourceRevision &&
-    draftGraph?.rootSource === root && draftGraph.dependencyFingerprints === graph.dependencyFingerprints &&
-    (ordinaryExampleOffset || owner?.kind === "element" && owner.category === "line" && owner.construction === "segment") &&
-    slot?.geometryInterface === "point" &&
-    slot.physicalSpan.sourceRevision === root.sourceRevision && slot.physicalSpan.segments.length === 1 &&
-    slot.physicalSpan.segments[0]?.from === slot.range.from && slot.physicalSpan.segments[0]?.to === slot.range.to &&
-    root.normalizedSource.slice(slot.range.from, slot.range.to) === "<?>" ? slot.range : undefined;
-  const placeholderDiagnostic = marker && compiled?.diagnostics.find(diagnostic => {
-    const span = diagnostic.physicalSpan;
-    return diagnostic.code === "unassigned-geometry-reference" && diagnostic.severity === "error" &&
-      (!(ordinaryEnd || ordinaryExampleOffset) || diagnostic.statementIndex === roots?.[0] &&
-        diagnostic.presentation?.key === "diagnostic.unassigned-geometry-reference" &&
-        diagnostic.presentation.parameters?.parameter === slot?.label) &&
-      span?.sourceRevision === root.sourceRevision && span.segments.length === 1 &&
-      span.segments[0]?.from === marker.from && span.segments[0]?.to === marker.to;
-  });
+  // The compiler already proves which placeholders belong to a typed
+  // authoring slot and builds the safe incomplete-source graph. Presentation
+  // consumes that proof, not construction names, namespace depth, import
+  // count or the number of holes. It never changes core error severity.
+  const placeholderDiagnostics = new Set<NonNullable<typeof compiled>["diagnostics"][number]>();
+  const markers: { from: number; to: number; ownerLine: number }[] = [];
+  const rootArtifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
+  if (root.kind === "root-current" && graph.rootPurpose !== "formal-output" &&
+      stagedRootScalarReferenceRoles && compiled?.document === null &&
+      compiled.moduleRuntimeContext?.graph === graph && rootArtifact?.source === root &&
+      compiled.spans.sourceMap.source === root.normalizedSource &&
+      compiled.spans.sourceMap.sourceRevision === root.sourceRevision &&
+      draftGraph?.rootSource === root && draftGraph.dependencyFingerprints === graph.dependencyFingerprints) {
+    const targets = compiled.graphUnassignedReferenceTargets;
+    const rangeKey = (range:{from:number;to:number}) => JSON.stringify([range.from,range.to]);
+    const diagnosticKeyFor = (index:number,label:string,range:{from:number;to:number}) =>
+      JSON.stringify([index,label,range.from,range.to]);
+    const ranges = new Map<string,number>();
+    for (const slots of targets?.values() ?? []) for (const {range} of slots) {
+      const key=rangeKey(range);ranges.set(key,(ranges.get(key)??0)+1);
+    }
+    const sourceIdentity=sourceIdentityOf(root);
+    const core=new Map<string,typeof compiled.diagnostics[number][]>();
+    for (const diagnostic of compiled.diagnostics) {
+      const span=diagnostic.physicalSpan;
+      const label=diagnostic.presentation?.parameters?.parameter;
+      if (diagnostic.code!=="unassigned-geometry-reference" || diagnostic.severity!=="error" ||
+          diagnostic.statementIndex===undefined || diagnostic.exactSpanOnly!==true ||
+          diagnostic.presentation?.key!=="diagnostic.unassigned-geometry-reference" || typeof label!=="string" ||
+          span?.sourceRevision!==root.sourceRevision || span.segments.length!==1) continue;
+      const physical=span.segments[0]!;
+      if(diagnostic.location && (!sameDocumentSourceIdentity(diagnostic.location.source,sourceIdentity) ||
+          diagnostic.location.range.from!==physical.from || diagnostic.location.range.to!==physical.to)) continue;
+      const key=diagnosticKeyFor(diagnostic.statementIndex,label,physical);
+      const same=core.get(key);if(same)same.push(diagnostic);else core.set(key,[diagnostic]);
+    }
+    for (const [index, slots] of targets ?? []) {
+      const owner = compiled.statements[index];
+      const ownerId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      if (!owner || !ownerId || rootArtifact.statementIdByStatementIndex.get(index) !== ownerId ||
+          owner.documentRange.sourceRevision!==root.sourceRevision) continue;
+      for (const slot of slots) {
+        const { range, physicalSpan } = slot;
+        if (slot.numericVacancy || physicalSpan.sourceRevision !== root.sourceRevision ||
+            physicalSpan.segments.length !== 1 || physicalSpan.segments[0]?.from !== range.from ||
+            physicalSpan.segments[0]?.to !== range.to || range.from<owner.documentRange.from ||
+            range.to>owner.documentRange.to || root.normalizedSource.slice(range.from,range.to) !== "<?>") continue;
+        const matching=core.get(diagnosticKeyFor(index,slot.label,range));
+        // A single unambiguous typed slot and core diagnostic own the exact
+        // marker. A duplicate or conflicting proof cannot downgrade it.
+        if (matching?.length !== 1 || ranges.get(rangeKey(range))!==1) continue;
+        placeholderDiagnostics.add(matching[0]!);
+        markers.push({...range,ownerLine:owner.line});
+      }
+    }
+  }
   for (const diagnostic of analysis.diagnostics) {
     const raw = diagnostic.authoredDiagnostic;
     const physical = raw?.physicalSpan;
     const seg = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-    if (moduleE1 && marker && placeholderDiagnostic && diagnostic.code === "module-semantic-invalid" && diagnostic.location.source.kind === "root-current" &&
-        diagnostic.location.source.documentId === graph.rootDocumentId && raw?.line === owner?.line &&
+    if (diagnostic.code === "module-semantic-invalid" &&
+        sameDocumentSourceIdentity(diagnostic.location.source,sourceIdentityOf(root)) &&
         raw?.code === "invalid-source-reference" && raw.presentation?.key === "diagnostic.invalid-source-reference" &&
         raw.presentation.parameters?.reference === "<?>" && physical?.sourceRevision === root.sourceRevision && seg &&
-        seg.from >= marker.from && seg.to <= marker.to && seg.to > seg.from) continue;
+        markers.some(marker=>raw.line===marker.ownerLine && seg.from>=marker.from && seg.to<=marker.to && seg.to>seg.from)) continue;
     if (raw) {
       graphAuthoredSummaryKeys.add(summaryKey({...diagnostic,severity:"error"}));
       const source=sourceForLocation(diagnostic.location);
@@ -518,7 +469,7 @@ export const projectVscodeModuleDiagnostics = (
       diagnosticCompiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision) {
     const sourceIdentity = sourceIdentityOf(graph.rootSource);
     const base = [
-      ...diagnosticCompiled.diagnostics.map(diagnostic => diagnostic === placeholderDiagnostic
+      ...diagnosticCompiled.diagnostics.map(diagnostic => placeholderDiagnostics.has(diagnostic)
         ? { ...diagnostic, severity: "warning" as const, message: "The geometry reference is a placeholder. Pick in Canvas or enter a reference.",
             presentation: { key: "diagnostic.authoring-geometry-placeholder" } }
         : diagnostic),
