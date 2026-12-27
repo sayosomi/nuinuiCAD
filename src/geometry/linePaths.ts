@@ -9,7 +9,7 @@ import type {
   ComputedOffsetLine,
   ComputedPolyline
 } from "../types/geometry";
-import { cubicDerivativeAt, projectPointOntoCurve, type BezierLikeSegment } from "./bezierMath";
+import { cubicDerivativeAt, cubicSecondDerivativeAt, projectPointOntoCurve, type BezierLikeSegment } from "./bezierMath";
 import { projectPointOntoOffsetLine, type OffsetLineSegment } from "./offsetSegmentProjection";
 
 type Point = { x: number; y: number };
@@ -433,12 +433,32 @@ const orderedPathSegments = (geometry: LineLikeGeometryInput, endpointKey: "star
 /** Directions at an existing distance station, not the nearest geometric
  * point. Preserve the evaluator's chronological segment order and sampled
  * cubic length convention; the derivative belongs to that exact cubic. */
-const directionAtStation = (segment: PathSegment, fraction: number): Point | null => {
+const directionAtStation = (segment: PathSegment, fraction: number, side:-1|1): Point | null => {
   if (segment.bezier) {
     const {curve,fromT,toT}=segment.bezier;
-    const derivative=cubicDerivativeAt(curve,fromT+(toT-fromT)*fraction);
+    const t=fromT+(toT-fromT)*fraction;
     const sign=Math.sign(toT-fromT);
-    return unitVector({x:0,y:0},{x:derivative.x*sign,y:derivative.y*sign});
+    if(!sign)return null;
+    // A nondegenerate cubic can have a stationary parameter at an endpoint
+    // or a fold. Use the first nonzero Taylor coefficient of the derivative
+    // toward the requested side, keeping the increasing-station orientation.
+    // Scale-relative cancellation tolerance avoids inventing a direction at
+    // a numerical zero while retaining legitimately small curves.
+    const scale=Math.max(distance(curve.start,curve.control1),distance(curve.control1,curve.control2),distance(curve.control2,curve.end));
+    if(!Number.isFinite(scale)||scale<=0)return null;
+    const tolerance=32*Number.EPSILON*scale;
+    const normalized=(vector:Point,s:number):Point|null=>{
+      const length=Math.hypot(vector.x,vector.y);
+      return Number.isFinite(length)&&length>tolerance?{x:vector.x*s/length,y:vector.y*s/length}:null;
+    };
+    const first=normalized(cubicDerivativeAt(curve,t),sign);
+    if(first)return first;
+    // D'(t) changes sign across a stationary fold, whereas the quadratic
+    // term D''(t) has the same sign on both sides of a higher-order stop.
+    const second=normalized(cubicSecondDerivativeAt(curve,t),side);
+    if(second)return second;
+    const start=cubicSecondDerivativeAt(curve,0),end=cubicSecondDerivativeAt(curve,1);
+    return normalized({x:end.x-start.x,y:end.y-start.y},sign);
   }
   if (segment.arc) {
     const radians=degreesToRadians(segment.arc.startAngleDeg+segment.arc.sweepAngleDeg*fraction);
@@ -482,18 +502,18 @@ export const orderedPathStationFor = (geometry:LineLikeGeometryInput,endpointKey
     if(station<0){const direction=endpointDirection(segments[0]!,false);return {incoming:direction,outgoing:direction};}
     if(station>length){const direction=endpointDirection(segments.at(-1)!,true);return {incoming:direction,outgoing:direction};}
     if(station===0){
-      const direction=directionAtStation(segments[0]!,0);
+      const direction=directionAtStation(segments[0]!,0,1);
       return {incoming:direction,outgoing:direction};
     }
     let lo=0,hi=ends.length-1;
     while(lo<hi){const mid=(lo+hi)>>>1;if(station<=ends[mid]!)hi=mid;else lo=mid+1;}
     const segment=segments[lo]!;
     if(station===ends[lo]){
-      const incoming=directionAtStation(segment,1);
-      return {incoming,outgoing:lo+1<segments.length?directionAtStation(segments[lo+1]!,0):incoming};
+      const incoming=directionAtStation(segment,1,-1);
+      return {incoming,outgoing:lo+1<segments.length?directionAtStation(segments[lo+1]!,0,1):incoming};
     }
-    const direction=directionAtStation(segment,(station-(ends[lo-1]??0))/segment.length);
-    return {incoming:direction,outgoing:direction};
+    const fraction=(station-(ends[lo-1]??0))/segment.length;
+    return {incoming:directionAtStation(segment,fraction,-1),outgoing:directionAtStation(segment,fraction,1)};
   }};
 };
 

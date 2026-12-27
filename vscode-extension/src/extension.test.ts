@@ -2607,6 +2607,7 @@ describe("VS Code production document lifecycle", () => {
       const api: VscodeWebviewApi = {
         postMessage: message => {
           toHost.push(message);
+          if(lockedBezierProbe==="relative local forged frame"&&message.type==="lockedBezierStartLengthCancel")return;
           if (draftF12Probe === "pick-active-before-host-start" && message.type === "referencePickResult" &&
               message.status === "started" && !heldPickStarted) {
             heldPickStarted = message;
@@ -4153,6 +4154,32 @@ describe("VS Code production document lifecycle", () => {
         expect(document.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();
         for(const g of preview.computedGeometry.filter(g=>g.name==="Follow"))expect(g).not.toEqual(opening.computedGeometry.find(before=>before.elementId===g.elementId));
         expect(preview.computedGeometry.filter(g=>g.name==="Follow")).toHaveLength(count);
+        if(lockedBezierProbe==="relative local superseded receipt"){
+          const old=toHost.findLast(m=>m.type==="lockedBezierStartLengthRequest");
+          const formal=toHost.findLast(m=>m.type==="rustEvaluationRequest"&&m.canvasLocalDragIdentity);
+          if(old?.type!=="lockedBezierStartLengthRequest"||formal?.type!=="rustEvaluationRequest")throw Error("Missing opening frame");
+          // A later ordinary evaluation without a gesture-authority receipt
+          // supersedes the old formal request even with identical geometry.
+          await act(async()=>{await handle({type:"rustEvaluationRequest",id:formal.id+100,input:formal.input});});
+          const request={...old,phase:"commit" as const,requestId:old.requestId+1};
+          await act(async()=>{await handle(request);});await settleDeliveredTransport();
+          expect(toView.findLast(m=>m.type==="lockedBezierStartLengthResult")).toMatchObject({status:"rejected",requestId:request.requestId});
+          expect(editor.edit).not.toHaveBeenCalled();expect(document.getText()).toBe(source);return;
+        }
+        if(lockedBezierProbe==="relative local forged frame"){
+          const old=toHost.findLast(m=>m.type==="lockedBezierStartLengthRequest");
+          if(old?.type!=="lockedBezierStartLengthRequest")throw Error("Missing opening gesture");
+          const changed=source+"// changed\n";
+          await act(async()=>{document.setSourceText(changed);document.version++;emitDocumentChange(document);});
+          await vi.waitFor(()=>expect(toHost.some(m=>m.type==="canvasFrameDrawn"&&m.documentVersion===document.version)).toBe(true),{timeout:10000});
+          const latest=toHost.findLast(m=>m.type==="rustEvaluationRequest"&&m.canvasLocalDragIdentity?.documentVersion===document.version);
+          if(latest?.type!=="rustEvaluationRequest"||!latest.canvasLocalDragIdentity)throw Error("Missing fresh formal local frame");
+          const request={...old,phase:"commit" as const,requestId:old.requestId+1,frame:{graphRevision:null,documentVersion:document.version,
+            sourceRevision:latest.canvasLocalDragIdentity.sourceRevision,evaluationRequestId:latest.id}};
+          await act(async()=>{await handle(request);});await settleDeliveredTransport();
+          expect(toView.findLast(m=>m.type==="lockedBezierStartLengthResult")).toMatchObject({status:"rejected",requestId:request.requestId});
+          expect(editor.edit).not.toHaveBeenCalled();expect(document.getText()).toBe(changed);return;
+        }
         if(lockedBezierProbe==="relative local cancel"||lockedBezierProbe==="relative local stale"){
           if(lockedBezierProbe.endsWith("stale")){
             await act(async()=>{document.setSourceText(source+"// changed\n");document.version++;emitDocumentChange(document);});

@@ -1115,7 +1115,15 @@ export const activate = (
       !surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession,localIdentity.incarnationId)&&
       Array.isArray(localIdentity.statementIds)
       ?{id:message.id,identity:localIdentity,rawSource:session.document.getText(),input:message.input} satisfies DocumentSession["localDragEvaluation"]:undefined;
-    if(session.surfaceKind==="canvas"&&localDragRequest)session.localDragEvaluation=localDragRequest;
+    if(session.surfaceKind==="canvas"&&!staleIdentity&&Number.isSafeInteger(message.id)){
+      const previousLocal=session.localDragEvaluation;
+      if(!previousLocal||message.id>previousLocal.id||
+         surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession,previousLocal.identity.incarnationId)){
+        // A newer ordinary request supersedes the former formal local
+        // receipt even when it cannot itself authorize a source gesture.
+        session.localDragEvaluation=localDragRequest;
+      }
+    }
     const nativeOwner = session.surfaceKind === "canvas" ? session : null;
     const nativeTimeline = nativeOwner ? nativeReleaseHostTimelines.get(nativeOwner) : undefined;
     // Association for imported roots is authoritative on this request. A
@@ -4430,7 +4438,8 @@ export const activate = (
   // Separate from graphDiagnosticRequest and formal Rust reuse. A late
   // hypothetical result can never retire or replace real graph authority.
   const lockedBezierGestures = new WeakMap<DocumentSession, { incarnationId: string; gestureId: number; requestId: number;
-    retired: boolean; elementId?:string; relativePathSamples?:LockedBezierStartLengthRequest["relativePathSamples"] }>();
+    retired: boolean; elementId?:string; frame?:LockedBezierStartLengthRequest["frame"];
+    relativePathSamples?:LockedBezierStartLengthRequest["relativePathSamples"] }>();
   const cancelLockedBezierGesture = (session: DocumentSession, message: LockedBezierStartLengthCancel) => {
     if (sessions.get(session.documentUri, "canvas") !== session ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
@@ -4466,11 +4475,14 @@ export const activate = (
       }
     }
     const active = { incarnationId: message.incarnationId, gestureId: message.gestureId, requestId: message.requestId, retired: false,
-      elementId:message.elementId,relativePathSamples:message.relativePathSamples };
+      elementId:message.elementId,frame:message.frame,relativePathSamples:message.relativePathSamples };
     const previousSameGesture=previous?.incarnationId===message.incarnationId&&previous.gestureId===message.gestureId;
     const previousSamples=previousSameGesture?previous.relativePathSamples:undefined;
     const motionChanged=previousSameGesture&&(
-      previous.elementId!==message.elementId||(previousSamples===undefined)!==(message.relativePathSamples===undefined)||
+      previous.elementId!==message.elementId||previous.frame?.documentVersion!==message.frame.documentVersion||
+      previous.frame?.sourceRevision!==message.frame.sourceRevision||previous.frame?.graphRevision!==message.frame.graphRevision||
+      previous.frame?.evaluationRequestId!==message.frame.evaluationRequestId||
+      (previousSamples===undefined)!==(message.relativePathSamples===undefined)||
       previousSamples?.some((sample,index)=>sample.dx!==message.relativePathSamples?.[index]?.dx||
         sample.dy!==message.relativePathSamples?.[index]?.dy));
     lockedBezierGestures.set(session, active);

@@ -66,6 +66,21 @@ describe("#2771 relative ordered path-station movement",()=>{
     expect(stepRelativePathStationDrag(forward,state(middle),2,0)?.station).toBeCloseTo(middle+2,10);
     expect(stepRelativePathStationDrag(reverse,state(middle),2,0)?.station).toBeCloseTo(middle-2,10);
   });
+  it("recovers a zero-handle endpoint and keeps the one-sided direction at a stationary fold",()=>{
+    const stop:ComputedOffsetLineSegment={kind:"bezier",start:p(0,0),control1:p(0,0),control2:p(20,0),end:p(20,0),length:20};
+    const forward=orderedPathStationFor(path([stop]),"start")!,reverse=orderedPathStationFor(path([stop]),"end")!;
+    expect(stepRelativePathStationDrag(forward,state(0),5,0)).toEqual(state(5,1));
+    expect(stepRelativePathStationDrag(forward,state(20),-5,0)).toEqual(state(15,-1));
+    expect(stepRelativePathStationDrag(reverse,state(0),-5,0)).toEqual(state(5,1));
+    expect(stepRelativePathStationDrag(reverse,state(20),5,0)).toEqual(state(15,-1));
+    const folded:ComputedOffsetLineSegment={kind:"bezier",start:p(0,0),control1:p(20,0),control2:p(10,0),end:p(10,0),length:15};
+    const traversal=orderedPathStationFor(path([folded]),"start")!;
+    const fold=stepRelativePathStationDrag(traversal,state(0),12.5,0)!;
+    expect(fold).toEqual(state(12.5,1));
+    expect(stepRelativePathStationDrag(traversal,fold,-2,0)).toEqual(state(14.5,1));
+    expect(stepRelativePathStationDrag(traversal,state(12.5,-1),-2,0)).toEqual(state(10.5,-1));
+    expect(stepRelativePathStationDrag(traversal,state(12.5),-2,0)).toEqual(state(12.5));
+  });
   it("rejects degenerate, disconnected and non-finite traversal or samples",()=>{
     expect(orderedSegmentStationFor(p(0,0),p(0,0))).toBeNull();
     expect(orderedSegmentStationFor(p(0,0),p(Infinity,0))).toBeNull();

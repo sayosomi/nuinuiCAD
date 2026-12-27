@@ -131,3 +131,26 @@ it("rebinds a local formal request by exact source IDs and full native input, no
  expect(proveLocalRelativePathFormalInput({...args,statementIds:ids.map(([index,id],i)=>[index,i===1?ids[0]![1]:id] as const)})).toBeNull();
  expect(proveLocalRelativePathFormalInput({...args,rawSource:source+"// stale"})).toBeNull();
 });
+
+it("real native stationary cubic endpoints and a fold retain their ordered drag direction",async()=>{
+ const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+ if(typeof binary!=="string")throw Error("Missing native fixture binary");
+ const client=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+ try{
+  for(const [curve,samples,expected] of [
+   ["bezier(start:(0,0),end:(20,0),startLength:0,endLength:0)",[{dx:5,dy:0}],0.25],
+   ["bezier(start:(0,0),end:(10,0),startAngle:0,startLength:20,endLength:0)",[{dx:12.5,dy:0},{dx:-2,dy:0}],14.5/15]
+  ] as const){
+   const source=`nui 1\ncurve Rail=${curve}\npoint Follow=onLine(from:Rail#start,ratio:0)\n`;
+   const fixture=fixtureFromSource(source,true,true),compiled=fixture.compiled!.doc;
+   if(!isLastGoodDslDocument(compiled))throw Error("Missing compiled");
+   const input=prepareRustEvaluation(fixture.elements,optionsFor(fixture)).input;
+   const formal=await client.evaluateInput(input);expect(formal.errors).toEqual([]);
+   const target=fixture.elements.find(el=>el.name==="Follow")!;
+   const candidate=prepareRelativePathStationCandidate({compiled,rawSource:source,formalInput:input,formal,elementId:target.id,samples});
+   if(candidate?.status!=="ready")throw Error("Station did not move "+JSON.stringify(candidate));
+   expect(candidate.nextValue).toBeCloseTo(expected,10);
+   expect(relativePathStationCandidateMatches(candidate,await client.evaluateInput(candidate.input))).toBe(true);
+  }
+ }finally{client.dispose();}
+});
