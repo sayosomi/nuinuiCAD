@@ -61,7 +61,9 @@ it.each([
     const publication = replies().findLast(m => m.type === "multiDocumentGraphPublication" && m.status === "current" &&
       m.hostDocumentUri === graphReceipt.rootDocumentId && m.graph.revision === graphReceipt.graphRevision &&
       m.graph.rootSource.sourceRevision === graphReceipt.source.sourceRevision);
-    expect(publication).toBeDefined();
+    if (publication?.type !== "multiDocumentGraphPublication" || publication.status !== "current") {
+      throw Error("Missing current authoritative graph publication");
+    }
     const current = compileFreshCanonicalText(sourceText, true).currentCompiled;
     const source = { normalizedSource: sourceText, sourceRevision: current.spans.sourceMap.sourceRevision };
     const frame = graphReceipt.terminalFrame!;
@@ -71,8 +73,8 @@ it.each([
     const hook = renderHook(() => useVSCodeReferencePickSession({
       api,
       currentContextFor: () => ({ source, compiled: current, evaluation, evaluationIsCurrent: false,
-        terminalGraph: { rootDocumentId: publication!.hostDocumentUri!, graphRevision: publication!.graph.revision,
-          sourceRevision: publication!.graph.rootSource.sourceRevision, ready: false } }),
+        terminalGraph: { rootDocumentId: publication.hostDocumentUri!, graphRevision: publication.graph.revision,
+          sourceRevision: publication.graph.rootSource.sourceRevision, ready: false } }),
       currentReferencePickAuthorityFor: () => ({ documentVersion: request.documentVersion,
         normalizedSource: sourceText, hostDocumentUri: graphReceipt.rootDocumentId })
     }));
