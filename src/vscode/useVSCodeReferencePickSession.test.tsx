@@ -288,7 +288,7 @@ describe("useVSCodeReferencePickSession readiness lifecycle", () => {
     expect(hook.result.current.candidateSnapshot?.compiled).toBe(candidates === "empty" ? snapshot.compiled : undefined);
   });
 
-  it.each(["unavailable", "empty"])("offers empty Browse with an actionable status after %s projection", async outcome => {
+  it.each(["unavailable", "empty"])("keeps the proven target with no candidates after %s projection", async outcome => {
     const { context, request, snapshot } = incompleteFixtureFor(true);
     const prepareCandidateSnapshot = vi.fn(async () => outcome === "unavailable" ? null : {
       ...snapshot, evaluation: { ...snapshot.evaluation, computedGeometry: new Map() }
@@ -301,8 +301,26 @@ describe("useVSCodeReferencePickSession readiness lifecycle", () => {
     }));
     await act(async () => dispatch(request));
     expect(prepareCandidateSnapshot).toHaveBeenCalledTimes(1);
-    expect(resultMessages(api)).toMatchObject([{ status: "started", sessionMode: "browse" }]);
+    expect(resultMessages(api)).toMatchObject([{ status: "started", sessionMode: "target-bound" }]);
     expect(hook.result.current.session?.candidates).toEqual([]);
+  });
+
+  it("#1897 a legacy targetless request does not cancel an existing Pick", () => {
+    const fixture = fixtureFor();
+    const api = createApi();
+    const onBeforeSessionStart = vi.fn();
+    const hook = renderHook(() => useVSCodeReferencePickSession({ api,
+      currentContextFor: () => contextFor(fixture, true),
+      currentReferencePickAuthorityFor: () => authorityFor(fixture),
+      onBeforeSessionStart
+    }));
+    dispatch(fixture.request);
+    const active = hook.result.current.session;
+    expect(active).not.toBeNull();
+    dispatch({ ...fixture.request, requestId: fixture.request.requestId + 1, mode: "browse", targetProof: null });
+    expect(resultMessages(api).map(result => result.status)).toEqual(["started", "rejected"]);
+    expect(hook.result.current.session).toBe(active);
+    expect(onBeforeSessionStart).toHaveBeenCalledTimes(1);
   });
 
   it("preserves legitimate empty current sessions without projecting completed Source", () => {
@@ -567,6 +585,15 @@ it.each(["C", "F"] as const)("#1623 %s consumes a graph Pick snapshot despite a 
     const hook = renderHook(() => useVSCodeReferencePickSession({ api, currentContextFor: () => context,
       currentReferencePickAuthorityFor: version => version === 7 ? { documentVersion: 7, normalizedSource: f.source.normalizedSource } : null,
       prepareCandidateSnapshot: prepare, onBeforeSessionStart }));
+    if (mode === "browse") {
+      dispatch(message);
+      expect(resultMessages(api)).toMatchObject([{ status: "rejected" }]);
+      expect(hook.result.current.session).toBeNull();
+      expect(onBeforeSessionStart).not.toHaveBeenCalled();
+      expect(prepare).not.toHaveBeenCalled();
+      hook.unmount();
+      continue;
+    }
     dispatch(message);
     expect(resultMessages(api)).toEqual([]);
     expect(onBeforeSessionStart).not.toHaveBeenCalled();
@@ -683,11 +710,9 @@ it("#1621 filters a host graph Pick snapshot by the live Canvas Layers before ex
   const hostDefaultOption = hostDefaultCandidate?.options.find(option => option.kind === "point");
   if (!hostDefaultCandidate || hostDefaultOption?.kind !== "point") throw new Error("host snapshot omitted root_default authority");
   act(() => hook.result.current.select({ candidateElementId: hostDefaultCandidate.elementId, reference: hostDefaultOption.reference }));
-  act(() => hook.result.current.copy());
+  act(() => hook.result.current.confirm());
   expect(resultMessages(api).map(message => message.status)).toEqual(["started"]);
-
-  act(() => hook.result.current.browse());
-  expect(hook.result.current.session?.mode).toBe("browse");
+  expect(hook.result.current.session?.mode).toBe("target-bound");
   expect(hook.result.current.session?.candidates.flatMap(candidate => candidate.options.map(option => option.reference.base)))
     .not.toContain("root_default");
   expect(hook.result.current.session?.candidates.map(candidate => candidate.elementId)).not.toContain(fixture.elementIdFor("marker"));
@@ -705,7 +730,7 @@ it("#3005 hiding a layer never deletes original duplicate rows or implicitly com
   expect(hook.result.current.session?.draft.occurrenceDraft.rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2,3]);
   canvasLayerPresentation=fixture.presentationFor(new Set([fixture.defaultLayerId]));hook.rerender();
   expect(hook.result.current.session?.draft.occurrenceDraft.rows.map(row=>row.sourceOrdinal)).toEqual([0,1,2,3]);
-  act(()=>hook.result.current.confirm());act(()=>hook.result.current.browse());act(()=>hook.result.current.insert());
+  act(()=>hook.result.current.confirm());
   expect(hook.result.current.session?.mode).toBe("target-bound");
   expect(resultMessages(api).map(row=>row.status)).toEqual(["started"]);
   canvasLayerPresentation=fixture.presentationFor(new Set());hook.rerender();
@@ -770,8 +795,7 @@ it("#1621 clears hidden Pick state and restores candidates for local pinned sess
   const hiddenSelection = { candidateElementId: hiddenCandidate.elementId, reference: hiddenOption.reference };
   act(() => hook.result.current.select(hiddenSelection));
   act(() => hook.result.current.setHover(hiddenSelection));
-  act(() => hook.result.current.copy());
-  expect(resultMessages(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "root_default" } });
+  expect(hook.result.current.session?.draft.draftReferences).toContainEqual({ base: "root_default" });
   api.postMessage.mockClear();
 
   hiddenLayerIds = new Set([fixture.defaultLayerId]);
@@ -784,7 +808,6 @@ it("#1621 clears hidden Pick state and restores candidates for local pinned sess
   expect(session?.draft.numericProperty).toBeNull();
   act(() => hook.result.current.select(hiddenSelection));
   act(() => hook.result.current.setHover(hiddenSelection));
-  act(() => hook.result.current.copy());
   act(() => hook.result.current.confirm());
   expect(resultMessages(api)).toEqual([]);
 
@@ -794,29 +817,26 @@ it("#1621 clears hidden Pick state and restores candidates for local pinned sess
   const rootMarkerOption = rootMarkerCandidate?.options.find(option => option.kind === "point");
   if (!rootMarkerCandidate || rootMarkerOption?.kind !== "point") throw new Error("root_marker was not a point Pick candidate");
   act(() => hook.result.current.select({ candidateElementId: rootMarkerCandidate.elementId, reference: rootMarkerOption.reference }));
-  act(() => hook.result.current.copy());
-  expect(resultMessages(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "root_marker" } });
-  api.postMessage.mockClear();
-
-  act(() => hook.result.current.browse());
-  expect(hook.result.current.session?.mode).toBe("browse");
+  expect(hook.result.current.session?.draft.draftReferences).toContainEqual({ base: "root_marker" });
+  expect(hook.result.current.session?.mode).toBe("target-bound");
   expect(hook.result.current.session?.candidates.map(candidate => candidate.elementId)).not.toContain(hiddenId);
   hiddenLayerIds = new Set();
   canvasLayerPresentation = fixture.presentationFor(hiddenLayerIds);
   hook.rerender();
   session = hook.result.current.session;
   expect(session?.candidates.map(candidate => candidate.elementId)).toContain(hiddenId);
-  expect(session?.draft.draftReferences).toEqual([]);
-  expect(session?.draft.hover).toBeNull();
-  act(() => hook.result.current.copy());
-  act(() => hook.result.current.confirm());
-  expect(resultMessages(api)).toEqual([]);
+  expect(session?.draft.draftReferences).toContainEqual({ base: "root_marker" });
+  expect(session?.draft.hover?.reference).toEqual({ base: "root_marker" });
 
   hiddenLayerIds = new Set([fixture.seamLayerId]);
   canvasLayerPresentation = fixture.presentationFor(hiddenLayerIds);
   hook.rerender();
   expect(hook.result.current.session?.candidates.map(candidate => candidate.elementId)).not.toContain(rootMarkerId);
   expect(hook.result.current.session?.candidates.map(candidate => candidate.elementId)).toContain(hiddenId);
+  expect(hook.result.current.session?.draft.draftReferences).toEqual([]);
+  expect(hook.result.current.session?.draft.hover).toBeNull();
+  act(() => hook.result.current.confirm());
+  expect(resultMessages(api)).toEqual([]);
   hiddenLayerIds = new Set();
   canvasLayerPresentation = fixture.presentationFor(hiddenLayerIds);
   hook.rerender();
@@ -895,7 +915,6 @@ it("#1621 filters numeric-property candidates and invalidates a hidden numeric d
     .toContain("Visible");
   expect(hook.result.current.session?.draft.numericProperty?.draft).toBeNull();
   api.postMessage.mockClear();
-  act(() => hook.result.current.copy());
   act(() => hook.result.current.confirm());
   expect(resultMessages(api)).toEqual([]);
 
@@ -1136,8 +1155,7 @@ it("#1601 filters newly added geometry in an incomplete-Source temporary Pick sn
     api.postMessage.mockClear();
     act(() => hook.result.current.select(selection));
     act(() => hook.result.current.setHover(selection));
-    act(() => hook.result.current.copy());
-    act(() => hook.result.current.confirm());
+      act(() => hook.result.current.confirm());
     expect(resultMessages(api)).toEqual([]);
     expect(hook.result.current.session?.draft.hover).toBeNull();
 
@@ -1174,8 +1192,7 @@ it("#1601 starts Pick with every layer off and restores an ordinary visible cand
     expect(active?.candidates).toEqual([]);
     expect(active?.browseCandidates ?? []).toEqual([]);
     expect(active?.draft.draftReferences).toEqual([]);
-    act(() => hook.result.current.copy());
-    act(() => hook.result.current.confirm());
+      act(() => hook.result.current.confirm());
     expect(resultMessages(api)).toMatchObject([{ status: "started" }]);
 
     hiddenKeys.delete(fixture.seamLayerId);
@@ -1188,8 +1205,8 @@ it("#1601 starts Pick with every layer off and restores an ordinary visible cand
     const option = candidates[0]?.options.find(o => o.kind === "point");
     if (!option || !candidates[0]) throw new Error("shown layer lost its point candidate");
     act(() => hook.result.current.select({ candidateElementId: candidates[0]!.elementId, reference: option.reference }));
-    act(() => hook.result.current.copy());
-    expect(resultMessages(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "root_marker" } });
+    act(() => hook.result.current.confirm());
+    expect(resultMessages(api).at(-1)).toMatchObject({ status: "confirmed", references: [{ base: "root_marker" }] });
   } finally {
     hook.unmount();
   }

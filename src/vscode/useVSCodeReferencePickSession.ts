@@ -8,7 +8,7 @@ import { referencePickGraphFreshness, type VscodeReferencePickGraphContext } fro
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { SourceSnapshot } from "@nuinuicad/nui-language";
-import { filterReferencePickDraftRows, referencePickDraftKey, referencePickDraftProjectionIsCurrent, referencePickDraftRows, startReferencePickSession } from "../model/referencePickSession";
+import { filterReferencePickDraftRows, referencePickDraftKey, referencePickDraftProjectionIsCurrent, referencePickDraftRows } from "../model/referencePickSession";
 import type { ReferencePickHover, ReferencePickSession } from "../model/referencePickSession";
 import { referencePickNumericSubgeometryKey, type ReferencePickCandidate } from "../model/referencePickCandidates";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
@@ -16,7 +16,6 @@ import type { EvaluationResult } from "../types/geometry";
 import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import {
   cancelVscodeReferencePickCanvasSession,
-  referencePickSelectedText,
   referencePickDraftIsConfirmed,
   confirmVscodeReferencePickCanvasSession,
   moveVscodeReferencePickCanvasDraft,
@@ -139,18 +138,11 @@ const visibleSessionForCanvasLayers = <TSession extends VscodeReferencePickCanva
 ): TSession => {
   if (!presentation) return session;
   const candidates = candidatesVisibleInCanvasLayers(session.candidates, presentation);
-  const browseCandidates = session.browseCandidates
-    ? candidatesVisibleInCanvasLayers(session.browseCandidates, presentation)
-    : undefined;
   const draft = visibleDraftForCandidates(session.draft, candidates, session.retainedImmutableReferences, !!session.orderedOccurrences);
   const sameCandidates = candidates.length === session.candidates.length &&
     candidates.every((candidate, index) => candidate === session.candidates[index]);
-  const sameBrowseCandidates = browseCandidates === undefined
-    ? session.browseCandidates === undefined
-    : browseCandidates.length === session.browseCandidates?.length &&
-      browseCandidates.every((candidate, index) => candidate === session.browseCandidates?.[index]);
-  if (draft === session.draft && sameCandidates && sameBrowseCandidates) return session;
-  return { ...session, candidates, ...(browseCandidates ? { browseCandidates } : {}), draft };
+  if (draft === session.draft && sameCandidates) return session;
+  return { ...session, candidates, draft };
 };
 
 const sessionWithLiveDraftVisibility = (
@@ -312,8 +304,7 @@ export const useVSCodeReferencePickSession = ({
     current: VscodeReferencePickCurrentContext,
     authoritative: VscodeReferencePickAuthority,
     projected?: VscodeReferencePickCanvasSnapshot,
-    deferUnusableSnapshot = false,
-    browseOnly = false
+    deferUnusableSnapshot = false
   ) => {
     const snapshot = projected ?? current.canvasSnapshot;
     const started = startVscodeReferencePickCanvasSession({
@@ -325,20 +316,23 @@ export const useVSCodeReferencePickSession = ({
       evaluation: current.evaluation,
       evaluationIsCurrent: current.evaluationIsCurrent,
       requireCandidates: deferUnusableSnapshot,
-      browseOnly: browseOnly || snapshot?.browseOnly === true,
       ...(snapshot ? { candidateSnapshot: snapshot } : {})
     });
     // A pinned render is not candidate authority until the shared session
     // proves continuity and supplies candidates. An unrelated or empty pinned
     // render must not suppress incomplete-source projection. The projected
     // result and ordinary current/empty selections keep their existing policy.
-    if (deferUnusableSnapshot && (started.result.status === "stale" || started.result.status === "rejected" || (started.session?.mode === "browse" && started.session.candidates.length === 0))) return false;
+    if (deferUnusableSnapshot && (started.result.status === "stale" || started.result.status === "rejected")) return false;
     publishStart(started.result, started.session, current.compiled, projected, started.pointRanking);
     return true;
   }, [publishStart]);
 
   const tryStart = useCallback((message: ReferencePickStartRequest) => {
     if (!api) return;
+    if (message.mode === "browse" || !message.targetProof) {
+      api.postMessage({ type: "referencePickResult", requestId: message.requestId, documentUri: message.documentUri, documentVersion: message.documentVersion, targetProof: message.targetProof, status: "rejected" });
+      return;
+    }
     if (!canStart(message)) {
       api.postMessage({
         type: "referencePickResult",
@@ -398,7 +392,7 @@ export const useVSCodeReferencePickSession = ({
           // for each candidate. Local visibility is joined through that
           // identity, not matching unrelated runtime IDs or drawing names.
           const index=indexLocalPickIdentities(current.compiled,current.evaluation);
-          const expected=new Set([...prepared.session.candidates,...prepared.session.browseCandidates??[]].map(item=>item.elementId));
+          const expected=new Set(prepared.session.candidates.map(item=>item.elementId));
           if(!index||frame.candidateIdentities.length!==expected.size)throw Error("Local Pick identity census mismatch");
           const localIds=new Map<string,string>(),used=new Set<string>();
           for(const [hostId,key] of frame.candidateIdentities){
@@ -423,7 +417,8 @@ export const useVSCodeReferencePickSession = ({
           if (!prepared.authoringSourceOnly && evaluation.errors.length) throw new Error("Private Pick frame could not be evaluated");
           publishStart(prepared.result, { ...prepared.session, request: message }, current.compiled, {
             source: { normalizedSource: candidate.sourceText, sourceRevision: candidate.sourceRevision },
-            compiled: candidate.compiled, evaluation, terminalRuntime
+            compiled: candidate.compiled, evaluation, terminalRuntime,
+            ...(prepared.terminalFrame?.recoveryKind === "temporary-extract" ? { temporaryExtract: true as const } : {})
           });
         } catch {
           pendingStartRequestRef.current = null;
@@ -451,7 +446,7 @@ export const useVSCodeReferencePickSession = ({
     const explicitDraft = hasUnassignedReferenceDiagnostics(current.compiled);
     const needsProjection = Boolean(terminalHole) || explicitDraft || !current.compiled.document || [...current.compiled.diagnostics, ...current.compiled.bindingIssueDiagnostics ?? []].some(d => d.severity === "error");
     if (!terminalHole && !explicitDraft && (current.evaluationIsCurrent || current.canvasSnapshot)) {
-      const defer = needsProjection && Boolean(prepareCandidateSnapshot) || message.mode !== "browse" && Boolean(current.canvasSnapshot) && !current.evaluationIsCurrent;
+      const defer = needsProjection && Boolean(prepareCandidateSnapshot) || Boolean(current.canvasSnapshot) && !current.evaluationIsCurrent;
       if (start(message, current, authoritative, undefined, defer)) return;
     }
     pendingStartRequestRef.current = message;
@@ -479,13 +474,13 @@ export const useVSCodeReferencePickSession = ({
           postStale(message);
           return;
         }
-        start(message, latest, authority, snapshot ?? latest.canvasSnapshot, false, true);
+        start(message, latest, authority, snapshot ?? latest.canvasSnapshot, false);
       });
     } else if ((terminalHole || explicitDraft) && !prepareCandidateSnapshot) {
       pendingStartRequestRef.current = null;
       postStale(message);
     } else if (!terminalHole && !explicitDraft && (current.evaluationIsCurrent || current.canvasSnapshot)) {
-      start(message, current, authoritative, current.canvasSnapshot, false, true);
+      start(message, current, authoritative, current.canvasSnapshot, false);
     }
   }, [api, canStart, currentContextFor, currentReferencePickAuthorityFor, postStale, prepareCandidateSnapshot, publishStart, start]);
 
@@ -522,6 +517,7 @@ export const useVSCodeReferencePickSession = ({
       const message = event.data;
       if (message.type === "referencePickStartRequest") {
         if (!api) return;
+        if (message.mode === "browse" || !message.targetProof) { tryStart(message); return; }
         if (JSON.stringify(pendingStartRequestRef.current) === JSON.stringify(message) ||
           JSON.stringify(sessionRef.current?.request) === JSON.stringify(message)) return;
         pendingStartRequestRef.current = null;
@@ -615,17 +611,6 @@ export const useVSCodeReferencePickSession = ({
     replaceSession(removeVscodeReferencePickCanvasDraft(safe, referenceKey));
   }, [replaceSession]);
 
-  const browse = useCallback(() => {
-    const current = sessionRef.current;
-    if (!current||current.orderedOccurrences) return;
-    const safe = sessionWithLiveDraftVisibility(current, pickLayerPresentationRef.current);
-    replaceSession({ ...safe, target: null, mode: "browse",
-      candidates: (safe.browseCandidates ?? safe.candidates).map(c => ({ ...c, options: c.options.map(o => ({ ...o,
-        authority: { status: "unverified", reason: "Browse has no proven destination operand; explicit insertion requires confirmation" }
-      })) })),
-      draft: startReferencePickSession({ expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" }) });
-  }, [replaceSession]);
-
   const discardExpiredFillDraft = useCallback((current: VscodeReferencePickCanvasSession) => {
     let next = current;
     for (const row of referencePickDraftRows(current.draft)) {
@@ -637,17 +622,6 @@ export const useVSCodeReferencePickSession = ({
     replaceSession(next);
     return true;
   }, [replaceSession]);
-
-  const explicit = useCallback((status: "copy" | "explicit-edit") => {
-    const current = sessionRef.current;
-    if (!current || !api || (status==="explicit-edit"&&current.orderedOccurrences) || discardExpiredFillDraft(current)) return;
-    const visible = visibleSessionForCanvasLayers(current, pickLayerPresentationRef.current);
-    if (!referencePickSelectedText(visible)) return;
-    const numeric = visible.draft.numericProperty?.draft;
-    const reference = numeric?.reference ?? visible.draft.draftReferences[0];
-    if (!reference) return;
-    api.postMessage({ type: "referencePickResult", requestId: current.request.requestId, documentUri: current.request.documentUri, documentVersion: current.request.documentVersion, targetProof: current.request.targetProof, snapshot: current.snapshot, status, reference, ...(numeric ? { property: numeric.property } : {}) });
-  }, [api, discardExpiredFillDraft]);
 
   const confirm = useCallback(() => {
     const current = sessionRef.current;
@@ -663,7 +637,7 @@ export const useVSCodeReferencePickSession = ({
     }
     if (discardExpiredFillDraft(current)) return;
     const visible = visibleSessionForCanvasLayers(current, pickLayerPresentationRef.current);
-    if (!current.target || !referencePickDraftIsConfirmed(visible)) { if(!current.orderedOccurrences)explicit("explicit-edit"); return; }
+    if (!current.target || !referencePickDraftIsConfirmed(visible)) return;
     const confirmed = confirmVscodeReferencePickCanvasSession(visible);
     if (!confirmed.result) {
       replaceSession(confirmed.session);
@@ -671,10 +645,7 @@ export const useVSCodeReferencePickSession = ({
     }
     api.postMessage(confirmed.result);
     replaceSession(null);
-  }, [api, currentContextFor, currentReferencePickAuthorityFor, discardExpiredFillDraft, explicit, postStale, replaceSession]);
-
-  const copy = useCallback(() => explicit("copy"), [explicit]);
-  const insert = useCallback(() => explicit("explicit-edit"), [explicit]);
+  }, [api, currentContextFor, currentReferencePickAuthorityFor, discardExpiredFillDraft, postStale, replaceSession]);
 
   const cancel = useCallback((reason?: "escape") => {
     const current = sessionRef.current;
@@ -711,9 +682,6 @@ export const useVSCodeReferencePickSession = ({
     moveDraftEntry,
     removeDraftEntry,
     confirm,
-    browse,
-    copy,
-    insert,
     cancel
   };
 };

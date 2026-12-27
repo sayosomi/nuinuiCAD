@@ -285,79 +285,37 @@ describe("VSCodeReferencePickModeStatus", () => {
   });
 });
 
-it("Browse status exposes disabled actions before selection, canonical text afterward, and stale provenance", () => {
-  const onInsert = vi.fn(), onCopy = vi.fn(), onCancel = vi.fn();
-  const session = sessionFor({ target: null, mode: 'browse', snapshot: { sourceRevision: 1, matchesCurrentSource: false, origin: 'pinned' }, draft: { ...sessionFor().draft, draftReferences: [] }, candidates: [] });
-  const context = { source: { normalizedSource: source, sourceRevision }, compiled };
-  const view = render(<VSCodeReferencePickModeStatus session={session} context={context} onFinish={vi.fn()} onInsert={onInsert} onCopy={onCopy} onCancel={onCancel} />);
-  expect(screen.getByText('参照を閲覧中（挿入先未確定）')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Sourceへ挿入…' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: '参照をコピー' })).toBeDisabled();
-  expect(screen.getByText(/表示中のCanvasは現在のSourceとは異なります/)).toBeInTheDocument();
-  const selected = { ...session, candidates: [{ elementId: 'A', actualGeometryInterface: 'line' as const, options: [{ kind: 'geometry' as const, reference: { base: 'AB' }, label: 'display' }] }], draft: { ...session.draft, draftReferences: [{ base: 'AB' }], occurrenceDraft:seedReferencePickOccurrenceDraft([{base:"AB"}],true) } };
-  view.rerender(<VSCodeReferencePickModeStatus session={selected} context={context} onFinish={vi.fn()} onInsert={onInsert} onCopy={onCopy} onCancel={onCancel} />);
-  expect(screen.getByText('現在の選択: AB')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Sourceへ挿入…' }));
-  fireEvent.click(screen.getByRole('button', { name: '参照をコピー' }));
-  fireEvent.click(screen.getByRole('button', { name: 'キャンセル' }));
-  expect(onInsert).toHaveBeenCalledTimes(1);
-  expect(onCopy).toHaveBeenCalledTimes(1);
+it("#1897 does not render a legacy targetless Browse session", () => {
+  const onFinish = vi.fn();
+  const session = sessionFor({ target: null, mode: "browse" });
+  render(<VSCodeReferencePickModeStatus session={session} context={{ source: { normalizedSource: source, sourceRevision }, compiled }} onFinish={onFinish} />);
+  expect(screen.queryByRole("button", { name: "確定" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Sourceへ挿入…" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "参照をコピー" })).toBeNull();
+  expect(onFinish).not.toHaveBeenCalled();
+});
+
+it("#1897 target-bound Pick exposes only Confirm and Cancel", () => {
+  const onCancel = vi.fn();
+  render(<VSCodeReferencePickModeStatus session={sessionFor()} context={{ source: { normalizedSource: source, sourceRevision }, compiled }} onFinish={vi.fn()} onCancel={onCancel} />);
+  expect(screen.getByRole("button", { name: "確定" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "その他の参照操作" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "参照を閲覧" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "参照をコピー" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
   expect(onCancel).toHaveBeenCalledTimes(1);
 });
 
-it("keeps Browse and Copy in a keyboard-focusable secondary menu for target-bound Pick", () => {
-  const onBrowse = vi.fn(), onCopy = vi.fn();
-  render(
-    <VSCodeReferencePickModeStatus
-      session={sessionFor()}
-      context={{ source: { normalizedSource: source, sourceRevision }, compiled }}
-      onFinish={vi.fn()}
-      onBrowse={onBrowse}
-      onCopy={onCopy}
-      onCancel={vi.fn()}
-    />
-  );
-  expect(screen.getByRole("button", { name: "確定" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "キャンセル" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "参照を閲覧" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "参照をコピー" })).toBeNull();
-
-  const menu = screen.getByRole("button", { name: "その他の参照操作" });
-  menu.focus();
-  expect(menu).toHaveFocus();
-  fireEvent.click(menu);
-  fireEvent.click(screen.getByRole("button", { name: "参照を閲覧" }));
-  fireEvent.click(screen.getByRole("button", { name: "参照をコピー" }));
-  expect(onBrowse).toHaveBeenCalledTimes(1);
-  expect(onCopy).toHaveBeenCalledTimes(1);
-});
-
-it("keeps the confirmed explicit-insert path and its provenance reason visible", () => {
-  const onInsert = vi.fn();
-  const option = {
-    ...sessionFor().candidates[0]!.options[0]!,
-    authority: { status: "unverified" as const, reason: "Canvas snapshot is pinned" }
-  };
-  const session = sessionFor({
-    candidates: [{ ...sessionFor().candidates[0]!, options: [option] }]
-  });
-  render(
-    <VSCodeReferencePickModeStatus
-      session={session}
-      context={{ source: { normalizedSource: source, sourceRevision }, compiled }}
-      onFinish={vi.fn()}
-      onInsert={onInsert}
-      onBrowse={vi.fn()}
-      onCopy={vi.fn()}
-    />
-  );
+it("#1897 unverified selection retains its reason but cannot finish", () => {
+  const onFinish = vi.fn();
+  const option = { ...sessionFor().candidates[0]!.options[0]!, authority: { status: "unverified" as const, reason: "Canvas snapshot is pinned" } };
+  const session = sessionFor({ candidates: [{ ...sessionFor().candidates[0]!, options: [option] }] });
+  render(<VSCodeReferencePickModeStatus session={session} context={{ source: { normalizedSource: source, sourceRevision }, compiled }} onFinish={onFinish} />);
   expect(screen.getByText(/未検証: Canvas snapshot is pinned/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Sourceへ挿入…" }));
-  expect(onInsert).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("button", { name: "参照を閲覧" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "参照をコピー" })).toBeNull();
+  expect(screen.getByRole("button", { name: "確定" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Sourceへ挿入…" })).toBeNull();
+  expect(onFinish).not.toHaveBeenCalled();
 });
-
 
 it("explains missing target-bound candidates without changing the proven target mode", () => {
   render(<VSCodeReferencePickModeStatus session={sessionFor({ candidates: [], draft: { ...sessionFor().draft, draftReferences: [] } })} context={{ source: { normalizedSource: source, sourceRevision }, compiled }} onFinish={vi.fn()} />);

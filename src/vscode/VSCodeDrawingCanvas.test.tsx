@@ -2341,7 +2341,7 @@ instance N = probe::Probe(x: 10)
 
 const importedCanvasCases = (["A", "B", "C", "D", "E", "F"] as const).flatMap(relation =>
   (relation === "B" || relation === "E" ? [false, true] : [false]).map(empty => ({ relation, empty })));
-it.each(importedCanvasCases)("#1623 $relation empty=$empty starts target and Browse after a fresh Canvas mount", async ({ relation, empty }) => {
+it.each(importedCanvasCases)("#1623 $relation empty=$empty starts target and refuses legacy Browse after a fresh Canvas mount", async ({ relation, empty }) => {
   const { importedPickFixture } = await import("./importedReferencePickFixture");
   const { projectVscodeMultiDocumentCanvasRuntime, canvasRuntimePresentationFor } = await import("./multiDocumentRuntimeTransport");
   const { projectReferencePickGraphSnapshot } = await import("./referencePickGraphSnapshot");
@@ -2372,8 +2372,9 @@ it.each(importedCanvasCases)("#1623 $relation empty=$empty starts target and Bro
           sourceRevision: 12, sourceText: f.source.normalizedSource, compiled: f.compiled } })! : undefined;
       await act(async () => window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify({ ...request, graphSnapshot })) })));
       const result = api.postMessage.mock.calls.map(([m]) => m).filter(m => m.type === "referencePickResult").at(-1);
+      if (mode === "browse") { expect(result).toMatchObject({ status: "rejected" }); continue; }
       expect(result).toMatchObject({ status: "started", sessionMode: mode });
-      expect(result?.status === "started" ? [...result.candidateReferences, ...result.browseReferences ?? []] : []).toContainEqual({ base: "A" });
+      expect(result?.status === "started" ? result.candidateReferences : []).toContainEqual({ base: "A" });
       await act(async () => window.dispatchEvent(new MessageEvent("message", { data: {
         type: "referencePickCancelRequest", requestId: request.requestId, documentUri: request.documentUri, documentVersion: request.documentVersion
       } })));

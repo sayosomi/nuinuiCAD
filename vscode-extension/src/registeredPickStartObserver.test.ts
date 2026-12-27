@@ -239,7 +239,7 @@ describe("#3087 registered Pick publication observer",()=>{
     expect(post).toHaveBeenCalledExactlyOnceWith(packet);expect(pending.size).toBe(0);
   });
 
-  it("accepts actual Browse unidentifiable geometry rows without treating them as selectable",async()=>{
+  it("rejects legacy Browse even when unidentifiable geometry is legitimately inventoried",async()=>{
     const {post,observe}=rig(),packet=start(1,"browse");
     if(!isLastGoodDslDocument(compiled)||!compiled.sourceLexicalNamespace)throw Error("Missing Browse fixture");
     const evaluation=evaluateElements(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex}));
@@ -248,11 +248,11 @@ describe("#3087 registered Pick publication observer",()=>{
     expect(candidates.every(candidate=>candidate.options.length===0&&candidate.geometry&&candidate.authority?.status==="unidentifiable")).toBe(true);
     packet.graphSnapshot!.session.candidates=candidates;
     packet.graphSnapshot!.result.browseReferences=[];
-    expect(await observe(()=>post(packet))).toBe(packet);
+    await expect(observe(()=>post(packet))).rejects.toThrow();
   });
 
   it.each(["missing geometry","different geometry identity","missing authority","wrong authority","missing reason","bound session","bound browse array"])(
-    "rejects empty options without lawful Browse provenance: %s",async mode=>{
+    "rejects empty target rows or any obsolete Browse publication: %s",async mode=>{
       const {post,observe}=rig(),packet=start(1,mode.startsWith("bound")?"target-bound":"browse");
       const row={elementId:"A",actualGeometryInterface:"point" as const,options:[],
         geometry:{kind:"point" as const,elementId:"A",name:"A",x:0,y:0},
@@ -282,13 +282,13 @@ describe("#3087 registered Pick publication observer",()=>{
     expect(await observe(()=>post(packet))).toBe(packet);
   });
 
-  it("accepts lawful browse, legacy target-bound, and no-graph browse starts",async()=>{
+  it("accepts target-bound mode omission but rejects all legacy Browse starts",async()=>{
     const {post,observe}=rig(),browse=start(1,"browse"),legacy=start(2),localBrowse=start(3,"browse");
     delete legacy.mode;
     delete localBrowse.graphSnapshot;
-    expect(await observe(()=>post(browse))).toBe(browse);
+    await expect(observe(()=>post(browse))).rejects.toThrow();
     expect(await observe(()=>post(legacy))).toBe(legacy);
-    expect(await observe(()=>post(localBrowse),false)).toBe(localBrowse);
+    await expect(observe(()=>post(localBrowse),false)).rejects.toThrow();
   });
 
   it("supports local starts without a graph when the caller does not require one",async()=>{

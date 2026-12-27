@@ -1,5 +1,6 @@
 import { compileDslDocument, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { buildMultiDocumentImportGraph, type MultiDocumentDeclarationContributor, type MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
+import { isEmptyExtractRightBoundary } from "../../src/vscode/referencePickExtractProjectionProof";
 import { proveTerminalTangentLineHole } from "../../src/vscode/referencePickTerminalGeometryHole";
 
 /** Build a private, fresh graph with just the positively identified draft omitted.
@@ -44,7 +45,34 @@ export const buildTerminalReferencePickGraph = async ({
   const complete = (replacement: string) => rebuild(
     source.normalizedSource.slice(0, target.range.from) + replacement + source.normalizedSource.slice(target.range.to), true
   );
-  return { compiled, target, candidateGraph, evidence, complete };
+  return { kind: "terminal-prefix" as const, compiled, target, candidateGraph, evidence, complete };
+};
+
+/** A second private recovery shape: insert a temporary end in the exact
+ * zero-width Extract boundary. Keep all statement identities, not a prefix. */
+export const buildTemporaryExtractReferencePickGraph = async ({
+  originalGraph, normalizedSourceOffset, declarationContributors, stagedRootScalarReferenceRoles
+}: Parameters<typeof buildTerminalReferencePickGraph>[0]) => {
+  const source = originalGraph.rootSource;
+  const artifact = originalGraph.nodes.get(originalGraph.rootDocumentId)?.artifact;
+  if (!artifact || artifact.source !== source || originalGraph.diagnostics.length !== 0 ||
+      originalGraph.edges.some(edge => edge.status !== "resolved" || !edge.targetDocumentId) ||
+      originalGraph.dependencyFingerprints.size + 1 !== originalGraph.nodes.size) return null;
+  const compiled = compileDslDocument(source.normalizedSource, {
+    preparsed: artifact.parsed, namespaceTransition: artifact.parsed.namespaceTransition,
+    sourceRevision: source.sourceRevision, stagedRootScalarReferenceRoles,
+    assignedStatementIds: artifact.statementIdByStatementIndex
+  });
+  const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset,
+    semantic: { compiled, sourceRevision: source.sourceRevision } });
+  if (!target || !isEmptyExtractRightBoundary(compiled, target)) return null;
+  const rebuild = savedReferencePickGraphRebuilder(originalGraph, declarationContributors, stagedRootScalarReferenceRoles);
+  if (!rebuild) return null;
+  const complete = (replacement: string) => rebuild(source.normalizedSource.slice(0, target.range.from) +
+    replacement + source.normalizedSource.slice(target.range.to), artifact.statementIdByStatementIndex);
+  const candidateGraph = await complete("end");
+  if (!candidateGraph) return null;
+  return { kind: "temporary-extract" as const, compiled, target, candidateGraph, complete };
 };
 
 /** Rebuild against only the same resolved, fingerprinted saved imports. */

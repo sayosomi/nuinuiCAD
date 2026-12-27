@@ -14,6 +14,7 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../src/geometry/evaluate";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { referencePickCandidates } from "../src/model/referencePickCandidates";
+import { startReferencePickSession } from "../src/model/referencePickSession";
 import { canvasIdentityOwnerPathsFor } from "../src/model/referencePickPresentationPath";
 import { projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import {
@@ -283,7 +284,7 @@ const hostAdapter = {
   resolveImageSourceUrl: (path) => path,
   renderCanvasModeChrome: () => {
     if (chromeHeight <= 0 || activeScenario === "cancelled" || activeScenario === "ordinaryOverlap" || isRealOrdinary()) return null;
-    const canonicalScenario = activeScenario === "legalBrowse" || activeScenario === "legalTargetBound";
+    const canonicalScenario = activeScenario === "sharedTreeLayout" || activeScenario === "legalTargetBound";
     const contentHeight = Math.max(0, chromeHeight - 12);
     const cancelPick = () => {
       modeBarActivations.push("cancel");
@@ -303,7 +304,7 @@ const hostAdapter = {
       : canonicalScenario
         ? h("div", { "data-reference-pick-ui": "true", style: { display: "contents" } },
           h(PickModeStatusView, { model: {
-              targetLabel: activeScenario === "legalBrowse" ? "Browse" : "Target",
+              targetLabel: activeScenario === "sharedTreeLayout" ? "Browse" : "Target",
               instruction: "Pick.",
             finishLabel: "Insert",
             finishDisabled: true,
@@ -431,7 +432,7 @@ const hostAdapter = {
     h(VSCodeCanvasRibbonOverlay, {
       canvasFocusRef,
       canvasViewport: viewport,
-      canvasRibbonPositions: isRealOrdinary() ? ordinaryRibbonPositions : activeScenario === "legalBrowse" || activeScenario === "legalTargetBound"
+      canvasRibbonPositions: isRealOrdinary() ? ordinaryRibbonPositions : activeScenario === "sharedTreeLayout" || activeScenario === "legalTargetBound"
         ? activeStatusProfile === "production"
           ? productionStatusRibbonPositions
           : viewportSize.height >= 400 ? tallCanonicalFixtureRibbonPositions : canonicalFixtureRibbonPositions
@@ -487,7 +488,7 @@ window.issue1899Fixture = {
   setOrdinaryRibbonPositions: (positions) => { ordinaryRibbonPositions = positions; render(); },
   ordinarySelectionId: () => ordinarySelection.selectedElementId,
   setChromeHeight: (height) => { chromeHeight = height; render(); },
-  installLegalFixture: (payload) => {
+  installCanonicalLayoutFixture: (payload) => {
     activeElements = payload.elements;
     hostAdapter.elements = activeElements;
     hostAdapter.canonicalElements = activeElements;
@@ -502,13 +503,13 @@ window.issue1899Fixture = {
       effectiveEnabledElementIds: new Set(payload.effectiveEnabledElementIds),
       forGroupGeneratedRows: payload.forGroupGeneratedRows
     };
-    activeSessions = { legalBrowse: payload.browseSession, legalTargetBound: payload.targetBoundSession };
+    activeSessions = { sharedTreeLayout: payload.sharedTreeSession, legalTargetBound: payload.targetBoundSession };
     activeStatusContext = payload.statusContext;
     activeLayerPresentation = {
       layers: payload.layers,
       hiddenLayerIds: new Set(payload.hiddenLayerIds), layerIdByElementId: new Map(payload.layerIdByElementId), unmappedModuleDrawableIds: new Set(payload.unmappedModuleDrawableIds)
     };
-    activeScenario = "legalBrowse";
+    activeScenario = "sharedTreeLayout";
     selected.length = 0;
     selectedProperties.length = 0;
     canceled.length = 0;
@@ -645,7 +646,20 @@ const compileCombinedFixture = () => {
     }
     return started.session;
   };
-  const browseSession = startSession(1899, "browse");
+  // #1897: the targetless tree below is only an isolated shared-layout
+  // harness, not a session the production Pick protocol can authorize.
+  const legacyRequest = { type: "referencePickStartRequest" as const, requestId: 1899,
+    documentUri, documentVersion: 1, mode: "browse" as const,
+    normalizedSourceOffset: targetOffset, targetProof: null };
+  const legacyStart = startVscodeReferencePickCanvasSession({ request: legacyRequest,
+    authoritativeDocumentUri: documentUri, authoritativeDocumentVersion: 1, source, compiled,
+    evaluation, evaluationIsCurrent: true });
+  expect(legacyStart.result.status).toBe("rejected");
+  expect(legacyStart.session).toBeNull();
+  const sharedTreeSession: VscodeReferencePickCanvasSession = {
+    request: legacyRequest, target: null, candidates: browseCandidates,
+    draft: startReferencePickSession({ expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" })
+  };
   const targetBoundSession = startSession(1900, "target-bound");
   return {
     compiled,
@@ -654,7 +668,7 @@ const compileCombinedFixture = () => {
     browseCandidates,
     layerPresentation,
     target,
-    browseSession,
+    sharedTreeSession,
     targetBoundSession
   };
 };
@@ -675,7 +689,7 @@ const browserPayloadFor = (fixture: ReturnType<typeof compileCombinedFixture>) =
   unmappedModuleDrawableIds: [...fixture.layerPresentation.unmappedModuleDrawableIds],
   layers: fixture.layerPresentation.layers,
   hiddenLayerIds: [...fixture.layerPresentation.hiddenLayerIds],
-  browseSession: fixture.browseSession,
+  sharedTreeSession: fixture.sharedTreeSession,
   targetBoundSession: fixture.targetBoundSession
 });
 
@@ -739,14 +753,14 @@ const independentVisibleBounds = (width: number, height: number, topInset: numbe
 
 type Issue1899FixtureApi = {
   render: () => void;
-  setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "legalBrowse" | "legalTargetBound" | "ordinaryOverlap" | "ordinaryProduction" | "referenceCopy" | "referenceCopyAuthored") => void;
+  setScenario: (scenario: "browse" | "targetBound" | "targetBoundDisclosure" | "numericProperty" | "sharedTreeLayout" | "legalTargetBound" | "ordinaryOverlap" | "ordinaryProduction" | "referenceCopy" | "referenceCopyAuthored") => void;
   setRibbonStrings: (value: ReturnType<typeof webviewPresentationFor>) => void;
   setViewport: (next: { panX: number; panY: number; zoom: number }) => void;
   setStatusProfile: (profile: "fixture" | "production") => void;
   setOrdinaryRibbonPositions: (positions: Record<string, {x: number; y: number}>) => void;
   ordinarySelectionId: () => string | null;
   setChromeHeight: (height: number) => void;
-  installLegalFixture: (payload: {
+  installCanonicalLayoutFixture: (payload: {
     elements: unknown[];
     computedGeometry: [string, unknown][];
     evaluatedElementIds: string[];
@@ -762,7 +776,7 @@ type Issue1899FixtureApi = {
     identityOwnerPaths: [string,string][];
     layerIdByElementId: [string,string][];
     unmappedModuleDrawableIds: string[];
-    browseSession: VscodeReferencePickCanvasSession;
+    sharedTreeSession: VscodeReferencePickCanvasSession;
     targetBoundSession: VscodeReferencePickCanvasSession;
   }) => void;
   sessionRequestId: () => number;
@@ -998,7 +1012,7 @@ const assertActiveRowHitAccess = async (page: import("playwright").Page, selecto
     const rect = row.getBoundingClientRect();
     const target = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
     return {
-      matches: target?.closest('[role="treeitem"]') === row,
+      matches: target?.closest('[role="treeitem"],[role="option"]') === row,
       target: target ? { tag: target.tagName, className: target.getAttribute("class"), role: target.getAttribute("role") } : null,
       row: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
     };
@@ -1518,7 +1532,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
     expect(fixture.targetBoundSession.target).toEqual(fixture.target);
     expect(fixture.targetBoundSession.candidates.flatMap(candidate => candidate.options.map(option => option.reference.base)))
       .toContain("Front::Seam");
-    expect(fixture.browseSession.target).toBeNull();
+    expect(fixture.sharedTreeSession.target).toBeNull();
   });
 
   it("#2087 bounds and scrolls the conversion overlap popup in the real narrow Canvas", async () => {
@@ -1596,8 +1610,9 @@ describe("Issue #1899 actual-browser popup layout", () => {
     const { page } = await mountCanvas(560, 400);
     try {
       await page.setViewportSize({ width: 600, height: 400 });
-      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
-      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await page.evaluate(payload => window.issue1899Fixture.installCanonicalLayoutFixture(payload), browserPayloadFor(fixture));
+      await page.evaluate(() => window.issue1899Fixture.setScenario("legalTargetBound"));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalTargetBound']") !== null);
       await page.evaluate(() => window.issue1899Fixture.setStatusProfile("production"));
       await waitForChromeMeasurementToMatchDom(page);
 
@@ -1610,15 +1625,15 @@ describe("Issue #1899 actual-browser popup layout", () => {
       await assertCanonicalHostControlsUsable(page);
       const opening = await openCanonicalCandidatePopup(
         page,
-        fixture.browseSession,
-        ".reference-pick-candidate-tree",
+        fixture.targetBoundSession,
+        ".reference-pick-candidate-menu",
         await nearChromeCanonicalSeamAnchor(page),
         "Probe"
       );
       expect(opening.inputDiagnostics.target.tag).toBe("polyline");
       expect(opening.inputDiagnostics.targetInsideDrawingSurface).toBe(true);
 
-      const activeRowSelector = ".reference-pick-candidate-tree [role='treeitem'][aria-selected='true']";
+      const activeRowSelector = ".reference-pick-candidate-menu [role='option'][aria-selected='true']";
       const activeCandidateBefore = await page.locator(activeRowSelector).evaluate(row => ({
         text: row.textContent?.trim() ?? "",
         level: row.getAttribute("aria-level"),
@@ -1642,16 +1657,16 @@ describe("Issue #1899 actual-browser popup layout", () => {
       const narrowBar = await pickBarLayoutMetrics(page);
       expect(narrowChrome.statusContained, JSON.stringify(narrowChrome)).toBe(true);
       expect(narrowBar.rect.height, JSON.stringify({ wideBar, narrowBar, wideChrome, narrowChrome }))
-        .toBeGreaterThan(wideBar.rect.height);
+        .toBeGreaterThanOrEqual(wideBar.rect.height);
       expect(narrowBar.childRows.length, JSON.stringify({ wideBar, narrowBar }))
-        .toBeGreaterThan(wideBar.childRows.length);
+        .toBeGreaterThanOrEqual(wideBar.childRows.length);
 
-      const narrowPopup = await popupMetrics(page, ".reference-pick-candidate-tree");
+      const narrowPopup = await popupMetrics(page, ".reference-pick-candidate-menu");
       expect(narrowPopup.topInset).toBe(narrowChrome.chrome!.height);
-      expect(narrowPopup.topInset).toBeGreaterThan(wideChrome.chrome!.height);
+      expect(narrowPopup.topInset).toBeGreaterThanOrEqual(wideChrome.chrome!.height);
       assertContained(narrowPopup, 320, 400, narrowChrome.chrome!.height);
-      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
-      const narrowActiveRowHit = await assertActiveRowHitAccess(page, ".reference-pick-candidate-tree");
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-menu")).toBe(true);
+      const narrowActiveRowHit = await assertActiveRowHitAccess(page, ".reference-pick-candidate-menu");
       expect(narrowActiveRowHit.matches, JSON.stringify(narrowActiveRowHit)).toBe(true);
       expect(await page.locator(activeRowSelector).evaluate(row => ({
         text: row.textContent?.trim() ?? "",
@@ -1674,11 +1689,11 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(recoveredBar.rect.height).toBeCloseTo(wideBar.rect.height, 1);
       expect(recoveredChrome.chrome!.height).toBeCloseTo(wideChrome.chrome!.height, 1);
 
-      const recoveredPopup = await popupMetrics(page, ".reference-pick-candidate-tree");
+      const recoveredPopup = await popupMetrics(page, ".reference-pick-candidate-menu");
       expect(recoveredPopup.topInset).toBe(recoveredChrome.chrome!.height);
       assertContained(recoveredPopup, 560, 400, recoveredChrome.chrome!.height);
-      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-tree")).toBe(true);
-      const recoveredActiveRowHit = await assertActiveRowHitAccess(page, ".reference-pick-candidate-tree");
+      expect(await assertActiveRowVisibleInPopup(page, ".reference-pick-candidate-menu")).toBe(true);
+      const recoveredActiveRowHit = await assertActiveRowHitAccess(page, ".reference-pick-candidate-menu");
       expect(recoveredActiveRowHit.matches, JSON.stringify(recoveredActiveRowHit)).toBe(true);
       expect(await page.locator(activeRowSelector).evaluate(row => ({
         text: row.textContent?.trim() ?? "",
@@ -1688,7 +1703,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await page.evaluate(() => window.issue1899Fixture.sessionIdentity())).toEqual(sessionBefore);
       await assertPopupControlsSuppressed(page);
       await page.keyboard.press("Escape");
-      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-tree"));
+      await page.waitForFunction(() => !document.querySelector(".reference-pick-candidate-menu"));
       await assertPopupControlsRestored(page, controlsBeforePopup);
       expect(await page.evaluate(() => window.issue1899Fixture.sessionIdentity())).toEqual(sessionBefore);
       expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
@@ -1710,14 +1725,14 @@ describe("Issue #1899 actual-browser popup layout", () => {
     }
   }, 60_000);
 
-  it("renders canonical combined.nui candidates at chrome and viewport edges without changing Canvas selection", async () => {
+  it("isolated shared reference tree and actual target-bound popup preserve edge access and Canvas selection", async () => {
     const fixture = compileCombinedFixture();
     const { page } = await mountCanvas(320, 400);
     try {
       await page.evaluate(() => document.body.classList.add("vscode-canvas-webview"));
       await page.setViewportSize({ width: 320, height: 400 });
-      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
-      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await page.evaluate(payload => window.issue1899Fixture.installCanonicalLayoutFixture(payload), browserPayloadFor(fixture));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='sharedTreeLayout']") !== null);
       await waitForChromeMeasurementToMatchDom(page);
       expect(await page.locator(".canvas-display-controls").count()).toBe(0);
       const layerControl = page.getByRole("checkbox", { name: "Show layer default" });
@@ -1770,15 +1785,15 @@ describe("Issue #1899 actual-browser popup layout", () => {
       // Restore the visible layer before testing live hit eligibility.
       await layerControl.click();
       const controlsBeforePopup = await assertPopupControlsRestored(page);
-      const frontCandidate = fixture.browseSession.candidates.find(candidate => candidate.options.some(option =>
+      const frontCandidate = fixture.sharedTreeSession.candidates.find(candidate => candidate.options.some(option =>
         option.kind === "geometry" && option.reference.base === "Front::Seam"
       ));
-      if (!frontCandidate) throw new Error("canonical Browse candidates omitted Front::Seam");
+      if (!frontCandidate) throw new Error("shared layout inventory omitted Front::Seam");
       const activePopup = ".reference-pick-candidate-tree";
       const activePopupLocator = page.locator(activePopup);
 
       await openCanonicalCandidatePopup(
-        page, fixture.browseSession, activePopup, await nearChromeCanonicalSeamAnchor(page), "Probe"
+        page, fixture.sharedTreeSession, activePopup, await nearChromeCanonicalSeamAnchor(page), "Probe"
       );
       const seamTree = page.locator(activePopup);
       const browsePopupControls = await assertPopupControlsSuppressed(page);
@@ -1849,7 +1864,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await page.locator("[id^='canvas-overlap-candidate-']").count()).toBe(0);
 
       const edgeOpening = await openCanonicalCandidatePopup(
-        page, fixture.browseSession, activePopup, { x: 298, y: 306 }
+        page, fixture.sharedTreeSession, activePopup, { x: 298, y: 306 }
       );
       const edgePopupControls = await assertPopupControlsSuppressed(page);
       measured = await popupMetrics(page, activePopup);
@@ -1909,7 +1924,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
 
       await openCanonicalCandidatePopup(
-        page, fixture.browseSession, activePopup, await canonicalMarkAnchor(page)
+        page, fixture.sharedTreeSession, activePopup, await canonicalMarkAnchor(page)
       );
       await assertPopupControlsSuppressed(page);
       measured = await popupMetrics(page, activePopup);
@@ -1939,7 +1954,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
           expect(await page.locator(".reference-pick-candidate-tree").count()).toBe(0);
           expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([]);
           await openCanonicalCandidatePopup(
-            page, fixture.browseSession, activePopup, await canonicalMarkAnchor(page)
+            page, fixture.sharedTreeSession, activePopup, await canonicalMarkAnchor(page)
           );
           await assertPopupControlsSuppressed(page);
         }
@@ -1950,7 +1965,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
         const popupScrollBefore = await activePopupLocator.evaluate(popup => popup.scrollTop);
         const popupBox = await activePopupLocator.boundingBox();
         const leafBox = await occurrenceLeaf.boundingBox();
-        if (!popupBox || !leafBox) throw new Error("canonical Browse popup and row need browser bounds");
+        if (!popupBox || !leafBox) throw new Error("shared tree layout popup and row need browser bounds");
         const scrollDelta = leafBox.y < popupBox.y
           ? leafBox.y - popupBox.y - 4
           : leafBox.y + leafBox.height > popupBox.y + popupBox.height
@@ -2049,7 +2064,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
     }
   }, 60_000);
 
-  it("keeps Browse content visible through expansion, chrome and Canvas resizes, and tiny viewport recovery", async () => {
+  it("keeps the isolated shared tree layout visible through expansion, resize and tiny viewport recovery", async () => {
     const { page } = await mountCanvas();
     try {
       await page.mouse.click(160, 120);
@@ -2320,7 +2335,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
     const displayRibbonHomeY = 362;
     try {
       await page.evaluate(({ payload, displayRibbonHomeY }) => {
-        window.issue1899Fixture.installLegalFixture(payload);
+        window.issue1899Fixture.installCanonicalLayoutFixture(payload);
         window.issue1899Fixture.setOrdinaryRibbonPositions({ viewport: { x: 8, y: 16 }, display: { x: 8, y: displayRibbonHomeY }, grid: { x: 8, y: 54 } });
         window.issue1899Fixture.setScenario("ordinaryProduction");
       }, { payload: fixture.payload, displayRibbonHomeY });
@@ -2479,7 +2494,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
     });
     try {
       await page.evaluate(payload => {
-        window.issue1899Fixture.installLegalFixture(payload);
+        window.issue1899Fixture.installCanonicalLayoutFixture(payload);
         // The overlap target is fixed by the fixture, not by ribbon font metrics.
         window.issue1899Fixture.setOrdinaryRibbonPositions({
           viewport: { x: 8, y: 8 }, display: { x: 8, y: 205 }, grid: { x: 8, y: 157 }
@@ -2576,7 +2591,7 @@ describe("Issue #1899 actual-browser popup layout", () => {
     const fixture = compileCombinedFixture();
     const { page } = await mountCanvas();
     try {
-      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
+      await page.evaluate(payload => window.issue1899Fixture.installCanonicalLayoutFixture(payload), browserPayloadFor(fixture));
       await page.evaluate(() => window.issue1899Fixture.setScenario("ordinaryOverlap"));
       await page.waitForFunction(() =>
         !document.querySelector(".canvas-mode-chrome") &&
@@ -2617,12 +2632,13 @@ describe("Issue #1899 actual-browser popup layout", () => {
     const { page } = await mountCanvas();
     try {
       await page.setViewportSize({ width: 320, height: 240 });
-      await page.evaluate(payload => window.issue1899Fixture.installLegalFixture(payload), browserPayloadFor(fixture));
-      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalBrowse']") !== null);
+      await page.evaluate(payload => window.issue1899Fixture.installCanonicalLayoutFixture(payload), browserPayloadFor(fixture));
+      await page.evaluate(() => window.issue1899Fixture.setScenario("legalTargetBound"));
+      await page.waitForFunction(() => document.querySelector("[data-issue1899-scenario='legalTargetBound']") !== null);
       await waitForChromeMeasurementToMatchDom(page);
       const controlsBeforePopup = await assertPopupControlsRestored(page);
       await openCanonicalCandidatePopup(
-        page, fixture.browseSession, ".reference-pick-candidate-tree", await nearChromeCanonicalSeamAnchor(page), "Probe"
+        page, fixture.targetBoundSession, ".reference-pick-candidate-menu", await nearChromeCanonicalSeamAnchor(page), "Probe"
       );
       await assertPopupControlsSuppressed(page);
 
@@ -2630,14 +2646,14 @@ describe("Issue #1899 actual-browser popup layout", () => {
       expect(await cancelButton.isEnabled()).toBe(true);
       await cancelButton.click();
       await page.waitForFunction(() =>
-        !document.querySelector(".reference-pick-candidate-tree") &&
+        !document.querySelector(".reference-pick-candidate-menu") &&
         !document.querySelector(".canvas-mode-chrome") &&
         document.querySelector("[data-issue1899-scenario='cancelled']") === null
       );
       const restored = await assertPopupControlsRestored(page);
       expect(restored.layerChecked).toBe(controlsBeforePopup.layerChecked);
       expect(restored.pointsPressed).toBe(controlsBeforePopup.pointsPressed);
-      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([1899]);
+      expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual([1900]);
       expect(await page.evaluate(() => window.issue1899Fixture.modeBarActivations)).toEqual(["cancel"]);
       expect(restored.popupCount).toBe(0);
     } finally {

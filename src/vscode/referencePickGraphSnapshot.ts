@@ -1,3 +1,4 @@
+import type { TemporaryExtractGraphEvidence } from "./referencePickExtractProjectionProof";
 import { indexLocalPickIdentities } from "./referencePickLocalIdentity";
 import type { StructuredRuntimePublicationProof } from "./referencePickStructuredReceipt";
 import { rootStageSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
@@ -29,7 +30,7 @@ export type VscodeReferencePickGraphSnapshot = {
   /** Host-proved candidate frame may contain unrelated evaluation errors. */
   authoringSourceOnly?: true;
   /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
-  terminalFrame?: ReferencePickFrame;
+  terminalFrame?: ReferencePickFrame & { recoveryKind?: "temporary-extract" };
   /** Exact Host candidate frame for a current local Canvas with independent compiler IDs. */
   localCompletedFrame?: Omit<ReferencePickFrame,"runtime">&{candidateIdentities:readonly (readonly [string,string])[]};
   /** Exact pre-effect geometry while picking an unfinished root stage header. */
@@ -59,10 +60,14 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   terminal?: {
     candidate: CompiledDslDocument;
     runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
-    evidence: TerminalGeometryHoleParserEvidence;
+    evidence?: TerminalGeometryHoleParserEvidence;
+    kind?: "terminal-prefix" | "temporary-extract";
+    temporaryExtractGraphEvidence?: TemporaryExtractGraphEvidence;
   };
 }): VscodeReferencePickGraphSnapshot | null => {
-  const draft = !terminal && request.mode !== "browse" && request.targetProof &&
+  if (request.mode === "browse" || !request.targetProof) return null;
+  if (terminal && (terminal.kind === "temporary-extract" ? !terminal.temporaryExtractGraphEvidence : !terminal.evidence)) return null;
+  const draft = !terminal &&
     semantic.compiled.graphUnassignedReferenceTargets ? referencePickDraftExecutionFor(semantic.compiled, request.targetProof) : undefined;
   const stageHeader = Boolean(draft && request.targetProof &&
     rootStageSlotForPick(semantic.compiled, request.targetProof)?.phase === "stageHeader");
@@ -76,7 +81,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
     (!terminal && !draft && (semantic.compiled.statementMap?.sourceRevision !== semantic.sourceRevision ||
       !semantic.compiled.document || semantic.compiled.diagnostics.some(d => d.severity === "error") ||
       (semantic.compiled.bindingIssueDiagnostics ?? []).some(d => d.severity === "error")))) return null;
-  if (terminal && (request.mode === "browse" || !authoringSourceOnly && evaluation.errors.length ||
+  if (terminal && (!authoringSourceOnly && evaluation.errors.length ||
       terminal.runtime.rootDocumentId !== semantic.rootDocumentId ||
       terminal.runtime.graphRevision !== semantic.graphRevision ||
       terminal.runtime.rootSourceRevision !== semantic.sourceRevision + 1)) return null;
@@ -87,7 +92,8 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
     ...(draft ? { requireCandidates: true, candidateSnapshot: { source, compiled: draft, evaluation } } : {}),
     ...(terminal ? { requireCandidates: true, candidateSnapshot: {
       source: { normalizedSource: terminal.candidate.spans.sourceMap.source, sourceRevision: terminal.runtime.rootSourceRevision },
-      compiled: terminal.candidate, evaluation, terminalGraphRoot: terminal.evidence
+      compiled: terminal.candidate, evaluation,
+      ...(terminal.kind === "temporary-extract" ? { temporaryExtract: true as const, temporaryExtractGraphEvidence: terminal.temporaryExtractGraphEvidence } : { terminalGraphRoot: terminal.evidence })
     } } : {})
   });
   if (!started.session || started.result.status !== "started") return null;
@@ -97,7 +103,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
     ...(terminal ? { sourceRevision: semantic.sourceRevision } : {}) };
   const localCandidate=localCompletedFrame&&!terminal&&!draft&&(authoringSourceOnly||!evaluation.errors.length)&&serializeSourceEditingDocument(semantic.compiled);
   const localIdentities=localCandidate&&indexLocalPickIdentities(semantic.compiled,evaluation);
-  const localCandidateIdentities=localIdentities&&[...new Set([...session.candidates,...session.browseCandidates??[]].map(item=>item.elementId))].map(id=>{
+  const localCandidateIdentities=localIdentities&&[...new Set(session.candidates.map(item=>item.elementId))].map(id=>{
     const key=localIdentities.keyFor(id);
     return key&&localIdentities.uniqueIdFor(key)===id?[id,key] as const:null;
   });
@@ -111,7 +117,8 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
     ...(authoringSourceOnly?{authoringSourceOnly}:{}),
     ...(localCandidate&&localCandidateIdentities?{localCompletedFrame:{candidate:localCandidate,
       evaluation:evaluationResultToPayload(evaluation),candidateIdentities:localCandidateIdentities.filter(item=>item!==null)}}:{}),
-    ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation) } } : {}),
+    ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation),
+      ...(terminal.kind === "temporary-extract" ? { recoveryKind: "temporary-extract" as const } : {}) } } : {}),
     ...(phaseRuntime && headerCandidate ? {
       stageHeaderFrame: { candidate: headerCandidate, runtime: phaseRuntime, evaluation: evaluationResultToPayload(evaluation),
       ...(semantic.compiled.unassignedReferenceDraft?.rootStagePhase?.savedStage ? {
@@ -131,6 +138,7 @@ export const referencePickGraphFreshness = (
   normalizedSource: string,
   graph: VscodeReferencePickGraphContext | undefined
 ): "ready" | "defer" | "stale" => {
+  if (request.mode === "browse" || !request.targetProof) return "stale";
   const snapshot = request.graphSnapshot;
   if (!snapshot) return "ready";
   if (snapshot.documentUri !== request.documentUri || snapshot.documentVersion !== request.documentVersion ||
@@ -140,12 +148,14 @@ export const referencePickGraphFreshness = (
     snapshot.result.snapshot?.graphRevision !== snapshot.graphRevision ||
     snapshot.result.snapshot.sourceRevision !== snapshot.source.sourceRevision ||
     snapshot.result.sessionMode !== snapshot.session.mode ||
-    (request.mode === "browse" ? snapshot.session.target !== null : !snapshot.session.target || !request.targetProof ||
-      !referencePickTargetMatchesProof(normalizedSource, snapshot.session.target, request.targetProof))) return "stale";
+    snapshot.session.mode === "browse" || snapshot.session.browseCandidates !== undefined ||
+    snapshot.result.browseReferences !== undefined || snapshot.result.browseNumericCandidates !== undefined ||
+    snapshot.result.snapshot.origin === "independent-prefix" || !snapshot.session.target ||
+    !referencePickTargetMatchesProof(normalizedSource, snapshot.session.target, request.targetProof)) return "stale";
   // The marker's request proof identifies an unfinished transformation
   // header independently of the transport frame. A genuine pending header
   // cannot fall back to the ordinary graph when its private frame is absent.
-  const pendingHeader = request.mode !== "browse" && request.targetProof?.syntax === "transformationTarget" &&
+  const pendingHeader = request.targetProof.syntax === "transformationTarget" &&
     request.targetProof.oldText === "<?>" && request.targetProof.multiplicity === "single";
   if (pendingHeader && !snapshot.stageHeaderFrame) return "stale";
   if (!graph) return "defer";
@@ -154,17 +164,24 @@ export const referencePickGraphFreshness = (
   if (graph.sourceRevision !== snapshot.source.sourceRevision) return "stale";
   if(snapshot.localCompletedFrame){
     const {candidate,evaluation}=snapshot.localCompletedFrame;
-    if(!graph.localFrame||snapshot.terminalFrame||snapshot.stageHeaderFrame||request.mode==="browse"||
+    if(!graph.localFrame||snapshot.terminalFrame||snapshot.stageHeaderFrame||
         snapshot.result.snapshot.origin!=="current"||!snapshot.result.snapshot.matchesCurrentSource||
         candidate.sourceRevision!==graph.sourceRevision||candidate.sourceText!==normalizedSource||!snapshot.authoringSourceOnly&&evaluation.errors.length)return "stale";
   }else if(graph.localFrame)return "stale";
   if (snapshot.terminalFrame) {
     if (snapshot.stageHeaderFrame) return "stale";
-    const { candidate, runtime } = snapshot.terminalFrame;
-    return request.mode !== "browse" && snapshot.result.snapshot.origin === "pinned" &&
-      runtime.rootDocumentId === graph.rootDocumentId && runtime.graphRevision === graph.graphRevision &&
-      runtime.rootSourceRevision === graph.sourceRevision + 1 && candidate.sourceRevision === runtime.rootSourceRevision &&
-      candidate.sourceText === normalizedSource.slice(0, request.targetProof?.sourceAnchor.statementRange.from)
+    const { candidate, runtime, recoveryKind } = snapshot.terminalFrame;
+    if (runtime.rootDocumentId !== graph.rootDocumentId || runtime.graphRevision !== graph.graphRevision ||
+      runtime.rootSourceRevision !== graph.sourceRevision + 1 || candidate.sourceRevision !== runtime.rootSourceRevision) return "stale";
+    if (recoveryKind === "temporary-extract") {
+      const { range, oldText } = request.targetProof;
+      return oldText === "" && range.from === range.to &&
+        snapshot.result.snapshot.origin === "temporary-extract" &&
+        candidate.sourceText === normalizedSource.slice(0, range.from) + "end" + normalizedSource.slice(range.to)
+        ? "ready" : "stale";
+    }
+    return recoveryKind === undefined && snapshot.result.snapshot.origin === "pinned" &&
+      candidate.sourceText === normalizedSource.slice(0, request.targetProof.sourceAnchor.statementRange.from)
       ? "ready" : "stale";
   }
   if (snapshot.stageHeaderFrame) {
@@ -182,7 +199,7 @@ export const referencePickGraphFreshness = (
             origin.runtimeInstancePath?.length === 1 && origin.runtimeInstancePath[0] === savedStage.exampleInstanceId
           : !origin;
       });
-    if (request.mode === "browse" || request.targetProof?.oldText !== "<?>" ||
+    if (request.targetProof.oldText !== "<?>" ||
         request.targetProof?.syntax !== "transformationTarget" || !(
           (request.targetProof.role === "endpoint" && request.targetProof.expectedGeometryInterface === "point") ||
           (request.targetProof.role === "geometry" && request.targetProof.expectedGeometryInterface === "path")) ||
