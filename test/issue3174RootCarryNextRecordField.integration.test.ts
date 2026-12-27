@@ -29,6 +29,15 @@ describe("#3174 carry next nominal Record member",()=>{
    expect(payload.computedGeometry.flatMap(g=>g.kind==="point"&&g.name==="Total"?[g.x]:[])).toEqual(Array(count).fill(129));
   }
  });
+ for(const scope of ["root","example","module"] as const)for(const throughConst of [false,true])for(const mark of ["item","chosen.v","chosen.w",null] as const)it(`${scope} next field demand via const=${throughConst} drawing=${mark}`,async()=>{
+  const body=["const Inputs:number[]=[7,99,23]","for item in Inputs carry total:number=0 {","const typed:Pair?=Pair(v:item,w:item)","const chosen:Pair=typed ?? Pair(v:0,w:0)",...(mark?[`point Mark=coordinate(x:${mark},y:0)`]:[]),...(throughConst?["const read:number=chosen.w","next total=total+read"]:["next total=total+chosen.w"]),"}","point Total=coordinate(x:total,y:0)"];
+  const raw=["nui 1","record Pair(v:number,w:number)",...(scope==="root"?body:[scope==="module"?"module Scan(){":"example {",...body,"}",...(scope==="module"?["instance One=Scan()"]:[])])].join("\n");
+  const f=fixtureFromSource(raw,true,true),opts=optionsFor(f);
+  for(const payload of [evaluateElementsReferencePayload(f.elements,opts),await rust.evaluate(f.elements,opts)]){
+   expect(payload.errors).toEqual([]);
+   expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="Total")).toMatchObject({x:129,y:0});
+  }
+ });
  for(const scope of ["root","example"] as const)for(const member of ["chosen.missing","typed.x","outside.x"])it(`reject wrong next field ${scope} ${member}`,()=>{
   const body=["const Inputs:number[]=[7,99,23]","for item in Inputs carry total:number=0 {","const typed:Pair?=Pair(x:item)","const chosen:Pair=typed ?? Pair(x:0)",`next total=total+${member}`,"}","point Total=coordinate(x:total,y:0)"];
   const source=["nui 1","record Pair(x:number)",...(scope==="root"?body:["example {",...body,"}"])].join("\n");

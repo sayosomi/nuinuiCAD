@@ -32,7 +32,7 @@ import type {
   ModuleGeometrySourceTarget,
   ModuleSemanticAnalysis
 } from "../dsl/moduleSemanticTypes";
-import { geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
+import { rootAuthoredScalarExpressionSites, geometryBuiltinArgumentSiteKey, isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
 import { captureGeometryCarryProgram, isLoopLocalGeometryValue } from "../dsl/geometryCarryProgramCapture";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -6263,6 +6263,13 @@ export const compileModuleScalarRuntime = ({
         appendOptionalMemberProjection(site.expression, context);
       }
     }
+    for (const carry of context.definition.immutableCarries ?? []) {
+      for (const expression of [carry.initializer, carry.next]) {
+        if (!expression) continue;
+        appendRecordFieldProjection(expression, context);
+        appendOptionalMemberProjection(expression, context);
+      }
+    }
     }
     function appendRootConditional(
       value: import("../dsl/geometryArraySemantics").DslArraySemanticValue<import("../dsl/geometryArraySemanticAnalysis").GenericArraySourceTarget>,
@@ -6502,7 +6509,7 @@ export const compileModuleScalarRuntime = ({
         appendOptionalMemberProjection(field.expression, null);
       }
     }
-    for (const site of moduleSemanticAnalysis.rootScalarExpressionsByStatementId.values()) {
+    for (const site of rootAuthoredScalarExpressionSites(moduleSemanticAnalysis)) {
       appendRecordFieldProjection(site.expression, null);
       appendOptionalMemberProjection(site.expression, null);
     }
@@ -6567,7 +6574,7 @@ export const compileModuleScalarRuntime = ({
     // Root and Module scalar matches must register the same alias proof;
     // otherwise geometry member reads would refer to an unmaterialized
     // local collection even when the authored receiver is valid.
-    for (const site of moduleSemanticAnalysis.rootScalarExpressionsByStatementId.values())
+    for (const site of rootAuthoredScalarExpressionSites(moduleSemanticAnalysis))
       appendOptionalCollectionMatchAliases(site.expression, null);
     for (const sites of moduleSemanticAnalysis.rootElementScalarExpressionsByStatementId.values())
       for (const site of sites) appendOptionalCollectionMatchAliases(site.expression, null);

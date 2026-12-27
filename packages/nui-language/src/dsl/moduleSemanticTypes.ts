@@ -1522,3 +1522,12 @@ export type ModuleSemanticAnalysisInput = {
 export const moduleSemanticIdentityKey = (
   identity: DocumentQualifiedSemanticIdentity<StatementIdentity>
 ) => JSON.stringify([identity.documentId, identity.localIdentity]);
+
+
+// The root authored scalar site census includes declaration and non-declaration
+// consumers. Runtime projection must not depend on a second drawing reading
+// the same field as a carry's next expression.
+export const rootAuthoredScalarExpressionSites = (analysis: ModuleSemanticAnalysis) => [
+  ...analysis.rootScalarExpressionsByStatementId.values(),
+  ...analysis.rootNonDeclarationScalarExpressionsByStatementIndex?.values() ?? []
+];
