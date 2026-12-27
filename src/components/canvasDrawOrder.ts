@@ -1,5 +1,5 @@
 import { authoredDrawingOrderById, compareAuthoredDrawingOrder } from "../geometry/authoredDrawingOrder";
-import type { CadElement, ElementId, EvaluationResult } from "../types/geometry";
+import { runtimeOnlyElementTypes, type CadElement, type ElementId, type EvaluationResult } from "../types/geometry";
 
 export type CanvasPaintOrder = {
   ids: readonly ElementId[];
@@ -23,6 +23,16 @@ export const canvasAuthoredPaintOrder = (
   }).sort((a, b) => compareAuthoredDrawingOrder(a.key, b.key));
   const ids = authored.map(item => item.id);
   return { ids, rankById: new Map(ids.map((id, rank) => [id, rank])) };
+};
+
+/** Actual overlay input order; point marker and auxiliary hit priority use
+ * evaluator array order, unlike the authored stroke/fill paint order. */
+export const canvasOverlayGeometries=(elements:readonly CadElement[],geometry:EvaluationResult["computedGeometry"])=>{
+  const elementById=new Map(elements.map(element=>[element.id,element]));
+  return [...geometry.values()].filter(geometry=>{
+    const element=elementById.get(geometry.elementId);
+    return !element||!runtimeOnlyElementTypes.has(element.type);
+  });
 };
 
 export const CANVAS_AUXILIARY_HIT_ORDER = [

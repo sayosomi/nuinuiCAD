@@ -129,9 +129,15 @@ export const proveStaticSegmentMoveRuntime = async (
     return reject("runtime-diagnostics");
 
   const moved = new Set(core.moved);
-  if (moved.size !== core.moved.length || [...moved].some(id =>
-    before.computedGeometry.get(id)?.kind !== "line" || after.computedGeometry.get(id)?.kind !== "line"))
-    return reject("runtime-result");
+  const kindMatches=(id:ElementId)=>{
+    const element=source.before.document.elements.find(row=>row.id===id);
+    const a=before.computedGeometry.get(id),b=after.computedGeometry.get(id);
+    if(!a||!b||a.kind!==b.kind)return false;
+    if(element?.type==="line"||element?.type==="materializedLine")return a.kind==="line";
+    if(element?.type==="materializedPoint")return a.kind==="point";
+    return element?.type==="materializedPath"&&["line","polyline","arcLine","bezierCurve","offsetLine","joinedPath"].includes(a.kind);
+  };
+  if (moved.size !== core.moved.length || [...moved].some(id=>!kindMatches(id))) return reject("runtime-result");
   // Each of these is checked separately with the appropriate ordered stage,
   // instance, or presentation identity; compare every other runtime field.
   const separatelyProven = new Set([

@@ -142,7 +142,7 @@ const createDependencies = (stdioSnapshotCount = 1, fixtureSnapshotCount = stdio
 };
 
 describe("Rust stdio global prebuild selection", () => {
-  it.each([outputPreviewFile, targetFile("src/vscode/VSCodeApp.test.tsx"), targetFile("src/vscode/VSCodeDrawingCanvas.test.tsx")])(
+  it.each([outputPreviewFile, targetFile("src/vscode/VSCodeApp.test.tsx"), targetFile("src/vscode/VSCodeDrawingCanvas.test.tsx"), targetFile("test/authoredFromMoveOrder.integration.test.ts")])(
     "selects the Canvas/Output Preview Rust suite by its exact test-file identity: %s", async (file) => {
       const dependencies = createDependencies();
       const { project, provided } = createProject([file]);

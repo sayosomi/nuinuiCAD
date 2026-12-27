@@ -23,6 +23,7 @@ import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logi
 import { modulePointArgumentMoveSites, modulePointExportMoveSites, type ModulePointMove } from "./dslMoveModulePointSites";
 import type { DslDiagnostic } from "./dslTypes";
 import type { OutputLayerSelector } from "../model/cadDocumentTypes";
+import { authoredFromPoint, authoredFromLineOrPath, authoredFromDrawable } from "./authoredFromMove";
 import { proveStaticSiblingSegmentMovePreconditions, type StaticSegmentMoveRefusal } from "./moduleSegmentMoveProof";
 
 type OrdinaryGroup = { id: string; name: string; statementIndex: number };
@@ -194,21 +195,6 @@ const staticSubtreeIndices = (compiled: CompiledDslDocument, index: number) => {
   }
   return indices;
 };
-
-const authoredFromPoint = (statement: CompiledDslDocument["statements"][number]) =>
-  statement.kind === "element" && statement.category === "point" && statement.construction === "from" &&
-  statement.type === "materializedPoint" && !!statement.name && !statement.extractPart && !statement.opensBlock &&
-  statement.attrs.filter(attribute => attribute.key === "source").length === 1;
-
-const authoredFromLineOrPath = (statement: CompiledDslDocument["statements"][number] | undefined) =>
-  statement?.kind === "element" && statement.construction === "from" &&
-  ((statement.category === "line" && statement.type === "materializedLine") ||
-   (statement.category === "path" && statement.type === "materializedPath")) &&
-  !!statement.name && !statement.extractPart && !statement.opensBlock &&
-  statement.attrs.filter(attribute => attribute.key === "source").length === 1;
-
-const authoredFromDrawable = (statement: CompiledDslDocument["statements"][number]) =>
-  authoredFromPoint(statement) || authoredFromLineOrPath(statement);
 
 /** Use the existing canonical member/export binding, not the typed word or
  * the runtime shape produced by a generated part. */

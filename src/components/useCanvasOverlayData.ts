@@ -4,7 +4,7 @@ import { elementDragParameterChoicesFor, type ElementDragProofTarget } from "../
 import { extractEditingSourceFor } from "../model/extractEditingSource";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { CanvasViewport } from "../state/cadUiStore";
-import { runtimeOnlyElementTypes } from "../types/geometry";
+import { canvasOverlayGeometries } from "./canvasDrawOrder";
 import type {
   CadElement,
   ComputedArcLine,
@@ -241,16 +241,7 @@ export const useCanvasOverlayData = ({
     if (extraDragPointId) ids.add(extraDragPointId);
     return ids;
   }, [activeAdmittedPointId, dragTargetProofs, ordinarySelectionEligibleIds, showCanvasPoints, visibleElementIds]);
-  const geometries = useMemo(
-    () => {
-      const elementById = new Map(elements.map((element) => [element.id, element]));
-      return Array.from(evaluation.computedGeometry.values()).filter((geometry) => {
-        const element = elementById.get(geometry.elementId);
-        return !element || !runtimeOnlyElementTypes.has(element.type);
-      });
-    },
-    [elements, evaluation.computedGeometry]
-  );
+  const geometries=useMemo(()=>canvasOverlayGeometries(elements,evaluation.computedGeometry),[elements,evaluation.computedGeometry]);
   const lines = useMemo(() => geometries.filter(isLine), [geometries]);
   const arcs = useMemo(() => geometries.filter(isArcLine), [geometries]);
   const curves = useMemo(() => geometries.filter(isBezierCurve), [geometries]);
