@@ -59,6 +59,8 @@ const projectors={
   computedGeometryValues:(e:EvaluationResult)=>map(e.computedGeometryValues,row=>({...row,value:geometryShape(row.value)})),
   geometryValueErrors:(e:EvaluationResult)=>e.geometryValueErrors,
   preMutationGeometry:(e:EvaluationResult)=>map(e.preMutationGeometry,geometryShape),
+  consumedGeometryInputs:(e:EvaluationResult)=>map(e.consumedGeometryInputs,row=>({kind:row.kind,elementId:row.elementId,
+    ...(row.originElementId?{originElementId:row.originElementId}:{})})),
   geometryMutationExecutions:(e:EvaluationResult)=>e.geometryMutationExecutions,
   instanceBaseGeometry:(e:EvaluationResult)=>map(e.instanceBaseGeometry,geometryShape),
   errors:(e:EvaluationResult)=>e.errors,

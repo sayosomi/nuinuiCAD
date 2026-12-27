@@ -2149,6 +2149,10 @@ describe("VS Code production document lifecycle", () => {
     const fullyBoundPolar = auditPolar === "local-both-bound";
     const constPolar = auditPolar?.includes("const");
     const boundDistance = auditPolar?.endsWith("distance");
+    const fixedAngleText = auditPolar === "local-complex-angle" ? "angle(O, Heading)+0"
+      : auditPolar === "local-complex-const-angle" ? "K+0" : literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)";
+    const fixedDistanceText = auditPolar === "local-complex-distance" ? "B+5"
+      : auditPolar === "external-distance" ? "N.Out#length" : constPolar ? "K" : "Guide#length";
     const source = namespaceCanvasProbe ? readFileSync("test/fixtures/namespace-canvas/root.nui","utf8").replace("./lib.nui","./library.nui") : lockedBezierProbe==="relative local module"?["nui 1","module Shape(X:number) {","point Start=coordinate(x:X,y:0)","point End=coordinate(x:X+100,y:0)","line Rail=segment(start:Start,end:End)","point Follow=onLine(from:Rail#start,ratio:0.5)","}","example {","instance A=Shape(X:0)","instance B=Shape(X:180)","}",""].join("\n"):lockedBezierProbe==="relative local joined"?["nui 1","line L=segment(start:(-100,0),end:(0,0))","arc A=arc(center:(0,10),radius:10,start:270,end:360,direction:@counterclockwise)","curve B=bezier(start:(10,10),startAngle:0,startLength:3,end:(20,10),endAngle:0,endLength:3)","line Rail=join(paths:[L,A,B],closed:false)","point Follow=onLine(from:Rail#start,ratio:0.5)",""].join("\n"):lockedBezierProbe?.startsWith("relative local")?["nui 1",...(lockedBezierProbe.endsWith("namespace")?["namespace NS {"]:[]),"point Start=coordinate(x:0,y:0)","point End=coordinate(x:100,y:0)","line Rail=segment(start:Start,end:End)",
       ...(lockedBezierProbe==="relative local reverse"?["reverse Rail()"]:[]),
       lockedBezierProbe==="relative local between distance"?"point Follow=between(start:Start,end:End,distance:50)":lockedBezierProbe.endsWith("between")?"point Follow=between(start:Start,end:End,ratio:0.5)":`point Follow=onLine(from:Rail#${lockedBezierProbe.endsWith(" end")?"end":"start"},${lockedBezierProbe.endsWith("distance")?"distance:50":"ratio:0.5"})`,
@@ -2165,10 +2169,11 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", ...(imported ? ['import "./library.nui" as lib', "instance N = lib::M(y:70)"] : []),
       ...(groupPolar ? ["namespace G {"] : namespacePolar ? polarScopes.map(name => `namespace ${name} {`) : []),
       "point O = coordinate(x:0,y:0)", heading,
-      ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"] : boundDistance ? [guide] : []),
+      ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"]
+        : auditPolar === "local-complex-distance" ? ["const B: number = 5"] : boundDistance && auditPolar !== "external-distance" ? [guide] : []),
       fullyBoundPolar ? "point P = polar(from: O, angle: A, distance: D) // fixed bytes" :
-      boundDistance ? `point P = polar(from: O, angle: 0, distance: ${constPolar ? "K" : "Guide#length"}) // fixed bytes`
-      : `point P = polar(from: O, angle: ${literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)"}, distance: 10) // fixed bytes`,
+      boundDistance ? `point P = polar(from: O, angle: 0, distance: ${fixedDistanceText}) // fixed bytes`
+      : `point P = polar(from: O, angle: ${fixedAngleText}, distance: 10) // fixed bytes`,
       "point Follower = offset(from: P, dx:23, dy:21)", ...(groupPolar ? ["}"] : namespacePolar ? polarScopes.map(() => "}") : []), ""].join("\n") : layerRecoveryProbe ? [
       "nui 1", 'import "./library.nui" as lib',
       "example {",
@@ -4619,7 +4624,7 @@ describe("VS Code production document lifecycle", () => {
         const angle = Math.atan2(14,19)*180/Math.PI;
         const actual = document.getText();
         if (boundDistance) {
-          const token = actual.match(/polar\(from: O, angle: ([-.0-9]+), distance: (?:Guide#length|K)\)/)?.[1];
+          const token = actual.match(/polar\(from: O, angle: ([-.0-9]+), distance: [^)]+\)/)?.[1];
           expect(Number(token)).toBeCloseTo(angle,9);
           expect(actual).toBe(source.replace("angle: 0,", `angle: ${token},`));
         } else if (literalPolar) {

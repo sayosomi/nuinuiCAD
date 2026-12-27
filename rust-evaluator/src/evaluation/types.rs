@@ -384,6 +384,35 @@ pub(crate) struct EffectiveDrawingModifierStroke {
     pub(crate) stroke: Value,
 }
 
+/// Numeric and geometric inputs actually consumed by a successful drawable kernel.
+/// The runtime occurrence, not its authored spelling, owns this evaluation evidence.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConsumedGeometryInputReceipt {
+    pub(crate) element_id: ElementId,
+    #[serde(flatten)]
+    pub(crate) input: ConsumedGeometryInput,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum ConsumedGeometryInput {
+    Polar {
+        #[serde(rename = "angleDeg")]
+        angle_deg: f64,
+        distance: f64,
+        origin: ConsumedGeometryPoint,
+        #[serde(rename = "originElementId", skip_serializing_if = "Option::is_none")]
+        origin_element_id: Option<ElementId>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ConsumedGeometryPoint {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvaluationPayload {
@@ -399,6 +428,8 @@ pub struct EvaluationPayload {
     pub(crate) computed_geometry_values: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) pre_mutation_geometry: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) consumed_geometry_inputs: Vec<ConsumedGeometryInputReceipt>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) geometry_mutation_executions: Vec<GeometryMutationExecution>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -523,6 +554,7 @@ pub(crate) struct EvaluationState {
     pub(crate) for_group_expected_occurrence_count_by_template_id: HashMap<ElementId, usize>,
     pub(crate) schedule_journal: Option<super::schedule_journal::ScheduleJournal>,
     pub(crate) pre_mutation_geometry: HashMap<ElementId, Value>,
+    pub(crate) consumed_geometry_inputs: HashMap<ElementId, ConsumedGeometryInputReceipt>,
     pub(crate) geometry_mutation_executions: Vec<GeometryMutationExecution>,
     pub(crate) condition_evaluation_traces: Vec<Value>,
     pub(crate) instance_base_geometry: HashMap<ElementId, Vec<Value>>,
