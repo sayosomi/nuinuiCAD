@@ -74,7 +74,7 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
   });
 
   it.each(["valid root", "mid-declaration"] as const)(
-    "#1716 duplicates real Rust geometry at the exact Source caret with Undo and Redo (%s)", async variant => {
+    "#3221 produces standalone Rust geometry without changing the old Source (%s)", async variant => {
     const api = productionApi();
     render(<VSCodeApp api={api} />);
     await act(async () => {
@@ -88,7 +88,6 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     const initialState = useCadDocumentStore.getState();
     const originalSourceText = initialState.sourceText;
     const derived = initialState.elements.find((element) => element.name === "Derived")!;
-    const originalIds = new Set(initialState.doc.document.elements.map(({ id }) => id));
     const initialHistoryLength = initialState.past.length;
     act(() => {
       useCadUiStore.getState().setCanvasSelectionEligibility(
@@ -102,8 +101,6 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
       const evaluation = canvasCapture.evaluation as EvaluationResult | null;
       expect(evaluation?.computedGeometry.get(derived.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
     });
-    const initialRustRequestCount = api.postMessage.mock.calls
-      .filter(([message]) => message?.type === "rustEvaluationRequest").length;
 
     const latestSelection = () => {
       const messages = api.postMessage.mock.calls.map(([message]) => message);
@@ -145,7 +142,7 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
         window.dispatchEvent(new MessageEvent("message", {
           data: {
             type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-production.nui",
-            sourcePosition: { documentVersion: 1, line: 4, character: 12 }, snapshotSelection
+            snapshotSaveRequestId: 1, snapshotSelection
           }
         }));
       });
@@ -153,87 +150,41 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
       expect(useCadDocumentStore.getState().sourceRevision).toBe(initialState.sourceRevision);
       expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength);
       expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
-      expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasCommit")).toBe(false);
+      expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasCommit" || message.type === "canvasSnapshotSavePlan")).toBe(false);
     }
     const snapshotSelection = selection;
 
-    for (const [hostDocumentUri, sourcePosition] of [
-      ["file:///tmp/snapshot-production.nui", null],
-      ["file:///tmp/snapshot-production.nui", { documentVersion: 0, line: 4, character: 12 }],
-      ["file:///tmp/other.nui", { documentVersion: 1, line: 4, character: 12 }]
+    for (const [hostDocumentUri, snapshotSaveRequestId] of [
+      ["file:///tmp/snapshot-production.nui", undefined],
+      ["file:///tmp/snapshot-production.nui", 1.5],
+      ["file:///tmp/other.nui", 1]
     ] as const) {
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri, sourcePosition, snapshotSelection }
+          data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri, snapshotSaveRequestId, snapshotSelection }
         }));
       });
       expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
       expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength);
       expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
-      expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasCommit")).toBe(false);
+      expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasCommit" || message.type === "canvasSnapshotSavePlan")).toBe(false);
     }
 
-    const splitting = variant === "mid-declaration";
-    const caret = splitting ? { line: 4, character: 12 } : { line: 5, character: 0 };
-    const offset = splitting ? originalSourceText.indexOf("point A =") + 12 : originalSourceText.indexOf("point B =");
-    const insertedText = (splitting ? "\n" : "") + "point = coordinate(x: 25, y: 0)\n";
+    const requestId=variant==="mid-declaration"?3:4;
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-production.nui",
-          sourcePosition: { documentVersion: 1, ...caret }, snapshotSelection }
+          snapshotSaveRequestId: requestId, snapshotSelection }
       }));
     });
-
-    await waitFor(() => expect(useCadDocumentStore.getState().sourceText).not.toBe(source));
-    const committedSource = useCadDocumentStore.getState().sourceText;
-    expect(committedSource).toBe(originalSourceText.slice(0, offset) + insertedText + originalSourceText.slice(offset));
-    expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength + 1);
-    expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
-    const commits = api.postMessage.mock.calls
-      .map(([message]) => message)
-      .filter((message) => message?.type === "canvasCommit");
-    expect(commits).toHaveLength(1);
-    expect(commits[0]).toMatchObject({
-      type: "canvasCommit",
-      expectedDocumentVersion: 1,
-      mutationKind: "text-insertion",
-      textInsertion: { originalSourceText, offset, insertedText },
-      sourceText: committedSource
-    });
-    if (splitting) {
-      expect(useCadDocumentStore.getState().currentCompiled.diagnostics.some(item => item.severity === "error")).toBe(true);
-      act(() => useCadDocumentStore.getState().undo());
-      expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
-      act(() => useCadDocumentStore.getState().redo());
-      expect(useCadDocumentStore.getState().sourceText).toBe(committedSource);
-      return;
-    }
-    const committedElements = useCadDocumentStore.getState().doc.document.elements;
-    const added = committedElements.filter(({ id }) => !originalIds.has(id));
-    expect(added).toHaveLength(1);
-    const child = added[0]!;
-    expect(child).toMatchObject({type:"freePoint",name:""});
-    expect(child.parentGroupId).toBeUndefined();
-    expect(child.modifierNames ?? []).toEqual([]);
-    for (const key of ["styleId","layerId","style","layer"]) expect(child).not.toHaveProperty(key);
-    for (const id of originalIds) expect(committedElements.some((element) => element.id === id)).toBe(true);
-
-    await waitFor(() => {
-      expect(api.postMessage.mock.calls.filter(([message]) => message?.type === "rustEvaluationRequest").length)
-        .toBeGreaterThan(initialRustRequestCount);
-      const evaluation = canvasCapture.evaluation as EvaluationResult | null;
-      expect(evaluation?.computedGeometry.get(child!.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
-    });
-
-    act(() => useCadDocumentStore.getState().undo());
+    await waitFor(()=>expect(api.postMessage.mock.calls.map(([message])=>message)
+      .filter(message=>message.type==="canvasSnapshotSavePlan")).toEqual([
+        expect.objectContaining({requestId,documentVersion:1,sourceText:"nui 1\n\npoint Derived = coordinate(x: 25, y: 0)\n"})
+      ]));
     expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
-    expect(useCadDocumentStore.getState().doc.document.elements.some(({ id }) => id === child.id)).toBe(false);
-    act(() => useCadDocumentStore.getState().redo());
-    expect(useCadDocumentStore.getState().sourceText).toBe(committedSource);
-    const redoneElements = useCadDocumentStore.getState().doc.document.elements;
-    const redoneAdded = redoneElements.filter(({ id }) => !originalIds.has(id));
-    expect(redoneAdded).toHaveLength(1);
-    expect(redoneAdded[0]).toMatchObject({type:"freePoint",name:""});
-    expect(redoneAdded[0]?.parentGroupId).toBeUndefined();
+    expect(useCadDocumentStore.getState().sourceRevision).toBe(initialState.sourceRevision);
+    expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
+    expect(api.postMessage.mock.calls.some(([message])=>message.type==="canvasCommit")).toBe(false);
   }, 30_000);
 });

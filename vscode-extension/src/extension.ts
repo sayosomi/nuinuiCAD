@@ -1,3 +1,4 @@
+import { saveStandaloneSnapshot } from "./standaloneSnapshotSave";
 import {resolveCalculationOnlyReveal} from "../../src/vscode/calculationOnlyReveal";
 import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
@@ -835,7 +836,17 @@ export const activate = (
   type CanvasRefusalOperation = "copy" | "source-definition";
   const canvasMissingDefinitionOfferedVersion = new WeakMap<DocumentSession, number>();
   type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string; missingProof?: { isCurrent(): boolean; confirmMissing(): Promise<boolean> }; definitionProof?: () => boolean; phase?: "reading" | "final"; focus?: ReturnType<typeof generatedDefinitionFocusFor> };
-  const activeSnapshotSourceHandoffs = new WeakMap<DocumentSession, { overlapInterrupted: boolean }>();
+  type SnapshotSavePlan = Extract<VscodeToExtensionMessage, { type: "canvasSnapshotSavePlan" }>;
+  const pendingSnapshotSaves = new WeakMap<DocumentSession, {
+    requestId: number;
+    saving: boolean;
+    interrupted: boolean;
+    consume: (plan: SnapshotSavePlan) => Promise<void>;
+    validation?: { id: number; resolve: (current: boolean) => void };
+    planTimeout?: ReturnType<typeof setTimeout>;
+  }>();
+  let nextSnapshotSaveRequest = 0;
+  let nextSnapshotSaveValidation = 0;
   const canvasOverlapWatchBySession = new WeakMap<DocumentSession, Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }>>();
   const canvasRefusalEditableSessions = new WeakSet<DocumentSession>();
   const canvasRefusalRequests = new WeakMap<DocumentSession, Map<number, CanvasRefusalRequest>>();
@@ -4590,7 +4601,7 @@ export const activate = (
     isCurrentIncarnation: () => boolean,
     extraAuthority: () => boolean,
     onComplete: (result: CanvasSourceHandoffResult) => void,
-    options: { onDispatch?: () => void; snapshotWritableProof?: boolean } = {}
+    options: { onDispatch?: () => void } = {}
   ): Promise<void> => {
     if (canvasSourceHandoffSession) return onComplete("busy");
     session.pendingCanvasFocus = null;
@@ -4702,11 +4713,10 @@ export const activate = (
       observers.push(vscode.window.onDidChangeWindowState(observe));
       observers.push(session.panel.onDidChangeViewState(observe));
       if (canvasAtOrigin() && observe()) {
-        if (sourceFileSystemIsReadOnly()) result = options.snapshotWritableProof ? "read-only" : "failed";
+        if (sourceFileSystemIsReadOnly()) result = "failed";
         else {
           const editor = await vscode.window.showTextDocument(doc, { viewColumn: column, preserveFocus: false, preview });
-          if (options.snapshotWritableProof && sourceFileSystemIsReadOnly()) result = "read-only";
-          else if (observe() && transferStarted && !session.panel.active && session.panel.visible &&
+          if (observe() && transferStarted && !session.panel.active && session.panel.visible &&
               exactEditor(editor) && vscode.window.activeTextEditor === editor) result = "handed-off";
         }
       }
@@ -5144,8 +5154,8 @@ export const activate = (
         overlapFocusWatch = message.active ? message : null;
         if (message.active) {
           canvasOverlapWatchBySession.set(session, message);
-          const snapshotHandoff = activeSnapshotSourceHandoffs.get(session);
-          if (snapshotHandoff) snapshotHandoff.overlapInterrupted = true;
+          const snapshotSave = pendingSnapshotSaves.get(session);
+          if (snapshotSave?.saving) snapshotSave.interrupted = true;
         } else canvasOverlapWatchBySession.delete(session);
         notifyOverlapFocusLost();
         updateCanvasReferenceCopyContext();
@@ -5833,6 +5843,26 @@ export const activate = (
       }
       if (message.type === "lockedBezierStartLengthRequest") {
         await handleLockedBezierStartLengthRequest(session, message);
+        return;
+      }
+
+      if (message.type === "canvasSnapshotSaveValidated") {
+        const pending=pendingSnapshotSaves.get(session);
+        if(pending?.requestId===message.requestId && pending.validation?.id===message.validationId)
+          pending.validation.resolve(message.current===true);
+        return;
+      }
+      if (message.type === "canvasSnapshotSavePlan") {
+        const pending = pendingSnapshotSaves.get(session);
+        if (!pending || pending.saving || pending.requestId !== message.requestId) return;
+        pending.saving = true;
+        clearTimeout(pending.planTimeout);
+        try { await pending.consume(message); }
+        finally {
+          if (pendingSnapshotSaves.get(session) === pending) pendingSnapshotSaves.delete(session);
+          if(sessions.get(session.documentUri,"canvas")===session)
+            void session.panel.webview.postMessage({type:"canvasSnapshotSaveFinished",requestId:message.requestId} satisfies ExtensionToVscodeMessage);
+        }
         return;
       }
 
@@ -7230,7 +7260,13 @@ export const activate = (
 
   const executeCanvasCommandForSession = (session: DocumentSession, commandId: VscodeCanvasCommandId): void => {
     if (commandId === "duplicateAsSnapshot") {
-      if (activeSnapshotSourceHandoffs.has(session)) return;
+      const previousSnapshotSave=pendingSnapshotSaves.get(session);
+      if (previousSnapshotSave?.saving) return;
+      if(previousSnapshotSave){clearTimeout(previousSnapshotSave.planTimeout);pendingSnapshotSaves.delete(session);}
+      if (canvasRefusalGateFor(session, "overlap") !== undefined) {
+        void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.refusalOverlap", extensionDisplayLanguage()));
+        return;
+      }
       const observation = ordinaryDefinitionObservation(session);
       const selected = observation?.nativeSelection;
       const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
@@ -7248,55 +7284,113 @@ export const activate = (
         ));
         return;
       }
-      const sourcePosition = sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document);
-      if (!sourcePosition) {
-        const overlapIsActive = () => canvasRefusalGateFor(session, "overlap") !== undefined;
-        if (overlapIsActive()) {
-          void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.refusalOverlap", extensionDisplayLanguage()));
-          return;
-        }
-        const handoff = { overlapInterrupted: false };
-        const expectedVersion = session.document.version;
-        const isCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
-          surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
-        const isSameSelection = () => {
-          const live = ordinaryDefinitionObservation(session);
-          return !handoff.overlapInterrupted && !overlapIsActive() &&
-            live?.documentVersion === expectedVersion && live.isCurrent && !live.isStale && !live.previewActive &&
-            live.compiledDocumentRevision === observation.compiledDocumentRevision &&
-            live.evaluationRequestRevision === observation.evaluationRequestRevision &&
-            live.nativeSelection?.generation === selected.generation &&
-            live.nativeSelection.count === selected.count && !live.nativeSelection.containsGenerated &&
-            !live.nativeSelection.containsReadOnlyOrdinary &&
-            live.selectedElementIds.length === observation.selectedElementIds.length &&
-            live.selectedElementIds.every((id, index) => id === observation.selectedElementIds[index]);
-        };
-        activeSnapshotSourceHandoffs.set(session, handoff);
-        const presentHandoff = (result: CanvasSourceHandoffResult) => {
-          if (!isCurrent()) return;
-          const notice = result === "handed-off" ? "canvas.snapshotHandoffReady"
-            : result === "read-only" ? "canvas.history.readOnly"
-              : result === "no-source-tab" ? "canvas.snapshotHandoffNoSource" : "canvas.snapshotHandoffUnavailable";
-          void vscode.window.showInformationMessage(canvasPresentationTextFor(notice, extensionDisplayLanguage()));
-        };
-        void handoffToExistingCanvasSource(session, expectedVersion, isCurrent, isSameSelection, presentHandoff,
-          { snapshotWritableProof: true })
-          .catch(() => presentHandoff("failed"))
-          .finally(() => activeSnapshotSourceHandoffs.delete(session));
+      const document = session.document;
+      if (document.uri.scheme !== "file") {
+        void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.snapshotDestinationUnavailable", extensionDisplayLanguage()));
         return;
       }
-      const overlapMenuToken = canvasRefusalGateFor(session, "overlap");
+      const expectedVersion = document.version;
+      const exactSource = document.getText();
+      const requestId = ++nextSnapshotSaveRequest;
+      const graphPublication = currentCanvasGraphRuntimePublicationFor(document);
+      const expectedGraph = graphPublication ? {
+        rootDocumentId: graphPublication.graph.rootDocumentId, graphRevision: graphPublication.graph.revision
+      } : undefined;
+      const pending: NonNullable<ReturnType<typeof pendingSnapshotSaves.get>> = {
+        requestId, saving: false, interrupted: false,
+        consume: async (plan: SnapshotSavePlan): Promise<void> => {
+          const notice = (key: Parameters<typeof canvasPresentationTextFor>[0]) =>
+            void vscode.window.showErrorMessage(canvasPresentationTextFor(key, extensionDisplayLanguage()));
+          const sameSelectionIds = (ids: readonly string[]) =>
+            ids.length === observation.selectedElementIds.length && ids.every((id,index) => id === observation.selectedElementIds[index]);
+          const isCurrent = () => {
+            const live = ordinaryDefinitionObservation(session);
+            return pendingSnapshotSaves.get(session) === pending && !pending.interrupted &&
+              sessions.get(session.documentUri, "canvas") === session && session.document === document &&
+              session.panel.visible && isOpenDocument(document) && document.version === expectedVersion &&
+              document.getText() === exactSource && session.authoritativeDocumentVersion === expectedVersion &&
+              session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null &&
+              surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
+              canvasRefusalGateFor(session, "overlap") === undefined &&
+              currentCanvasGraphRuntimePublicationFor(document) === graphPublication &&
+              live?.documentVersion === expectedVersion && live.isCurrent && !live.isStale && !live.previewActive &&
+              live.compiledDocumentRevision === observation.compiledDocumentRevision &&
+              live.evaluationRequestRevision === observation.evaluationRequestRevision &&
+              live.nativeSelection?.generation === plan.selectionGeneration &&
+              live.nativeSelection.count === selected.count && !live.nativeSelection.containsGenerated &&
+              !live.nativeSelection.containsReadOnlyOrdinary && sameSelectionIds(live.selectedElementIds);
+          };
+          if (plan.documentVersion !== expectedVersion || plan.hostDocumentUri !== session.hostDocumentUri ||
+              plan.incarnationId !== incarnationId || !Number.isSafeInteger(plan.selectionGeneration) ||
+              plan.selectionGeneration !== selected.generation ||
+              plan.compiledDocumentRevision !== observation.compiledDocumentRevision ||
+              plan.evaluationRequestRevision !== observation.evaluationRequestRevision ||
+              !Array.isArray(plan.selectedElementIds) || !sameSelectionIds(plan.selectedElementIds) ||
+              plan.graphAuthority?.rootDocumentId !== expectedGraph?.rootDocumentId ||
+              plan.graphAuthority?.graphRevision !== expectedGraph?.graphRevision ||
+              typeof plan.sourceText !== "string" || !plan.sourceText.startsWith("nui 1\n") ||
+              !isCurrent()) { notice("canvas.snapshotSaveStale"); return; }
+          // A fresh webview round-trip, not just the most recently delivered
+          // observation, revalidates the actual selection after the dialog.
+          const validateWebview = async (): Promise<boolean> => {
+            if(!isCurrent())return false;
+            const id=++nextSnapshotSaveValidation;
+            return new Promise<boolean>(resolve=>{
+              const timer=setTimeout(()=>finish(false),5000);
+              const finish=(current:boolean)=>{
+                clearTimeout(timer);
+                if(pending.validation?.id===id)pending.validation=undefined;
+                resolve(current&&isCurrent());
+              };
+              pending.validation={id,resolve:finish};
+              void session.panel.webview.postMessage({type:"canvasSnapshotSaveValidate",requestId,validationId:id} satisfies ExtensionToVscodeMessage)
+                .then(delivered=>{if(!delivered)finish(false);},()=>finish(false));
+            });
+          };
+          let dependencyChecks=0;
+          const result = await saveStandaloneSnapshot({
+            sourcePath: document.uri.fsPath, sourceText: plan.sourceText, isCurrent,
+            revalidateDependencies: async () => {
+              dependencyChecks++;
+              if(dependencyChecks>1&&!await validateWebview())return false;
+              // Check the actual saved files *after* the asynchronous webview
+              // receipt: a saved dependency may change during that round-trip
+              // without a graph-publication or document-version change.
+              const host = activeVscodeMultiDocumentHost();
+              return expectedGraph ? Boolean(await host?.isCanvasGraphCommitAuthorityCurrent(document,expectedGraph))
+                : !await host?.isCanvasEvaluationOnlyFor?.(document);
+            },
+            openPaths: () => vscode.workspace.textDocuments.filter(doc=>doc.uri.scheme==="file"&&!doc.isClosed).map(doc=>doc.uri.fsPath),
+            chooseDestination: async suggestedPath => vscode.window.showSaveDialog({
+              defaultUri: vscode.Uri.file(suggestedPath), filters: { "NUI": ["nui"] },
+              saveLabel: canvasPresentationTextFor("canvas.snapshotSaveLabel", extensionDisplayLanguage())
+            }),
+            openSource: async path => {
+              const saved = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+              await vscode.window.showTextDocument(saved, {preview:false});
+            }
+          });
+          if (result.status === "stale") notice("canvas.snapshotSaveStale");
+          else if (result.status === "destination-unavailable") notice("canvas.snapshotDestinationUnavailable");
+          else if (result.status === "write-failed") notice("canvas.snapshotSaveFailed");
+          else if (result.status === "saved-source-open-failed") notice("canvas.snapshotSourceOpenFailed");
+        }
+      };
+      pendingSnapshotSaves.set(session,pending);
+      pending.planTimeout=setTimeout(()=>{
+        if(pendingSnapshotSaves.get(session)!==pending||pending.saving)return;
+        pendingSnapshotSaves.delete(session);
+        if(sessions.get(session.documentUri,"canvas")===session)
+          void session.panel.webview.postMessage({type:"canvasSnapshotSaveFinished",requestId} satisfies ExtensionToVscodeMessage);
+      },5000);
       void session.panel.webview.postMessage({
-        type: "canvasCommand",
-        commandId,
+        type: "canvasCommand", commandId,
         hostDocumentUri: session.hostDocumentUri,
-        sourcePosition,
+        snapshotSaveRequestId: requestId,
         snapshotSelection: {
-          incarnationId,
-          generation: selected.generation,
+          incarnationId, generation: selected.generation,
           compiledDocumentRevision: observation.compiledDocumentRevision,
-          evaluationRequestRevision: observation.evaluationRequestRevision,
-          ...(overlapMenuToken === undefined ? {} : { overlapMenuToken })
+          evaluationRequestRevision: observation.evaluationRequestRevision
         }
       } satisfies ExtensionToVscodeMessage);
       return;
@@ -7338,11 +7432,6 @@ export const activate = (
   const duplicateAsSnapshotFromCanvasMenu = (context?: unknown): void => {
     const session=canvasSnapshotMenuSessionFor(context);
     if(!session)return;
-    // Existing handoff requires an active Canvas and owns its exact tab checks.
-    // Never refocus Source from an inactive context or fall back to another Canvas.
-    const position = sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document);
-    if (!position && (!session.panel.active || canvasSessionForCommand() !== session)) return;
-    if (position && vscode.workspace.fs.isWritableFileSystem?.(session.document.uri.scheme) === false) return;
     executeCanvasCommandForSession(session, "duplicateAsSnapshot");
   };
 
