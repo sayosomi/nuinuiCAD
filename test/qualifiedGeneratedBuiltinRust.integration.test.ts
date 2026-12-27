@@ -58,3 +58,27 @@ describe("#3260 qualified generated measurement uses the definition's index and 
     }
   });
 });
+
+it.each(["1","I","Guide#length-9","distance(P,Q)-9","Indices[0]"])("#3260 forwarded root occurrence index %s is available during Module initializer lowering",async index=>{
+  const source=["nui 1","point P=coordinate(x:0,y:0)","point Q=coordinate(x:10,y:0)",
+    "line Guide=segment(start:P,end:Q)","const I:number=1","const Indices:number[]=[1]",
+    "for i in range(min:0,max:1,step:1){","line L=segment(start:(0,0),end:(10,i*10))","}",
+    "module Measure(source:line){","line Axis=segment(start:(0,0),end:(10,0))",
+    "const Angle:number=lineAngle(source#start,Axis#start)","export { Angle }","}",
+    `instance M=Measure(source:L[${index}])`,"point Read=coordinate(x:M.Angle,y:0)"].join("\n");
+  const root={kind:"root-current" as const,sourceRevision:9,normalizedSource:source,documentId:documentIdFromHost("file:///3260/forward-root.nui")};
+  const graph=await buildMultiDocumentImportGraph({root,stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],
+    loader:{loadSavedDependency:async()=>({status:"missing"})}});
+  const artifact=graph.nodes.get(root.documentId)!.artifact;
+  const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(compiled.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+  if(!isLastGoodDslDocument(compiled))throw Error("No last-good document");
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined});
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{for(const result of [evaluateElementsReferencePayload(compiled.document.elements,options),await rust.evaluate(compiled.document.elements,options)]){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.find(g=>g.kind==="point"&&g.name==="Read")).toMatchObject({x:45,y:0});
+  }}finally{rust.dispose();}
+});
