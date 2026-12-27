@@ -3,6 +3,7 @@ import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsN
 import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
+import { relativePathStationCandidateMatches, prepareRelativePathStationCandidate } from "./relativePathStationCandidate";
 import { lockedBezierStartLengthCandidateMatches, prepareLockedBezierStartLengthCandidate } from "./lockedBezierStartLengthCandidate";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel } from "../../src/vscode/lockedBezierStartLengthProtocol";
 import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
@@ -4430,6 +4431,8 @@ export const activate = (
         !Number.isSafeInteger(message.gestureId) || message.gestureId <= 0 || !Number.isSafeInteger(message.requestId) || message.requestId <= 0 ||
         (message.phase !== "preview" && message.phase !== "commit") ||
         !Number.isFinite(message.dx) || !Number.isFinite(message.dy) ||
+        (message.relativePathSamples!==undefined&&(!Array.isArray(message.relativePathSamples)||
+          message.relativePathSamples.some(sample=>!sample||!Number.isFinite(sample.dx)||!Number.isFinite(sample.dy)))) ||
         sessions.get(session.documentUri, "canvas") !== session ||
         !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
     const previous = lockedBezierGestures.get(session);
@@ -4479,8 +4482,12 @@ export const activate = (
     try {
       fence = await host.verifySavedPickGraph(document, snapshot);
       if (!current()) { reject(); return; }
-      const candidate = prepareLockedBezierStartLengthCandidate({ compiled, rawSource, graphRevision: frame.graphRevision,
-        formal: formal.copyResult.payload, elementId: message.elementId, dx: message.dx, dy: message.dy });
+      const formalInput=publication.canvasRuntime?.preparedRustEvaluation.input;
+      const candidate = message.relativePathSamples!==undefined
+        ? formalInput&&prepareRelativePathStationCandidate({compiled,rawSource,formalInput,
+          formal:formal.copyResult.payload,elementId:message.elementId,samples:message.relativePathSamples})
+        : prepareLockedBezierStartLengthCandidate({ compiled, rawSource, graphRevision: frame.graphRevision,
+          formal: formal.copyResult.payload, elementId: message.elementId, dx: message.dx, dy: message.dy });
       if (!candidate || !current()) { reject(); return; }
       if (candidate.status === "noop") {
         if (message.phase === "preview") await reply({ status: "candidate", payload: formal.copyResult.payload });
@@ -4489,7 +4496,8 @@ export const activate = (
       }
       const result = await rustProcessOwner.get().request(candidate.input) as EvaluationPayload;
       if (!current() || result.errors.length || (result.geometryValueErrors?.length ?? 0) ||
-          !lockedBezierStartLengthCandidateMatches(candidate, result) || !await host.verifySavedPickGraph(document, snapshot) || !current()) { reject(); return; }
+          !("nextValue" in candidate?relativePathStationCandidateMatches(candidate,result):lockedBezierStartLengthCandidateMatches(candidate,result)) ||
+          !await host.verifySavedPickGraph(document, snapshot) || !current()) { reject(); return; }
       await reply({ status: "candidate", payload: result });
       if (message.phase !== "commit") return;
       if (!current()) { reject(); return; }

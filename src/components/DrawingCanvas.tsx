@@ -4198,7 +4198,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       applyPendingPointerTransition(movePendingCanvasPointer(
         pending,
         event.pointerId,
-        { clientX: event.clientX, clientY: event.clientY }
+        { clientX: event.clientX, clientY: event.clientY },
+        event.nativeEvent.getCoalescedEvents?.()??[]
       ));
       return;
     }
@@ -4396,7 +4397,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       const released = releasePendingCanvasPointer(
         pendingPointerStateRef.current,
         event.pointerId,
-        { clientX: event.clientX, clientY: event.clientY }
+        { clientX: event.clientX, clientY: event.clientY },
+        event.nativeEvent.getCoalescedEvents?.()??[]
       );
       if (released.state.kind === "waiting") {
         if (released.state.intent.pointerReleased && released.state.intent.pointerId === event.pointerId) {
