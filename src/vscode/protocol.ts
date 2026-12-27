@@ -404,6 +404,8 @@ export type VscodeToExtensionMessage =
       incarnationId: string; selectionGeneration: number; selectedElementIds: readonly string[];
       compiledDocumentRevision: number; evaluationRequestRevision: number;
       graphAuthority?: VscodeCanvasGraphCommitAuthority; sourceText: string }
+  | { type: "canvasNativeEditFence"; incarnationId:string; busy:boolean }
+  | { type: "canvasNativeEditBusy"; incarnationId:string }
   | { type: "canvasSnapshotSaveRejected"; requestId: number; incarnationId: string; explanation?: string }
   | { type: "canvasSnapshotSaveValidated"; requestId: number; validationId: number; current: boolean }
   | VscodeWebviewReady
@@ -519,13 +521,6 @@ export type VscodeToExtensionMessage =
       }[];
       skippedTargetCount: number;
     }
-  | {
-      type: "canvasHistoryRequest";
-      requestId: number;
-      incarnationId: string;
-      direction: "undo" | "redo";
-      expectedDocumentVersion: number;
-    }
   | { type: "benchmarkResult"; result: unknown }
   | { type: "nativeReleaseBenchmarkResult"; runId: string; result: unknown }
   | { type: "benchmarkError"; error: string }
@@ -607,6 +602,7 @@ export type ExtensionToVscodeMessage =
   | { type: "canvasCoordinatePointCreationAbort"; modeRunId: number }
   | { type: "replaceTextDocument"; sourceText: string; documentVersion: number; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number; namespaceTransition?: true }
+  | { type: "canvasImageResources"; sourceText: string; documentVersion: number; hostDocumentUri: string; imageResources: VscodeCanvasImageResources }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
   | GeometryReferenceRetargetCanvasStart
@@ -628,14 +624,6 @@ export type ExtensionToVscodeMessage =
       reason: "overlap" | "private-module" | "missing-dependency" | "no-copy-selection" | "multi-copy-selection" | "no-definition-selection" | "multi-definition-selection"; operation: "copy" | "source-definition"; gate: number; phase?: "final";
       definitionFrame?: { graphRevision: number; sourceRevision: number; compiledDocumentRevision: number;
         evaluationRevision: number; evaluationRequestRevision: number } }
-  | {
-      type: "canvasHistoryResult";
-      requestId: number;
-      incarnationId: string;
-      direction: "undo" | "redo";
-      status: "handed-off" | "refused" | "failed";
-      expectedDocumentVersion: number;
-    }
   | { type: "canvasThemeChanged"; generation: number }
   | { type: "canvasRibbonPositions"; positions: VscodeCanvasRibbonPositions }
   | { type: "canvasGridConfiguration"; settings: CanvasGridSettings }

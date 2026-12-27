@@ -109,6 +109,9 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
         const edits = replacements.map(([range,text]) => ({
           from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text
         })).sort((a,b) => b.from-a.from);
+        return commitEdits(edits);
+      });
+      const commitEdits=(edits: {from:number;to:number;text:string}[])=>{
         const before = doc.getText();
         let next = before;
         let limit = before.length;
@@ -122,6 +125,15 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
         redoStack.length=0;
         apply(next);
         return true;
+      };
+      mocks.applyEdit.mockImplementation(async edit=>{
+        const replacements=edit.replacements;
+        expect(replacements.length).toBeGreaterThan(0);
+        const edits=replacements.map(({uri,range,replacement}: {uri:typeof doc.uri;range:vscode.Range;replacement:string})=>{
+          expect(uri).toBe(doc.uri);
+          return {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text:replacement};
+        }).sort((a,b)=>b.from-a.from);
+        return commitEdits(edits);
       });
       // Completed operands still take the ordinary editor command route.
       mocks.executeCommand.mockImplementation(async (name, args) => {
