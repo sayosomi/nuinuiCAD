@@ -361,7 +361,7 @@ class Parser {
         };
         continue;
       }
-      if (postfix?.kind === "leftBracket" && expression.kind === "geometryProperty" && expression.occurrenceIndex) {
+      if (postfix?.kind === "leftBracket" && expression.kind === "geometryProperty") {
         expression = this.parseRecordFieldCollectionIndex(expression);
         continue;
       }
@@ -371,18 +371,23 @@ class Parser {
 
   private parseRecordFieldCollectionIndex(receiver: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>): ScalarExpressionAst {
     const opening = this.consume();
-    if (this.peek()?.kind === "rightBracket") return fail("empty-index", tokenSpan(opening), "collection index の式が必要です。");
-    const index = this.parseTier(0);
-    const closing = this.peek();
-    if (!closing || closing.kind !== "rightBracket") return fail("unterminated-index", tokenSpan(opening), "閉じ括弧 ']' がありません。");
-    this.consume();
-    return {
-      kind: "recordFieldCollectionIndex",
-      span: { start: receiver.span.start, end: closing.span.end },
-      receiver,
-      index,
-      indexRange: { start: tokenSpan(opening).start, end: tokenSpan(closing).end }
-    };
+    this.enterNesting(tokenSpan(opening));
+    try {
+      if (this.peek()?.kind === "rightBracket") return fail("empty-index", tokenSpan(opening), "collection index の式が必要です。");
+      const index = this.parseTier(0);
+      const closing = this.peek();
+      if (!closing || closing.kind !== "rightBracket") return fail("unterminated-index", tokenSpan(opening), "閉じ括弧 ']' がありません。");
+      this.consume();
+      return {
+        kind: "recordFieldCollectionIndex",
+        span: { start: receiver.span.start, end: closing.span.end },
+        receiver,
+        index,
+        indexRange: { start: tokenSpan(opening).start, end: tokenSpan(closing).end }
+      };
+    } finally {
+      this.depth -= 1;
+    }
   }
 
   private parsePrimary(): ScalarExpressionAst {
