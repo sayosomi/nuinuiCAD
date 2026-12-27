@@ -341,6 +341,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     webviewUserAgent: "unknown"
   });
   const [imageResources, setImageResources] = useState<VscodeCanvasImageResources>({});
+  // Keep at most the current publication and one future revision. A delayed
+  // duplicate Source delivery must not overwrite already-resolved resources.
+  const imageResourcePublicationsRef = useRef(new Map<number, Extract<ExtensionToVscodeMessage, { type: "canvasImageResources" }>>());
+  const imageResourcesForSourceMessage = useCallback((message: Extract<ExtensionToVscodeMessage, { type: "replaceTextDocument" | "commitText" }>, hostDocumentUri?: string) => {
+    const publications = imageResourcePublicationsRef.current;
+    for (const [version, resource] of publications) {
+      if (version < message.documentVersion || resource.hostDocumentUri !== hostDocumentUri ||
+          (version === message.documentVersion && normalizedSourceFor(resource.sourceText) !== normalizedSourceFor(message.sourceText))) {
+        publications.delete(version);
+      }
+    }
+    return publications.get(message.documentVersion)?.imageResources ?? message.imageResources ?? {};
+  }, []);
   const [canvasUpdateProgress, setCanvasUpdateProgress] = useState<{ documentVersion: number; generation: number } | null>(null);
   const [canvasTheme, setCanvasTheme] = useState(LEGACY_CANVAS_THEME);
   const [canvasGridSettings, setCanvasGridSettings] = useState<CanvasGridSettings>(DEFAULT_CANVAS_GRID_SETTINGS);
@@ -3802,6 +3815,27 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         drawingCanvasRef.current?.finalizeCanvasInteraction();
         pendingCanvasFocusRequestRef.current = message.requestId;
         tryCompleteCanvasFocus(message.requestId);
+      } else if (message.type === "canvasImageResources") {
+        // A resource publication may precede the matching Source message. It
+        // cannot advance document authority, reset selection or acknowledge an edit.
+        const authoritative = lastAuthoritativeHostSourceSnapshotRef.current;
+        const version = latestHostDocumentVersionRef.current;
+        if (isStaleHostDocumentVersion(version, message.documentVersion) ||
+            (authoritative?.hostDocumentUri && authoritative.hostDocumentUri !== message.hostDocumentUri)) return;
+        const currentSource = normalizedSourceFor(message.sourceText);
+        if (authoritative?.documentVersion === message.documentVersion &&
+            authoritative.normalizedSource !== currentSource) return;
+        const publications = imageResourcePublicationsRef.current;
+        if (message.documentVersion !== version) {
+          const future = [...publications.keys()].find(candidate => candidate !== version);
+          if (future !== undefined && future > message.documentVersion) return;
+          if (future !== undefined && future !== message.documentVersion) publications.delete(future);
+        }
+        publications.set(message.documentVersion, message);
+        if (authoritative?.documentVersion === message.documentVersion &&
+            authoritative.hostDocumentUri === message.hostDocumentUri && authoritative.normalizedSource === currentSource &&
+            normalizedSourceFor(useCadDocumentStore.getState().sourceText) === currentSource) setImageResources(message.imageResources);
+        return;
       } else if (message.type === "replaceTextDocument") {
         if (isStaleHostDocumentVersion(latestHostDocumentVersionRef.current, message.documentVersion)) return;
         const hostDocumentUri = message.hostDocumentUri ?? lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
@@ -3812,7 +3846,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             currentFailure.documentUri === hostDocumentUri) {
           latestHostDocumentVersionRef.current = message.documentVersion;
           setLatestHostDocumentVersion(message.documentVersion);
-          setImageResources(message.imageResources ?? {});
+          setImageResources(imageResourcesForSourceMessage(message, hostDocumentUri));
           multiDocumentGraphPublicationRef.current = null;
           multiDocumentRuntimePresentationRef.current = null;
           setMultiDocumentGraphPublication(null);
@@ -3827,7 +3861,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           sourceRevision: null,
           graphRevision: null
         });
-        setImageResources(message.imageResources ?? {});
+        setImageResources(imageResourcesForSourceMessage(message, hostDocumentUri));
         if (hostDocumentUri) nativeReleaseCaptureRef.current?.observeSource(
           { rootUri: hostDocumentUri, documentVersion: message.documentVersion }, message.sourceText
         );
@@ -3926,7 +3960,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             currentFailure.documentUri === hostDocumentUri) {
           latestHostDocumentVersionRef.current = message.documentVersion;
           setLatestHostDocumentVersion(message.documentVersion);
-          setImageResources(message.imageResources ?? {});
+          setImageResources(imageResourcesForSourceMessage(message, hostDocumentUri));
           multiDocumentGraphPublicationRef.current = null;
           multiDocumentRuntimePresentationRef.current = null;
           setMultiDocumentGraphPublication(null);
@@ -3936,7 +3970,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           surfaceCompilerFailureRef.current = null;
           setSurfaceCompilerFailure(null);
         }
-        setImageResources(message.imageResources ?? {});
+        setImageResources(imageResourcesForSourceMessage(message, hostDocumentUri));
         if (hostDocumentUri) nativeReleaseCaptureRef.current?.observeSource(
           { rootUri: hostDocumentUri, documentVersion: message.documentVersion }, message.sourceText
         );
@@ -3986,9 +4020,24 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         latestCanvasNavigationRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
         deferredInlineModuleSelectionRequestRef.current = null;
-        multiDocumentGraphPublicationRef.current = null;
+        // The Host's graph publication and Source commit are independent
+        // messages. Keep an already-delivered exact graph (or a newer graph
+        // waiting for its own Source); the normal currentHostGraph proof still
+        // requires the matching URI, version and Source before admission.
+        const deliveredGraph = multiDocumentGraphPublicationRef.current;
+        const preserveDeliveredGraph = deliveredGraph !== null && deliveredGraph.hostDocumentUri === hostDocumentUri &&
+          deliveredGraph.documentVersion !== null && (
+            deliveredGraph.documentVersion > message.documentVersion ||
+            (deliveredGraph.documentVersion === message.documentVersion &&
+              (deliveredGraph.status !== "current" ||
+                (deliveredGraph.graph.rootDocumentId === hostDocumentUri &&
+                  deliveredGraph.graph.rootSource.normalizedSource === incomingSource)))
+          );
+        if (!preserveDeliveredGraph) {
+          multiDocumentGraphPublicationRef.current = null;
+          setMultiDocumentGraphPublication(null);
+        }
         multiDocumentRuntimePresentationRef.current = null;
-        setMultiDocumentGraphPublication(null);
         if (message.reason === "undo" || message.reason === "redo") {
           const adjacentSelection = attributableHistory && adjacentCheckpoint
             ? {
@@ -4133,7 +4182,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, finishCoordinatePointCreation, recordCanvasOpenWebviewPhase, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, imageResourcesForSourceMessage, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, finishCoordinatePointCreation, recordCanvasOpenWebviewPhase, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish
