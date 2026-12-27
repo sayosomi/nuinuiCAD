@@ -186,6 +186,13 @@ export const directModuleExportConstLogicalAt=(source:string,position:number,com
   return sub?{map,sub,offset:physicalToLogicalOffset(map,sub,position)}:null;
 };
 
+// A physical gap has no mapped token to replace. Only a truly empty
+// comma-delimited slot can authorize a zero-width insertion there.
+const emptySelectorSlotAt = (code: string, cursor: number): boolean => {
+  const range = selectorRangeAt(code, cursor);
+  return range !== null && range.from === range.to;
+};
+
 /** Tolerant modifier-only authoring classifier. It never validates grammar. */
 export const dslModifierCompletionContextAt = (
   source: string,
@@ -228,7 +235,7 @@ export const dslModifierCompletionContextAt = (
           const previous = sub.segments.filter(segment => segment.to < position).at(-1);
           const boundary = previous ? physicalToLogicalOffset(map, sub, previous.to) : null;
           if (previous && boundary !== null && !maskedSource.slice(previous.to, position).trim() &&
-              selectorRangeAt(sub.logicalText, boundary)) {
+              emptySelectorSlotAt(sub.logicalText, boundary)) {
             return { kind: "modifierReference", from: position, to: position };
           }
         }
@@ -252,7 +259,7 @@ export const dslModifierCompletionContextAt = (
       : null;
     const inEnvelope = previous && previousOffset !== null && logical &&
       !maskedSource.slice(previous.to, position).trim() &&
-      selectorRangeAt(logical.logicalText, previousOffset);
+      emptySelectorSlotAt(logical.logicalText, previousOffset);
     // The normal map can stop at a blank before a split selector's call
     // tail. The preceding envelope and a whitespace-only gap prove the
     // current header. The existing selector parser then proves the slot:
@@ -267,7 +274,7 @@ export const dslModifierCompletionContextAt = (
     const owner = preceding ? selectorOwnerAt(preceding.logicalText,preceding.logicalText.length) : null;
     const open=owner?.open??null;
     const stillInSelector = preceding && last && open !== null && !maskedSource.slice(last.to, position).trim() &&
-      selectorRangeAt(preceding.logicalText, preceding.logicalText.length);
+      emptySelectorSlotAt(preceding.logicalText, preceding.logicalText.length);
     const atUnfinishedEnd = stillInSelector && !maskedSource.slice(position).trim();
     const close = stillInSelector && !atUnfinishedEnd ? maskedSource.indexOf("]", position) : -1;
     let provenSplitGap = false;
