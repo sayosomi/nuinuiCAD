@@ -8,6 +8,7 @@ import { projectDslRevealRuntimeStatementOwner, isGeneratedRevealDeclaration } f
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import {moduleParameterScalarBindingIdFor,moduleScalarBindingIdFor,moduleScalarDeclarationVersionIdFor,moduleIterationIdFor} from "../scalars/moduleScalarRuntime";
 import {propertyBindingOccurrenceKey} from "../scalars/propertyBindingCompiler";
+import type {BindingControlMetadata} from "../scalars/bindingVersions";
 import type {CompiledNumericBinding} from "../scalars/numericBindingCompiler";
 import {bindingIdForStableStatementId} from "../scalars/bindingCatalog";
 import {sameAuthoredScalarTree} from "../scalars/authoredScalarTree";
@@ -26,7 +27,11 @@ export type GeneratedOccurrenceInputProof = {
     parameterKey: string;
     targetMemberIndex: number;
     expectedParameterTargets?:readonly GeometryInputTarget[];
-    scalarVersion?:{bindingId:string;sourceOrder:number};
+    scalarVersion?:{
+      bindingId:string;sourceOrder:number;
+      localControl?:BindingControlMetadata;
+      loopOwners?:readonly {ownerStatementId:string;templateForGroupId:string;scopeId:string;iterationBindingId:string}[];
+    };
     expectedScalarInitializer?:TypedScalarExpression;
     numericParameter?:string;
     expectedNumericBinding?:CompiledNumericBinding;
@@ -210,9 +215,9 @@ const proveGeneratedIndexTree=(compiled:CompiledDslDocument,index:ModuleScalarEx
   });
 };
 
-/** First scalar checkpoint: concrete linear declarations, including each
- * materialized Module instance. A scalar carrier inside a runtime loop needs
- * a separate execution-context proof and is deliberately not admitted here. */
+/** A typed const declaration, including each materialized Module instance.
+ * For controlled declarations retain the compiler's exact owner chain; the
+ * native scheduler supplies actual execution contexts, never lexical guesses. */
 export const proveGeneratedScalarVersionSite=(source:SourceSnapshot,compiled:CompiledDslDocument,selection:DslCanvasRevealSourceTarget):GeneratedOccurrenceInputProof|null=>{
   const selected=scalarOccurrenceSelection(selection);
   if(!selected||selection.kind!=="semantic"||!compiled.statementMap)return null;
@@ -244,13 +249,15 @@ export const proveGeneratedScalarVersionSite=(source:SourceSnapshot,compiled:Com
     const canonical=compiled.bindingVersions?.versions.filter(row=>row.id===versionId);
     if(canonical?.length!==1||canonical[0]!==version&&JSON.stringify(canonical[0])!==JSON.stringify(version)||
        version?.kind!=="declare"||version.id!==versionId||version.bindingId!==bindingId||
-       version.control.kind!=="linear"||version.control.ownerChain.length||version.initialState.kind==="poisoned"||!version.initializer)return null;
+       version.initialState.kind==="poisoned"||!version.initializer)return null;
+    if(version.control.ownerChain.length>256||version.control.ownerChain.some(owner=>owner.kind!=="forGroup"&&owner.kind!=="conditionalBranch"))return null;
     const found=scalarOccurrenceNodes(version.initializer,template,selected);
     if(found.length!==1)return null;
     const node=found[0]!;
     if(!target.index||!proveGeneratedIndexTree(compiled,target.index,node.index,path,definition))return null;
     addresses.push({consumerTemplateId:versionId,parameterKey:JSON.stringify(node.path),targetMemberIndex:0,targetTemplateId:template,
-      scalarVersion:{bindingId,sourceOrder:version.sourceOrder},expectedScalarInitializer:version.initializer,
+      scalarVersion:{bindingId,sourceOrder:version.sourceOrder,...(version.control.ownerChain.length?{localControl:version.control}:{})},
+      expectedScalarInitializer:version.initializer,
       expectedTarget:{kind:"forGroupOccurrence",templateElementId:template,geometryType:target.category==="point"?"point":"line",
         targetSourceOrder:node.sourceOrder,index:node.index}});
   }

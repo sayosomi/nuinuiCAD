@@ -10410,6 +10410,10 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     " line UseInside=from(source:L[I])",
     " const BodyLength:number=L[I]#length",
     " point NumericBody=coordinate(x:L[I]#length,y:N+800)",
+    " for k in range(min:0,max:1,step:1){",
+    "  const LocalLength:number=L[k]#length",
+    "  point LocalRead=coordinate(x:LocalLength,y:N+900+k)",
+    " }",
     " export { Dynamic:L[I], Fixed:L[1+1] }",
     "}"
   ];
@@ -10443,6 +10447,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "for k in range(min:0,max:1,step:1) {",
     " line UseGenerated=segment(start:P[k],end:(92,92))",
     " point NumericGenerated=coordinate(x:L[k]#length,y:800+k)",
+    " const RootLocalLength:number=L[k]#length",
+    " point RootLocalRead=coordinate(x:RootLocalLength,y:900+k)",
     "}",
     ...(scenario==="nested-root"?[]:[
       `instance A=${scenario==="saved-module"?"lib::":""}Selected(N:100,I:1)`,
@@ -10613,6 +10619,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect((await probe("y:distance(P[0],P[3])",17,[pointRows[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
     expect((await probe("x:L[k]#length",4,expectedRoot.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
     if(localModule)expect((await probe("x:L[I]#length",4,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("RootLocalLength:number=L[k]#length",24,expectedRoot.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
+    if(localModule)expect((await probe("const LocalLength:number=L[k]#length",27,[100,101,200,201].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
     const pointOwner=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===11&&g.start.y===30&&g.end.x===90&&g.end.y===90)![0];
     await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
     const ownerFallback=await probe("start:P[1]",6,[pointOwner]);

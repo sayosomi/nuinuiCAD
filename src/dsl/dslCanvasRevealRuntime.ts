@@ -188,7 +188,29 @@ export const resolveGeneratedOccurrenceReveal = ({
     const list=contexts.get(row.templateElementId)??[];
     list.push(row);contexts.set(row.templateElementId,list);
   }
+  const localAddressIndexes=new Set<number>();
+  const exactLocalKey=(addressIndex:number,versionId:string,path:readonly {templateForGroupId:string;iterationIndex:number}[])=>
+    JSON.stringify([addressIndex,JSON.stringify([versionId,path.map(step=>step.iterationIndex)])]);
   for(const [addressIndex,address] of receipt.proof.addresses.entries()){
+    const owners=prepared.inspectionSelector.selector.addresses[addressIndex]?.scalarVersion?.loopOwners;
+    if(owners?.length){
+      localAddressIndexes.add(addressIndex);
+      // Actual native frame census, including scalar-only iterations. The
+      // exact current wire proves each lexical loop owner; require every
+      // independently available Canvas occurrence prefix too.
+      const matches=(path:readonly {templateForGroupId:string;iterationIndex:number}[])=>path.length>=owners.length&&
+        owners.every((owner,i)=>owner.templateForGroupId===path[i]?.templateForGroupId);
+      for(const item of native.executionContexts?.filter(row=>row.addressIndex===addressIndex)??[]){
+        const path=item.consumerOccurrencePath;
+        const key=exactLocalKey(addressIndex,address.consumerTemplateId,path);
+        if(path.length!==owners.length||!matches(path)||key!==JSON.stringify([addressIndex,item.runtimeConsumerId])||
+          expected.has(key))return reject();
+        expected.set(key,path);
+      }
+      for(const row of rows)if(matches(row.occurrencePath)&&!expected.has(exactLocalKey(addressIndex,address.consumerTemplateId,row.occurrencePath.slice(0,owners.length))))return reject();
+      if(expected.size>20_000)return reject();
+      continue;
+    }
     const consumers=address.scalarVersion?undefined:contexts.get(address.consumerTemplateId);
     if(consumers?.length){
       for(const row of consumers)expected.set(JSON.stringify([addressIndex,row.generatedElementId]),row.occurrencePath);
@@ -205,7 +227,7 @@ export const resolveGeneratedOccurrenceReveal = ({
     expected.delete(key);
     if(item.status==="unavailable"){omitted++;continue;}
     const target=byId.get(item.generatedElementId);
-    const consumerReady=address.scalarVersion
+    const consumerReady=localAddressIndexes.has(item.addressIndex)?true:address.scalarVersion
       ? evaluation.computedScalarBindingVersions?.get(item.runtimeConsumerId)?.status==="executed"
       : evaluation.computedGeometry.has(item.runtimeConsumerId);
     if(!consumerReady||!target||target.templateElementId!==address.targetTemplateId||

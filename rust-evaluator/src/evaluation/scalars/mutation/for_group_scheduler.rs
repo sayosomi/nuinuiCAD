@@ -1251,6 +1251,9 @@ impl ScalarMutationResolver<'_> {
                     context.iteration_index,
                 );
                 active_iteration = Some(context.iteration_index);
+                if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+                    request.register_local_frame(&environment.selected_frame_contexts());
+                }
                 self.active_frame_geometry_ids = ancestor_geometry_ids.clone();
                 if let Some((group, owned)) = generated_owner {
                     self.active_frame_geometry_ids
@@ -1627,6 +1630,12 @@ impl ScalarMutationResolver<'_> {
         }
         let _consumer = state.actual_reads.local(&version.binding_id);
         let mut local_probe = None;
+        let mut generated_local = state
+            .generated_occurrence_input_inspection
+            .as_ref()
+            .and_then(|request| {
+                request.local_scope(version, &environment.selected_frame_contexts())
+            });
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
             | (_, ValidatedBindingVersionKind::Declare { initializer: None }) => {
@@ -1662,6 +1671,11 @@ impl ScalarMutationResolver<'_> {
         let statement_id = version.statement_id.clone();
         let binding_id = version.binding_id.clone();
         environment.declare_local(&binding_id, evaluation.clone())?;
+        if !matches!(evaluation, ScalarEvaluation::Error { .. }) {
+            if let Some(scope) = generated_local.as_mut() {
+                scope.commit();
+            }
+        }
         if let (Some(request), Some(probe)) = (state.local_loop_inspection.as_mut(), local_probe) {
             request.set_ordered_probe(probe);
         }

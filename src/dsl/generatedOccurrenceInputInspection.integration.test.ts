@@ -432,3 +432,49 @@ it("nested index keeps exact per-Module instances despite same-named root bindin
     }
   }finally{native.dispose();}
 });
+
+it.each(["root","module","nested","conditional","unused"] as const)("local generated scalar uses actual scheduler context roster: %s",async mode=>{
+  const body=["for i in range(min:0,max:2,step:1){","line L=segment(start:(i*10,0),end:(i*10,10+i*5))","}",
+    ...(mode==="nested"?["for k in range(min:0,max:1,step:1){"]:[]),
+    "for j in range(min:0,max:2,step:1){",...(mode==="conditional"?["if(j>0){"]:[]),"const Len:number=L[j]#length",
+    ...(mode==="unused"?[]:["point P=coordinate(x:Len,y:900+j)"]),...(mode==="conditional"?["}"]:[]),"}",...(mode==="nested"?["}"]:[])];
+  const source=["nui 1",...(mode==="module"?["module M(I:number){",...body,"}","instance A=M(I:0)","instance B=M(I:2)"]:body)].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`local-proof:${i}`])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical local declaration");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("L[j]#length")+2});
+  const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
+  expect(proof?.addresses).toHaveLength(mode==="module"?2:1);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=proof&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected)throw Error("Missing local scalar inspection wire");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);expect(actual.errors).toEqual([]);
+    const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+    expect(result?.status).toBe(mode==="conditional"?"partial":"complete");
+    const expected=mode==="nested"||mode==="module"?[0,1,2,0,1,2]:mode==="conditional"?[null,1,2]:[0,1,2];
+    expect(result?.rows.map(r=>r.status==="resolved"?r.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual(expected);
+    const paths=mode==="nested"?[[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]]:mode==="module"?[[0],[1],[2],[0],[1],[2]]:[[0],[1],[2]];
+    expect(result?.rows.map(r=>r.consumerOccurrencePath.map(step=>step.iterationIndex))).toEqual(paths);
+    expect(result?.executionContexts?.map(r=>r.consumerOccurrencePath.map(step=>step.iterationIndex))).toEqual(paths);
+    if(!result||!proof)throw Error("Missing local scheduler receipt");
+    const evaluation=evaluationPayloadToResult(ordinary);
+    const index=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame:{}});
+    const eligibility=new Map([...index].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    const resolve=(candidate:typeof result)=>resolveGeneratedOccurrenceReveal({receipt:{proof,native:candidate},input:prepared.input,evaluation,index,eligibility}).result;
+    expect(resolve(result)).toMatchObject({status:"resolved"});
+    // Even a scalar-only loop has an authoritative execution-context roster.
+    expect(resolve({...result,rows:result.rows.slice(1)})).toMatchObject({status:"failed"});
+    const first=result.rows[0]!;
+    expect(resolve({...result,rows:[{...first,runtimeConsumerId:"foreign-frame"},...result.rows.slice(1)]})).toMatchObject({status:"failed"});
+    const wire=selected.inspectionSelector;
+    if(wire?.mode!=="generatedOccurrenceInputs")throw Error("Wrong selector");
+    const forged={...selected,inspectionSelector:{...wire,selector:{addresses:wire.selector.addresses.map(a=>({...a,scalarVersion:{...a.scalarVersion!,loopOwners:a.scalarVersion!.loopOwners!.map(owner=>({...owner,iterationBindingId:"foreign"}))}}))}}};
+    expect((await native.evaluateInput(forged)).generatedOccurrenceInputInspectionResult).toBeUndefined();
+    const wrongControl={...proof!,addresses:proof!.addresses.map(a=>({...a,scalarVersion:{...a.scalarVersion!,localControl:{...a.scalarVersion!.localControl!,ownerChain:[]}}}))};
+    expect(prepareGeneratedOccurrenceInputInspection(wrongControl,prepared.input)).toBeNull();
+  }finally{native.dispose();}
+});

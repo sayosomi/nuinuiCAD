@@ -15,7 +15,9 @@ use super::scalars::{
     TypedBuiltinArgument, TypedScalarExpression as Node, ValidatedBindingVersion,
     ValidatedBindingVersionKind, ValidatedBindingVersions,
 };
-use super::types::{element_id, EvaluationState, GeometryInputTarget};
+use super::types::{
+    element_id, EvaluationState, ForGroupGeneratedOccurrenceStep, GeometryInputTarget,
+};
 
 const MAX_BYTES: usize = 1_048_576;
 const MAX_WORK: usize = 20_000;
@@ -38,6 +40,18 @@ struct Address {
 struct ScalarVersionAddress {
     binding_id: String,
     source_order: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_control: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loop_owners: Option<Vec<LocalScalarLoopOwner>>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalScalarLoopOwner {
+    owner_statement_id: String,
+    template_for_group_id: String,
+    scope_id: String,
+    iteration_binding_id: String,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -53,14 +67,18 @@ pub(crate) struct GeneratedOccurrenceInputInspection {
     overflow: bool,
     scalar_by_version: HashMap<String, usize>,
     numeric_by_parameter: HashMap<(String, String), usize>,
+    local_by_scope: HashMap<String, Vec<usize>>,
     scalar_capture: Rc<RefCell<ScalarCapture>>,
 }
 #[derive(Default)]
 struct ScalarCapture {
     active: Option<(usize, usize, Option<String>)>,
     selected: HashMap<usize, Option<String>>,
-    numeric_selected: HashMap<(usize, String), Option<String>>,
-    numeric_seen: HashSet<(usize, String)>,
+    scoped_selected: HashMap<(usize, String), Option<String>>,
+    scoped_seen: HashSet<(usize, String)>,
+    local_roster: HashMap<usize, Vec<(String, Vec<ForGroupGeneratedOccurrenceStep>)>>,
+    local_keys: HashSet<(usize, String)>,
+    local_bytes: usize,
     work: usize,
     overflow: bool,
 }
@@ -68,21 +86,21 @@ pub(crate) struct ScalarOccurrenceScope(
     Rc<RefCell<ScalarCapture>>,
     Option<(usize, usize, Option<String>)>,
 );
-pub(crate) struct NumericOccurrenceScope {
+pub(crate) struct ScopedOccurrenceCapture {
     scope: ScalarOccurrenceScope,
     key: Option<(usize, String)>,
     committed: bool,
 }
-impl NumericOccurrenceScope {
+impl ScopedOccurrenceCapture {
     pub(crate) fn commit(&mut self) {
         self.committed = true;
     }
 }
-impl Drop for NumericOccurrenceScope {
+impl Drop for ScopedOccurrenceCapture {
     fn drop(&mut self) {
         if !self.committed {
             if let Some(key) = self.key.as_ref() {
-                self.scope.0.borrow_mut().numeric_selected.remove(key);
+                self.scope.0.borrow_mut().scoped_selected.remove(key);
             }
         }
     }
@@ -115,10 +133,17 @@ fn selected_scalar_index<'a>(
     if version.version_id != address.consumer_template_id
         || version.binding_id != scalar.binding_id
         || version.source_order != scalar.source_order
-        || !version.control.get("ownerChain")?.as_array()?.is_empty()
         || address.target_member_index != 0
     {
         return None;
+    }
+    let chain = version.control.get("ownerChain")?.as_array()?;
+    match scalar.local_control.as_ref() {
+        Some(control)
+            if control == &version.control && !chain.is_empty() && scalar.loop_owners.is_some() => {
+        }
+        None if chain.is_empty() && scalar.loop_owners.is_none() => {}
+        _ => return None,
     }
     let ValidatedBindingVersionKind::Declare {
         initializer: Some(mut_node),
@@ -245,6 +270,7 @@ impl GeneratedOccurrenceInputInspection {
         let mut addresses_by_slot = HashMap::new();
         let mut scalar_by_version = HashMap::new();
         let mut numeric_by_parameter = HashMap::new();
+        let mut local_by_scope: HashMap<String, Vec<usize>> = HashMap::new();
         let mut versions = HashMap::new();
         if selector
             .addresses
@@ -318,6 +344,43 @@ impl GeneratedOccurrenceInputInspection {
             if address.scalar_version.is_some() {
                 let version = versions.get(address.consumer_template_id.as_str())?;
                 selected_scalar_index(version, address)?;
+                if let Some(owners) = address.scalar_version.as_ref()?.loop_owners.as_ref() {
+                    let chain = version.control.get("ownerChain")?.as_array()?;
+                    let loops: Vec<_> = chain
+                        .iter()
+                        .filter(|owner| {
+                            owner.get("kind").and_then(Value::as_str) == Some("forGroup")
+                        })
+                        .collect();
+                    if chain.len() > 256 || loops.len() != owners.len() {
+                        return None;
+                    }
+                    if let Some(last) = owners.last() {
+                        local_by_scope
+                            .entry(last.scope_id.clone())
+                            .or_default()
+                            .push(ordinal);
+                    }
+                    for (authored, owner) in loops.into_iter().zip(owners) {
+                        let actual = binding_versions?
+                            .for_group_owners_by_element_id
+                            .get(&owner.template_for_group_id)?;
+                        if !element_ids.contains(&owner.template_for_group_id)
+                            || authored.get("ownerStatementId")?.as_str()?
+                                != owner.owner_statement_id
+                            || authored.get("scopeId")?.as_str()? != owner.scope_id
+                            || authored
+                                .get("iterationBindingId")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| id != owner.iteration_binding_id)
+                            || actual.owner_statement_id != owner.owner_statement_id
+                            || actual.scope_id != owner.scope_id
+                            || actual.iteration_binding_id != owner.iteration_binding_id
+                        {
+                            return None;
+                        }
+                    }
+                }
                 if scalar_by_version
                     .insert(address.consumer_template_id.clone(), ordinal)
                     .is_some()
@@ -360,6 +423,7 @@ impl GeneratedOccurrenceInputInspection {
             overflow: false,
             scalar_by_version,
             numeric_by_parameter,
+            local_by_scope,
             scalar_capture: Rc::new(RefCell::new(ScalarCapture::default())),
         })
     }
@@ -374,55 +438,155 @@ impl GeneratedOccurrenceInputInspection {
             .scalar_by_version
             .get(&version.version_id)
             .and_then(|ordinal| {
-                selected_scalar_index(version, &self.selector.addresses[*ordinal])
+                let address = &self.selector.addresses[*ordinal];
+                if address
+                    .scalar_version
+                    .as_ref()?
+                    .loop_owners
+                    .as_ref()
+                    .is_some_and(|owners| !owners.is_empty())
+                {
+                    return None;
+                }
+                selected_scalar_index(version, address)
                     .map(|index| (*ordinal, index as *const Node as usize, None))
             });
         let prior = std::mem::replace(&mut self.scalar_capture.borrow_mut().active, selected);
         Some(ScalarOccurrenceScope(self.scalar_capture.clone(), prior))
+    }
+    fn local_path(
+        address: &Address,
+        frames: &[(&str, &str, usize)],
+    ) -> Option<(String, Vec<ForGroupGeneratedOccurrenceStep>)> {
+        let owners = address.scalar_version.as_ref()?.loop_owners.as_ref()?;
+        if owners.is_empty() || owners.len() != frames.len() {
+            return None;
+        }
+        let mut path = Vec::new();
+        for (owner, (scope, binder, ordinal)) in owners.iter().zip(frames) {
+            if owner.scope_id != *scope || owner.iteration_binding_id != *binder {
+                return None;
+            }
+            path.push(ForGroupGeneratedOccurrenceStep {
+                template_for_group_id: owner.template_for_group_id.clone(),
+                iteration_index: *ordinal,
+            });
+        }
+        let ordinals: Vec<_> = frames.iter().map(|(_, _, ordinal)| *ordinal).collect();
+        let id = serde_json::to_string(&(address.consumer_template_id.as_str(), ordinals)).ok()?;
+        Some((id, path))
+    }
+    pub(crate) fn register_local_frame(&self, frames: &[(&str, &str, usize)]) {
+        let Some((scope, _, _)) = frames.last() else {
+            return;
+        };
+        let Some(addresses) = self.local_by_scope.get(*scope) else {
+            return;
+        };
+        let mut capture = self.scalar_capture.borrow_mut();
+        if capture.overflow {
+            return;
+        }
+        for ordinal in addresses {
+            if let Some((id, path)) = Self::local_path(&self.selector.addresses[*ordinal], frames) {
+                capture.work = capture.work.saturating_add(1 + path.len());
+                let Some(bytes) = bounded_json_bytes(
+                    &json!({"addressIndex":ordinal,"runtimeConsumerId":id,"consumerOccurrencePath":path}),
+                    MAX_BYTES.saturating_sub(capture.local_bytes),
+                ) else {
+                    capture.overflow = true;
+                    return;
+                };
+                capture.local_bytes = capture.local_bytes.saturating_add(bytes + 1);
+                if !capture.local_keys.insert((*ordinal, id.clone())) || capture.work > MAX_WORK {
+                    capture.overflow = true;
+                    return;
+                }
+                capture
+                    .local_roster
+                    .entry(*ordinal)
+                    .or_default()
+                    .push((id, path));
+            }
+        }
+    }
+    fn scoped_capture(
+        &self,
+        selected: Option<(usize, &Node, String)>,
+    ) -> Option<ScopedOccurrenceCapture> {
+        let mut capture = self.scalar_capture.borrow_mut();
+        if capture.overflow {
+            return None;
+        }
+        let mut key = None;
+        let active = selected.and_then(|(ordinal, index, consumer)| {
+            let occurrence = (ordinal, consumer.clone());
+            // A duplicate execution cannot masquerade as the single
+            // successfully installed value of this exact consumer.
+            if !capture.scoped_seen.insert(occurrence.clone()) {
+                capture.scoped_selected.remove(&occurrence);
+                return None;
+            }
+            if capture.scoped_seen.len() > MAX_WORK {
+                capture.overflow = true;
+                return None;
+            }
+            key = Some(occurrence);
+            Some((ordinal, index as *const Node as usize, Some(consumer)))
+        });
+        let prior = std::mem::replace(&mut capture.active, active);
+        Some(ScopedOccurrenceCapture {
+            scope: ScalarOccurrenceScope(self.scalar_capture.clone(), prior),
+            key,
+            committed: false,
+        })
+    }
+    pub(crate) fn local_scope(
+        &self,
+        version: &ValidatedBindingVersion,
+        frames: &[(&str, &str, usize)],
+    ) -> Option<ScopedOccurrenceCapture> {
+        if self.local_by_scope.is_empty() {
+            return None;
+        }
+        let selected = self
+            .scalar_by_version
+            .get(&version.version_id)
+            .and_then(|ordinal| {
+                let address = &self.selector.addresses[*ordinal];
+                let (consumer, _) = Self::local_path(address, frames)?;
+                if !self
+                    .scalar_capture
+                    .borrow()
+                    .local_keys
+                    .contains(&(*ordinal, consumer.clone()))
+                {
+                    return None;
+                }
+                Some((*ordinal, selected_scalar_index(version, address)?, consumer))
+            });
+        self.scoped_capture(selected)
     }
     pub(crate) fn numeric_scope(
         &self,
         entry: &ValidatedNumericBinding,
         expression: &Node,
         consumer: &str,
-    ) -> Option<NumericOccurrenceScope> {
+    ) -> Option<ScopedOccurrenceCapture> {
         if self.numeric_by_parameter.is_empty() {
-            return None;
-        }
-        let mut capture = self.scalar_capture.borrow_mut();
-        let mut key = None;
-        if capture.overflow {
             return None;
         }
         let selected = self
             .numeric_by_parameter
             .get(&(entry.element_id.clone(), entry.parameter_key().to_owned()))
             .and_then(|ordinal| {
-                let index = selected_index(expression, &self.selector.addresses[*ordinal])?;
-                let occurrence = (*ordinal, consumer.to_owned());
-                // Multiple executions of one runtime consumer cannot masquerade as
-                // the single installed parameter value.
-                if !capture.numeric_seen.insert(occurrence.clone()) {
-                    capture.numeric_selected.remove(&occurrence);
-                    return None;
-                }
-                if capture.numeric_seen.len() > MAX_WORK {
-                    capture.overflow = true;
-                    return None;
-                }
-                key = Some(occurrence);
                 Some((
                     *ordinal,
-                    index as *const Node as usize,
-                    Some(consumer.to_owned()),
+                    selected_index(expression, &self.selector.addresses[*ordinal])?,
+                    consumer.to_owned(),
                 ))
             });
-        let prior = std::mem::replace(&mut capture.active, selected);
-        Some(NumericOccurrenceScope {
-            scope: ScalarOccurrenceScope(self.scalar_capture.clone(), prior),
-            key,
-            committed: false,
-        })
+        self.scoped_capture(selected)
     }
     pub(crate) fn observe_scalar(&self, index: &Node, template: &str, generated_id: &str) {
         let mut capture = self.scalar_capture.borrow_mut();
@@ -440,11 +604,11 @@ impl GeneratedOccurrenceInputInspection {
         if capture.work > MAX_WORK {
             capture.overflow = true;
             capture.selected.clear();
-            capture.numeric_selected.clear();
+            capture.scoped_selected.clear();
             return;
         }
         let chosen = if let Some(consumer) = runtime_consumer {
-            capture.numeric_selected.entry((ordinal, consumer))
+            capture.scoped_selected.entry((ordinal, consumer))
         } else {
             // Different HashMap key types use separate entry paths.
             capture
@@ -536,6 +700,7 @@ impl GeneratedOccurrenceInputInspection {
             }
         }
         let mut rows = Vec::new();
+        let mut execution_contexts = Vec::new();
         let mut resolved = 0;
         let base = unavailable();
         let Some(mut used_bytes) = bounded_json_bytes(&base, MAX_BYTES) else {
@@ -546,7 +711,7 @@ impl GeneratedOccurrenceInputInspection {
             .len()
             .saturating_add(self.work)
             .saturating_add(scalar.work)
-            .saturating_add(scalar.numeric_seen.len());
+            .saturating_add(scalar.scoped_seen.len());
         let executed_versions: HashSet<&str> = if self.scalar_by_version.is_empty() {
             HashSet::new()
         } else {
@@ -571,11 +736,16 @@ impl GeneratedOccurrenceInputInspection {
                 if rows.len() >= MAX_WORK {
                     return false;
                 }
-                let target = if address.scalar_version.is_some() {
+                let local = address
+                    .scalar_version
+                    .as_ref()
+                    .and_then(|v| v.loop_owners.as_ref())
+                    .is_some_and(|owners| !owners.is_empty());
+                let target = if address.scalar_version.is_some() && !local {
                     scalar.selected.get(&ordinal).and_then(|id| id.as_ref())
-                } else if address.numeric_parameter.is_some() {
+                } else if address.numeric_parameter.is_some() || local {
                     scalar
-                        .numeric_selected
+                        .scoped_selected
                         .get(&(ordinal, consumer.to_owned()))
                         .and_then(|id| id.as_ref())
                 } else {
@@ -592,7 +762,9 @@ impl GeneratedOccurrenceInputInspection {
                                 .contains_key(&row.generated_element_id)
                     });
                 let row = target_row.filter(|_| {
-                    if address.scalar_version.is_some() {
+                    if local {
+                        scalar.local_keys.contains(&(ordinal, consumer.to_owned()))
+                    } else if address.scalar_version.is_some() {
                         executed_versions.contains(consumer)
                     } else {
                         state.computed_geometry.contains_key(consumer)
@@ -620,7 +792,23 @@ impl GeneratedOccurrenceInputInspection {
                 rows.push(value);
                 true
             };
-            if address.scalar_version.is_some() {
+            if address
+                .scalar_version
+                .as_ref()
+                .and_then(|v| v.loop_owners.as_ref())
+                .is_some_and(|owners| !owners.is_empty())
+            {
+                if let Some(frames) = scalar.local_roster.get(&ordinal) {
+                    for (consumer, path) in frames {
+                        execution_contexts.push(json!({"addressIndex":ordinal,"runtimeConsumerId":consumer,"consumerOccurrencePath":path}));
+                        if !publish(consumer, json!(path)) {
+                            return unavailable();
+                        }
+                    }
+                } else {
+                    return unavailable();
+                }
+            } else if address.scalar_version.is_some() {
                 if !publish(&address.consumer_template_id, json!([])) {
                     return unavailable();
                 }
@@ -641,7 +829,11 @@ impl GeneratedOccurrenceInputInspection {
         } else {
             "partial"
         };
-        let result = json!({"selector":self.selector,"status":status,"rows":rows});
+        let result = if execution_contexts.is_empty() {
+            json!({"selector":self.selector,"status":status,"rows":rows})
+        } else {
+            json!({"selector":self.selector,"status":status,"rows":rows,"executionContexts":execution_contexts})
+        };
         if bounded_json_bytes(&result, MAX_BYTES).is_none() {
             unavailable()
         } else {
