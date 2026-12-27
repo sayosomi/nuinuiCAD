@@ -98,7 +98,7 @@ import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
-import { isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+import { rootAuthoredScalarExpressionSites, isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { sourceDiagnosticGraphRootDiagnostics, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { sameDocumentSourceSnapshot } from "../document/multiDocumentPrimitives";
@@ -4563,7 +4563,7 @@ const compileDslDocumentCore = (
         site.reference.target?.kind === "forGroupOccurrence" && site.reference.target.index !== null
       )
     ) ||
-    [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some((site) =>
+    rootAuthoredScalarExpressionSites(sourceSemanticCompilation).some((site) =>
       site.expression.geometryBuiltinArguments.some((argument) =>
         argument.reference.target?.kind === "forGroupOccurrence" && argument.reference.target.index !== null
       ) ||
@@ -4582,7 +4582,7 @@ const compileDslDocumentCore = (
   // The source semantic projection is also useful for Definition Query in a
   // document without Modules. Geometry values also need this path so their
   // source-only aliases can be lowered at existing geometry consumers.
-  const hasNominalRecordCollectionAccess = Boolean(sourceSemanticCompilation && [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
+  const hasNominalRecordCollectionAccess = Boolean(sourceSemanticCompilation && rootAuthoredScalarExpressionSites(sourceSemanticCompilation).some(site =>
     site.expression.geometryProperties.some(property => property.target?.kind === "recordField" && property.target.record.kind === "recordCollectionIndex")
   ));
   // Imported record definitions are absent from the root parser statements.
@@ -4603,7 +4603,7 @@ const compileDslDocumentCore = (
       (reference.recordFieldCollectionIndexSpan && reference.resolution === "resolved" &&
         reference.target?.kind === "recordField" && reference.collectionElementType));
   const hasAuthoredOrdinaryMembers = options.stagedRootScalarReferenceRoles && sourceSemanticCompilation && (
-    [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(usesAuthoredRecordOrCollection) ||
+    rootAuthoredScalarExpressionSites(sourceSemanticCompilation).some(usesAuthoredRecordOrCollection) ||
     [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
       sites.some(usesAuthoredRecordOrCollection))
   );
@@ -4856,7 +4856,7 @@ const compileDslDocumentCore = (
     const usableExportBindingSeeds = moduleSemanticCompilation.diagnostics.some((diagnostic) => diagnostic.severity === "error" && !diagnostic.isolatedExtractPart)
       ? []
       : exportBindingSeeds;
-    const hasRootGeometryRuntimeOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
+    const hasRootGeometryRuntimeOccurrences = rootAuthoredScalarExpressionSites(moduleSemanticCompilation)
       .some((site) => site.expression.references.some(reference => Boolean(reference.optionalGeometryMatch)) ||
         site.expression.geometryBuiltinArguments.length > 0 || site.expression.geometryProperties.some((property) =>
         property.target?.kind === "sourceGeometryProperty" ||
@@ -4873,18 +4873,18 @@ const compileDslDocumentCore = (
         property.target?.kind === "forGroupOccurrenceProperty" ||
         (options.stagedRootScalarReferenceRoles && property.target?.kind === "geometryCollectionIndexProperty")
       )));
-    const hasRootCollectionLengthOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
+    const hasRootCollectionLengthOccurrences = rootAuthoredScalarExpressionSites(moduleSemanticCompilation)
       .some((site) => site.expression.geometryProperties.some((property) =>
         property.target?.kind === "collectionValueLength" ||
         property.target?.kind === "collectionParameterLength" ||
         property.target?.kind === "deferredModuleCollectionExportLength"
       ));
-    const hasRootCollectionIndexOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
+    const hasRootCollectionIndexOccurrences = rootAuthoredScalarExpressionSites(moduleSemanticCompilation)
       .some((site) => site.expression.ast.kind === "collectionIndex" || site.expression.references.some((reference) => reference.collectionValueId !== undefined));
-    const hasRootOptionalMemberOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
+    const hasRootOptionalMemberOccurrences = rootAuthoredScalarExpressionSites(moduleSemanticCompilation)
       .some((site) => (site.expression.optionalMembers?.length ?? 0) > 0);
     const hasRootAuthoredScalarOccurrences = options.stagedRootScalarReferenceRoles &&
-      ([...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
+      (rootAuthoredScalarExpressionSites(moduleSemanticCompilation).some(site =>
         site.expression.references.some(reference => reference.authoredMember)) ||
        [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
         sites.some(site => site.expression.references.some(reference => reference.authoredMember))));
