@@ -26,11 +26,15 @@ export const immutablePointInputForAnchor = (
   if (anchor.mode === "coordinate" || anchor.stagePath?.some(part => part !== "final")) return null;
   const pointKey = anchor.mode === "reference" ? undefined : anchor.pointKey;
   if (target && "kind" in target && target.kind === "geometryValue") {
-    if (target.pointKey !== pointKey || target.stagePath?.some(part => part !== "final")) return null;
-    if (anchor.mode === "geometryValue"
-      ? geometryValueOccurrenceKey(anchor.occurrence) !== geometryValueOccurrenceKey(target.occurrence)
-      : !allowMaterializedAnchor) return null;
-    return { occurrence: target.occurrence, pointKey };
+    if (target.stagePath?.some(part => part !== "final")) return null;
+    if (anchor.mode === "geometryValue") {
+      if (geometryValueOccurrenceKey(anchor.occurrence) !== geometryValueOccurrenceKey(target.occurrence) ||
+          target.pointKey !== pointKey) return null;
+    } else if (!allowMaterializedAnchor ||
+      (anchor.mode === "derived" && target.pointKey !== pointKey)) return null;
+    // A point parameter may itself have been bound to Path#start. The
+    // concrete slot owns that accessor, even when its local use is just Base.
+    return { occurrence: target.occurrence, pointKey: target.pointKey };
   }
   if (target || anchor.mode !== "geometryValue") return null;
   return { occurrence: anchor.occurrence, pointKey };
