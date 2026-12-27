@@ -27,6 +27,8 @@ type RustArtifact = "stdio" | "fixture";
 
 const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/rootPublicGeometryScalarCarryRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/generatedGeometryInputExecutionDomainRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/independentGeneratedReadAvailabilityRust.integration.test.ts"),
   resolve(repositoryRoot, "test/qualifiedGeneratedBuiltinRust.integration.test.ts"),
   resolve(repositoryRoot, "test/standaloneSnapshotRust.integration.test.ts"),
   resolve(repositoryRoot, "test/runtimePublicationNativeEvidence.integration.test.ts"),

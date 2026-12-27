@@ -6625,14 +6625,9 @@ const compileDslDocumentCore = (
     for (const [elementId, targets] of remapOccurrenceTargets(geometryInputTargetsByElementId)) {
       geometryInputTargetsByElementId.set(elementId, targets);
     }
-    if (moduleScalarCompilation) {
-      moduleScalarCompilation = {
-        ...moduleScalarCompilation,
-        geometryInputTargetsByRuntimeElementId: remapOccurrenceTargets(
-          moduleScalarCompilation.geometryInputTargetsByRuntimeElementId
-        )
-      };
-    }
+    // Root-authored targets above still use root statement positions.
+    // The module scalar compiler emitted materialized execution positions
+    // for its own targets and typed indices. Do not lower those again.
     if (compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId) {
       compiled = {
         ...compiled,
