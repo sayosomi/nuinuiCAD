@@ -5674,7 +5674,7 @@ it.each([false, true])("#1848 recovers native diagnostics from a graph-only exce
       type: "multiDocumentGraphPublication", status: "current", documentVersion: version
     }));
     await vi.waitFor(() => expect(canvas.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: "replaceTextDocument", documentVersion: version,
+      type: "canvasImageResources", documentVersion: version,
       imageResources: { "./reference.png": expect.stringContaining("/reference.png") }
     })));
     expect(mocks.panels).toEqual([canvas]);
