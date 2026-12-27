@@ -6626,30 +6626,9 @@ const compileDslDocumentCore = (
     for (const [elementId, targets] of remapOccurrenceTargets(geometryInputTargetsByElementId)) {
       geometryInputTargetsByElementId.set(elementId, targets);
     }
-    if (moduleScalarCompilation) {
-      const remappedProofLists=new WeakMap<readonly GeometryInputTarget[],readonly GeometryInputTarget[]>();
-      const remapProofList=(list:readonly GeometryInputTarget[])=>{
-        const prior=remappedProofLists.get(list);
-        if(prior)return prior;
-        const result=list.map(target=>remapGeometryInputTargetSourceOrders(target,sourceOrderFor));
-        remappedProofLists.set(list,result);
-        return result;
-      };
-      moduleScalarCompilation = {
-        ...moduleScalarCompilation,
-        geometryInputTargetsByRuntimeElementId: remapOccurrenceTargets(
-          moduleScalarCompilation.geometryInputTargetsByRuntimeElementId
-        ),
-        geometryInputAuthoredOccurrenceSitesByRuntimeElementId:new Map(
-          [...moduleScalarCompilation.geometryInputAuthoredOccurrenceSitesByRuntimeElementId].map(([elementId,sites])=>[elementId,new Map(
-            [...sites].map(([key,site])=>[key,{...site,
-              ...(site.loweredTarget?{loweredTarget:remapGeometryInputTargetSourceOrders(site.loweredTarget,sourceOrderFor)}:{}),
-              ...(site.loweredParameterTargets?{loweredParameterTargets:remapProofList(site.loweredParameterTargets)}:{})
-            }])
-          )])
-        )
-      };
-    }
+    // Module scalar lowering emits execution-clock targets and the exact
+    // authored-slot witnesses together. Root-authored input targets above
+    // are separate; do not run either module projection through root indices.
     if (compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId) {
       compiled = {
         ...compiled,

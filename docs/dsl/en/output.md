@@ -156,6 +156,33 @@ return inside the physical paper union. Inset guides are advisory only.
 When overlap is zero, the stride is the full paper size and no joining guides
 or labels are emitted. With positive overlap, guides are placed at the inset
 safe edges and joining labels appear only where a neighboring page exists.
+### Local printer calibration
+
+PDF export offers a choice of no compensation or a named, device-local
+printer calibration profile. The measurement-sheet option in the PDF
+export picker can create an uncorrected A4 measurement sheet without a
+separate Source file. Print that sheet at **100% / actual size** with fit
+to page disabled. Measure the horizontal and vertical sides of the 180 mm
+square from line center to line center; enter both measurements in the
+profile. The two stored factors are calculated independently, as the
+reference length divided by the measured length. Use a different profile
+for a different printer, paper or driver setup and measure again.
+
+An explicitly chosen device default is offered first the next time.
+Selecting a different profile or no compensation for one PDF does not
+change the stored default. Deleting the default returns to standard
+export. The standard candidate filename is unchanged. A compensated
+candidate appends `__補正-<profile name>` before `.pdf`; the final file
+name and location are still chosen in the save dialog.
+
+Compensation applies once in the PDF's page-local drawing coordinates,
+including joining guides. It never changes Source, Canvas, Output Preview's
+canonical display, SVG, the page grid, paper size or page order. The
+physical sheet clip is unchanged; compensated drawing or guide content
+near an edge can be clipped, so check the printed sheets and their joins
+before using a corrected pattern. The preview is not a simulated printout
+of the selected correction.
+
 Print does not accept `margin`.
 
 A text [background](modifiers.md#text-backgrounds) is included in the rendered
