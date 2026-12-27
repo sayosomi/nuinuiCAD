@@ -266,8 +266,7 @@ describe("#2386 source-only Style selectors on geometry const", () => {
     ["  export {\n    const Anchor: point[Guide,\n      In|\n    ] = coordinate(x: 3, y: 4)\n  }", "In"],
     ["  export { const Anchor: point[Gu| }", "Gu"],
     ["  export { const Anchor: point[Guide, | ] = coordinate(x: 3, y: 4) }", ""],
-    ["  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ] = coordinate(x: 3, y: 4)\n  }", ""],
-    ["  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ]\n  }", ""],
+    ["  export {\n    const Anchor: point[Guide,\n      |\n    ] = coordinate(x: 3, y: 4)\n  }", ""],
     ["  export {\n    const Anchor: point[Guide,\n      |\n    ]\n  }", ""]
   ])("projects direct export Style completion for %s", (entry, replaced) => {
     const marked = directExportFixture(entry);
@@ -288,7 +287,7 @@ describe("#2386 source-only Style selectors on geometry const", () => {
     const before = entry.slice(0, entry.indexOf("|")).match(/[a-zA-Z]+$/)?.[0]?.length ?? 0;
     expect(result?.replacementRange).toEqual({ from: position - before, to: position - before + replaced.length });
     expect(text.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe(replaced);
-    if (replaced && entry.includes("] =")) {
+    if (entry.includes("] =")) {
       const range = result!.replacementRange;
       const candidate = result!.candidates.find(style => style.label === "Inside")!;
       const inserted = text.slice(0, range.from) + candidate.sourceText + text.slice(range.to);
@@ -305,6 +304,20 @@ describe("#2386 source-only Style selectors on geometry const", () => {
     });
     expect(stale?.candidates ?? []).not.toEqual(expect.arrayContaining(expectedStyles));
     expect(stale?.candidates.some(candidate => candidate.kind === "style") ?? false).toBe(false);
+  });
+
+  it.each([
+    "  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ] = coordinate(x: 3, y: 4)\n  }",
+    "  export {\n    const Anchor: point[Guide,\n      |\n      Inside\n    ]\n  }"
+  ])("does not insert a second Style name into an occupied continuation slot: %s", entry => {
+    const marked = directExportFixture(entry);
+    const position = marked.indexOf("|"), text = marked.replace("|", "");
+    const current = compiled(text);
+    const result = queryDslCompletion({
+      source: { normalizedSource: text, sourceRevision: 1 }, position,
+      semantic: { sourceRevision: 1, compiled: current }
+    });
+    expect(result?.candidates.filter(candidate => candidate.kind === "style") ?? []).toEqual([]);
   });
 
   it.each([
