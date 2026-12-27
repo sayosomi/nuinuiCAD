@@ -174,10 +174,15 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         );
       };
       let destinationRefusal: { destination: MoveElementDestination; reason: MoveElementRefusal; detail?: MoveElementRefusalDetail } | undefined;
+      const refusalPriority = (destination: MoveElementDestination, reason: MoveElementRefusal) =>
+        destination.id === null && destination.afterParent ? 3
+          : reason === "source-boundary" ? 0 : destination.id !== null ? 2 : 1;
       const choices = queryMoveElementDestinations(compiled, target, (destination, reason, detail) => {
-        // Prefer the existing Module-body refusal when present; otherwise use
-        // the first rejected candidate in the same canonical choice order.
-        if (!destinationRefusal || (destination.id === null && destination.afterParent)) {
+        // A concrete named destination reason is more actionable than a
+        // speculative non-adjacent insertion boundary. Preserve the explicit
+        // Module-body lift refusal before other candidates.
+        const priority = refusalPriority(destination, reason);
+        if (priority > 0 && (!destinationRefusal || priority > refusalPriority(destinationRefusal.destination, destinationRefusal.reason))) {
           destinationRefusal = { destination, reason, detail };
         }
       }).map(destination => ({
@@ -190,8 +195,8 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       if (!choices.length) {
         if (destinationRefusal) return warnRefusal(destinationRefusal.reason, destinationRefusal.detail, destinationRefusal.destination);
         if (target.subtreeStatementIndices) {
-          warn("There is no verified safe namespace destination or Module body position. Nothing was moved.",
-            "名前空間またはModule本体に、安全な移動先を確認できませんでした。変更はありません。");
+          warn("No namespace destination preserves the execution order and reference meaning. Nothing was moved.",
+            "実行順と参照先を維持できる名前空間の移動先がありません。変更はありません。");
         } else {
           warn("There is no other namespace in this file.", "このファイルに別の移動先名前空間はありません。");
         }
