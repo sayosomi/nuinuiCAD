@@ -27,7 +27,7 @@ import { createModuleRuntimeContext, type ModuleRuntimeContext, type ModuleRunti
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
-import { authoredRuntimeSourceOccurrences, exactMaterializedExecutionRoster, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { authoredRuntimeSourceOccurrences, exactModuleDefinitionRuntimePaths, sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { typedDependencyEndpointId, type TypedDependencyEdge, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -824,17 +824,13 @@ export const projectGraphUnassignedReferenceDraft = (
       const owners = authoredRuntimeSourceOccurrences({ ...projected, statementMap: projected.statementMap },
         stage.ownerIndex, stage.documentId);
       if (!owners) return;
-      if (!owners.length) {
-        // A dormant definition has an authored stage, but no runtime
-        // publication. Only an exact empty definition-instance roster can
-        // justify that absence; a lost owner in a live instance cannot.
-        if (!stage.definitionId || !projected.moduleMaterialization) return;
-        const instances=exactMaterializedExecutionRoster(projected.moduleMaterialization,origin=>
-          origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===stage.documentId&&
-          origin.moduleDefinitionIdentity.localIdentity===stage.definitionId);
-        if (!instances || instances.length) return;
-        continue;
-      }
+      // Static authored drawables have exactly one template per concrete
+      // call, including zero for a genuinely dormant definition. Prove the
+      // complete call roster; a missing owner in one of many is not absence.
+      const paths = stage.definitionId ? exactModuleDefinitionRuntimePaths({ ...projected, statementMap: projected.statementMap },
+        {documentId:stage.documentId,localIdentity:stage.definitionId}) : [{source:[],runtime:[]}];
+      if (!paths || JSON.stringify(paths.map(path=>JSON.stringify([path.source,path.runtime])).sort()) !==
+        JSON.stringify(owners.map(owner=>JSON.stringify([owner.sourceInstancePath,owner.runtimeInstancePath])).sort())) return;
       for (const { owner, runtimeInstancePath } of owners) {
         if (owner.sourceStatementId !== stage.ownerId ||
             (owner.origin?.kind === "moduleBody" ? owner.origin.moduleDefinitionStatementId : null) !== stage.definitionId ||
