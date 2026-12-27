@@ -4235,7 +4235,10 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
     // before scalar/geometry-value evaluation, just like an inactive branch.
     for snapshot in &instance_snapshots {
         if !module_instance_ids_within_evaluation_limit.contains(&snapshot.instance_id) {
-            geometry_value_runtime::mark_geometry_value_instance_inactive(&mut state, &snapshot.instance_path);
+            geometry_value_runtime::mark_geometry_value_instance_inactive(
+                &mut state,
+                &snapshot.instance_path,
+            );
         }
     }
     let mut conditional_group_states = HashMap::<ElementId, Option<&'static str>>::new();
