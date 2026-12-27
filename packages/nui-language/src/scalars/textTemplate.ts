@@ -1,3 +1,4 @@
+import { TEXT_TEMPLATE_INTERPOLATION_TYPES } from "./textTemplateTypes";
 import {
   hasGeometryBuiltinCall, resolveBuiltinGeometryArguments,
   type ResolveBuiltinGeometryArgumentsInput
@@ -607,12 +608,9 @@ export const analyzeTextTemplate = (
         reference?.kind === "geometryValue" || reference?.kind === "collection"));
     const holeSegmentBase = { span: hole.raw.span, contentSpan: hole.raw.contentSpan,
       cookedInsertOffset: hole.raw.cookedInsertOffset, ...(canonicalRootValue ? { canonicalRootValue: true as const } : {}) } as const;
-    if (checked.type?.kind === "string") {
-      segments.push({ kind: "hole", holeKind: "string", ...holeSegmentBase, expression: checked.typed });
-    } else if (checked.type?.kind === "number") {
-      segments.push({ kind: "hole", holeKind: "number", ...holeSegmentBase, expression: checked.typed });
-    } else if (checked.type?.kind === "boolean") {
-      segments.push({ kind: "hole", holeKind: "boolean", ...holeSegmentBase, expression: checked.typed });
+    const holeType = TEXT_TEMPLATE_INTERPOLATION_TYPES.find(type=>type.kind===checked.type?.kind);
+    if (holeType) {
+      segments.push({ kind: "hole", holeKind: holeType.kind, ...holeSegmentBase, expression: checked.typed });
     } else {
       const actual = checked.type ? describeScalarType(checked.type) : "unresolved";
       diagnostics.push({

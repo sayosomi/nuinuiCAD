@@ -93,6 +93,8 @@ export * from "./dsl/dslCompiledGeometryProperty";
 export * from "./dsl/dslCompletionContext";
 export * from "./dsl/dslCompletionMetadata";
 export * from "./dsl/dslConstructions";
+export { numericConstructionInputBindingIdFor } from "./dsl/rootNumericConstructionInputs";
+export { moduleNumericConstructionInputSlotIdFor } from "./dsl/dslConstructionInputMetadata";
 export * from "./dsl/dslConstructionsSettings";
 export * from "./dsl/dslDeclarationSerializer";
 export * from "./dsl/dslDeclaredTypeCompletionContext";
@@ -216,10 +218,14 @@ export {
   type GeometryConstConversionSemanticResult
 } from "./dsl/dslGeometryConstConversionQuery";
 
+export { authoredFromDrawable } from "./dsl/authoredFromMove";
+
 export {
   authoredDrawableGroupMoveOfferAt,
   queryMoveElementSource,
   queryMoveElementDestinations,
+  namespaceMoveInsertionBoundaries,
+  prepareNamespaceMoveAtBoundary,
   planMoveElementReferenceProof,
   prepareStaticSegmentOrderChange,
   type MoveElementSource,
@@ -254,7 +260,7 @@ export { createSelectedNumericSpanProjection } from "./geometry/selectedNumericS
 
 export { prepareSelectedGeneratedLegacyCoordinateExcerpt, type SelectedGeneratedLegacyCoordinateTarget, type SelectedLegacyCoordinateReferenceTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
 
-export { proveFormalStaticSegmentMoveCorrespondence, canonicalTransformationStageIdentity, canonicalRetainedTransformationPlansMatch } from "./dsl/moduleSegmentMoveProof";
+export { proveStaticSiblingSegmentMovePreconditions, proveFormalStaticSegmentMoveCorrespondence, canonicalTransformationStageIdentity, canonicalRetainedTransformationPlansMatch } from "./dsl/moduleSegmentMoveProof";
 
 export { completedStagePointSlotForTarget, completedStagePointIdForReference, completedStageHeaderSourceForTarget, stageDraftReplacementMatches } from "./dsl/dslStageReferenceSource";
 

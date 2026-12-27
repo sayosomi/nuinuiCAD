@@ -1,5 +1,5 @@
 import type { GeneratedDeclarationKind } from "./dslExtractDeclarationSchema";
-import type { DocumentQualifiedSourceLocation } from "../document/multiDocumentPrimitives";
+import type { DocumentId, DocumentQualifiedSourceLocation } from "../document/multiDocumentPrimitives";
 import type {
   CadElement,
   CadElementType,
@@ -556,6 +556,8 @@ export type CompileDslContext = {
    * Materialized module children are never supplied through this field. */
   sourceLexicalResolution?: {
     sourceNamespace: import("./sourceLexicalNamespaceIndex").SourceLexicalNamespaceIndex;
+    /** Exact authored document owner, even before Module materialization. */
+    documentId?: DocumentId;
     elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
     deferLineCollections?: boolean;
     geometryValueByStatementIndex?: ReadonlyMap<number, {

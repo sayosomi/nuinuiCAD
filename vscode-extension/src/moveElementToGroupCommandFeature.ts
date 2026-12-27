@@ -1,10 +1,12 @@
 import { staticSegmentMoveConfirmation } from "./staticSegmentMoveConfirmation";
 import * as vscode from "vscode";
 import {
+  authoredFromDrawable,
   planMoveElementReferenceProof,
   prepareStaticSegmentOrderChange,
   queryMoveElementDestinations,
   queryMoveElementSource,
+  type MoveElementDestination,
   type MoveElementRefusal,
   type MoveElementRefusalDetail,
   type CompiledDslDocument
@@ -119,7 +121,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         warn("No editable ordinary drawable declaration was proven at the caret.", "カーソル位置で移動できる通常の図形宣言を確認できませんでした。");
         return;
       }
-      const warnRefusal = (refusal?: MoveElementRefusal, detail?: MoveElementRefusalDetail, parent?: string) => {
+      const warnRefusal = (refusal?: MoveElementRefusal, detail?: MoveElementRefusalDetail, destination?: MoveElementDestination) => {
         if (refusal === "stale") return stale();
         if (detail) {
           const position = document.positionAt(rawOffsetFromNormalized(raw, detail.from));
@@ -130,7 +132,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
               scope: ["This declaration or destination is not a supported static sibling Group move.", "この宣言または移動先は静的な兄弟グループ間の対応範囲外です。"],
               graph: ["The saved dependencies could not be matched.", "保存済みの依存を照合できません。"],
               occurrence: ["The same instantiated figures could not be located.", "同じ実体の図形を特定できません。"],
-              "execution-order": ["The instance execution order would change beyond the moved segment.", "線分以外の実体の実行順を維持できません。"],
+              "execution-order": ["The instance execution order would change beyond the moved drawable.", "移動対象以外の実体の実行順を維持できません。"],
               "stage-producer": ["A transformation stage or its producing operation could not be preserved.", "加工段階またはその段階を作る操作を維持できません。"],
               dependency: ["A dependency or the order it reads and writes geometry could not be preserved.", "依存関係、または図形の読み書き順を維持できません。"]
             } as const;
@@ -165,43 +167,67 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           diagnostic: ["An affected Source site has a diagnostic, or an existing diagnostic would change.", "影響範囲に診断があるか、移動すると既存の診断が変わります。"]
         };
         const [en, jp] = why[refusal ?? "reference"];
+        const parent = destination?.id === null ? destination.afterParent : undefined;
+        const path = destination?.path.join(" › ");
         warn(
-          `${parent ? `Module body after “${parent}”: ` : ""}${en} Nothing was changed.`,
-          `${parent ? `「${parent}」の直後のModule本体: ` : ""}${jp} 変更はありません。`
+          `${parent ? `Module body after “${parent}”: ` : path ? `Namespace “${path}”: ` : ""}${en} Nothing was changed.`,
+          `${parent ? `「${parent}」の直後のModule本体: ` : path ? `名前空間「${path}」: ` : ""}${jp} 変更はありません。`
         );
       };
-      let liftRefusal: { parent: string; reason: MoveElementRefusal; detail?: MoveElementRefusalDetail } | undefined;
-      const choices = queryMoveElementDestinations(compiled, target, (parent, reason, detail) => {
-        liftRefusal = { parent, reason, detail };
-      }).map(destination => ({
-        destination,
-        label: destination.path.length ? destination.path.join(" › ")
+      type DestinationRefusal = { destination: MoveElementDestination; reason: MoveElementRefusal; detail?: MoveElementRefusalDetail };
+      type MoveChoice = { destination: MoveElementDestination; label: string; description?: string; refusal?: DestinationRefusal };
+      const unavailable: DestinationRefusal[] = [];
+      const fromMove = authoredFromDrawable(compiled.statements[target.statementIndex]!);
+      const destinationLabel = (destination: MoveElementDestination) =>
+        destination.path.length ? destination.path.join(" › ")
           : destination.afterParent ? (ja ? `Module本体（「${destination.afterParent}」の直後）` : `Module body (after “${destination.afterParent}”)`)
           : destination.moduleBody ? (ja ? "Module本体（名前空間外）" : "Module body (outside namespaces)")
-          : ja ? "ルート（名前空間外）" : "Root (outside namespaces)"
-      }));
+          : ja ? "ルート（名前空間外）" : "Root (outside namespaces)";
+      let destinationRefusal: { destination: MoveElementDestination; reason: MoveElementRefusal; detail?: MoveElementRefusalDetail } | undefined;
+      const refusalPriority = (destination: MoveElementDestination, reason: MoveElementRefusal) =>
+        destination.id === null && destination.afterParent ? 3
+          : reason === "source-boundary" ? 0 : destination.id !== null ? 2 : 1;
+      const choices: MoveChoice[] = queryMoveElementDestinations(compiled, target, (destination, reason, detail) => {
+        // A concrete named destination reason is more actionable than a
+        // speculative non-adjacent insertion boundary. Preserve the explicit
+        // Module-body lift refusal before other candidates.
+        const priority = refusalPriority(destination, reason);
+        if (fromMove && destination.id !== null && reason !== "source-boundary" && reason !== "stale") {
+          unavailable.push({ destination, reason, detail });
+        }
+        if (priority > 0 && (!destinationRefusal || priority > refusalPriority(destinationRefusal.destination, destinationRefusal.reason))) {
+          destinationRefusal = { destination, reason, detail };
+        }
+      }).map(destination => ({ destination, label: destinationLabel(destination) }));
       if (!choices.length) {
-        if (liftRefusal) return warnRefusal(liftRefusal.reason, liftRefusal.detail, liftRefusal.parent);
+        if (destinationRefusal) return warnRefusal(destinationRefusal.reason, destinationRefusal.detail, destinationRefusal.destination);
         if (target.subtreeStatementIndices) {
-          warn("There is no eligible preceding sibling namespace or verified Module body position after the parent. Nothing was moved.",
-            "直前の兄弟グループか、親の直後のModule本体に、安全な移動先を確認できませんでした。変更はありません。");
+          warn("No namespace destination preserves the execution order and reference meaning. Nothing was moved.",
+            "実行順と参照先を維持できる名前空間の移動先がありません。変更はありません。");
         } else {
           warn("There is no other namespace in this file.", "このファイルに別の移動先名前空間はありません。");
         }
         return;
       }
+      // Keep a rejected authored-from destination explainable without ever
+      // letting it enter the write transaction.
+      choices.push(...unavailable.map(refusal => ({
+        destination: refusal.destination, label: destinationLabel(refusal.destination),
+        description: ja ? "移動不可" : "Unavailable", refusal
+      })));
       const picked = await nativeShowQuickPick(choices, {
         placeHolder: ja ? "移動先の名前空間を選ぶ" : "Choose the destination namespace"
       });
       if (!picked) return;
       if (!choices.includes(picked) || !current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
+      if (picked.refusal) return warnRefusal(picked.refusal.reason, picked.refusal.detail, picked.destination);
       let refusal: MoveElementRefusal | undefined;
       let detail: MoveElementRefusalDetail | undefined;
       const ordinary = planMoveElementReferenceProof(source, compiled, target, picked.destination.id, (reason, site) => {
         refusal = reason;
         detail = site;
       });
-      const orderChange = tabs && initialGroup && !ordinary && refusal === "module-execution" && picked.destination.id !== null &&
+      const orderChange = tabs && initialGroup && !ordinary && picked.destination.id !== null &&
         moduleAuthority?.formal && transport && canProveCanvasOrder?.(document)
         ? prepareStaticSegmentOrderChange(source, compiled, target, picked.destination.id, (reason, site) => {
           refusal = reason;

@@ -16,6 +16,12 @@ export const reviewedGroupDepthGuards: readonly ReviewedGuard[] = [
     rationale: "Distinguishes an enclosing lexical Group from Module root; no maximum depth."
   },
   {
+    path: "packages/nui-language/src/dsl/dslMoveElementToGroup.ts",
+    expression: "target.groups.length>0",
+    classification: "not-hierarchy-limit",
+    rationale: "#2714: non-adjacent namespace promotion lists the root destination for any nonempty enclosing path. No maximum depth; the independent execution-order proof still decides whether the move is safe."
+  },
+  {
     path: "src/geometry/symmetricCopyLineEvaluator.ts",
     expression: "groups.length === 0",
     classification: "not-hierarchy-limit",

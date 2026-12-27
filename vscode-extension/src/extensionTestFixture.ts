@@ -419,6 +419,10 @@ vi.mock("vscode", () => {
   class DiagnosticRelatedInformation {
     constructor(public readonly location: unknown, public readonly message: string) {}
   }
+  class CompletionList {
+    constructor(public items:CompletionItem[],public isIncomplete=false){}
+  }
+
   class CompletionItem {
     detail?: string;
     range?: unknown;
@@ -657,6 +661,7 @@ vi.mock("vscode", () => {
     Location,
     DiagnosticRelatedInformation,
     CompletionItem,
+    CompletionList,
     ParameterInformation, SignatureInformation, SignatureHelp,
     ColorPresentation,
     TextEdit,

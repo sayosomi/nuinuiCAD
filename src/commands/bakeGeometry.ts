@@ -1,4 +1,4 @@
-import { serializeElementStatementLogical } from "@nuinuicad/nui-language";
+import { finiteDslNumericLiteral, serializeElementStatementLogical } from "@nuinuicad/nui-language";
 import type { DslSerializerRefs } from "@nuinuicad/nui-language";
 import type {
   CadElement,
@@ -178,20 +178,26 @@ export const primitiveToElement = (
     ...common,
     type: "bezierCurve",
     startPoint: coordinateAnchor(primitive.start),
-    startHandleAngleDeg: startLength > EPSILON ? angleForVector(primitive.control1.x - primitive.start.x, primitive.control1.y - primitive.start.y) : 0,
+    startHandleAngleDeg: startLength > 0 ? angleForVector(primitive.control1.x - primitive.start.x, primitive.control1.y - primitive.start.y) : 0,
     startHandleLength: startLength,
     intermediatePoints: [],
     endPoint: coordinateAnchor(primitive.end),
-    endHandleAngleDeg: endLength > EPSILON ? angleForVector(primitive.end.x - primitive.control2.x, primitive.end.y - primitive.control2.y) : 0,
+    endHandleAngleDeg: endLength > 0 ? angleForVector(primitive.end.x - primitive.control2.x, primitive.end.y - primitive.control2.y) : 0,
     endHandleLength: endLength
   };
 };
 
+const numericLiteral = (value: unknown): string => {
+  const literal = typeof value === "number" ? finiteDslNumericLiteral(value) : null;
+  if (literal === null) throw new RangeError("Snapshot coordinates must be finite");
+  return literal;
+};
+
 export const coordinateRefs: DslSerializerRefs = {
   token: (id) => id,
-  anchor: (value) => value?.mode === "coordinate" ? `(${String(value.x)}, ${String(value.y)})` : "none",
+  anchor: (value) => value?.mode === "coordinate" ? `(${numericLiteral(value.x)}, ${numericLiteral(value.y)})` : "none",
   endpoint: () => "none",
-  numeric: (value) => typeof value === "number" && Object.is(value, -0) ? "0" : String(value),
+  numeric: (value) => typeof value === "number" ? numericLiteral(value) : String(value),
   name: (element) => element.name.trim(),
   geometryInputSource: () => undefined,
   includeRecordIds: false
@@ -200,4 +206,36 @@ export const coordinateRefs: DslSerializerRefs = {
 export const serializedPrimitiveLines = (element: CadElement, indent: string): string[] => {
   const statement = serializeElementStatementLogical(element, coordinateRefs);
   return [`${indent}${statement}`];
+};
+
+const finitePoint = (point: { x: number; y: number }) =>
+  Number.isFinite(point.x) && Number.isFinite(point.y);
+const finiteCoordinateAnchor = (anchor: { mode: string; x?: unknown; y?: unknown }) =>
+  anchor.mode === "coordinate" && typeof anchor.x === "number" && Number.isFinite(anchor.x) &&
+  typeof anchor.y === "number" && Number.isFinite(anchor.y);
+
+export const finitePrimitive = (primitive: GeometryPrimitive) => {
+  switch (primitive.kind) {
+    case "point": return finitePoint(primitive.point);
+    case "line": return finitePoint(primitive.start) && finitePoint(primitive.end);
+    case "arc": return finitePoint(primitive.center) && Number.isFinite(primitive.radius) &&
+      primitive.radius > 0 && Number.isFinite(primitive.startAngleDeg) && Number.isFinite(primitive.endAngleDeg);
+    case "bezier": return finitePoint(primitive.start) && finitePoint(primitive.control1) &&
+      finitePoint(primitive.control2) && finitePoint(primitive.end);
+  }
+};
+
+export const elementTypeForPrimitive = (primitive: GeometryPrimitive): CadElement["type"] =>
+  primitive.kind === "point" ? "freePoint" : primitive.kind === "line" ? "line" :
+    primitive.kind === "arc" ? "arcLine" : "bezierCurve";
+
+export const finiteSnapshotElement = (element: CadElement) => {
+  if (element.type === "freePoint") return Number.isFinite(element.x) && Number.isFinite(element.y);
+  if (element.type === "line") return finiteCoordinateAnchor(element.startPoint) && finiteCoordinateAnchor(element.endPoint);
+  if (element.type === "arcLine") return finiteCoordinateAnchor(element.centerPoint) &&
+    Number.isFinite(element.radius) && Number.isFinite(element.startAngleDeg) && Number.isFinite(element.endAngleDeg);
+  if (element.type === "bezierCurve") return finiteCoordinateAnchor(element.startPoint) && finiteCoordinateAnchor(element.endPoint) &&
+    Number.isFinite(element.startHandleAngleDeg) && Number.isFinite(element.startHandleLength) &&
+    Number.isFinite(element.endHandleAngleDeg) && Number.isFinite(element.endHandleLength);
+  return false;
 };

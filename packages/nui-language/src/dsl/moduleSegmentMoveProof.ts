@@ -1,3 +1,4 @@
+import { authoredFromDrawable } from "./authoredFromMove";
 import { staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import type { TypedDependencyEndpoint, TypedTransformationDependency } from "../scalars/typedDependencyGraph";
 import type { ElementId } from "../types/geometry";
@@ -315,16 +316,21 @@ export const proveStaticSiblingSegmentMovePreconditions = (
       return reject("scope");
     const priorStatement = before.statements[priorIndex];
     const nextStatement = after.statements[nextIndex];
-    if (!ordinarySegment(priorStatement) || !ordinarySegment(nextStatement) || priorStatement.name !== nextStatement.name ||
-        priorStatement.enclosing?.branch !== "then" || nextStatement.enclosing?.branch !== "then" ||
-        nextStatement.enclosing.statementIndex !== nextDestination) return reject("scope");
+    const fromMove=priorStatement?.kind==="element"&&nextStatement?.kind==="element"&&
+      !priorStatement.exported&&!nextStatement.exported&&authoredFromDrawable(priorStatement)&&authoredFromDrawable(nextStatement)&&
+      priorStatement.type===nextStatement.type;
+    if (!(ordinarySegment(priorStatement) && ordinarySegment(nextStatement) || fromMove) ||
+        priorStatement?.name !== nextStatement?.name || priorStatement?.enclosing?.branch !== "then" ||
+        nextStatement?.enclosing?.branch !== "then" || nextStatement.enclosing.statementIndex !== nextDestination) return reject("scope");
     const origin = staticGroupParents(before, priorStatement.enclosing.statementIndex);
     const dest = staticGroupParents(before, destination);
     const nextTrail = staticGroupParents(after, nextDestination);
-    if (!origin || !dest || !nextTrail || origin.length < 2 || dest.length < 2 ||
-        origin[0] === dest[0] || origin.at(-1) !== input.moduleId ||
-        key(origin.slice(1)) !== key(dest.slice(1)) || key(dest) !== key(nextTrail)) return reject("scope");
-    if (after.statements.some((statement, index) => index > nextIndex && statement.kind !== "blockEnd" &&
+    if (!origin || !dest || !nextTrail || dest.length < 2 || origin[0] === dest[0] ||
+        origin.at(-1) !== input.moduleId || dest.at(-1)!==input.moduleId || key(dest) !== key(nextTrail) ||
+        (!fromMove&&(origin.length<2||key(origin.slice(1))!==key(dest.slice(1))))) return reject("scope");
+    // Ordinary sibling segments retain the original tail-insertion contract.
+    // Authored from() is verified at the actual chosen static boundary.
+    if (!fromMove&&after.statements.some((statement, index) => index > nextIndex && statement.kind !== "blockEnd" &&
         statement.enclosing?.statementIndex === nextDestination)) return reject("scope");
 
     failed = "graph";
@@ -370,8 +376,8 @@ export const proveStaticSiblingSegmentMovePreconditions = (
       const ids = compiled.statementMap?.statementIdByStatementIndex;
       const scopeIndex = lexical?.scopes[0]?.openingStatementIndex;
       const moduleIndex = lexical?.boundary.openingStatementIndex;
-      return lexical?.boundary.kind === "module" && scopeIndex != null && moduleIndex != null &&
-        ids?.get(scopeIndex) === groupId && ids.get(moduleIndex) === input.moduleId &&
+      return lexical?.boundary.kind === "module" && moduleIndex != null &&
+        ids?.get(scopeIndex??moduleIndex) === groupId && ids.get(moduleIndex) === input.moduleId &&
         owner?.kind === "moduleInstance" && owner.moduleDefinitionStatementId === input.moduleId &&
         !row.sourceBlockChild && row.runtimeInstancePath?.length &&
         key(row.runtimeInstancePath) === key(owner.runtimeInstancePath);
@@ -380,7 +386,7 @@ export const proveStaticSiblingSegmentMovePreconditions = (
     for (const id of moved) {
       const old = oldRows.get(id);
       const next = newRows.get(id);
-      if (!old || !next || old.type !== "line" || !parentMatches(before, oldPlan, old, origin[0]!) ||
+      if (!old || !next || old.type !== priorStatement.type || next.type !== nextStatement.type || !parentMatches(before, oldPlan, old, origin[0]!) ||
           !parentMatches(after, newPlan, next, input.destinationId)) return reject("occurrence");
       paths.add(key(old.runtimeInstancePath));
     }

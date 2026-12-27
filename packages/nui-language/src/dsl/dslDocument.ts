@@ -98,7 +98,7 @@ import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
-import { isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+import { rootAuthoredScalarExpressionSites, isInlineGeometryOperand, unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { sourceDiagnosticGraphRootDiagnostics, sourceOperationGraphDocument } from "../document/sourceOperationAuthority";
 import { sameDocumentSourceSnapshot } from "../document/multiDocumentPrimitives";
@@ -1709,6 +1709,14 @@ const compileDslDocumentCore = (
     switch (ast.kind) {
       case "collectionIndex": return true;
       case "recordFieldCollectionIndex": return true;
+      case "referenceAccess":
+        // The authored member-index chain may not be representable by the
+        // legacy parser. Geometry (#) property access alone is not evidence
+        // of a generic collection-program read: it already has an ordinary
+        // geometry evaluator and must not force ordered execution.
+        return ast.postfix.some(part=>part.kind==="member")&&ast.postfix.some(part=>part.kind==="index") ||
+          containsCollectionIndex(ast.receiver) ||
+          ast.postfix.some(part=>part.kind==="index"&&containsCollectionIndex(part.index));
       case "unary": return containsCollectionIndex(ast.operand);
       case "binary": return containsCollectionIndex(ast.left) || containsCollectionIndex(ast.right);
       case "group": return containsCollectionIndex(ast.expression);
@@ -1718,16 +1726,21 @@ const compileDslDocumentCore = (
       default: return false;
     }
   };
+  const sourceHasCollectionIndex = (source:string):boolean => {
+    const span={start:0,end:source.length};
+    return containsCollectionIndex(parseScalarExpression(source,span).ast) ||
+      Boolean(options.stagedRootScalarReferenceRoles&&containsCollectionIndex(parseScalarExpression(source,span,{rolePostfix:true}).ast));
+  };
   const hasGenericCollectionIndexStatements = parsed.statements.some((statement) =>
     statement.kind === "typedDeclaration" && statement.initializer
-      ? containsCollectionIndex(parseScalarExpression(statement.initializer, { start: 0, end: statement.initializer.length }).ast)
+      ? sourceHasCollectionIndex(statement.initializer)
       : false
   );
   const hasGeometryCollectionIndexStatements = parsed.statements.some((statement, statementIndex) =>
     isElementDslStatement(statement) && includeStatement(statement, statementIndex) && statement.attrs.some((attribute) => {
       const sources = [attribute.value, ...splitDslList(attribute.value)];
       return sources.some((source) =>
-        containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }).ast) ||
+        sourceHasCollectionIndex(source) ||
         Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(source)?.occurrenceRange)
       );
     })
@@ -1992,6 +2005,7 @@ const compileDslDocumentCore = (
       ...(independentPreflightDiagnostics ? { [independentCompilerDiagnostics]: independentPreflightDiagnostics } : {}),
       sourceLexicalResolution: {
         sourceNamespace: sourceLexicalNamespace,
+        documentId: moduleRuntimeContext?.rootDocumentId,
         elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map(),
         deferLineCollections: true
       }
@@ -2570,6 +2584,18 @@ const compileDslDocumentCore = (
     earlyFatalDiagnostics.every((item) => projectedIndependentDiagnostics?.has(item) === true) &&
     canFinalizeModuleDiagnostics;
   const rejectPreflight = (independentDiagnostics: readonly DslDiagnostic[]=[]): CompiledDslDocument => {
+    // An incomplete Style value must not erase the owning Module's
+    // source-only declaration/type authority. This is a single semantic
+    // pass over the existing parsed snapshot, not candidate compilation
+    // or runtime evaluation. A saved graph retains its own authority.
+    const sourceStyleAnalysis=!diagnosticGraphRoot&&hasModuleStatements&&sourceLexicalNamespace&&stableStatementIdByIndex&&
+      parsed.statements.some(statement=>statement.kind==="modifierDefinition")
+      ?analyzeModuleSemantics({statements:parsed.statements,stableStatementIdByIndex,
+        sourceNamespace:sourceLexicalNamespace,spans,stagedRootScalarReferenceRoles:options.stagedRootScalarReferenceRoles,
+        logicalTextByStatementIndex:new Map(parsed.statements.flatMap((statement,index)=>{
+          const logical=parsed.logicalStatementByRangeFrom.get(statement.documentRange.from);
+          return logical?[[index,logical.logicalText] as const]:[];
+        }))}):undefined;
     return {
       document: null,
       ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
@@ -2587,7 +2613,8 @@ const compileDslDocumentCore = (
       ...(compiled.transformationRecipes ? { transformationRecipes: compiled.transformationRecipes } : {}),
       ...(compiled.runtimeTransformationRecipes ? { runtimeTransformationRecipes: compiled.runtimeTransformationRecipes } : {}),
       ...(sourceLexicalNamespace ? { sourceLexicalNamespace } : {}),
-      ...(diagnosticGraphRoot ? {moduleSemanticAnalysis:diagnosticGraphRoot.moduleSemanticAnalysis,moduleRuntimeContext:bindingGraphContext} : {})
+      ...(diagnosticGraphRoot ? {moduleSemanticAnalysis:diagnosticGraphRoot.moduleSemanticAnalysis,moduleRuntimeContext:bindingGraphContext} : {}),
+      ...(sourceStyleAnalysis?{sourceSemanticAnalysis:sourceStyleAnalysis}:{})
     };
   };
   if (earlyFatalDiagnostics.length > 0 && !canDeferIndependentFatal) return rejectPreflight();
@@ -3232,19 +3259,22 @@ const compileDslDocumentCore = (
         );
         if (
           lookup.kind !== "resolved" ||
-          lookup.declaration.kind !== "typedDeclaration" ||
+          (lookup.declaration.kind !== "typedDeclaration" && lookup.declaration.kind !== "recordValue") ||
           lookup.declaration.statement.kind !== "typedDeclaration"
         ) return null;
         const collection = sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementIndex.get(
           lookup.declaration.statementIndex
         );
-        let valueType: import("./dslValueTypes").DslValueType | null = collection?.valueType.elementType ?? null;
+        let valueType: import("./dslValueTypes").DslValueType | null = node.receiver.occurrenceIndex
+          ? collection?.valueType.elementType ?? null
+          : sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId)?.declaredValueType
+            ?? lookup.declaration.statement.valueType;
         let field: import("./recordSemanticAnalysis").RecordFieldSemantic | undefined;
         const propertyPath = node.receiver.property.split(".");
         for (const [index, part] of propertyPath.entries()) {
           if (!isDslRecordValueType(valueType)) return null;
           const definition: import("./recordSemanticAnalysis").RecordDefinitionSemantic | undefined =
-            sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId.get(valueType.identity ?? "");
+            recordDefinitionForValueType(valueType,lookup.declaration.statementIndex);
           field = definition?.fields.find((candidate) => candidate.name === part);
           if (!field) return null;
           valueType = field.type;
@@ -3385,8 +3415,18 @@ const compileDslDocumentCore = (
         const literal = sourceId ? rootCollectionAnalysis?.genericValuesByStatementId.get(sourceId) : undefined;
         const literalSource = literal?.value?.kind === "literal";
         if (optional) {
-          if (element.parentGroupId || stableId !== element.id ||
-              scopeId !== sourceLexicalNamespace.scopeIndex.rootScopeId ||
+          const loopOwner = staticSourceOwnerForStatement(sourceLexicalNamespace, statementIndex);
+          const sourceOwner = lookup.kind === "resolved"
+            ? staticSourceOwnerForStatement(sourceLexicalNamespace, lookup.declaration.statementIndex) : null;
+          // Lexical resolution has already proved a valid qualified path.
+          // Compare execution boundaries, not named namespace ancestry:
+          // namespace siblings do not create new frames. An Example can
+          // consume a resolved file-root source, but not another Example.
+          const sharesStaticFrame = loopOwner && sourceOwner &&
+            loopOwner.boundary.kind !== "module" &&
+            (sourceOwner.boundary.id === loopOwner.boundary.id ||
+              loopOwner.boundary.kind === "example" && sourceOwner.boundary.kind === "root");
+          if (element.parentGroupId || stableId !== element.id || !sharesStaticFrame ||
               !sourceId || !literal || literal.ownerModuleDefinitionStatementIndex !== null ||
               literal.value?.kind !== "literal" || sourceStatement?.bindingKind !== "const" ||
               parsedSource.reference.occurrenceIndex !== null) return [];
@@ -3415,7 +3455,7 @@ const compileDslDocumentCore = (
           if (fields.length) optionalRootIterationRecordProjections.set(element.id, {
             typeIdentity: definition.statementId, fields, optionalMemberValueIds: memberValueIds
           });
-          const aliases = sourceStatement?.enclosing || lookup.declaration.statementIndex >= statementIndex
+          const aliases = lookup.declaration.statementIndex >= statementIndex
             ? [] : [...sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.values() ?? []].filter(alias =>
             parsed.statements[alias.statementIndex]?.enclosing?.statementIndex === statementIndex &&
             alias.reference?.iterationStatementId === stableId &&
@@ -4539,7 +4579,7 @@ const compileDslDocumentCore = (
         site.reference.target?.kind === "forGroupOccurrence" && site.reference.target.index !== null
       )
     ) ||
-    [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some((site) =>
+    rootAuthoredScalarExpressionSites(sourceSemanticCompilation).some((site) =>
       site.expression.geometryBuiltinArguments.some((argument) =>
         argument.reference.target?.kind === "forGroupOccurrence" && argument.reference.target.index !== null
       ) ||
@@ -4558,7 +4598,7 @@ const compileDslDocumentCore = (
   // The source semantic projection is also useful for Definition Query in a
   // document without Modules. Geometry values also need this path so their
   // source-only aliases can be lowered at existing geometry consumers.
-  const hasNominalRecordCollectionAccess = Boolean(sourceSemanticCompilation && [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
+  const hasNominalRecordCollectionAccess = Boolean(sourceSemanticCompilation && rootAuthoredScalarExpressionSites(sourceSemanticCompilation).some(site =>
     site.expression.geometryProperties.some(property => property.target?.kind === "recordField" && property.target.record.kind === "recordCollectionIndex")
   ));
   // Imported record definitions are absent from the root parser statements.
@@ -4579,7 +4619,7 @@ const compileDslDocumentCore = (
       (reference.recordFieldCollectionIndexSpan && reference.resolution === "resolved" &&
         reference.target?.kind === "recordField" && reference.collectionElementType));
   const hasAuthoredOrdinaryMembers = options.stagedRootScalarReferenceRoles && sourceSemanticCompilation && (
-    [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(usesAuthoredRecordOrCollection) ||
+    rootAuthoredScalarExpressionSites(sourceSemanticCompilation).some(usesAuthoredRecordOrCollection) ||
     [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
       sites.some(usesAuthoredRecordOrCollection))
   );
@@ -4832,7 +4872,7 @@ const compileDslDocumentCore = (
     const usableExportBindingSeeds = moduleSemanticCompilation.diagnostics.some((diagnostic) => diagnostic.severity === "error" && !diagnostic.isolatedExtractPart)
       ? []
       : exportBindingSeeds;
-    const hasRootGeometryRuntimeOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
+    const hasRootGeometryRuntimeOccurrences = rootAuthoredScalarExpressionSites(moduleSemanticCompilation)
       .some((site) => site.expression.references.some(reference => Boolean(reference.optionalGeometryMatch)) ||
         site.expression.geometryBuiltinArguments.length > 0 || site.expression.geometryProperties.some((property) =>
         property.target?.kind === "sourceGeometryProperty" ||
@@ -4849,18 +4889,18 @@ const compileDslDocumentCore = (
         property.target?.kind === "forGroupOccurrenceProperty" ||
         (options.stagedRootScalarReferenceRoles && property.target?.kind === "geometryCollectionIndexProperty")
       )));
-    const hasRootCollectionLengthOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
+    const hasRootCollectionLengthOccurrences = rootAuthoredScalarExpressionSites(moduleSemanticCompilation)
       .some((site) => site.expression.geometryProperties.some((property) =>
         property.target?.kind === "collectionValueLength" ||
         property.target?.kind === "collectionParameterLength" ||
         property.target?.kind === "deferredModuleCollectionExportLength"
       ));
-    const hasRootCollectionIndexOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
+    const hasRootCollectionIndexOccurrences = rootAuthoredScalarExpressionSites(moduleSemanticCompilation)
       .some((site) => site.expression.ast.kind === "collectionIndex" || site.expression.references.some((reference) => reference.collectionValueId !== undefined));
-    const hasRootOptionalMemberOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
+    const hasRootOptionalMemberOccurrences = rootAuthoredScalarExpressionSites(moduleSemanticCompilation)
       .some((site) => (site.expression.optionalMembers?.length ?? 0) > 0);
     const hasRootAuthoredScalarOccurrences = options.stagedRootScalarReferenceRoles &&
-      ([...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
+      (rootAuthoredScalarExpressionSites(moduleSemanticCompilation).some(site =>
         site.expression.references.some(reference => reference.authoredMember)) ||
        [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
         sites.some(site => site.expression.references.some(reference => reference.authoredMember))));
@@ -4985,10 +5025,15 @@ const compileDslDocumentCore = (
           return provenRecordPublicStringReferences(statementIndex, field.value, field.valueSpan, expression);
         });
       };
+      const rootScalarSiteForStatementIndex = (statementIndex: number) => {
+        const id = stableStatementIdByIndex.get(statementIndex);
+        return (id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined)
+          ?? moduleSemanticCompilation.rootNonDeclarationScalarExpressionsByStatementIndex?.get(statementIndex);
+      };
       const authoredScalarReferences = (statementIndex: number) => {
         if (!options.stagedRootScalarReferenceRoles) return [];
         const id = stableStatementIdByIndex.get(statementIndex);
-        const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+        const site = rootScalarSiteForStatementIndex(statementIndex);
         const drawableReferences = id ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id)
           ?.flatMap(entry => entry.expression.references) : undefined;
         return [...site?.expression.references ?? [], ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? [],
@@ -5138,9 +5183,7 @@ const compileDslDocumentCore = (
         node: Extract<import("../scalars/expressionAst").ScalarExpressionAst, { kind: "geometryProperty" }>;
       }) => {
         const statementId = stableStatementIdByIndex.get(statementIndex);
-        const scalarSite = statementId
-          ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(statementId)
-          : undefined;
+        const scalarSite = rootScalarSiteForStatementIndex(statementIndex);
         const sites = [
           ...(scalarSite ? [scalarSite] : []),
           ...(statementId ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(statementId) ?? [] : [])
@@ -5393,19 +5436,17 @@ const compileDslDocumentCore = (
           return reference?.target?.kind === "deferredModuleScalarExport" ? reference.target.exportName : undefined;
         } : undefined,
         authoredStaticNames: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
-          const id = stableStatementIdByIndex.get(statementIndex);
-          return id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id)?.expression.staticNames : undefined;
+          return rootScalarSiteForStatementIndex(statementIndex)?.expression.staticNames;
         } : undefined,
         authoredPublicCollections: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
-          const id = stableStatementIdByIndex.get(statementIndex);
-          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const site = rootScalarSiteForStatementIndex(statementIndex);
           return new Map(site?.expression.references.flatMap(ref => ref.target?.kind === "deferredModuleCollectionExport" &&
             ref.resolution === "resolved" && ref.authoredCollectionIndexSpan
             ? [[ref.authoredCollectionIndexSpan.start, ref.authoredCollectionIndexSpan.end] as const] : []) ?? []);
         } : undefined,
         authoredOrdinaryMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
-          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const site = rootScalarSiteForStatementIndex(statementIndex);
           const value = id ? moduleSemanticCompilation.rootRecordValuesByStatementId.get(id) : undefined;
           const reads = [
             ...site?.expression.geometryProperties ?? [],
@@ -5923,6 +5964,7 @@ const compileDslDocumentCore = (
       stableStatementIdByIndex,
       sourceLexicalResolution: {
         sourceNamespace: sourceLexicalNamespace,
+        documentId: moduleRuntimeContext?.rootDocumentId,
         elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map(),
         ...(moduleSemanticCompilation
           ? {

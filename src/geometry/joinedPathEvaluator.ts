@@ -12,11 +12,8 @@ import { offsetLineEndpointMeasurements } from "./lineMeasurements";
 import { resolveLineGeometryInputs } from "./lineGeometryInput";
 import { materializeGeometryValue } from "./materializedEvaluator";
 import { isLineLikeGeometry, type LineLikeGeometry } from "./linePaths";
-import { EPSILON } from "./offsetPathMath";
+import { pathEndpointsConnected } from "./offsetPathMath";
 import { reverseLineLikeGeometry } from "./reversePathGeometry";
-
-const endpointDistance = (a: { x: number; y: number }, b: { x: number; y: number }) =>
-  Math.hypot(a.x - b.x, a.y - b.y);
 
 const endpointsForGeometry = (geometry: LineLikeGeometry): { start: ComputedPoint; end: ComputedPoint } | null => {
   if (geometry.kind === "bezierCurve") {
@@ -77,9 +74,9 @@ const orientJoinedPathSources = (
       ? endpointsForGeometry(orientedSources.at(-1)!)?.end
       : undefined;
     if (currentEnd && endpoints) {
-      if (endpointDistance(endpoints.start, currentEnd) <= EPSILON) {
+      if (pathEndpointsConnected(endpoints.start,currentEnd)) {
         orientedSources.push(source);
-      } else if (endpointDistance(endpoints.end, currentEnd) <= EPSILON) {
+      } else if (pathEndpointsConnected(endpoints.end,currentEnd)) {
         orientedSources.push(reverseLineLikeGeometry(source));
       } else {
         const pathName = pathNames[index] ?? `paths[${index}]`;
@@ -99,7 +96,7 @@ const orientJoinedPathSources = (
   const last = orientedSources.at(-1);
   const firstEndpoints = first ? endpointsForGeometry(first) : null;
   const lastEndpoints = last ? endpointsForGeometry(last) : null;
-  if (closed && firstEndpoints && lastEndpoints && endpointDistance(lastEndpoints.end, firstEndpoints.start) > EPSILON) {
+  if (closed && firstEndpoints && lastEndpoints && !pathEndpointsConnected(lastEndpoints.end,firstEndpoints.start)) {
     return {
       failure: {
         kind: "closure",

@@ -10,7 +10,7 @@ import type { GeometryInputTarget } from "../types/geometry";
 import type { BindingId, DrawableNumericInspectionKey } from "@nuinuicad/nui-language";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import type { TextTemplateAst } from "@nuinuicad/nui-language";
-import type { ComputedGeometryValueEntry } from "./evaluationTypes";
+import type { ComputedGeometryValueEntry, ConsumedGeometryInputReceipt } from "./evaluationTypes";
 import type { GeometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import type { ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
 
@@ -26,6 +26,7 @@ export type TextTemplateCollectionLookups = Pick<ScalarEvaluationEnvironment,
 
 export type ElementEvaluationContext = {
   computedGeometry: Map<ElementId, ComputedGeometry>;
+  consumedGeometryInputs?: Map<ElementId, ConsumedGeometryInputReceipt>;
   /** Only a selected declarative invocation observes the atomic kernel write. */
   observeTransformationCommit?: (element: CadElement) => void;
   observeLiteralNumericParameter?: { key: DrawableNumericInspectionKey; applied: (value: number) => void };
