@@ -1,4 +1,4 @@
-import {staticGeneratedReadOwnership,typedDependencyEdgeIsActive,typedDependencyEndpointId,type TypedDependencyEdge,type TypedDependencyGraph,type BindingVersionGraph,type ModuleMaterialization} from "@nuinuicad/nui-language";
+import {staticGeneratedReadOwnership,typedDependencyEdgeIsActive,typedDependencyEndpointId,transformationStageKey,type TypedDependencyEdge,type TypedDependencyGraph,type BindingVersionGraph,type ModuleMaterialization} from "@nuinuicad/nui-language";
 import type {CadElement,ElementId} from "../types/geometry";
 import type {ForGroupGeneratedRow} from "./evaluationTypes";
 
@@ -31,7 +31,7 @@ export const createGeneratedReadAvailability = (input:{
     if((edge.kind!=="geometry"&&edge.kind!=="geometry-property")||
       (edge.from.kind!=="element"&&edge.from.kind!=="binding")||
       (edge.to.kind!=="element"&&edge.to.kind!=="geometry-stage")||
-      (edge.requiredness!=="required"&&!(edge.requiredness==="conditional"&&edge.activation?.guards.length))||
+      (!((edge.requiredness==="required"&&!edge.activation?.guards.length)||(edge.requiredness==="conditional"&&edge.activation?.guards.length)))||
       edge.temporalCarryDemand||edge.moduleCarryDemandOnly||edge.moduleConservativeSchedulingOwner)continue;
     const key=typedDependencyEndpointId(edge.from),rows=byConsumer.get(key)??[];
     rows.push(edge);byConsumer.set(key,rows);
@@ -59,7 +59,7 @@ export const createGeneratedReadAvailability = (input:{
     if(row&&(row.templateElementId!==template||row.occurrencePath[0]?.templateForGroupId!==producer.group))return false;
     return edges.some(edge=>{
       if(edge.to.kind!=="geometry-stage"||edge.to.ownerId!==template||!equals(edge.to.stagePath,path)||
-        !typedDependencyEdgeIsActive(edge,fact))return false;
+        !typedDependencyEdgeIsActive(edge,fact)||edge.to.id!==transformationStageKey(template,undefined,path))return false;
       if(!input.selectedDemands||!edge.generatedSelectionStage)return true;
       return input.selectedDemands().some(request=>request.sourceEndpointId===consumer&&
         request.generationEndpointId===`element:${producer.group}`&&request.templateElementId===template&&equals(request.stagePath,path)&&
