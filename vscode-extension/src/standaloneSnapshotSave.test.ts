@@ -21,7 +21,7 @@ describe("new-file Snapshot save transaction (#3221)", () => {
     revalidateDependencies: vi.fn(async () => true),
     openPaths: vi.fn((): string[] => [original]),
     chooseDestination: vi.fn(async (path:string): Promise<{scheme:string;fsPath:string}|undefined> => ({scheme:"file",fsPath:path})),
-    openSource: vi.fn(async (_path:string) => {})
+    openSource: vi.fn<(path:string) => Promise<void>>(async () => {})
   });
 
   const unicodeAliases=[["Σ","ς"],["ß","SS"],["ẞ","ss"],["ﬀ","ff"],["ſ","s"],["é","e\u0301"]] as const;
