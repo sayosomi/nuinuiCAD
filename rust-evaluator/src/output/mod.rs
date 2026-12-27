@@ -15,6 +15,26 @@ pub use payload::{ResolvedPrintOutputPayload, ResolvedSvgOutputPayload};
 pub struct ExportOutputInput {
     pub path: String,
     pub payload: serde_json::Value,
+    /// A one-export physical compensation, never part of the canonical plan.
+    #[serde(default)]
+    pub pdf_calibration: Option<PdfCalibrationFactors>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub struct PdfCalibrationFactors {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl PdfCalibrationFactors {
+    fn validate(self) -> Result<(), String> {
+        let admissible = |factor: f64| factor.is_finite() && (0.5..=2.0).contains(&factor);
+        if !admissible(self.x) || !admissible(self.y) {
+            return Err("PDF calibration factors must be finite and between 50% and 200%.".into());
+        }
+        Ok(())
+    }
 }
 
 pub fn export_output(input: ExportOutputInput) -> Result<(), String> {
@@ -44,6 +64,9 @@ pub fn export_output_with_label_font(
         .and_then(serde_json::Value::as_str)
     {
         Some("svg") => {
+            if input.pdf_calibration.is_some() {
+                return Err("Printer calibration applies to PDF only.".into());
+            }
             let payload: ResolvedSvgOutputPayload = serde_json::from_value(input.payload)
                 .map_err(|error| format!("Invalid SVG output payload: {error}"))?;
             if require_local
@@ -77,7 +100,25 @@ pub fn export_output_with_label_font(
                     "No current licensed local label font is available for PDF output.".into(),
                 );
             }
-            pdf::encode_pdf_with_font(&payload, face)?
+            pdf::encode_pdf_with_font(&payload, face, input.pdf_calibration)?
+        }
+        Some("printCalibrationSheet") => {
+            if input.pdf_calibration.is_some() {
+                return Err("A calibration measurement sheet must not be compensated.".into());
+            }
+            if input
+                .payload
+                .as_object()
+                .map_or(true, |value| value.len() != 1)
+            {
+                return Err("Invalid calibration measurement sheet request.".into());
+            }
+            let face = if require_local && face.is_none() {
+                Some(label_font::local_face()?)
+            } else {
+                face
+            };
+            pdf::encode_calibration_sheet(face)?
         }
         Some(kind) => return Err(format!("Unsupported output payload kind: {kind}")),
         None => return Err("Output payload kind is required".to_owned()),
