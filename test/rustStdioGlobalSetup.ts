@@ -108,6 +108,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3110GeometryCarryLength.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3166RecordIterationScope.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3157WholeRecordFrame.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3178OptionalRecordExample.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3174RootCarryNextRecordField.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3155RecordMatchConstructor.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3179SelectedRecordFieldContents.integration.test.ts"),

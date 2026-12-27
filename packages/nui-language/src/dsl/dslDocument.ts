@@ -3401,8 +3401,18 @@ const compileDslDocumentCore = (
         const literal = sourceId ? rootCollectionAnalysis?.genericValuesByStatementId.get(sourceId) : undefined;
         const literalSource = literal?.value?.kind === "literal";
         if (optional) {
-          if (element.parentGroupId || stableId !== element.id ||
-              scopeId !== sourceLexicalNamespace.scopeIndex.rootScopeId ||
+          const loopOwner = staticSourceOwnerForStatement(sourceLexicalNamespace, statementIndex);
+          const sourceOwner = lookup.kind === "resolved"
+            ? staticSourceOwnerForStatement(sourceLexicalNamespace, lookup.declaration.statementIndex) : null;
+          // Lexical resolution has already proved a valid qualified path.
+          // Compare execution boundaries, not named namespace ancestry:
+          // namespace siblings do not create new frames. An Example can
+          // consume a resolved file-root source, but not another Example.
+          const sharesStaticFrame = loopOwner && sourceOwner &&
+            loopOwner.boundary.kind !== "module" &&
+            (sourceOwner.boundary.id === loopOwner.boundary.id ||
+              loopOwner.boundary.kind === "example" && sourceOwner.boundary.kind === "root");
+          if (element.parentGroupId || stableId !== element.id || !sharesStaticFrame ||
               !sourceId || !literal || literal.ownerModuleDefinitionStatementIndex !== null ||
               literal.value?.kind !== "literal" || sourceStatement?.bindingKind !== "const" ||
               parsedSource.reference.occurrenceIndex !== null) return [];
@@ -3431,7 +3441,7 @@ const compileDslDocumentCore = (
           if (fields.length) optionalRootIterationRecordProjections.set(element.id, {
             typeIdentity: definition.statementId, fields, optionalMemberValueIds: memberValueIds
           });
-          const aliases = sourceStatement?.enclosing || lookup.declaration.statementIndex >= statementIndex
+          const aliases = lookup.declaration.statementIndex >= statementIndex
             ? [] : [...sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.values() ?? []].filter(alias =>
             parsed.statements[alias.statementIndex]?.enclosing?.statementIndex === statementIndex &&
             alias.reference?.iterationStatementId === stableId &&
