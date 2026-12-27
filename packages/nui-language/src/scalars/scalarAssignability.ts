@@ -11,6 +11,13 @@ export const isScalarTypeAssignable = (from: ScalarType, to: ScalarType): boolea
 export const isScalarExpressionTypeAssignable = (from: ScalarExpressionType, to: ScalarExpressionType): boolean =>
   isDslValueTypeAssignable(from, to);
 
+/** Reference candidates consume the canonical expression assignment rule.
+ * A coalesce left operand additionally requires an optional value. */
+export const isScalarCompletionBindingAssignable = (
+  actual: ScalarExpressionType | null, expected: ScalarExpressionType | null, requiresOptional = false
+): boolean => actual !== null && (!requiresOptional || actual.kind === "optional") &&
+  (!expected || isScalarExpressionTypeAssignable(actual, expected));
+
 export const scalarExpressionTypesEqual = (from: ScalarExpressionType, to: ScalarExpressionType): boolean =>
   isScalarExpressionTypeAssignable(from, to) && isScalarExpressionTypeAssignable(to, from);
 
