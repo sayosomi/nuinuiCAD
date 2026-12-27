@@ -516,21 +516,23 @@ it.each(["conditional","invalid-range"] as const)("inactive local Module address
   }finally{native.dispose();}
 });
 
-it.each(["root-next","nested-generic-next","module-next","module-seed","module-inactive-next","module-empty-seed"] as const)(
+it.each(["root-next","nested-generic-next","root-seed","example-seed","root-empty-seed","nested-root-seed","module-next","module-seed","module-inactive-next","module-empty-seed"] as const)(
   "actual carry seed/commit scope preserves exact generated reads: %s",async mode=>{
     const module=mode.startsWith("module"),phase=mode.endsWith("seed")?"seed":"next";
-    const inactive=mode==="module-inactive-next",empty=mode==="module-empty-seed";
+    const inactive=mode==="module-inactive-next",empty=mode.endsWith("empty-seed");
+    const outer=mode==="nested-generic-next"||mode==="nested-root-seed";
+    const seed=mode==="nested-root-seed"?"L[k]#length":"L[1]#length";
     const body=["for n in range(min:0,max:2,step:1){","line L=segment(start:(n*10,0),end:(n*10,10+n*5))","}",
-      ...(mode==="nested-generic-next"?["for k in range(min:0,max:1,step:1){"]:[]),
+      ...(outer?["for k in range(min:0,max:1,step:1){"]:[]),
       ...(inactive?["if(I>0){"]:[]),...(empty?["const Empty:number[]=[]"]:[]),
-      `for j in ${empty?"Empty":"range(min:0,max:2,step:1)"} carry Total:number=${phase==="seed"?"L[1]#length":"0"} {`,
+      `for j in ${empty?"Empty":"range(min:0,max:2,step:1)"} carry Total:number=${phase==="seed"?seed:"0"} {`,
       "next Total=Total+L[j]#length","}","point Read=coordinate(x:Total,y:900)",
-      ...(inactive?["}"]:[]),...(mode==="nested-generic-next"?["}"]:[])];
-    const source=["nui 1",...(module?["module M(I:number){",...body,"}","instance A=M(I:1)","instance B=M(I:0)"]:body)].join("\n");
+      ...(inactive?["}"]:[]),...(outer?["}"]:[])];
+    const source=["nui 1",...(module?["module M(I:number){",...body,"}","instance A=M(I:1)","instance B=M(I:0)"]:mode==="example-seed"?["example {",...body,"}"]:body)].join("\n");
     const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
     const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`carry-site:${i}`])),stagedRootScalarReferenceRoles:true});
     if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical carry plan");
-    const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(phase==="seed"?"L[1]#length":"L[j]#length")+2});
+    const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(phase==="seed"?seed:"L[j]#length")+2});
     const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
     expect(proof?.addresses).toHaveLength(module?2:1);
     const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
@@ -549,8 +551,8 @@ it.each(["root-next","nested-generic-next","module-next","module-seed","module-i
       expect(result.status).toBe(inactive?"partial":"complete");
       expect(result.unavailableAddresses??[]).toEqual(inactive?[1]:[]);
       expect(result.rows.map(r=>r.status==="resolved"?r.targetOccurrencePath.at(-1)?.iterationIndex:null))
-        .toEqual(phase==="seed"?[1,1]:mode==="nested-generic-next"||module&&!inactive?[0,1,2,0,1,2]:[0,1,2]);
-      const expectedPaths=phase==="seed"?[[],[]]:mode==="nested-generic-next"?[[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]]:
+        .toEqual(phase==="seed"?outer?[0,1]:module?[1,1]:[1]:mode==="nested-generic-next"||module&&!inactive?[0,1,2,0,1,2]:[0,1,2]);
+      const expectedPaths=phase==="seed"?outer?[[0],[1]]:module?[[],[]]:[[]]:mode==="nested-generic-next"?[[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]]:
         module&&!inactive?[[0],[1],[2],[0],[1],[2]]:[[0],[1],[2]];
       expect(result.executionContexts?.map(row=>row.consumerOccurrencePath.map(step=>step.iterationIndex))).toEqual(expectedPaths);
       const wire=selected.inspectionSelector;

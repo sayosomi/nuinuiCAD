@@ -504,6 +504,18 @@ export const authoredCarryScalarSites=(compiled:CompiledDslDocument,analysis:Mod
         expression:carry.next,definition,bindingId:carry.bindingId});
     }
   }
+  for(const [ownerIndex,sites] of analysis.rootCarryInitializerScalarExpressionsByStatementIndex??[]){
+    const owner=compiled.statements[ownerIndex];
+    if(owner?.kind!=="element"||owner.type!=="forGroup")continue;
+    for(const site of sites){
+      const match=/^carry:(0|[1-9]\d*)$/.exec(site.parameterKey??"");
+      const carryIndex=match?Number(match[1]):-1;
+      const carry=Number.isSafeInteger(carryIndex)&&carryIndex>=0?owner.forCarries?.[carryIndex]:undefined;
+      if(!carry||!sameSpan(carry.initializerSpan,site.span)||
+         sites.filter(candidate=>candidate.parameterKey===site.parameterKey).length!==1)continue;
+      rows.push({ownerIndex,carryIndex,sourceIndex:ownerIndex,phase:"seed",expression:site.expression});
+    }
+  }
   for(const [sourceIndex,site] of analysis.rootNonDeclarationScalarExpressionsByStatementIndex??[]){
     const statement=compiled.statements[sourceIndex],ownerIndex=statement?.enclosing?.statementIndex;
     const owner=ownerIndex===undefined?undefined:compiled.statements[ownerIndex];

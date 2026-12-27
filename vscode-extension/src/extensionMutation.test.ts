@@ -10438,8 +10438,9 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     " }",
     "}",
     "line UseLocal=from(source:L[3])",
-    "for k in range(min:0,max:1,step:1) carry RootCarry:number=0 {",
+    "for k in range(min:0,max:1,step:1) carry RootCarry:number=L[2]#length carry RootAngle:number=lineAngle(L[1]#start,L[2]#end) {",
     " next RootCarry=RootCarry+L[k]#length",
+    " next RootAngle=RootAngle",
     "}",
     "point RootCarryRead=coordinate(x:RootCarry,y:950)",
     "const Measure:number=L[1]#length + L[3]#length",
@@ -10633,6 +10634,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     if(localModule)expect((await probe("x:L[I]#length",4,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
     expect((await probe("RootLocalLength:number=L[k]#length",24,expectedRoot.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
     if(localModule)expect((await probe("const LocalLength:number=L[k]#length",27,[100,101,200,201].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("carry RootCarry:number=L[2]#length",25,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[2]#end",2,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
     expect((await probe("next RootCarry=RootCarry+L[k]#length",27,expectedRoot.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
     if(localModule){
       expect((await probe("carry BodyCarry:number=L[2]#length",25,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
