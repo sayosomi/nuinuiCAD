@@ -8,6 +8,12 @@ export const sameLockedBezierFrame = (a: LockedBezierFrame, b: LockedBezierFrame
   a.graphRevision === b.graphRevision && a.sourceRevision === b.sourceRevision && a.evaluationRequestId === b.evaluationRequestId;
 
 type Wanted = Omit<LockedBezierStartLengthRequest, "type" | "requestId">;
+const sameMotion = (a:Wanted,b:Wanted):boolean => {
+  if(a.relativePathSamples===undefined||b.relativePathSamples===undefined)
+    return a.relativePathSamples===b.relativePathSamples&&a.dx===b.dx&&a.dy===b.dy;
+  return a.relativePathSamples.length===b.relativePathSamples.length&&
+    a.relativePathSamples.every((sample,index)=>sample.dx===b.relativePathSamples![index]!.dx&&sample.dy===b.relativePathSamples![index]!.dy);
+};
 type Active = {
   wanted: LockedBezierStartLengthRequest;
   sent?: LockedBezierStartLengthRequest;
@@ -35,11 +41,12 @@ export class LockedBezierStartLengthClient {
       this.cancel();
     }
     if (previous && previous.wanted.gestureId === wanted.gestureId && (!sameLockedBezierFrame(previous.wanted.frame,wanted.frame) ||
-      previous.wanted.incarnationId !== wanted.incarnationId || previous.wanted.elementId !== wanted.elementId || previous.wanted.phase === "commit")) return false;
+      previous.wanted.incarnationId !== wanted.incarnationId || previous.wanted.elementId !== wanted.elementId ||
+      (previous.wanted.relativePathSamples===undefined)!==(wanted.relativePathSamples===undefined)||previous.wanted.phase === "commit")) return false;
     const active = this.active;
     if (active) {
       const latest = active.pendingMove ?? active.wanted;
-      if (latest.dx === wanted.dx && latest.dy === wanted.dy && latest.phase === wanted.phase) return true;
+      if (sameMotion(latest,wanted) && latest.phase === wanted.phase) return true;
       if (wanted.phase === "preview" && active.sent && active.sampling) {
         active.pendingMove = wanted;
         return true;

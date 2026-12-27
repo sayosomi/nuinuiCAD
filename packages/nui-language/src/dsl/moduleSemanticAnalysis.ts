@@ -1,7 +1,7 @@
 import { directExportParameterName, directParameterExportSlot, directPrimitiveExportType, directCollectionExportType, isDirectRecordExportParameter, isDirectGeometryExportParameter, moduleOperandExportId } from "./moduleDirectParameterExport";
 import { geometryValueSupportsDerivedPoint, numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
-import { modifierConstReference, modifierStylePaintRead, modifierOptionalPaintCoalesce } from "./dslModifierAuthoring";
+import { modifierConstReference, modifierStylePaintRead, modifierOptionalPaintCoalesce,isOptionalModulePaintBinding,isStaticModulePaintOwner } from "./dslModifierAuthoring";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
@@ -9898,14 +9898,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (!coalesce && !name) continue;
       // Both the Style site and the selected local declaration must be
       // statically owned. No runtime frame or loop alias is inferred.
-      const inLoop = (index: number) => {
-        for (let parent = statements[index]?.enclosing?.statementIndex; parent !== undefined && parent !== owner;
-          parent = statements[parent]?.enclosing?.statementIndex) {
-          const container = statements[parent];
-          if (container?.kind === "element" && container.type === "forGroup") return true;
-        }
-        return false;
-      };
+      const inLoop=(index:number)=>!isStaticModulePaintOwner(statements,index,owner);
       const optionalString = { kind: "optional", valueType: { kind: "string" } } as const;
       const isOptionalString = (type: DslValueType | null | undefined) =>
         isDslOptionalValueType(type) && dslRequiredValueTypeOf(type)?.kind === "string";
@@ -9940,7 +9933,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : local && decl?.kind === "typedDeclaration" && decl.bindingKind === "const" &&
           moduleOwnerIndexOf(statements, local.statementIndex) === owner && !inLoop(local.statementIndex)
           ? decl.valueType : undefined;
-      if (!isOptionalString(valueType)) continue;
+      if (!isOptionalModulePaintBinding(statement.property.key,valueType,lookup.kind==="parameter"?"parameter":"localConst")) continue;
       const expression = analyzeExpression(statementIndex, owner, statement.property.value, span,
         optionalString, reference => resolveBodyScalar(statementIndex, owner, reference));
       if (expression?.ast.kind !== "reference" || expression.references.length !== 1 ||
