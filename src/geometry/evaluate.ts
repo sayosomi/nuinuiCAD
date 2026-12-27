@@ -1,3 +1,4 @@
+import {generatedOrdinalRows} from "./generatedOrdinalRows";
 import { createGeneratedReadAvailability } from "./generatedReadAvailability";
 import {geometryCollectionCarryReleaseOccurrenceKeys} from "@nuinuicad/nui-language";
 import { scalarTypeOfDslValueType } from "@nuinuicad/nui-language";
@@ -1653,7 +1654,8 @@ export const evaluateElements = (
             return null;
           }
         } else {
-          const rows = forGroupGeneratedRows.filter((row) => row.templateElementId === target.templateElementId);
+          const rows = generatedOrdinalRows(target.templateElementId,forGroupGeneratedRows,elementsById,activeForGroupElementIdMap);
+          if(!rows){invalid(target,"evaluation-collection-index-unavailable");return null;}
           const expectedOccurrenceCount = forGroupExpectedOccurrenceCountByTemplateId.get(target.templateElementId);
           const index = target.index
             ? evaluateTypedExpression(target.index, scalarEnvironmentFor(sourceOrder))

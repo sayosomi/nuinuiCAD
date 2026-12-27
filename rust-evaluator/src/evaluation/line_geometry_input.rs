@@ -2347,11 +2347,11 @@ fn materialize_target(
             let Some(resolver) = resolver else {
                 return Err("evaluation-binding-unavailable".to_owned());
             };
-            let rows = state
-                .for_group_generated_rows
-                .iter()
-                .filter(|row| row.template_element_id == *template_element_id)
-                .collect::<Vec<_>>();
+            let rows = super::generated_ordinal_rows::generated_ordinal_rows(
+                state,
+                resolver,
+                template_element_id,
+            )?;
             let ordinal = if let Some(index) = index.as_deref() {
                 match evaluate_document_typed_expression(
                     index,

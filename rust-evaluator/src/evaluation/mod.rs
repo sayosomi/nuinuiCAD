@@ -48,6 +48,7 @@ mod for_group_generic_runtime_tests;
 mod for_group_tests;
 mod generated_legacy_range_inspection;
 mod generated_occurrence_input_inspection;
+mod generated_ordinal_rows;
 mod generated_read_availability;
 mod geometry_collection_authority;
 mod geometry_value_kernels;
