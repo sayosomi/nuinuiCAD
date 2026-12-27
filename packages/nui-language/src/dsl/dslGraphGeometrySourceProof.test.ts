@@ -117,6 +117,10 @@ describe("Graph selected line authority", () => {
     const elementIdBySourceStatementIndex=new Map(materialization.elementIdBySourceStatementIndex);
     elementIdBySourceStatementIndex.delete(index);
     expect(prove(second,{...compiled,moduleMaterialization:{...materialization,elementIdBySourceStatementIndex}})).toBeNull();
+    const statementMap=compiled.statementMap!;
+    const elementIdByStatementIndex=new Map(statementMap.elementIdByStatementIndex);
+    elementIdByStatementIndex.delete(index);
+    expect(prove(second,{...compiled,statementMap:{...statementMap,elementIdByStatementIndex}})).toBeNull();
   });
 
   it("selects actual Graph Source roles without publishing an owner value", async () => {

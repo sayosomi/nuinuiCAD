@@ -37,6 +37,23 @@ const graphReadAuthority = (compiled: CompiledDslDocument) => {
   return { runtime, semantic, materialization, root, map };
 };
 
+/** Exact authored root line backing shared by ordinary and forwarded reads. */
+const proveRootLineBacking = (compiled:CompiledDslDocument,authority:NonNullable<ReturnType<typeof graphReadAuthority>>,elementId:string) => {
+  const {runtime,materialization,root,map}=authority;
+  if(materialization.originByRuntimeElementId.has(elementId)||materialization.runtimeIdentityByElementId.has(elementId))return null;
+  const info=map.byElementId.get(elementId);
+  if(!info||info.kind!=="element"||info.enclosing!==null||info.sourceRevision!==root.sourceRevision||
+      map.statements[info.statementIndex]!==info||map.elementIdByStatementIndex.get(info.statementIndex)!==elementId||
+      materialization.elementIdBySourceStatementIndex.get(info.statementIndex)!==elementId)return null;
+  const sourceId=map.statementIdByStatementIndex?.get(info.statementIndex);
+  const rootArtifact=runtime.graph.nodes.get(root.documentId)?.artifact;
+  const element=compiled.sourceElementsByStatementIndex.get(info.statementIndex);
+  if(!sourceId||rootArtifact?.statementIdByStatementIndex.get(info.statementIndex)!==sourceId||
+      map.statementIndexByStatementId?.get(sourceId)!==info.statementIndex||
+      compiled.statements[info.statementIndex]?.kind!=="element"||element?.type!=="line"||element.id!==elementId)return null;
+  return {documentId:root.documentId,localIdentity:sourceId};
+};
+
 const makeReceipt = (
   materialization: NonNullable<CompiledDslDocument["moduleMaterialization"]>,
   node: TypedScalarExpression, selection: Selection,
@@ -123,14 +140,7 @@ export const proveGraphPublicLengthRead = (
        read.geometryType!==binding.input.geometryType||read.pointKey||!finalStage(read.stagePath))return null;
     const materialization=compiled.moduleMaterialization;
     const origin=materialization?.originByRuntimeElementId.get(binding.input.elementId);
-    if(!origin){
-      const info=map.byElementId.get(binding.input.elementId),root=authority.root;
-      const rootId=info&&map.statementIdByStatementIndex?.get(info.statementIndex);
-      if(!info||!rootId||info.kind!=="element"||info.sourceRevision!==root.sourceRevision||
-         map.statementIndexByStatementId?.get(rootId)!==info.statementIndex||
-         materialization?.elementIdBySourceStatementIndex.get(info.statementIndex)!==binding.input.elementId||
-         compiled.sourceElementsByStatementIndex.get(info.statementIndex)?.id!==binding.input.elementId)return null;
-    }
+    if(!origin&&!proveRootLineBacking(compiled,authority,binding.input.elementId))return null;
   }
   return Object.freeze({occurrence:Object.freeze({...occurrence,instancePath:Object.freeze([...occurrence.instancePath])}),
     callerInstanceId:caller.id,bindingId:version.bindingId,statementId:version.id});
@@ -247,17 +257,8 @@ export const proveGraphLineRead = (
   // A forwarded parameter can point back into the root. Its geometry does not
   // inherit the caller's identity, enabled state, or terminal outcome.
   if (!origin && !backingIdentity && entry.exported.backingTarget) {
-    const info = map.byElementId.get(elementId);
-    if (!info || info.kind !== "element" || info.enclosing !== null || info.sourceRevision !== root.sourceRevision ||
-        map.statements[info.statementIndex] !== info || map.elementIdByStatementIndex.get(info.statementIndex) !== elementId ||
-        materialization.elementIdBySourceStatementIndex.get(info.statementIndex) !== elementId) return null;
-    const sourceId = map.statementIdByStatementIndex?.get(info.statementIndex);
-    const rootArtifact = runtime.graph.nodes.get(root.documentId)?.artifact;
-    const element = compiled.sourceElementsByStatementIndex.get(info.statementIndex);
-    if (!sourceId || rootArtifact?.statementIdByStatementIndex.get(info.statementIndex) !== sourceId ||
-        map.statementIndexByStatementId?.get(sourceId) !== info.statementIndex ||
-        compiled.statements[info.statementIndex]?.kind !== "element" || element?.type !== "line" || element.id !== elementId) return null;
-    return receipt({ documentId: root.documentId, localIdentity: sourceId }, [caller.id], "root");
+    const backingSource=proveRootLineBacking(compiled,authority,elementId);
+    return backingSource?receipt(backingSource,[caller.id],"root"):null;
   }
   if (origin?.kind !== "moduleBody" || !path || path.length < caller.path.length || path.length > 256 ||
       !sameRuntimePath(path.slice(0, caller.path.length), caller.path) ||
