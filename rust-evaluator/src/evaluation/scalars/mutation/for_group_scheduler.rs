@@ -52,6 +52,14 @@ impl ForGroupExecutionStatement {
     }
 }
 
+struct CarrySeedContext<'a> {
+    owner_statement_id: &'a str,
+    runtime_owner_id: &'a str,
+    source_order: usize,
+    module_demand: Option<&'a crate::evaluation::module_demand::ModuleDemandExecution>,
+    ancestor_occurrence_path: &'a [ForGroupGeneratedOccurrenceStep],
+}
+
 struct CarryCommitContext<'a> {
     owner_statement_id: &'a str,
     owner_element_id: &'a str,
@@ -271,14 +279,17 @@ impl ScalarMutationResolver<'_> {
 
     fn seed_for_group_carries(
         &mut self,
-        owner_statement_id: &str,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
-        runtime_owner_id: &str,
-        source_order: usize,
-        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
-        ancestor_occurrence_path: &[ForGroupGeneratedOccurrenceStep],
+        context: CarrySeedContext<'_>,
     ) -> Result<(), ForGroupExecutionError> {
+        let CarrySeedContext {
+            owner_statement_id,
+            runtime_owner_id,
+            source_order,
+            module_demand,
+            ancestor_occurrence_path,
+        } = context;
         let mut seed_receipt = state.schedule_journal.is_some().then(Vec::new);
         let mut seeds = Vec::new();
         for carry in self.immutable_carries_for(owner_statement_id) {
@@ -1244,14 +1255,15 @@ impl ScalarMutationResolver<'_> {
             ancestor_geometry_ids.clone(),
         );
         if let Err(error) = self.seed_for_group_carries(
-            &owner.owner_statement_id,
             environment,
             state,
-            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
-            self.source_order_for_element(element_id)
-                .unwrap_or_default(),
-            module_demand,
-            ancestor_occurrence_path,
+            CarrySeedContext {
+                owner_statement_id: &owner.owner_statement_id,
+                runtime_owner_id: generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                source_order: self.source_order_for_element(element_id).unwrap_or_default(),
+                module_demand,
+                ancestor_occurrence_path,
+            },
         ) {
             self.active_frame_geometry_ids = saved_geometry_ids;
             return Err(error);
