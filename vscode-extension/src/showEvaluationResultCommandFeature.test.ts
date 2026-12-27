@@ -5369,3 +5369,141 @@ it.each(["operator", "attached operator", "outside", "iteration", "shadowed", "l
     }
   }
 );
+const graphExampleInspectionFixture2824 = (mode: "one" | "zero" | "two" | "coeff" | "coeff-left" | "compact" | "namespace" | "indirect" | "root") => [
+  "nui 1", 'import "./parts.nui" as lib', "module Pattern() {",
+  "  instance Imported = lib::Mark()",
+  "  point O = coordinate(x: 0, y: 0)",
+  "  point Y = coordinate(x: 0, y: 10)",
+  "  point XNeg = coordinate(x: -10, y: 0)",
+  "  const Straight: number = angle(O, Y)",
+  "  const Right: number = angle(O, XNeg)",
+  "  line Rail = segment(start: O, end: (10, 0))",
+  "  point Offset = tangentOffset(line: Rail, base: O, angle: 90, distance: 5)",
+  "  const Frozen: point = tangentOffset(line: Rail, base: O, angle: 90, distance: 5)",
+  `  curve C = bezier(start: O, end: Y, startAngle: ${mode === "coeff" ? "Straight * 2 - Right"
+    : mode === "coeff-left" ? "2 * Straight - Right" : mode === "compact" ? "Straight-Right" : "Straight - Right"}, startLength: ${mode === "compact" ? "-2" : "2"}, endAngle: 180, endLength: 2)`,
+  "  point Consume = from(source: Frozen)",
+  "  move Rail(from: (0, 0), to: (20, 30))",
+  "  move C(from: (0, 0), to: (0, 0), angleDeg: 90)",
+  "}",
+  ...(mode === "indirect" ? ["module Wrapper() {", "  instance Nested = Pattern()", "}", "example {", "  instance Demo = Wrapper()", "}"]
+    : mode === "root" ? ["instance Demo = Pattern()"] : mode === "zero" ? [] : [
+    "example {", "  instance Demo = Pattern()", ...(mode === "two" ? ["  instance Other = Pattern()"] : []), "}"
+  ])
+];
+
+const graphExampleCarets2824 = [[7,"Straight"],[7,"angle"],[8,"Right"],[8,"angle"],
+  [12,"startAngle"],[12,"-"],[12,"Straight"],[12,"Right"],[10,"tangentOffset"],[11,"tangentOffset"]] as const;
+const select2824 = (lines: string[], [line, token]: readonly [number, string]) =>
+  ({line, character: lines[line]!.indexOf(token) + (token.length === 1 ? 0 : 1)});
+
+it.each(["one", "zero", "two", "coeff", "coeff-left", "compact", "namespace", "indirect", "root"] as const)("#2824 registered current graph inspection %s", async mode => {
+  const lines = graphExampleInspectionFixture2824(mode);
+  if (mode === "namespace") {
+    const end = lines.indexOf("}");
+    lines.splice(4, end - 4, "  namespace N {", ...lines.slice(4, end).map(line => "  " + line), "  }");
+  }
+  const h = await graphSetup(lines.join("\n"));
+  const compiled = h.authority()?.graphAuthority?.compiled;
+  if (!compiled?.document) throw new Error("No graph compiled");
+  expect(compiled.diagnostics).toEqual([]);
+  const rust = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  try {
+    const options = buildEvaluationOptions({compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex});
+    const wire = buildRustEvaluationInput(compiled.document.elements, options);
+    const ordinary = await rust.evaluateInput(wire);
+    expect(ordinary.errors).toEqual([]);
+    const admitted = mode !== "zero" && mode !== "two" && mode !== "root" && mode !== "indirect";
+    h.request.mockImplementation(async input => {
+      if (admitted) expect(input).toEqual(wire);
+      return rust.evaluateInput(input);
+    });
+    expect(h.request).not.toHaveBeenCalled();
+    const difference = mode.startsWith("coeff") ? "0" : "-90";
+    const expected = ["90","90","180","180",difference,difference,"90","180"];
+    for (const [index, cell] of graphExampleCarets2824.entries()) {
+      const before = h.request.mock.calls.length;
+      h.fixture.editor.selection.active = select2824(lines, [cell[0] + (mode === "namespace" ? 1 : 0), cell[1]]);
+      await h.run();
+      const picker = h.pickers.at(-1)!;
+      const rows = picker.items.flatMap(row => row.copy === undefined ? [] : [row.copy]);
+      if (admitted) {
+        expect(h.request.mock.calls.length - before).toBe(1);
+        if (index < 8) expect(rows).toEqual([expected[index]]);
+        else {
+          expect(rows).toHaveLength(3);
+          expect(Number(rows[1])).toBeCloseTo(0, 10);
+          expect(rows[2]).toBe("5");
+        }
+        const previousCopies = mocks.clipboard.mock.calls.length;
+        picker.select(0);
+        picker.accept();
+        await vi.waitFor(() => expect(mocks.clipboard.mock.calls.length).toBe(previousCopies + 1));
+        expect(mocks.clipboard.mock.calls.at(-1)).toEqual([rows[0]]);
+      } else {
+        expect(rows).toEqual([]);
+        if (mode !== "root") expect(h.request.mock.calls.length - before).toBe(0);
+        picker.esc();
+      }
+    }
+    expect(h.fixture.editor.document.getText()).toBe(lines.join("\n"));
+  } finally { await rust.dispose(); }
+});
+
+it.each(["missing-history","wrong-history","missing-base","wrong-angle","missing-point",
+  "wrong-const-owner","missing-instance","evaluation-error","stale-before","stale-result","stale-source","stale-copy","cancel"] as const)(
+  "#2824 registered receipt refusal %s", async fault => {
+    const lines = graphExampleInspectionFixture2824("one");
+    const h = await graphSetup(lines.join("\n"));
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      h.request.mockImplementation(async input => {
+        const payload = await rust.evaluateInput(input);
+        switch (fault) {
+          case "missing-history": return {...payload, computedScalarBindingVersions: []};
+          case "wrong-history": return {...payload, computedScalarBindingVersions:
+            payload.computedScalarBindingVersions?.map(row => ({...row, statementId:"other"}))};
+          case "missing-base": return {...payload, preMutationGeometry:
+            payload.preMutationGeometry?.filter(row => row.name !== "C")};
+          case "wrong-angle": return {...payload, preMutationGeometry: payload.preMutationGeometry?.map(row =>
+            row.kind === "bezierCurve" && row.name === "C" ? {...row,startHandleAngleDeg:0} : row)};
+          case "missing-point": return {...payload, preMutationGeometry:
+            payload.preMutationGeometry?.filter(row => row.name !== "Offset")};
+          case "wrong-const-owner": return {...payload, computedGeometryValues: payload.computedGeometryValues?.map(row =>
+            ({...row,occurrence:{...row.occurrence,instancePath:["different-instance"]}}))};
+          case "missing-instance": return {...payload, instanceBaseGeometry: []};
+          case "evaluation-error": return {...payload, errors: [{elementId:"other",elementName:"Other",missingDependencyId:"missing",message:"failure"}]};
+          case "stale-source": h.retire(); return payload;
+          default: return payload;
+        }
+      });
+      const cell = fault === "missing-base" || fault === "wrong-angle" ? graphExampleCarets2824[4]
+        : fault === "missing-point" ? graphExampleCarets2824[8] : fault === "wrong-const-owner" ? graphExampleCarets2824[9]
+        : graphExampleCarets2824[0];
+      h.fixture.editor.selection.active = select2824(lines, cell);
+      if (fault === "stale-before") h.verifySaved.mockResolvedValueOnce(false);
+      if (fault === "stale-result") h.verifySaved.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const previousCopies = mocks.clipboard.mock.calls.length;
+      await h.run();
+      const picker = h.pickers.at(-1)!;
+      if (fault === "stale-copy" || fault === "cancel") {
+        expect(picker.items[0]?.copy).toBe("90");
+        if (fault === "stale-copy") {
+          h.verifySaved.mockResolvedValueOnce(false);
+          picker.select(0);
+          picker.accept();
+          await vi.waitFor(() => expect(h.verifySaved).toHaveBeenCalledTimes(3));
+        } else picker.esc();
+      } else {
+        expect(picker.items.flatMap(row => row.copy === undefined ? [] : [row.copy])).toEqual([]);
+        picker.esc();
+      }
+      expect(mocks.clipboard.mock.calls.length).toBe(previousCopies);
+      expect(h.fixture.editor.document.getText()).toBe(lines.join("\n"));
+    } finally { await rust.dispose(); }
+  }
+);

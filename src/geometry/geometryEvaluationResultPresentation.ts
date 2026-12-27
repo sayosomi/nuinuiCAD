@@ -322,14 +322,48 @@ const isExactRootOccurrence = (occurrence: GeometryValueOccurrence, sourceStatem
   occurrence.sourceStatementId === sourceStatementId && occurrence.instancePath.length === 0 &&
   occurrence.mappedMemberIndex === undefined && occurrence.runtimeGeneration === undefined;
 
-const currentOrdinaryGeometryValue = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) => {
-  const id = occurrence.sourceStatementId;
-  if (!id || !isExactRootOccurrence(occurrence, id)) return null;
-  const entry = evaluation.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence));
-  if (!entry || !isExactRootOccurrence(entry.occurrence, id)) return null;
+const currentExactGeometryValue = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) => {
+  if (!occurrence.sourceStatementId || occurrence.mappedMemberIndex !== undefined ||
+      occurrence.runtimeGeneration !== undefined) return null;
+  const key = geometryValueOccurrenceKey(occurrence);
+  const matches = (candidate: GeometryValueOccurrence) => candidate.mappedMemberIndex === undefined &&
+    candidate.runtimeGeneration === undefined && geometryValueOccurrenceKey(candidate) === key;
+  const entry = evaluation.computedGeometryValues?.get(key);
+  if (!entry || !matches(entry.occurrence)) return null;
   const errors = evaluation.geometryValueErrors;
-  if (errors && (errors.length > maximumErrors || errors.some(error => isExactRootOccurrence(error.occurrence, id)))) return null;
+  if (errors && (errors.length > maximumErrors || errors.some(error => matches(error.occurrence)))) return null;
   return entry.value;
+};
+const currentOrdinaryGeometryValue = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) =>
+  isExactRootOccurrence(occurrence, occurrence.sourceStatementId) ? currentExactGeometryValue(evaluation, occurrence) : null;
+
+/** The source query must already have proved the unique direct Module occurrence. */
+export const graphExampleImmutablePointEvaluationResultRows = (
+  evaluation: EvaluationResult, occurrence: GeometryValueOccurrence
+): readonly PointResultRow[] | null => {
+  if (occurrence.instancePath.length !== 1) return null;
+  const point = currentExactGeometryValue(evaluation, occurrence);
+  return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) ? pointRows(point.x, point.y) : null;
+};
+
+/** The source query proves the owner; only the construction-stage angle is
+ * returned. Corroborate the raw authored angle against the actual first
+ * control vector without changing or normalizing the returned value. */
+export const graphExampleBezierStartAngle = (evaluation: EvaluationResult, elementId: string): number | null => {
+  if (currentDrawable(evaluation, elementId, ["bezierCurve"])?.kind !== "bezierCurve") return null;
+  const base = runtimeDrawableAtStage(evaluation, elementId, ["base"]);
+  if (base?.kind !== "bezierCurve" || !Number.isFinite(base.startHandleAngleDeg) ||
+      !Number.isFinite(base.startHandleLength)) return null;
+  const first = base.segments[0];
+  if (!first || first.startPointId !== base.startPointId) return null;
+  const {x, y} = first.start;
+  const dx = first.control1.x - x, dy = first.control1.y - y;
+  const radians = base.startHandleAngleDeg * Math.PI / 180;
+  const tolerance = 1e-9 * Math.max(1, Math.abs(x), Math.abs(y), Math.abs(base.startHandleLength));
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) ||
+      Math.abs(dx - Math.cos(radians) * base.startHandleLength) > tolerance ||
+      Math.abs(dy - Math.sin(radians) * base.startHandleLength) > tolerance) return null;
+  return base.startHandleAngleDeg;
 };
 
 const currentImmutablePoint = (evaluation: EvaluationResult, occurrence: GeometryValueOccurrence) => {

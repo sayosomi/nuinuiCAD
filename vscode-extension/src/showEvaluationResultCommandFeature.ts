@@ -12,6 +12,7 @@ import {
   queryDslSelectedLegacyNumericEvaluationResult,
   queryDslTransformationNumericEvaluationResult,
   queryDslEvaluationResult,
+  queryDslGraphExampleEvaluationResult,
   queryDslGeneratedOuterConstEvaluationResult,
   queryDslLocalRangeInspectionSite,
   queryDslDrawableEvaluationResult,
@@ -33,7 +34,7 @@ import {
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
-import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, segmentPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
+import { graphExampleBezierStartAngle, graphExampleImmutablePointEvaluationResultRows, directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, segmentPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { forGroupGeneratedElementId } from "../../src/geometry/forGroupExpansion";
@@ -576,7 +577,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const batch = moduleSites && parseModuleLoopInspectionBatchSelector({
       kind:"module-instances", instances:moduleSites.map(localLoopInspectionSelectorFor)
     }) || undefined;
-    const higherPriorityTarget = local ? { kind: "localRange" as const, value: local }
+    const exampleTarget = graph && !selectedRoot ? queryDslGraphExampleEvaluationResult(semantic, caret) : null;
+    const higherPriorityTarget = exampleTarget ? {kind: "graphExample" as const, value: exampleTarget}
+      : local ? { kind: "localRange" as const, value: local }
       : batch ? {kind:"moduleLoopBatch" as const, expression:moduleSites![0]!.expression}
       : geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
       ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
@@ -612,10 +615,12 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
     const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" &&
       target.kind !== "drawableLegacyNumeric" && target.kind !== "generatedOuterConst" && !generatedSelector && !loop && !batch;
-    const selector = geometryTarget || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
+    const selector = geometryTarget || target.kind === "graphExample" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
-    const calculationOnlyQueryEndpointId=target.kind==="immutablePoint"
+    const calculationOnlyQueryEndpointId=target.kind==="graphExample"
+      ? undefined
+      : target.kind==="immutablePoint"
       ?calculationOnlyQueryEndpointFor(semantic,{kind:"geometry-value",occurrence:target.value.occurrence})
       :geometryTarget
         ?calculationOnlyQueryEndpointFor(semantic,{kind:"drawable",elementId:target.value.elementId})
@@ -648,6 +653,28 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
+    if (target.kind === "graphExample") {
+      const result = evaluated.evaluation;
+      const selected = target.value;
+      if (evaluated.source !== "rust" || result.errors.length ||
+          !result.instanceBaseGeometry?.has(selected.instanceId) ||
+          !result.evaluatedElementIds?.has(selected.instanceId) ||
+          !result.effectiveEnabledElementIds?.has(selected.instanceId) ||
+          (!result.conditionInactiveElementIds || result.conditionInactiveElementIds.has(selected.instanceId))) return setReason(text.noValue);
+      if (selected.kind === "scalar") {
+        const value = readDslEvaluationResult(selected.target, result);
+        return value?.kind === "number" ? setResults([successRowFor(value, {expression: selected.target.expression})])
+          : setReason(text.noValue);
+      }
+      if (selected.kind === "bezierAngle") {
+        const angle = graphExampleBezierStartAngle(result, selected.elementId);
+        return angle !== null ? setResults([successRowFor({kind:"number",value:angle}, {expression:selected.expression})])
+          : setReason(text.noValue);
+      }
+      const rows = selected.kind === "point" ? directConstructionEvaluationResultRows(result, selected.target)
+        : graphExampleImmutablePointEvaluationResultRows(result, selected.occurrence);
+      return rows ? setResults(rows.map(row => successRowForDrawable(row, locale))) : setReason(text.noValue);
+    }
     if (target.kind === "generatedOuterConst") {
       // The authored occurrence proves a single immutable root binding.
       // Require a committed generated point too, without enumerating or
