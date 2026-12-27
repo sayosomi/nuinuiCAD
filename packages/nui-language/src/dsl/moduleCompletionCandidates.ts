@@ -1,3 +1,5 @@
+import { scalarCompletionResolvedOperandTypes } from "./dslScalarCompletionOperandAuthority";
+import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { recordConstructorLabelContextAt } from "./dslTypedDeclarationCompletionContext";
 import { languageModuleDefinitionForInstance,exportSlotCompletionKey,exportIdentityForCandidate } from "./moduleLanguageAuthority";
 import { authoredConstructionInputInterface } from "./dslConstructionInputMetadata";
@@ -9,11 +11,11 @@ import { recordLanguageDefinitionByIdentity,recordLanguageFields,recordLanguageD
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets, isModuleLookupVisibleWithinBody, type ModuleLexicalLookup } from "./moduleLexicalResolution";
-import { scalarLiteralCandidates } from "../scalars/typedValueCandidates";
+import { coalesceExpectedBindingType, scalarOperandTypeAcceptance, scalarLiteralCandidates } from "../scalars/typedValueCandidates";
 import { BUILTIN_FUNCTION_DEFINITIONS, formatBuiltinFunctionSignatures } from "../scalars/builtinFunctions";
-import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
-import { scalarExpressionCompletionContextAt, scalarOperandWordEndingAt } from "../scalars/scalarExpressionPositionClassifier";
-import type { ScalarType } from "../scalars/types";
+import { isScalarCompletionBindingAssignable, isScalarExpressionTypeAssignable, isScalarTypeAssignable } from "../scalars/scalarAssignability";
+import { isWholeScalarReferenceOperand, scalarExpressionCompletionContextAt, scalarOperandWordEndingAt, type ScalarCoalesceOperand, type ScalarOperandTypeProof } from "../scalars/scalarExpressionPositionClassifier";
+import type { ScalarExpressionType, ScalarType } from "../scalars/types";
 import type { DslModuleParameterType } from "./dslTypes";
 import {
   moduleSemanticIdentityKey,
@@ -25,7 +27,7 @@ import {
   type ResolvedModuleParameter
 } from "./moduleSemanticTypes";
 import { scopeChain, type ScopeId } from "../scalars/lexicalScopeIndex";
-import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
+import { matchingDslDelimiter, scanCallArgs, type ScannedArg } from "./dslArgScanner";
 import {
   formatDslReferencePath, isSingleAuthoredReferenceName, parseDslReferenceToken,
   parseDslSourceReference, parseDslSourceReferenceAt
@@ -46,7 +48,7 @@ import { geometryArrayTypeOfDslValueType, isGeometryArrayTypeAssignable, type Ge
 import { resolveSourceLexicalPath, resolveSourcePublicLayer, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { numericGeometryPropertiesForStaticTarget, type NumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import type { DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
-import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 
 export type ModuleCompletionSite = {
@@ -86,6 +88,10 @@ export type ModuleCompletionRequest = {
   /** Current-source Module signature proven by the live lexical namespace. */
   currentDefinitionParameters?: readonly ModuleCompletionParameterMetadata[];
   expectedScalarType?: ScalarType | null;
+  expectedScalarExpressionType?: ScalarExpressionType | null;
+  requiresOptionalBinding?: true;
+  coalesceOperand?: ScalarCoalesceOperand;
+  typeProof?: ScalarOperandTypeProof;
   expectedGeometryInterfaceType?: ModuleGeometryInterfaceType;
   expectedRecordTypeIdentity?: string | null;
   scopeId?: ScopeId;
@@ -705,32 +711,44 @@ const scalarWordKindAtRequest = (request?: ModuleCompletionRequest) => {
     : null;
 };
 
-const scalarBindingCompletions = <Parameter>(
+export const scalarBindingCompletions = <Parameter>(
   names: Iterable<string>,
   resolve: (name: string) => ModuleLexicalLookup<Parameter> | null | undefined,
-  parameterType: (parameter: Parameter) => ScalarType | null,
-  expectedType: ScalarType | null
+  parameterType: (parameter: Parameter) => ScalarExpressionType | null,
+  expectedType: ScalarExpressionType | null,
+  currentStatementIndex: number,
+  requiresOptionalBinding = false,
+  coalesceOperand?:ScalarCoalesceOperand,
+  typeProof?:ScalarOperandTypeProof
 ): ModuleCompletionCandidate[] => {
+  const expressionType=(lookup:ModuleLexicalLookup<Parameter>|null|undefined):ScalarExpressionType|null=>{
+    if(lookup?.kind==="iteration")return lookup.valueType?scalarExpressionTypeOfDslValueType(lookup.valueType):{kind:"number"};
+    if(lookup?.kind==="parameter")return parameterType(lookup.parameter.value);
+    if(lookup?.kind==="resolved"&&lookup.declaration.kind==="typedDeclaration"&&lookup.declaration.statement.kind==="typedDeclaration"&&lookup.declaration.statementIndex!==currentStatementIndex)return scalarExpressionTypeOfDslValueType(lookup.declaration.statement.valueType);
+    return null;
+  };
+  const expected=coalesceOperand?coalesceExpectedBindingType(coalesceOperand,name=>expressionType(resolve(name))):expectedType;
+  const proof=scalarOperandTypeAcceptance(typeProof,name=>expressionType(resolve(name)));
+  const accepts=(type:ScalarExpressionType|null)=>proof?proof(type):(!coalesceOperand||expected!==null)&&isScalarCompletionBindingAssignable(type,expected,requiresOptionalBinding);
   const result: ModuleCompletionCandidate[] = [];
   for (const name of names) {
     const lookup = resolve(name);
     if (!lookup) continue;
     if (lookup.kind === "iteration") {
-      if (!expectedType || expectedType.kind === "number") result.push({ kind: "binding", label: name, identity: lookup.statementId });
+      const type=expressionType(lookup);
+      if (accepts(type)) result.push({ kind: "binding", label: name, identity: lookup.statementId });
       continue;
     }
     if (lookup.kind === "parameter") {
-      const type = parameterType(lookup.parameter.value);
-      if (type && (!expectedType || isScalarTypeAssignable(type, expectedType))) {
+      const type = expressionType(lookup);
+      if (accepts(type)) {
         result.push({ kind: "binding", label: name, identity: `module-parameter:${name}` });
       }
       continue;
     }
-    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" || lookup.declaration.statement.kind !== "typedDeclaration") continue;
-    const type = scalarTypeOfDslValueType(lookup.declaration.statement.valueType);
-    if (!type) continue;
-    if (!expectedType) result.push({ kind: "binding", label: name, identity: lookup.declaration.statementId });
-    else if (isScalarTypeAssignable(type, expectedType)) result.push({ kind: "binding", label: name, identity: lookup.declaration.statementId });
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" || lookup.declaration.statement.kind !== "typedDeclaration" || lookup.declaration.statementIndex===currentStatementIndex) continue;
+    const type = expressionType(lookup);
+    if (accepts(type)) result.push({ kind: "binding", label: name, identity: lookup.declaration.statementId });
   }
   return result;
 };
@@ -800,14 +818,13 @@ export const currentEmptyModuleNumericInitializerBindings = (
   })) return [];
   return scalarBindingCompletions(names, name => {
     const lookup = resolveModuleLexicalDeclaration(input, statementIndex, name, sitePosition);
-    return isModuleLookupVisibleWithinBody(namespace, lookup, owner.id) &&
-      !(lookup.kind === "resolved" && lookup.declaration.statementIndex === statementIndex)
-      ? lookup : null;
-  }, parameter => scalarTypeOf(parameter.type), { kind: "number" });
+    return isModuleLookupVisibleWithinBody(namespace, lookup, owner.id)?lookup:null;
+  }, parameter => scalarExpressionTypeOfDslValueType(parameter.valueType), { kind: "number" },statementIndex);
 };
 
-const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number, expected: DslModuleParameterType | ScalarType | null | undefined, request?: ModuleCompletionRequest): ModuleCompletionCandidate[] => {
-  const expectedType = scalarTypeOf(expected);
+const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number, expected: DslModuleParameterType | ScalarExpressionType | null | undefined, request?: ModuleCompletionRequest): ModuleCompletionCandidate[] => {
+  const expressionType = scalarExpressionTypeOfDslValueType(expected);
+  const expectedType = scalarTypeOfDslValueType(dslRequiredValueTypeOf(expressionType));
   const result: ModuleCompletionCandidate[] = [];
   if (!expectedType || expectedType.kind === "number") {
     result.push({ kind: "literal", label: "0" }, { kind: "literal", label: "1" });
@@ -821,9 +838,9 @@ const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number
       ...(expectedType.kind === "choice" ? { sourceText: `@${literal.label}`, identity: literal.label } : {})
     })));
   }
-  if (expectedType) {
+  if (expressionType) {
     result.push(...BUILTIN_FUNCTION_DEFINITIONS
-      .filter((definition) => definition.signatures.some((signature) => !isDslOptionalValueType(signature.returnType) && isScalarTypeAssignable(signature.returnType, expectedType)))
+      .filter((definition) => definition.signatures.some((signature) => isScalarExpressionTypeAssignable(signature.returnType, expressionType)))
       .map((definition) => ({
         kind: "builtin" as const,
         label: definition.name,
@@ -831,11 +848,20 @@ const scalarCompletions = (compiled: CompiledDslDocument, statementIndex: number
         identity: definition.name
       })));
   }
+  const localScalarsById=new Map(compiled.moduleSemanticAnalysis?.definitions.flatMap(definition=>definition.localScalars).map(value=>[value.statementId,value] as const));
   result.push(...scalarBindingCompletions(
     bodyNames(compiled, statementIndex, request?.scopeId),
-    name => visibleLookup(compiled, statementIndex, name, request?.scopeId, request?.sourceOrderIndex)?.lookup,
-    parameter => scalarTypeOf(parameter.type),
-    expectedType
+    name => {
+      const lookup=visibleLookup(compiled, statementIndex, name, request?.scopeId, request?.sourceOrderIndex)?.lookup;
+      if(lookup?.kind==="resolved"&&lookup.declaration.kind==="typedDeclaration"){
+        const local=localScalarsById.get(lookup.declaration.statementId);
+        if(compiled.bindingAnalysis?.entriesById.get(bindingIdForStableStatementId(lookup.declaration.statementId))?.status.kind==="invalid")return null;
+        if(local&&(!local.initializer?.type||!local.type||!isScalarExpressionTypeAssignable(local.initializer.type,local.type)))return null;
+      }
+      return lookup;
+    },
+    parameter => scalarExpressionTypeOfDslValueType(parameter.valueType),
+    expressionType,statementIndex,request?.requiresOptionalBinding,request?.coalesceOperand,request?.typeProof?{...request.typeProof,resolvedOperands:request.typeProof.resolvedOperands??scalarCompletionResolvedOperandTypes(compiled,statementIndex,request.typeProof.ast)}:undefined
   ));
   const wordKind = scalarWordKindAtRequest(request);
   if (wordKind === "choiceLiteral") {
@@ -1206,7 +1232,8 @@ const liveArguments = (request: ModuleCompletionRequest) => {
   if (!source) return null;
   const open = source.indexOf("(");
   if (open < 0) return null;
-  return scanCallArgs(source, { start: open + 1, end: source.length }).args;
+  const close=matchingDslDelimiter(source,open,source.length);
+  return scanCallArgs(source, { start: open + 1, end: close < 0 ? source.length : close }).args;
 };
 
 const shorthandLabelForArgument = (argument: ScannedArg): string | null => {
@@ -1301,6 +1328,7 @@ type ModuleArgumentParameterSlot = {
   definitionStatementId: string;
   parameterIndex: number;
   type: DslModuleParameterType | null;
+  optional: boolean;
   recordTypeIdentity: string | null;
 };
 
@@ -1332,6 +1360,7 @@ const moduleArgumentParameterSlot = (
 definitionStatementId: parameter.definitionStatementId,
 parameterIndex: parameter.parameterIndex,
 type: parameter.type,
+optional: parameter.optional,
 recordTypeIdentity: parameter.recordTypeIdentity ?? recordTypeIdentityForSlot(compiled, parameter.definitionStatementId, parameter.parameterIndex)
         }
       : null;
@@ -1345,6 +1374,7 @@ recordTypeIdentity: parameter.recordTypeIdentity ?? recordTypeIdentityForSlot(co
       definitionStatementId: parameter.definitionStatementId,
       parameterIndex: parameter.parameterIndex,
       type: parameter.type,
+      optional: parameter.optional,
       recordTypeIdentity: parameter.recordTypeIdentity ?? recordTypeIdentityForSlot(compiled, parameter.definitionStatementId, parameter.parameterIndex)
     };
   }
@@ -1353,6 +1383,7 @@ recordTypeIdentity: parameter.recordTypeIdentity ?? recordTypeIdentityForSlot(co
         definitionStatementId: definition.statementId,
         parameterIndex: binding.parameterIndex,
         type: binding.parameterType,
+        optional: definition.parameters[binding.parameterIndex]?.optional ?? false,
         recordTypeIdentity: recordTypeIdentityForSlot(compiled, definition.statementId, binding.parameterIndex)
       }
     : null;
@@ -1412,24 +1443,28 @@ const geometryArrayContextForRequest = (
 const moduleScalarExpectedType = (
   parameterType: DslModuleParameterType | null,
   argumentIndex: number,
-  request: ModuleCompletionRequest
-): ScalarType | null => {
+  request: ModuleCompletionRequest,
+  optional: boolean
+): {type:ScalarExpressionType|null;requiresOptionalBinding?:true;coalesceOperand?:ScalarCoalesceOperand;typeProof?:ScalarOperandTypeProof;notOperand?:true} => {
   const rootType = scalarTypeOf(parameterType);
-  if (!request.liveStatementText || request.logicalCursorPosition === undefined) return rootType;
+  const rootExpressionType = rootType && optional ? {kind:"optional" as const,valueType:rootType} : rootType;
+  if (!request.liveStatementText || request.logicalCursorPosition === undefined) return {type:rootExpressionType};
   const liveArgument = liveArguments(request)?.[argumentIndex];
   const valueSpan = liveArgument
     ? liveArgument.valueSpan.start === liveArgument.valueSpan.end && liveArgument.rawValueSpan
       ? liveArgument.rawValueSpan
       : liveArgument.valueSpan
     : request.argumentValueSpan;
-  if (!valueSpan) return rootType;
+  if (!valueSpan) return {type:rootExpressionType};
   const context = scalarExpressionCompletionContextAt(
     request.liveStatementText,
     request.logicalCursorPosition,
     valueSpan,
-    rootType
+    rootType,true,rootExpressionType
   );
-  return context?.kind === "operand" ? context.expectedType ?? rootType : rootType;
+  if(context?.kind!=="operand")return {type:rootType,notOperand:true};
+  if(context.coalesceOperand)return {type:context.expectedType,requiresOptionalBinding:true,coalesceOperand:context.coalesceOperand,typeProof:context.typeProof};
+  return {type:isWholeScalarReferenceOperand(request.liveStatementText,valueSpan,request.logicalCursorPosition) ? rootExpressionType : context.expectedType ?? rootType,typeProof:context.typeProof};
 };
 
 export const isStaticModuleArgumentCompletionOwner = (compiled: CompiledDslDocument, statementIndex: number) => {
@@ -1518,9 +1553,11 @@ const moduleArgumentValues = (compiled: CompiledDslDocument, statementIndex: num
   if (heads.some(head => head.sourceText !== head.label)) return heads;
   if (parameterType?.kind === "point") return [...geometryCompletions(compiled, statementIndex, "point", request), ...heads];
   const geometryInterfaceType = moduleGeometryInterfaceTypeOf(parameterType);
+  const scalarExpectation = geometryInterfaceType ? null : moduleScalarExpectedType(parameterType, argumentIndex, request, slot?.optional ?? false);
+  if(scalarExpectation?.notOperand)return [];
   const ordinary = geometryInterfaceType
     ? geometryInterfaceCompletions(compiled, statementIndex, geometryInterfaceType, request)
-    : scalarCompletions(compiled, statementIndex, moduleScalarExpectedType(parameterType, argumentIndex, request), request);
+    : scalarCompletions(compiled, statementIndex, scalarExpectation?.type, {...request,typeProof:scalarExpectation?.typeProof,...(scalarExpectation?.requiresOptionalBinding ? {requiresOptionalBinding:true as const,coalesceOperand:scalarExpectation.coalesceOperand}: {})});
   return [...ordinary, ...heads];
 };
 
@@ -1883,5 +1920,5 @@ export const moduleCompletionCandidates = (request: ModuleCompletionRequest): Mo
   const geometry = logicalPosition === null ? undefined : bodyStatement?.geometryReferences.find((site) => logicalPosition >= site.span.start && logicalPosition <= site.span.end);
   return geometry
     ? geometryCompletions(request.compiled, statementIndex, geometry.reference.expectedGeometryKind, request)
-    : scalarCompletions(request.compiled, statementIndex, request.expectedScalarType ?? null, request);
+    : scalarCompletions(request.compiled, statementIndex, request.expectedScalarExpressionType ?? request.expectedScalarType ?? null, request);
 };

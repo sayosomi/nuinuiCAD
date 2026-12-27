@@ -375,7 +375,7 @@ describe("scalarExpressionCandidates: end-to-end operand/operator wiring", () =>
   });
 });
 
-describe("templateHoleScalarCandidates: string/number union, boolean/choice excluded", () => {
+describe("templateHoleScalarCandidates: string/number/boolean union, choice excluded", () => {
   const source = [
     "nui 1",
     "const label: string = \"x\"",
@@ -389,7 +389,7 @@ describe("templateHoleScalarCandidates: string/number union, boolean/choice excl
   const statements = source.split("\n");
   const site = { scopeId: catalog.scopeIndex.rootScopeId, statementIndex: statements.length - 1 };
 
-  it("offers both string- and number-typed bindings, excludes boolean/choice", () => {
+  it("offers renderable scalar bindings, excludes choice", () => {
     const text = "l";
     const contentSpan = { start: 0, end: text.length };
     const candidates = templateHoleScalarCandidates(text, contentSpan, text.length, { catalog, entriesById, site, includeOperators: true });
@@ -397,16 +397,16 @@ describe("templateHoleScalarCandidates: string/number union, boolean/choice excl
     expect(names).toContain("label");
   });
 
-  it("unions candidates across both root-type guesses without duplicates", () => {
+  it("unions candidates across all supported result types without duplicates", () => {
     const text = "";
     const contentSpan = { start: 0, end: 0 };
     const candidates = templateHoleScalarCandidates(text, contentSpan, 0, { catalog, entriesById, site, includeOperators: true });
     const names = candidates.filter((c) => c.kind === "reference").map((c) => (c as { name: string }).name);
     expect(names).toContain("label");
     expect(names).toContain("count");
-    expect(names).not.toContain("flag");
+    expect(names).toContain("flag");
     expect(names).not.toContain("side");
-    expect(new Set(names).size).toBe(names.length); // no duplicate entries from the two-root union
+    expect(new Set(names).size).toBe(names.length); // no duplicate entries from the root-type union
   });
 
   it("offers number operators after a completed number reference", () => {
