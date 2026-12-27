@@ -573,7 +573,7 @@ it("#2714 stage2 enumerates only exact whole-statement boundaries in static dest
  expect(namespaceMoveInsertionBoundaries(compiled,target,byName("After"))).toEqual([at("point A="),at("point B="),at("point B=")+1]);
  expect(namespaceMoveInsertionBoundaries(compiled,target,byName("Moved"))).toEqual([]);
  expect(namespaceMoveInsertionBoundaries(compiled,target,null)).toEqual([]);
- expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["Dest"]);
+ expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["Dest","After"]);
 });
 it("#2714 stage2 control boundaries remain outside dynamic bodies and reject forged destination ownership",async()=>{
  const {source,compiled,target}=await contiguousNamespaceFixture([
@@ -609,9 +609,9 @@ it("#2714 stage3 following sibling start can prove identical executable order, u
  expect(prepareNamespaceMoveAtBoundary(source,compiled,target,dest,boundaries[1]!,reason=>reasons.push(reason))).toBeNull();
  expect(prepareNamespaceMoveAtBoundary(source,compiled,target,dest,boundaries[2]!)).toBeNull();
  expect(reasons.length).toBe(1);
- // Stage 3 proves the explicit position; activation of new command
- // destinations is deferred to its registered native coverage in stage 4.
- expect(queryMoveElementDestinations(compiled,target)).toEqual([]);
+ // Stage 4 admits precisely the sibling start verified by the shared plan.
+ expect(queryMoveElementDestinations(compiled,target).map(row=>row.path.join("::"))).toEqual(["After"]);
+ expect(planMoveElementReferenceProof(source,compiled,target,dest)?.candidateSource.normalizedSource).toBe(plan!.candidateSource.normalizedSource);
 });
 it("#2714 stage2 mutually forged local child ranges cannot split a multiline actual declaration",async()=>{
  const {compiled,target}=await contiguousNamespaceFixture([
