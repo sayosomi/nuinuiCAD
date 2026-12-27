@@ -11,6 +11,7 @@ import type {
 } from "../types/geometry";
 import { cubicDerivativeAt, cubicSecondDerivativeAt, projectPointOntoCurve, type BezierLikeSegment } from "./bezierMath";
 import { projectPointOntoOffsetLine, type OffsetLineSegment } from "./offsetSegmentProjection";
+import { pathEndpointsConnected } from "./offsetPathMath";
 
 type Point = { x: number; y: number };
 
@@ -492,9 +493,10 @@ export const orderedPathStationFor = (geometry:LineLikeGeometryInput,endpointKey
   for(const segment of segments){
     const next=length+segment.length;
     if(!Number.isFinite(next)||next<=length)return null;
-    // A gap in a path cannot provide a canonical traversal direction.
+    // Use the evaluator’s continuity criterion. Do not snap endpoints or
+    // change lengths; a truly disconnected path still has no traversal.
     const previous=segments[ends.length-1];
-    if(previous&&(previous.end.x!==segment.start.x||previous.end.y!==segment.start.y))return null;
+    if(previous&&!pathEndpointsConnected(previous.end,segment.start))return null;
     ends.push(next);length=next;
   }
   return {length,directionsAt:station=>{

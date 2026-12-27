@@ -88,3 +88,12 @@ describe("#2771 relative ordered path-station movement",()=>{
     expect(stepRelativePathStationDrag(orderedSegmentStationFor(p(0,0),p(1,0))!,state(0),NaN,0)).toBeNull();
   });
 });
+
+it("uses the evaluator endpoint continuity threshold without welding the path",()=>{
+ for(const end of ["start","end"] as const){
+  const tiny=path([line(p(-1,0),p(0,0)),line(p(1e-9,0),p(1,0))]);
+  const traversal=orderedPathStationFor(tiny,end);expect(traversal).not.toBeNull();
+  expect(traversal!.length).toBe(1+(1-1e-9));
+  expect(orderedPathStationFor(path([line(p(-1,0),p(0,0)),line(p(1.00001e-9,0),p(1,0))]),end)).toBeNull();
+ }
+});

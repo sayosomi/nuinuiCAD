@@ -154,3 +154,34 @@ it("real native stationary cubic endpoints and a fold retain their ordered drag 
   }
  }finally{client.dispose();}
 });
+
+it("real Rust mixed joined path retains tiny analytic endpoint differences and remains draggable from both ends",async()=>{
+ const source=["nui 1","line L=segment(start:(-10,0),end:(0,0))","arc A=arc(center:(0,10),radius:10,start:270,end:360,direction:@counterclockwise)","curve B=bezier(start:(10,10),startAngle:0,startLength:3,end:(20,10),endAngle:0,endLength:3)","line Rail=join(paths:[L,A,B],closed:false)","point F=onLine(from:Rail#start,distance:5)","point G=onLine(from:Rail#end,distance:5)",""].join("\n");
+ const binary=inject("rustStdioParityBinaryPath" as never) as unknown;
+ if(typeof binary!=="string")throw Error("Missing native fixture binary");
+ const client=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+ try{
+  const fixture=fixtureFromSource(source,true,true),compiled=fixture.compiled!.doc;
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing exact compiled source");
+  const input=prepareRustEvaluation(fixture.elements,optionsFor(fixture)).input,formal=await client.evaluateInput(input);
+  expect(formal.errors).toEqual([]);
+  const rail=formal.computedGeometry.find(row=>row.kind==="joinedPath"&&row.name==="Rail");
+  if(rail?.kind!=="joinedPath")throw Error("Missing native rail");
+  expect(rail.segments).toHaveLength(3);
+  expect(rail.segments[0]!.end.x).not.toBe(rail.segments[1]!.start.x);
+  const geometry=evaluationPayloadToResult(formal);
+  for(const [name,dx,nextX,nextY] of [["F",1,-4,0],["G",-1,14,10]] as const){
+   const element=fixture.elements.find(row=>row.name===name)!;
+   const resolved=resolveRelativePathStation(input,geometry,element.id);expect(resolved).not.toBeNull();
+   expect(resolved!.traversal.length).toBeCloseTo(20+5*Math.PI,10);
+   const candidate=prepareRelativePathStationCandidate({compiled,rawSource:source,formalInput:input,formal,elementId:element.id,samples:[{dx,dy:0}]});
+   if(candidate?.status!=="ready")throw Error("Missing ready station");
+   expect(candidate.nextValue).toBe(6);
+   const preview=await client.evaluateInput(candidate.input);expect(relativePathStationCandidateMatches(candidate,preview)).toBe(true);
+   const point=preview.preMutationGeometry?.find(row=>row.kind==="point"&&row.name===name);
+   expect(point?.kind).toBe("point");if(point?.kind!=="point")throw Error("Missing preview point");
+   expect(point.x).toBeCloseTo(nextX,10);expect(point.y).toBeCloseTo(nextY,10);
+   expect(preview.computedGeometry.find(row=>row.kind==="joinedPath"&&row.name==="Rail")).toEqual(rail);
+  }
+ }finally{client.dispose();}
+});
