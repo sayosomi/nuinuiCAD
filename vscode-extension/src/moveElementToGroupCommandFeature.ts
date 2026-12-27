@@ -256,7 +256,9 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           return;
         }
         if (!orderCurrent() || !await moduleAuthority!.verify() || !orderCurrent()) return stale();
-        if (proof.canvas.length || proof.formal.length) {
+        // Authored from() moves have already proved that only drawing
+        // order changes. Do not interrupt the explicit destination choice.
+        if (!fromMove && (proof.canvas.length || proof.formal.length)) {
           const proceed = ja ? "順序の変更を確認して移動" : "Move with these order changes";
           const confirmation = staticSegmentMoveConfirmation(proof.canvas, proof.formal, ja);
           const answer = await vscode.window.showWarningMessage(
