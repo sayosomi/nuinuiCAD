@@ -814,6 +814,15 @@ export const activate = (
   // provisional/fatal Source. The Webview never infers a mode from syntax.
   const postAuthoritativeDocument = (panel: vscode.WebviewPanel, document: vscode.TextDocument, resources?: VscodeCanvasImageResources) =>
     dispatchAuthoritativeDocument(panel, document, resources, openDocumentAnalysis.namespaceTransition);
+  // Resource grants are a visual publication for an exact Source, not a new
+  // document incarnation. In particular, an async graph refresh must never
+  // replace the document or reset its edit/selection history.
+  const postCanvasImageResources = (panel: vscode.WebviewPanel, document: vscode.TextDocument, imageResources: VscodeCanvasImageResources) => {
+    void panel.webview.postMessage({
+      type: "canvasImageResources", sourceText: document.getText(), documentVersion: document.version,
+      hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)), imageResources
+    } satisfies ExtensionToVscodeMessage);
+  };
   const postDocumentText = (panel: vscode.WebviewPanel, sourceText: string, version: number,
     reason: VscodeDocumentChangeReason, resources?: VscodeCanvasImageResources, uri?: string) =>
     dispatchDocumentText(panel, sourceText, version, reason, resources, uri, openDocumentAnalysis.namespaceTransition);
@@ -2881,7 +2890,7 @@ export const activate = (
       canvasImageRuntime,
       sessionIsCurrent,
       (resolved) => {
-        if (sessionIsCurrent()) postAuthoritativeDocument(panel, document, resolved);
+        if (sessionIsCurrent()) postCanvasImageResources(panel, document, resolved);
       }
     );
 
@@ -2926,7 +2935,7 @@ export const activate = (
 
       const graphPublished = resources.publishGraphDocument(panel.webview, document, snapshot, graphIsCurrent);
       if (!graphPublished || !graphIsCurrent()) return;
-      postAuthoritativeDocument(panel, document, graphPublished);
+      postCanvasImageResources(panel, document, graphPublished);
     })().catch(() => {
       // A missing or stale graph snapshot leaves this panel's last-good grants in place.
     });
