@@ -33,6 +33,8 @@ export class LockedBezierStartLengthClient {
     private readonly draw: (drawing: LockedBezierDrawing | null) => void,
     private readonly rejected: () => void) {}
 
+  isBusy(): boolean { return this.active !== undefined; }
+
   request(wanted: Wanted): boolean {
     if (wanted.gestureId <= this.retiredGestureId) return false;
     const previous = this.active;

@@ -1,6 +1,6 @@
 import {
   commandHandlerFor, copyTestReferenceRoles, documentFor, editorFor, emitDocumentChange, emitPanelViewState, emitTabsChange, emitActiveEditorChange, messageHandlerFor,
-  mockTabGroup, mocks, openPanelFor, rawMessageHandlerFor, setup, trackMock, type TestPanel
+  mockTabGroup, canvasTabInputFor, mocks, openPanelFor, rawMessageHandlerFor, setup, trackMock, type TestPanel
 } from "./extensionTestFixture";
 import * as vscode from "vscode";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
@@ -100,7 +100,7 @@ async({author,nested,kind,other,draft,localTarget,escape,interpose})=>{
       if(latest===primary)return messageHandlerFor(panel!)(message);
       await primary(message);await latest(message);
     };
-    const canvasInput=new mocks.TabInputWebview("nuinuiCAD.canvas");
+    const canvasInput=canvasTabInputFor();
     const canvasTab={input:canvasInput},sourceTab={input:new mocks.TabInputText(doc.uri)};
     const canvasGroup={...mockTabGroup(1,true),tabs:[canvasTab],activeTab:canvasTab};
     const sourceGroup={...mockTabGroup(3,true),tabs:[sourceTab],activeTab:sourceTab};

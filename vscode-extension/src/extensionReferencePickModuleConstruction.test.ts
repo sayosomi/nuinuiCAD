@@ -1,4 +1,4 @@
-import { confirmRawCanvasIncarnation, documentFor, editorFor, emitDocumentChange, emitTabsChange, mockTabGroup, mocks, rawMessageHandlerFor, trackMock } from "./extensionTestFixture";
+import { confirmRawCanvasIncarnation, documentFor, editorFor, emitDocumentChange, mockTabGroup, mocks, rawMessageHandlerFor, trackMock } from "./extensionTestFixture";
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import * as vscode from "vscode";
@@ -129,17 +129,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           mocks.activeTextEditor=otherEditor;
           mocks.visibleTextEditors=[otherEditor];
           mocks.textDocuments=[doc,other];
-          mocks.showTextDocument.mockImplementation(async (target, options) => {
-            expect(target).toBe(doc);
-            expect(options).toMatchObject({viewColumn:2,preserveFocus:true,preview:false});
-            sourceTab.isActive=true; otherTab.isActive=false;
-            mocks.visibleTextEditors=[editor];
-            emitTabsChange();
-            if(mode==="hidden source stale") await writeFile(savedPath,(await readFile(savedPath,"utf8")).replace("31,y:41","73,y:41"));
-            return editor;
-          });
+          if(mode==="hidden source stale"){
+            const verify=host.isCanvasGraphCommitAuthorityCurrent.bind(host);
+            trackMock(vi.spyOn(host,"isCanvasGraphCommitAuthorityCurrent")).mockImplementationOnce(async(...args)=>{
+              await writeFile(savedPath,(await readFile(savedPath,"utf8")).replace("31,y:41","73,y:41"));
+              return verify(...args);
+            });
+          }
           await request(2,"commit");
-          expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
+          expect(mocks.showTextDocument).not.toHaveBeenCalled();
+          expect(mocks.applyEdit).toHaveBeenCalledTimes(mode==="hidden source stale"?0:1);
+          expect(editor.edit).not.toHaveBeenCalled();
           expect(otherEditor.edit).not.toHaveBeenCalled();
           expect(mocks.activeTabColumn).toBe(1); expect(mocks.activeTabInput).toBe(canvasInput);
           if(mode==="hidden source stale") {

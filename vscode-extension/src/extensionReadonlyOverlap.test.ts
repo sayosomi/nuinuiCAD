@@ -23,10 +23,13 @@ import { worldToScreen } from "../../src/components/canvasViewport";
 const overlapScenarios = [false, true].flatMap(markers => [
   { markers, fixture: "saved", action: "once" },
   { markers, fixture: "saved", action: "repeat" },
+  ...(!markers ? ["resource-first-once", "resource-first-repeat"].map(action=>({ markers, fixture:"saved", action })) : []),
   ...["repeat", "readonly", "cancel", "selection", "stale", "escape", "noop", "rejected"].map(action => ({ markers, fixture: "local", action })),
   ...(!markers ? ["viewport","during-selection","during-viewport","multi-selection"].map(action=>({ markers, fixture:"local",action })) : [])
 ]);
-it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action markers=$markers",async ({ markers, fixture, action })=>{
+it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action markers=$markers",async ({ markers, fixture, action: scenarioAction })=>{
+  const resourceFirst=scenarioAction.startsWith("resource-first-");
+  const action=resourceFirst?scenarioAction.slice("resource-first-".length):scenarioAction;
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2912-overlap-"));
   const root=join(folder,"root.nui"),lib=join(folder,"lib.nui");
   const source=(fixture==="saved"
@@ -71,10 +74,23 @@ it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action marke
     });
     panel=openPanelFor(editor);const handle=messageHandlerFor(panel);
     const toView:ExtensionToVscodeMessage[]=[],toHost:VscodeToExtensionMessage[]=[];
+    let heldCommit:ExtensionToVscodeMessage|undefined,resourceDeliveredFirst=false,graphDeliveredFirst=false;
     panel.webview.postMessage.mockImplementation((message:ExtensionToVscodeMessage)=>{
       toView.push(message);
       const data=JSON.parse(JSON.stringify(message));
-      queueMicrotask(()=>act(()=>window.dispatchEvent(new MessageEvent("message",{data}))));
+      const deliver=(item:ExtensionToVscodeMessage)=>queueMicrotask(()=>act(()=>window.dispatchEvent(new MessageEvent("message",{data:item}))));
+      // Preserve the actual Host messages but explicitly cover a graph resource
+      // refresh arriving before the Source edit publication for the same version.
+      if(resourceFirst&&message.type==="commitText"&&message.documentVersion===2&&!(resourceDeliveredFirst&&graphDeliveredFirst)){
+        heldCommit=data;
+      }else{
+        if(resourceFirst&&"documentVersion" in message&&message.documentVersion===2){
+          if(message.type==="canvasImageResources"||message.type==="replaceTextDocument")resourceDeliveredFirst=true;
+          if(message.type==="multiDocumentGraphPublication"&&message.status==="current")graphDeliveredFirst=true;
+        }
+        deliver(data);
+        if(heldCommit&&resourceDeliveredFirst&&graphDeliveredFirst){deliver(heldCommit);heldCommit=undefined;}
+      }
       return Promise.resolve(true);
     });
     const api:VscodeWebviewApi={postMessage:message=>{
@@ -141,6 +157,7 @@ it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action marke
     expect(editor.edit).toHaveBeenCalledTimes(1);
     expect(toHost.filter(message=>message.type==="canvasCommit")).toHaveLength(1);
     await vi.waitFor(currentFrame,{timeout:5000});
+    if(resourceFirst)expect([resourceDeliveredFirst,graphDeliveredFirst],"resource and current graph publications must both precede Source delivery").toEqual([true,true]);
     const response=toView.findLast(message=>message.type==="rustEvaluationResponse");
     if(response?.type!=="rustEvaluationResponse")throw Error("Expected actual Rust frame");
     const evaluation=evaluationPayloadToResult(response.payload as never);

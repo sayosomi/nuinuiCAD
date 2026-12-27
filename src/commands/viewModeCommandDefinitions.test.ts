@@ -549,12 +549,10 @@ describe("Canvas history fallback commands", () => {
       activePointPickTarget: target,
       activePickModeSession: pickModeSessionForTarget("point", target)
     });
-    const canvasHistory = vi.fn();
     const finalizeCanvasInteraction = vi.fn();
 
-    expect(viewModeCommandDefinitions.undo.run({ canvasHistory, finalizeCanvasInteraction })).toBe(false);
-    expect(viewModeCommandDefinitions.redo.run({ canvasHistory, finalizeCanvasInteraction })).toBe(false);
-    expect(canvasHistory).not.toHaveBeenCalled();
+    expect(viewModeCommandDefinitions.undo.run({ nativeDocumentHistory: true, finalizeCanvasInteraction })).toBe(false);
+    expect(viewModeCommandDefinitions.redo.run({ nativeDocumentHistory: true, finalizeCanvasInteraction })).toBe(false);
     expect(finalizeCanvasInteraction).not.toHaveBeenCalled();
   });
 });

@@ -15,6 +15,7 @@ import {
   findCopyReferenceLeaf,
   latestContextValueFor,
   messageHandlerFor,
+  canvasTabInputFor,
   mocks,
   openPanelFor,
   openOutputPreviewPanelFor,
@@ -4898,7 +4899,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       const selectBefore = useCadUiStore.getState().selectedElementIds;
       await act(async () => {
         panel!.active = true;
-        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        mocks.activeTabInput = canvasTabInputFor();
         emitPanelViewState(panel!);
         viewport.focus();
         await commandHandlerFor("nuinuiCAD.fitDrawing")!();
@@ -5111,7 +5112,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       await act(async () => {
         if (acknowledgeHostFocus) {
           panel!.active = true;
-          mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+          mocks.activeTabInput = canvasTabInputFor();
           emitPanelViewState(panel!);
         }
         viewport.focus();
@@ -5169,7 +5170,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       const focusSpy = trackMock(vi.spyOn(document, "hasFocus")).mockReturnValue(true);
       const hostTab = (active: boolean) => {
         panel!.active = active;
-        mocks.activeTabInput = active ? new mocks.TabInputWebview("nuinuiCAD.canvas") : new mocks.TabInputText(doc.uri);
+        mocks.activeTabInput = active ? canvasTabInputFor() : new mocks.TabInputText(doc.uri);
         emitPanelViewState(panel!);
       };
       const requests = () => toView.filter(message => message.type === "canvasSourceDefinitionRequest");
@@ -6157,7 +6158,7 @@ it.each([
       if (reject === "during-source") { doc.setSourceText(source + "\n// a real user edit"); doc.version++; emitDocumentChange(doc); }
       if (reject === "during-tab") {
         const original = mocks.activeTabInput;
-        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        mocks.activeTabInput = canvasTabInputFor();
         emitTabsChange();
         mocks.activeTabInput = original;
         emitTabsChange();
@@ -6933,7 +6934,7 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
     const mac = manifest.keybindings.find(key => key.command === id && key.mac === "cmd+c");
     expect(mac).toBeDefined();
     const contexts = {
-      activeWebviewPanelId: "nuinuiCAD.canvas", terminalFocus: false, inputFocus: false,
+      activeCustomEditorId: "nuinuiCAD.canvas", activeWebviewPanelId: undefined, terminalFocus: false, inputFocus: false,
       nuinuiCAD: { canvasCanCopyReference: latestContextValueFor("nuinuiCAD.canvasCanCopyReference"), webviewEditableFocus: false }
     };
     expect(runInNewContext(mac!.when, contexts, { timeout: 100 })).toBe(true);
@@ -7066,7 +7067,7 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
       expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
     }
     expect(editor.edit).not.toHaveBeenCalled();
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
   } finally {
     for (const subscription of context?.subscriptions ?? []) subscription.dispose();
     await rm(folder, { recursive: true, force: true });
@@ -7114,7 +7115,7 @@ it.each([false, true])("#2682 registered saved generated endpoint and whole choi
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(stale ? [] : [["::G::A.Edge"]]);
     expect(editor.edit).not.toHaveBeenCalled();
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
   } finally {
     for (const subscription of context?.subscriptions ?? []) subscription.dispose();
     await rm(folder, { recursive: true, force: true });
@@ -7175,7 +7176,7 @@ it.each(["pick", "cancel", "version", "selection", "dependency"])(
     expect(doc.getText()).toBe(source);
     expect(await readFile(path, "utf8")).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     const invoked = mocks.executeCommand.mock.calls.slice(commands).map(([name]) => name);
     expect(invoked).not.toContain("undo");
     expect(invoked).not.toContain("redo");
@@ -7265,7 +7266,7 @@ it.each(["index-pick","field-pick","endpoint-pick","whole-pick","index-cancel","
     expect(doc.getText()).toBe(source);
     expect(await readFile(path,"utf8")).toBe(source);
     expect(editor.edit).not.toHaveBeenCalled();
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     const invoked=mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name);
     expect(invoked).not.toContain("undo");
     expect(invoked).not.toContain("redo");
@@ -7346,7 +7347,7 @@ it.each(["lower-pick","upper-pick","copy-pick","dot-pick","again-pick","head-exc
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(mode.endsWith("pick")?[[full]]:[]);
     expect(doc.version).toBe(version+Number(mode.endsWith("version")));
     expect(doc.getText()).toBe(source);expect(await readFile(path,"utf8")).toBe(source);
-    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     const invoked=mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name);
     expect(invoked).not.toContain("undo");expect(invoked).not.toContain("redo");
     if(mode.endsWith("pick")){
@@ -7428,7 +7429,7 @@ it.each(["rhs-pick","shorthand-pick","view-pick","view-endpoint-pick","view-whol
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(excluded?0:1);
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(mode.endsWith("pick")?[[chosen]]:[]);
     expect(doc.version).toBe(version+Number(mode.endsWith("version")));expect(doc.getText()).toBe(source);
-    expect(await readFile(path,"utf8")).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(await readFile(path,"utf8")).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     const invoked=mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name);
     expect(invoked).not.toContain("undo");expect(invoked).not.toContain("redo");
     if(mode.endsWith("pick")){
@@ -7523,7 +7524,7 @@ it.each(["target-first-pick","target-second-pick","target-endpoint-pick","target
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(excluded?0:1);
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(mode.endsWith("pick")?[[chosen]]:[]);
     expect(doc.version).toBe(version+Number(mode.endsWith("version")));expect(doc.getText()).toBe(source);
-    expect(await readFile(path,"utf8")).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(await readFile(path,"utf8")).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     expect(mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name)).not.toContain("undo");
     expect(mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name)).not.toContain("redo");
     if(mode.endsWith("pick")){
@@ -7600,7 +7601,7 @@ it("#3074 registered nested literal ordinal resolves to the same actual Rust row
     });
     await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual([[chosen]]);
-    expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(doc.getText()).toBe(source);expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     const patched=source.replace("point Reader=offset(from: Mark[5]#end,dx:1,dy:0)","point Reader=offset(from: Mark[5]#end,dx:1,dy:0)\npoint Copied=offset(from: "+chosen+"#end,dx:1,dy:0)");
     doc.setSourceText(patched);doc.version++;emitDocumentChange(doc,1);
     expect(await observe(await capture(patched),"Copied")).toBe(originalId);
@@ -7661,7 +7662,7 @@ it.each(["separate","same-zero","same-future","nested-prefix","nested-future","c
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(future?0:1);
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(future?[]:[[expected[0]]]);
     expect(doc.getText()).toBe(source);expect(await readFile(path,"utf8")).toBe(source);
-    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
   }finally{
     for(const subscription of context?.subscriptions??[])subscription.dispose();
     await rust.dispose();await rm(folder,{recursive:true,force:true});
@@ -7719,7 +7720,7 @@ it.each(["if","for","collection","carry","collection-carry","unknown-provider","
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(allowed?1:0);
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(allowed?[[choices[0]]]:[]);
     expect(doc.getText()).toBe(source);expect(await readFile(path,"utf8")).toBe(source);
-    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     if(allowed){
       const copied=mocks.writeReferenceClipboard.mock.calls[0]![0];
       const patched=source.replace(read,read+"\npoint Copied=offset(from: "+copied+",dx:1,dy:0)");
@@ -7787,7 +7788,7 @@ it.each(["if-geometry","if-ordinal","dynamic-loop","collection","carry","collect
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(allowed?1:0);
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(allowed?[[choices[0]]]:[]);
     expect(doc.getText()).toBe(source);expect(await readFile(path,"utf8")).toBe(source);
-    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     if(allowed){
       const copied=mocks.writeReferenceClipboard.mock.calls[0]![0];
       const patched=source+"\npoint Copied=offset(from: "+copied+"#end,dx:1,dy:0)";
@@ -7878,7 +7879,7 @@ it("#2682 R1 registered labels, geometry-array members and symbolic parameter en
       expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
     }
     expect(editor.edit).not.toHaveBeenCalled();
-    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
   } finally {
     for (const subscription of context?.subscriptions ?? []) subscription.dispose();
     await rm(folder, { recursive: true, force: true });
@@ -9409,7 +9410,7 @@ describe("#2860 registered typed instance completion", () => {
         }
       }
       expect(await readFile(sourcePath, "utf8")).toBe(source);
-      expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+      expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
       expect(mocks.rustProcesses).toHaveLength(0);
     } finally {
       host.dispose();
@@ -10272,7 +10273,7 @@ it.each(["source","right","left","start","end","line","point","saved","endpoint"
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(positive?[[full]]:[]);
     expect(doc.version).toBe(version+Number(mode==="version"));expect(doc.getText()).toBe(source);
     expect(await readFile(path,"utf8")).toBe(source);
-    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     const invoked=mocks.executeCommand.mock.calls.slice(commands).map(([name])=>name);
     expect(invoked).not.toContain("undo");expect(invoked).not.toContain("redo");
     if(positive){
@@ -10373,7 +10374,7 @@ it.each(["occurrence","collection","record","extract","endpoint","outside","dyna
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(excluded?0:1);
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual(excluded?[]:[[full]]);
     expect(doc.version).toBe(version);expect(doc.getText()).toBe(source);
-    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();expect(mocks.createWebviewPanel).not.toHaveBeenCalled();expect(mocks.createCustomEditorPanel).not.toHaveBeenCalled();
     if(!excluded){
       const pasted=source.slice(0,start)+full+source.slice(start+token.length);
       doc.setSourceText(pasted);doc.version++;emitDocumentChange(doc,1);
