@@ -216,6 +216,8 @@ export {
   type GeometryConstConversionSemanticResult
 } from "./dsl/dslGeometryConstConversionQuery";
 
+export { authoredFromDrawable } from "./dsl/authoredFromMove";
+
 export {
   authoredDrawableGroupMoveOfferAt,
   queryMoveElementSource,

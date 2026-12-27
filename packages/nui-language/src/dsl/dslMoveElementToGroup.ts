@@ -465,12 +465,16 @@ const contiguousNamespacePredecessor=(compiled:CompiledDslDocument,target:MoveEl
   return !target.subtreeStatementIndices?.includes(destinationIndex);
 };
 
+const authoredFromNamespaceMove=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId?:string|null)=>
+  Boolean(compiled.namespaceTransition&&target.module&&destinationId!==null&&
+    !target.subtreeStatementIndices&&authoredFromDrawable(compiled.statements[target.statementIndex]!));
+
 /** Candidate physical boundaries in one exact static destination scope.
  * No execution equivalence is asserted here. The full move proof is the
  * only authority allowed to publish or apply a candidate. Lines are
  * zero-based insertion offsets between whole physical lines. */
 const namespaceMoveInsertionBoundariesForCurrent=(compiled:CompiledDslDocument,target:MoveElementSource,destinationId:string|null):readonly number[]=>{
-  if(!namespaceSubtreeMove(compiled,target)||!target.module)return [];
+  if((!namespaceSubtreeMove(compiled,target)&&!authoredFromNamespaceMove(compiled,target,destinationId))||!target.module)return [];
   const map=compiled.statementMap,namespace=compiled.sourceLexicalNamespace;
   const revision=map?.sourceRevision;
   if(!map||!namespace||revision===undefined)return [];
@@ -487,7 +491,7 @@ const namespaceMoveInsertionBoundariesForCurrent=(compiled:CompiledDslDocument,t
   if(authority?.status!=="ready"||moveStatementIdentity(source,compiled,destination,createAuthoredStatementIdentityLookup(compiled),authority.rootDocument)!==(destinationId??target.module.id))return [];
   const headEnd=info.openBraceLine??info.endLine,first=headEnd,last=close-1;
   if(first>last||!compiled.spans.sourceMap.lexicalLines[headEnd-1]?.code.trimEnd().endsWith("{"))return [];
-  const moving=map.statements[target.statementIndex],movingEnd=staticScopeCloseLine(compiled,target.statementIndex);
+  const moving=map.statements[target.statementIndex],movingEnd=target.subtreeStatementIndices?staticScopeCloseLine(compiled,target.statementIndex):moving?.endLine;
   if(!moving||movingEnd===undefined)return [];
   const boundaries=new Set<number>([first,last]);
   const lexical=compiled.spans.sourceMap.lexicalLines;
@@ -551,7 +555,7 @@ const namespaceExecutionOrderCandidateBoundaries=(compiled:CompiledDslDocument,t
   const boundaries=namespaceMoveInsertionBoundariesForCurrent(compiled,target,destinationId);
   if(!boundaries.length)return [];
   const map=compiled.statementMap,materialization=compiled.moduleMaterialization;
-  const start=map?.statements[target.statementIndex]?.line,end=staticScopeCloseLine(compiled,target.statementIndex);
+  const start=map?.statements[target.statementIndex]?.line,end=target.subtreeStatementIndices?staticScopeCloseLine(compiled,target.statementIndex):map?.statements[target.statementIndex]?.endLine;
   if(!map||!materialization?.rootDocumentId||start===undefined||end===undefined)return [];
   const executedLines=new Set<number>();
   for(const entry of materialization.executionStatements){
@@ -591,6 +595,7 @@ const structuralMoveElementDestinations = (
   const authority=compiled.moduleRuntimeContext?sourceOperationGraphRootForSnapshot(compiled,source):undefined;
   if(authority&&authority.status!=="ready")return [];
   const pureNamespace=namespaceSubtreeMove(compiled,target);
+  const fromMove=authoredFromNamespaceMove(compiled,target);
   const lift = pureNamespace?contiguousNamespaceLiftAnchor(compiled,target,null):moduleBodyLiftAnchor(compiled, target);
   const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
   if (adjacentFrom && (!target.module ||
@@ -609,6 +614,8 @@ const structuralMoveElementDestinations = (
       const promotion=contiguousNamespaceLiftAnchor(compiled,target,declaration.statementId);
       if(promotion){destinations.push({id:declaration.statementId,path:[...owner.groups.map(group=>group.name),declaration.name],afterParent:promotion.parentName});continue;}
       if(compiled.statements[declaration.statementIndex]?.kind!=="namespace"||target.subtreeStatementIndices?.includes(declaration.statementIndex))continue;
+    }else if(fromMove){
+      if(compiled.statements[declaration.statementIndex]?.kind!=="namespace")continue;
     }else if (target.subtreeStatementIndices || adjacentFrom) {
       if(!legacyPrecedingSibling(compiled,target,owner,close)||
          adjacentFrom&&compiled.spans.sourceMap.lexicalLines[close-1]?.code.trim()!=="}")continue;
@@ -631,12 +638,15 @@ export const queryMoveElementDestinations = (
   if(!current||!sameMoveSource(current,target))return [];
   return structuralMoveElementDestinations(compiled, current).filter(destination => {
   const parent = destination.afterParent;
-  if (!parent && !namespaceSubtreeMove(compiled,target) && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
-  const revision = compiled.statementMap?.sourceRevision;
-  return revision !== undefined && planMoveElementReferenceProof(
-    { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
-    (reason, detail) => onDestinationRefusal?.(destination, reason, detail)
-  ) !== null;
+  const fromMove=authoredFromNamespaceMove(compiled,target,destination.id);
+  if (!parent&&!fromMove&&!namespaceSubtreeMove(compiled,target)&&!authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
+  if(!source)return false;
+  let refusal:{reason:MoveElementRefusal;detail?:MoveElementRefusalDetail}|undefined;
+  const report=(reason:MoveElementRefusal,detail?:MoveElementRefusalDetail)=>{refusal={reason,detail};};
+  if(planMoveElementReferenceProof(source,compiled,target,destination.id,report))return true;
+  if(fromMove&&destination.id!==null&&prepareStaticSegmentOrderChange(source,compiled,target,destination.id,report))return true;
+  if(refusal)onDestinationRefusal?.(destination,refusal.reason,refusal.detail);
+  return false;
   });
 };
 
@@ -1594,10 +1604,11 @@ const prepareMoveElement = (
   const runtimeRefusal = target.module
     ? moduleMoveRuntimeRefusal(compiled, projected.candidate, target, destinationId)
     : inheritedPresentationMatches(compiled, projected.candidate, target, moved) ? null : "drawing-gate";
-  // The authored-from lane must preserve order; it never borrows the
-  // discretionary order-change proof for ordinary sibling segments.
+  // All admitted drawables use the shared compiler/native order proof. The
+  // authored-from lane is enabled only at a canonical static namespace boundary.
   const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
-  const segmentCandidate = !adjacentFrom && permitSegmentCandidate && runtimeRefusal === "module-execution" &&
+  const fromMove=authoredFromNamespaceMove(compiled,target,destinationId);
+  const segmentCandidate = (!adjacentFrom||fromMove) && permitSegmentCandidate && runtimeRefusal === "module-execution" &&
       target.module && destinationId !== null && target.runtimeElementIds && !target.subtreeStatementIndices
     ? proveStaticSiblingSegmentMovePreconditions(compiled, projected.candidate, {
         statementId: target.statementId, destinationId, moduleId: target.module.id, movedRuntimeIds: target.runtimeElementIds
@@ -1610,7 +1621,7 @@ const prepareMoveElement = (
       from: authored.documentRange.from, label: authored.name
     } : undefined);
   }
-  if (target.subtreeStatementIndices || adjacentFrom) {
+  if (target.subtreeStatementIndices || adjacentFrom || fromMove) {
     const layer = (document: CompiledDslDocument, index: number) => {
       const memberships = document.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
       const owners = ordinaryOwner(document,index);
@@ -1669,7 +1680,7 @@ export const planMoveElementReferenceProof = (
   destinationId: string | null,
   onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ) => {
-  if(!namespaceSubtreeMove(compiled,target))return prepareMoveElement(source,compiled,target,destinationId,false,onRefusal)?.projected??null;
+  if(!namespaceSubtreeMove(compiled,target)&&!authoredFromNamespaceMove(compiled,target,destinationId))return prepareMoveElement(source,compiled,target,destinationId,false,onRefusal)?.projected??null;
   const current=exactMoveSourceAt(source,compiled,target.statementIndex);
   if(!current||!sameMoveSource(current,target)){onRefusal?.("stale");return null;}
   // Stable destination ID plus the exact current Source deterministically
@@ -1699,9 +1710,22 @@ export const prepareStaticSegmentOrderChange = (
   onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ) => {
   const declaration = compiled.statements[target.statementIndex];
-  if (!target.module || declaration?.kind !== "element" || declaration.type !== "line" ||
-      declaration.construction !== "segment" || declaration.extractPart || declaration.opensBlock) return null;
-  const candidate = prepareMoveElement(source, compiled, target, destinationId, true, onRefusal);
-  return candidate?.runtimeProofRequired
-    ? { ...candidate.projected, preconditions: candidate.runtimeProofRequired } : null;
+  const fromMove=authoredFromNamespaceMove(compiled,target,destinationId);
+  if (!target.module||declaration?.kind!=="element"||declaration.extractPart||declaration.opensBlock||
+    (!fromMove&&(declaration.type!=="line"||declaration.construction!=="segment")))return null;
+  if(!fromMove){
+    const candidate=prepareMoveElement(source,compiled,target,destinationId,true,onRefusal);
+    return candidate?.runtimeProofRequired?{...candidate.projected,preconditions:candidate.runtimeProofRequired}:null;
+  }
+  const moving=compiled.statementMap?.statements[target.statementIndex];
+  if(!moving)return null;
+  const distance=(line:number)=>line<moving.line-1?moving.line-1-line:line-moving.endLine;
+  const positions=[...namespaceMoveInsertionBoundariesForCurrent(compiled,target,destinationId)].sort((a,b)=>distance(a)-distance(b)||a-b);
+  let firstRefusal:{reason:MoveElementRefusal;detail?:MoveElementRefusalDetail}|undefined;
+  for(const position of positions){
+    const candidate=prepareMoveElement(source,compiled,target,destinationId,true,(reason,detail)=>{firstRefusal??={reason,detail};},position);
+    if(candidate?.runtimeProofRequired)return {...candidate.projected,preconditions:candidate.runtimeProofRequired};
+  }
+  onRefusal?.(firstRefusal?.reason??"source-boundary",firstRefusal?.detail);
+  return null;
 };

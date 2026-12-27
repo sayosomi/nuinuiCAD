@@ -9463,6 +9463,71 @@ describe("#2565 registered Move to Another Group", () => {
     },text,true,{focus:moving.trimStart(),name:"Travel",type:"line",library:savedLibrary});
   },60000);
 
+  it.each(["point","line","path","cancel","dependency drift","formal line","formal path"] as const)("#3230 registered nonadjacent authored from with checked order: %s",async scenario=>{
+    const formal=scenario==="formal line"||scenario==="formal path";
+    const kind=scenario==="line"||scenario==="formal line"?"line":scenario==="path"||scenario==="formal path"?"path":"point";
+    const anchor=`    ${kind} Anchor${formal?"":" in placed"} = from(source:FaceRef.Seed)`;
+    const independent=kind==="point"?"    point Intervening=coordinate(x:7,y:9)":"    line Intervening=segment(start:(7,9),end:(13,9))";
+    const source=["nui 1",'import "./lib.nui" as lib',"module Ear(S:lib::Config){","  layer placed","  instance FaceRef=lib::Face()","  namespace Outer {",anchor,independent,"    namespace Destination {","      point Mark=coordinate(x:7,y:9)","    }","  }",`  point Use=offset(from:Outer::Anchor${kind==="point"?"":"#start"},dx:S.x,dy:3)`,"  export { Published:Use }","}",...(formal?["namespace G1 {","  instance One=Ear(S:lib::Config(x:1))","}","namespace G2 {","  instance Two=Ear(S:lib::Config(x:5))","}","group G1Set=G1::*","group G2Set=G2::*","layout Sheet {","  place G1Set(at:(20,20))","  place G2Set(at:(40,20))","}","svg SOut(layout:Sheet,layers:[default],margin:1)","print POut(layout:Sheet,layers:[default],paper:a4,orientation:portrait,overlap:0)"]:["example {","  instance One=Ear(S:lib::Config(x:1))","  instance Two=Ear(S:lib::Config(x:5))","  point ReportOne=from(source:One.Published)","  point ReportTwo=from(source:Two.Published)","}"]),""].join("\n");
+    const library=["nui 1","export record Config(x:number)","export module Face(){",kind==="point"?"point Seed=coordinate(x:7,y:9)":kind==="line"?"line Seed=segment(start:(7,9),end:(13,9))":"const Seed:path=polyline(points:[(7,9),(13,9),(13,12)],closed:false)","export { Seed }","}"].join("\n");
+    await inRegisteredHost(async({doc,editor,host,command,libPath})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+      const previous=mocks.evaluateRust;mocks.evaluateRust=input=>rust.evaluateInput(input);
+      const read=async(text:string)=>vi.waitFor(async()=>{const c=(await host.languageSemanticSnapshotFor(native))?.compiled;if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==text)throw Error("stale graph");return c;});
+      try{
+        const original=await read(source);
+        const runtime=async(c:typeof original)=>{
+          const result=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:c.document.evaluationLimitIndex})));
+          expect(result.errors).toEqual([]);return {geometry:result.computedGeometry,values:result.computedGeometryValues};
+        };
+        const before=await runtime(original);
+        mocks.showQuickPick.mockImplementation(async(items:readonly {label:string}[])=>items.find(row=>row.label.endsWith("Destination")));
+        mocks.showWarningMessage.mockImplementation(async(...args:unknown[])=>{
+          if(scenario==="dependency drift")await writeFile(libPath,library+"// changed during confirmation\n");
+          return scenario==="cancel"?undefined:args[2];
+        });
+        await command();
+        expect(mocks.showQuickPick).toHaveBeenCalledOnce();
+        const confirm=mocks.showWarningMessage.mock.calls.find(call=>call[2]==="Move with these order changes");
+        expect(confirm).toBeDefined();expect(String((confirm?.[1] as {detail:string}).detail)).toContain("Intervening");
+        if(formal){
+          const detail=String((confirm?.[1] as {detail:string}).detail);
+          expect(detail).toContain("SVG SOut");expect(detail).toContain("Print POut");
+          expect(detail).toContain("G1Set");expect(detail).toContain("G2Set");
+        }
+        if(scenario==="cancel"||scenario==="dependency drift"){
+          expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(source);return;
+        }
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function),{undoStopBefore:true,undoStopAfter:true});
+        const edits=editor.editBuilder.replace.mock.calls.map(([range,replacement])=>[doc.offsetAt(range.start),doc.offsetAt(range.end),replacement] as const).sort((a,b)=>b[0]-a[0]);
+        const changed=edits.reduce((text,[from,to,replacement])=>text.slice(0,from)+replacement+text.slice(to),source);
+        expect(changed).toContain("      "+anchor.trimStart());expect(changed.indexOf("namespace Destination")).toBeLessThan(changed.indexOf(anchor.trimStart()));
+        expect(changed).toContain("from:Outer::Destination::Anchor");
+        const publish=async(text:string,reason?:number)=>{doc.setSourceText(text);doc.version++;doc.isDirty=true;emitDocumentChange(doc,reason);return read(text);};
+        expect(await runtime(await publish(changed))).toEqual(before);
+        expect(await runtime(await publish(source,1))).toEqual(before);
+        expect(await runtime(await publish(changed,2))).toEqual(before);
+        expect(await readFile(libPath,"utf8")).toBe(library);
+      }finally{mocks.evaluateRust=previous;await rust.dispose();}
+    },source,true,{focus:anchor.trimStart(),name:"Anchor",type:kind==="point"?"materializedPoint":kind==="line"?"materializedLine":"materializedPath",library});
+  },60000);
+  it("#3230 registered refuses actual stage-changing from(point) crossing",async()=>{
+    const anchor="    point Anchor = from(source:Rail#start)";
+    const source=["nui 1",'import "./lib.nui" as lib',"module Ear(S:lib::Config){","  namespace Outer {","    line Rail=segment(start:(7,9),end:(13,9))",anchor,"    move Rail(from:(0,0),to:(5,0))","    namespace Destination {","      point Mark=coordinate(x:7,y:9)","    }","  }","  point Use=offset(from:Outer::Anchor,dx:S.x,dy:3)","  export { Published:Use }","}","example {","  instance One=Ear(S:lib::Config(x:1))","  instance Two=Ear(S:lib::Config(x:5))","}",""].join("\n");
+    const library="nui 1\nexport record Config(x:number)\n";
+    await inRegisteredHost(async({doc,editor,command})=>{
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+      const previous=mocks.evaluateRust;mocks.evaluateRust=input=>rust.evaluateInput(input);
+      try{
+        mocks.showQuickPick.mockImplementation(async(items:readonly {label:string}[])=>items.find(row=>row.label.endsWith("Destination")));
+        await command();expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(source);
+        expect(mocks.showQuickPick.mock.calls[0]?.[0]).toEqual(expect.arrayContaining([expect.objectContaining({label:"Outer › Destination",description:"Unavailable"})]));
+        expect(mocks.showWarningMessage.mock.calls.some(call=>String(call[0]).includes("Nothing was changed"))).toBe(true);
+      }finally{mocks.evaluateRust=previous;await rust.dispose();}
+    },source,true,{focus:anchor.trimStart(),name:"Anchor",type:"materializedPoint",library});
+  },60000);
+
   it("#2761 refuses crossing a geometry reader even when native coordinates stay equal", async () => {
     const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
     const mark = "    point Mark = coordinate(x: X, y: 4)";
@@ -9603,7 +9668,7 @@ describe("#2565 registered Move to Another Group", () => {
         });
         await command();
         if (cross || crossOrder || saved || foreign || generated || layerChange || directExport || closed || differentStyle || disabled) {
-          expect(mocks.showQuickPick).toHaveBeenCalledTimes(saved || foreign ? 1 : 0);
+          expect(mocks.showQuickPick).toHaveBeenCalledTimes(saved || foreign || crossOrder ? 1 : 0);
           expect(editor.edit).not.toHaveBeenCalled();
           expect(doc.getText()).toBe(source);
           if (saved || foreign) expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(/Source changed/));
@@ -9748,7 +9813,7 @@ describe("#2565 registered Move to Another Group", () => {
           expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
           expect(editor.edit).not.toHaveBeenCalled();
           expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(nonadjacent
-            ? /Module.+execution order/ : /Source changed.+Nothing was moved/));
+            ? /calculation, transformation stage, or presentation/ : /Source changed.+Nothing was moved/));
           expect(doc.getText()).toBe(source);
           return;
         }
