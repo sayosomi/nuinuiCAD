@@ -28,7 +28,7 @@ it.each(["\n","\r\n"])("#3061 registered definition and typed Style read use exa
 
 it.each(["\n","\r\n"])("#3061 registered no-space value and dependent paint preserve source (%j)",async newline=>{
  const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-3061-paint-")),path=join(folder,"root.nui");
- const raw=["nui 1","style Base {"," color:accent, // keep","}","line Edge[Base]=segment(start:(0,0),end:(10,0))","style Ink {"," fill:Edge#style#fill, // keep","}","point P[Ink]=coordinate(x:0,y:0)"].join(newline);
+ const raw=["nui 1","style Base {"," color:accent, // keep","}","line Edge[Base]=segment(start:(0,0),end:(10,0))","style Ink {"," fill:Edge#style#fill // keep","}","point P[Ink]=coordinate(x:0,y:0)"].join(newline);
  await writeFile(path,raw);const doc=documentFor(path,`file://${path}`,raw);doc.languageId="nui";const context=setupAuthoredNativeGraph(editorFor(doc),doc);
  try{
   const native=doc as unknown as vscode.TextDocument,provider=mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider,token={isCancellationRequested:false} as vscode.CancellationToken;

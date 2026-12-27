@@ -1,7 +1,7 @@
 import { staticCopyOrdinal,copyControlOwner,proveStaticCopyOccurrence,proveCompletedCopyPrefix,authoredLiteralOccurrenceUpperBound } from "./dslSourceGeometryCopyOccurrence";
 import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryPropertyCompletionContext";
 import { modifierStylePaintRead } from "./dslModifierAuthoring";
-import { scalarCompletionResolvedOperandTypes } from "./dslScalarCompletionOperandAuthority";
+import { scalarCompletionResolvedOperandTypes, scalarCompletionOccurrenceOperandValid } from "./dslScalarCompletionOperandAuthority";
 import { recordConstructorLabelContextAt,recordIdentifierEditAt } from "./dslTypedDeclarationCompletionContext";
 import { moduleGeometryConstructionReferenceSites } from "./moduleGeometryConstructionReferenceSites";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
@@ -935,6 +935,7 @@ const authoredStyleCompletionCandidates = (
         declaration.statementIndex >= statementIndex ||
         (ordinal !== undefined && !isMaterializedForGroupTemplate(compiled.statements, declaration.statementIndex))) return [];
     if(ordinal!==undefined){
+      if(!scalarCompletionOccurrenceOperandValid(compiled,statementIndex,ordinal))return [];
       const index=staticCopyOrdinal(ordinal),caller=copyControlOwner(compiled,statementIndex);
       const provider=index===null?null:proveStaticCopyOccurrence(compiled,declaration,index);
       const upperBound=authoredLiteralOccurrenceUpperBound(compiled,declaration.statementIndex);
@@ -2480,9 +2481,10 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   if (modifierContext) {
     if(modifierContext.kind==="modifierValue"&&(modifierContext.property==="color"||modifierContext.property==="fill")){
       const {property}=modifierContext,{from,to}=modifierContext.valueSpan??modifierContext;
-      const raw=source.normalizedSource.slice(from,to);
+      const raw=modifierContext.valueCode??source.normalizedSource.slice(from,to);
       if(raw.trimStart().includes("#")&&!raw.trimStart().startsWith("#")){
-        const geometry=typedGeometryPropertyCompletionContextAt(source.normalizedSource,position,{start:from,end:to},{kind:"string"},true);
+        const masked=source.normalizedSource.slice(0,from)+raw+source.normalizedSource.slice(to);
+        const geometry=typedGeometryPropertyCompletionContextAt(masked,position,{start:from,end:to},{kind:"string"},true);
         const selectors=geometry?.authoredGeometrySelectors;
         if(geometry&&selectors&&(selectors.length===0||selectors.length===1&&selectors[0]==="style")){
           const coalesced=raw.slice(Math.max(0,geometry.to-from)).includes("??");

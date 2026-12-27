@@ -18,7 +18,7 @@ import {
 export type DslModifierCompletionContext =
   | { kind: "modifierReference"; from: number; to: number }
   | { kind: "modifierProperty"; from: number; to: number; options: readonly string[] }
-  | { kind: "modifierValue"; from: number; to: number; modifierLine: number; property: ModifierPropertyKey; valueSpan?:{from:number;to:number}; publicColorReceiver?: DslReferencePath };
+  | { kind: "modifierValue"; from: number; to: number; modifierLine: number; property: ModifierPropertyKey; valueSpan?:{from:number;to:number}; valueCode?:string; publicColorReceiver?: DslReferencePath };
 
 const lineAt = (source: string, offset: number) => {
   const before = source.slice(0, offset);
@@ -305,6 +305,7 @@ export const dslModifierCompletionContextAt = (
     const range={from:Math.max(colon+1,token.from),to:token.to};
     const end=scanDslNesting(code,{start:colon+1,end:code.length}).topLevelCommas[0]??code.length;
     const valueSpan={from:current.start+colon+1,to:current.start+end};
+    const valueCode=code.slice(colon+1,end);
     if (isModifierColorProperty(key)) {
       const start = Math.max(colon + 1, range.from);
       const value = code.slice(start, range.to);
@@ -316,10 +317,10 @@ export const dslModifierCompletionContextAt = (
         const to = start + reference.member.nameRange.end;
         if (current.local < from || current.local > to) return null;
         return { kind: "modifierValue", from: current.start + from, to: current.start + to,
-          modifierLine, property: key, valueSpan, publicColorReceiver: reference.receiver.path };
+          modifierLine, property: key, valueSpan, valueCode, publicColorReceiver: reference.receiver.path };
       }
     }
-    return { kind: "modifierValue", from: current.start + range.from, to: current.start + range.to, modifierLine, property: key as ModifierPropertyKey,valueSpan };
+    return { kind: "modifierValue", from: current.start + range.from, to: current.start + range.to, modifierLine, property: key as ModifierPropertyKey,valueSpan,valueCode };
   }
   if (colon < 0 || current.local <= colon) {
     const range = tokenRange(code, current.local, /[A-Za-z0-9_]/);
