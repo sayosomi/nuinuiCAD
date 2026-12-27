@@ -76,6 +76,7 @@ import {
 import type { ScalarExpressionType, ScalarType } from "./types";
 import type { ScalarValue } from "./types";
 import { scalarValueMatchesType } from "./types";
+import { projectPublicScalarOperands } from "./publicScalarOperandProjection";
 import type {
   ScalarExpressionResolvedGeometryProperty,
   ScalarExpressionResolvedGeometryTarget,
@@ -8843,6 +8844,19 @@ export const compileModuleScalarRuntime = ({
         .map((binding) => binding.id)
     ])
   });
+  const sourceOrderByStatementIndex = new Map(eventOrderByStatementIndex);
+  let nextSourceOrder = events.length;
+  for (let statementIndex = statements.length - 1; statementIndex >= 0; statementIndex -= 1) {
+    const exactOrder = sourceOrderByStatementIndex.get(statementIndex);
+    if (exactOrder !== undefined) nextSourceOrder = exactOrder;
+    else sourceOrderByStatementIndex.set(statementIndex, nextSourceOrder);
+  }
+  const rootValueExecutionPositionForStatementIndex=(statementIndex:number,useStatementIndex:number)=>{
+    const valueOrder=executionPositionForValue([],statementIndex);
+    const useOrder=sourceOrderByStatementIndex.get(useStatementIndex);
+    // Source-only values and integer ordered consumers share different clocks.
+    return statementIndex>=useStatementIndex&&useOrder!==undefined?Math.max(valueOrder,useOrder):valueOrder;
+  };
   // Root carry slots are intentionally absent from the ordinary scalar
   // declaration program. Their exact authored initializer/next site still
   // needs the same executable public geometry resolution before the carry
@@ -8867,13 +8881,15 @@ export const compileModuleScalarRuntime = ({
       sourceOrder=>sourceOrder>=0?executionPositionForValue([],sourceOrder):sourceOrder,
       target=>recordParameterCollectionForTargetContext(target,null),rootInputForStatement(statementIndex),undefined,undefined,runtimeScalarSourceName);
     reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex),lowered);
-    if(!lowered.expression.type||JSON.stringify(lowered.expression.type)!==JSON.stringify(initializer.type)){
+    const projected=projectPublicScalarOperands(initializer,lowered.expression,semantic,
+      order=>rootValueExecutionPositionForStatementIndex(order,statementIndex));
+    if(!projected){
       unavailableAuthoredReadDiagnostics.push({severity:"error",line:statements[statementIndex]?.line??1,
         column:initializer.span.start+1,code:"module-geometry-property-reference",
         message:"carry の公開図形参照を実行可能な型付き式に解決できません。",logicalSpan:initializer.span,statementIndex});
       continue;
     }
-    loweredRootCarryScalarInitializers.set(bindingId,lowered.expression);
+    loweredRootCarryScalarInitializers.set(bindingId,projected);
   }
   for (const [bindingId, initializer, statementIndex] of documentBindingAnalysis
     ? (documentBindingAnalysis as BindingAnalysis).catalog.bindings
@@ -10141,13 +10157,6 @@ export const compileModuleScalarRuntime = ({
       ...foreignCollectionValues
     ].map(value=>value.kind==="alias"&&geometryMapProjectionIds.has(value.valueId)?{...value,geometryMapCardinality:true as const}:value)
   });
-  const sourceOrderByStatementIndex = new Map(eventOrderByStatementIndex);
-  let nextSourceOrder = events.length;
-  for (let statementIndex = statements.length - 1; statementIndex >= 0; statementIndex -= 1) {
-    const exactOrder = sourceOrderByStatementIndex.get(statementIndex);
-    if (exactOrder !== undefined) nextSourceOrder = exactOrder;
-    else sourceOrderByStatementIndex.set(statementIndex, nextSourceOrder);
-  }
   // A Module carry's loop boundary is also the boundary for every owner-chain
   // entry produced below. Clamp it before control metadata is qualified so
   // BindingVersionGraph, the Module owner projection, and the immutable carry
@@ -10988,14 +10997,7 @@ export const compileModuleScalarRuntime = ({
     controlByScopeId,
     scalarExecutionPositionByRuntimeElementId,
     scalarExecutionPositionByStatementIndex: sourceOrderByStatementIndex,
-    rootValueExecutionPositionForStatementIndex: (statementIndex,useStatementIndex) => {
-      const valueOrder=executionPositionForValue([],statementIndex);
-      const useOrder=sourceOrderByStatementIndex.get(useStatementIndex);
-      // Source-only sites can collapse into the same event. A later authored
-      // value has not entered this ordered consumer's frame yet even when
-      // its eventual availability projects to the preceding half-boundary.
-      return statementIndex>=useStatementIndex&&useOrder!==undefined?Math.max(valueOrder,useOrder):valueOrder;
-    },
+    rootValueExecutionPositionForStatementIndex,
     scalarExecutionPositionByBindingId: sourceOrderByBindingId,
     materializedPropertyBindings,
     materializedNumericBindings,

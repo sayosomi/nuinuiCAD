@@ -74,6 +74,15 @@ describe("#3264 public geometry scalar carry canonical execution",()=>{
       expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="Read")).toMatchObject({x:23,y:900});
     }
   });
+  for(const scope of ["root","example"])it(`${scope} public operand does not legalize future Record carry reference`,async()=>{
+    const body=["instance A=M(I:1)","for item in range(min:0,max:1,step:1) carry Total:number=0 {",
+      "const typed:Pair?=Pair(v:item)","next Total=Total+chosen.v+A.Dynamic#length",
+      "const chosen:Pair=typed ?? Pair(v:99)","}","point Read=coordinate(x:Total,y:900)"];
+    const f=fixtureFromSource(wrap(scope,body).replace("nui 1","nui 1\nrecord Pair(v:number)"),true,true),opts=optionsFor(f);
+    const payload=await rust.evaluate(f.elements,opts);
+    expect(payload.errors.length).toBeGreaterThan(0);
+    expect(payload.computedGeometry.find(g=>g.kind==="point"&&g.name==="Read")).toBeUndefined();
+  });
   for(const scope of ["root","example","module"])it(`${scope} rejects unknown public property`,()=>{
     const body=["instance A=M(I:1)","for j in range(min:0,max:1,step:1) carry Total:number=A.Dynamic#unknown {",
       "next Total=Total","}","point Read=coordinate(x:Total,y:900)"];
