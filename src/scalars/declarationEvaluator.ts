@@ -698,6 +698,7 @@ export const createLazyScalarProgramEvaluator = (
   inspection?: ScalarInspectionCapture,
   context?: {
     actualReads?: import("./actualReads").ActualReads;
+    withGeneratedReadBinding?: <T>(bindingId:BindingId,evaluate:()=>T)=>T;
     statements: ReadonlyMap<BindingId, ScalarProgramStatement>;
     resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
     iteration?: {
@@ -776,9 +777,10 @@ export const createLazyScalarProgramEvaluator = (
     try {
       for (;;) {
         const frame = frames[frames.length - 1]!;
-        const step = reads
+        const stepWithinReads=()=>reads
           ? reads.within(endpoint(frame.statement.bindingId), () => frame.expression.next())
           : frame.expression.next();
+        const step=context?.withGeneratedReadBinding?context.withGeneratedReadBinding(frame.statement.bindingId,stepWithinReads):stepWithinReads();
         if (!step.done) {
           if (step.value instanceof GeometryMaterializationDemand) {
             if (!serviceGeometryDemand) throw step.value;

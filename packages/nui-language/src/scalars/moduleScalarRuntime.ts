@@ -2500,10 +2500,12 @@ export const lowerExpression = (
           // The checked argument owns its typed index in the actual consumer
           // scope. Geometry-owner resolution may have separately lowered the
           // same index in the producer scope (without root input bindings).
-          // Preserve the checked operand for every matching indexed target.
+          // Preserve only an index authored by this operand; a public export
+          // can instead carry the foreign declaration's index and binding.
           const authoredIndex = argument.target &&
             (argument.target.kind === "forGroupOccurrence" || argument.target.kind === "geometryCollectionIndex") &&
-            loweredTarget?.kind === argument.target.kind
+            loweredTarget?.kind === argument.target.kind &&
+            (operand?.target.kind === "forGroupOccurrence" || operand?.target.kind === "collectionIndex")
             ? argument.target.index : undefined;
           const loweredIndex = authoredIndex ? lowerGeometryProperties(authoredIndex) : undefined;
           const target = loweredTarget && loweredIndex &&
@@ -7351,6 +7353,30 @@ export const compileModuleScalarRuntime = ({
           ...(target.stagePath ? { stagePath: target.stagePath } : {})
         };
   };
+  function resolvedOccurrenceBuiltin(
+    lowered: Extract<import("../dsl/moduleGeometryRuntime").ModuleGeometryBuiltinRuntimeTarget,{kind:"forGroupOccurrence"}>,
+    callerPath: readonly string[],
+    stagePath?: readonly string[]
+  ): ScalarExpressionResolvedGeometryTarget | undefined {
+    const index = lowered.index
+      ? lowerOccurrenceIndex(lowered.index, lowered.indexPath ?? callerPath, lowered.targetSourceOrder)
+      : null;
+    if (lowered.index && !index) return undefined;
+    const targetSourceOrder = lowered.targetSourceOrder >= 0
+      ? executionPositionForValue(lowered.templateOwnerPath ?? callerPath, lowered.targetSourceOrder)
+      : lowered.targetSourceOrder;
+    return {
+      kind: "forGroupOccurrence",
+      templateElementId: lowered.templateElementId,
+      statementId: lowered.templateElementId,
+      statementIndex: lowered.targetSourceOrder,
+      targetSourceOrder,
+      index: index?.expression ?? null,
+      geometryType: lowered.geometryType,
+      ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}),
+      ...(stagePath ? { stagePath } : {})
+    };
+  }
   const resolvedGeometryBuiltinForContext = (
     occurrence: ResolvedGeometryOperandRequest,
     context: InstanceContext,
@@ -7411,32 +7437,7 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (lowered.kind === "forGroupOccurrence") {
-      const index = lowered.index
-        ? lowerExpression(
-            lowered.index,
-            (target) => resolvedBindingForContext(target, context),
-            bindingsById,
-            (target) => resolvedGeometryPropertyForContext(target, context),
-            (target) => collectionLengthForTargetContext(target, context),
-            (candidate) => resolvedGeometryBuiltinForContext(candidate, context),
-            (valueId) => collectionValueIdFor(valueId, context),
-            (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-            (target) => recordParameterCollectionForTargetContext(target, context)
-          ).expression
-        : null;
-      return {
-        kind: "forGroupOccurrence",
-        templateElementId: lowered.templateElementId,
-        statementId: lowered.templateElementId,
-        statementIndex: lowered.targetSourceOrder,
-        targetSourceOrder: lowered.targetSourceOrder >= 0
-          ? executionPositionForValue(context.path, lowered.targetSourceOrder)
-          : lowered.targetSourceOrder,
-        index,
-        geometryType: lowered.geometryType,
-        ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}),
-        ...(resolvedStagePath ? { stagePath: resolvedStagePath } : {})
-      };
+      return resolvedOccurrenceBuiltin(lowered, context.path, resolvedStagePath);
     }
     if (lowered.kind === "geometryCarry") {
       return {
@@ -7517,31 +7518,7 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (lowered.kind === "forGroupOccurrence") {
-      const index = lowered.index
-        ? lowerExpression(
-            lowered.index,
-            (target) => rootBindingForTarget(target, lowered.targetSourceOrder),
-            bindingsById,
-            rootGeometryPropertyFor,
-            rootCollectionLengthFor,
-            resolvedGeometryBuiltinForRoot,
-            (valueId) => collectionValueIdFor(valueId, null),
-            (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder
-          ).expression
-        : null;
-      return {
-        kind: "forGroupOccurrence",
-        templateElementId: lowered.templateElementId,
-        statementId: lowered.templateElementId,
-        statementIndex: lowered.targetSourceOrder,
-        targetSourceOrder: lowered.targetSourceOrder >= 0
-          ? executionPositionForValue([], lowered.targetSourceOrder)
-          : lowered.targetSourceOrder,
-        index,
-        geometryType: lowered.geometryType,
-        ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}),
-        ...(resolvedStagePath ? { stagePath: resolvedStagePath } : {})
-      };
+      return resolvedOccurrenceBuiltin(lowered, [], resolvedStagePath);
     }
     if (lowered.kind === "geometryCarry") {
       return {
@@ -8107,7 +8084,9 @@ export const compileModuleScalarRuntime = ({
       if (bindingId) initializers.set(bindingId, remapTypedExpressionBindingIds(statement.declaration.initializer, foreign.bindingIdByLocalId));
     }
   }
-  const rootGeometryPropertyFor = (target: ModuleGeometryPropertySourceTarget): ModuleGeometryPropertyRuntimeTarget | undefined => {
+  // Forwarded root-authored indexed operands may be lowered during Module
+  // initializer construction, before the later root program pass.
+  function rootGeometryPropertyFor(target: ModuleGeometryPropertySourceTarget): ModuleGeometryPropertyRuntimeTarget | undefined {
     if (target.kind === "geometryCarry") {
       return {
         kind: "carry",
@@ -8182,14 +8161,14 @@ export const compileModuleScalarRuntime = ({
     if (lowered.kind === "carry") return lowered;
     const sourceOrder = elementOrderById.get(lowered.elementId);
     return sourceOrder === undefined ? undefined : { ...lowered, targetSourceOrder: sourceOrder };
-  };
-  const rootCollectionLengthFor = (
-    target: CollectionLengthLookupTarget
-  ): number | undefined => collectionLengthForTargetContext(target, null);
+  }
+  function rootCollectionLengthFor(target: CollectionLengthLookupTarget): number | undefined {
+    return collectionLengthForTargetContext(target,null);
+  }
   const rootInputForStatement = (statementIndex: number): RootNumericInputSlotTargets | undefined =>
     numericConstructionInputs?.occurrenceTargetsForStatement(statementIndex, order=>executionPositionForValue([],order));
 
-  const rootBindingForTarget = (target: ModuleScalarSourceTarget, statementIndex: number): Binding | undefined => {
+  function rootBindingForTarget(target: ModuleScalarSourceTarget, statementIndex: number): Binding | undefined {
     if (target.kind === "valueForBinder") {
       const scopeId = baseScopeIndex.scopeOfStatement.get(target.statementIndex) ?? baseScopeIndex.rootScopeId;
       return {
@@ -8272,7 +8251,7 @@ export const compileModuleScalarRuntime = ({
     }
     if (target.kind === "iteration") return documentIterationBindingForTarget(target);
     return undefined;
-  };
+  }
 
   for (const { semantic, statementIndex, ownerBindingId } of rootSuppliedScalarInitializers) {
     const lowered = lowerExpression(
@@ -8609,7 +8588,6 @@ export const compileModuleScalarRuntime = ({
 
   const lowerGeometryInputTarget = (
     source: RuntimeGeometryInputTarget,
-    consumedByModule = false,
     captures:ReadonlyMap<BindingId,BindingId> = new Map()
   ): GeometryInputTarget | null => {
     if (source.kind === "geometryValueMapPending") {
@@ -8650,9 +8628,8 @@ export const compileModuleScalarRuntime = ({
     }
     if (source.kind === "forGroupOccurrenceSource") {
       const currentPath = source.currentPath ?? [];
-      const context = contextsByKey.get(pathKey(currentPath));
-      const templateOwnerPath = source.templateOwnerPath ?? context?.path;
-      const usesModuleEventOrder = context !== undefined || consumedByModule || Boolean(templateOwnerPath?.length);
+      const targetSourceOrder = source.targetSourceOrder < 0 ? source.targetSourceOrder : elementOrderById.get(source.templateElementId);
+      if(targetSourceOrder===undefined)return null;
       const lowered = source.index
         ? lowerOccurrenceIndex(source.index,currentPath,source.targetSourceOrder,captures)
         : undefined;
@@ -8662,9 +8639,10 @@ export const compileModuleScalarRuntime = ({
         kind: "forGroupOccurrence",
         templateElementId: source.templateElementId,
         geometryType: source.geometryType,
-        targetSourceOrder: source.targetSourceOrder >= 0 && templateOwnerPath && usesModuleEventOrder
-          ? executionPositionForValue(templateOwnerPath, source.targetSourceOrder)
-          : source.targetSourceOrder,
+        // This is the single authored-to-execution boundary. The exact
+        // template is already materialized; its producer event is authoritative
+        // even when the consuming input belongs to the document root.
+        targetSourceOrder,
         index: loweredIndex,
         ...(source.pointKey ? { pointKey: source.pointKey } : {}),
         ...(source.stagePath ? { stagePath: source.stagePath } : {})
@@ -8735,7 +8713,7 @@ export const compileModuleScalarRuntime = ({
         ...(source.stagePath ? { stagePath: source.stagePath } : {})
       };
     }
-    const lowered = lowerGeometryInputTarget(source, context !== undefined,captures);
+    const lowered = lowerGeometryInputTarget(source,captures);
     if (!lowered) return undefined;
     if (lowered.kind === "collectionIndex") {
       return { kind: "geometryInputTarget", target: lowered, geometryType };
@@ -9826,22 +9804,21 @@ export const compileModuleScalarRuntime = ({
   // Initialize every construction lowering helper before visiting inputs.
   const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
-    const target = lowerGeometryInputTarget(request.target, true);
+    const target = lowerGeometryInputTarget(request.target);
     return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
   });
   const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
   for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
     const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
-    const consumedByModule = moduleMaterialization.originByRuntimeElementId.get(elementId)?.kind === "moduleBody";
     for (const [parameterKey, source] of sources) {
       if (isTargetList(source)) {
         const lowered = source.flatMap((item) => {
-          const target = lowerGeometryInputTarget(item, consumedByModule);
+          const target = lowerGeometryInputTarget(item);
           return target ? [target] : [];
         });
         if (lowered.length === source.length) targets.set(parameterKey, lowered);
       } else {
-        const lowered = lowerGeometryInputTarget(source, consumedByModule);
+        const lowered = lowerGeometryInputTarget(source);
         if (lowered) targets.set(parameterKey, lowered);
       }
     }

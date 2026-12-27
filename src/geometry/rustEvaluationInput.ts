@@ -89,6 +89,11 @@ export type EvaluateDocumentInput = {
   textPropertyBindings?: readonly PropertyBindingRuntimeEntry[];
   moduleMaterialization?: {
     instances: readonly ModuleMaterialization["instanceBaseGeometrySnapshots"][number][];
+    /** Complete executable binding ownership, independent of sparse Module demand. */
+    generatedReadBindingOwnership?: {
+      bindingOwners: readonly {bindingId:string;instanceId:ElementId}[];
+      rootBindingIds: readonly string[];
+    };
     extractFailureIsolation?: EvaluateElementsOptions["extractFailureIsolation"];
     loopInspectionCensus?: ModuleLoopMaterializationCensus;
     selectedGraphLineProof?: SelectedGraphLineProof;
@@ -127,7 +132,9 @@ export const buildRustEvaluationInput = (
   // Explicitly classify every runtime slot. Native validates this complete
   // partition against the decoded program; a missing sparse owner is not
   // silently reinterpreted as an ordinary declaration.
-  const executionBindingIds=moduleDemand?new Set<string>(mutationPayload
+  const moduleReadOwnership=!!options.moduleMaterialization?.instanceBaseGeometrySnapshots.length&&!!options.typedDependencyGraph&&
+    elements.some(element=>element.type==="forGroup");
+  const executionBindingIds=moduleDemand||moduleReadOwnership?new Set<string>(mutationPayload
     ? [...mutationPayload.versions.map(row=>String(row.bindingId)),
       ...mutationPayload.forGroupOwners.map(owner=>owner.iterationBindingId),
       ...(mutationPayload.immutableForGroups??[]).flatMap(plan=>[
@@ -144,6 +151,11 @@ export const buildRustEvaluationInput = (
   const moduleDemandWithCensus=moduleDemand&&executionBindingIds?{...moduleDemand,bindingOwners:executableBindingOwners??[],
     ordinaryBindingIds:[...executionBindingIds].filter(id=>!sparseBindingIds.has(id)),
     ...(queryEndpointIds.length ? {queryEndpointIds} : {})}:undefined;
+  const generatedReadBindingOwnership=moduleReadOwnership&&executionBindingIds?{
+    bindingOwners:[...(options.typedDependencyGraph?.moduleBindingOwnerById??[])].filter(([id])=>executionBindingIds.has(id))
+      .map(([bindingId,instanceId])=>({bindingId,instanceId})),
+    rootBindingIds:[...executionBindingIds].filter(id=>!options.typedDependencyGraph?.moduleBindingOwnerById?.has(id))
+  }:undefined;
   const generated = options.generatedLegacyRangeSelector &&
     parseGeneratedLegacyRangeSelector(options.generatedLegacyRangeSelector);
   const admittedGenerated = generated && !options.inspectionSelector && !options.localLoopInspectionSelector &&
@@ -277,6 +289,7 @@ export const buildRustEvaluationInput = (
     ...(options.textPropertyBindingEntries?.length ? { textPropertyBindings: options.textPropertyBindingEntries } : {}),
     ...(options.moduleMaterialization?.instanceBaseGeometrySnapshots.length || options.moduleParameterOccurrenceRequests?.length
       ? { moduleMaterialization: { instances: options.moduleMaterialization?.instanceBaseGeometrySnapshots ?? [],
+          ...(generatedReadBindingOwnership ? { generatedReadBindingOwnership } : {}),
           ...(loopInspectionCensus ? { loopInspectionCensus } : {}),
           ...(selectedGraphLineProof ? { selectedGraphLineProof } : {}),
           ...(options.moduleParameterOccurrenceRequests?.length ? {

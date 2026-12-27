@@ -2617,6 +2617,7 @@ pub(crate) fn evaluate_geometry_value_program_parts(
     {
         return;
     }
+    let _unproved_generated_consumer = state.generated_read_availability.suspend();
     // A lazy declaration is evaluated in the reading occurrence's scope.
     let _consumer = if state.lazy_geometry_value_programs.contains_key(occurrence) {
         None

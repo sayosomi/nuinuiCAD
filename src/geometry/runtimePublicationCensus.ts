@@ -138,12 +138,15 @@ const compilerRuntimePublicationCensus = (compiled:LastGoodDslDocument,prepared:
       elementsById:elements,activities:new Map()};
     const lookupProperty:NonNullable<ScalarEvaluationEnvironment["lookupGeometryProperty"]>=node=>{
       if(node.forGroupOccurrenceTemplateElementId&&!controlRows)resolveRows?.();
+      // The control receipt is checked against exact already-published
+      // geometry and compiler-owned row identities, not a live read at the
+      // target's own event position.
       return resolveDocumentGeometryProperty(geometry,node,node.targetSourceOrder??0,undefined,
-        expression=>evaluateTypedExpression(expression,controlEnvironment));
+        expression=>evaluateTypedExpression(expression,controlEnvironment),undefined,undefined,"verified-publication");
     };
     const environment:ScalarEvaluationEnvironment={lookupBinding:id=>native.computedScalarBindings?.get(id)??
       {status:"error",type:{kind:"number"},issueCode:"evaluation-binding-unavailable"},lookupGeometryProperty:lookupProperty,
-      lookupGeometryTarget:target=>resolveDocumentGeometryTarget(geometry,target,0)};
+      lookupGeometryTarget:target=>resolveDocumentGeometryTarget(geometry,target,0,undefined,"verified-publication")};
     // Resolve only scalar prerequisites *actually reached by control* from
     // their typed compiler initializers, with native geometry as leaf input.
     // A derived number in the response is not itself authority for deciding

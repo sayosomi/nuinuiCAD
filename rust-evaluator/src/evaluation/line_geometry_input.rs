@@ -2334,7 +2334,13 @@ fn materialize_target(
             target_source_order,
             index,
         } => {
-            if current_source_order.is_some_and(|source_order| *target_source_order >= source_order)
+            let requires_dependency_proof = current_source_order
+                .is_some_and(|source_order| *target_source_order >= source_order);
+            let stage = stage_path.as_deref().unwrap_or_default();
+            if requires_dependency_proof
+                && !state
+                    .generated_read_availability
+                    .may_read(template_element_id, stage)
             {
                 return Err("evaluation-collection-index-unavailable".to_owned());
             }
@@ -2375,6 +2381,13 @@ fn materialize_target(
             if !state
                 .computed_geometry
                 .contains_key(&row.generated_element_id)
+                || (requires_dependency_proof
+                    && !state.generated_read_availability.allows_row(
+                        template_element_id,
+                        stage,
+                        row,
+                        ordinal,
+                    ))
             {
                 return Err("evaluation-collection-index-unavailable".to_owned());
             }

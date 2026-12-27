@@ -122,6 +122,7 @@ export type LinearScalarBindingResolver = {
 export type DocumentGeometryRuntime = {
   /** Exact generated identity of the currently executing lexical frame. */
   actualReads?: import("../scalars/actualReads").ActualReads;
+  generatedReadAvailability?: import("./generatedReadAvailability").GeneratedReadAvailability;
   currentFrameElementIds?:()=>ReadonlyMap<ElementId,ElementId>;
   resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
   resolveIterationGeometryProperty?: (
@@ -187,14 +188,22 @@ const selectGeneratedOccurrenceRow = (
   templateElementId: ElementId,
   index: TypedScalarExpression | null,
   sourceOrder: number,
-  resolveIndex?: OccurrenceIndexResolver
+  resolveIndex?: OccurrenceIndexResolver,
+  read?:{targetSourceOrder:number;stagePath?:readonly string[]}
 ): { row?: import("./evaluationTypes").ForGroupGeneratedRow; error?: Extract<ScalarEvaluation, { status: "error" }> } => {
   const rows = geometry.forGroupGeneratedRows?.filter((row) => row.templateElementId === templateElementId) ?? [];
   const error = (issueCode: Extract<ScalarEvaluation, { status: "error" }>["issueCode"]) =>
     ({ status: "error" as const, type: { kind: "number" as const }, issueCode });
+  const requiresDependencyProof=read!==undefined&&read.targetSourceOrder>=sourceOrder;
+  if(requiresDependencyProof&&!geometry.generatedReadAvailability?.mayRead(templateElementId,read?.stagePath))
+    return {error:error("evaluation-collection-index-unavailable")};
+  const accept=(ordinal:number)=>{
+    const row=rows[ordinal];
+    return row&&(!requiresDependencyProof||geometry.generatedReadAvailability?.allowsRow(templateElementId,read?.stagePath,row,ordinal))?row:undefined;
+  };
   if (!index) {
     const expectedCount = geometry.forGroupExpectedOccurrenceCountByTemplateId?.get(templateElementId);
-    return { row: (expectedCount ?? rows.length) === 1 && rows.length === 1 ? rows[0] : undefined };
+    return { row: (expectedCount ?? rows.length) === 1 && rows.length === 1 ? accept(0) : undefined };
   }
   if (!resolveIndex) return { error: error("evaluation-collection-index-unavailable") };
   const evaluated = resolveIndex(index, sourceOrder);
@@ -204,7 +213,7 @@ const selectGeneratedOccurrenceRow = (
   if (!Number.isFinite(ordinal) || !Number.isInteger(ordinal) || ordinal < 0 || !rows[ordinal]) {
     return { error: error("evaluation-collection-index-invalid") };
   }
-  return { row: rows[ordinal] };
+  return { row: accept(ordinal) };
 };
 
 export const generatedOccurrenceRowFor = (...args: Parameters<typeof selectGeneratedOccurrenceRow>) =>
@@ -307,6 +316,7 @@ export const resolveDocumentGeometryProperty = (
     index: number,
     sourceOrder: number
   ) => GeometryCollectionEndpointLookupResult,
+  mode:"ordered-read"|"verified-publication"="ordered-read"
  ): ScalarEvaluation => {
   currentFrameElementIds ??= geometry.currentFrameElementIds?.();
   if(reference.elementId&&currentFrameElementIds?.has(reference.elementId))reference={...reference,elementId:currentFrameElementIds.get(reference.elementId)!};
@@ -391,7 +401,7 @@ export const resolveDocumentGeometryProperty = (
     if (selected.kind === "error") return { status: "error", type: reference.type, issueCode: selected.issueCode };
     const selectedGeometry = selected.kind === "value"
       ? selected.geometry
-      : resolveDocumentGeometryTarget(geometry, selected.target, sourceOrder, resolveOccurrenceIndex);
+      : resolveDocumentGeometryTarget(geometry, selected.target, sourceOrder, resolveOccurrenceIndex,mode);
     if (!selectedGeometry || selectedGeometry.kind === "unavailable") {
       return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     }
@@ -445,7 +455,8 @@ export const resolveDocumentGeometryProperty = (
       reference.forGroupOccurrenceTemplateElementId,
       reference.forGroupOccurrenceIndex ?? null,
       sourceOrder,
-      resolveOccurrenceIndex
+      resolveOccurrenceIndex,
+      mode==="verified-publication"||reference.targetSourceOrder===null?undefined:{targetSourceOrder:reference.targetSourceOrder,stagePath:reference.stagePath}
     );
     if (!row) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     geometry.actualReads?.read(`element:${row.generatedElementId}`);
@@ -865,7 +876,8 @@ export const resolveDocumentGeometryTarget = (
   geometry: DocumentGeometryRuntime,
   target: ScalarExpressionResolvedGeometryTarget,
   sourceOrder: number,
-  resolveOccurrenceIndex?: OccurrenceIndexResolver
+  resolveOccurrenceIndex?: OccurrenceIndexResolver,
+  mode:"ordered-read"|"immutable-carry-snapshot"|"verified-publication"="ordered-read"
 ): GeometryBuiltinTargetLookupResult | undefined => {
   if (target.kind === "geometryCarry") {
     geometry.actualReads?.read(`binding:${target.bindingId}`);
@@ -892,8 +904,14 @@ export const resolveDocumentGeometryTarget = (
     return point ? { kind:"point", x:point.x, y:point.y } : undefined;
   }
   if (target.kind === "forGroupOccurrence") {
-    const exact=target.index===null?geometry.currentFrameElementIds?.().get(target.templateElementId):undefined;
-    const row = exact?{generatedElementId:exact}:generatedOccurrenceRowFor(geometry, target.templateElementId, target.index, sourceOrder, resolveOccurrenceIndex);
+    // Immutable carry captures a materialized snapshot at its scheduled frame
+    // boundary (the same lane as Rust). Its selector still evaluates using
+    // the authored binding/source-order context. Ordinary property/builtin
+    // reads require the ordered generated-read proof.
+    const snapshot=mode!=="ordered-read";
+    const exact=target.index===null&&(snapshot||target.targetSourceOrder<sourceOrder)?geometry.currentFrameElementIds?.().get(target.templateElementId):undefined;
+    const row = exact?{generatedElementId:exact}:generatedOccurrenceRowFor(geometry, target.templateElementId, target.index, sourceOrder, resolveOccurrenceIndex,
+      snapshot?undefined:{targetSourceOrder:target.targetSourceOrder,stagePath:target.stagePath});
     if (!row) return undefined;
     geometry.actualReads?.read(`element:${row.generatedElementId}`);
     if (geometry.activities.get(row.generatedElementId)?.activity === "disabled") {
@@ -968,7 +986,7 @@ export const createDocumentScalarBindingResolver = (
     resolveGeometryCollectionEndpoint,
     geometry?.serviceGeometryDemand,
     capture,
-    { statements, actualReads: geometry?.actualReads, resolveIterationRecord: geometry?.resolveIterationRecord, ...(iteration ? { iteration } : {}) }
+    { statements, actualReads: geometry?.actualReads, withGeneratedReadBinding:geometry?.generatedReadAvailability?.withBinding, resolveIterationRecord: geometry?.resolveIterationRecord, ...(iteration ? { iteration } : {}) }
   );
   const evaluator = makeEvaluator(inspection);
   const collectionResolver = evaluator.collectionResolver;
@@ -1077,7 +1095,8 @@ export const createDocumentLinearScalarBindingResolver = (
     geometry?.serviceGeometryDemand,
     inspection,
     geometry?.resolveIterationRecord,
-    geometry?.actualReads
+    geometry?.actualReads,
+    geometry?.generatedReadAvailability?.withBinding
   );
   const collectionResolver = createScalarProgramCollectionResolver(
     { collectionValues },

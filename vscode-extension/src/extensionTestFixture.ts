@@ -1258,6 +1258,12 @@ const setup = (
   mocks.visibleTextEditors = activeEditor ? [activeEditor] : [];
   mocks.textDocuments = openDocuments ?? (activeEditor ? [activeEditor.document] : []);
   mocks.activeTabInput = activeEditor ? new mocks.TabInputText(activeEditor.document.uri) : null;
+  // Existing PDF export cases explicitly choose the unchanged standard
+  // path in the new required native choice. Other commands retain their
+  // existing undefined default or their per-test picker implementation.
+  if(!mocks.showQuickPick.getMockImplementation())mocks.showQuickPick.mockImplementation(async (items,options) =>
+    options?.title==="PDF print calibration" || options?.title==="PDF印刷補正"
+      ? (await items).find((item:{calibrationAction?:string})=>item.calibrationAction==="standard") : undefined);
   const context = contextFor();
   mocks.contexts.push(context);
   mocks.registerCommand.mockImplementation((name: string, handler: (...args: unknown[]) => unknown) => {

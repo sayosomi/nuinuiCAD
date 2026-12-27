@@ -18,6 +18,37 @@ use super::types::{
     ModuleMaterializationSnapshotInput,
 };
 
+/// Shared decoded executable binding census; not a name or ID-prefix lookup.
+pub(super) fn executable_binding_ids(
+    binding_versions: Option<&ValidatedBindingVersions>,
+    scalar_program: Option<&ValidatedScalarProgram>,
+) -> HashSet<String> {
+    if let Some(versions) = binding_versions {
+        versions
+            .binding_ids
+            .iter()
+            .cloned()
+            .chain(
+                versions
+                    .for_group_owners_by_element_id
+                    .values()
+                    .map(|owner| owner.iteration_binding_id.clone()),
+            )
+            .collect::<HashSet<_>>()
+    } else if let Some(program) = scalar_program {
+        program
+            .statements
+            .iter()
+            .flat_map(|row| {
+                std::iter::once(row.binding_id.clone())
+                    .chain(row.iteration_owner_binding_id.clone())
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    }
+}
+
 /// Validate scope against the actual materialized input, not a textual
 /// prefix of generated ids. Compiler-only sparse transport is never silently
 /// treated as ordinary evaluation when its identity proof is missing.
@@ -59,30 +90,7 @@ pub(super) fn validate_scope(
             return Err("incomplete calculation-only descendant scope".into());
         }
     }
-    let known = if let Some(versions) = binding_versions {
-        versions
-            .binding_ids
-            .iter()
-            .cloned()
-            .chain(
-                versions
-                    .for_group_owners_by_element_id
-                    .values()
-                    .map(|owner| owner.iteration_binding_id.clone()),
-            )
-            .collect::<HashSet<_>>()
-    } else if let Some(program) = scalar_program {
-        program
-            .statements
-            .iter()
-            .flat_map(|row| {
-                std::iter::once(row.binding_id.clone())
-                    .chain(row.iteration_owner_binding_id.clone())
-            })
-            .collect()
-    } else {
-        HashSet::new()
-    };
+    let known = executable_binding_ids(binding_versions, scalar_program);
     let classified = scope
         .binding_owners
         .keys()
@@ -1519,6 +1527,7 @@ impl ModuleDemandExecution {
         state: &EvaluationState,
     ) -> bool {
         let _probe = self.actual_reads.suspend();
+        let _unproved_generated_consumer = state.generated_read_availability.suspend();
         let facts = self.frame_branch_selections(owner, usize::MAX, global);
         let mut changed = false;
         for selector in self.pending_seed_indices(owner) {
@@ -1718,6 +1727,7 @@ impl ModuleDemandExecution {
         state: &EvaluationState,
     ) -> bool {
         let _probe = self.actual_reads.suspend();
+        let _unproved_generated_consumer = state.generated_read_availability.suspend();
         let (owner, ordinal, source_endpoint) = site;
         let owns_source = |source: &str| {
             source_endpoint.map_or_else(
@@ -1822,6 +1832,7 @@ impl ModuleDemandExecution {
         state: &EvaluationState,
     ) -> bool {
         let _probe = self.actual_reads.suspend();
+        let _unproved_generated_consumer = state.generated_read_availability.suspend();
         let endpoint = format!("element:{template}");
         let mut defer = false;
         for request in &self.nested_frames {
