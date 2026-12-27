@@ -7264,11 +7264,14 @@ export const activate = (
           const result = await saveStandaloneSnapshot({
             sourcePath: document.uri.fsPath, sourceText: plan.sourceText, isCurrent,
             revalidateDependencies: async () => {
-              const host = activeVscodeMultiDocumentHost();
-              const valid=expectedGraph ? Boolean(await host?.isCanvasGraphCommitAuthorityCurrent(document,expectedGraph))
-                : !await host?.isCanvasEvaluationOnlyFor?.(document);
               dependencyChecks++;
-              return valid && (dependencyChecks===1 || await validateWebview());
+              if(dependencyChecks>1&&!await validateWebview())return false;
+              // Check the actual saved files *after* the asynchronous webview
+              // receipt: a saved dependency may change during that round-trip
+              // without a graph-publication or document-version change.
+              const host = activeVscodeMultiDocumentHost();
+              return expectedGraph ? Boolean(await host?.isCanvasGraphCommitAuthorityCurrent(document,expectedGraph))
+                : !await host?.isCanvasEvaluationOnlyFor?.(document);
             },
             openPaths: () => vscode.workspace.textDocuments.filter(doc=>doc.uri.scheme==="file"&&!doc.isClosed).map(doc=>doc.uri.fsPath),
             chooseDestination: async suggestedPath => vscode.window.showSaveDialog({

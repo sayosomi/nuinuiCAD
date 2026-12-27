@@ -71,7 +71,7 @@ import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/
 import { worldToScreen } from "../../src/components/canvasViewport";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import * as vscode from "vscode";
 import { spyOnDslTypoSuggestionQuery } from "../../packages/nui-language/test-support/spyOnDslTypoSuggestionQuery";
@@ -2565,6 +2565,11 @@ describe("VS Code production document lifecycle", () => {
         if (holdBatchCollect && message.type === "canvasReferenceCopyCollectBatch") {
           heldBatchCollect = message;
           return Promise.resolve(true);
+        }
+        if(snapshotSaveScenario==="dependency-proof-race"&&message.type==="canvasSnapshotSaveValidate"){
+          // Change the saved dependency while the asynchronous Webview proof
+          // is outstanding; do not deliver a watcher event or new graph.
+          writeFileSync(libraryPath,library+"\n// changed during final receipt\n");
         }
         if (holdSnapshot && message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot") {
           heldSnapshots.push(message);
@@ -5190,6 +5195,10 @@ describe("VS Code production document lifecycle", () => {
             else expect(existsSync(target)).toBe(false);
             if(snapshotSaveScenario==="provisional")expect(mocks.showInformationMessage).toHaveBeenCalledWith("nuinuiCAD: Confirm the overlapping selection candidate first.");
             if(snapshotSaveScenario==="stale-proof")expect(toHost.some(m=>m.type==="canvasSnapshotSaveValidated"&&m.current===false)).toBe(true);
+            if(snapshotSaveScenario==="dependency-proof-race"){
+              expect(toHost.some(m=>m.type==="canvasSnapshotSaveValidated"&&m.current===true)).toBe(true);
+              expect(await readFile(libraryPath,"utf8")).toContain("changed during final receipt");
+            }
           }
           expect(mocks.applyEdit.mock.calls.length+editor.edit.mock.calls.length).toBe(beforeEdits);
           expect(otherEditor.edit).not.toHaveBeenCalled();

@@ -1,5 +1,5 @@
 // Shared registration data for the real Canvas/registered Host witness suite.
-const snapshotSaveScenarios = ["hidden","missing","same-name","cancel","race","stale-source","stale-selection","stale-proof","stale-dependency","graph","disposed","source-open-failed","provisional"] as const;
+const snapshotSaveScenarios = ["hidden","missing","same-name","cancel","race","stale-source","stale-selection","stale-proof","stale-dependency","dependency-proof-race","graph","disposed","source-open-failed","provisional"] as const;
 type RegisteredCanvasCase = {
   name: string;
   imported: boolean;
@@ -128,7 +128,7 @@ export const registeredCanvasCases: RegisteredCanvasCase[] = [
   ...snapshotSaveScenarios.map(snapshotSaveScenario => ({
     name: `#3221 standalone save (${snapshotSaveScenario})`,
     snapshotSaveScenario,
-    snapshotProbe: true, multiCopyProbe: true, imported: snapshotSaveScenario==="stale-dependency"||snapshotSaveScenario==="graph", generated: true,
+    snapshotProbe: true, multiCopyProbe: true, imported: snapshotSaveScenario==="stale-dependency"||snapshotSaveScenario==="dependency-proof-race"||snapshotSaveScenario==="graph", generated: true,
     identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"],
   })),
   { name: "#2161 multiple imported Canvas selections", multiCopyProbe: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
