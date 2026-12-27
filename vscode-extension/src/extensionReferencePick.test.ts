@@ -282,11 +282,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         // #1897: invalid declarations must be refused without opening a Pick.
         // Geometry defaults are invalid in the saved provider. Never turn
         // the occupied caller token into an authorized completed point slot.
-        await vi.waitFor(() => {
-          const request = replies().findLast(item => item.type === "referencePickStartRequest");
-          expect(request).toBeUndefined();
-          expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0);
-        });
+        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
         expect(replies().some(item => item.type === "referencePickStartRequest")).toBe(false);
         expect(patches).toEqual([]);
         expect(doc.getText()).toBe(raw);

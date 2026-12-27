@@ -1,3 +1,5 @@
+import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
+import { isRuntimePublicationData } from "../../src/geometry/runtimePublicationEquality";
 import {calculationOnlyInspectionEndpoint,calculationOnlyLoopEndpoints} from "../../src/geometry/calculationOnlyQuery";
 import { queryDslGeneratedLegacyRangeTarget } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, parseGeneratedLegacyRangeSelector, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
@@ -64,6 +66,8 @@ export type NuiRuntimeEvaluationRequest = {
     external?: {artifact: MultiDocumentSourceArtifact; isCurrent: () => boolean} };
   selectedModuleInstanceIds?: readonly string[];
   allowRustFallback?: boolean;
+  /** Explicit graph publication reads require a fresh correlated native response. */
+  requireNativeWireReceipt?: boolean;
   isCancelled?: () => boolean;
 };
 
@@ -85,6 +89,7 @@ type CapturedDocument = {
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   selectedModuleInstanceIds?: readonly string[];
   allowRustFallback: boolean;
+  requireNativeWireReceipt: boolean;
 };
 
 type CachedDocument = {
@@ -116,7 +121,7 @@ export const sameSelectedModuleInstances = (left?: readonly string[], right?: re
 
 const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): boolean =>
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
-  left.allowRustFallback === right.allowRustFallback &&
+  left.allowRustFallback === right.allowRustFallback && left.requireNativeWireReceipt === right.requireNativeWireReceipt &&
   left.graphIndexedInspection === right.graphIndexedInspection &&
   sameSelectedModuleInstances(left.calculationOnlyQueryEndpointIds, right.calculationOnlyQueryEndpointIds) &&
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
@@ -334,7 +339,8 @@ export class NuiRuntimeEvaluationService {
       },
       compiled,
       session: request.session,
-      allowRustFallback: !graph && !generatedLegacyRangeSelector && request.allowRustFallback !== false,
+      allowRustFallback: !graph && !generatedLegacyRangeSelector && request.allowRustFallback !== false && !request.requireNativeWireReceipt,
+      requireNativeWireReceipt: request.requireNativeWireReceipt === true,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
       calculationOnlyQueryEndpointIds,
       ...(graphLineInspection ? { graphLineInspection } : {}),
@@ -404,7 +410,7 @@ export class NuiRuntimeEvaluationService {
         !evaluation.conditionInactiveElementIds?.has(id)));
 
     if (!prepared.rustEligible) {
-      if (calculationOnlyQueryEndpointIds.length || generated || captured.graphLineInspection || captured.graphIndexedInspection) return undefined;
+      if (captured.requireNativeWireReceipt || calculationOnlyQueryEndpointIds.length || generated || captured.graphLineInspection || captured.graphIndexedInspection) return undefined;
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
       if (selector && !transformation && selector.mode !== mode) return undefined;
       const evaluation = evaluateElementsReference(elements, options);
@@ -432,8 +438,20 @@ export class NuiRuntimeEvaluationService {
     if (loop && (wire?.mode !== "localRange" || !sameLocalLoopInspectionSelector(loop, wire.selector))) return undefined;
     if (batch && (wire?.mode !== "moduleLoopBatch" || !sameModuleLoopInspectionBatchSelector(batch, wire.selector))) return undefined;
     if (generated && (wire?.mode !== "generatedLegacyRange" || !sameGeneratedLegacyRangeSelector(generated, wire.selector))) return undefined;
-    const transport: RustEvaluationTransport = async (input) =>
-      this.dependencies.rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
+    const transport: RustEvaluationTransport = async (input) => {
+      const process = this.dependencies.rustProcessOwner.get();
+      if (!captured.requireNativeWireReceipt) return process.request(input) as Promise<EvaluationPayload>;
+      // This is the existing native request/response custody check, not
+      // another geometry calculation or a measurement protocol. The exact
+      // compiler input and native response must belong to this invocation.
+      if (!(process instanceof RustEvaluationProcess)) throw new Error("Native graph publication unavailable");
+      const invocation = {};
+      const wire = await process.requestWithWireReceipt(input, invocation);
+      if (!isRuntimePublicationData(wire.payload, false) ||
+          RustEvaluationProcess.prototype.verifyWireReceipt.call(process, wire, input, invocation).status !== "correlated-native-response")
+        throw new Error("Native graph publication changed");
+      return structuredClone(wire.payload) as EvaluationPayload;
+    };
 
     try {
       const evaluation = selected
