@@ -1,3 +1,4 @@
+import { hasGeometryBuiltinCall } from "../scalars/builtinGeometryArgumentResolution";
 import { optionalMatchProjectionBinderId } from "../scalars/optionalMatchBinder";
 import { projectGeometryCollectionAliases, attachGeometryCollectionLeafAuthority, collectGeometryRecordFieldViews } from "./geometryCollectionAliasProjection";
 import { numericStaticTargetForGeometryValueStatement } from "./dslPureGeometryConstruction";
@@ -4638,7 +4639,17 @@ const compileDslDocumentCore = (
     entry => entry.value?.kind === "map" && (entry.value.rangeSource !== undefined ||
       isLoopLocalGeometryValue({sourceStatementIndex:entry.statementIndex},parsed.statements))
   );
-  const moduleSemanticCompilation = hasDeferredGeometryMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  // Retain diagnostics of invalid geometry operands as well as successful
+  // condition sites; otherwise a failed semantic admission falls back to an
+  // unrelated scalar-name error in the legacy condition compiler.
+  const rootGeometryConditionStatements = new Set(options.stagedRootScalarReferenceRoles && sourceSemanticCompilation
+    ? parsed.statements.flatMap((statement, statementIndex) =>
+        statement.kind === "element" && statement.type === "conditionalGroup" &&
+        geometryArrayModuleOwnerIndexOf(parsed.statements, statementIndex) === null &&
+        statement.attrs.some(attr => attr.key === "condition" && hasGeometryBuiltinCall(attr.value, true)) ? [statementIndex] : [])
+    : []);
+  const hasRootGeometryCondition = rootGeometryConditionStatements.size > 0;
+  const moduleSemanticCompilation = hasRootGeometryCondition || hasDeferredGeometryMap || hasDependentStylePaintStatements || sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlineGeometryOperands || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -4910,7 +4921,7 @@ const compileDslDocumentCore = (
        [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
         sites.some(site => site.expression.references.some(reference => reference.authoredMember))));
     if (
-      usableExportBindingSeeds.length > 0 || hasRootAuthoredScalarOccurrences ||
+      usableExportBindingSeeds.length > 0 || hasRootAuthoredScalarOccurrences || hasRootGeometryCondition ||
       hasRootGeometryRuntimeOccurrences ||
       hasRootElementModuleGeometryPropertyOccurrences ||
       hasRootCollectionLengthOccurrences ||
@@ -6431,6 +6442,13 @@ const compileDslDocumentCore = (
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
         spans,
         includeStatement,
+        canonicalConditionsByElementId: new Map(moduleScalarCompilation?.materializedConditionalGroupConditions.map(
+          ({ elementId, expression }) => [elementId, expression] as const
+        )),
+        // Invalid canonical sites already own their located semantic
+        // diagnostic. Never run the older scalar-only diagnostic pass on them.
+        canonicalFailedStatements: moduleSemanticCompilation?.diagnostics.some(d => d.severity === "error" && !d.isolatedExtractPart)
+          ? rootGeometryConditionStatements : undefined,
         authoredGeometryForStatement,
         additionalGeometryPropertyResolver: ({ statementIndex, node }) =>
           moduleGeometryPropertyResolver?.({ statementIndex, node }) ??

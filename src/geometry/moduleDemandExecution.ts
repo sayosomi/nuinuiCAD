@@ -542,7 +542,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     // Ordinary children seed only the actual frame and selected statement branches.
     // The canonical projection follows value edges and skips sparse completion waits.
     ordinaryFrame:(owner:ElementId,templates:ReadonlySet<ElementId>,branches:ReadonlyMap<string,string>,
-      evaluate:(expression:TypedScalarExpression)=>import("@nuinuicad/nui-language").ScalarEvaluation,
+      evaluate:(expression:TypedScalarExpression, sourceOrder?:number)=>import("@nuinuicad/nui-language").ScalarEvaluation,
       recordBranch?:(controller:string,branch:string|undefined)=>void)=>{
       const selectedLoop = generatedQueryFrames.get(owner);
       if (!selectedLoop && (sparseElements.has(owner) || ![...templates].some(id => sparse.has(id)))) return;
@@ -560,7 +560,10 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         if(guards.every(guard=>{
           if(!selected.has(guard.id)){
             const expression=options.conditionalGroupConditionsByElementId?.get(guard.id);
-            const value=expression&&evaluate(expression);
+            const sourceOrder=options.scalarExecutionPositionByElementId?.get(guard.id) ??
+              options.statementInfoByElementId?.get(guard.id)?.statementIndex ??
+              options.sourceExecutionPositionByElementId?.get(guard.id);
+            const value=expression&&evaluate(expression,sourceOrder);
             selected.set(guard.id,value?.status==="ok"&&value.value.kind==="boolean"?(value.value.value?"then":"else"):undefined);
           }
           return selected.get(guard.id)===guard.branch;

@@ -40,16 +40,10 @@ const activeBranchForConditionEvaluation = (evaluation: ScalarEvaluation): "then
 /** Evaluates a typed condition exactly once and returns both branch state and exact reached-node trace. */
 export const resolveConditionalGroupCondition = (
   expression: TypedScalarExpression,
-  resolveBinding: ControlBooleanResolveFn,
-  resolveGeometryProperty?: ControlBooleanGeometryResolveFn,
-  collectionLookup?: Pick<ScalarEvaluationEnvironment, "lookupCollectionLength" | "lookupCollectionLengthEvaluation">,
+  environment: ScalarEvaluationEnvironment,
   serviceGeometryDemand?: GeometryMaterializationService
 ): ResolvedConditionalGroupCondition => {
-  const { evaluation, trace } = evaluateConditionExpressionWithTrace(expression, {
-    ...collectionLookup,
-    lookupBinding: resolveBinding,
-    ...(resolveGeometryProperty ? { lookupGeometryProperty: resolveGeometryProperty } : {})
-  }, serviceGeometryDemand);
+  const { evaluation, trace } = evaluateConditionExpressionWithTrace(expression, environment, serviceGeometryDemand);
   return { activeBranch: activeBranchForConditionEvaluation(evaluation), trace };
 };
 

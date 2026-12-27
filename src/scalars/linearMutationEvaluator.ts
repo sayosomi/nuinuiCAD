@@ -89,7 +89,7 @@ export type ForGroupExecutionStatement = {
 export type ForGroupExecutionExecutionPlan = {
   ownerStatementId: string;
   onDemandedBinding?: (binding: BindingId, failed: boolean) => void;
-  ordinaryFrameDemand?:(evaluate:(expression:TypedScalarExpression)=>ScalarEvaluation)=>ReadonlySet<string>|undefined;
+  ordinaryFrameDemand?:(evaluate:(expression:TypedScalarExpression, sourceOrder?:number)=>ScalarEvaluation)=>ReadonlySet<string>|undefined;
   frameDemands?:ReadonlyMap<number,ReadonlySet<string>>;
   activeBindingPrerequisites?: (
     endpointId: string, evaluateController: (expression: TypedScalarExpression, locals: ReadonlyMap<BindingId, ScalarEvaluation>) => ScalarEvaluation
@@ -725,14 +725,14 @@ export const createIncrementalLinearMutationEvaluator = (
       }
     };
     const evaluateInFrame = (frame: ForGroupExecutionFrame<ScalarEvaluation>, sourceOrder: number) =>
-      (expression: TypedScalarExpression) => {
+      (expression: TypedScalarExpression, consumerSourceOrder?: number) => {
         const locals = new Map<BindingId, ScalarEvaluation>();
         for (const [id, value] of frame.visibleBindings()) {
           locals.set(id as BindingId, typeof value === "number"
             ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
             : value);
         }
-        return evaluateFrameExpression(expression, sourceOrder, locals);
+        return evaluateFrameExpression(expression, consumerSourceOrder ?? sourceOrder, locals);
       };
     const recordActualFrameReceipt = (frame: ForGroupExecutionFrame<ScalarEvaluation>, sourceOrder: number, sourceEndpoint: string) =>
       plan.frameReceipt?.(activeIterationIndex, evaluateInFrame(frame, sourceOrder), sourceEndpoint) ?? false;

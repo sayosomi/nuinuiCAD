@@ -1392,17 +1392,21 @@ export const evaluateElements = (
         lookupCollectionLengthEvaluation: (collectionValueId: string,localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>) => collectionLengthEvaluationForFrame(collectionValueId, sourceOrder, lookupBinding,localBindings)
       } : {})
   });
+  const scalarEnvironmentForEvaluation = (
+    sourceOrder: number,
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])
+  ): import("../scalars/expressionEvaluator").ScalarEvaluationEnvironment => ({
+    lookupBinding,
+    lookupGeometryProperty: reference => resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding),
+    lookupGeometryTarget: target => resolveGeometryTargetForEvaluation(target, sourceOrder, lookupBinding),
+    ...collectionLookupsForEvaluation(sourceOrder, lookupBinding)
+  });
   const evaluateOccurrenceIndexForEvaluation = (
     expression: TypedScalarExpression,
     sourceOrder: number,
     lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])
   ): ScalarEvaluation =>
-    evaluateTypedExpression(expression, {
-      lookupBinding,
-      lookupGeometryProperty: (reference) => resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding),
-      lookupGeometryTarget: (target) => resolveGeometryTargetForEvaluation(target, sourceOrder, lookupBinding),
-      ...collectionLookupsForEvaluation(sourceOrder, lookupBinding)
-    });
+    evaluateTypedExpression(expression, scalarEnvironmentForEvaluation(sourceOrder, lookupBinding));
   const resolveGeometryPropertyForEvaluation = (
     reference: Parameters<typeof resolveDocumentGeometryProperty>[1],
     sourceOrder: number,
@@ -3187,9 +3191,7 @@ export const evaluateElements = (
       const resolvedTypedCondition = typedCondition
         ? resolveConditionalGroupCondition(
             typedCondition,
-            lookupBinding,
-            resolveScalarGeometryProperty,
-            collectionLookupsForEvaluation(sourceOrder),
+            scalarEnvironmentForEvaluation(sourceOrder, lookupBinding),
             geometryRuntime.serviceGeometryDemand
           )
         : undefined;
@@ -4636,7 +4638,7 @@ export const evaluateElements = (
           installIterationBindings(iterationIndex);
           evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
             const frame=moduleDemand?.ordinaryFrame(sourceForGroup.id,ownedTemplateIds,conditionalBranchSelections,
-              expression=>evaluateOccurrenceIndexForEvaluation(expression,sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables)));
+              (expression,consumerSourceOrder)=>evaluateOccurrenceIndexForEvaluation(expression,consumerSourceOrder??sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables)));
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||

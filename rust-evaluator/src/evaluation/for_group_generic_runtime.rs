@@ -391,6 +391,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         &child_ancestor_iteration_value_overrides,
                     )
                     .with_local_declarations(&child_ancestor_iteration_binding_ids)
+                    .with_geometry_element_ids(Some(&child_ancestor_element_id_map))
                 });
             let active_resolver = iteration_resolver
                 .as_ref()
@@ -418,6 +419,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                             &child_ancestor_iteration_binding_ids,
                             &child_ancestor_iteration_value_overrides,
                         )
+                        .with_geometry_element_ids(Some(&child_ancestor_element_id_map))
                     });
                     let resolver = mutation_frame
                         .as_ref()
@@ -431,6 +433,13 @@ impl<'a> GenericForGroupRuntime<'a> {
                         state,
                         resolver,
                         self.condition_by_element_id,
+                        |id| {
+                            mutation_resolver
+                                .as_ref()
+                                .and_then(|resolver| resolver.source_order_for_element(id))
+                                .or_else(|| self.source_statement_indices.get(id).copied())
+                        },
+                        Some(&child_ancestor_element_id_map),
                     )
                 } else {
                     None
@@ -720,6 +729,10 @@ impl<'a> GenericForGroupRuntime<'a> {
             self.effective_enabled_order.push(generated_id.clone());
         }
         let local_variables = iteration_local_variables(ancestor_iteration_variables);
+        let condition_source_order = mutation_resolver
+            .as_ref()
+            .and_then(|resolver| resolver.source_order_for_element(&template_id))
+            .or_else(|| self.source_statement_indices.get(&template_id).copied());
         let mutation_iteration_resolver = mutation_resolver.as_ref().map(|resolver| {
             IterationScalarBindingResolver::new(
                 resolver,
@@ -727,6 +740,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 ancestor_iteration_binding_ids,
                 ancestor_iteration_value_overrides,
             )
+            .with_geometry_element_ids(Some(ancestor_element_id_map))
         });
         let active_resolver = mutation_iteration_resolver
             .as_ref()
@@ -982,6 +996,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                                 lookup_id: &template_id,
                                 by_element_id: self.condition_by_element_id,
                                 scalar_binding_resolver: active_resolver,
+                                source_order: condition_source_order,
+                                geometry_element_ids: Some(ancestor_element_id_map),
                             },
                             TextTemplateContext {
                                 lookup_id: &template_id,
@@ -1004,6 +1020,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                     lookup_id: &template_id,
                     by_element_id: self.condition_by_element_id,
                     scalar_binding_resolver: active_resolver,
+                    source_order: condition_source_order,
+                    geometry_element_ids: Some(ancestor_element_id_map),
                 },
                 TextTemplateContext {
                     lookup_id: &template_id,

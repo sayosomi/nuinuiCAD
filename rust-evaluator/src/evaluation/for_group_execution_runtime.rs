@@ -1052,6 +1052,8 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 lookup_id: &template_id,
                 by_element_id: self.condition_by_element_id,
                 scalar_binding_resolver: Some(&loop_binding_resolver),
+                source_order: resolver.source_order_for_element(&template_id),
+                geometry_element_ids: None,
             },
             TextTemplateContext {
                 lookup_id: &template_id,

@@ -1435,6 +1435,8 @@ impl ScalarMutationResolver<'_> {
                         state,
                         Some(&resolver),
                         conditions,
+                        |id| self.source_order_for_element(id),
+                        None,
                     );
                 }
             }
