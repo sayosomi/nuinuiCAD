@@ -3422,7 +3422,7 @@ export const evaluateElements = (
       // external prerequisites join the same document demand before entering
       // the existing generated-body scheduler.
       const carryRuntimeOwner=element.id;
-      if(moduleDemand&&moduleDemand.isSparseTemplate(sourceForGroup.id)&&ancestorOccurrencePath.length){
+      if(moduleDemand&&(moduleDemand.isSparseTemplate(sourceForGroup.id)||moduleDemand.hasOrdinaryCarryPhases(sourceForGroup.id))&&ancestorOccurrencePath.length){
         const parent=ancestorOccurrencePath.at(-1)!;
         const parentOwner=ancestorElementIdMap.get(parent.templateForGroupId)??parent.templateForGroupId;
         if(moduleDemand.registerCarryFrames(carryRuntimeOwner,iterationValues.length,sourceForGroup.id,{owner:parentOwner,ordinal:parent.iterationIndex})){
@@ -3430,7 +3430,7 @@ export const evaluateElements = (
         }
       }
       if(moduleDemand){
-        let registered=moduleDemand.isSparseTemplate(sourceForGroup.id)&&!ancestorOccurrencePath.length&&moduleDemand.registerCarryFrames(carryRuntimeOwner,iterationValues.length,sourceForGroup.id);
+        let registered=(moduleDemand.isSparseTemplate(sourceForGroup.id)||moduleDemand.hasOrdinaryCarryPhases(sourceForGroup.id))&&!ancestorOccurrencePath.length&&moduleDemand.registerCarryFrames(carryRuntimeOwner,iterationValues.length,sourceForGroup.id);
         if(registered)refreshModuleDemand();
         let changed=true;
         while(changed){
@@ -3483,7 +3483,7 @@ export const evaluateElements = (
       }
       if(moduleDemand&&!ancestorOccurrencePath.length){
         const prereq=moduleDemand.carrySeedPrerequisites(carryRuntimeOwner);
-        const earlier=pendingElements.filter(candidate=>prereq.has(candidate.id));
+        const earlier=pendingElements.filter(candidate=>prereq.has(candidate.id)&&moduleDemand.allowsElement(candidate.id));
         if(earlier.length){
           const ids=new Set(earlier.map(candidate=>candidate.id));
           const remainder=pendingElements.filter(candidate=>!ids.has(candidate.id));
@@ -4513,7 +4513,7 @@ export const evaluateElements = (
           localLoopInspectionResult = localLoopCapture.finish(completion);
         }
         if (outcome === "stopped") {
-          if(moduleDemand?.isSparseTemplate(sourceForGroup.id)){
+          if(moduleDemand&&(moduleDemand.isSparseTemplate(sourceForGroup.id)||moduleDemand.hasOrdinaryCarryPhases(sourceForGroup.id))){
             nestedCarryReplayRequested=true;deferredCarryOwners.add(element.id);
             if(!ancestorOccurrencePath.length){pendingElements.unshift(element);nestedCarryReplayRequested=false;}
           }
@@ -4542,6 +4542,7 @@ export const evaluateElements = (
         retainGeneratedReceipt(pendingGenerated?.ordinal ?? -1, iterationErrors);
         return result;
       } : withGeometryBinder;
+      if(!ancestorOccurrencePath.length)nestedCarryReplayRequested=false;
       for (const [iterationIndex, variableValue] of iterationValues.entries()) {
         resetLazyGeometryFrame(mutationOwner?.ownerStatementId ?? sourceForGroup.id, true);
         const { generatedElements, rows, templateElementIdByGeneratedId, iterationVariable, occurrencePath } = expandForGroupIteration({
@@ -4609,13 +4610,19 @@ export const evaluateElements = (
                 occurrencePath
               );
               attributeGeneratedControlErrors(errorStart, generatedElement, templateElementId);
+              if(nestedCarryReplayRequested)break;
               evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
             }
+            if(nestedCarryReplayRequested)return;
             commitGeometryCollectionCarries(iterationIndex, scalarBindingLookupFor(childAncestorIterationVariables));
             commitGeometryCarries();
             if (localLoopCapture && geometryWitness) checkedGeometryMember = isCurrentGeometryWitness(iterationIndex);
           }, geometryMemberIsExplicitNone(iterationIndex));
         });
+        if(nestedCarryReplayRequested){
+          if(provenConst&&localConst)localRangeFrameObservers?.delete(childAncestorIterationVariables);
+          break;
+        }
         if (localLoopCapture) {
           if (geometryWitness && !checkedGeometryMember) localLoopCapture.finish("aborted");
           const witness = { route: "generic", terminal: "retired" } as const;
@@ -4641,7 +4648,11 @@ export const evaluateElements = (
         conditionFrame = undefined;
         conditionReceipt = undefined;
       }
-      if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) localLoopInspectionResult = localLoopCapture.finish("complete");
+      if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) localLoopInspectionResult = localLoopCapture.finish(nestedCarryReplayRequested?"aborted":"complete");
+      if(nestedCarryReplayRequested){
+        deferredCarryOwners.add(element.id);
+        if(!ancestorOccurrencePath.length){pendingElements.unshift(element);nestedCarryReplayRequested=false;}
+      }
       return;
     }
 
