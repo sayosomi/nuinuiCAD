@@ -3738,6 +3738,11 @@ export const compileModuleScalarRuntime = ({
     const index = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.sourceLexicalNamespace.scopeIndex ?? sourceScopeIndex;
     const ids = new Set<string>([context.bodyScopeId]);
     for (const body of context.definition.bodyStatements) {
+      // A next statement owns an authored source identity, not a separate
+      // ordinary execution scope. Its operation is already represented by
+      // the immutable carry phase. Let the actual bindings/drawables (or
+      // the carry-only execution owner) establish the scope's runtime clock.
+      if (body.statementKind === "next") continue;
       ids.add(index?.scopeOfStatement.get(body.statementIndex) ?? context.bodyScopeId);
     }
     for (const id of bindingSourceScopeIdsByContext.get(context.key) ?? []) {
