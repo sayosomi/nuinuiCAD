@@ -115,7 +115,19 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     facts.set(selector.id,value);frames.set(ordinal,facts);frameIndexSelections.set(owner,frames);frameRevision++;changedFrameOwners.add(owner);return true;
   };
 
-  const phasesByAccess=new Map((graph.moduleCarryPhases??[]).filter(phase=>sparse.has(phase.instanceId)).map(phase=>[phase.accessEndpointId,phase]));
+  const phasesByAccess=new Map((graph.moduleCarryPhases??[]).filter(phase=>phase.instanceId===null||sparse.has(phase.instanceId)).map(phase=>[phase.accessEndpointId,phase]));
+  // An ordinary loop that only consumes its existing document bindings does
+  // not need sparse-frame replay. Register ordinary phase roots only where
+  // the canonical phase has a direct calculation-only owner prerequisite.
+  // Once registered all ordinary slots still execute, not demand-selected.
+  const ordinaryDemandOwners=new Set<ElementId>();
+  for(const phase of phasesByAccess.values())if(phase.instanceId===null){
+    const reads=[...graph.directByEndpointId.get(phase.initializerEndpointId)??[],...graph.directByEndpointId.get(phase.nextEndpointId)??[]];
+    if(reads.some(({to})=>to.kind==="binding"?sparseBindings.has(to.id):
+      to.kind==="element"?sparseElements.has(to.id):
+      to.kind==="geometry-stage"||to.kind==="transformation-recipe"||to.kind==="style-property"?sparseElements.has(to.ownerId):
+      to.kind==="geometry-value"?valuePaths.has(typedDependencyEndpointId(to)):false))ordinaryDemandOwners.add(phase.ownerElementId);
+  }
   const carryBindingsByOwner=new Map<ElementId,string[]>();
   for(const phase of phasesByAccess.values()){
     const list=carryBindingsByOwner.get(phase.ownerElementId)??[];list.push(phase.accessEndpointId);carryBindingsByOwner.set(phase.ownerElementId,list);
@@ -290,7 +302,8 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
     for(const [owner,scope] of carryScopes){
       const bindings=carryBindingsByOwner.get(scope.template)??[];
       const final=scope.parent?nestedFinalAccesses.get(nestedKey(scope.parent,scope.template))??new Set<string>():finalCarryAccesses;
-      let needed=new Set(bindings.filter(id=>final.has(id)));
+      const ordinary=bindings.filter(id=>phasesByAccess.get(id)?.instanceId===null);
+      let needed=new Set([...bindings.filter(id=>final.has(id)),...ordinary]);
       const incoming=incomingCarryAccesses.get(owner);
       const count=scope.count;
       if(!needed.size&&!incoming?.size)continue;
@@ -350,7 +363,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
         pendingFrameControllers.set(owner,byOrdinal);
         const indexFrames=pendingFrameIndices.get(owner)??new Map<number,ModuleDemandIndex[]>();indexFrames.set(ordinal,[...new Map([...(indexFrames.get(ordinal)??[]),...frame.pendingIndices.values()].map(selector=>[selector.id,selector])).values()]);pendingFrameIndices.set(owner,indexFrames);
         for(const controller of controllers)frameControllerIds.add(controller.controllerId);
-        needed=new Set([...bindings.filter(id=>frame.endpointIds.has(id)),...bodyReads]);
+        needed=new Set([...bindings.filter(id=>frame.endpointIds.has(id)),...bodyReads,...ordinary]);
       }
       carrySeedBindings.set(owner,new Set([...needed].map(id=>phasesByAccess.get(id)!.bindingId)));
       const seeds=[...needed].map(id=>phasesByAccess.get(id)?.initializerEndpointId).filter((id):id is string=>id!==undefined);
@@ -447,6 +460,7 @@ export const createModuleDemandExecution=(options:EvaluateElementsOptions,elemen
       return applicable?frames:undefined;
     },
     expandedFrameDemandOwners:()=>expandedFrameDemandOwners,
+    hasOrdinaryCarryPhases:(owner:ElementId)=>ordinaryDemandOwners.has(owner),
     pendingFrameControllers:(owner:ElementId)=>pendingFrameControllers.get(owner),pendingFrameIndices:(owner:ElementId)=>pendingFrameIndices.get(owner),recordFrameSelection,recordFrameIndex,registerCarryFrames,
     requiresActualCarryFrame:(owner:ElementId)=>carryBindingsByOwner.has(carryScopes.get(owner)?.template??owner),
     allowsCarrySeed:(owner:ElementId,id:string)=>!sparseBindings.has(id)||carrySeedBindings.get(owner)?.has(id)===true,

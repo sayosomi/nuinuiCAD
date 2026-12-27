@@ -9,7 +9,7 @@ import type { TypedDeclarationAnalysis } from "./typedDeclarationAnalysis";
 import type {
   ScalarExpressionResolvedGeometryProperty,
   ScalarExpressionResolvedGeometryTarget,
-  TypedScalarExpression
+  TypedScalarExpression,TypedScalarCallExpressionNode,TypedBuiltinArgument
 } from "./typedExpressionAst";
 import type { ScalarExpressionType, ScalarType, ScalarValue } from "./types";
 import type { RecordFieldIdentity } from "../dsl/recordSemanticAnalysis";
@@ -180,8 +180,14 @@ export const buildRootScalarExecutionOrder = (
 export const remapTypedExpressionSourceOrders = (
   expression: TypedScalarExpression,
   sourceOrderFor: (sourceOrder: number) => number,
-  options?: { generatedOccurrencePropertiesOnly?: boolean }
+  options?: { generatedOccurrencePropertiesOnly?: boolean;
+    /** A proven already-runtime operand must not undergo source-order remapping. */
+    projectExpression?: (expression:TypedScalarExpression)=>TypedScalarExpression|undefined;
+    projectGeometryArgument?: (call:TypedScalarCallExpressionNode,ordinal:number)=>TypedBuiltinArgument|undefined;
+  }
 ): TypedScalarExpression => {
+  const projected=options?.projectExpression?.(expression);
+  if(projected)return projected;
   const remapGeometryTarget = (target: ScalarExpressionResolvedGeometryTarget | null): ScalarExpressionResolvedGeometryTarget | null => {
     if (!target) return target;
     if (options?.generatedOccurrencePropertiesOnly) return target;
@@ -298,9 +304,9 @@ export const remapTypedExpressionSourceOrders = (
     };
     case "call": return {
       ...expression,
-      args: expression.args.map((argument) => argument.kind === "scalar"
+      args: expression.args.map((argument,ordinal) => argument.kind === "scalar"
         ? { ...argument, expression: remapTypedExpressionSourceOrders(argument.expression, sourceOrderFor, options) }
-        : { ...argument, target: remapGeometryTarget(argument.target) })
+        : options?.projectGeometryArgument?.(expression,ordinal)??{ ...argument, target: remapGeometryTarget(argument.target) })
     };
     default: return expression;
   }

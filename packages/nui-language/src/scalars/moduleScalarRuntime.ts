@@ -76,6 +76,7 @@ import {
 import type { ScalarExpressionType, ScalarType } from "./types";
 import type { ScalarValue } from "./types";
 import { scalarValueMatchesType } from "./types";
+import { projectPublicScalarOperands } from "./publicScalarOperandProjection";
 import type {
   ScalarExpressionResolvedGeometryProperty,
   ScalarExpressionResolvedGeometryTarget,
@@ -208,6 +209,8 @@ export type ModuleScalarRuntimeCompilation = {
   diagnostics: readonly DslDiagnostic[];
   bindingAnalysis: BindingAnalysis;
   scalarProgram: ScalarProgram;
+  /** Public reads in root carry phases, already lowered onto runtime execution positions. */
+  rootCarryScalarInitializers: ReadonlyMap<BindingId,TypedScalarExpression>;
   controlByScopeId: ReadonlyMap<string, BindingControlMetadata>;
   scalarExecutionPositionByRuntimeElementId: ReadonlyMap<ElementId, number>;
   scalarExecutionPositionByStatementIndex: ReadonlyMap<number, number>;
@@ -2642,6 +2645,7 @@ export const compileModuleScalarRuntime = ({
   documentBindingAnalysis,
   unavailableIterationRecordFields = [],
   documentScalarProgram,
+  rootCarryScalarInitializers,
   documentScalarSourceName,
   documentRecordDefaultAnalysis,
   numericConstructionInputs,
@@ -2667,6 +2671,7 @@ export const compileModuleScalarRuntime = ({
   documentBindingAnalysis?: BindingAnalysis;
   unavailableIterationRecordFields?: readonly BindingId[];
   documentScalarProgram?: ScalarProgram;
+  rootCarryScalarInitializers?: ReadonlyMap<BindingId,TypedScalarExpression>;
   documentScalarSourceName?: (bindingId: BindingId) => string | null | undefined;
   documentRecordDefaultAnalysis?: import("./typedDeclarationAnalysis").TypedDeclarationAnalysis;
   numericConstructionInputs?: Pick<ReturnType<typeof import("../dsl/rootNumericConstructionInputs").rootNumericConstructionInputs>, "resolveUnindexedSlot" | "occurrenceProperty" | "occurrenceTargetsForStatement">;
@@ -8173,6 +8178,12 @@ export const compileModuleScalarRuntime = ({
       };
     }
     if (target.kind === "documentBinding") return bindingsById.get(runtimeBindingIdForDocumentTarget(target));
+    if(target.kind==="moduleLocal"&&target.carryBindingId){
+      const binding=bindingsById.get(target.carryBindingId);
+      if(binding?.statementIndex!==target.statementIndex||
+        moduleRuntimeContext&&(target.identity?.documentId!==rootDocumentId||target.identity?.localIdentity!==target.statementId))return undefined;
+      return binding;
+    }
     if (target.kind === "recordField") {
       const record = target.record;
       if (record.kind === "recordValue" && record.identity && record.identity.documentId !== rootDocumentId) {
@@ -8811,6 +8822,53 @@ export const compileModuleScalarRuntime = ({
         .map((binding) => binding.id)
     ])
   });
+  const sourceOrderByStatementIndex = new Map(eventOrderByStatementIndex);
+  let nextSourceOrder = events.length;
+  for (let statementIndex = statements.length - 1; statementIndex >= 0; statementIndex -= 1) {
+    const exactOrder = sourceOrderByStatementIndex.get(statementIndex);
+    if (exactOrder !== undefined) nextSourceOrder = exactOrder;
+    else sourceOrderByStatementIndex.set(statementIndex, nextSourceOrder);
+  }
+  const rootValueExecutionPositionForStatementIndex=(statementIndex:number,useStatementIndex:number)=>{
+    const valueOrder=executionPositionForValue([],statementIndex);
+    const useOrder=sourceOrderByStatementIndex.get(useStatementIndex);
+    // Source-only values and integer ordered consumers share different clocks.
+    return statementIndex>=useStatementIndex&&useOrder!==undefined?Math.max(valueOrder,useOrder):valueOrder;
+  };
+  // Root carry slots are intentionally absent from the ordinary scalar
+  // declaration program. Their exact authored initializer/next site still
+  // needs the same executable public geometry resolution before the carry
+  // plan is assembled. Keep phase values separate from ordinary declarations.
+  const loweredRootCarryScalarInitializers=new Map<BindingId,TypedScalarExpression>();
+  for(const [bindingId,initializer] of rootCarryScalarInitializers??[]){
+    const binding=bindingsById.get(bindingId);
+    if(!binding)continue;
+    const statementIndex=binding.statementIndex;
+    const sites=[
+      ...moduleSemanticAnalysis.rootCarryInitializerScalarExpressionsByStatementIndex?.get(statementIndex)??[],
+      ...[moduleSemanticAnalysis.rootNonDeclarationScalarExpressionsByStatementIndex?.get(statementIndex)].filter(site=>!!site)
+    ];
+    const matching=sites.filter(site=>site.span.start===initializer.span.start&&site.span.end===initializer.span.end);
+    if(matching.length!==1)continue;
+    const semantic=matching[0]!.expression;
+    if(!semantic.geometryProperties.some(property=>property.target?.kind==="deferredModuleExportProperty")&&
+      !semantic.geometryBuiltinArguments.some(argument=>argument.reference.target?.kind==="deferredModuleExport"))continue;
+    const lowered=lowerExpression(semantic,target=>rootBindingForTarget(target,statementIndex),bindingsById,
+      rootGeometryPropertyFor,rootCollectionLengthFor,resolvedGeometryBuiltinForRoot,
+      valueId=>collectionValueIdFor(valueId,null),
+      sourceOrder=>sourceOrder>=0?executionPositionForValue([],sourceOrder):sourceOrder,
+      target=>recordParameterCollectionForTargetContext(target,null),rootInputForStatement(statementIndex),undefined,undefined,runtimeScalarSourceName);
+    reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex),lowered);
+    const projected=projectPublicScalarOperands(initializer,lowered.expression,semantic,
+      order=>rootValueExecutionPositionForStatementIndex(order,statementIndex));
+    if(!projected){
+      unavailableAuthoredReadDiagnostics.push({severity:"error",line:statements[statementIndex]?.line??1,
+        column:initializer.span.start+1,code:"module-geometry-property-reference",
+        message:"carry の公開図形参照を実行可能な型付き式に解決できません。",logicalSpan:initializer.span,statementIndex});
+      continue;
+    }
+    loweredRootCarryScalarInitializers.set(bindingId,projected);
+  }
   for (const [bindingId, initializer, statementIndex] of documentBindingAnalysis
     ? (documentBindingAnalysis as BindingAnalysis).catalog.bindings
       .filter((binding) => binding.kind === "typed")
@@ -10095,13 +10153,6 @@ export const compileModuleScalarRuntime = ({
       ...foreignCollectionValues
     ].map(value=>value.kind==="alias"&&geometryMapProjectionIds.has(value.valueId)?{...value,geometryMapCardinality:true as const}:value)
   });
-  const sourceOrderByStatementIndex = new Map(eventOrderByStatementIndex);
-  let nextSourceOrder = events.length;
-  for (let statementIndex = statements.length - 1; statementIndex >= 0; statementIndex -= 1) {
-    const exactOrder = sourceOrderByStatementIndex.get(statementIndex);
-    if (exactOrder !== undefined) nextSourceOrder = exactOrder;
-    else sourceOrderByStatementIndex.set(statementIndex, nextSourceOrder);
-  }
   // A Module carry's loop boundary is also the boundary for every owner-chain
   // entry produced below. Clamp it before control metadata is qualified so
   // BindingVersionGraph, the Module owner projection, and the immutable carry
@@ -10937,18 +10988,12 @@ export const compileModuleScalarRuntime = ({
     diagnostics,
     bindingAnalysis: combinedAnalysis,
     scalarProgram,
+    rootCarryScalarInitializers:loweredRootCarryScalarInitializers,
     moduleBindingOwnerById,
     controlByScopeId,
     scalarExecutionPositionByRuntimeElementId,
     scalarExecutionPositionByStatementIndex: sourceOrderByStatementIndex,
-    rootValueExecutionPositionForStatementIndex: (statementIndex,useStatementIndex) => {
-      const valueOrder=executionPositionForValue([],statementIndex);
-      const useOrder=sourceOrderByStatementIndex.get(useStatementIndex);
-      // Source-only sites can collapse into the same event. A later authored
-      // value has not entered this ordered consumer's frame yet even when
-      // its eventual availability projects to the preceding half-boundary.
-      return statementIndex>=useStatementIndex&&useOrder!==undefined?Math.max(valueOrder,useOrder):valueOrder;
-    },
+    rootValueExecutionPositionForStatementIndex,
     scalarExecutionPositionByBindingId: sourceOrderByBindingId,
     materializedPropertyBindings,
     materializedNumericBindings,

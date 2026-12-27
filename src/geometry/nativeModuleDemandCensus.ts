@@ -44,7 +44,7 @@ export function verifyModuleDemandControls(
     const parentId=parent&&scopes.get(JSON.stringify([path.slice(0,-1),parent.templateForGroupId]));
     if(parent&&!parentId)return false;
     scopes.set(JSON.stringify([path,enter.templateForGroupId]),owner);
-    if(demand.isSparseTemplate(enter.templateForGroupId))
+    if(demand.isSparseTemplate(enter.templateForGroupId)||demand.hasOrdinaryCarryPhases(enter.templateForGroupId))
       demand.registerCarryFrames(owner,enter.members.length,enter.templateForGroupId,
         parent&&parentId?{owner:parentId,ordinal:parent.iterationIndex}:undefined);
   }

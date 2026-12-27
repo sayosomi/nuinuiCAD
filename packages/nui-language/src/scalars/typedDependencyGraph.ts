@@ -184,7 +184,7 @@ export type TypedTransformationDependencyPlan = {
 /** Compiler identity of a temporal operand root. The binding endpoint is
  * incoming state; phase endpoints are distinct execution demands. */
 export type ModuleCarryCollectionAccess={valueId:string;kind:string;ordinal:number};
-export type ModuleCarryPhase = {bindingId:BindingId;ownerElementId:ElementId;instanceId:ElementId;accessEndpointId:string;initializerEndpointId:string;nextEndpointId:string;collectionAccess?:ModuleCarryCollectionAccess};
+export type ModuleCarryPhase = {bindingId:BindingId;ownerElementId:ElementId;instanceId:ElementId|null;accessEndpointId:string;initializerEndpointId:string;nextEndpointId:string;collectionAccess?:ModuleCarryCollectionAccess};
 /** Exact authored occurrence already resolved by the scalar compiler.
  * Runtime uses this for carry reads because pure namespaces have no drawable
  * parent and must not be recovered from names or geometric containment. */
@@ -2352,12 +2352,15 @@ export const buildTypedDependencyGraph = ({
       const instanceId=moduleBindingOwnerById?.get(carry.bindingId);
       if(instanceId)geometryCollectionCarryByValueId.set(carry.collectionValueId,{carry,owner:endpoint,instanceId,ownerStatementId:plan.ownerStatementId});
     }
+    const scalarCarryIds=new Set(plan.carries.map(carry=>carry.bindingId));
     for(const carry of [...plan.carries,...(plan.geometryCarries??[])]){
       const instanceId=moduleBindingOwnerById?.get(carry.bindingId);
-      if(!instanceId)continue;
+      const rootPhase=!instanceId&&rootForGroupElementIdByStatementId.has(plan.ownerStatementId)&&
+        !!moduleMaterialization?.instanceBaseGeometrySnapshots?.length&&scalarCarryIds.has(carry.bindingId);
+      if(!instanceId&&!rootPhase)continue;
       const initializer=phaseEndpoint(carry.bindingId,"initializer",endpoint),next=phaseEndpoint(carry.bindingId,"next",endpoint);
       phaseByBinding.set(carry.bindingId,{initializer,next});
-      moduleCarryPhases.push({bindingId:carry.bindingId,instanceId,ownerElementId:ownerId,accessEndpointId:`binding:${carry.bindingId}`,initializerEndpointId:endpointId(initializer),nextEndpointId:endpointId(next)});
+      moduleCarryPhases.push({bindingId:carry.bindingId,instanceId:instanceId??null,ownerElementId:ownerId,accessEndpointId:`binding:${carry.bindingId}`,initializerEndpointId:endpointId(initializer),nextEndpointId:endpointId(next)});
       const binding:TypedDependencyEndpoint={kind:"binding",id:carry.bindingId,name:carry.bindingId,statementIndex:endpoint.statementIndex,span:null};
       for(const [from,role] of [[binding,"access"],[initializer,"initializer"],[next,"next"]] as const)add({kind:"geometry",from,to:endpoint,span:null,requiredness:"required",moduleCarryDemandOnly:true,
         moduleCarryPhaseIdentity:{bindingId:carry.bindingId,accessEndpointId:endpointId(binding),role}});

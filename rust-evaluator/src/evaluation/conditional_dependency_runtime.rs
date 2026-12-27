@@ -95,7 +95,7 @@ struct ModuleCarryPhaseIdentity {
 pub(crate) struct ModuleCarryPhase {
     pub(crate) binding_id: String,
     pub(crate) owner_element_id: ElementId,
-    pub(crate) instance_id: ElementId,
+    pub(crate) instance_id: Option<ElementId>,
     pub(crate) access_endpoint_id: String,
     pub(crate) initializer_endpoint_id: String,
     pub(crate) next_endpoint_id: String,
@@ -723,7 +723,32 @@ pub(crate) fn decode_conditional_dependency_graph(
                     return Err("invalid collection carry member phase identity".into());
                 }
             }
-            if binding_owners.get(&phase.binding_id) != Some(&phase.instance_id)
+            if phase.collection_access.is_none() {
+                let expected = |role: &str| {
+                    format!(
+                        "binding:{}",
+                        encode_identity_tuple(&[
+                            "module-carry-phase".to_owned(),
+                            phase.binding_id.clone(),
+                            role.to_owned()
+                        ])
+                    )
+                };
+                if phase.access_endpoint_id != format!("binding:{}", phase.binding_id)
+                    || phase.initializer_endpoint_id != expected("initializer")
+                    || phase.next_endpoint_id != expected("next")
+                {
+                    return Err("unproved calculation-only carry phase receipt identity".into());
+                }
+            }
+            let owner_is_proved = match phase.instance_id.as_ref() {
+                Some(instance) => binding_owners.get(&phase.binding_id) == Some(instance),
+                None => {
+                    ordinary_binding_ids.contains(&phase.binding_id)
+                        && phase.collection_access.is_none()
+                }
+            };
+            if !owner_is_proved
                 || !phase_accesses.insert(phase.access_endpoint_id.clone())
                 || !graph
                     .geometry_prerequisite_index_by_key
@@ -745,12 +770,20 @@ pub(crate) fn decode_conditional_dependency_graph(
             .iter()
             .map(|phase| (phase.access_endpoint_id.as_str(), phase))
             .collect::<HashMap<_, _>>();
+        let ordinary_phase_bindings = raw_demand
+            .carry_phases
+            .iter()
+            .filter(|phase| phase.instance_id.is_none())
+            .map(|phase| phase.binding_id.as_str())
+            .collect::<HashSet<_>>();
         let mut proved = HashSet::new();
         for edge in &graph.edges {
             let Some(receipt) = edge.module_carry_phase_identity.as_ref() else {
                 continue;
             };
-            if !binding_owners.contains_key(&receipt.binding_id) {
+            if !binding_owners.contains_key(&receipt.binding_id)
+                && !ordinary_phase_bindings.contains(receipt.binding_id.as_str())
+            {
                 continue;
             }
             let Some(phase) = by_access.get(receipt.access_endpoint_id.as_str()) else {
@@ -1331,6 +1364,36 @@ impl ConditionalDependencyGraph {
             });
         }
         result
+    }
+
+    pub(crate) fn carry_phase_has_direct_sparse_read(
+        &self,
+        phase: &ModuleCarryPhase,
+        sparse_elements: &HashSet<ElementId>,
+        sparse_bindings: &HashSet<String>,
+        sparse_values: &HashSet<String>,
+    ) -> bool {
+        [&phase.initializer_endpoint_id, &phase.next_endpoint_id]
+            .iter()
+            .any(|key| {
+                self.geometry_prerequisite_index_by_key
+                    .get(*key)
+                    .into_iter()
+                    .flat_map(|index| self.geometry_prerequisite_nodes[*index].outgoing.iter())
+                    .any(|dependency| {
+                        let to = &self.edges[dependency.edge_index].to;
+                        match to.kind.as_str() {
+                            "binding" => sparse_bindings.contains(&to.id),
+                            "element" => sparse_elements.contains(&to.id),
+                            "geometry-stage" | "transformation-recipe" | "style-property" => to
+                                .owner_id
+                                .as_ref()
+                                .is_some_and(|id| sparse_elements.contains(id)),
+                            "geometry-value" => sparse_values.contains(&endpoint_key(to)),
+                            _ => false,
+                        }
+                    })
+            })
     }
 
     pub(crate) fn module_demand(&self) -> Option<&ModuleDemandScope> {
