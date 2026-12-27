@@ -59,16 +59,10 @@ const option=(value:unknown)=>record(value)&&typeof value.label==="string"&&refe
   value.kind==="point"&&pointAnchor(value.anchor)&&points(value.point)||
   value.kind==="numericProperty"&&subgeometry(value.subgeometry)&&properties(value.properties)&&
     Array.isArray(value.properties)&&value.properties.length>0&&(value.point===undefined||points(value.point)));
-const candidate=(value:unknown,allowUnidentifiable=false)=>{
-  if(!record(value)||!text(value.elementId)||!validInterface(value.actualGeometryInterface)||
-      !arrayOf(value.options,option)||!Array.isArray(value.options)||
-      (value.geometry!==undefined&&!isComputedGeometryPublicationShape(value.geometry)))return false;
-  if(value.options.length>0)return true;
-  // The product explicitly retains unidentifiable rendered rows in Browse.
-  // It does not make them selectable and the target-bound browse merge skips
-  // rows with no options. Accept only that variant, not empty target rows.
-  return allowUnidentifiable&&record(value.geometry)&&value.geometry.elementId===value.elementId&&
-    record(value.authority)&&value.authority.status==="unidentifiable"&&text(value.authority.reason);
+const candidate=(value:unknown)=>{
+  return record(value)&&text(value.elementId)&&validInterface(value.actualGeometryInterface)&&
+    arrayOf(value.options,option)&&Array.isArray(value.options)&&value.options.length>0&&
+    (value.geometry===undefined||isComputedGeometryPublicationShape(value.geometry));
 };
 const numericCandidate=(value:unknown)=>record(value)&&reference(value.reference)&&properties(value.properties)&&
   isValidNumericReferencePickCandidate(value as Parameters<typeof isValidNumericReferencePickCandidate>[0]);
@@ -85,10 +79,10 @@ const coherentSessionStructure=(graph:Graph):boolean=>{
       !provenance||!receipt||provenance.sourceRevision!==receipt.sourceRevision||
       provenance.graphRevision!==receipt.graphRevision||provenance.matchesCurrentSource!==receipt.matchesCurrentSource||
       typeof provenance.matchesCurrentSource!=="boolean"||provenance.origin!==receipt.origin||
-      !["current","pinned","temporary-extract","independent-prefix"].includes(provenance.origin))return false;
-  const target=session.mode==="browse"?{
-    expectedGeometryInterface:"path",role:"geometry",multiplicity:"single",selectionCount:undefined,numericProperty:undefined
-  }:session.target;
+      !["current","pinned","temporary-extract"].includes(provenance.origin))return false;
+  if(session.mode!=="target-bound"||session.browseCandidates!==undefined||result.browseReferences!==undefined||
+      result.browseNumericCandidates!==undefined)return false;
+  const target=session.target;
   if(!target||draft.expectedGeometryInterface!==target.expectedGeometryInterface||draft.role!==target.role||
       draft.multiplicity!==target.multiplicity||
       draft.selectionCount?.min!==target.selectionCount?.min||draft.selectionCount?.max!==target.selectionCount?.max||
@@ -98,7 +92,7 @@ const coherentSessionStructure=(graph:Graph):boolean=>{
       (draft.selectionCount.max!==undefined&&(!Number.isSafeInteger(draft.selectionCount.max)||draft.selectionCount.max<draft.selectionCount.min)))return false;
   const occurrenceCount=session.orderedOccurrences;
   if(JSON.stringify(occurrenceCount)!==JSON.stringify(result.orderedOccurrences))return false;
-  if(occurrenceCount!==undefined&&(!record(occurrenceCount)||session.mode==="browse"||
+  if(occurrenceCount!==undefined&&(!record(occurrenceCount)||
       target.multiplicity!=="multiple"||!Number.isSafeInteger(occurrenceCount.min)||occurrenceCount.min<1||
       (occurrenceCount.max!==undefined&&(!Number.isSafeInteger(occurrenceCount.max)||occurrenceCount.max<occurrenceCount.min))))return false;
   const numeric=draft.numericProperty;
@@ -112,19 +106,12 @@ const coherentSessionStructure=(graph:Graph):boolean=>{
         numeric.selectedGeometry===null||numeric.properties.length===0||
         (numeric.stage==="draft"?numeric.draft===null||!numeric.properties.includes(numeric.draft.property):numeric.draft!==null))return false;
   }else if(numeric!==null)return false;
-  return arrayOf(session.candidates,value=>candidate(value,session.mode==="browse"))&&
-    (session.browseCandidates===undefined||arrayOf(session.browseCandidates,value=>candidate(value)))&&
+  return arrayOf(session.candidates,candidate)&&
     arrayOf(result.candidateReferences,reference)&&
-    (result.browseReferences===undefined||arrayOf(result.browseReferences,reference))&&
     (result.numericCandidates===undefined||arrayOf(result.numericCandidates,numericCandidate))&&
-    (result.browseNumericCandidates===undefined||arrayOf(result.browseNumericCandidates,numericCandidate))&&
     (session.retainedImmutableReferences===undefined||arrayOf(session.retainedImmutableReferences,reference))&&
     (result.retainedImmutableReferences===undefined||arrayOf(result.retainedImmutableReferences,reference))&&
-    // This is consistency of the producer's own projection, not eligibility:
-    // Browse rows can be unidentifiable and contribute no reference choice.
-    sameReferences(result.candidateReferences,session.mode==="browse"?[]:referencePickCandidateReferences(session.candidates))&&
-    (result.browseReferences===undefined||sameReferences(result.browseReferences,
-      referencePickCandidateReferences(session.mode==="browse"?session.candidates:session.browseCandidates??session.candidates)))&&
+    sameReferences(result.candidateReferences,referencePickCandidateReferences(session.candidates))&&
     sameReferences(result.retainedImmutableReferences??[],session.retainedImmutableReferences??[]);
 };
 
@@ -175,7 +162,7 @@ export const observeRegisteredPickStart=({
         !Number.isSafeInteger(message.documentVersion)||message.documentVersion<0||
         !Number.isSafeInteger(message.normalizedSourceOffset)||message.normalizedSourceOffset<0)
       return "Invalid registered Pick start identity";
-    if(message.mode!==undefined&&message.mode!=="target-bound"&&message.mode!=="browse")
+    if(message.mode!==undefined&&message.mode!=="target-bound")
       return "Invalid registered Pick start mode";
     if(expectedSource&&(!current()||message.documentUri!==expectedSource.documentUri||
         message.documentVersion!==expectedSource.documentVersion))
@@ -183,7 +170,7 @@ export const observeRegisteredPickStart=({
     const source=expectedSource?.normalizedSource??message.graphSnapshot?.source?.normalizedSource;
     if(typeof source==="string"&&message.normalizedSourceOffset>source.length)
       return "Pick start offset is outside the current Source";
-    if(message.mode==="browse"?message.targetProof!==null:!message.targetProof)
+    if(!message.targetProof)
       return "Pick start publication has incompatible target proof";
     const graph=message.graphSnapshot;
     if(!graph)return options?.requireGraphSnapshot?"Expected a registered Pick graph snapshot":null;

@@ -62,7 +62,7 @@ const mocks = vi.hoisted(() => ({
     languageSemanticSnapshotFor: (document: TestDocument) => Promise<unknown>;
     unassignedReferencePickSemanticSnapshotFor?: (document:TestDocument,offset:number)=>Promise<unknown>;
     verifyUnassignedReferencePickCompletion?: (document:TestDocument,edit:{range:{from:number;to:number};replacement:string},evaluate?:unknown)=>Promise<boolean>;
-    terminalReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
+    privateRecoveryReferencePickGraphFor?: (document: TestDocument, offset: number) => Promise<unknown>;
     verifyCompletedModuleExportPickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, process:unknown)=>Promise<boolean>;
     verifyOccupiedConstructionReferencePickCompletion?: (document: TestDocument, edit: {range:{from:number;to:number};replacement:string}, evaluate:unknown)=>Promise<boolean>;
     diagnosticsStateFor?: () => unknown;
@@ -1363,7 +1363,7 @@ namespace Outer {
     feature.dispose();
   });
 
-  it("starts Browse from a Source caret without a target", async () => {
+  it("#1897 refuses Pick from a Source caret without a target", async () => {
     const editor = createEditor();
     editor.selection = selectionAt(editor.document.getText(), 0);
     mocks.activeTextEditor = editor;
@@ -1382,10 +1382,10 @@ namespace Outer {
     if (!command) throw new Error("reference pick command was not registered");
     await command();
 
-    expect(ensureCanvas).toHaveBeenCalledWith(editor.document);
-    expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({ browse: true, normalizedSourceOffset: 0 }));
-    expect(bridge.start).toHaveBeenCalledTimes(1);
-    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+    expect(ensureCanvas).not.toHaveBeenCalled();
+    expect(mocks.bridgeFactory).not.toHaveBeenCalled();
+    expect(bridge.start).not.toHaveBeenCalled();
+    expect(mocks.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("Copy reference"));
 
     feature.dispose();
   });
@@ -1577,7 +1577,7 @@ namespace Outer {
       return prepared.rustEligible&&(await rust.evaluateInput(prepared.input)).errors.length===0;
     };
     mocks.multiDocumentHost=imported?{languageSemanticSnapshotFor:async()=>null,unassignedReferencePickSemanticSnapshotFor:recover,
-      verifyUnassignedReferencePickCompletion,terminalReferencePickGraphFor:async()=>null}:null;
+      verifyUnassignedReferencePickCompletion,privateRecoveryReferencePickGraphFor:async()=>null}:null;
     const bridgeFactory = (await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge")).createVscodeReferencePickSourceBridge;
     mocks.bridgeFactory.mockImplementation(bridgeFactory);
     const feature = registerVscodeReferencePickFeature({
@@ -1720,7 +1720,7 @@ namespace Outer {
     feature.dispose();
   });
 
-  it("enters Browse without choosing an operand when target choice is dismissed", async () => {
+  it("#1897 leaves Canvas untouched when target choice is dismissed", async () => {
     const ambiguousSource = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -1742,9 +1742,10 @@ namespace Outer {
     await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
 
     expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
-    expect(ensureCanvas).toHaveBeenCalledWith(editor.document);
-    expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({ browse: true }));
-    expect(bridge.start).toHaveBeenCalledTimes(1);
+    expect(ensureCanvas).not.toHaveBeenCalled();
+    expect(mocks.bridgeFactory).not.toHaveBeenCalled();
+    expect(bridge.start).not.toHaveBeenCalled();
+    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
     feature.dispose();
   });
 
@@ -1880,22 +1881,24 @@ namespace Outer {
     }
   });
 
-  it("explains missing Canvas in Japanese even without a target", async () => {
+  it("explains ordinary reference copy in Japanese without a target", async () => {
     const editor = createEditor();
     editor.selection = selectionAt(editor.document.getText(), 0);
     mocks.activeTextEditor = editor;
     const languageSession = createLanguageAnalysisSession(source);
+    const ensureCanvas = vi.fn();
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => languageSession,
-      ensureCanvas: vi.fn(),
+      ensureCanvas,
       displayLanguageFor: () => "ja-JP"
     });
 
     await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
 
     expect(mocks.showErrorMessage).toHaveBeenCalledWith(
-      "nuinuiCAD: Canvasを利用できません。このファイルのCanvasを開いて図形を評価し、Reference Pickを再実行してください。"
+      "nuinuiCAD: 現在の Source のキャレット位置には、Canvas から選択できる参照先がありません。参照を取得するには通常のCanvasで「参照をコピー」を使用してください。"
     );
+    expect(ensureCanvas).not.toHaveBeenCalled();
     feature.dispose();
   });
 
@@ -2274,10 +2277,13 @@ it("#1849 keeps a record-only Pick on the ordinary route even when reuse is unav
     'import "./library.nui" as lib',
     "const Settings: lib::SeamSettings = lib::SeamSettings(width: 5, cornerAngle: 45)",
     "const Width: number = Settings.width",
-    "line Seam = segment(start: (0, 0), end: (Width, 0))",
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: Width, y: 0)",
+    "line Seam = segment(start: A, end: B)",
     ""
   ].join("\n");
-  const editor = createEditorForSource(source, source.length);
+  const offset = source.indexOf("start: A") + "start: ".length;
+  const editor = createEditorForSource(source, offset);
   const session = createLanguageAnalysisSession(source);
   const semantic = await graphSemanticSnapshotFor(editor, session, 9, undefined,
     "nui 1\nexport record SeamSettings(width: number, cornerAngle: number)", false);
@@ -2297,9 +2303,9 @@ it("#1849 keeps a record-only Pick on the ordinary route even when reuse is unav
         requestId: 1849,
         documentUri: semantic.sourceDocumentUri,
         documentVersion: semantic.documentVersion,
-        normalizedSourceOffset: source.length,
-        mode: "browse" as const,
-        targetProof: null
+        normalizedSourceOffset: offset,
+        mode: "target-bound" as const,
+        targetProof: referencePickTargetProofFor(source, queryDslReferencePickTarget({ source: { normalizedSource: source, sourceRevision: semantic.sourceRevision }, position: offset, semantic: { sourceRevision: semantic.sourceRevision, sourceText: source, compiled: semantic.compiled } })!)
       };
       options.postMessage(request);
       return request;
@@ -2310,7 +2316,7 @@ it("#1849 keeps a record-only Pick on the ordinary route even when reuse is unav
     compiledDocument: semantic.compiled as never, evaluationLimitIndex: undefined
   }));
   const rustTransport = vi.fn(async () => evaluationResultToPayload(evaluation));
-  const verifyPreparedGraph = vi.fn(async () => null); // An eligible runtime would be blocked by the save.
+  const verifyPreparedGraph = vi.fn(async () => () => true); // Exact graph proof is required for a target-bound write.
   const evaluatePreparedGraph = vi.fn(async () => evaluation);
   const feature = registerVscodeReferencePickFeature({
     languageAnalysisSessionFor: () => session,
@@ -2325,12 +2331,12 @@ it("#1849 keeps a record-only Pick on the ordinary route even when reuse is unav
     expect(request).toEqual(expect.objectContaining({
       type: "referencePickStartRequest",
       graphSnapshot: expect.objectContaining({
-        result: expect.objectContaining({ status: "started", browseReferences: expect.arrayContaining([{ base: "Seam" }]) })
+        result: expect.objectContaining({ status: "started", candidateReferences: expect.arrayContaining([{ base: "A" }, { base: "B" }]) })
       })
     }));
     expect(panel.webview.postMessage).toHaveBeenCalledWith(request);
     expect(rustTransport).toHaveBeenCalledExactlyOnceWith(runtime!.preparedRustEvaluation.input);
-    expect(verifyPreparedGraph).not.toHaveBeenCalled();
+    expect(verifyPreparedGraph).toHaveBeenCalled();
     expect(evaluatePreparedGraph).not.toHaveBeenCalled();
     expect(mocks.showErrorMessage).not.toHaveBeenCalled();
   } finally {
@@ -2441,6 +2447,16 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     const feature = registerVscodeReferencePickFeature({ languageAnalysisSessionFor: () => session,
       ensureCanvas: ensureCanvas as never, rustTransport: transport });
 
+    if (mode === "browse") {
+      await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
+      expect(ensureCanvas).not.toHaveBeenCalled();
+      expect(mocks.bridgeFactory).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+      expect(panel.webview.postMessage).not.toHaveBeenCalled();
+      feature.dispose();
+      mocks.commands.clear();
+      return;
+    }
     panel.webview.postMessage.mockResolvedValue(true);
     const publication=await runAndWaitForCommandPickStart(panel,async()=>{
       const completed=await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
@@ -2457,8 +2473,7 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     );
 
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
-      semanticSnapshot: expect.objectContaining({ sourceDocumentUri, rootDocumentId }),
-      ...(mode === "browse" ? { browse: true } : {})
+      semanticSnapshot: expect.objectContaining({ sourceDocumentUri, rootDocumentId })
     }));
     expect(transport).toHaveBeenCalledTimes(1);
     const message = panel.webview.postMessage.mock.calls.map(([value]) => value).find(value => value.graphSnapshot);
@@ -2466,9 +2481,7 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
     const wire = JSON.parse(JSON.stringify(message));
     expect(wire.graphSnapshot).toMatchObject({ documentUri: sourceDocumentUri, rootDocumentId });
     expect(wire.graphSnapshot.result.status).toBe("started");
-    const references = mode === "browse"
-      ? wire.graphSnapshot.result.browseReferences
-      : wire.graphSnapshot.result.candidateReferences;
+    const references = wire.graphSnapshot.result.candidateReferences;
     expect(references).toContainEqual({ base: "A" });
 
     feature.dispose();
@@ -2619,24 +2632,27 @@ it("#2651 replaces only the export operand through a graph-backed Module pick", 
 });
 
 it("#1631 reports an explicit rejected start without diagnosing a Source edit", async () => {
-  const editor = createEditor();
-  editor.selection = selectionAt(editor.document.getText(), 0);
+  const source = 'nui 1\nimport "./library.nui" as lib\npoint A = coordinate(x: 0, y: 0)\npoint B = offset(from: A, dx: 10, dy: 0)\ninstance Direct = lib::Panel(value: 20)';
+  const editor = createEditorForSource(source, source.indexOf("from: A") + "from: ".length);
   mocks.activeTextEditor = editor;
   const session = createLanguageAnalysisSession(source);
+  const semantic = await graphSemanticSnapshotFor(editor, session, 41);
+  mocks.multiDocumentHost = { languageSemanticSnapshotFor: vi.fn(async () => semantic) };
   const { panel } = createPanel();
   const bridge = createBridge();
   bridge.start.mockImplementation(() => null as never);
   mocks.bridgeFactory.mockReturnValue(bridge);
   const feature = registerVscodeReferencePickFeature({
     languageAnalysisSessionFor: () => session,
-    ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true }) as never
+    ensureCanvas: () => ({ document: editor.document, panel, isAuthoritativeReady: () => true, verifyPreparedGraph: async () => () => true }) as never,
+    rustTransport: vi.fn()
   });
 
   await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
 
-  expect(mocks.showErrorMessage).toHaveBeenCalledWith(
+  await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledWith(
     "nuinuiCAD: Pick could not start because the current Source and Canvas reference could not be verified."
-  );
+  ));
   expect(mocks.showErrorMessage.mock.calls.flat().join(" ")).not.toContain("Source changed");
   feature.dispose();
   mocks.commands.clear();

@@ -855,7 +855,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     { mode: "browse", graph: true },
     { mode: "target-bound", graph: true },
     { mode: "target-bound", graph: "local" }
-  ] as const)("cancels ordinary overlap before publishing a $mode Pick (graph=$graph)", ({ mode, graph }) => {
+  ] as const)("keeps ordinary overlap for retired Browse; valid $mode Pick replaces it (graph=$graph)", ({ mode, graph }) => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -939,6 +939,16 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const dispatch = (data: VscodeReferencePickStartRequest) => {
       act(() => window.dispatchEvent(new MessageEvent("message", { data })));
     };
+    if (mode === "browse") {
+      dispatch(request);
+      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({ requestId: 44, status: "rejected" }));
+      expect(ordinaryMenu()).toBeInTheDocument();
+      expect(pickMenu()).toBeNull();
+      expect(useCadUiStore.getState().selectedElementId).toBe(selected);
+      expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      return;
+    }
     dispatch({ ...request, requestId: 43, documentVersion: 6 });
     expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({ requestId: 43, status: "stale" }));
     expect(ordinaryMenu()).toBeInTheDocument();
@@ -987,34 +997,6 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(pickMenu()).toBeInTheDocument();
     if(localGraph)expect(pickMenu()!.textContent).not.toContain("Secret");
     expect(ordinaryMenu()).toBeNull();
-    if (mode === "browse") {
-      expect(pickMenu()).toHaveAttribute("role", "tree");
-      const tree = pickMenu()!;
-      fireEvent.keyDown(tree, { key: "ArrowRight" });
-      expect(tree.querySelector('[aria-level="2"]')).toBeInTheDocument();
-      fireEvent.keyDown(tree, { key: "ArrowRight" });
-      fireEvent.keyDown(tree, { key: "ArrowRight" });
-      fireEvent.keyDown(tree, { key: "ArrowRight" });
-      expect(tree.querySelector('[aria-selected="true"] small')).toHaveTextContent("AC#start#x");
-      fireEvent.keyDown(tree, { key: "Enter" });
-      expect(pickMenu()).toBeNull();
-      expect(viewport).toHaveFocus();
-      expect(screen.getByText("AC#start#x", { exact: true })).toBeInTheDocument();
-      expect(pickApi.postMessage.mock.calls.map(([message]) => message.status)).toEqual(["stale", "started"]);
-      fireEvent.click(screen.getByRole("button", { name: "参照をコピー" }));
-      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        requestId: 44, status: "copy", reference: { base: "AC" }, property: "startPoint.x"
-      }));
-      fireEvent.keyDown(viewport, { key: "Enter" });
-      expect(pickApi.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        requestId: 44, status: "explicit-edit", reference: { base: "AC" }, property: "startPoint.x"
-      }));
-      expect(useCadUiStore.getState()).toMatchObject(before);
-      expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
-      expect(useCadDocumentStore.getState().sourceText).toBe(source);
-      clickRenderedGeometry(viewport, coordinates, 4);
-      expect(pickMenu()).toBeInTheDocument();
-    }
     fireEvent.keyDown(viewport, { key: "Escape" });
     expect(pickMenu()).toBeNull();
     if (mode === "target-bound") {

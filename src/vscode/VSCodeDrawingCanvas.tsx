@@ -76,7 +76,7 @@ import {
 } from "./surfaceFeedbackProtocol";
 import { useRevisionCoherentCanvasPresentation } from "../components/canvasRevisionPresentation";
 import { buildModuleOwnerElementPatch, buildModuleModelPatch, geometryDragSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { hasUnassignedReferenceDiagnostics, projectIncompleteReferencePickCandidate, terminalGeometryHoleForPickRequest, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
+import { projectIncompleteReferencePickCandidate } from "./referencePickCandidateProjection";
 import { referencePickCanvasEvaluationFor } from "./referencePickCanvasSession";
 import { VscodeDragPreviewScheduler } from "./vscodeDragPreviewScheduler";
 import type { VscodeCanvasRibbonPositions } from "./vscodeCanvasRibbonConfig";
@@ -1361,20 +1361,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       current: VscodeReferencePickCurrentContext
     ) => {
       if (!evaluateReferencePickCandidate) return null;
-      const terminalHole = terminalGeometryHoleForPickRequest({ ...current, request });
       const targetCandidate = projectIncompleteReferencePickCandidate({ ...current, request });
-      const explicitDraft = hasUnassignedReferenceDiagnostics(current.compiled);
-      if ((terminalHole || explicitDraft) && !targetCandidate) return null;
-      let compiled = targetCandidate ?? projectIndependentReferencePickBrowseCandidate(current);
-      if (!compiled) return null;
-      let evaluation = await evaluateReferencePickCandidate(compiled);
-      let browseOnly = !targetCandidate;
-      if (evaluation.errors.length && targetCandidate && !terminalHole && !explicitDraft) {
-        compiled = projectIndependentReferencePickBrowseCandidate({ ...current, evaluation, evaluationIsCurrent: true });
-        if (!compiled) return null;
-        evaluation = await evaluateReferencePickCandidate(compiled);
-        browseOnly = true;
-      }
+      if (!targetCandidate) return null;
+      const compiled = targetCandidate;
+      const evaluation = await evaluateReferencePickCandidate(compiled);
       if (evaluation.errors.length) return null;
       return {
         source: {
@@ -1383,7 +1373,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         },
         compiled,
         evaluation,
-        ...(browseOnly ? { browseOnly: true as const } : {}),
         ...(targetCandidate && request.targetProof && request.targetProof.range.from === request.targetProof.range.to &&
           compiled.spans.sourceMap.source === current.source.normalizedSource.slice(0, request.targetProof.range.from) + "end" + current.source.normalizedSource.slice(request.targetProof.range.to)
           ? { temporaryExtract: true as const } : {})
@@ -1400,9 +1389,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       moveDraftEntry: moveReferencePickDraftEntry,
       removeDraftEntry: removeReferencePickDraftEntry,
       confirm: confirmReferencePick,
-      browse: browseReferencePick,
-      copy: copyReferencePick,
-      insert: insertReferencePick,
       cancel: cancelReferencePick
     } = useVSCodeReferencePickSession({
       api: vscodeWebviewApi(),
@@ -1437,7 +1423,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const pickFillSnapshot = referencePickSession?.snapshot;
     const pickFillDrawIsCurrent = !!referencePickSession && pickFillSnapshot?.matchesCurrentSource &&
       !canvasPresentation.isPinned && !suppressUnverifiedGeometry && !awaitingHostGraph &&
-      !referencePickCandidateSnapshot?.browseOnly && !referencePickCandidateSnapshot?.temporaryExtract &&
+      !referencePickCandidateSnapshot?.temporaryExtract &&
       !referencePickCandidateSnapshot?.terminalRuntime && referencePickSession.request.documentVersion === documentVersion &&
       (multiDocumentRuntimePresentation
         ? graphSourceEditingIsCurrent && pickFillSnapshot.graphRevision === multiDocumentRuntimePresentation.graphRevision &&
@@ -1464,7 +1450,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const [referencePickCandidatePreview, setReferencePickCandidatePreview] = useState<ReferencePickCandidatePreview | null>(null);
     const overlayPickSession = referencePickSession ?? retarget.session;
     referencePickActiveRef.current = overlayPickSession !== null;
-    activeEditPickRequestId.current = referencePickSession?.request.mode === "browse" ? undefined : referencePickSession?.request.requestId;
+    activeEditPickRequestId.current = referencePickSession?.request.requestId;
     const effectivePickModeActive = Boolean(activePickModeSession || overlayPickSession);
     const canvasModalMode = canvasModalModeFor({
       pickModeActive: effectivePickModeActive,
@@ -3196,9 +3182,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           candidatePreview={referencePickCandidatePreview}
           documentVersion={documentVersion}
           onFinish={confirmReferencePick}
-          onBrowse={browseReferencePick}
-          onCopy={copyReferencePick}
-          onInsert={insertReferencePick}
           onCancel={cancelReferencePick}
           onMoveDraftEntry={moveReferencePickDraftEntry}
           onRemoveDraftEntry={removeReferencePickDraftEntry}
@@ -3486,9 +3469,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       moveReferencePickDraftEntry,
       removeReferencePickDraftEntry,
       confirmReferencePick,
-      browseReferencePick,
-      copyReferencePick,
-      insertReferencePick,
       cancelReferencePick,
       dismissReferencePickByEscape,
       postCanvasPointerPosition,

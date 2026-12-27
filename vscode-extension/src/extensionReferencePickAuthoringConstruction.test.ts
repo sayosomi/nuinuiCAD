@@ -749,22 +749,10 @@ it.each(["", "10 +"].flatMap(value => ["boolean","string","number[]","number?"].
   "#3019 nonnumeric Module formal cannot fall through to the old Canvas write: $type $value",async ({value,type})=>{
   const source=["nui 1","point A=coordinate(x:8,y:4)",`module Part(dx:${type}) {`,"point Read=coordinate(x:2,y:3)","export { Read }","}","instance P=Part(dx:"+value+")"].join("\n");
   const from=source.lastIndexOf("dx:")+"dx:".length+value.length;
-  await setupNative(source,from,"",async({doc,editor,runAndWaitForPickStart,patches,emit,pickListenerCount,waitForPickRetirement})=>{
+  await setupNative(source,from,"",async({doc,editor,runAndWaitForPickStart,patches,pickListenerCount})=>{
     const idle=pickListenerCount();
-    const started=await runAndWaitForPickStart().catch(error=>{
-      expect(String(error)).toMatch(/Pick refused|Pick cancelled/);
-      return null;
-    });
-    if(started){
-      // Browse remains a separate legacy feature; it has no typed destination.
-      // Even a fabricated numeric confirmation may not write to the unproved cell.
-      expect(started.mode).toBe("browse");expect(started.targetProof).toBeNull();
-      const retired=waitForPickRetirement(idle);
-      const envelope={type:"referencePickResult",requestId:started.requestId,documentUri:started.documentUri,documentVersion:started.documentVersion,targetProof:null};
-      await emit({...envelope,status:"started",sessionMode:"browse",candidateReferences:[],browseNumericCandidates:[{reference:{base:"A"},properties:["x"]}]});
-      await emit({...envelope,status:"confirmed",resultKind:"numericProperty",reference:{base:"A"},property:"x"});
-      await retired;
-    }
+    await expect(runAndWaitForPickStart()).rejects.toThrow(/Pick refused|Pick cancelled/);
+    expect(pickListenerCount()).toBe(idle);
     expect(doc.getText()).toBe(source);expect(patches).toEqual([]);expect(editor.edit).not.toHaveBeenCalled();
   },undefined,undefined,undefined,undefined,{nativeTransition:true});
 },60000);

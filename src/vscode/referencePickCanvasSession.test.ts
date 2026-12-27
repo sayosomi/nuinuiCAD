@@ -1847,19 +1847,37 @@ namespace Labels {
   expect(redone).toBe(committed);
 });
 
-it.each(['no target', 'incomplete offset', 'extract source', 'extract left', 'multiple holes', 'unrelated diagnostic'])("browses a coherent pinned Canvas with %s and never grants automatic edit authority", kind => {
+it("#1897 rejects a retired prefix snapshot even for an otherwise valid target", () => {
+  const text = "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint P = offset(from: A, dx: 0, dy: 0)";
+  const { compiled, evaluation, request } = setup(text, "from: A");
+  const source = { normalizedSource: text, sourceRevision: HOST_REVISION };
+  const start = startVscodeReferencePickCanvasSession({ request, source, compiled, evaluation,
+    authoritativeDocumentUri: DOCUMENT_URI, authoritativeDocumentVersion: DOCUMENT_VERSION,
+    evaluationIsCurrent: true, candidateSnapshot: { source, compiled, evaluation, browseOnly: true } });
+  expect(start.session).toBeNull();
+  expect(start.result.status).toBe("rejected");
+});
+
+it("#1897 result validation rejects legacy edit, clipboard and Browse receipts", () => {
+  const text = "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint P = offset(from: A, dx: 0, dy: 0)";
+  const active = startSession({ source: text, ...setup(text, "from: A") });
+  if (!active.session || active.result.status !== "started") throw Error("Expected valid target session");
+  expect(referencePickCanvasResultMatchesSession(active.session, active.result)).toBe(true);
+  expect(referencePickCanvasResultMatchesSession(active.session, { ...active.result, status: "copy", reference: { base: "A" } })).toBe(false);
+  expect(referencePickCanvasResultMatchesSession(active.session, { ...active.result, status: "explicit-edit", reference: { base: "A" } })).toBe(false);
+  expect(referencePickCanvasResultMatchesSession(active.session, { ...active.result, sessionMode: "browse" })).toBe(false);
+  expect(referencePickCanvasResultMatchesSession(active.session, { ...active.result, browseReferences: [] })).toBe(false);
+});
+
+it.each(['no target', 'incomplete offset', 'extract source', 'extract left', 'multiple holes', 'unrelated diagnostic'])("#1897 rejects legacy targetless requests with %s even with coherent pinned Canvas", kind => {
   const canvasText = 'nui 1\npoint A = coordinate(x: 10, y: 20)\nline L = segment(start: (0,0), end: (50,0))';
   const canvasCompiled = compile(canvasText);
   const suffix = ({ 'no target': '', 'incomplete offset': '\npoint P = offset(from: , dx: , dy: )', 'extract source': '\nextract E(source: , parts: [a: start..end])', 'extract left': '\nextract E(source: L, parts: [a: ..end])', 'multiple holes': '\nextract E(source: , parts: [a: .., b: ..])', 'unrelated diagnostic': '\nconst bad: number = !' } as Record<string, string>)[kind]!;
   const text = canvasText + suffix;
   const compiled = compile(text, HOST_REVISION + 1, 'current', canvasCompiled);
   const result = startVscodeReferencePickCanvasSession({ request: { type: 'referencePickStartRequest', requestId: 1590, documentUri: DOCUMENT_URI, documentVersion: DOCUMENT_VERSION, normalizedSourceOffset: 0, mode: 'browse', targetProof: null }, authoritativeDocumentUri: DOCUMENT_URI, authoritativeDocumentVersion: DOCUMENT_VERSION, source: { normalizedSource: text, sourceRevision: HOST_REVISION + 1 }, compiled, evaluation: evaluate(canvasCompiled), evaluationIsCurrent: false, candidateSnapshot: { source: { normalizedSource: canvasText, sourceRevision: HOST_REVISION }, compiled: canvasCompiled, evaluation: evaluate(canvasCompiled) } });
-  expect(result.result).toMatchObject({ status: 'started', sessionMode: 'browse', candidateReferences: [], browseReferences: expect.arrayContaining([{ base: 'A' }, { base: 'L' }]), snapshot: { matchesCurrentSource: kind === 'no target' } });
-  const candidate = result.session!.candidates.find(c => c.options.some(o => o.reference.base === 'A'))!;
-  const option = candidate.options.find(o => o.kind === 'point')!;
-  expect(option.authority?.status).toBe('unverified');
-  const selected = selectVscodeReferencePickCanvasDraft(result.session!, referencePickHoverForCanvasOption(candidate, option));
-  expect(confirmVscodeReferencePickCanvasSession(selected).result).toBeNull();
+  expect(result.result).toMatchObject({ status: "rejected" });
+  expect(result.session).toBeNull();
   expect(compiled.spans.sourceMap.source).toBe(text);
 });
 
@@ -2079,8 +2097,11 @@ it("#2320 preserves an authored transformation seed and writes the published pub
   const browsing = startSession({ source: patched, ...setup(patched, "Use.Edge#end", resolved),
     request: { ...fixture.request, mode: "browse" }
   });
-  expect(browsing.result.status).toBe("started");
-  const selected = browsing.session?.candidates.flatMap(candidate => candidate.options)
+  expect(browsing.result.status).toBe("rejected");
+  expect(browsing.session).toBeNull();
+  // The normal Canvas reference inventory remains capable of describing this public member.
+  const selected = referencePickCandidates({ compiled: resolved, evaluation: evaluate(resolved), target: null,
+    stagedAuthoredMembers: resolved.stagedRootScalarReferenceRoles }).flatMap(candidate => candidate.options)
     .find(option => option.reference.base === "Use::Edge" && option.reference.pointKey === "end");
   expect(selected?.reference).toEqual(member);
 

@@ -13,7 +13,6 @@ import {
   completedStagePointSlotForTarget, completedModuleArgumentSourceAt, moduleArgumentDraftSourceAt, occupiedConstructionPickSource, ordinaryConstructionDraftSource,
   compileDslDocument, sourceInterpretationFor,
   createLogicalStatementSourceMap,
-  parseDslSourceReferenceAt,
   type SourceSnapshot
 } from "@nuinuicad/nui-language";
 import { referencePickSourceIdentityAtTarget } from "../model/referencePickCandidates";
@@ -508,26 +507,4 @@ export const planVscodeReferencePickSourceEdit = ({
     caretNormalizedOffset: target.range.from + replacement.length,
     ...(requiresGraphDraftValidation || literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalOccupiedConstruction || literalCompletedReference || literalMeasurement || completedStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
-};
-
-/** Text insertion has its own authority: exact destination and canonical text,
- * independent of parser/compiler diagnostics or operand compatibility. */
-export type VscodeReferencePickExplicitEditProof = {
-  documentUri: string;
-  documentVersion: number;
-  range: { from: number; to: number };
-  oldText: string;
-  replacement: string;
-};
-
-export const planVscodeReferencePickExplicitEdit = (proof: VscodeReferencePickExplicitEditProof, current: {
-  documentUri: string; documentVersion: number; source: string; canonicalText: string;
-}): VscodeReferencePickSourceEditPlan | null => {
-  const { from, to } = proof.range;
-  if (proof.documentUri !== current.documentUri || proof.documentVersion !== current.documentVersion ||
-    !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > current.source.length ||
-    current.source.slice(from, to) !== proof.oldText || proof.replacement !== current.canonicalText) return null;
-  const parsed = parseDslSourceReferenceAt(proof.replacement, 0, proof.replacement.length, { rolePostfix: true });
-  if (parsed.kind !== "valid" || parsed.end !== proof.replacement.length) return null;
-  return { range: { from, to }, replacement: proof.replacement, caretNormalizedOffset: from + proof.replacement.length };
 };
