@@ -380,3 +380,43 @@ it("#2401 excludes unreachable Module drag write sets and proves the existing Sh
     dx: 5, dy: 7, angleLocked: false, distanceLocked: false, baseEvaluation: p.evaluation
   })).status).toBe("unapplied");
 });
+
+describe("#2771 exact source station token",()=>{
+  it.each(["root","namespace","module"] as const)("proves between/onLine only at exact editable literal sites: %s",async scope=>{
+    const {compileFreshCanonicalText,relativePathStationSourceProofFor}=await import("@nuinuicad/nui-language/document");
+    const body=["point A = coordinate(x: 0,y: 0)","point B = coordinate(x: 20,y: 0)",
+      "line Rail = segment(start: A,end: B)","const Fixed:number = 5",
+      "point Along = onLine(from: Rail#end,distance: -2.5)","point Across = between(start: A,end: B,ratio: 0.5)",
+      "point FixedAlong = onLine(from: Rail#start,distance: Fixed)","point FixedAcross = between(start: A,end: B,ratio: 1 / 2)"];
+    const source=["nui 1",...(scope==="root"?body:scope==="namespace"?["namespace Outer {","namespace Deep {",...body,"}","}"]:
+      ["module Pattern(){",...body,"}","instance One = Pattern()","instance Two = Pattern()"])].join("\n");
+    const compiled=compileFreshCanonicalText(source,true,true);
+    expect(compiled.status).toBe("valid");
+    if(compiled.status==="fatal")throw Error("must compile");
+    const doc=compiled.doc,proof=relativePathStationSourceProofFor(doc);
+    for(const [name,key,value] of [["Along","distance",-2.5],["Across","ratio",0.5]] as const){
+      const elements=doc.document.elements.filter(element=>element.name===name);
+      expect(elements).toHaveLength(scope==="module"?2:1);
+      const results=elements.map(proof);
+      for(const result of results){
+        expect(result).toMatchObject({parameterKey:key,value,ownerKind:scope==="module"?"moduleBody":"ordinary"});
+        expect(source.slice(result!.tokenFrom,result!.tokenTo)).toBe(String(value));
+      }
+      expect(new Set(results.map(result=>result?.sourceStatementId)).size).toBe(1);
+      expect(new Set(results.map(result=>result?.tokenFrom)).size).toBe(1);
+    }
+    expect(doc.document.elements.filter(element=>element.name.startsWith("Fixed")).every(element=>!proof(element))).toBe(true);
+    expect(proof(doc.document.elements.find(element=>element.name==="A")!)).toBeNull();
+  });
+  it("rejects dynamic source scopes without inferring a writable occurrence",async()=>{
+    const {compileFreshCanonicalText,relativePathStationSourceProofFor}=await import("@nuinuicad/nui-language/document");
+    const source=["nui 1","line Rail = segment(start: (0,0),end: (20,0))",
+      "for i in range(min:0,max:1,step:1){","point Along = onLine(from: Rail#start,distance: 2)","}"].join("\n");
+    const compiled=compileFreshCanonicalText(source,true,true);
+    expect(compiled.status).toBe("valid");
+    if(compiled.status==="fatal")throw Error("must compile");
+    const along=compiled.doc.document.elements.find(element=>element.name==="Along");
+    expect(along).toBeTruthy();
+    expect(relativePathStationSourceProofFor(compiled.doc)(along!)).toBeNull();
+  });
+});

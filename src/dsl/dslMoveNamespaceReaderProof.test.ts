@@ -596,7 +596,8 @@ it.each(nonordinaryInbound.flatMap(item=>["single","namespace"].map(move=>({...i
   const caret=move==="single"?raw.indexOf(targetLine)+targetLine.indexOf(name):raw.indexOf("namespace Moved")+10;
   const target=queryMoveElementSource(source,compiled,caret);expect(target).not.toBeNull();
   const dest=queryMoveElementDestinations(compiled,target!).find(row=>row.path.join("::")==="Dest")!;
-  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target!,dest?.id??null,reason=>refusal.push(reason));
+  const declaration=compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target!,declaration.statementId,reason=>refusal.push(reason));
   // These existing nonordinary producers do not acquire a new move
   // admission. The one existing exception is rewriting an extract's whole
   // source path for a single ordinary Module line.
@@ -605,6 +606,7 @@ it.each(nonordinaryInbound.flatMap(item=>["single","namespace"].map(move=>({...i
       [...head,"    "+targetLine,"  }",...tail.map(line=>"  "+external(line,"Dest::"+name)),...end].join("\n"));
   }else{
     expect(plan).toBeNull();
+    if(move==="namespace")expect(dest).toBeUndefined();
     expect(refusal[0]).toMatch(/^(dependent-operation|reference|module-execution)$/u);
   }
   receipt("nonordinary-in-"+move,proof.id,name);
@@ -840,10 +842,12 @@ it.each(["explicit","wildcard","export","instance"] as const)("#2946 namespace e
   const {source,compiled}=await compileModule(raw);
   const target=queryMoveElementSource(source,compiled,raw.indexOf("namespace Moved")+10)!;expect(target).not.toBeNull();
   const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
-  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const declaration=compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,declaration.statementId,reason=>refusal.push(reason));
   if(mode==="export"||mode==="instance"){
-    expect(plan).toBeNull();expect(refusal[0]).toMatch(/^(dependent-operation|reference)$/u);
+    expect(dest).toBeUndefined();expect(plan).toBeNull();expect(refusal[0]).toMatch(/^(dependent-operation|reference)$/u);
   }else{
+    expect(dest).toBeDefined();
     const expected=[...head,"    namespace Moved {","      point P=coordinate(x:X,y:2)","    }","  }","  "+reader.replace("Moved::","Dest::Moved::"),...end].join("\n");
     expect(refusal).toEqual([]);expect(plan?.candidateSource.normalizedSource).toBe(expected);
   }
@@ -888,15 +892,17 @@ it.each(complexInboundCases.flatMap(fixture=>["single","namespace"].map(move=>({
   const target=queryMoveElementSource(source,compiled,move==="single"?raw.indexOf("point P")+6:raw.indexOf("namespace Moved")+10)!;
   expect(target).not.toBeNull();
   const dest=queryMoveElementDestinations(compiled,target).find(row=>row.path.join("::")==="Dest")!;
-  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,dest.id,reason=>refusal.push(reason));
+  const declaration=compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name==="Dest")!;
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target,declaration.statementId,reason=>refusal.push(reason));
   const expected=move==="single"?[...head,"    "+point,"  }",...fixture.body.map(line=>rewrite(line,"Dest::P")),...end].join("\n"):
     [...head,"    namespace Moved {","      "+point,"    }","  }",...fixture.body.map(line=>rewrite(line,"Dest::Moved::P")),...end].join("\n");
   if(fixture.id==="carry"){
     // Current static move does not authorize rewriting a carried initializer
     // and next expression inside an ordered control-flow producer.
+    if(move==="namespace")expect(dest).toBeUndefined();
     expect(plan).toBeNull();expect(refusal[0]).toMatch(/^(reference|dependent-operation)$/u);
   }else{
-    expect(refusal,fixture.id).toEqual([]);expect(plan?.candidateSource.normalizedSource,fixture.id).toBe(expected);
+    expect(dest).toBeDefined();expect(refusal,fixture.id).toEqual([]);expect(plan?.candidateSource.normalizedSource,fixture.id).toBe(expected);
   }
   receipt("complex-in-"+move,fixture.id);
 });
@@ -1028,7 +1034,9 @@ it.each(rootDeclarativeReaders)("#2946 Module-private declarative readers $id",a
   }
   expect(errors).toEqual([]);
   expect(target).not.toBeNull();const dest=queryMoveElementDestinations(compiled,target!).find(row=>row.path.join("::")==="Dest")!;
-  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target!,dest.id,reason=>refusal.push(reason));
+  const declaration=compiled.sourceLexicalNamespace!.allDeclarations.find(row=>row.kind==="namespace"&&row.name==="Dest")!;
+  expect(dest).toBeUndefined();
+  const refusal:string[]=[];const plan=planMoveElementReferenceProof(source,compiled,target!,declaration.statementId,reason=>refusal.push(reason));
   expect(plan).toBeNull();expect(refusal[0]).toMatch(/^(reference|dependent-operation)$/u);
   receipt("namespace-declarative",id);
 });

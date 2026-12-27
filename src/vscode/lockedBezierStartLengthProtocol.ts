@@ -11,9 +11,13 @@ export type LockedBezierStartLengthRequest = {
   elementId: string;
   dx: number;
   dy: number;
+  /** When present, the gesture is a relative path-station drag. The whole
+   * ordered trace is sent at each sampling boundary, so superseded previews
+   * cannot lose reverse or folded-path movements. */
+  relativePathSamples?: readonly {dx:number;dy:number}[];
   frame: {
     documentVersion: number;
-    graphRevision: number;
+    graphRevision: number|null;
     sourceRevision: number;
     evaluationRequestId: number;
   };
