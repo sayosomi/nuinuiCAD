@@ -109,7 +109,7 @@ type EvaluationAttempt = Pick<
 
 /** One fresh native invocation with exact wire custody, shared by explicit
  * graph reads. The caller owns current-source and operation-specific proof. */
-export const requestCorrelatedNativeEvaluation = async (process: unknown,input: import("../../src/geometry/rustEvaluationInput").EvaluateDocumentInput):Promise<EvaluationPayload>=>{
+export const requestCorrelatedNativeEvaluation = async (process: unknown,input: unknown):Promise<EvaluationPayload>=>{
   if (!(process instanceof RustEvaluationProcess)) throw new Error("Native graph publication unavailable");
   const invocation={};
   const wire=await process.requestWithWireReceipt(input,invocation);
