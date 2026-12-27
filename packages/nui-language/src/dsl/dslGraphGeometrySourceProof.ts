@@ -157,7 +157,7 @@ export const proveGraphLineRead = (
 ) => {
   const authority = graphReadAuthority(compiled);
   if (!authority) return null;
-  const { runtime, semantic, materialization, root, map } = authority;
+  const { runtime, semantic, materialization, map } = authority;
   const index = map.statementIndexByStatementId?.get(statementId);
   const statement = index === undefined ? undefined : compiled.statements[index];
   const version = compiled.bindingVersions?.versionsById.get(statementId);
