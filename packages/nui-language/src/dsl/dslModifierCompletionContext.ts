@@ -1,3 +1,6 @@
+import { DSL_GEOMETRY_DECLARATION_CATEGORIES } from "./dslConstructions";
+import { extractPartSegments,parseDslExtract } from "./dslExtractParser";
+import { scanDslNesting } from "./dslArgScanner";
 import { instanceCompletionLine } from "./dslStatementKeywords";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -7,7 +10,7 @@ import { directModuleExportConstAuthoringSpanAt } from "./dslExportParser";
 import { parseDslDeclaredValueType } from "./dslTypeParser";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import { isModifierColorProperty, modifierPublicColorReference, modifierPropertyMetadata, modifierPropertySchema, type ModifierPropertyKey } from "./dslModifierAuthoring";
-import { scanDslSource } from "./dslTokens";
+import { isBareDslIdentifierChar, isBareDslName, scanDslSource, type DslLexedLine } from "./dslTokens";
 import {
   logicalSubstatement, logicalTextWithPhysicalNewlines, physicalSpanForLogicalRange, physicalToLogicalOffset
 } from "./logicalStatementSourceMap";
@@ -32,12 +35,7 @@ const tokenRange = (text: string, cursor: number, allowed: RegExp) => {
   return { from, to };
 };
 
-const isInComment = (source: string, line: number, local: number) =>
-  scanDslSource(source).lines[line - 1]?.comments.some((comment) => local >= comment.start && local <= comment.end) ?? true;
-
-const modifierFrameAt = (source: string, offset: number): number | null => {
-  const lines = scanDslSource(source).lines;
-  const target = lineAt(source, offset).line;
+const modifierFrameAt = (lines:readonly DslLexedLine[],target:number): number | null => {
   const frames: number[] = [];
   for (let lineIndex = 0; lineIndex < target; lineIndex += 1) {
     const code = lines[lineIndex]?.code ?? "";
@@ -77,27 +75,89 @@ const selectorOpening = (code: string): number | null => {
   if (constPrefix) {
     const offset = constPrefix[0].length;
     const source = code.slice(offset);
-    const { colon, styleAt } = scanDslTypedDeclarationHeader(source);
-    if (colon < 0 || styleAt < 0) return null;
+    const { rest, colon, styleAt } = scanDslTypedDeclarationHeader(source);
+    if (colon < 0 || styleAt < 0 || !isBareDslName(source.slice(rest.start,colon).trim())) return null;
     const diagnostics: DslCallDiagnostic[] = [];
     const type = parseDslDeclaredValueType(source, { start: colon + 1, end: styleAt }, diagnostics);
     return diagnostics.length === 0 && isDslGeometryValueType(type.valueType) ? styleAt + offset : null;
   }
   const example = /^\s*example\s*\[/.exec(code);
   if (example) return example[0].length - 1;
-  const header = /^\s*(?:export\s+)?(point|line|arc|curve|path|group|text|instance|extract|transformCopy)\s+([^=()[\]]*?)\[/.exec(code);
-  if (!header || (header[1] === "instance" && !header[2]?.trim())) return null;
-  return header[0].length - 1;
+  const header = /^\s*(?:export\s+)?([A-Za-z]+)\s+([^=()[\]]*?)\[/.exec(code);
+  if(!header)return null;
+  const category=header[1]!,rawName=header[2]?.trim()??"";
+  const drawable=DSL_GEOMETRY_DECLARATION_CATEGORIES.some(value=>value===category);
+  if(!drawable&&!["instance","extract","transformCopy"].includes(category))return null;
+  if(rawName?!isBareDslName(rawName):!drawable)return null;
+  return header[0].length-1;
 };
 
-const selectorRangeAt = (code: string, cursor: number) => {
-  const open = selectorOpening(code);
-  if (open === null) return null;
-  const close = matchingSquareClose(code, open);
-  const end = close < 0 ? code.length : close;
-  const prefix = code.slice(open + 1, cursor);
-  if (cursor <= open || cursor > end || /["'=():]/.test(prefix)) return null;
-  return tokenRange(code, cursor, /[^\s,[\]]/);
+type SelectorOwner={open:number;limit:number};
+const selectorRangeWithin=(code:string,cursor:number,owner:SelectorOwner)=>{
+  const {open,limit}=owner;
+  const close=matchingSquareClose(code,open);
+  const rawEnd=close<0?limit:Math.min(close,limit);
+  const content=scanDslNesting(code,{start:open+1,end:rawEnd});
+  // A missing close must not absorb the following part operand or call.
+  const structural=[...content.topLevelPositions].find(index=>/[:=(){}]/.test(code[index]??""));
+  const end=structural===undefined?rawEnd:Math.min(rawEnd,structural);
+  if(cursor<=open||cursor>end)return null;
+  const isNameChar=(char:string)=>char!== "@"&&isBareDslIdentifierChar(char);
+  let from=cursor,to=cursor;
+  while(from>open+1&&isNameChar(code[from-1]!))from--;
+  while(to<end&&isNameChar(code[to]!))to++;
+  // The rest of the current comma-delimited slot must be whitespace.
+  // A later independent modifier or the boundary of an unfinished
+  // selector is not part of the token being replaced.
+  const nextComma=content.topLevelCommas.find(index=>index>=to&&index<end);
+  if(code.slice(to,nextComma??end).trim())return null;
+  // Reuse the real Style list grammar to prove the prefix and empty slot.
+  const prefix=code.slice(open+1,from);
+  const probe="Owner["+prefix+"StyleCompletionSlot]";
+  const diagnostics:DslCallDiagnostic[]=[];
+  const parsed=parseNameWithModifiers(probe,{start:0,end:probe.length},diagnostics);
+  if(diagnostics.length||!parsed.modifierNameSpans.some(span=>span.start===6+prefix.length))return null;
+  return {from,to};
+};
+
+const selectorOwnerAt = (code: string, cursor: number):SelectorOwner|null => {
+  const open=selectorOpening(code);
+  if(open!==null){
+    const owner={open,limit:code.length};
+    if(selectorRangeWithin(code,cursor,owner))return owner;
+  }
+  const header=/^\s*(extract|transformCopy)\b/.exec(code);
+  if(!header)return null;
+  const offset=header[0].indexOf(header[1]!),source=code.slice(offset);
+  const declaration=header[1] as "extract"|"transformCopy";
+  const parsed=parseDslExtract(source,declaration);
+  const parts=parsed.payloadSpans.parts;
+  if(!parts)return null;
+  const at=cursor-offset;
+  const segment=extractPartSegments(source,parts).find(row=>row.rawSpan.start<=at&&at<=row.rawSpan.end);
+  if(!segment)return null;
+  const end=segment.colon<0?segment.rawSpan.end:segment.colon;
+  if(at>end)return null;
+  const scan=scanDslNesting(source,{start:segment.span.start,end});
+  const partOpen=[...scan.topLevelPositions].find(index=>source[index]==="[");
+  if(partOpen===undefined||!source.slice(segment.span.start,partOpen).trim())return null;
+  // Require the same single authored part name as the declaration grammar.
+  const diagnostics:DslCallDiagnostic[]=[];
+  const head=parseNameWithModifiers(source,{start:segment.span.start,end:partOpen},diagnostics,true);
+  if(diagnostics.length||!head.name||!head.nameSpan||!isBareDslName(source.slice(head.nameSpan.start,head.nameSpan.end))||head.layerReference)return null;
+  const owner={open:partOpen+offset,limit:end+offset};
+  return selectorRangeWithin(code,cursor,owner)?owner:null;
+};
+const selectorRangeAt=(code:string,cursor:number)=>{
+  const owner=selectorOwnerAt(code,cursor);
+  return owner?selectorRangeWithin(code,cursor,owner):null;
+};
+
+// A physical gap has no mapped token to replace. Only a truly empty
+// comma-delimited slot can authorize a zero-width insertion there.
+const emptySelectorSlotAt = (code: string, cursor: number): boolean => {
+  const range = selectorRangeAt(code, cursor);
+  return range !== null && range.from === range.to;
 };
 
 /** Tolerant modifier-only authoring classifier. It never validates grammar. */
@@ -107,9 +167,11 @@ export const dslModifierCompletionContextAt = (
   compiled: CompiledDslDocument | undefined
 ): DslModifierCompletionContext | null => {
   const current = lineAt(source, position);
-  if (isInComment(source, current.line, current.local)) return null;
-  const code = scanDslSource(source).lines[current.line - 1]?.code ?? current.text;
-  const modifierLine = modifierFrameAt(source, position);
+  const lexed=scanDslSource(source);
+  if(lexed.lines[current.line-1]?.comments.some(comment=>current.local>=comment.start&&current.local<=comment.end)??true)return null;
+  const code = lexed.lines[current.line - 1]?.code ?? current.text;
+  const maskedSource=lexed.lines.map(line=>line.code).join("\n");
+  const modifierLine = modifierFrameAt(lexed.lines,current.line);
 
   // Project multiline selectors through the same logical/physical source
   // map as the parser. Keep a physical-line fallback for an unfinished list.
@@ -132,7 +194,7 @@ export const dslModifierCompletionContextAt = (
         // adjacent preceding code in this table, but still require the
         // resulting entry to physically contain the caret.
         const prior = offset === null ? logical.segments.filter(segment => segment.to < position).at(-1) : undefined;
-        const probeOffset = offset ?? (prior && !source.slice(prior.to, position).trim()
+        const probeOffset = offset ?? (prior && !maskedSource.slice(prior.to, position).trim()
           ? physicalToLogicalOffset(map, logical, prior.to) : null);
         if (probeOffset !== null) {
           const tableText = logicalTextWithPhysicalNewlines(source, logical);
@@ -156,8 +218,8 @@ export const dslModifierCompletionContextAt = (
           // adjacent code boundary in the same direct const can prove it.
           const previous = sub.segments.filter(segment => segment.to < position).at(-1);
           const boundary = previous ? physicalToLogicalOffset(map, sub, previous.to) : null;
-          if (previous && boundary !== null && !source.slice(previous.to, position).trim() &&
-              selectorRangeAt(sub.logicalText, boundary)) {
+          if (previous && boundary !== null && !maskedSource.slice(previous.to, position).trim() &&
+              emptySelectorSlotAt(sub.logicalText, boundary)) {
             return { kind: "modifierReference", from: position, to: position };
           }
         }
@@ -180,29 +242,30 @@ export const dslModifierCompletionContextAt = (
       ? physicalToLogicalOffset(map, logical, previous.to)
       : null;
     const inEnvelope = previous && previousOffset !== null && logical &&
-      !source.slice(previous.to, position).trim() &&
-      selectorRangeAt(logical.logicalText, previousOffset);
+      !maskedSource.slice(previous.to, position).trim() &&
+      emptySelectorSlotAt(logical.logicalText, previousOffset);
     // The normal map can stop at a blank before a split selector's call
     // tail. The preceding envelope and a whitespace-only gap prove the
     // current header. The existing selector parser then proves the slot:
     // parsing stops at the first close; unrelated text is not a valid entry.
     const preceding = !inEnvelope
       ? map.statements.filter(statement =>
-        statement.range.to < position && map.invalidContinuationLines.includes(statement.range.endLine) &&
-        !source.slice(statement.range.to, position).trim()
+        statement.range.to < position &&
+        !maskedSource.slice(statement.range.to, position).trim()
       ).at(-1)
       : undefined;
     const last = preceding?.segments.at(-1);
-    const open = preceding ? selectorOpening(preceding.logicalText) : null;
-    const stillInSelector = preceding && last && open !== null && !source.slice(last.to, position).trim() &&
-      selectorRangeAt(preceding.logicalText, preceding.logicalText.length);
-    const atUnfinishedEnd = stillInSelector && !source.slice(position).trim();
-    const close = stillInSelector && !atUnfinishedEnd ? source.indexOf("]", position) : -1;
+    const owner = preceding ? selectorOwnerAt(preceding.logicalText,preceding.logicalText.length) : null;
+    const open=owner?.open??null;
+    const stillInSelector = preceding && last && open !== null && !maskedSource.slice(last.to, position).trim() &&
+      emptySelectorSlotAt(preceding.logicalText, preceding.logicalText.length);
+    const atUnfinishedEnd = stillInSelector && !maskedSource.slice(position).trim();
+    const close = stillInSelector && !atUnfinishedEnd ? maskedSource.indexOf("]", position) : -1;
     let provenSplitGap = false;
     if (preceding && open !== null && close >= position) {
       const prefix = `StyleOwner${preceding.logicalText.slice(open)} `;
       const slot = "StyleCompletionSlot";
-      const probe = `${prefix}${slot}${source.slice(position, close + 1)}`;
+      const probe = `${prefix}${slot}${maskedSource.slice(position, close + 1)}`;
       const diagnostics: DslCallDiagnostic[] = [];
       const result = parseNameWithModifiers(probe, { start: 0, end: probe.length }, diagnostics);
       provenSplitGap = diagnostics.length === 0 &&
