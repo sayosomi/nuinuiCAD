@@ -1,3 +1,7 @@
+import { parseScalarExpression } from "../scalars/expressionParser";
+import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
+import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
+import { resolveModuleLexicalPath,isModuleLookupVisibleWithinBody } from "./moduleLexicalResolution";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { resolveGeometryPropertyMetadata } from "../scalars/typedGeometryPropertyResolution";
 import { scalarExpressionChildren, type ScalarExpressionAst } from "../scalars/expressionAst";
@@ -6,11 +10,48 @@ import { parseDslReferenceToken } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import type { ScalarExpressionType } from "../scalars/types";
-import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
+import type { TypedScalarExpression,ScalarExpressionResolvedGeometryProperty } from "../scalars/typedExpressionAst";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
-import { scalarTypeOfDslValueType } from "./dslValueTypes";
+import { scalarTypeOfDslValueType,scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
 import { numericGeometryStaticTargetForConstruction, sourceNumericGeometryPropertyForStaticTarget } from "../geometry/numericGeometryProperties";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
+
+/** Static local Module declarations have no materialized element in an
+ * incomplete document. Carry the same canonical construction-property proof
+ * used for scalar operand completion, never an invented model element ID. */
+const completionStaticModuleProperty=(compiled:CompiledDslDocument,statementIndex:number,node:ScalarExpressionAst):ScalarExpressionResolvedGeometryProperty|null=>{
+  const namespace=compiled.sourceLexicalNamespace;
+  if(!namespace||node.kind!=="referenceAccess"||node.receiver.kind!=="reference"||node.receiver.localArgumentDotSpan)return null;
+  const selectors=node.postfix.flatMap(part=>part.kind==="geometry"&&!part.optional?[part.name]:[]);
+  if(selectors.length!==node.postfix.length||!selectors.length)return null;
+  const declaration=resolveAuthoredSourceGeometryDeclaration(namespace,statementIndex,parseDslReferenceToken(node.receiver.name));
+  const owner=moduleOwnerIndexOf(compiled.statements,statementIndex);
+  if(declaration?.statement.kind!=="element"||owner===null||declaration.statementIndex>=statementIndex||
+     compiled.sourceElementsByStatementIndex.has(declaration.statementIndex)||moduleOwnerIndexOf(compiled.statements,declaration.statementIndex)!==owner)return null;
+  const property=sourceNumericGeometryPropertyForStaticTarget(numericGeometryStaticTargetForConstruction(declaration.statement.category,declaration.statement.construction),selectors);
+  return property?{kind:"pendingAuthoredModuleProperty",property,targetSourceOrder:declaration.statementIndex,type:{kind:"number"}}:null;
+};
+
+const completionGeometryOperandResolution=(compiled:CompiledDslDocument,statementIndex:number,ast:ScalarExpressionAst)=>{
+  const namespace=compiled.sourceLexicalNamespace!;
+  const elements=[...compiled.sourceElementsByStatementIndex.values()];
+  const orders=new Map([...compiled.sourceElementsByStatementIndex].map(([index,element])=>[element.id,index] as const));
+  const staticProperties=new Map<number,ScalarExpressionResolvedGeometryProperty>();
+  const visit=(node:ScalarExpressionAst)=>{
+    const proof=completionStaticModuleProperty(compiled,statementIndex,node);
+    if(proof)staticProperties.set(node.span.start,proof);
+    for(const child of scalarExpressionChildren(node))visit(child);
+  };
+  visit(ast);
+  const resolved=resolveGeometryPropertyMetadata(ast,elements,orders,{
+    currentSourceOrder:statementIndex,skipPropertySpanStarts:new Set(staticProperties.keys()),
+    resolveAuthoredGeometryReceiver:(receiver,member)=>{
+      const declaration=resolveAuthoredSourceGeometryDeclaration(namespace,statementIndex,parseDslReferenceToken(receiver.name),member?.name);
+      return declaration?compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id??null:null;
+    }
+  });
+  return {...resolved,geometryPropertyReferences:new Map([...resolved.geometryPropertyReferences,...staticProperties])};
+};
 
 /** Exact current compiler receipts for non-bare scalar operands. The type
  * proof never infers a geometry/record receiver's type from its spelling. */
@@ -41,35 +82,10 @@ export const scalarCompletionResolvedOperandTypes = (compiled:CompiledDslDocumen
   // The compiler still retains exact authored geometry products. Use its own
   // static property resolver on the scratch AST and original lexical owner.
   if(probeAst&&compiled.sourceLexicalNamespace){
-    const namespace=compiled.sourceLexicalNamespace;
-    const elements=[...compiled.sourceElementsByStatementIndex.values()];
-    const orders=new Map([...compiled.sourceElementsByStatementIndex].map(([index,element])=>[element.id,index] as const));
-    const properties=resolveGeometryPropertyMetadata(probeAst,elements,orders,{
-      currentSourceOrder:statementIndex,
-      resolveAuthoredGeometryReceiver:(receiver,member)=>{
-        const declaration=resolveAuthoredSourceGeometryDeclaration(namespace,statementIndex,parseDslReferenceToken(receiver.name),member?.name);
-        return declaration?compiled.sourceElementsByStatementIndex.get(declaration.statementIndex)?.id??null:null;
-      }
-    }).geometryPropertyReferences;
+    const properties=completionGeometryOperandResolution(compiled,statementIndex,probeAst).geometryPropertyReferences;
     const visit=(node:ScalarExpressionAst)=>{
       const property=properties.get(node.span.start);
       if(property?.type&&(node.kind==="referenceAccess"||node.kind==="geometryProperty"))add(node.span,property.type);
-      // Module definitions need not have any runtime instances. Use the same
-      // authored lexical declaration and static construction property catalog
-      // as property completion, without inventing a materialized geometry ID.
-      else if(node.kind==="referenceAccess"&&node.receiver.kind==="reference"&&!node.receiver.localArgumentDotSpan){
-        const selectors=node.postfix.flatMap(part=>part.kind==="geometry"&&!part.optional?[part.name]:[]);
-        if(selectors.length===node.postfix.length&&selectors.length){
-          const declaration=resolveAuthoredSourceGeometryDeclaration(namespace,statementIndex,parseDslReferenceToken(node.receiver.name));
-          const owner=moduleOwnerIndexOf(compiled.statements,statementIndex);
-          if(declaration?.statement.kind==="element"&&owner!==null&&declaration.statementIndex<statementIndex&&
-             !compiled.sourceElementsByStatementIndex.has(declaration.statementIndex)&&
-             moduleOwnerIndexOf(compiled.statements,declaration.statementIndex)===owner&&
-             sourceNumericGeometryPropertyForStaticTarget(numericGeometryStaticTargetForConstruction(declaration.statement.category,declaration.statement.construction),selectors)){
-            add(node.span,{kind:"number"});
-          }
-        }
-      }
       for(const child of scalarExpressionChildren(node))visit(child);
     };
     visit(probeAst);
@@ -91,4 +107,35 @@ export const scalarCompletionResolvedOperandTypes = (compiled:CompiledDslDocumen
     }
   }
   return types;
+};
+
+/** Validate the authored numeric selector, not the spelling of its owner.
+ * The common lexical resolver and scalar checker remain authoritative even
+ * when the following property name is still unfinished. No evaluation or
+ * candidate-specific document compilation is needed. */
+export const scalarCompletionOccurrenceOperandValid=(compiled:CompiledDslDocument,statementIndex:number,source:string):boolean=>{
+  const namespace=compiled.sourceLexicalNamespace;
+  const parsed=parseScalarExpression(source,{start:0,end:source.length},{rolePostfix:compiled.stagedRootScalarReferenceRoles});
+  if(!namespace||!parsed.ast||parsed.diagnostics.length)return false;
+  const ids=compiled.statementMap?.statementIdByStatementIndex??new Map(namespace.allDeclarations.map(row=>[row.statementIndex,row.statementId]));
+  const ownerIndex=moduleOwnerIndexOf(compiled.statements,statementIndex),header=ownerIndex===null?undefined:compiled.statements[ownerIndex];
+  const ownerScope=ownerIndex===null?undefined:[...namespace.scopeIndex.scopes.values()].find(scope=>scope.kind==="module"&&scope.openingStatementIndex===ownerIndex);
+  const overlays=header?.kind==="moduleDefinition"&&ownerScope?[{bodyScopeId:ownerScope.id,value:header,parameters:header.parameters.map((value,index)=>({index,name:value.name,value}))}]:[];
+  const resolve=(name:string):ScalarExpressionType|null=>{
+    const lookup=resolveModuleLexicalPath({sourceNamespace:namespace,stableStatementIdByIndex:ids,parameterOverlays:overlays},statementIndex,parseDslReferenceToken(name));
+    if(lookup.kind==="invalidOverlayTraversal"||ownerScope&&!isModuleLookupVisibleWithinBody(namespace,lookup,ownerScope.id))return null;
+    if(lookup.kind==="parameter")return scalarExpressionTypeOfDslValueType(lookup.parameter.value.valueType);
+    if(lookup.kind==="iteration")return lookup.valueType?scalarExpressionTypeOfDslValueType(lookup.valueType):{kind:"number"};
+    if(lookup.kind==="resolved"&&lookup.declaration.statementIndex<statementIndex&&lookup.declaration.statement.kind==="typedDeclaration")return scalarExpressionTypeOfDslValueType(lookup.declaration.statement.valueType);
+    return null;
+  };
+  try{
+    const refs=collectScalarExpressionReferences(parsed.ast,{authoredReceiversAreBoundSeparately:true});
+    const types=refs.map(ref=>resolve(ref.name));
+    if(types.some(type=>!type))return false;
+    const geometry=completionGeometryOperandResolution(compiled,statementIndex,parsed.ast);
+    if(geometry.issues.length)return false;
+    const checked=typecheckScalarExpression(parsed.ast,{expectedType:{kind:"number"},references:types.map(type=>({kind:"resolvedType" as const,bindingId:null,type})),geometryPropertyReferences:geometry.geometryPropertyReferences});
+    return checked.type?.kind==="number"&&checked.diagnostics.length===0;
+  }catch{return false;}
 };
