@@ -258,7 +258,7 @@ export { createSelectedNumericSpanProjection } from "./geometry/selectedNumericS
 
 export { prepareSelectedGeneratedLegacyCoordinateExcerpt, type SelectedGeneratedLegacyCoordinateTarget, type SelectedLegacyCoordinateReferenceTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
 
-export { proveFormalStaticSegmentMoveCorrespondence, canonicalTransformationStageIdentity, canonicalRetainedTransformationPlansMatch } from "./dsl/moduleSegmentMoveProof";
+export { proveStaticSiblingSegmentMovePreconditions, proveFormalStaticSegmentMoveCorrespondence, canonicalTransformationStageIdentity, canonicalRetainedTransformationPlansMatch } from "./dsl/moduleSegmentMoveProof";
 
 export { completedStagePointSlotForTarget, completedStagePointIdForReference, completedStageHeaderSourceForTarget, stageDraftReplacementMatches } from "./dsl/dslStageReferenceSource";
 

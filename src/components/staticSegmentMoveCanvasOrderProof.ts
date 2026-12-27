@@ -1,5 +1,5 @@
 import { hitTestCanvasGeometryAll } from "../components/DrawingCanvasHitTest";
-import { canvasAuthoredPaintOrder } from "../components/canvasDrawOrder";
+import { canvasAuthoredPaintOrder, canvasOverlayGeometries } from "../components/canvasDrawOrder";
 import { projectCanvasFills } from "../components/canvasFillPresentation";
 import { equalFinite, isolatedOrderReversals, type OrderReversal } from "../geometry/staticSegmentMoveEvidence";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
@@ -47,8 +47,14 @@ export const proveStaticSegmentMoveCanvasRank = (
       item.kind === "point" || item.kind === "image" || order.rankById.has(item.elementId)) &&
     [...snapshot.evaluation.mirrorCopyPreviews?.keys() ?? []].every(id => order.rankById.has(id));
   if (!allRanked(before, old) || !allRanked(after, next)) return null;
-  const rankChanges = isolatedOrderReversals(old.ids, next.ids, moved);
-  if (!rankChanges || [...moved].some(id => !old.rankById.has(id) || !next.rankById.has(id))) return null;
+  const pointOrder=(snapshot:CanvasSnapshot)=>canvasOverlayGeometries(snapshot.elements,snapshot.evaluation.computedGeometry)
+    .filter(row=>row.kind==="point"&&!snapshot.evaluation.calculationOnlyElementIds?.has(row.elementId)).map(row=>row.elementId);
+  const oldPoints=pointOrder(before),nextPoints=pointOrder(after);
+  const strokeChanges=isolatedOrderReversals(old.ids,next.ids,moved);
+  const pointChanges=isolatedOrderReversals(oldPoints,nextPoints,moved);
+  if(!strokeChanges||!pointChanges||[...moved].some(id=>
+    !(old.rankById.has(id)&&next.rankById.has(id)||oldPoints.includes(id)&&nextPoints.includes(id))))return null;
+  const rankChanges=[...strokeChanges,...pointChanges];
   const a = projectCanvasFills(before.evaluation), b = projectCanvasFills(after.evaluation);
   const reversals: CanvasOrderingPair[] = [];
   for (const pair of rankChanges) {
