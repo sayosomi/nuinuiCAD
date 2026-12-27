@@ -6,6 +6,8 @@ import {
   type SourceSnapshot
 } from "@nuinuicad/nui-language";
 
+import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
+
 export const sameSavedCandidateSources = (current: CompiledDslDocument, pinned: CompiledDslDocument): boolean => {
   const currentContext = current.moduleRuntimeContext;
   const pinnedContext = pinned.moduleRuntimeContext;
@@ -16,6 +18,47 @@ export const sameSavedCandidateSources = (current: CompiledDslDocument, pinned: 
   const pinnedFingerprints = pinnedContext.graph.dependencyFingerprints;
   return currentFingerprints.size === pinnedFingerprints.size &&
     [...pinnedFingerprints].every(([documentId, fingerprint]) => currentFingerprints.get(documentId) === fingerprint);
+};
+
+
+/** Host-only evidence for a private recovery graph. The original root may be
+ * parser-invalid, but every saved dependency and import directive must be
+ * the same compiler-owned artifact; no ordinary Canvas continuity is relaxed. */
+export type TemporaryExtractGraphEvidence = {
+  originalGraph: MultiDocumentImportGraph<unknown>;
+  candidateGraph: MultiDocumentImportGraph<unknown>;
+};
+const samePrivateExtractSavedGraph = (current: CompiledDslDocument, candidate: CompiledDslDocument,
+  evidence: TemporaryExtractGraphEvidence): boolean => {
+  const { originalGraph: original, candidateGraph: next } = evidence;
+  if (!next.valid || original.diagnostics.length || original.rootDocumentId !== next.rootDocumentId ||
+    current.spans.sourceMap.source !== original.rootSource.normalizedSource ||
+    current.spans.sourceMap.sourceRevision !== original.rootSource.sourceRevision ||
+    candidate.moduleRuntimeContext?.graph !== next ||
+    candidate.spans.sourceMap.source !== next.rootSource.normalizedSource ||
+    candidate.spans.sourceMap.sourceRevision !== next.rootSource.sourceRevision ||
+    original.dependencyFingerprints.size !== next.dependencyFingerprints.size ||
+    original.nodes.size !== next.nodes.size || original.edges.length !== next.edges.length) return false;
+  const before = original.nodes.get(original.rootDocumentId)?.artifact;
+  const after = next.nodes.get(next.rootDocumentId)?.artifact;
+  if (!before || !after || before.source !== original.rootSource || after.source !== next.rootSource ||
+    before.statementIdByStatementIndex.size !== after.statementIdByStatementIndex.size ||
+    [...before.statementIdByStatementIndex].some(([index, id]) =>
+      after.statementIdByStatementIndex.get(index) !== id ||
+      current.statementMap?.statementIdByStatementIndex?.get(index) !== id ||
+      candidate.statementMap?.statementIdByStatementIndex?.get(index) !== id)) return false;
+  for (const [id, fingerprint] of original.dependencyFingerprints) {
+    const old = original.nodes.get(id)?.artifact.source, saved = next.nodes.get(id)?.artifact.source;
+    if (!old || old.kind !== "dependency-saved" || !saved || saved.kind !== "dependency-saved" ||
+      old.documentId !== saved.documentId || old.savedSourceFingerprint !== saved.savedSourceFingerprint ||
+      old.normalizedSource !== saved.normalizedSource ||
+      next.dependencyFingerprints.get(id) !== fingerprint) return false;
+  }
+  const key = (edge: MultiDocumentImportGraph<unknown>["edges"][number]) =>
+    JSON.stringify([edge.importerDocumentId, edge.importIdentity.localIdentity, edge.importPath, edge.alias, edge.targetDocumentId]);
+  const keys = new Set(original.edges.filter(e => e.status === "resolved").map(key));
+  return keys.size === original.edges.length && new Set(next.edges.map(key)).size === keys.size &&
+    next.edges.every(e => e.status === "resolved" && keys.has(key(e)));
 };
 
 
@@ -49,14 +92,15 @@ const sameEnclosingStatement = (
   : after.enclosing !== null && before.enclosing.statementIndex === after.enclosing.statementIndex &&
     before.enclosing.branch === after.enclosing.branch;
 
-export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: current, canvasSnapshot: snapshot }: {
+export const proveTemporarilyCompletedExtract = ({ target, currentCompiled: current, canvasSnapshot: snapshot, graphEvidence }: {
   target: DslReferencePickTarget;
   currentCompiled: CompiledDslDocument;
   canvasSnapshot: { source: SourceSnapshot; compiled: CompiledDslDocument };
+  graphEvidence?: TemporaryExtractGraphEvidence;
 }): DslReferencePickTarget | null => {
   const candidate = snapshot.compiled;
   const original = current.spans.sourceMap;
-  if (!sameSavedCandidateSources(current, candidate)) return null;
+  if (graphEvidence ? !samePrivateExtractSavedGraph(current, candidate, graphEvidence) : !sameSavedCandidateSources(current, candidate)) return null;
   const { from, to } = target.range;
   if (!isEmptyExtractRightBoundary(current, target) || !candidate.document ||
     snapshot.source.sourceRevision !== original.sourceRevision + 1 ||

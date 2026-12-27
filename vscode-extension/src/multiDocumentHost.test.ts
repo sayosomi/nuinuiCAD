@@ -1591,7 +1591,7 @@ describe("VS Code completion with the active Module host", () => {
       const candidate=semantic?.compiled.unassignedReferenceDraft?.compiled;
       expect(semantic?.sourceText).toBe(text);
       if(!candidate||!isLastGoodDslDocument(candidate))throw Error("Expected canonical private Pick recovery frame");
-      expect(await host.terminalReferencePickGraphFor(doc,from)).toBeNull();
+      expect(await host.privateRecoveryReferencePickGraphFor(doc,from)).toBeNull();
       const state=host.diagnosticsStateFor(doc);
       if(state.status!=="current"||state.owner!=="multi-document")throw Error("Missing authored draft authority");
       const current=await host.verifySavedUnassignedPickGraph(doc,state.snapshot);

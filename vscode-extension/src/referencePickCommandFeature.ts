@@ -128,7 +128,7 @@ type ActiveReferencePick = {
   bridge: VscodeReferencePickSourceBridge | null;
   starting?: boolean;
   graphSemantic?: VscodeMultiDocumentLanguageSemanticSnapshot;
-  terminalGraph?: NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["terminalReferencePickGraphFor"]>>>;
+  recoveryGraph?: NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["privateRecoveryReferencePickGraphFor"]>>>;
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   requiresPublishedCandidateGraph?: true;
   startedDraftCanvasFence?: () => boolean;
@@ -137,8 +137,7 @@ type ActiveReferencePick = {
   confirmClaimed?: true;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
-  expectedTargetProof?: VscodeReferencePickTargetProof;
-  browse?: true;
+  expectedTargetProof: VscodeReferencePickTargetProof;
   webviewDisposable: vscode.Disposable;
   panelDisposable: vscode.Disposable;
 };
@@ -1278,23 +1277,33 @@ export const registerVscodeReferencePickFeature = ({
     const host = activeVscodeMultiDocumentHost();
     const exactGraphSemantic = host ? await graphSemanticSnapshotFor(current.editor.document, current.normalizedSourceOffset) : null;
     const expected = current.expectedTargetProof;
-    const terminalGraph = !exactGraphSemantic && !current.browse && expected && expected.role === "geometry" &&
-      expected.expectedGeometryInterface === "path" && expected.multiplicity === "single" && expected.oldText === ""
-      ? await host?.terminalReferencePickGraphFor?.(current.editor.document, current.normalizedSourceOffset) : null;
-    const graphSemantic = exactGraphSemantic ?? terminalGraph?.semantic ?? null;
+    if (active !== current || current.editor.document.version !== current.documentVersion ||
+      current.editor.document.getText() !== capturedSource || !current.endpoint.isAuthoritativeReady()) {
+      current.starting = false;
+      return;
+    }
+    const currentSession = languageAnalysisSessionFor(current.editor.document);
+    if (currentSession.getSource() !== capturedSource) currentSession.replaceSource(capturedSource);
+    const source = {
+      normalizedSource: normalizedSourceFor(capturedSource),
+      sourceRevision: currentSession.getSourceRevision()
+    };
+    const localSemantic = exactGraphSemantic ? null : currentCompiledSemanticSnapshotFor(currentSession, source);
+    const emptyTarget = expected && expected.multiplicity === "single" && expected.oldText === "";
+    const recoveryKind = emptyTarget && expected &&
+      (exactGraphSemantic ?? localSemantic)?.compiled.statements[expected.sourceAnchor.statementIndex]?.kind;
+    const recoverExtract = recoveryKind === "extract" && expected?.range.from === expected?.range.to;
+    const recoverTerminal = !exactGraphSemantic && emptyTarget && expected?.role === "geometry" &&
+      expected.expectedGeometryInterface === "path";
+    const recoveryGraph = recoverExtract || recoverTerminal
+      ? await host?.privateRecoveryReferencePickGraphFor?.(current.editor.document, current.normalizedSourceOffset) : null;
+    const graphSemantic = recoveryGraph?.semantic ?? exactGraphSemantic ?? null;
     current.starting = false;
     if (active !== current || current.editor.document.version !== current.documentVersion ||
       current.editor.document.getText() !== capturedSource || !current.endpoint.isAuthoritativeReady()) return;
     current.graphSemantic = graphSemantic ?? undefined;
-    current.terminalGraph = terminalGraph ?? undefined;
-    const currentSession = languageAnalysisSessionFor(current.editor.document);
-    const rawSource = current.editor.document.getText();
-    if (currentSession.getSource() !== rawSource) currentSession.replaceSource(rawSource);
-    const source = {
-      normalizedSource: normalizedSourceFor(rawSource),
-      sourceRevision: currentSession.getSourceRevision()
-    };
-    const semantic = graphSemantic ?? currentCompiledSemanticSnapshotFor(currentSession, source);
+    current.recoveryGraph = recoveryGraph ?? undefined;
+    const semantic = graphSemantic ?? localSemantic;
     if (graphSemantic) source.sourceRevision = graphSemantic.sourceRevision;
     const freshTarget = semantic?.compiled
       ? queryDslReferencePickTarget({
@@ -1303,13 +1312,13 @@ export const registerVscodeReferencePickFeature = ({
           semantic
         })
       : null;
-    if (!freshTarget && !current.browse) {
+    if (!freshTarget) {
       clearActive(false);
       refreshContext(current.editor);
       return;
     }
 
-    const published = graphSemantic && freshTarget && !current.browse && current.expectedTargetProof
+    const published = graphSemantic && freshTarget && current.expectedTargetProof
       ? canvasPublicationFor(current.editor.document) : null;
     const publishedRuntime = published?.status === "current" ? published.canvasRuntime : null;
     // Keep the exact semantic target; only the authored, unresolved draft is
@@ -1361,13 +1370,12 @@ export const registerVscodeReferencePickFeature = ({
 
     // A single dispatch owns the source transaction. The canonical draft
     // supersedes occupied projections; partial repair is not an occupied edit.
-    const editVerification=terminalGraph?"terminal":graphDraftPick?"draft":completedModuleScalarArgumentPick?"module-scalar":completedModuleExportPick?"module-export":measurementPick?"measurement":
+    const editVerification=recoveryGraph?"private-recovery":graphDraftPick?"draft":completedModuleScalarArgumentPick?"module-scalar":completedModuleExportPick?"module-export":measurementPick?"measurement":
       completedModuleArgumentPick?"module-argument":occupiedConstructionPick?"construction":
       partialRepair?"repair":completedStagePick?"stage":undefined;
     // Real target-bound confirmations cannot fall through to the legacy
     // pinned Canvas editor path when no exact native transition exists.
-    // Browse is still available as an explicit reference-copy/insert action.
-    if(!current.browse&&nativeProcess?.() instanceof RustEvaluationProcess&&!editVerification){
+    if(nativeProcess?.() instanceof RustEvaluationProcess&&!editVerification){
       clearActive(false);
       void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.unprovedTarget"));
       return;
@@ -1382,10 +1390,10 @@ export const registerVscodeReferencePickFeature = ({
       if(!rustTransport)return false;
       const sourceOnly=process instanceof RustEvaluationProcess;
       const valid=await (sourceOnly?current.authoringOpeningFence?.()&&(
-        editVerification==="terminal"?terminalGraph!.verifyCompletion(plan.replacement,direct,process,recordNativeFence):
+        editVerification==="private-recovery"?recoveryGraph!.verifyCompletion(plan.replacement,direct,process,recordNativeFence):
         editVerification==="repair"?host.verifyPartialRepairPickCompletion(document,plan,structured,process,recordNativeFence):
         editVerification==="draft"?host.verifyDraftReferencePickAuthoringEdit(document,plan,recordNativeFence):
-        host.verifyCompletedReferencePickAuthoringEdit(document,plan,editVerification,recordNativeFence)):editVerification==="terminal"?terminalGraph!.verifyCompletion(plan.replacement,direct,process,recordNativeFence):
+        host.verifyCompletedReferencePickAuthoringEdit(document,plan,editVerification,recordNativeFence)):editVerification==="private-recovery"?recoveryGraph!.verifyCompletion(plan.replacement,direct,process,recordNativeFence):
         editVerification==="draft"?host.verifyUnassignedReferencePickCompletion(document,plan,
           graphSemantic&&freshTarget&&isConstructionDraftGraphPick(graphSemantic.compiled,freshTarget)?structured:direct,process,recordNativeFence):
         editVerification==="module-scalar"?host.verifyCompletedModuleScalarArgumentPickCompletion(document,plan,process,recordNativeFence):
@@ -1406,7 +1414,6 @@ export const registerVscodeReferencePickFeature = ({
       requestId: current.requestId,
       verifiedRetainedReferencesForStart:()=>current.graphPickResult?.retainedImmutableReferences,
       verifiedOrderedOccurrencesForStart:()=>current.graphPickResult?.orderedOccurrences,
-      ...(current.browse ? { browse: true } : {}),
       normalizedSourceOffset: current.normalizedSourceOffset,
       ...(!partialRepair && current.initialDraftReferences !== undefined
         ? { initialDraftReferences: current.initialDraftReferences }
@@ -1414,15 +1421,15 @@ export const registerVscodeReferencePickFeature = ({
       ...(current.initialNumericPropertyDraft
         ? { initialNumericPropertyDraft: current.initialNumericPropertyDraft }
         : {}),
-      ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
+      expectedTargetProof: current.expectedTargetProof,
       ...((partialRepair || completedModuleScalarArgumentPick || completedModuleExportPick || completedModuleArgumentPick || measurementPick || completedStagePick || occupiedConstructionPick || measurementDraftPick ||
         !!(graphSemantic&&freshTarget&&pureConstructionDraftSourceAt(graphSemantic.compiled,freshTarget))) ? { preserveUnchangedSource: true as const } : {}),
       ...(validateGraphEdit?{validateGraphDraftEdit:validateGraphEdit}:{}),
-      ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
+      ...(recoveryGraph?.kind === "terminal-prefix" && recoveryGraph.evidence ? { terminalGraphRoot: recoveryGraph.evidence } : {}),
       ...(graphSemantic ? {
         semanticSnapshot: graphSemantic,
         validateSemanticSnapshot: async () => {
-          if (terminalGraph) return await terminalGraph.verify() && active === current &&
+          if (recoveryGraph) return await recoveryGraph.verify() && active === current &&
             current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady();
           const latest = await graphSemanticSnapshotFor(current.editor.document, current.normalizedSourceOffset);
           if (active !== current || !latest || latest.compiled !== graphSemantic.compiled ||
@@ -1438,23 +1445,24 @@ export const registerVscodeReferencePickFeature = ({
       } : {}),
       postMessage: (message) => {
         if (message.type !== "referencePickStartRequest" || !graphSemantic) return current.endpoint.panel.webview.postMessage(message);
-        if (terminalGraph) {
+        if (recoveryGraph) {
+          current.requiresPublishedCandidateGraph = true;
           void (async () => {
-            if (!rustTransport || !(await terminalGraph.verify()) || active !== current) throw new Error("Terminal Pick is stale");
+            if (!rustTransport || !(await recoveryGraph.verify()) || active !== current) throw new Error("Private recovery Pick is stale");
             const process=nativeProcess?.();
-            const nativeOpening=process instanceof RustEvaluationProcess?await terminalGraph.acquireNativeOpening(process):undefined;
-            if(process instanceof RustEvaluationProcess&&!nativeOpening)throw new Error("Unproved terminal native opening");
+            const nativeOpening=process instanceof RustEvaluationProcess?await recoveryGraph.acquireNativeOpening(process):undefined;
+            if(process instanceof RustEvaluationProcess&&!nativeOpening)throw new Error("Unproved private recovery native opening");
             if(nativeOpening)current.authoringOpeningFence=nativeOpening.live;
-            const evaluation=nativeOpening?.evaluation??await evaluatePreparedRust(terminalGraph.runtime.preparedRustEvaluation,rustTransport);
-            if (!(await terminalGraph.verify()) || active !== current || !current.endpoint.isAuthoritativeReady() || nativeOpening&&!nativeOpening.live()) {
-              throw new Error("Terminal Pick changed during evaluation");
+            const evaluation=nativeOpening?.evaluation??await evaluatePreparedRust(recoveryGraph.runtime.preparedRustEvaluation,rustTransport);
+            if (!(await recoveryGraph.verify()) || active !== current || !current.endpoint.isAuthoritativeReady() || nativeOpening&&!nativeOpening.live()) {
+              throw new Error("Private recovery Pick changed during evaluation");
             }
             const graphSnapshot = projectReferencePickGraphSnapshot({
-              request: message, semantic: graphSemantic, evaluation, terminal: terminalGraph,
+              request: message, semantic: graphSemantic, evaluation, terminal: recoveryGraph,
               ...(nativeOpening?{authoringSourceOnly:true as const}:{})
             });
             if (!graphSnapshot || !graphSnapshot.result.candidateReferences.length ||
-                active !== current || !current.endpoint.isAuthoritativeReady()) throw new Error("Terminal Pick projection unavailable");
+                active !== current || !current.endpoint.isAuthoritativeReady()) throw new Error("Private recovery Pick projection unavailable");
             current.graphPickResult = graphSnapshot.result;
             await current.endpoint.panel.webview.postMessage({ ...message, graphSnapshot });
           })().catch(() => {
@@ -1624,8 +1632,8 @@ export const registerVscodeReferencePickFeature = ({
     // The bridge is waiting while graph projection runs. A reply can only
     // describe candidates from the Host result after that result is ready.
     if (current.requiresPublishedCandidateGraph && !current.graphPickResult && result.status !== "canceled") return;
-    if (current.terminalGraph && result.status !== "canceled") {
-      if (!current.terminalGraph.isCurrent() || !current.endpoint.isAuthoritativeReady()) {
+    if (current.recoveryGraph && result.status !== "canceled") {
+      if (!current.recoveryGraph.isCurrent() || !current.endpoint.isAuthoritativeReady()) {
         cancelActive();
         if(result.status==="confirmed")void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.confirmGraphChanged"));
         return;
@@ -1653,7 +1661,7 @@ export const registerVscodeReferencePickFeature = ({
     if (active !== current) return;
     if (outcome === "started") {
       const semantic = current.graphSemantic;
-      if (semantic && current.graphPickResult && !current.browse) {
+      if (semantic && current.graphPickResult) {
         current.startedDraftCanvasFence = current.endpoint.captureDraftCanvasFence?.(semantic) ?? undefined;
       }
       revealExistingCanvas(current.endpoint.panel, false);
@@ -1739,16 +1747,25 @@ export const registerVscodeReferencePickFeature = ({
           matchOnDetail: true
         }
       );
-      // Dismissing target choice keeps Browse available; never choose a range implicitly.
+      // Dismissing target choice cancels this request without touching Canvas.
       if (
         vscode.window.activeTextEditor !== editor ||
         document.version !== documentVersion ||
         document.getText() !== capturedSource ||
         selectionSignatureFor(editor) !== capturedSelection
       ) return;
-      selectedTarget = selected?.target ?? null;
+      if (!selected) return;
+      selectedTarget = selected.target;
     }
-    const targetProof = selectedTarget ? referencePickTargetProofFor(captured.source.normalizedSource, selectedTarget) : null;
+    if (!selectedTarget) {
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.noTarget"));
+      return;
+    }
+    const targetProof = referencePickTargetProofFor(captured.source.normalizedSource, selectedTarget);
+    if (!targetProof) {
+      void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguage)("referencePick.noTarget"));
+      return;
+    }
     const capturedCompile = (graphSemantic ?? captured.semantic)?.compiled;
     // An exact pure-value Source owner is not yet proof of its native
     // edit route. Do not fall back to an ordinary drawable or Browse
@@ -1810,7 +1827,7 @@ export const registerVscodeReferencePickFeature = ({
       bridge: null,
       ...(seedReferences.length > 0 ? { initialDraftReferences: seedReferences } : {}),
       ...(initialNumericPropertyDraft ? { initialNumericPropertyDraft } : {}),
-      ...(targetProof ? { expectedTargetProof: targetProof } : { browse: true as const }),
+      expectedTargetProof: targetProof,
       webviewDisposable: { dispose: () => undefined },
       panelDisposable: { dispose: () => undefined }
     };
