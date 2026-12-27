@@ -1,3 +1,4 @@
+import type { GeneratedOccurrenceRevealReceipt } from "./generatedOccurrenceReveal";
 import type {ImmutableGeometryReveal} from "./canvasImmutableGeometryReveal";
 import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel, LockedBezierStartLengthResult } from "./lockedBezierStartLengthProtocol";
 import type { GeometryRetargetCanvasCandidateProof } from "./geometryReferenceRetargetCanvasProof";
@@ -289,6 +290,17 @@ export type VscodeCanvasLocalDragIdentity = {
   documentVersion:number; hostDocumentUri:string; sourceRevision:number; incarnationId:string;
   statementIds:readonly (readonly [number,string])[];
 };
+/** Route selected inspection independently of ordinary native evaluation.
+ * This checks only the mode; the native decoder still owns payload validation. */
+export const requestsGeneratedOccurrenceInspection = (input: unknown): input is {
+  inspectionSelector: { mode: "generatedOccurrenceInputs" };
+} => {
+  if (typeof input !== "object" || input === null || !("inspectionSelector" in input)) return false;
+  const selector = input.inspectionSelector;
+  return typeof selector === "object" && selector !== null && "mode" in selector &&
+    selector.mode === "generatedOccurrenceInputs";
+};
+
 export type VscodeRustEvaluationRequest = {
   type: "rustEvaluationRequest";
   id: number;
@@ -312,6 +324,9 @@ export type VscodeCanvasNavigationRequest =
       documentVersion: number;
       normalizedSourceOffset: number;
       calculationOnlyReveal?: ImmutableGeometryReveal;
+      generatedOccurrenceReveal?: GeneratedOccurrenceRevealReceipt;
+      generatedOccurrenceUnavailable?: true;
+      generatedOccurrenceLocalQuery?: true;
       sourceTarget?: never;
       sourceRevision?: never;
       graphRevision?: never;
@@ -322,6 +337,8 @@ export type VscodeCanvasNavigationRequest =
       documentVersion: number;
       normalizedSourceOffset: number;
       calculationOnlyReveal?: ImmutableGeometryReveal;
+      generatedOccurrenceReveal?: GeneratedOccurrenceRevealReceipt;
+      generatedOccurrenceUnavailable?: true;
       sourceTarget: DslCanvasRevealSourceTarget;
       sourceRevision: number;
       graphRevision: number;

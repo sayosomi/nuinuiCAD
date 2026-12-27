@@ -26,9 +26,10 @@ const fixtureBinaryPath = join(cargoTargetDirectory, "debug", "examples", fixtur
 type RustArtifact = "stdio" | "fixture";
 
 const stdioTargetTestFiles = new Set([
-  resolve(repositoryRoot, "test/transitiveGeneratedModuleControlRust.integration.test.ts"),
+  resolve(repositoryRoot, "src/dsl/generatedOccurrenceInputInspection.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3277GeneratedImmutableFrame.integration.test.ts"),
   resolve(repositoryRoot, "test/generatedModuleInvocationOrdinalRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/transitiveGeneratedModuleControlRust.integration.test.ts"),
   resolve(repositoryRoot, "test/rootCarrySparseDemandRust.integration.test.ts"),
   resolve(repositoryRoot, "test/rootPublicGeometryScalarCarryRust.integration.test.ts"),
   resolve(repositoryRoot, "test/generatedGeometryInputExecutionDomainRust.integration.test.ts"),

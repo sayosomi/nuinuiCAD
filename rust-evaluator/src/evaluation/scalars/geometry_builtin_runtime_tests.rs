@@ -84,6 +84,7 @@ fn state_with_geometry(
         computed_geometry_order: vec![id.to_owned()],
         pre_mutation_geometry: HashMap::new(),
         consumed_geometry_inputs: HashMap::new(),
+        generated_occurrence_input_inspection: None,
         geometry_mutation_executions: Vec::new(),
         condition_evaluation_traces: Vec::new(),
         instance_base_geometry: HashMap::new(),

@@ -114,6 +114,11 @@ pub(crate) struct GeometryValueReleaseContext<'a> {
 }
 
 impl<'a> ScalarMutationResolver<'a> {
+    pub(crate) fn suspend_geometry_demand_for_selected_read(
+        &self,
+    ) -> super::geometry_builtin_runtime::SelectedGeometryDemandGuard<'_> {
+        self.geometry_requests.suspend_for_selected_read()
+    }
     pub(crate) fn new(program: &'a ValidatedBindingVersions) -> Self {
         Self {
             program,
@@ -1063,6 +1068,10 @@ impl<'a> ScalarMutationResolver<'a> {
             return;
         }
         let _consumer = state.actual_reads.enter("version", &version.version_id);
+        let _selected_scalar = state
+            .generated_occurrence_input_inspection
+            .as_ref()
+            .and_then(|request| request.scalar_scope(version));
         let _generated_read_consumer = state
             .generated_read_availability
             .enter_binding(&version.binding_id);
@@ -1204,6 +1213,9 @@ impl<'a> ScalarMutationResolver<'a> {
             .publish_version(&version.binding_id, &version.version_id);
         self.current
             .insert(version.binding_id.clone(), evaluation.clone());
+        if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+            request.observe_static_export_binding(version, &evaluation);
+        }
         if matches!(version.kind, ValidatedBindingVersionKind::Declare { .. })
             && !version
                 .control
@@ -3080,7 +3092,83 @@ impl ScalarMutationResolver<'_> {
 #[cfg(test)]
 #[path = "mutation_tests.rs"]
 mod tests;
+struct SelectedStaticExportResolver<'a, 'program> {
+    base: &'a ScalarMutationResolver<'program>,
+    bindings: &'a HashMap<BindingId, ScalarEvaluation>,
+}
+impl ScalarDocumentBindingResolver for SelectedStaticExportResolver<'_, '_> {
+    fn resolve_binding(&self, binding_id: &str, state: &EvaluationState) -> ScalarEvaluation {
+        self.bindings
+            .get(binding_id)
+            .cloned()
+            .unwrap_or_else(|| self.base.resolve(binding_id, state))
+    }
+    fn resolve_collection_index(
+        &self,
+        id: &str,
+        index: f64,
+        element_type: &ScalarType,
+        length: Option<f64>,
+        _order: f64,
+        state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        self.base.resolve_collection_index_with_bindings(
+            id,
+            index,
+            element_type,
+            length,
+            state,
+            self.bindings,
+            None,
+        )
+    }
+    fn resolve_collection_length(
+        &self,
+        id: &str,
+        state: &EvaluationState,
+        seen: &mut HashSet<String>,
+    ) -> Option<f64> {
+        self.base
+            .resolve_collection_length_with_bindings(id, state, seen, self.bindings, None)
+            .ok()
+            .flatten()
+    }
+    fn resolve_collection_length_evaluation(
+        &self,
+        id: &str,
+        state: &EvaluationState,
+        seen: &mut HashSet<String>,
+    ) -> Result<Option<f64>, ScalarEvaluation> {
+        self.base
+            .resolve_collection_length_with_bindings(id, state, seen, self.bindings, None)
+    }
+    fn resolve_optional_collection_member(
+        &self,
+        target: &ScalarExpressionResolvedOptionalMemberTarget,
+        ty: &ScalarType,
+        state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        self.base.resolve_optional_collection_member_with_bindings(
+            target,
+            ty,
+            state,
+            self.bindings,
+            None,
+            None,
+        )
+    }
+}
 impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
+    fn selected_static_export_resolver<'a>(
+        &'a self,
+        bindings: &'a HashMap<BindingId, ScalarEvaluation>,
+    ) -> Option<Box<dyn ScalarDocumentBindingResolver + 'a>> {
+        Some(Box::new(SelectedStaticExportResolver {
+            base: self,
+            bindings,
+        }))
+    }
+
     fn peek_binding(&self, binding_id: &str) -> Option<ScalarEvaluation> {
         self.current.get(binding_id).cloned()
     }

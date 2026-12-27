@@ -1,3 +1,6 @@
+import {prepareGeneratedOccurrenceInputInspection,parseGeneratedOccurrenceInputInspectionResult} from "../geometry/generatedOccurrenceInputInspection";
+import {proveGeneratedOccurrenceInputSite} from "@nuinuicad/nui-language";
+import {equalFinite as sameGeneratedRevealProof} from "../geometry/runtimePublicationEquality";
 import { runtimeTemplateIdsByGeneratedId } from "../model/runtimeOccurrence";
 import type { CanvasLayerDefinitionSelection, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { currentImmutableRevealGeometry, immutableRevealGeometryBounds } from "./canvasImmutableGeometryReveal";
@@ -47,11 +50,11 @@ import {
   queryDslCanvasSourceDefinition,
   sourceOwnerForRuntimeElementId, authoredNamespaceRuntimeDescendants
 } from "@nuinuicad/nui-language";
-import { projectDslRevealImmutableGeometry, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
+import { isGeneratedRevealDeclaration, projectDslRevealImmutableGeometry, projectDslRevealRuntimeStatementOwner, projectDslRevealRuntimeTarget, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
   queryDslCanvasRevealRuntimeSemantic,
   queryDslCanvasRevealRuntimeStatementOwner,
-  queryDslCanvasRevealRuntimeTarget
+  queryDslCanvasRevealRuntimeTarget, resolveGeneratedDeclarationReveal, resolveGeneratedOccurrenceReveal
 } from "../dsl/dslCanvasRevealRuntime";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
@@ -68,7 +71,7 @@ import {
   type VscodeCanvasRibbonPositions
 } from "./vscodeCanvasRibbonConfig";
 import { getSelectedElementIds } from "../commands/commandRuntime";
-import { replaceCanvasSelection, resolveOwningModuleInstanceId } from "../commands/selectionCommands";
+import { replaceCanvasSelection, replaceCanvasSelectionMembers, resolveOwningModuleInstanceId } from "../commands/selectionCommands";
 import { canvasObservationSnapshot } from "./canvasObservation";
 import { canvasRevealHiddenLayers } from "./canvasRevealHiddenLayers";
 import { canvasNavigationContainerTarget } from "./canvasNavigationContainerTarget";
@@ -312,6 +315,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     requestId: number;
   } | null>(null);
   const localEvaluationRequestRevisionRef = useRef<number | null>(null);
+  const localGeneratedRevealInputRef = useRef<{input:EvaluateDocumentInput;requestRevision:number;documentVersion:number|null}|null>(null);
   const canvasOpenFrameObserverRef = useRef<CanvasOpenFrameObserver | null>(null);
   const canvasOpenFrameEvidenceRef = useRef<Omit<CanvasOpenFrameEvidence, "drawablePrimitiveCount">>({
     runId: "",
@@ -450,6 +454,25 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, []);
   const canvasFocusRef = useRef<HTMLDivElement>(null);
   const latestRevealStartRef = useRef(0);
+  const revealPresentationGenerationRef=useRef(0);
+  const revealStartPresentationRef=useRef<{requestId:number;generation:number}|null>(null);
+  useLayoutEffect(()=>{
+    const unsubscribeUi=useCadUiStore.subscribe((next,prior)=>{
+      if(next.selectionSubject!==prior.selectionSubject||next.selectedElementId!==prior.selectedElementId||
+        next.selectionAnchorElementId!==prior.selectionAnchorElementId||
+        !sameGeneratedRevealProof(next.selectedElementIds,prior.selectedElementIds)||
+        next.showCanvasPoints!==prior.showCanvasPoints||next.hiddenCanvasLayerIds!==prior.hiddenCanvasLayerIds||
+        next.canvasLayerViewOverrides!==prior.canvasLayerViewOverrides||
+        next.activePickModeSession!==prior.activePickModeSession||
+        next.activeMeasurementInsertTarget!==prior.activeMeasurementInsertTarget)
+        revealPresentationGenerationRef.current++;
+    });
+    const unsubscribeDocument=useCadDocumentStore.subscribe((next,prior)=>{
+      if(next.selectionPast!==prior.selectionPast||next.selectionFuture!==prior.selectionFuture)
+        revealPresentationGenerationRef.current++;
+    });
+    return ()=>{unsubscribeUi();unsubscribeDocument();};
+  },[]);
   const [immutableGeometryReveal, setImmutableGeometryReveal] = useState<{
     requestId: number;
     shape: NonNullable<ReturnType<typeof currentImmutableRevealGeometry>>;
@@ -772,6 +795,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     setLocalNativeDragReceipt(identity&&requestId!==null?{frame:{documentVersion:identity.documentVersion,sourceRevision:identity.sourceRevision,
       graphRevision:null,evaluationRequestId:requestId},input}:null);
     const requestRevision = localEvaluationRequestRevisionRef.current;
+    localGeneratedRevealInputRef.current=requestId!==null&&requestRevision!==null?{
+      input,requestRevision,documentVersion:latestHostDocumentVersionRef.current}:null;
     if (canvasOpenCaptureConfigRef.current && requestId !== null && requestRevision !== null) {
       setLocalRustRequestIdentity({ requestRevision, requestId });
     }
@@ -3430,6 +3455,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         handleInlineModuleSelectionRequest(message);
       } else if (message.type === "canvasRevealStarted") {
         latestRevealStartRef.current = Math.max(latestRevealStartRef.current, message.requestId);
+        if(message.requestId===latestRevealStartRef.current)
+          revealStartPresentationRef.current={requestId:message.requestId,generation:revealPresentationGenerationRef.current};
         if (latestCanvasNavigationRequestRef.current !== null &&
             latestCanvasNavigationRequestRef.current < message.requestId) {
           latestCanvasNavigationRequestRef.current = null;
@@ -3551,13 +3578,45 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           return;
         }
 
+        const isSelectedOccurrence=!!message.generatedOccurrenceUnavailable||!!message.generatedOccurrenceReveal||(!graphBackedRequest&&!!message.generatedOccurrenceLocalQuery);
+        const startPresentation=revealStartPresentationRef.current;
+        if(isSelectedOccurrence&&startPresentation?.requestId===message.requestId&&
+            startPresentation.generation!==revealPresentationGenerationRef.current){
+          api.postMessage({type:"canvasNavigationResult",requestId:message.requestId,status:"failed",reason:"source-mismatch"});
+          return;
+        }
+        if(!graphBackedRequest&&message.generatedOccurrenceLocalQuery&&!message.generatedOccurrenceReveal){
+          const captured=localGeneratedRevealInputRef.current,state=evaluationStateRef.current;
+          const proof=current&&proveGeneratedOccurrenceInputSite(current.source,current.compiled,sourceTarget.target);
+          const prepared=proof&&captured?.documentVersion===message.documentVersion&&state?.source==="rust"&&state.status==="ready"&&
+            captured.requestRevision===state.evaluationRequestRevision&&prepareGeneratedOccurrenceInputInspection(proof,captured.input);
+          const failed=()=>api.postMessage({type:"canvasNavigationResult",requestId:message.requestId,status:"failed",reason:"no-revealable-runtime-target"});
+          const unavailable=()=>onMessage(new MessageEvent<ExtensionToVscodeMessage>("message",{data:{...message,
+            generatedOccurrenceLocalQuery:undefined,generatedOccurrenceUnavailable:true}}));
+          if(!prepared||!proof){unavailable();return;}
+          const presentationGeneration=revealPresentationGenerationRef.current;
+          const currentFence=()=>latestCanvasNavigationRequestRef.current===message.requestId&&
+            revealPresentationGenerationRef.current===presentationGeneration&&
+            latestHostDocumentVersionRef.current===message.documentVersion&&evaluationRef.current===currentEvaluation&&
+            localGeneratedRevealInputRef.current===captured;
+          void rustTransport.evaluateSelectedInspection(prepared).then(payload=>{
+            if(!currentFence()){if(latestCanvasNavigationRequestRef.current===message.requestId)failed();return;}
+            const native=parseGeneratedOccurrenceInputInspectionResult(payload.generatedOccurrenceInputInspectionResult);
+            if(!native||native.status==="unavailable"){unavailable();return;}
+            // Re-enter the same presentation/selection boundary once with
+            // the exact native receipt, never a speculative normal frame.
+            onMessage(new MessageEvent<ExtensionToVscodeMessage>("message",{data:{...message,
+              generatedOccurrenceLocalQuery:undefined,generatedOccurrenceReveal:{proof,native}}}));
+          }).catch(()=>{if(currentFence())unavailable();});
+          return;
+        }
         const localImmutableGeometry = !graphBackedRequest && !runtimePresentation && current
           ? projectDslRevealImmutableGeometry({
               target: sourceTarget.target, compiled: current.compiled,
               moduleGeometryRuntime: current.compiled.moduleGeometryRuntime, elements: current.compiled.document?.elements??[]
             }) : undefined;
         const occurrence = graphBackedProjectedRequest ? projectedSemantic?.immutableGeometry : localImmutableGeometry;
-        if (occurrence !== undefined || message.calculationOnlyReveal) {
+        if (!isSelectedOccurrence&&(occurrence !== undefined || message.calculationOnlyReveal)) {
           const shape = message.calculationOnlyReveal ?? (occurrence ? currentImmutableRevealGeometry(currentEvaluation, occurrence, runtimePresentation?.elements ?? current?.compiled.document?.elements ?? []) : null);
           const bounds=shape&&immutableRevealGeometryBounds(shape);
           const viewport = canvasFocusRef.current;
@@ -3651,7 +3710,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           : undefined;
         // The diagnostic replays this same presentation query, never the evaluator.
         const showCanvasPoints = useCadUiStore.getState().showCanvasPoints;
-        const resolveRevealForLayers = (layers: typeof layerPresentation) => {
+        const resolveRevealForLayers = (layers: typeof layerPresentation, ownerOnly=false) => {
           const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
             elements: runtimeElements,
             evaluation: currentEvaluation,
@@ -3675,7 +3734,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             effectiveEnabledElementIds,
             selectionEligibleElementIds: revealEligibility
           };
-          const revealResult = graphBackedProjectedRequest
+          const ownerProjection=ownerOnly&&sourceTarget.target.kind==="semantic"?
+            graphBackedProjectedRequest?projectedSemantic:revealCompiled?projectDslRevealRuntimeTarget({target:sourceTarget.target,compiled:revealCompiled,elements:runtimeElements}):undefined:undefined;
+          const revealResult = ownerProjection&&sourceTarget.target.kind==="semantic"
+            ? queryDslCanvasRevealRuntimeSemantic(sourceTarget.target,{...ownerProjection,candidates:[],unresolvedCause:"unresolved"},revealPresentation)
+            : ownerOnly ? {status:"failed" as const,reason:"no-revealable-runtime-target" as const}
+            : graphBackedProjectedRequest
             ? sourceTarget.target.kind === "semantic" && projectedSemantic
               ? queryDslCanvasRevealRuntimeSemantic(sourceTarget.target, projectedSemantic, revealPresentation)
               : queryDslCanvasRevealRuntimeStatementOwner({
@@ -3689,9 +3753,64 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
               });
           return { mirrorBounds, revealEligibility, revealResult };
         };
-        const { mirrorBounds, revealEligibility, revealResult } = resolveRevealForLayers(layerPresentation);
+        const declarationProjection = statementIndex === undefined ? undefined : graphBackedProjectedRequest
+          ? runtimeProjection : revealCompiled ? projectDslRevealRuntimeStatementOwner(revealCompiled, statementIndex) : undefined;
+        const generatedDeclaration = declarationProjection?.generatedDeclaration === true;
+        const occurrenceReceipt=message.generatedOccurrenceReveal;
+        // Only the actual current drawing publication can authorize generated
+        // selection. The hypothetical layer query below is for ordinary
+        // Reveal diagnostics, not a means to manufacture visibility tokens.
+        const generatedOwnersMatch=(ownerIndex:number|undefined,candidates:readonly (string|null)[])=>{
+          const declarationId=ownerIndex===undefined?undefined:authoredCompile?.statementMap?.statementIdByStatementIndex?.get(ownerIndex);
+          return ownerIndex!==undefined&&!!declarationId&&!!authoredCompile?.statementMap&&
+            isGeneratedRevealDeclaration(authoredCompile,ownerIndex)&&candidates.every(id=>{
+              if(id===null)return true; // Unavailable owners are counted as partial.
+              const owner=sourceOwnerForRuntimeElementId({...authoredCompile,statementMap:authoredCompile.statementMap!,
+                moduleMaterialization:runtimeModuleMaterialization},id);
+              return owner?.sourceStatementIndex===ownerIndex&&owner.sourceStatementId===declarationId&&
+                (owner.kind==="ordinary"||owner.kind==="moduleBody"&&(!graphBackedProjectedRequest||
+                  owner.sourceDocumentId===runtimePresentation?.rootDocumentId&&owner.source?.kind==="root-current"&&
+                  owner.source.sourceRevision===message.sourceRevision));
+            });
+        };
+        const generatedFrame=generatedDeclaration&&generatedOwnersMatch(statementIndex,declarationProjection!.candidates)||isSelectedOccurrence
+          ?drawingCanvasRef.current?.generatedRevealPresentationFor?.(currentEvaluation):null;
+        const graphInput=graphBackedProjectedRequest&&multiDocumentGraphPublicationRef.current?.status==="current"
+          ? multiDocumentGraphPublicationRef.current.canvasRuntime?.preparedRustEvaluation?.input:undefined;
+        const localInput=localGeneratedRevealInputRef.current;
+        const stateForReceipt=evaluationStateRef.current;
+        const localProof=occurrenceReceipt&&!graphBackedProjectedRequest&&current
+          ? proveGeneratedOccurrenceInputSite(current.source,current.compiled,sourceTarget.target):null;
+        const receiptInput=occurrenceReceipt&&stateForReceipt?.source==="rust"&&stateForReceipt.status==="ready"
+          ? graphBackedProjectedRequest?graphInput:localInput?.documentVersion===message.documentVersion&&
+            localInput.requestRevision===stateForReceipt.evaluationRequestRevision&&sameGeneratedRevealProof(localProof,occurrenceReceipt.proof)
+            ?localInput.input:undefined : undefined;
+        let generatedReveal = generatedFrame && occurrenceReceipt && receiptInput
+          ? resolveGeneratedOccurrenceReveal({receipt:occurrenceReceipt,input:receiptInput,evaluation:currentEvaluation,...generatedFrame})
+          : generatedFrame && generatedDeclaration && declarationProjection && !occurrenceReceipt
+            ? resolveGeneratedDeclarationReveal({candidates:declarationProjection.candidates,
+                evaluation:currentEvaluation,...generatedFrame}) : null;
+        let ownerOnly=isSelectedOccurrence&&generatedReveal?.result.status!=="resolved";
+        if(ownerOnly&&generatedFrame&&sourceTarget.target.kind==="semantic"){
+          const index=sourceTarget.target.ownerSourceStatementIndex;
+          const candidates=graphBackedProjectedRequest?projectedSemantic?.ownerCandidates:
+            index===null||!revealCompiled?undefined:projectDslRevealRuntimeStatementOwner(revealCompiled,index).candidates;
+          if(candidates&&generatedOwnersMatch(index??undefined,candidates)){
+            const fallback=resolveGeneratedDeclarationReveal({candidates,evaluation:currentEvaluation,...generatedFrame});
+            if(fallback.result.status==="resolved"){
+              generatedReveal={...fallback,result:{...fallback.result,degradations:[{kind:"owner-fallback",
+                cause:"runtime-target-unavailable",referenceText:sourceTarget.target.semantic.referenceText},...fallback.result.degradations]}};
+              ownerOnly=false;
+            }
+          }
+        }
+        const generatedSelection = generatedDeclaration||isSelectedOccurrence&&!ownerOnly;
+        const { mirrorBounds, revealEligibility, revealResult } = generatedSelection
+          ? { mirrorBounds:null, revealEligibility:undefined,
+              revealResult:generatedReveal?.result ?? {status:"failed" as const,reason:"no-revealable-runtime-target" as const} }
+          : resolveRevealForLayers(layerPresentation,ownerOnly);
         if (revealResult.status === "failed") {
-          const hiddenLayers = revealResult.reason === "no-revealable-runtime-target" &&
+          const hiddenLayers = !generatedSelection && !ownerOnly && revealResult.reason === "no-revealable-runtime-target" &&
               !canvasModalMode() && currentEvaluation.computedGeometry instanceof Map
             ? canvasRevealHiddenLayers(layerPresentation, (layers) => {
                 const proposed = resolveRevealForLayers(layers);
@@ -3737,7 +3856,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const selectionIds = [...revealResult.runtimeElementIds];
         const primarySelectionId = revealResult.primaryRuntimeElementId;
         let revealBounds = primarySelectionId === revealMirror?.id ? mirrorBounds : null;
-        if (selectionIds.length === 1 && !revealBounds) {
+        if (!generatedSelection && selectionIds.length === 1 && !revealBounds) {
           const containerTarget = canvasNavigationContainerTarget({
             runtimeElementIds: selectionIds,
             elements: runtimeElements,
@@ -3754,15 +3873,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         }
 
         drawingCanvasRef.current?.cancelProvisionalOverlap?.();
-        if (!replaceCanvasSelection(
-          selectionIds,
-          primarySelectionId,
-          true,
-          "requested",
-          currentEvaluationIsCurrent ? revealEligibility : undefined,
-          runtimeElements,
-          { preservePickMode: canvasModalCanvasOperationAllowed("reveal", canvasModalMode()) }
-        )) {
+        const selectionOptions = { preservePickMode: canvasModalCanvasOperationAllowed("reveal", canvasModalMode()) };
+        const selected = generatedSelection
+          ? !!generatedReveal && replaceCanvasSelectionMembers(generatedReveal.members,runtimeElements,true,selectionOptions)
+          : replaceCanvasSelection(
+              selectionIds, primarySelectionId, true, "requested",
+              currentEvaluationIsCurrent ? revealEligibility : undefined, runtimeElements, selectionOptions
+            );
+        if (!selected) {
           api.postMessage({
             type: "canvasNavigationResult",
             requestId: message.requestId,

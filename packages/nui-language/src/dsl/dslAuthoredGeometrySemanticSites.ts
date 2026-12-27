@@ -1,3 +1,4 @@
+import { isGeneratedPublicScalarOperand } from "./dslRevealOccurrencePaths";
 import { parseDslSourceReference,parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
@@ -20,6 +21,7 @@ import { rootCompiledGeometryPropertyOccurrences } from "./dslCompiledGeometryPr
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type {
   ModuleGeometryPropertyReference,
+  ModuleGeometryConstructionSemantic,
   ModuleGeometryReferenceSemantic,
   ModuleGeometryReferenceSite,
   ModuleGeometrySourceTarget,
@@ -243,6 +245,47 @@ export const exactAuthoredGeometryRange = (
 
 const statementIndexForId = (compiled: CompiledDslDocument, statementId: string): number | null =>
   compiled.statementMap?.statementIndexByStatementId?.get(statementId) ?? null;
+
+/** Authored immutable geometry operands belong to the semantic construction,
+ * not the drawable/scalar initializer catalogs. Walk its retained structural
+ * values only, stopping at compiler-owned operand records. */
+export const authoredGeometryValueOperands=(analysis:ModuleSemanticAnalysis,index:number)=>{
+  const value=analysis.geometryValuesByStatementIndex.get(index);
+  if(!value||value.statementIndex!==index)return null;
+  const references:ModuleGeometryReferenceSemantic[]=[];
+  const scalars:ModuleScalarExpressionSemantic[]=[];
+  const onLineOperands:Extract<ModuleGeometryConstructionSemantic,{kind:"onLine"}>[]=[];
+  const work:unknown[]=[value.valueExpression??value.initializer??value.construction];
+  const visited=new Set<object>();
+  let remaining=20_000;
+  const nested=(target:unknown)=>{
+    if(target&&typeof target==="object"&&"kind" in target&&
+      (target.kind==="forGroupOccurrence"||target.kind==="forGroupOccurrenceProperty")&&"index" in target)work.push(target.index);
+  };
+  while(work.length){
+    if(--remaining<0)return null;
+    const row=work.pop();
+    if(!row||typeof row!=="object"||visited.has(row))continue;
+    visited.add(row);
+    if("ast" in row&&"references" in row&&"geometryProperties" in row&&"geometryBuiltinArguments" in row){
+      const expr=row as ModuleScalarExpressionSemantic;
+      scalars.push(expr);
+      for(const property of expr.geometryProperties)nested(property.target);
+      for(const argument of expr.geometryBuiltinArguments)nested(argument.reference.target);
+      continue;
+    }
+    if("source" in row&&"expectedGeometryKind" in row&&"resolution" in row&&"span" in row){
+      const reference=row as ModuleGeometryReferenceSemantic;
+      references.push(reference);nested(reference.target);
+      if(reference.coordinate)work.push(reference.coordinate);
+      continue;
+    }
+    if("kind" in row&&row.kind==="onLine"&&"from" in row&&"line" in row&&"endpointKey" in row&&"placement" in row)
+      onLineOperands.push(row as Extract<ModuleGeometryConstructionSemantic,{kind:"onLine"}>);
+    for(const child of Object.values(row))if(child&&typeof child==="object")work.push(child);
+  }
+  return {value,references,scalars,onLineOperands};
+};
 
 const addExpressionCandidates = (
   source: SourceSnapshot,
@@ -490,6 +533,43 @@ const authoredGeneratedInputReferences = (compiled:CompiledDslDocument,analysis:
   return result;
 };
 
+/** The real authored scalar carry cells, not inferred from a runtime name.
+ * Module seed/next semantics come from the same immutable carry plan as
+ * evaluation; root next already owns a non-declaration scalar site. */
+export const authoredCarryScalarSites=(compiled:CompiledDslDocument,analysis:ModuleSemanticAnalysis)=>{
+  const rows:{ownerIndex:number;carryIndex:number;sourceIndex:number;phase:"seed"|"next";expression:ModuleScalarExpressionSemantic;definition?:ModuleSemanticAnalysis["definitions"][number];bindingId?:string}[]=[];
+  for(const definition of analysis.definitions){
+    for(const carry of definition.immutableCarries??[]){
+      if(!carry.type)continue;
+      if(carry.initializer)rows.push({ownerIndex:carry.statementIndex,carryIndex:carry.carryIndex,sourceIndex:carry.statementIndex,phase:"seed",
+        expression:carry.initializer,definition,bindingId:carry.bindingId});
+      if(carry.next)rows.push({ownerIndex:carry.statementIndex,carryIndex:carry.carryIndex,sourceIndex:carry.nextStatementIndex,phase:"next",
+        expression:carry.next,definition,bindingId:carry.bindingId});
+    }
+  }
+  for(const [ownerIndex,sites] of analysis.rootCarryInitializerScalarExpressionsByStatementIndex??[]){
+    const owner=compiled.statements[ownerIndex];
+    if(owner?.kind!=="element"||owner.type!=="forGroup")continue;
+    for(const site of sites){
+      const match=/^carry:(0|[1-9]\d*)$/.exec(site.parameterKey??"");
+      const carryIndex=match?Number(match[1]):-1;
+      const carry=Number.isSafeInteger(carryIndex)&&carryIndex>=0?owner.forCarries?.[carryIndex]:undefined;
+      if(!carry||!sameSpan(carry.initializerSpan,site.span)||
+         sites.filter(candidate=>candidate.parameterKey===site.parameterKey).length!==1)continue;
+      rows.push({ownerIndex,carryIndex,sourceIndex:ownerIndex,phase:"seed",expression:site.expression});
+    }
+  }
+  for(const [sourceIndex,site] of analysis.rootNonDeclarationScalarExpressionsByStatementIndex??[]){
+    const statement=compiled.statements[sourceIndex],ownerIndex=statement?.enclosing?.statementIndex;
+    const owner=ownerIndex===undefined?undefined:compiled.statements[ownerIndex];
+    if(statement?.kind!=="next"||ownerIndex===undefined||owner?.kind!=="element"||owner.type!=="forGroup"||statement.enclosing?.branch!=="then")continue;
+    const carries=owner.forCarries?.flatMap((carry,carryIndex)=>carry.name===statement.name?[carryIndex]:[])??[];
+    if(carries.length!==1)continue;
+    rows.push({ownerIndex,carryIndex:carries[0]!,sourceIndex,phase:"next",expression:site.expression});
+  }
+  return rows;
+};
+
 export const authoredGeometrySemanticCandidates = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
@@ -612,6 +692,42 @@ export const authoredGeometrySemanticCandidates = (
   for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex !== null) addExpression(statementIndex, site.expression);
+  }
+  // Canvas-only generated scalar operand selection. Ordinary numeric carriers
+  // retain their established containing-drawable behavior, and Output
+  // Preview / reference Copy keep their existing source selection policies.
+  if (selection === "reveal" && includeExactSites) {
+    for (const [statementId, sites] of analysis.rootElementScalarExpressionsByStatementId) {
+      const statementIndex = statementIndexForId(compiled, statementId);
+      if (statementIndex === null || compiled.statements[statementIndex]?.kind !== "element") continue;
+      for (const site of sites) {
+        const numeric: SemanticCandidate[] = [];
+        addExpressionCandidates(source, compiled, numeric, statementIndex, site.expression, false);
+        result.push(...numeric.filter(candidate => (candidate.kind === "geometry-property"
+          ? candidate.reference.target?.kind === "forGroupOccurrenceProperty"
+          : candidate.reference.target?.kind === "forGroupOccurrence") ||
+          isGeneratedPublicScalarOperand(compiled,statementIndex,candidate.reference.target)));
+      }
+    }
+  }
+  if(selection==="reveal"&&includeExactSites){
+    for(const [index,value] of analysis.geometryValuesByStatementIndex){
+      if(compiled.statements[index]?.kind!=="typedDeclaration"||value.statementId!==compiled.statementMap?.statementIdByStatementIndex?.get(index))continue;
+      const operands=authoredGeometryValueOperands(analysis,index);
+      if(!operands)continue;
+      const candidates:SemanticCandidate[]=[];
+      for(const expr of operands.scalars)addExpressionCandidates(source,compiled,candidates,index,expr,false);
+      result.push(...candidates.filter(candidate=>(candidate.kind==="geometry-property"?
+        candidate.reference.target?.kind==="forGroupOccurrenceProperty":candidate.reference.target?.kind==="forGroupOccurrence")||
+        isGeneratedPublicScalarOperand(compiled,index,candidate.reference.target)));
+    }
+    for(const carry of authoredCarryScalarSites(compiled,analysis)){
+      const candidates:SemanticCandidate[]=[];
+      addExpressionCandidates(source,compiled,candidates,carry.sourceIndex,carry.expression,false);
+      result.push(...candidates.filter(candidate=>(candidate.kind==="geometry-property"?
+        candidate.reference.target?.kind==="forGroupOccurrenceProperty":candidate.reference.target?.kind==="forGroupOccurrence")||
+        isGeneratedPublicScalarOperand(compiled,carry.sourceIndex,candidate.reference.target)));
+    }
   }
   addRootCompiledGeometryPropertyCandidates(source, compiled, result);
   for (const definition of analysis.definitions) {
