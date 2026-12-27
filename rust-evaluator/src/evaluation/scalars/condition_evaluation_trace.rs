@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde_json::{json, Value};
 
 use super::bindings::scalar_evaluation_json;
+#[cfg(test)]
 use super::expression_evaluator::{
     evaluate_typed_expression_with_observer, ScalarEvaluationEnvironment,
 };
@@ -242,43 +243,51 @@ fn comparison_operands(
 /// only nodes that path actually reaches. The output is deliberately flat and
 /// JSON-friendly so a deep valid expression cannot reintroduce recursive stack
 /// pressure at the inspection boundary.
+#[cfg(test)]
 pub(crate) fn evaluate_condition_expression_with_trace(
     expression: &TypedScalarExpression,
     environment: &impl ScalarEvaluationEnvironment,
+) -> (ScalarEvaluation, Value) {
+    evaluate_condition_trace_using(expression, |observe| {
+        evaluate_typed_expression_with_observer(expression, environment, &mut |node, value| {
+            observe(node, value)
+        })
+    })
+}
+
+pub(crate) fn evaluate_condition_trace_using(
+    expression: &TypedScalarExpression,
+    evaluate: impl FnOnce(&mut dyn FnMut(&TypedScalarExpression, &ScalarEvaluation)) -> ScalarEvaluation,
 ) -> (ScalarEvaluation, Value) {
     let mut node_index_by_identity = HashMap::<usize, usize>::new();
     let mut evaluation_by_identity = HashMap::<usize, ScalarEvaluation>::new();
     let mut nodes = Vec::<Value>::new();
 
-    let evaluation = evaluate_typed_expression_with_observer(
-        expression,
-        environment,
-        &mut |node, node_evaluation| {
-            let (start, end) = node_span(node);
-            let mut trace_node = json!({
-                "kind": node_kind(node),
-                "span": { "start": start, "end": end },
-                "evaluation": scalar_evaluation_json(node_evaluation),
-                "children": children_for_node(node, &node_index_by_identity),
-            });
-            match node {
-                TypedScalarExpression::Unary { operator, .. } => {
-                    trace_node["operator"] = json!(unary_operator_wire(*operator));
-                }
-                TypedScalarExpression::Binary { operator, .. } => {
-                    trace_node["operator"] = json!(binary_operator_wire(*operator));
-                    if let Some(operands) = comparison_operands(node, &evaluation_by_identity) {
-                        trace_node["comparisonOperands"] = operands;
-                    }
-                }
-                _ => {}
+    let evaluation = evaluate(&mut |node, node_evaluation| {
+        let (start, end) = node_span(node);
+        let mut trace_node = json!({
+            "kind": node_kind(node),
+            "span": { "start": start, "end": end },
+            "evaluation": scalar_evaluation_json(node_evaluation),
+            "children": children_for_node(node, &node_index_by_identity),
+        });
+        match node {
+            TypedScalarExpression::Unary { operator, .. } => {
+                trace_node["operator"] = json!(unary_operator_wire(*operator));
             }
-            let node_index = nodes.len();
-            nodes.push(trace_node);
-            node_index_by_identity.insert(node_identity(node), node_index);
-            evaluation_by_identity.insert(node_identity(node), node_evaluation.clone());
-        },
-    );
+            TypedScalarExpression::Binary { operator, .. } => {
+                trace_node["operator"] = json!(binary_operator_wire(*operator));
+                if let Some(operands) = comparison_operands(node, &evaluation_by_identity) {
+                    trace_node["comparisonOperands"] = operands;
+                }
+            }
+            _ => {}
+        }
+        let node_index = nodes.len();
+        nodes.push(trace_node);
+        node_index_by_identity.insert(node_identity(node), node_index);
+        evaluation_by_identity.insert(node_identity(node), node_evaluation.clone());
+    });
 
     let root_node_index = node_index_by_identity
         .get(&node_identity(expression))

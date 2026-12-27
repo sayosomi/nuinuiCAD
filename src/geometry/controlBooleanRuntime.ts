@@ -3,7 +3,7 @@
 
 import type { ElementId } from "../types/geometry";
 import { propertyBindingOccurrenceKey, type BindingId, type ScalarEvaluation, type TypedScalarExpression } from "@nuinuicad/nui-language";
-import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
+import { evaluateTypedExpression, type ScalarEvaluationEnvironment, type GeometryMaterializationService } from "../scalars/expressionEvaluator";
 import { evaluateConditionExpressionWithTrace, type ConditionEvaluationTrace } from "../scalars/conditionEvaluationTrace";
 
 /** Re-keys compiled `conditionalGroupConditions` (statementIndex-
@@ -42,13 +42,14 @@ export const resolveConditionalGroupCondition = (
   expression: TypedScalarExpression,
   resolveBinding: ControlBooleanResolveFn,
   resolveGeometryProperty?: ControlBooleanGeometryResolveFn,
-  collectionLookup?: Pick<ScalarEvaluationEnvironment, "lookupCollectionLength" | "lookupCollectionLengthEvaluation">
+  collectionLookup?: Pick<ScalarEvaluationEnvironment, "lookupCollectionLength" | "lookupCollectionLengthEvaluation">,
+  serviceGeometryDemand?: GeometryMaterializationService
 ): ResolvedConditionalGroupCondition => {
   const { evaluation, trace } = evaluateConditionExpressionWithTrace(expression, {
     ...collectionLookup,
     lookupBinding: resolveBinding,
     ...(resolveGeometryProperty ? { lookupGeometryProperty: resolveGeometryProperty } : {})
-  });
+  }, serviceGeometryDemand);
   return { activeBranch: activeBranchForConditionEvaluation(evaluation), trace };
 };
 

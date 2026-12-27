@@ -3,7 +3,7 @@ import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-
 import { proveStaticSegmentMoveCanvasRank } from "../../src/components/staticSegmentMoveCanvasOrderProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { proveStaticSegmentMoveRuntime } from "../../src/geometry/staticSegmentMoveRuntimeProof";
-import { proveStaticSegmentMoveFormalOutputOrder } from "../../src/output/staticSegmentMoveFormalOutputProof";
+import { proveStaticSegmentMoveFormalOutputOrder, proveStaticStageReadMoveFormalOutput } from "../../src/output/staticSegmentMoveFormalOutputProof";
 import type { ElementId, EvaluationResult } from "../../src/types/geometry";
 
 export type StaticSegmentMoveCandidate = NonNullable<ReturnType<typeof prepareStaticSegmentOrderChange>>;
@@ -179,6 +179,11 @@ export const verifyStaticSegmentMove = async (
       if (proof.kind === "rejected")
         return { kind: "rejected", stage: proof.reason === "stale" ? "stale" : "output", detail: proof.reason };
       const { before: a, after: b } = proof.runtime;
+      if (proof.stageAffectedIds) {
+        return current() && proveStaticStageReadMoveFormalOutput(
+          {compiledDocument:original,evaluation:a},{compiledDocument:projected,evaluation:b},proof.stageAffectedIds
+        ) ? {kind:"verified",canvas,formal} : {kind:"rejected",stage:current()?"output":"stale"};
+      }
       const orders = proveStaticSegmentMoveFormalOutputOrder(
         { compiledDocument: original, evaluation: a }, { compiledDocument: projected, evaluation: b },
         new Set(correspondence.moved)
