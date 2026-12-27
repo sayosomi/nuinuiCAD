@@ -8088,7 +8088,9 @@ export const compileModuleScalarRuntime = ({
       if (bindingId) initializers.set(bindingId, remapTypedExpressionBindingIds(statement.declaration.initializer, foreign.bindingIdByLocalId));
     }
   }
-  const rootGeometryPropertyFor = (target: ModuleGeometryPropertySourceTarget): ModuleGeometryPropertyRuntimeTarget | undefined => {
+  // Forwarded root-authored indexed operands may be lowered during Module
+  // initializer construction, before the later root program pass.
+  function rootGeometryPropertyFor(target: ModuleGeometryPropertySourceTarget): ModuleGeometryPropertyRuntimeTarget | undefined {
     if (target.kind === "geometryCarry") {
       return {
         kind: "carry",
@@ -8163,14 +8165,14 @@ export const compileModuleScalarRuntime = ({
     if (lowered.kind === "carry") return lowered;
     const sourceOrder = elementOrderById.get(lowered.elementId);
     return sourceOrder === undefined ? undefined : { ...lowered, targetSourceOrder: sourceOrder };
-  };
-  const rootCollectionLengthFor = (
-    target: CollectionLengthLookupTarget
-  ): number | undefined => collectionLengthForTargetContext(target, null);
+  }
+  function rootCollectionLengthFor(target: CollectionLengthLookupTarget): number | undefined {
+    return collectionLengthForTargetContext(target,null);
+  }
   const rootInputForStatement = (statementIndex: number): RootNumericInputSlotTargets | undefined =>
     numericConstructionInputs?.occurrenceTargetsForStatement(statementIndex, order=>executionPositionForValue([],order));
 
-  const rootBindingForTarget = (target: ModuleScalarSourceTarget, statementIndex: number): Binding | undefined => {
+  function rootBindingForTarget(target: ModuleScalarSourceTarget, statementIndex: number): Binding | undefined {
     if (target.kind === "valueForBinder") {
       const scopeId = baseScopeIndex.scopeOfStatement.get(target.statementIndex) ?? baseScopeIndex.rootScopeId;
       return {
@@ -8253,7 +8255,7 @@ export const compileModuleScalarRuntime = ({
     }
     if (target.kind === "iteration") return documentIterationBindingForTarget(target);
     return undefined;
-  };
+  }
 
   for (const { semantic, statementIndex, ownerBindingId } of rootSuppliedScalarInitializers) {
     const lowered = lowerExpression(
