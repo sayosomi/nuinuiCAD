@@ -390,7 +390,7 @@ describe("#2771 exact source station token",()=>{
       "point FixedAlong = onLine(from: Rail#start,distance: Fixed)","point FixedAcross = between(start: A,end: B,ratio: 1 / 2)"];
     const source=["nui 1",...(scope==="root"?body:scope==="namespace"?["namespace Outer {","namespace Deep {",...body,"}","}"]:
       ["module Pattern(){",...body,"}","instance One = Pattern()","instance Two = Pattern()"])].join("\n");
-    const compiled=compileFreshCanonicalText(source,{stagedRootScalarReferenceRoles:true,namespaceTransition:true});
+    const compiled=compileFreshCanonicalText(source,true,true);
     expect(compiled.status).toBe("valid");
     if(compiled.status==="fatal")throw Error("must compile");
     const doc=compiled.doc,proof=relativePathStationSourceProofFor(doc);
@@ -412,7 +412,7 @@ describe("#2771 exact source station token",()=>{
     const {compileFreshCanonicalText,relativePathStationSourceProofFor}=await import("@nuinuicad/nui-language/document");
     const source=["nui 1","line Rail = segment(start: (0,0),end: (20,0))",
       "for i in range(min:0,max:1,step:1){","point Along = onLine(from: Rail#start,distance: 2)","}"].join("\n");
-    const compiled=compileFreshCanonicalText(source,{stagedRootScalarReferenceRoles:true,namespaceTransition:true});
+    const compiled=compileFreshCanonicalText(source,true,true);
     expect(compiled.status).toBe("valid");
     if(compiled.status==="fatal")throw Error("must compile");
     const along=compiled.doc.document.elements.find(element=>element.name==="Along");

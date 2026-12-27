@@ -521,6 +521,19 @@ export const relativePathStationSourceProofFor=(compiled:CompiledDslDocument)=>{
     const statement=argument.statement;
     const expected=element.type==="divisionPoint"?"between":"onLine";
     if(statement.construction!==expected||!statement.name)return null;
+    if(element.type==="divisionPoint"){
+      for(const [name,anchor] of [["start",element.startPoint],["end",element.endPoint]] as const){
+        if(anchor.mode!=="coordinate")continue;
+        const attrs=statement.attrs.filter(attr=>attr.key===name);
+        if(attrs.length!==1)return null;
+        const source=attrs[0]!.value.trim();
+        for(const component of ["x","y"] as const){
+          const span=coordinateComponent(source,{start:0,end:source.length},component);
+          const literal=span&&authoredNumericLiteralParts(source.slice(span.start,span.end).trim());
+          if(!literal||!Number.isFinite(Number(literal.raw))||Number(literal.raw)!==anchor[component])return null;
+        }
+      }
+    }
     const key=element.placement.kind;
     const editable=argument.byParameter(key);
     const site=editable?.segments.length===1?editable.segments[0]:undefined;
