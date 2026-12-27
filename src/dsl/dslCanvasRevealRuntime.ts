@@ -200,7 +200,9 @@ export const resolveGeneratedOccurrenceReveal = ({
       // independently available Canvas occurrence prefix too.
       const matches=(path:readonly {templateForGroupId:string;iterationIndex:number}[])=>path.length>=owners.length&&
         owners.every((owner,i)=>owner.templateForGroupId===path[i]?.templateForGroupId);
-      for(const item of native.executionContexts?.filter(row=>row.addressIndex===addressIndex)??[]){
+      const registered=native.executionContexts?.filter(row=>row.addressIndex===addressIndex)??[];
+      if(!registered.length&&!native.unavailableAddresses?.includes(addressIndex))return reject();
+      for(const item of registered){
         const path=item.consumerOccurrencePath;
         const key=exactLocalKey(addressIndex,address.consumerTemplateId,path);
         if(path.length!==owners.length||!matches(path)||key!==JSON.stringify([addressIndex,item.runtimeConsumerId])||
@@ -218,7 +220,7 @@ export const resolveGeneratedOccurrenceReveal = ({
     if(expected.size>20_000)return reject();
   }
   if(expected.size!==native.rows.length)return reject();
-  let omitted=0;
+  let omitted=native.unavailableAddresses?.length??0;
   for(const item of native.rows){
     const address=receipt.proof.addresses[item.addressIndex];
     const key=JSON.stringify([item.addressIndex,item.runtimeConsumerId]);

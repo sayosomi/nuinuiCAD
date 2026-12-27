@@ -91,6 +91,7 @@ export type GeneratedOccurrenceInputInspectionResult = {
   selector: GeneratedOccurrenceInputSelector;
   status: "complete" | "partial" | "unavailable";
   /** Native scheduler's independently enumerated local execution contexts. */
+  unavailableAddresses?:readonly number[];
   executionContexts?:readonly {addressIndex:number;runtimeConsumerId:string;consumerOccurrencePath:readonly {templateForGroupId:string;iterationIndex:number}[]}[];
   rows: readonly ({
     addressIndex: number;
@@ -108,7 +109,7 @@ const path=(value:unknown):boolean=>Array.isArray(value)&&value.length<=20_000&&
   exactKeys(step,["templateForGroupId","iterationIndex"])&&id(step.templateForGroupId)&&index(step.iterationIndex));
 
 export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):GeneratedOccurrenceInputInspectionResult|undefined=>{
-  if(!record(value)||!exactKeys(value,["selector","status","rows",...(value.executionContexts===undefined?[]:["executionContexts"])])||
+  if(!record(value)||!exactKeys(value,["selector","status","rows",...(value.executionContexts===undefined?[]:["executionContexts"]),...(value.unavailableAddresses===undefined?[]:["unavailableAddresses"])])||
      !record(value.selector)||!exactKeys(value.selector,["addresses"])||!Array.isArray(value.selector.addresses)||
      !value.selector.addresses.length||value.selector.addresses.length>1000||!Array.isArray(value.rows)||value.rows.length>20_000)return undefined;
   const addressKeys=new Set<string>();
@@ -150,6 +151,14 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
   }
   const localAddresses=new Set(value.selector.addresses.flatMap((a,i)=>
     record(a)&&record(a.scalarVersion)&&Array.isArray(a.scalarVersion.loopOwners)&&a.scalarVersion.loopOwners.length?[i]:[]));
+  const unavailableAddresses=new Set<number>();
+  if(value.unavailableAddresses!==undefined){
+    if(!Array.isArray(value.unavailableAddresses)||!value.unavailableAddresses.length||value.unavailableAddresses.length>1000)return undefined;
+    for(const address of value.unavailableAddresses){
+      if(!index(address)||!localAddresses.has(address)||covered.has(address)||unavailableAddresses.has(address))return undefined;
+      unavailableAddresses.add(address);covered.add(address);
+    }
+  }
   if(value.executionContexts!==undefined){
     if(!Array.isArray(value.executionContexts)||value.executionContexts.length>20_000)return undefined;
     const contexts=new Map<string,unknown>();
@@ -168,9 +177,9 @@ export const parseGeneratedOccurrenceInputInspectionResult=(value:unknown):Gener
       contexts.delete(key);
     }
     if(contexts.size)return undefined;
-  }else if(value.rows.length&&localAddresses.size)return undefined;
-  const expected=resolved===0?"unavailable":resolved===value.rows.length?"complete":"partial";
-  if(value.status!==expected||value.rows.length&&covered.size!==value.selector.addresses.length)return undefined;
+  }else if(value.rows.length&&[...localAddresses].some(address=>!unavailableAddresses.has(address)))return undefined;
+  const expected=resolved===0?"unavailable":resolved===value.rows.length&&!unavailableAddresses.size?"complete":"partial";
+  if(value.status!==expected||(value.rows.length||unavailableAddresses.size)&&covered.size!==value.selector.addresses.length)return undefined;
   if(new TextEncoder().encode(JSON.stringify(value)).length>1_048_576)return undefined;
   return value as GeneratedOccurrenceInputInspectionResult;
 };

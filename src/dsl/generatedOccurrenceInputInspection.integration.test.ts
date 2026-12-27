@@ -478,3 +478,40 @@ it.each(["root","module","nested","conditional","unused"] as const)("local gener
     expect(prepareGeneratedOccurrenceInputInspection(wrongControl,prepared.input)).toBeNull();
   }finally{native.dispose();}
 });
+
+it.each(["conditional","invalid-range"] as const)("inactive local Module address preserves successful siblings: %s",async mode=>{
+  const source=["nui 1","module M(I:number){","for i in range(min:0,max:2,step:1){",
+    "line L=segment(start:(i*10,0),end:(i*10,10+i*5))","}",
+    ...(mode==="conditional"?["if(I>0){"]:[]),
+    `for j in range(min:0,max:${mode==="invalid-range"?"I-1":"2"},step:1){`,
+    "const Len:number=L[j]#length","point P=coordinate(x:Len,y:900+j)","}",...(mode==="conditional"?["}"]:[]),"}",
+    `instance A=M(I:${mode==="conditional"?1:3})`,"instance B=M(I:0)"].join("\n");
+  const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+  const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`inactive-local:${i}`])),stagedRootScalarReferenceRoles:true});
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing compiled document");
+  const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf("L[j]#length")+2});
+  const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
+  expect(proof?.addresses).toHaveLength(2);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const selected=proof&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+  if(!selected||!proof)throw Error("Missing local scalar proof");
+  const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const ordinary=await native.evaluateInput(prepared.input),actual=await native.evaluateInput(selected);
+    const {generatedOccurrenceInputInspectionResult:receipt,...sameOutput}=actual;
+    expect(sameOutput).toEqual(ordinary);
+    const result=parseGeneratedOccurrenceInputInspectionResult(receipt);
+    expect(result?.status).toBe("partial");
+    expect(result?.unavailableAddresses).toEqual([1]);
+    expect(result?.rows.map(r=>r.status==="resolved"?r.targetOccurrencePath.at(-1)?.iterationIndex:null)).toEqual([0,1,2]);
+    expect(result?.rows.every(row=>row.addressIndex===0)).toBe(true);
+    if(!result)throw Error("Missing receipt");
+    const evaluation=evaluationPayloadToResult(ordinary);
+    const index=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame:{}});
+    const eligibility=new Map([...index].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+    const resolve=(candidate:typeof result)=>resolveGeneratedOccurrenceReveal({receipt:{proof,native:candidate},input:prepared.input,evaluation,index,eligibility}).result;
+    expect(resolve(result)).toMatchObject({status:"resolved",runtimeElementIds:expect.arrayContaining(result.rows.flatMap(r=>r.status==="resolved"?[r.generatedElementId]:[])),degradations:[expect.objectContaining({kind:"partial-targets"})]});
+    expect(resolve({...result,unavailableAddresses:[]})).toMatchObject({status:"failed"});
+    expect(resolve({...result,unavailableAddresses:[0]})).toMatchObject({status:"failed"});
+  }finally{native.dispose();}
+});

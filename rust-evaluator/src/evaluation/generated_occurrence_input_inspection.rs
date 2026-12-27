@@ -701,6 +701,7 @@ impl GeneratedOccurrenceInputInspection {
         }
         let mut rows = Vec::new();
         let mut execution_contexts = Vec::new();
+        let mut unavailable_addresses = Vec::new();
         let mut resolved = 0;
         let base = unavailable();
         let Some(mut used_bytes) = bounded_json_bytes(&base, MAX_BYTES) else {
@@ -806,7 +807,9 @@ impl GeneratedOccurrenceInputInspection {
                         }
                     }
                 } else {
-                    return unavailable();
+                    // An inactive or empty loop contributes no fictitious
+                    // execution frame. Keep successful sibling addresses.
+                    unavailable_addresses.push(ordinal);
                 }
             } else if address.scalar_version.is_some() {
                 if !publish(&address.consumer_template_id, json!([])) {
@@ -824,16 +827,18 @@ impl GeneratedOccurrenceInputInspection {
         }
         let status = if resolved == 0 {
             "unavailable"
-        } else if resolved == rows.len() {
+        } else if resolved == rows.len() && unavailable_addresses.is_empty() {
             "complete"
         } else {
             "partial"
         };
-        let result = if execution_contexts.is_empty() {
-            json!({"selector":self.selector,"status":status,"rows":rows})
-        } else {
-            json!({"selector":self.selector,"status":status,"rows":rows,"executionContexts":execution_contexts})
-        };
+        let mut result = json!({"selector":self.selector,"status":status,"rows":rows});
+        if !execution_contexts.is_empty() {
+            result["executionContexts"] = json!(execution_contexts);
+        }
+        if !unavailable_addresses.is_empty() {
+            result["unavailableAddresses"] = json!(unavailable_addresses);
+        }
         if bounded_json_bytes(&result, MAX_BYTES).is_none() {
             unavailable()
         } else {
