@@ -45,14 +45,23 @@ export const defaultOutputExportFileName = ({
     character.charCodeAt(0) >= 32 && !/[<>:"/\\|?*]/.test(character))
     ? sanitizeExportBaseName(calibrationProfileName, "プロファイル") : "プロファイル";
   const base = `${documentBaseName(documentPath)}_${outputBaseName(outputName)}`;
-  // Preserve the standard naming rule. If appending an unusually long
-  // profile would exceed a common filesystem filename-component limit,
-  // retain the correction marker with a neutral editable candidate.
+  if (!hasCalibration) return `${base}.${extension}`;
+  // Preserve the standard naming rule. If a corrected component would
+  // exceed the common UTF-8 filename limit, retain a neutral correction
+  // marker and as much of the original base as fits at code-point boundaries.
+  const encoder = new TextEncoder();
   const corrected = `${base}__補正-${safeName}.${extension}`;
-  const suffix = hasCalibration
-    ? new TextEncoder().encode(corrected).length > 255 ? "__補正-プロファイル" : `__補正-${safeName}`
-    : "";
-  return `${base}${suffix}.${extension}`;
+  if (encoder.encode(corrected).length <= 255) return corrected;
+  const neutralSuffix = `__補正-プロファイル.${extension}`;
+  const budget = 255 - encoder.encode(neutralSuffix).length;
+  let prefix = "", bytes = 0;
+  for (const character of base) {
+    const width = encoder.encode(character).length;
+    if (bytes + width > budget) break;
+    prefix += character;
+    bytes += width;
+  }
+  return `${prefix}${neutralSuffix}`;
 };
 
 export const defaultOutputExportPath = (input: PrintExportFileNameInput) => {
