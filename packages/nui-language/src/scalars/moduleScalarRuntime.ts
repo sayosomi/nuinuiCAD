@@ -8359,6 +8359,8 @@ export const compileModuleScalarRuntime = ({
     if (!element) continue;
     for (const site of sites) {
       const statement = statements[statementIndex];
+      const conditionMeasurement = element.type === "conditionalGroup" && site.parameterKey === "condition" &&
+        site.expression.geometryBuiltinArguments.length > 0;
       const constructionMeasurement = statement?.kind === "element" &&
         ["point", "line", "path", "curve", "arc"].includes(statement.category) &&
         site.expression.geometryBuiltinArguments.length > 0;
@@ -8369,7 +8371,7 @@ export const compileModuleScalarRuntime = ({
       const indexedExportedPoint = site.expression.geometryProperties.some(({ target }) =>
         target?.kind === "geometryCollectionIndexProperty" &&
         target.elementInterfaceType === "point" && parseGeometryArrayDeferredModuleExportId(target.collectionValueId) !== null);
-      const existingOverlay = indexedExportedPoint || constructionMeasurement || site.expression.optionalMembers?.length ||
+      const existingOverlay = indexedExportedPoint || constructionMeasurement || conditionMeasurement || site.expression.optionalMembers?.length ||
         site.expression.geometryProperties.some(property => property.authoredModuleMember || property.authoredOrdinaryMember) ||
         site.expression.references.some(reference => reference.authoredMember || reference.optionalGeometryMatch || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
         site.expression.geometryProperties.some(property => property.target?.kind === "recordField");
@@ -8397,6 +8399,10 @@ export const compileModuleScalarRuntime = ({
         } : undefined
       );
       reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), lowered);
+      if (conditionMeasurement) {
+        if (lowered.expression.type?.kind === "boolean") materializedConditionalGroupConditions.push({ elementId, expression: lowered.expression });
+        continue;
+      }
       // Preserve ordinary drawable lowering unless the canonical document
       // input proof and the Module property must be composed in one tree.
       if (!existingOverlay && (!lowered.hasRootNumericInputSlot || lowered.expression.type?.kind !== "number")) continue;

@@ -2121,6 +2121,30 @@ pub(crate) fn drive_expression_geometry_demands(
     }
 }
 
+/// Conditions observe the same reached expression as all other scalar
+/// consumers. Supply the exact source clock and generated frame instead of
+/// a condition-specific property-only environment.
+pub(super) fn evaluate_document_condition_with_trace(
+    expression: &TypedScalarExpression,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &mut EvaluationState,
+    source_order: Option<f64>,
+    geometry_element_ids: Option<&HashMap<String, String>>,
+) -> (ScalarEvaluation, Value) {
+    let mut running = super::scalars::ExpressionEvaluation::new(expression);
+    super::scalars::evaluate_condition_trace_using(expression, |observe| {
+        drive_expression_geometry_demands(resolver, state, |state| {
+            let environment = ResolverEnvironment {
+                resolver,
+                state,
+                current_source_order: source_order,
+                geometry_element_ids,
+            };
+            running.resume_with_observer(&environment, &mut |node, value| observe(node, value))
+        })
+    })
+}
+
 pub(crate) fn evaluate_document_typed_expression_with_geometry_demands(
     expression: &TypedScalarExpression,
     resolver: &dyn ScalarDocumentBindingResolver,
