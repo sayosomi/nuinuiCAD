@@ -24,7 +24,7 @@ const overlapScenarios = [false, true].flatMap(markers => [
   { markers, fixture: "saved", action: "once" },
   { markers, fixture: "saved", action: "repeat" },
   ...["repeat", "readonly", "cancel", "selection", "stale", "escape", "noop", "rejected"].map(action => ({ markers, fixture: "local", action })),
-  ...(!markers ? ["viewport","during-selection","during-viewport"].map(action=>({ markers, fixture:"local",action })) : [])
+  ...(!markers ? ["viewport","during-selection","during-viewport","multi-selection"].map(action=>({ markers, fixture:"local",action })) : [])
 ]);
 it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action markers=$markers",async ({ markers, fixture, action })=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2912-overlap-"));
@@ -158,6 +158,12 @@ it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action marke
       fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:guide.x,clientY:guide.y,pointerId:3});
       fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:guide.x,clientY:guide.y,pointerId:3});
       expect(useCadUiStore.getState().selectedElementId).toBe([...evaluation.computedGeometry.values()].find(row=>row.name==="Guide")!.elementId);
+    }else if(action==="multi-selection"){
+      const base=[...evaluation.computedGeometry.values()].find(row=>row.name==="Base")!.elementId;
+      const guide=[...evaluation.computedGeometry.values()].find(row=>row.name==="Guide")!.elementId;
+      act(()=>useCadUiStore.getState().setSelectedElementIds([guide,base],base));
+      expect(useCadUiStore.getState().selectedElementId).toBe(base);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([guide,base]);
     }else if(action==="stale"){
       await act(async()=>{doc.setSourceText(expected+"\n// stale");doc.version++;emitDocumentChange(doc);await Promise.all([...pending]);});
       await vi.waitFor(currentFrame,{timeout:5000});

@@ -1143,12 +1143,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     grip.viewportSize.width === viewportSize.width && grip.viewportSize.height === viewportSize.height,
   [canvasViewport, showCanvasDraggableTargets, showCanvasFills, viewportSize]);
 
-  const hiddenExplicitPointIsCurrent = useCallback((retention: HiddenPointGripRetention, elementId: ElementId) => {
+  const hiddenExplicitPointIsCurrent = useCallback((retention: HiddenPointGripRetention, elementId: ElementId, waitForWritableProof = false) => {
     const selection = hostAdapter.getCanvasSelectionSnapshot();
     return retention.scope === hostAdapter.selectionSessionScope && hiddenGripPresentationIsCurrent(retention.hiddenExplicitPoint) &&
       selection.selectedElementId === elementId && selection.selectedElementIds.length === 1 &&
       selection.selectedElementIds[0] === elementId && !selection.generatedSelection &&
-      selectionEligibleElementIds.has(elementId) && !canvasReadOnlyIds?.has(elementId) && canGripHiddenExplicitPoint(elementId);
+      selectionEligibleElementIds.has(elementId) && !canvasReadOnlyIds?.has(elementId) &&
+      (waitForWritableProof || canGripHiddenExplicitPoint(elementId));
   }, [canGripHiddenExplicitPoint, canvasReadOnlyIds, hiddenGripPresentationIsCurrent, hostAdapter, selectionEligibleElementIds]);
 
   // Give the exact selected point one more grip after the Host verified
@@ -2578,10 +2579,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       selectionEligibleElementIds.has(choice.elementId) &&
       (!choice.handleId || draggableHandleIds?.has(choice.handleId)) &&
       (!choice.pointOnly || (choice.hiddenExplicitPoint
-        ? hiddenGripPresentationIsCurrent(choice.hiddenExplicitPoint) &&
-          (waitForWritableProof || canGripHiddenExplicitPoint(choice.elementId))
+        ? hiddenExplicitPointIsCurrent({hiddenExplicitPoint:choice.hiddenExplicitPoint,scope:choice.scope},choice.elementId,waitForWritableProof)
         : draggablePointIds?.has(choice.elementId)));
-  }, [canGripHiddenExplicitPoint, draggableHandleIds, draggablePointIds, evaluation, hiddenGripPresentationIsCurrent, hostAdapter,
+  }, [draggableHandleIds, draggablePointIds, evaluation, hiddenExplicitPointIsCurrent, hostAdapter,
     selectionEligibleElementIds]);
 
   useLayoutEffect(() => {
