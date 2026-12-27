@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::scalar_expression_runtime::lookup_geometry_property;
 use super::scalars::{
-    evaluate_condition_expression_with_trace, ScalarDocumentBindingResolver, ScalarEvaluation,
+    evaluate_condition_trace_using, ScalarDocumentBindingResolver, ScalarEvaluation,
     ScalarEvaluationEnvironment, ScalarType, TypedScalarExpression,
 };
 use super::types::EvaluationState;
@@ -42,6 +42,37 @@ impl<'a> ScalarEvaluationEnvironment for ResolverEnvironment<'a> {
             collection_value_id,
             self.state,
             &mut HashSet::new(),
+        )
+    }
+
+    fn has_deferred_binding(&self) -> bool {
+        self.resolver.has_geometry_materialization_demand()
+    }
+
+    fn defer_geometry_materialization(
+        &self,
+        demand: super::scalars::geometry_builtin_runtime::GeometryMaterializationDemand,
+    ) {
+        self.resolver.defer_geometry_materialization(demand)
+    }
+
+    fn lookup_geometry_value_property(
+        &self,
+        occurrence: &super::types::GeometryValueOccurrence,
+        point_key: Option<&str>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+    ) -> ScalarEvaluation {
+        super::scalar_expression_runtime::lookup_geometry_value_property(
+            self.state,
+            Some(self.resolver),
+            occurrence,
+            point_key,
+            property,
+            target_source_order,
+            Some(f64::INFINITY),
+            property_type,
         )
     }
 
@@ -100,9 +131,18 @@ pub(crate) fn evaluate_scalar_expression_with_document_resolver(
 pub(crate) fn resolve_conditional_group_condition(
     expression: &TypedScalarExpression,
     resolver: &dyn ScalarDocumentBindingResolver,
-    state: &EvaluationState,
+    state: &mut EvaluationState,
 ) -> (Option<&'static str>, Value) {
-    let environment = ResolverEnvironment { resolver, state };
-    let (evaluation, trace) = evaluate_condition_expression_with_trace(expression, &environment);
+    let mut running = super::scalars::ExpressionEvaluation::new(expression);
+    let (evaluation, trace) = evaluate_condition_trace_using(expression, |observe| {
+        super::scalar_expression_runtime::drive_expression_geometry_demands(
+            resolver,
+            state,
+            |state| {
+                let environment = ResolverEnvironment { resolver, state };
+                running.resume_with_observer(&environment, &mut |node, value| observe(node, value))
+            },
+        )
+    });
     (active_branch_for_condition_evaluation(&evaluation), trace)
 }

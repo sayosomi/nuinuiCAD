@@ -2239,6 +2239,7 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
         }
         lookup_geometry_value_binder_property(
             self.state,
+            Some(self.resolver),
             binder_id,
             point_key,
             property,
@@ -2258,6 +2259,7 @@ impl ScalarEvaluationEnvironment for ResolvingEnvironment<'_, '_, '_, '_> {
     ) -> ScalarEvaluation {
         lookup_geometry_value_property(
             self.state,
+            Some(self.resolver),
             occurrence,
             point_key,
             property,

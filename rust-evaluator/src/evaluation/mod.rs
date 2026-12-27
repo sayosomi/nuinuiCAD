@@ -6583,7 +6583,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     );
                     {
                         let (active_branch, trace) =
-                            resolve_conditional_group_condition(expression, resolver, &state);
+                            resolve_conditional_group_condition(expression, resolver, &mut state);
                         state.condition_evaluation_traces.push(serde_json::json!({
                             "elementId": id.clone(),
                             "trace": trace,
