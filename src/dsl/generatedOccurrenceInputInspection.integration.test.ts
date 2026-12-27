@@ -563,3 +563,42 @@ it.each(["root-next","nested-generic-next","module-next","module-seed","module-i
     }finally{native.dispose();}
   }
 );
+
+it.each(["root-next","module-next","root-const","module-const","root-numeric","module-numeric"] as const)(
+  "#2056 authored endpoint builtin selects exact generated argument: %s",async mode=>{
+    const module=mode.startsWith("module"),carry=mode.endsWith("next");
+    const expression="lineAngle(L[j]#start,L[2-j]#end)";
+    const body=["for n in range(min:0,max:2,step:1){","line L=segment(start:(n*10,0),end:(n*10,10+n*5))","}",
+      `for j in range(min:0,max:2,step:1)${carry?" carry Total:number=0":""}{`,
+      ...(carry?[`next Total=${expression}`]:mode.endsWith("const")?[`const Angle:number=${expression}`,"point Read=coordinate(x:Angle,y:900)"]:[`point Read=coordinate(x:${expression},y:900)`]),
+      "}",...(carry?["point Read=coordinate(x:Total,y:900)"]:[])];
+    const source=["nui 1",...(module?["module M(){",...body,"}","instance A=M()","instance B=M()"]:body)].join("\n");
+    const snapshot={normalizedSource:source,sourceRevision:9},parsed=parseDslSnapshot(snapshot,true);
+    const compiled=compileDslDocument(source,{preparsed:parsed,assignedStatementIds:new Map(parsed.statements.map((_,i)=>[i,`endpoint-site:${i}`])),stagedRootScalarReferenceRoles:true});
+    if(!isLastGoodDslDocument(compiled))throw Error(JSON.stringify(compiled.diagnostics));
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const ordinary=await native.evaluateInput(prepared.input);
+      expect(ordinary.errors).toEqual([]);
+      for(const [fragment,expected,ordinal] of [["L[j]#start",[0,1,2],0],["L[2-j]#end",[2,1,0],1]] as const){
+        const query=queryDslCanvasRevealSourceTarget({source:snapshot,compiled,position:source.indexOf(fragment)+2});
+        const proof=query.status==="resolved"?proveGeneratedOccurrenceInputSite(snapshot,compiled,query.target):null;
+        expect(proof?.addresses).toHaveLength(module?2:1);
+        expect(proof?.site.expectedText).toBe(fragment);
+        expect(proof?.addresses.every(row=>JSON.parse(row.parameterKey).slice(-2).join(",")===`geometryArg,${ordinal}`)).toBe(true);
+        const selected=proof&&prepareGeneratedOccurrenceInputInspection(proof,prepared.input);
+        if(!proof||!selected)throw Error("Missing exact endpoint proof");
+        const output=await native.evaluateInput(selected);
+        const result=parseGeneratedOccurrenceInputInspectionResult(output.generatedOccurrenceInputInspectionResult);
+        expect(result?.status).toBe("complete");
+        expect(result?.rows.map(row=>row.status==="resolved"?row.targetOccurrencePath.at(-1)?.iterationIndex:null))
+          .toEqual(module?[...expected,...expected]:expected);
+        const evaluation=evaluationPayloadToResult(ordinary),index=indexGeneratedCanvasSelection({elements:compiled.document.elements,evaluation,frame:{}});
+        const eligibility=new Map([...index].map(([id,row])=>[id,{...row,visibilityToken:{}}]));
+        if(!result)throw Error("Missing receipt");
+        expect(resolveGeneratedOccurrenceReveal({receipt:{proof,native:result},input:prepared.input,evaluation,index,eligibility}).result).toMatchObject({status:"resolved"});
+      }
+    }finally{native.dispose();}
+  }
+);

@@ -16,7 +16,7 @@ import type {CompiledNumericBinding} from "../scalars/numericBindingCompiler";
 import {bindingIdForStableStatementId} from "../scalars/bindingCatalog";
 import {sameAuthoredScalarTree} from "../scalars/authoredScalarTree";
 import {projectAuthoredIndexedGeometryProperty,projectAuthoredConstructionInput,type ScalarExpressionAst} from "../scalars/expressionAst";
-import type {ModuleScalarExpressionSemantic,ModuleDefinitionSemantic} from "./moduleSemanticTypes";
+import type {ModuleScalarExpressionSemantic,ModuleDefinitionSemantic,ModuleGeometryBuiltinArgumentSemantic} from "./moduleSemanticTypes";
 import {inheritedCallLocalArgument,type TypedScalarExpression,type TypedBuiltinArgument} from "../scalars/typedExpressionAst";
 
 /** A selected authored direct geometry operand and its actual compiler-lowered
@@ -59,18 +59,43 @@ const withoutSourceText = <T extends GeometryInputTarget>(target:T):T => {
   return wire;
 };
 
-const scalarOccurrenceSelection=(selection:DslCanvasRevealSourceTarget)=>{
+/** Scalar builtin operands are authored call slots, including endpoint
+ * projections. Match the canonical semantic operand, not a spelling or a
+ * same-template index elsewhere in the same scalar expression. */
+const selectedBuiltinArgument=(compiled:CompiledDslDocument,semantic:Extract<import("./dslAuthoredGeometrySemanticSites").DslAuthoredGeometrySemanticTarget,{kind:"geometry-reference"}>)=>{
+  const analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  if(!analysis)return null;
+  const index=semantic.sourceStatementIndex,id=compiled.statementMap?.statementIdByStatementIndex?.get(index);
+  if(!id)return null;
+  const expressions:ModuleScalarExpressionSemantic[]=[
+    ...[analysis.rootScalarExpressionsByStatementId.get(id)?.expression].filter((row):row is ModuleScalarExpressionSemantic=>!!row),
+    ...(analysis.rootElementScalarExpressionsByStatementId.get(id)??[]).map(row=>row.expression),
+    ...analysis.definitions.flatMap(definition=>definition.bodyStatements.filter(row=>row.statementIndex===index&&row.statementId===id)
+      .flatMap(row=>row.scalarExpressions.map(site=>site.expression))),
+    ...authoredCarryScalarSites(compiled,analysis).filter(row=>row.sourceIndex===index).map(row=>row.expression)
+  ];
+  const candidates=new Map<string,ModuleGeometryBuiltinArgumentSemantic>();
+  for(const expression of expressions)for(const arg of expression.geometryBuiltinArguments){
+    if(JSON.stringify(arg.reference)!==JSON.stringify(semantic.reference)||arg.endpointKey!==semantic.authoredEndpoint?.key)continue;
+    candidates.set(JSON.stringify(arg),arg);
+  }
+  return candidates.size===1?[...candidates.values()][0]!:null;
+};
+const scalarOccurrenceSelection=(selection:DslCanvasRevealSourceTarget,compiled:CompiledDslDocument|undefined)=>{
   if(selection.kind!=="semantic")return null;
   const semantic=selection.semantic;
   if(semantic.kind==="geometry-property"){
     const target=semantic.reference.target;
     return target?.kind==="forGroupOccurrenceProperty"&&target.index!==null&&semantic.reference.resolution==="resolved"?
-      {target,span:semantic.reference.span,role:"geometry-property",referenceText:semantic.referenceText}:null;
+      {target,span:semantic.reference.span,role:"geometry-property",referenceText:semantic.referenceText,builtin:undefined}:null;
   }
-  if(semantic.kind==="geometry-reference"&&!semantic.exactOccurrence&&!semantic.authoredEndpoint){
+  if(semantic.kind==="geometry-reference"&&!semantic.exactOccurrence&&compiled){
     const target=semantic.reference.target;
-    return target?.kind==="forGroupOccurrence"&&target.index!==null&&semantic.reference.resolution==="resolved"?
-      {target,span:semantic.reference.span,role:semantic.reference.role,referenceText:semantic.referenceText}:null;
+    if(target?.kind!=="forGroupOccurrence"||target.index===null||semantic.reference.resolution!=="resolved")return null;
+    const builtin=selectedBuiltinArgument(compiled,semantic);
+    if(!builtin)return null;
+    return {target,span:builtin.endpointKey?builtin.span:semantic.reference.span,role:semantic.reference.role,
+      referenceText:semantic.referenceText,builtin};
   }
   return null;
 };
@@ -96,7 +121,9 @@ const scalarOccurrenceNodes=(root:TypedScalarExpression,template:string,site:Non
       for(const [ordinal,arg] of node.args.entries()){
         if(arg.kind==="scalar")visit(arg.expression,"arg",String(ordinal));
         else if(site.target.kind==="forGroupOccurrence"&&arg.target?.kind==="forGroupOccurrence"&&
-          arg.target.templateElementId===template&&arg.target.index&&matches(arg.target.index.span,site.target.index?.ast.span)){
+          arg.target.templateElementId===template&&arg.target.index&&matches(arg.target.index.span,site.target.index?.ast.span)&&
+          site.builtin?.builtinName===node.name&&site.builtin.argumentIndex===ordinal&&matches(node.span,site.builtin.callSpan)&&
+          (site.builtin.endpointKey?arg.kind==="geometryEndpoint"&&arg.endpointKey===site.builtin.endpointKey:arg.kind==="geometryReference")){
           found.push({path:[...path,"geometryArg",String(ordinal)],index:arg.target.index,sourceOrder:arg.target.targetSourceOrder});
         }
         if(arg.kind!=="scalar"&&arg.target?.kind==="forGroupOccurrence"&&arg.target.index)visit(arg.target.index,"geometryArgIndex",String(ordinal));
@@ -227,7 +254,7 @@ const proveGeneratedIndexTree=(compiled:CompiledDslDocument,index:ModuleScalarEx
  * For controlled declarations retain the compiler's exact owner chain; the
  * native scheduler supplies actual execution contexts, never lexical guesses. */
 export const proveGeneratedScalarVersionSite=(source:SourceSnapshot,compiled:CompiledDslDocument,selection:DslCanvasRevealSourceTarget):GeneratedOccurrenceInputProof|null=>{
-  const selected=scalarOccurrenceSelection(selection);
+  const selected=scalarOccurrenceSelection(selection,compiled);
   if(!selected||selection.kind!=="semantic"||!compiled.statementMap)return null;
   const sourceIndex=selection.semantic.sourceStatementIndex,statement=compiled.statements[sourceIndex];
   const authority=authoredGeometryReadOnlyAuthority(source,compiled),target=selected.target;
@@ -276,7 +303,7 @@ export const proveGeneratedScalarVersionSite=(source:SourceSnapshot,compiled:Com
 /** A scalar drawing parameter has an exact compiler-owned numeric carrier,
  * distinct from a linear const initializer or a direct geometry field. */
 export const proveGeneratedNumericParameterSite=(source:SourceSnapshot,compiled:CompiledDslDocument,selection:DslCanvasRevealSourceTarget):GeneratedOccurrenceInputProof|null=>{
-  const selected=scalarOccurrenceSelection(selection);
+  const selected=scalarOccurrenceSelection(selection,compiled);
   if(!selected||selection.kind!=="semantic"||!compiled.statementMap||!compiled.document)return null;
   const sourceIndex=selection.semantic.sourceStatementIndex,statement=compiled.statements[sourceIndex],target=selected.target;
   const authority=authoredGeometryReadOnlyAuthority(source,compiled);
@@ -344,7 +371,7 @@ export const proveGeneratedNumericParameterSite=(source:SourceSnapshot,compiled:
 /** Exact immutable scalar carry initializer or next, with explicit source
  * owner and ancestor execution frames. The native scheduler owns execution. */
 export const proveGeneratedCarrySite=(source:SourceSnapshot,compiled:CompiledDslDocument,selection:DslCanvasRevealSourceTarget):GeneratedOccurrenceInputProof|null=>{
-  const selected=scalarOccurrenceSelection(selection),analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
+  const selected=scalarOccurrenceSelection(selection,compiled),analysis=compiled.moduleSemanticAnalysis??compiled.sourceSemanticAnalysis;
   if(!selected||selection.kind!=="semantic"||!compiled.statementMap||!analysis||!compiled.bindingVersions)return null;
   const sourceIndex=selection.semantic.sourceStatementIndex,statement=compiled.statements[sourceIndex],target=selected.target;
   if(!statement||!isGeneratedRevealDeclaration(compiled,target.statementIndex)||!target.index)return null;
@@ -419,9 +446,11 @@ export const proveGeneratedCarrySite=(source:SourceSnapshot,compiled:CompiledDsl
 };
 
 export const isGeneratedOccurrenceInputSelection=(selection:DslCanvasRevealSourceTarget,compiled?:CompiledDslDocument):boolean=>{
-  if(selection.kind==="semantic"&&(compiled?.statements[selection.semantic.sourceStatementIndex]?.kind==="typedDeclaration"||
-     selection.semantic.kind==="geometry-property"&&["element","next"].includes(compiled?.statements[selection.semantic.sourceStatementIndex]?.kind??"")))
-    return !!scalarOccurrenceSelection(selection);
+  if(selection.kind==="semantic"){
+    const kind=compiled?.statements[selection.semantic.sourceStatementIndex]?.kind;
+    if(kind==="typedDeclaration"||kind==="next")return !!scalarOccurrenceSelection(selection,compiled);
+    if(kind==="element"&&scalarOccurrenceSelection(selection,compiled))return true;
+  }
   if(selection.kind!=="semantic"||selection.semantic.kind!=="geometry-reference"||selection.semantic.exactOccurrence||selection.semantic.authoredEndpoint)return false;
   const target=selection.semantic.reference.target;
   if(target?.kind==="forGroupOccurrence")return target.index!==null;

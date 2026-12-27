@@ -10415,7 +10415,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "  point LocalRead=coordinate(x:LocalLength,y:N+900+k)",
     " }",
     " for k in range(min:0,max:1,step:1) carry BodyCarry:number=L[2]#length {",
-    "  next BodyCarry=BodyCarry+L[k]#length",
+    "  next BodyCarry=BodyCarry+L[k]#length+lineAngle(L[k]#start,L[3-k]#end)",
     " }",
     " point BodyCarryRead=coordinate(x:BodyCarry,y:N+950)",
     " export { Dynamic:L[I], Fixed:L[1+1] }",
@@ -10444,6 +10444,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     "point RootCarryRead=coordinate(x:RootCarry,y:950)",
     "const Measure:number=L[1]#length + L[3]#length",
     "const MeasurePoints:number=distance(P[0],P[3])",
+    "const MeasureAngle:number=lineAngle(L[0]#start,L[3]#end)",
     "point NumericRoot=coordinate(x:L[2]#length,y:distance(P[0],P[3]))",
     "const BranchLength:number=if(false){L[0]#length}else{L[2]#length}",
     "line UsePoint=segment(start:P[1],end:(90,90))",
@@ -10619,6 +10620,8 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     expect((await probe("L[3]#length",2,[expectedRoot[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
     expect((await probe("distance(P[0],P[3])",10,[pointRows[0]!])).result).toMatchObject({status:"resolved",degradations:[]});
     expect((await probe("distance(P[0],P[3])",15,[pointRows[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("lineAngle(L[0]#start,L[3]#end)",11,[expectedRoot[0]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[3]#end",2,[expectedRoot[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
     expect((await probe("else{L[2]#length",7,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
     const inactive=await probe("L[0]#length",2,[expectedRoot[2]!]);
     expect(inactive.result).toMatchObject({status:"failed"});
@@ -10634,6 +10637,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
     if(localModule){
       expect((await probe("carry BodyCarry:number=L[2]#length",25,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
       expect((await probe("next BodyCarry=BodyCarry+L[k]#length",27,[100,101,200,201].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("L[3-k]#end",2,[110,111,210,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
     }
     const pointOwner=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===11&&g.start.y===30&&g.end.x===90&&g.end.y===90)![0];
     await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
