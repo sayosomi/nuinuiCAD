@@ -17243,24 +17243,54 @@ describe("VS Code production document lifecycle", () => {
     }
     expect(posted()).toHaveLength(0);
     await publishSingleNativeDefinitionSelection(panel, document, "point-p", 13);
-    invoke();
+    vi.useFakeTimers();
+    try {
+      invoke();
+      expect(posted()).toHaveLength(1);
+      const request = posted()[0]!;
+      expect(request).toEqual({
+        type: "canvasCommand",
+        commandId: "duplicateAsSnapshot",
+        hostDocumentUri: uri,
+        snapshotSaveRequestId: expect.any(Number),
+        snapshotSelection: {
+          incarnationId: panel.incarnationId, generation: 13,
+          compiledDocumentRevision: 8, evaluationRequestRevision: 13
+        }
+      });
 
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasCommand",
-      commandId: "duplicateAsSnapshot",
-      hostDocumentUri: uri,
-      snapshotSaveRequestId: expect.any(Number),
-      snapshotSelection: {
-        incarnationId: panel.incarnationId, generation: 13,
-        compiledDocumentRevision: 8, evaluationRequestRevision: 13
-      }
-    });
+      document.version = 2;
+      emitDocumentChange(document);
+      mocks.showErrorMessage.mockClear();
+      // Complete the first request as the webview would after losing its
+      // current selection. Otherwise the pending request hides the stale
+      // selection guard and its real timeout can leak into another test.
+      await messageHandlerFor(panel)({
+        type: "canvasSnapshotSaveRejected",
+        requestId: request.snapshotSaveRequestId,
+        incarnationId: panel.incarnationId
+      });
+      expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        "The Canvas selection, Source or dependencies changed. No snapshot was saved."
+      );
+      expect(panel.webview.postMessage).toHaveBeenCalledWith({
+        type: "canvasSnapshotSaveFinished", requestId: request.snapshotSaveRequestId
+      });
 
-    document.version = 2;
-    emitDocumentChange(document);
-    panel.webview.postMessage.mockClear();
-    commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")?.();
-    expect(posted()).toHaveLength(0);
+      panel.webview.postMessage.mockClear();
+      mocks.showErrorMessage.mockClear();
+      invoke();
+      expect(posted()).toHaveLength(0);
+      expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        "nuinuiCAD: Select only editable Canvas geometry, then run Save Snapshot to New File again."
+      );
+      await vi.advanceTimersByTimeAsync(5001);
+      expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+      expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+      expect(editor.edit).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["timeout","delivery-false","delivery-rejection","disposed","explicit-rejection"] as const)(
