@@ -30,7 +30,6 @@ import {
   observationInstrumentation,
   openOutputPreviewPanelFor,
   openPanelFor,
-  prepareExactHistoryTab,
   publishCanvasTheme,
   publishSingleNativeDefinitionSelection,
   rawMessageHandlerFor,
@@ -268,15 +267,15 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     });
   });
 
-  it("#2307 classifies the actual Source handoff in flight as retryable", async () => {
+  it("#3147 classifies a pending native Canvas edit as retryable", async () => {
     const { document, editor, panel, host, endpoint } = await prepareExtractCanvasHost();
-    const { request } = await prepareExactHistoryTab(panel, document, editor);
-    let finish!: (value: TestEditor) => void;
-    mocks.showTextDocument.mockImplementation(() => new Promise<TestEditor>(resolve => { finish = resolve; }));
-    const running = request();
-    expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
-    expect(host.navigateCanvasToSourceOffset(endpoint, 0)).toEqual({ accepted: false, retryable: true });
-    finish(editor);
+    const handler=messageHandlerFor(panel);
+    let finish!: (value: boolean) => void;
+    editor.edit.mockImplementationOnce(()=>new Promise<boolean>(resolve=>{finish=resolve;}));
+    const running=handler({type:"canvasCommit",operationId:1,expectedDocumentVersion:document.version,sourceText:document.getText()+"\n// pending"});
+    await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1));
+    expect(host.navigateCanvasToSourceOffset(endpoint, 0)).toEqual({ accepted:false,retryable:true });
+    finish(false);
     await running;
     expect(panel.reveal).not.toHaveBeenCalled();
   });
@@ -1691,26 +1690,24 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "focusCanvas" }));
   });
 
-  it("#2307 blocks navigation and Source Definition until the handoff ends", async () => {
+  it("#3147 blocks navigation and Source Definition until the native edit settles", async () => {
     const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     const document = documentFor("/tmp/navigation-history.nui", "file:///tmp/navigation-history.nui", source);
     const editor = editorFor(document);
     editor.selection.active = { line: 1, character: 6 };
     setup(false, editor);
     const panel = openPanelFor(editor);
-    const { request } = await prepareExactHistoryTab(panel, document, editor);
-    let finish!: (value: TestEditor) => void;
-    mocks.showTextDocument.mockImplementation(() => new Promise<TestEditor>(resolve => { finish = resolve; }));
-    const running = request();
-    expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
-
+    const handler=messageHandlerFor(panel);
+    let finish!: (value: boolean) => void;
+    editor.edit.mockImplementationOnce(()=>new Promise<boolean>(resolve=>{finish=resolve;}));
+    const running=handler({type:"canvasCommit",operationId:1,expectedDocumentVersion:document.version,sourceText:source+"\n// pending"});
+    await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1));
     panel.webview.postMessage.mockClear();
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     commandHandlerFor("nuinuiCAD.revealInCanvas")?.();
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasSourceDefinitionRequest" }));
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasNavigationRequest" }));
-
-    finish(editor);
+    finish(false);
     await running;
     expect(panel.reveal).not.toHaveBeenCalled();
   });
@@ -6373,32 +6370,11 @@ it.each(["root","namespace","module-example","multiple","external","stale-select
       expect(editor.selection.active).toEqual(caret);
       await vi.waitFor(()=>expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({status:"current",documentVersion:document.version}));
       if(scenario==="root"){
-        // The same native Source transaction provides a single undo stop.
-        // Canvas hands focus to the correct Source tab; VS Code's native
-        // history boundary (not the extension) owns the actual undo/redo.
+        // The native shared document owns history without switching focus.
         const converted=document.getText();
-        editor.viewColumn=2;
-        const canvasTab={input:canvasTabInputFor()};
-        const sourceTab={input:new mocks.TabInputText(document.uri),isPreview:false};
-        const canvasGroup={viewColumn:1,tabs:[canvasTab],activeTab:canvasTab};
-        const sourceGroup={viewColumn:2,tabs:[sourceTab],activeTab:sourceTab};
-        mocks.tabGroupsForDefinition=[canvasGroup,sourceGroup];
-        mocks.windowFocused=true;
-        mocks.showTextDocument.mockImplementation(async(doc,options)=>{
-          expect(doc).toBe(document);expect(options).toEqual({viewColumn:2,preserveFocus:false,preview:false});
-          mocks.historyActiveGroupOverride=sourceGroup;mocks.activeTabInput=sourceTab.input;mocks.activeTextEditor=editor;
-          panel.active=false;emitTabsChange();emitActiveEditorChange(editor);emitPanelViewState(panel);return editor;
-        });
-        for(const [index,direction,next] of [[1,"undo",source],[2,"redo",converted]] as const){
-          mocks.historyActiveGroupOverride=canvasGroup;mocks.activeTabInput=canvasTab.input;mocks.activeTextEditor=null;
-          panel.active=true;emitTabsChange();emitPanelViewState(panel);
+        for(const [direction,next] of [["undo",source],["redo",converted]] as const){
+          expect(panel.active).toBe(true);
           await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:document.version,incarnationId});
-          await commandHandlerFor(direction==="undo"?"nuinuiCAD.canvasUndo":"nuinuiCAD.canvasRedo")!();
-          const version=document.version;
-          await handle({type:"canvasHistoryRequest",direction,requestId:index,expectedDocumentVersion:version,incarnationId});
-          expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-            type:"canvasHistoryResult",requestId:index,direction,status:"handed-off",expectedDocumentVersion:version}));
-          expect(mocks.activeTextEditor).toBe(editor);
           // Independent native history steps from this single editor edit.
           document.setSourceText(next);document.version++;emitDocumentChange(document,direction==="undo"?1:2);
           await vi.waitFor(()=>expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({status:"current",documentVersion:document.version}));
@@ -6586,17 +6562,17 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup convertPointToCoordinate shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber copySourceGeometryReference",
     "Open/find": "openCanvas findUnusedItems",
     "Output": "openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
-    "Canvas history/view/create": "canvasUndo canvasRedo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasFills toggleCanvasDraggableTargets toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
+    "Canvas history/view/create": "zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasFills toggleCanvasDraggableTargets toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
     "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasFills webview.hideCanvasFills webview.showCanvasDraggableTargets webview.hideCanvasDraggableTargets webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
   };
   const manifestIds = Object.values(inventory).flatMap(ids => ids.split(" ").map(id => "nuinuiCAD." + id));
-  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "goToSourceDefinitionFromCanvasShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
+  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "goToSourceDefinitionFromCanvasShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix", "canvasNativeEditBusy"]
     .map(id => "nuinuiCAD." + id);
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
   };
-  expect(manifestIds).toHaveLength(69);
-  expect(new Set(manifestIds).size).toBe(69);
+  expect(manifestIds).toHaveLength(67);
+  expect(new Set(manifestIds).size).toBe(67);
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));

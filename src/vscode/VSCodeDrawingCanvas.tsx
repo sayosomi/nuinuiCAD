@@ -230,6 +230,7 @@ type VSCodeDrawingCanvasProps = {
   hostDocumentEpoch?: number;
   awaitingHostGraph?: boolean;
   webviewPresentation?: VscodeWebviewPresentation | null;
+  onNativeDragBusyChanged?: (busy:boolean) => void;
   postLockedBezierStartLength?: (message: LockedBezierStartLengthRequest | LockedBezierStartLengthCancel) => void;
   postCanvasReferenceCopy?: (message: CanvasReferenceCopyFromWebview) => void;
   generatedLocalGraphIdentityOnly?: boolean;
@@ -332,6 +333,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     awaitingHostGraph = false,
     webviewPresentation = null,
     postLockedBezierStartLength,
+    onNativeDragBusyChanged,
     postCanvasReferenceCopy,
     publishGeneratedSelection,
     generatedLocalGraphIdentityOnly = false,
@@ -2731,6 +2733,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       : null;
 
     const [lockedBezierDrawing, setLockedBezierDrawing] = useState<LockedBezierDrawing | null>(null);
+    const [ordinaryNativeDragBusy,setOrdinaryNativeDragBusy]=useState(false);
+    useLayoutEffect(()=>{
+      onNativeDragBusyChanged?.(ordinaryNativeDragBusy||lockedBezierDrawing!==null);
+    },[ordinaryNativeDragBusy,lockedBezierDrawing,onNativeDragBusyChanged]);
+
     const lockedBezierError = canvasPresentationAdapter.text("canvas.commandError.lockedBezierLength",
       "The handle length could not be changed while preserving its angle. Source was not changed.");
     const relativePathError=canvasPresentationAdapter.text("canvas.commandError.relativePathStation",
@@ -3522,6 +3529,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       clearPendingCanvasPointerIntent: () => drawingCanvasRef.current?.clearPendingCanvasPointerIntent(),
       clearEditorFocusReservation: () => drawingCanvasRef.current?.clearEditorFocusReservation(),
       finalizeCanvasInteraction: () => drawingCanvasRef.current?.finalizeCanvasInteraction(),
+      hasUnsettledNativeEdit: () => Boolean(drawingCanvasRef.current?.hasUnsettledNativeEdit?.() || lockedBezierClient?.isBusy()),
       hasProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.hasProvisionalOverlap?.(menuToken) ?? false,
       cancelProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.cancelProvisionalOverlap?.(menuToken) ?? false,
       isReferencePickActive: () => referencePickActiveRef.current,
@@ -3565,6 +3573,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           canRenderReleasedDrag={canRenderReleasedDrag}
           formalReleasedPoint={formalReleasedPoint}
           onDiscardReleasedDrag={onDiscardReleasedDrag}
+          onNativeDragBusyChanged={setOrdinaryNativeDragBusy}
           cancelHostDragPreview={multiDocumentRuntimePresentation ? cancelHostDragPreview : undefined}
           nativePointerBoundaryFallback
           suppressEvaluationCountOverlay

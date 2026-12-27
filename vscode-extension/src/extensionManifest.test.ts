@@ -87,8 +87,6 @@ const commandIds = [
   "nuinuiCAD.convertConstToDrawableGeometry",
   "nuinuiCAD.stepSourceValueForward",
   "nuinuiCAD.stepSourceValueBackward",
-  "nuinuiCAD.canvasUndo",
-  "nuinuiCAD.canvasRedo",
   "nuinuiCAD.outputPreviewUndo",
   "nuinuiCAD.outputPreviewRedo",
   "nuinuiCAD.clearCanvasSelection",
@@ -246,7 +244,7 @@ const extractModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly
 const openCanvasKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInCanvasSourceTarget) || (${outputPreviewKeybindingWhen})`;
 const openOutputPreviewKeybindingWhen = `(${sourceKeybindingWhen} && !nuinuiCAD.revealInOutputPreviewSourceTarget) || (${canvasFocusKeybindingWhen})`;
 const coordinatePointConversionKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly) || (${canvasKeybindingWhen} && nuinuiCAD.canvasHasCoordinatePointConversionTarget && ${webviewEditableFocusGuard})`;
-const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
+const canvasHistoryWhen = "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus";
 const outputPreviewHistoryWhen = "activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'blank'";
 const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
@@ -566,8 +564,6 @@ describe("VS Code extension manifest command contributions", () => {
       "Convert Const to Drawable Geometry",
       "Step Source Value Forward",
       "Step Source Value Backward",
-      "nuinuiCAD: Undo Canvas Transition",
-      "nuinuiCAD: Redo Canvas Transition",
       "nuinuiCAD: Undo Output Preview Source Edit",
       "nuinuiCAD: Redo Output Preview Source Edit",
       "Clear Selection",
@@ -921,8 +917,6 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.toggleCanvasElementNames", when: "false" },
       { command: "nuinuiCAD.toggleCanvasPoints", when: canvasPaletteWhen },
       { command: "nuinuiCAD.duplicateAsSnapshot", when: activeCanvasTabPaletteWhen },
-      { command: "nuinuiCAD.canvasUndo", when: "false" },
-      { command: "nuinuiCAD.canvasRedo", when: "false" },
       { command: "nuinuiCAD.outputPreviewUndo", when: "false" },
       { command: "nuinuiCAD.outputPreviewRedo", when: "false" },
       { command: "nuinuiCAD.createFreePointAtPointer", when: coordinatePointCreationPaletteWhen }
@@ -1127,7 +1121,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(34);
+    expect(keybindings).toHaveLength(36);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1140,18 +1134,11 @@ describe("VS Code extension manifest keybindings", () => {
       mac: "shift+cmd+,",
       when: sourceValueStepKeybindingWhen
     });
-    expect(keybindings).toContainEqual({
-      command: "nuinuiCAD.canvasUndo",
-      key: "ctrl+z",
-      mac: "cmd+z",
-      when: canvasHistoryWhen
-    });
-    expect(keybindings).toContainEqual({
-      command: "nuinuiCAD.canvasRedo",
-      key: "ctrl+y",
-      mac: "cmd+shift+z",
-      when: canvasHistoryWhen
-    });
+    for (const [key, mac] of [["ctrl+s","cmd+s"],["ctrl+z","cmd+z"],["ctrl+y","cmd+shift+z"],["ctrl+shift+z","cmd+y"]]) {
+      expect(keybindings).toContainEqual({ command: "nuinuiCAD.canvasNativeEditBusy", key, mac, when: canvasHistoryWhen });
+    }
+    expect(manifest.contributes?.commands?.some(candidate => candidate.command === "nuinuiCAD.canvasNativeEditBusy")).toBe(false);
+    expect(manifest.contributes?.menus?.commandPalette?.some(candidate => candidate.command === "nuinuiCAD.canvasNativeEditBusy")).toBe(false);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.outputPreviewUndo",
       key: "ctrl+z",
@@ -1351,17 +1338,15 @@ describe("VS Code extension manifest keybindings", () => {
     const existingBindingCommands = [
       "nuinuiCAD.stepSourceValueForward.keybinding",
       "nuinuiCAD.stepSourceValueBackward.keybinding",
-      "nuinuiCAD.canvasUndo",
-      "nuinuiCAD.canvasRedo",
-      "nuinuiCAD.outputPreviewUndo",
+              "nuinuiCAD.outputPreviewUndo",
       "nuinuiCAD.outputPreviewRedo"
     ];
 
-    expect(keybindings).toHaveLength(existingBindingCommands.length + expectedNewBindings.length + 1);
+    expect(keybindings).toHaveLength(existingBindingCommands.length + expectedNewBindings.length + 5);
     expect(keybindings.filter(({ command }) => newBindingCommands.includes(command))).toEqual(expectedNewBindings);
     expect(keybindings.every(({ command }) =>
       existingBindingCommands.includes(command) || newBindingCommands.includes(command) ||
-      command === "nuinuiCAD.showEvaluationResult")).toBe(true);
+      command === "nuinuiCAD.showEvaluationResult" || command === "nuinuiCAD.canvasNativeEditBusy")).toBe(true);
     expect(expectedNewBindings.flatMap(({ key, mac }) => [key, mac].filter((shortcut): shortcut is string => typeof shortcut === "string"))
       .every((shortcut) => !shortcut.includes(" "))).toBe(true);
     expect(new Set(expectedNewBindings.map(({ command, key, when }) => `${command}::${key}::${when}`)).size)

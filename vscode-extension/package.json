@@ -39,6 +39,30 @@
     ],
     "keybindings": [
       {
+        "command": "nuinuiCAD.canvasNativeEditBusy",
+        "key": "ctrl+s",
+        "mac": "cmd+s",
+        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+      },
+      {
+        "command": "nuinuiCAD.canvasNativeEditBusy",
+        "key": "ctrl+z",
+        "mac": "cmd+z",
+        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+      },
+      {
+        "command": "nuinuiCAD.canvasNativeEditBusy",
+        "key": "ctrl+y",
+        "mac": "cmd+shift+z",
+        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+      },
+      {
+        "command": "nuinuiCAD.canvasNativeEditBusy",
+        "key": "ctrl+shift+z",
+        "mac": "cmd+y",
+        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasNativeEditPending && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+      },
+      {
         "command": "nuinuiCAD.showEvaluationResult",
         "key": "ctrl+shift+alt+v",
         "mac": "ctrl+shift+v",
@@ -55,18 +79,6 @@
         "key": "ctrl+shift+,",
         "mac": "shift+cmd+,",
         "when": "editorTextFocus && editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
-      },
-      {
-        "command": "nuinuiCAD.canvasUndo",
-        "key": "ctrl+z",
-        "mac": "cmd+z",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
-      },
-      {
-        "command": "nuinuiCAD.canvasRedo",
-        "key": "ctrl+y",
-        "mac": "cmd+shift+z",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas'"
       },
       {
         "command": "nuinuiCAD.outputPreviewUndo",
@@ -431,14 +443,6 @@
         },
         {
           "command": "nuinuiCAD.webview.duplicateAsSnapshot",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.canvasUndo",
-          "when": "false"
-        },
-        {
-          "command": "nuinuiCAD.canvasRedo",
           "when": "false"
         },
         {
@@ -945,14 +949,6 @@
         "command": "nuinuiCAD.generateRandomNumber",
         "title": "%command.generateRandomNumber.title%",
         "category": "nuinuiCAD"
-      },
-      {
-        "command": "nuinuiCAD.canvasUndo",
-        "title": "%command.canvasUndo.title%"
-      },
-      {
-        "command": "nuinuiCAD.canvasRedo",
-        "title": "%command.canvasRedo.title%"
       },
       {
         "command": "nuinuiCAD.outputPreviewUndo",

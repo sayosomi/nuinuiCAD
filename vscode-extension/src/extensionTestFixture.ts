@@ -1473,40 +1473,6 @@ const openPanelFor = (editor = mocks.activeTextEditor!): TestPanel => {
   return mocks.panels.at(-1)!;
 };
 
-const prepareExactHistoryTab = async (panel: TestPanel, document: TestDocument, editor: TestEditor) => {
-  mocks.multiDocumentHost = {
-    diagnosticsStateFor: trackMock(vi.fn(() => ({
-      status: "current", owner: "local", rootGeneration: 1, documentVersion: document.version
-    }))),
-    onDiagnosticsChanged: trackMock(vi.fn())
-  };
-  mocks.windowFocused = true;
-  const handler = messageHandlerFor(panel);
-  const incarnationId = await confirmRawCanvasIncarnation(panel, handler);
-  await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version, incarnationId });
-  editor.viewColumn = 2;
-  const canvasTab = { input: mocks.activeTabInput };
-  const sourceTab = { input: new mocks.TabInputText(document.uri), isPreview: false };
-  const canvasGroup = { viewColumn: 1, tabs: [canvasTab], activeTab: canvasTab };
-  const sourceGroup = { viewColumn: 2, tabs: [sourceTab], activeTab: sourceTab };
-  mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
-  mocks.historyActiveGroupOverride = canvasGroup;
-  const focusSource = () => {
-    mocks.historyActiveGroupOverride = sourceGroup;
-    mocks.activeTabInput = sourceTab.input;
-    mocks.activeTextEditor = editor;
-    panel.active = false;
-    emitPanelViewState(panel);
-    emitTabsChange();
-  };
-  const request = (direction: "undo" | "redo" = "undo", overrides = {}) => handler({
-    type: "canvasHistoryRequest", direction, requestId: 1, expectedDocumentVersion: document.version,
-    incarnationId, ...overrides
-  });
-  return { handler, incarnationId, request, focusSource, sourceGroup };
-};
-
-
 const openOutputPreviewPanelFor = (editor = mocks.activeTextEditor!): TestPanel => {
   mocks.activeTextEditor = editor;
   mocks.visibleTextEditors = [editor];
@@ -1842,7 +1808,6 @@ export {
   observationInstrumentation,
   openOutputPreviewPanelFor,
   openPanelFor,
-  prepareExactHistoryTab,
   publishCanvasObservation,
   publishCanvasTheme,
   publishSingleNativeDefinitionSelection,

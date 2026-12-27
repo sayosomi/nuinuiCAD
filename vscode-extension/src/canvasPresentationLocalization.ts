@@ -14,6 +14,10 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: To go to the definition, select exactly one element.",
     ja: "nuinuiCAD: 定義に移動するには、図形を1つだけ選択してください。"
   },
+  "canvas.nativeEditBusy": {
+    en:"nuinuiCAD: The Canvas edit is still in progress. Try again when it finishes.",
+    ja:"nuinuiCAD: Canvas の編集を反映中です。完了後にもう一度操作してください。"
+  },
   "canvas.dragSourcePlacement": {
     en: "nuinuiCAD: The drag was not applied. Keep the drawing active and retry.",
     ja: "nuinuiCAD: ドラッグを反映できませんでした。Canvas をアクティブにしてやり直してください。"
