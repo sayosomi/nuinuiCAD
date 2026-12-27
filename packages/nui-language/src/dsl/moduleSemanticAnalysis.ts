@@ -1634,12 +1634,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? scalarExpressionTypeOfDslValueType(field.valueType.elementType)
         : null;
       if (!elementType) {
-        return invalid(
+        const resolution=invalid(
           field,
           "invalid",
           "module-collection-index-type",
           `record field「${field.fieldName}」は scalar element collection ではありません。`
         );
+        return {...resolution,diagnostic:{...resolution.diagnostic!,authoredSourceProof:true}};
       }
       return {
         target: field,
@@ -6517,7 +6518,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   definition
                 }, reference.property)
               : null;
-            if (indexedOptionalRecord && definition && !member) {
+            if (definition && !member) {
               return { target: null, type: null, resolution: "invalid", diagnostic: issue(
                 "module-record-field-unknown", reference.propertySpan,
                 `record「${definition.name}」に field「${reference.property}」はありません。`,
@@ -9859,6 +9860,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const retained = expression?.optionalMembers?.length || expression?.references.some(reference => reference.authoredMember) ||
         retainAuthoredBuiltinDiagnostics ? added
         : added.filter(diagnostic => diagnostic.code === "module-optional-value-required" || diagnostic.code === "module-instance-member-requires-dot" ||
+          (diagnostic.authoredSourceProof && expression?.references.some(reference =>
+            reference.recordFieldCollectionIndexSpan && reference.resolution === "invalid" &&
+            diagnostic.span.start >= reference.recordFieldCollectionIndexSpan.start &&
+            diagnostic.span.end <= reference.recordFieldCollectionIndexSpan.end)) ||
           (diagnostic.code === "module-record-field-unknown" && expression?.geometryProperties.some(property => property.authoredOrdinaryMember)) ||
           // An exact authored collection index identifies this private export.
           // The ordinary scalar pass may reject the access but cannot recover

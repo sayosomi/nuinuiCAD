@@ -1709,6 +1709,8 @@ const compileDslDocumentCore = (
     switch (ast.kind) {
       case "collectionIndex": return true;
       case "recordFieldCollectionIndex": return true;
+      case "referenceAccess": return ast.postfix.some(part=>part.kind==="index") || containsCollectionIndex(ast.receiver);
+      case "geometryProperty": return ast.occurrenceIndex !== undefined;
       case "unary": return containsCollectionIndex(ast.operand);
       case "binary": return containsCollectionIndex(ast.left) || containsCollectionIndex(ast.right);
       case "group": return containsCollectionIndex(ast.expression);
@@ -1720,14 +1722,14 @@ const compileDslDocumentCore = (
   };
   const hasGenericCollectionIndexStatements = parsed.statements.some((statement) =>
     statement.kind === "typedDeclaration" && statement.initializer
-      ? containsCollectionIndex(parseScalarExpression(statement.initializer, { start: 0, end: statement.initializer.length }).ast)
+      ? containsCollectionIndex(parseScalarExpression(statement.initializer, { start: 0, end: statement.initializer.length }, {rolePostfix:options.stagedRootScalarReferenceRoles}).ast)
       : false
   );
   const hasGeometryCollectionIndexStatements = parsed.statements.some((statement, statementIndex) =>
     isElementDslStatement(statement) && includeStatement(statement, statementIndex) && statement.attrs.some((attribute) => {
       const sources = [attribute.value, ...splitDslList(attribute.value)];
       return sources.some((source) =>
-        containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }).ast) ||
+        containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }, {rolePostfix:options.stagedRootScalarReferenceRoles}).ast) ||
         Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(source)?.occurrenceRange)
       );
     })
