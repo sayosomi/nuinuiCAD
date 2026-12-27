@@ -53,6 +53,7 @@ const otherPublicationsMatch = (reference: EvaluationResult, native: EvaluationR
   !reference.geometryValueErrors?.length &&
   !native.geometryValueErrors?.length &&
   equalFinite(reference.transformationStageGeometry, native.transformationStageGeometry) &&
+  equalFinite(reference.consumedGeometryInputs, native.consumedGeometryInputs) &&
   equalFinite(reference.computedGeometryValues, native.computedGeometryValues) &&
   equalFinite(reference.computedScalarBindings, native.computedScalarBindings) &&
   equalFinite(reference.evaluatedElementIds, native.evaluatedElementIds) &&
