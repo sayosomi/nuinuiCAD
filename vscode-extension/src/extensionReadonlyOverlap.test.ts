@@ -20,12 +20,23 @@ import { initialCadDocumentState,useCadDocumentStore } from "../../src/state/cad
 import { initialCadUiState,useCadUiStore } from "../../src/state/cadUiStore";
 import { worldToScreen } from "../../src/components/canvasViewport";
 
-it.each([false,true])("#2912 registered saved-graph overlap choice commits one native edit, markers=%s",async markers=>{
+const overlapScenarios = [false, true].flatMap(markers => [
+  { markers, fixture: "saved", action: "once" },
+  { markers, fixture: "saved", action: "repeat" },
+  ...["repeat", "readonly", "cancel", "selection", "stale", "escape", "noop", "rejected"].map(action => ({ markers, fixture: "local", action })),
+  ...(!markers ? ["viewport","during-selection","during-viewport","multi-selection"].map(action=>({ markers, fixture:"local",action })) : [])
+]);
+it.each(overlapScenarios)("#2912/#3227 registered overlap $fixture $action markers=$markers",async ({ markers, fixture, action })=>{
   const folder=await mkdtemp(join(realpathSync(tmpdir()),"nui-2912-overlap-"));
   const root=join(folder,"root.nui"),lib=join(folder,"lib.nui");
-  const source=["nui 1",'import "./lib.nui" as lib',"point Base = coordinate(x: 10, y: 20)","instance S = lib::Sample(base: Base)"].join("\n");
+  const source=(fixture==="saved"
+    ? ["nui 1",'import "./lib.nui" as lib',"point Base = coordinate(x: 10, y: 20)","instance S = lib::Sample(base: Base)"]
+    : ["nui 1","module Head(base: point) {","  point PrintOrigin = from(source: base)","}","example {",
+      "  point Base = coordinate(x: 0, y: 0)","  instance Back = Head(base: Base)","  point Guide = coordinate(x: 50, y: 0)","}"]).join("\n");
   const library=["nui 1","export module Sample(base:point) {","point PrintOrigin = from(source:base)","export {origin:PrintOrigin}","}"].join("\n");
-  const expected=source.replace("x: 10, y: 20","x: 20, y: 16");
+  const origin=fixture==="saved"?{x:10,y:20}:{x:0,y:0};
+  const expected=source.replace(`x: ${origin.x}, y: ${origin.y}`,`x: ${origin.x+10}, y: ${origin.y-4}`);
+  const expected2=source.replace(`x: ${origin.x}, y: ${origin.y}`,`x: ${origin.x+20}, y: ${origin.y-8}`);
   const native=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
   const registry=createOpenDocumentAnalysisRegistry({stagedRootScalarReferenceRoles:true});
   const graph=createVscodeModuleMultiDocumentHost(registry,true),previousApi=vscodeWebviewApi();
@@ -80,17 +91,52 @@ it.each([false,true])("#2912 registered saved-graph overlap choice commits one n
     const viewport=mounted.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
     Object.assign(viewport,{setPointerCapture:trackMock(vi.fn()),releasePointerCapture:trackMock(vi.fn()),hasPointerCapture:()=>false});
     if(markers)act(()=>useCadUiStore.getState().setShowCanvasDraggableTargets(true));
-    const p=worldToScreen({x:10,y:20},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+    const p=worldToScreen(origin,{width:500,height:400},useCadUiStore.getState().canvasViewport);
     const rows=()=>[...viewport.querySelectorAll<HTMLButtonElement>('.canvas-overlap-candidate-menu [role="option"]')];
     fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:1});
     expect(rows()).toHaveLength(0);expect(editor.edit).not.toHaveBeenCalled();
     fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:p.x,clientY:p.y,pointerId:1});
     expect(rows().map(row=>row.querySelector("strong")?.textContent)).toEqual(["PrintOrigin","Base"]);
-    fireEvent.click(rows()[1]!);
+    if(action==="cancel"){
+      fireEvent.keyDown(viewport,{key:"Escape"});expect(rows()).toHaveLength(0);
+      expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(source);return;
+    }
+    fireEvent.click(rows()[action==="readonly"?0:1]!);
     expect(editor.edit).not.toHaveBeenCalled();
+    if(action==="rejected")editor.edit.mockResolvedValueOnce(false);
     fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:2});
     fireEvent.pointerMove(viewport,{buttons:1,clientX:p.x+10,clientY:p.y+4,pointerId:2});
+    if(action==="during-selection"){
+      const elements=useCadDocumentStore.getState().elements;
+      const guide=elements.find(element=>element.name==="Guide");
+      expect(guide).toBeDefined();
+      act(()=>useCadUiStore.getState().setSelectedElementIds([guide!.id],guide!.id));
+      expect(useCadUiStore.getState().selectedElementId).toBe(guide!.id);
+    }else if(action==="during-viewport"){
+      const previous=useCadUiStore.getState().canvasViewport;
+      act(()=>useCadUiStore.getState().setCanvasViewport({...previous,panX:previous.panX+20}));
+    }
     fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:p.x+10,clientY:p.y+4,pointerId:2});
+    if(action.startsWith("during-")){
+      await act(async()=>{await Promise.all([...pending]);});
+      expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(source);
+      expect(toHost.filter(message=>message.type==="canvasCommit")).toHaveLength(0);return;
+    }
+    if(action==="readonly"){
+      await act(async()=>{await Promise.all([...pending]);});
+      expect(editor.edit).not.toHaveBeenCalled();expect(doc.getText()).toBe(source);return;
+    }
+    if(action==="rejected"){
+      await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:5000});
+      await act(async()=>{await Promise.all([...pending]);});
+      await vi.waitFor(currentFrame,{timeout:5000});
+      expect(doc.getText()).toBe(source);
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:3});
+      fireEvent.pointerMove(viewport,{buttons:1,clientX:p.x+10,clientY:p.y+4,pointerId:3});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:p.x+10,clientY:p.y+4,pointerId:3});
+      await act(async()=>{await Promise.all([...pending]);});
+      expect(editor.edit).toHaveBeenCalledTimes(1);expect(doc.getText()).toBe(source);return;
+    }
     await vi.waitFor(()=>expect(doc.getText()).toBe(expected),{timeout:5000});
     expect(editor.edit).toHaveBeenCalledTimes(1);
     expect(toHost.filter(message=>message.type==="canvasCommit")).toHaveLength(1);
@@ -99,13 +145,62 @@ it.each([false,true])("#2912 registered saved-graph overlap choice commits one n
     if(response?.type!=="rustEvaluationResponse")throw Error("Expected actual Rust frame");
     const evaluation=evaluationPayloadToResult(response.payload as never);
     expect(evaluation.errors).toEqual([]);
-    for(const name of ["Base","PrintOrigin"])expect([...evaluation.computedGeometry.values()].find(row=>row.name===name)).toMatchObject({x:20,y:16});
+    const pointsMatch=(result:typeof evaluation,x:number,y:number)=>{
+      expect(result.errors).toEqual([]);
+      for(const name of ["Base","PrintOrigin"])expect([...result.computedGeometry.values()].find(row=>row.name===name)).toMatchObject({x,y});
+    };
+    pointsMatch(evaluation,origin.x+10,origin.y-4);
     expect(await readFile(lib,"utf8")).toBe(library);
+    await vi.waitFor(()=>expect(useCadUiStore.getState().selectedElementId).toBe(
+      [...evaluation.computedGeometry.values()].find(row=>row.name==="Base")!.elementId),{timeout:5000});
+    if(action==="selection"){
+      const guide=worldToScreen({x:50,y:0},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:guide.x,clientY:guide.y,pointerId:3});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:guide.x,clientY:guide.y,pointerId:3});
+      expect(useCadUiStore.getState().selectedElementId).toBe([...evaluation.computedGeometry.values()].find(row=>row.name==="Guide")!.elementId);
+    }else if(action==="multi-selection"){
+      const base=[...evaluation.computedGeometry.values()].find(row=>row.name==="Base")!.elementId;
+      const guide=[...evaluation.computedGeometry.values()].find(row=>row.name==="Guide")!.elementId;
+      act(()=>useCadUiStore.getState().setSelectedElementIds([guide,base],base));
+      expect(useCadUiStore.getState().selectedElementId).toBe(base);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([guide,base]);
+    }else if(action==="stale"){
+      await act(async()=>{doc.setSourceText(expected+"\n// stale");doc.version++;emitDocumentChange(doc);await Promise.all([...pending]);});
+      await vi.waitFor(currentFrame,{timeout:5000});
+    }else if(action==="escape"){
+      fireEvent.keyDown(viewport,{key:"Escape"});
+    }else if(action==="viewport"){
+      const previous=useCadUiStore.getState().canvasViewport;
+      act(()=>useCadUiStore.getState().setCanvasViewport({...previous,panX:previous.panX+20}));
+    }
+    if(action!=="once"){
+      const next=worldToScreen({x:origin.x+10,y:origin.y-4},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+      fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:next.x,clientY:next.y,pointerId:4});
+      if(action!=="noop")fireEvent.pointerMove(viewport,{buttons:1,clientX:next.x+10,clientY:next.y+4,pointerId:4});
+      fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:next.x+(action==="noop"?0:10),clientY:next.y+(action==="noop"?0:4),pointerId:4});
+      await act(async()=>{await Promise.all([...pending]);});
+      if(action==="repeat"){
+        await vi.waitFor(()=>expect(doc.getText()).toBe(expected2),{timeout:5000});
+        await vi.waitFor(currentFrame,{timeout:5000});
+        expect(editor.edit).toHaveBeenCalledTimes(2);
+        expect(toHost.filter(message=>message.type==="canvasCommit")).toHaveLength(2);
+        const second=toView.findLast(message=>message.type==="rustEvaluationResponse");
+        if(second?.type!=="rustEvaluationResponse")throw Error("Expected formal second frame");
+        pointsMatch(evaluationPayloadToResult(second.payload as never),origin.x+20,origin.y-8);
+        await act(async()=>{doc.setSourceText(expected);doc.version++;emitDocumentChange(doc,1);await Promise.all([...pending]);});
+        await vi.waitFor(currentFrame,{timeout:5000});
+        expect(doc.getText()).toBe(expected);
+      }else{
+        expect(editor.edit).toHaveBeenCalledTimes(1);
+        expect(doc.getText()).toBe(action==="stale"?expected+"\n// stale":expected);
+        expect(errors).toEqual([]);return;
+      }
+    }
     // Registered native Undo notification must restore the source and its drawn frame.
     await act(async()=>{doc.setSourceText(source);doc.version++;emitDocumentChange(doc,1);await Promise.all([...pending]);});
     await vi.waitFor(currentFrame,{timeout:5000});
     expect(doc.getText()).toBe(source);expect(errors).toEqual([]);
-    expect(editor.edit).toHaveBeenCalledTimes(1);
+    expect(editor.edit).toHaveBeenCalledTimes(action==="repeat"?2:1);
   }finally{
     await act(async()=>{mounted?.unmount();await Promise.all([...pending]);});
     panel?.dispose();setVscodeWebviewApi(previousApi);getContext.mockRestore();width.mockRestore();height.mockRestore();bounds.mockRestore();

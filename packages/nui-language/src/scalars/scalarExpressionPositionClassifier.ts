@@ -10,10 +10,12 @@
 // symbol requires which operand type, mirroring expressionTypecheck.ts's own
 // SIMPLE_BINARY_RULES/unary rule), never a resolution against document data.
 
+import { parseScalarExpression } from "./expressionParser";
+import { scalarExpressionChildren, type ScalarExpressionAst } from "./expressionAst";
 import { tokenizeScalarExpression, type ScalarExpressionOperatorSymbol, type ScalarExpressionToken } from "./expressionTokenizer";
 import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "./builtinFunctions";
 import type { ScalarSpan } from "./literalScanner";
-import type { ScalarType } from "./types";
+import type { ScalarExpressionType, ScalarType } from "./types";
 
 export type ScalarExpressionPositionClassification =
   | { kind: "operand"; precedingToken: ScalarExpressionToken | null }
@@ -99,7 +101,7 @@ type BuiltinArgumentCompletionExpectation = {
   readonly expectedNamedReference?: "nameOf" | "sourceName";
 };
 
-const callContextAt = (tokens: readonly ScalarExpressionToken[], anchorIndex: number): ScalarCallContext | null => {
+const callContextAt = (tokens: readonly ScalarExpressionToken[], anchorIndex: number, skipTransparentGroups = false): ScalarCallContext | null => {
   let nesting = 0;
   for (let index = anchorIndex; index >= 0; index -= 1) {
     const token = tokens[index];
@@ -113,7 +115,10 @@ const callContextAt = (tokens: readonly ScalarExpressionToken[], anchorIndex: nu
       continue;
     }
     const functionToken = tokens[index - 1];
-    if (!functionToken || functionToken.kind !== "literal" || functionToken.choiceMarker || functionToken.literal.kind !== "choice") return null;
+    if (!functionToken || functionToken.kind !== "literal" || functionToken.choiceMarker || functionToken.literal.kind !== "choice") {
+      if(skipTransparentGroups && (!functionToken || ["operator","leftParen","comma","colon"].includes(functionToken.kind)))continue;
+      return null;
+    }
     const definition = getBuiltinFunctionDefinition(functionToken.literal.raw);
     return definition ? { openingIndex: index, definition } : null;
   }
@@ -198,7 +203,7 @@ const builtinArgumentCompletionExpectationAt = (
     return scalarExpectation(expectedOperandType(precedingToken, rootType));
   }
   if (precedingIndex < 0) return scalarExpectation(expectedOperandType(precedingToken, rootType));
-  const call = callContextAt(tokens, precedingIndex);
+  const call = callContextAt(tokens, precedingIndex, true);
   if (!call) {
     return scalarExpectation(expectedOperandType(precedingToken, rootType));
   }
@@ -266,6 +271,75 @@ export const scalarOperandWordEndingAt = (text: string, pos: number, boundarySta
   return null;
 };
 
+/** The canonical AST, not token adjacency, identifies a reference that
+ * supplies the result of an expression. Parentheses and value branches
+ * preserve that context; arithmetic, calls and receiver chains do not. */
+const containsResultReferenceAt = (node:ScalarExpressionAst,position:number):boolean => {
+  if(position<node.span.start||position>node.span.end)return false;
+  switch(node.kind){
+    case "reference":return node.nameSpan.start<=position&&position<=node.nameSpan.end;
+    case "call":return node.nameSpan.start<=position&&position<=node.nameSpan.end;
+    case "group":return containsResultReferenceAt(node.expression,position);
+    case "valueIf":return containsResultReferenceAt(node.thenBranch,position)||
+      Boolean(node.elseBranch&&containsResultReferenceAt(node.elseBranch,position));
+    case "valueMatch":return node.arms.some(arm=>containsResultReferenceAt(arm.expression,position));
+    default:return false;
+  }
+};
+
+export const isWholeScalarReferenceOperand = (text: string, span: ScalarSpan, position: number): boolean => {
+  const {ast}=parseScalarExpression(text,span,{rolePostfix:true});
+  if(ast)return containsResultReferenceAt(ast,position);
+  // A function name at an otherwise empty root call is still the result
+  // operand, even while its opening parenthesis has no argument yet.
+  const pendingCall=/^\s*([\p{L}_][\p{L}\p{N}_]*)\s*\(\s*$/u.exec(text.slice(span.start,span.end));
+  if(pendingCall&&position>=span.start&&position<=span.start+pendingCall[0].indexOf(pendingCall[1]!)+pendingCall[1]!.length)return true;
+  // An empty/incomplete group can still prove a direct operand without
+  // manufacturing a parsed document. Do not infer a type across operators.
+  const effectivePos=scalarOperandWordEndingAt(text,position,span.start)?.from??position;
+  const prefix=tokenizeScalarExpression(text,{start:span.start,end:effectivePos});
+  const suffix=tokenizeScalarExpression(text,{start:position,end:span.end});
+  return !prefix.error&&!suffix.error&&prefix.tokens.every(token=>token.kind==="leftParen")&&
+    suffix.tokens.every(token=>token.kind==="rightParen");
+};
+
+/** Canonical coalesce ancestry, including a nested call or comparison.
+ * The consuming typed candidate query determines the *right operand's*
+ * scalar type using its own lexical authority rather than the outer result. */
+/** Exact parsed scalar operand; consumers substitute only its type into the
+ * common typechecker. The AST remains unchanged and no document is recompiled. */
+export type ScalarOperandTypeProof = {ast:ScalarExpressionAst; from:number; to:number; rootType:ScalarExpressionType|null; resolvedOperands?:ReadonlyMap<string,ScalarExpressionType>};
+const scalarOperandTypeProofAt = (text:string,span:ScalarSpan,from:number,to:number,rootType:ScalarExpressionType|null):ScalarOperandTypeProof|undefined => {
+  const parsed=parseScalarExpression(text,span,{rolePostfix:true});
+  if(!parsed.ast||parsed.diagnostics.length)return undefined;
+  let found=false;
+  const visit=(node:ScalarExpressionAst) => {
+    if(node.kind==="reference"&&node.span.start===from&&node.span.end===to)found=true;
+    for(const child of scalarExpressionChildren(node))visit(child);
+  };
+  visit(parsed.ast);
+  return found?{ast:parsed.ast,from,to,rootType}:undefined;
+};
+export type ScalarCoalesceOperand = {right:ScalarExpressionAst;leftName?:string};
+const scalarReferenceCoalesceOperandAt = (text: string, span: ScalarSpan, position: number): ScalarCoalesceOperand|null => {
+  if(!text.slice(span.start,span.end).includes("??"))return null;
+  const {ast}=parseScalarExpression(text,span,{rolePostfix:true});
+  if(!ast)return null;
+  const visit=(node:ScalarExpressionAst):ScalarCoalesceOperand|null=>{
+    if(position<node.span.start||position>node.span.end)return null;
+    if(node.kind==="binary"&&node.operator==="??"&&containsResultReferenceAt(node.left,position)){
+      let left=node.left;
+      while(left.kind==="group")left=left.expression;
+      return {right:node.right,...(left.kind==="reference"?{leftName:left.name}:{})};
+    }
+    for(const child of scalarExpressionChildren(node)){
+      const result=visit(child);if(result)return result;
+    }
+    return null;
+  };
+  return visit(ast);
+};
+
 /**
  * Shared operand/operator completion position, produced by each context
  * detector (declaration initializer / template hole / scalar property) && consumed
@@ -281,6 +355,9 @@ export type ScalarExpressionCompletionContext =
       /** An `@choice` token is already in progress: only typed choice literals apply. */
       literalOnly: boolean;
       expectedType: ScalarType | null;
+      requiresOptionalBinding?: true;
+      coalesceOperand?: ScalarCoalesceOperand;
+      typeProof?: ScalarOperandTypeProof;
       /** The builtin signature expects a geometry endpoint reference at this positional argument. */
       expectedGeometryEndpoint?: true;
       expectedGeometryType?: "point" | "line" | "path";
@@ -312,9 +389,13 @@ export const scalarExpressionCompletionContextAt = (
   pos: number,
   span: ScalarSpan,
   rootType: ScalarType | null,
-  rolePostfix?: true
+  rolePostfix?: true,
+  rootExpressionType:ScalarExpressionType|null=rootType
 ): ScalarExpressionCompletionContext | null => {
-  const wordMatch = scalarOperandWordEndingAt(text, pos, span.start);
+  const prefixWord = scalarOperandWordEndingAt(text, pos, span.start);
+  const suffixWord = /^[\p{L}\p{N}_]+/u.exec(text.slice(pos,span.end))?.[0];
+  const wordMatch = prefixWord ? {...prefixWord,to:pos+(suffixWord?.length??0)} : suffixWord&&/^[\p{L}_]/u.test(suffixWord)
+    ? {from:pos,to:pos+suffixWord.length,kind:"reference" as const}:null;
   const effectivePos = wordMatch
     ? wordMatch.kind === "choiceLiteral" ? wordMatch.from - 1 : wordMatch.from
     : pos;
@@ -325,7 +406,7 @@ export const scalarExpressionCompletionContextAt = (
   if (classification.kind === "operand") {
     const names = namedArgumentNamesAt(tokens, tokens.length - 1);
     if (names && (!wordMatch || wordMatch.kind === "reference")) {
-      return { kind: "argumentName", from: wordMatch ? wordMatch.from : pos, to: pos, names };
+      return { kind: "argumentName", from: wordMatch ? wordMatch.from : pos, to: wordMatch?.to??pos, names };
     }
   }
 
@@ -334,13 +415,27 @@ export const scalarExpressionCompletionContextAt = (
     return { kind: "operator", from: pos, to: pos, precedingToken: classification.precedingToken, rootType };
   }
 
-  return {
+  const expected=classification.precedingToken
+    ? builtinArgumentCompletionExpectationAt(tokens,classification.precedingToken,rootType)
+    : {expectedType:rootType};
+  const coalesceOperand=scalarReferenceCoalesceOperandAt(text,span,pos);
+  // The compiler parser can also prove a vacant operand when only that
+  // token is absent. This is a scratch AST, never a source/document edit.
+  const hole="__nui_completion_operand";
+  const typeProof=wordMatch?.kind==="reference"
+    ? scalarOperandTypeProofAt(text,span,wordMatch.from,wordMatch.to,rootExpressionType)
+    : !wordMatch ? scalarOperandTypeProofAt(text.slice(0,pos)+hole+text.slice(pos), {start:span.start,end:span.end+hole.length},pos,pos+hole.length,rootExpressionType) : undefined;
+  const wholeResult=expected.expectedType===null&&rootType&&wordMatch?.kind==="reference"&&isWholeScalarReferenceOperand(text,span,pos);
+  const result: ScalarExpressionCompletionContext = {
     kind: "operand",
     from: wordMatch ? wordMatch.from : pos,
-    to: pos,
+    to: wordMatch?.to??pos,
     literalOnly: wordMatch?.kind === "choiceLiteral",
-    ...(classification.precedingToken
-      ? builtinArgumentCompletionExpectationAt(tokens, classification.precedingToken, rootType)
-      : { expectedType: rootType })
+    ...(coalesceOperand ? {requiresOptionalBinding:true as const,coalesceOperand} : {}),
+    ...expected,
+    ...(wholeResult&&expected.expectedType===null&&!expected.expectedGeometryType&&!expected.expectedGeometryEndpoint&&!expected.expectedNamedReference?{expectedType:rootType}:{})
   };
+  // The AST is local proof data; completion presentation does not serialize it.
+  if(typeProof)Object.defineProperty(result,"typeProof",{value:typeProof});
+  return result;
 };

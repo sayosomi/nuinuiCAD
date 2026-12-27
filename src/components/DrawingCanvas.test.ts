@@ -5795,3 +5795,70 @@ it.each(["confirmed", "Alt-primary", "OFF then ON", "Zero chosen", "source edite
   useCadDocumentStore.getState().undo();
   expect(useCadDocumentStore.getState().sourceText).toBe(source);
 });
+
+it("#2771 path station dispatches ordered world samples including reversal and unsnapped diagonal",()=>{
+ const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:20,y:0)","point P=between(start:A,end:B,ratio:0.5)"].join("\n");
+ useCadDocumentStore.getState().commitText(source,"test");
+ const doc=useCadDocumentStore.getState();
+ const id=doc.elements.find(element=>element.name==="P")!.id;
+ const move=vi.fn<CanvasHostAdapter["movePointElementByDelta"]>(()=>({status:"pending"}));
+ const {container,viewport}=renderWithHostAdapter({elements:doc.elements,canonicalElements:doc.elements,
+  showCanvasPoints:false,showCanvasDraggableTargets:true,draggableSourceProof:()=>false,
+  relativePathStationIds:new Set([id]),movePointElementByDelta:move});
+ const marker=container.querySelector(`[data-draggable-point="${id}"]`)!;
+ expect(marker).toBeTruthy();
+ const x=Number(marker.getAttribute("cx")),y=Number(marker.getAttribute("cy"));
+ fireEvent.pointerDown(viewport,{button:0,buttons:1,pointerId:34,clientX:x,clientY:y});
+ fireEvent.pointerMove(viewport,{buttons:1,pointerId:34,clientX:x+12,clientY:y+8,shiftKey:true});
+ fireEvent.pointerMove(viewport,{buttons:1,pointerId:34,clientX:x,clientY:y,shiftKey:true});
+ fireEvent.pointerUp(viewport,{button:0,buttons:0,pointerId:34,clientX:x,clientY:y});
+ const actions=move.mock.calls.map(([action])=>action);
+ expect(actions.map(action=>action.commitMode)).toEqual(["preview","preview","commit"]);
+ const samples=actions.at(-1)!.relativePathMotion!.samples;
+ expect(samples).toHaveLength(2);
+ expect(samples[0]!.dx).toBeGreaterThan(0);expect(samples[0]!.dy).toBeLessThan(0);
+ expect(samples[1]).toEqual({dx:-samples[0]!.dx,dy:-samples[0]!.dy});
+ expect(actions.every(action=>action.relativePathMotion?.gestureId===actions[0]!.relativePathMotion?.gestureId)).toBe(true);
+});
+
+it.each([
+  ["React",false,true], ["React",false,false], ["native fallback",true,true], ["native fallback",true,false]
+] as const)("#2771 %s carries coalesced samples and releases Slide exactly once (React blocked %s, normal points %s)",async (_route,blockReact,showCanvasPoints)=>{
+  const source=["nui 1","point A = coordinate(x: 0, y: 40)","point B = coordinate(x: 100, y: 40)",
+    "line Rail = segment(start: A, end: B)","point Slide = onLine(from: Rail#start, distance: 35)",
+    "point C = coordinate(x: 0, y: 0)","point D = coordinate(x: 100, y: 0)",
+    "line Lower = segment(start: C, end: D)","point Middle = between(start: C, end: D, ratio: 0.6)"].join("\n");
+  useCadDocumentStore.getState().commitText(source,"test");
+  const doc=useCadDocumentStore.getState();
+  const slide=doc.elements.find(element=>element.name==="Slide")!.id;
+  const middle=doc.elements.find(element=>element.name==="Middle")!.id;
+  const move=vi.fn<CanvasHostAdapter["movePointElementByDelta"]>(()=>({status:"pending"}));
+  const container=document.createElement("div");
+  document.body.append(container);
+  const block=(event:Event)=>event.stopImmediatePropagation();
+  if(blockReact)for(const name of ["pointerdown","pointermove","pointerup"])container.addEventListener(name,block);
+  try{
+    const {viewport}=renderWithHostAdapter({elements:doc.elements,canonicalElements:doc.elements,showCanvasPoints,
+      showCanvasDraggableTargets:true,draggableSourceProof:()=>false,relativePathStationIds:new Set([slide,middle]),
+      movePointElementByDelta:move},{nativePointerBoundaryFallback:true,container});
+    const marker=viewport.querySelector(`[data-draggable-point="${slide}"]`)!;
+    expect(marker).toBeInTheDocument();
+    expect(viewport.querySelector(`[data-draggable-point="${middle}"]`)).toBeInTheDocument();
+    const x=Number(marker.getAttribute("cx")),y=Number(marker.getAttribute("cy"));
+    const eventFor=(type:string,dx:number,dy:number,buttons:number,samples?:readonly {clientX:number;clientY:number}[])=>{
+      const event=new PointerEvent(type,{pointerId:78,button:0,buttons,clientX:x+dx,clientY:y+dy,bubbles:true});
+      if(samples)Object.defineProperty(event,"getCoalescedEvents",{value:function(this:PointerEvent){
+        expect(this).toBe(event);
+        return samples;
+      }});
+      return event;
+    };
+    await act(async()=>{fireEvent(viewport,eventFor("pointerdown",0,0,1));});
+    await act(async()=>{fireEvent(viewport,eventFor("pointermove",12,8,1,[{clientX:x+3,clientY:y+4},{clientX:x+12,clientY:y+8}]));});
+    await act(async()=>{fireEvent(viewport,eventFor("pointerup",6,5,0));});
+    const actions=move.mock.calls.map(([action])=>action);
+    expect(actions.map(action=>[action.elementId,action.commitMode])).toEqual([[slide,"preview"],[slide,"commit"]]);
+    const zoom=DEFAULT_CANVAS_VIEWPORT.zoom;
+    expect(actions.at(-1)?.relativePathMotion?.samples).toEqual([{dx:3/zoom,dy:-4/zoom},{dx:9/zoom,dy:-4/zoom},{dx:-6/zoom,dy:3/zoom}]);
+  }finally{container.remove();}
+});

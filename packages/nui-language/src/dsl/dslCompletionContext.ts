@@ -1,3 +1,5 @@
+import { DSL_GEOMETRY_DECLARATION_CATEGORIES } from "./dslConstructions";
+import { extractPartSegments } from "./dslExtractParser";
 import { instanceCompletionLine } from "./dslStatementKeywords";
 import { parsePureGeometryConstructionInvocation } from "./dslPureGeometryConstruction";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
@@ -16,7 +18,7 @@ import {
   dslLinePrintLayoutValueSpans,
   type DslLabeledValueSpan
 } from "./dslValueSpans";
-import { isAuthoredDslName, isBareDslIdentifierChar, scanDslSource, splitDslTerms } from "./dslTokens";
+import { isAuthoredDslName, isBareDslName, isBareDslIdentifierChar, scanDslSource, splitDslTerms } from "./dslTokens";
 import { dslCompletionMetadataForType, dslStatementElementType, type DslCompletionParameter } from "./dslCompletionMetadata";
 import { expressionReferenceTokenEndingAt } from "./expressionReferenceToken";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
@@ -50,7 +52,8 @@ import type { ScalarType } from "../scalars/types";
 import type { DslModifierCompletionContext } from "./dslModifierCompletionContext";
 import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryPropertyCompletionContext";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { parseDslValueForRangeCall, parseNameWithModifiers } from "./dslCallParser";
+import { parseDslValueForRangeCall, parseNameWithModifiers, topLevelWordIndex } from "./dslCallParser";
+import { parseDslModuleStatement } from "./dslModuleParser";
 import { parseDslTypedDeclarationStatement, scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
 import { dslRequiredValueTypeOf, isDslGeometryValueType, isDslScalarValueType } from "./dslValueTypes";
 import { parseDslSourceReferenceAt, qualifiedDslCompletionPrefix } from "./dslReferenceTokens";
@@ -75,6 +78,7 @@ export type DslCompletionContext =
       tokenStart: number;
       sigil: boolean;
       expectedScalarType: ScalarType | null;
+      expectedPropertyExpressionType?: import("../scalars/types").ScalarExpressionType;
       occurrenceIndex?: string;
       authoredGeometryMember?: string;
       authoredGeometryMemberOptional?: true;
@@ -490,10 +494,10 @@ const scalarPropertyOrHoleCompletionContext = (
   const contentSpan = templateHoleContentSpanAt(code, span, pos);
   if (!contentSpan) return null;
   // rootType is irrelevant here - `from`/`to` never depend on it (only
-  // `expectedType` does); the real string/number candidate generation runs
+  // `expectedType` does); the real renderable-scalar candidate generation runs
   // downstream (typedValueCandidates.ts's templateHoleScalarCandidates),
-  // which tries both root types itself.
-  const positionSpan = scalarExpressionCompletionContextAt(code, pos, contentSpan, null);
+  // which tries each supported root type itself.
+  const positionSpan = scalarExpressionCompletionContextAt(code, pos, contentSpan, null, true);
   return positionSpan ? { kind: "templateHole", from: positionSpan.from, to: positionSpan.to, contentSpan } : null;
 };
 
@@ -639,14 +643,20 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
     return { kind: "layerReference", from, to: Math.max(read.end, pos),
       prefix: simpleName && pos <= read.end && code.slice(read.end, end).trim() === "" ? code.slice(from, pos) : null };
   };
-  const headAt = (start: number, end: number, allowLayerMembership = false): DslCompletionContext => {
-    const positions = scanDslNesting(code, { start, end }).topLevelPositions;
-    const layerAt = [...positions].find(index => code.slice(index, index + 2) === "in" &&
-      index > start && /\s/.test(code[index - 1]!) && /\s/.test(code[index + 2] ?? ""));
-    if (layerAt === undefined) return null;
+  const headAt = (start: number, end: number, allowAnonymous = false): DslCompletionContext => {
+    while(start<end&&/\s/.test(code[start]!))start++;
+    const layerAt=topLevelWordIndex(code,"in",start,end);
+    if(layerAt<0||(layerAt===start&&!allowAnonymous)||!/\s/.test(code[layerAt+2]??""))return null;
     const diagnostics: Parameters<typeof parseNameWithModifiers>[2] = [];
-    const head = parseNameWithModifiers(code, { start, end: layerAt }, diagnostics, allowLayerMembership);
-    return head.name && diagnostics.length === 0 ? referenceAt(layerAt + 2, end) : null;
+    const head = parseNameWithModifiers(code, { start, end: layerAt }, diagnostics, false, allowAnonymous);
+    if(diagnostics.length||(head.name? !isBareDslName(head.name):!allowAnonymous))return null;
+    const reference=referenceAt(layerAt+2,end);
+    if(reference?.kind!=="layerReference"||reference.prefix===null)return reference;
+    const marker="LayerCompletionSlot";
+    const probe=code.slice(0,reference.from)+marker+code.slice(reference.to,end);
+    const proofDiagnostics:Parameters<typeof parseNameWithModifiers>[2]=[];
+    const proof=parseNameWithModifiers(probe,{start,end:probe.length},proofDiagnostics,true,allowAnonymous);
+    return !proofDiagnostics.length&&proof.layerReference===marker&&proof.layerReferenceSpan?.start===reference.from?reference:null;
   };
   const apply = /^\s*apply\s+[^\s(]+\s*\(/.exec(code);
   if (apply) {
@@ -677,33 +687,36 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
         prefix.diagnostics.some(diagnostic => diagnostic.code !== "missing-declaration-initializer")) return null;
     return referenceAt(layerAt + 2, headerEnd);
   }
-  const keyword = /^\s*(?:export\s+)?(point|line|path|curve|arc|text|image|extract|transformCopy|instance|print|svg)\s+/.exec(code);
-  if (!keyword) return null;
+  const keyword = /^\s*(?:export\s+)?([A-Za-z]+)\s+/.exec(code);
+  if (!keyword||![...DSL_GEOMETRY_DECLARATION_CATEGORIES,"extract","transformCopy","instance","print","svg"].includes(keyword[1]!)) return null;
   const kind = keyword[1]!;
   const nesting = scanDslNesting(code);
   if (kind === "instance") {
     const headerEnd = [...nesting.topLevelPositions].find(index => code[index] === "=") ?? code.length;
     const optionOpen = [...nesting.topLevelPositions].find(index => code[index] === "(" && index < headerEnd);
-    const optionClose = optionOpen === undefined
-      ? undefined
-      : nesting.matchedDelimiters.find(pair => pair.open.index === optionOpen)?.close.index;
-    const layerAt = [...nesting.topLevelPositions].find(index =>
-      index < headerEnd && code.slice(index, index + 2) === "in" && index > keyword[0].length &&
-      /\s/.test(code[index - 1]!) && /\s/.test(code[index + 2] ?? "") &&
-      (optionClose === undefined || index > optionClose)
-    );
-    if (layerAt === undefined) return null;
-    const headEnd = optionOpen ?? layerAt;
-    const diagnostics: Parameters<typeof parseNameWithModifiers>[2] = [];
-    const head = parseNameWithModifiers(code, { start: keyword[0].length, end: headEnd }, diagnostics);
-    if (!head.name || diagnostics.length) return null;
-    if (pos <= headerEnd) return referenceAt(layerAt + 2, headerEnd);
+    const candidates=[...nesting.topLevelPositions].filter(index=>
+      index<headerEnd&&code.slice(index,index+2)==="in"&&index>=keyword[0].length&&
+      /\s/.test(code[index-1]!)&&/\s/.test(code[index+2]??""));
+    for(const layerAt of candidates){
+      const limit=optionOpen!==undefined&&layerAt<optionOpen?optionOpen:headerEnd;
+      if(pos>limit||pos<=layerAt+2)continue;
+      const reference=referenceAt(layerAt+2,limit);
+      if(reference?.kind!=="layerReference"||reference.prefix===null)continue;
+      // The real Module header grammar owns the choice of the first in
+      // token, the options and the exact layer reference span.
+      const marker="LayerCompletionSlot";
+      const probe=code.slice(0,reference.from)+marker+code.slice(reference.to);
+      const start=probe.search(/\S/);
+      const proof=parseDslModuleStatement(probe.slice(start));
+      const instance=proof.statement?.kind==="moduleInstance"?proof.statement:null;
+      if(instance?.name&&isBareDslName(instance.name)&&instance.layerReference===marker&&instance.layerReferenceSpan?.start===reference.from-start)return reference;
+    }
     return null;
   }
   if (kind !== "print" && kind !== "svg") {
     const boundaries = new Set(["=", "("]);
     const headEnd = [...nesting.topLevelPositions].find(index => boundaries.has(code[index]!)) ?? code.length;
-    if (pos <= headEnd) return headAt(keyword[0].length, headEnd);
+    if (pos <= headEnd) return headAt(keyword[0].length, headEnd, DSL_GEOMETRY_DECLARATION_CATEGORIES.some(category=>category===kind));
     if (kind !== "extract" && kind !== "transformCopy") return null;
   }
   const callOpen = [...nesting.topLevelPositions].find(index => code[index] === "(");
@@ -714,15 +727,17 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
   if (!argument || code[argument.valueSpan.start] !== "[") return null;
   const open = argument.valueSpan.start;
   const end = nesting.matchedDelimiters.find(pair => pair.open.index === open)?.close.index ?? callEnd;
+  if(kind==="extract"||kind==="transformCopy"){
+    const segment=extractPartSegments(code,{start:argument.valueSpan.start,end:Math.max(argument.valueSpan.end,end)}).find(row=>row.rawSpan.start<=pos&&pos<=row.rawSpan.end);
+    return segment?headAt(segment.rawSpan.start,segment.colon<0?segment.rawSpan.end:segment.colon):null;
+  }
   const list = scanDslNesting(code, { start: open + 1, end });
   const limits = [open, ...list.topLevelCommas, end];
   for (let i = 1; i < limits.length; i++) {
     const start = limits[i - 1]! + 1;
     const stop = limits[i]!;
     if (pos < start || pos > stop) continue;
-    if (kind !== "extract" && kind !== "transformCopy") return referenceAt(start, stop);
-    const colon = [...scanDslNesting(code, { start, end: stop }).topLevelPositions].find(index => code[index] === ":");
-    return headAt(start, colon ?? stop);
+    return referenceAt(start, stop);
   }
   return null;
 };
@@ -1075,6 +1090,7 @@ export const dslCompletionContextAt = (
         ...(typedDeclarationContext.geometryProperty.optional ? { optional: true as const } : {}),
         sigil: false,
         expectedScalarType: typedDeclarationContext.declaredType,
+        ...(typedDeclarationContext.expectedPropertyExpressionType?{expectedPropertyExpressionType:typedDeclarationContext.expectedPropertyExpressionType}:{}),
         ...(typedDeclarationContext.geometryProperty.occurrenceIndex !== undefined
           ? { occurrenceIndex: typedDeclarationContext.geometryProperty.occurrenceIndex }
           : {}),

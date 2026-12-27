@@ -317,6 +317,7 @@ export const evaluateElements = (
     : eligibleElements;
   const evaluatedElementIds = new Set(evaluatedElements.map((element) => element.id));
   const computedGeometry = new Map<ElementId, ComputedGeometry>();
+  const consumedGeometryInputs = new Map<ElementId, import("./evaluationTypes").ConsumedGeometryInputReceipt>();
   const mirrorCopyPreviews: MirrorCopyPreviewEvaluationContext["mirrorCopyPreviews"] = new Map();
   const computedGeometryValues = new Map<import("@nuinuicad/nui-language").GeometryValueOccurrenceKey, ComputedGeometryValueEntry>();
   const explicitNoneGeometryValues = new Map<import("@nuinuicad/nui-language").GeometryValueOccurrenceKey, import("@nuinuicad/nui-language").GeometryValueOccurrence>();
@@ -4695,6 +4696,7 @@ export const evaluateElements = (
     const errorCountBeforeElementEvaluation = errors.length;
     evaluateRuntimeDrawable(elementToEvaluate, {
       computedGeometry,
+      consumedGeometryInputs,
       resolveGeometrySnapshot: selectedTransformationGeometry,
       computedGeometryValues,
       elementsById: runtimeElementsById,
@@ -6480,8 +6482,10 @@ export const evaluateElements = (
   }
   const calculationOnlyElementIds=moduleDemand?.calculationOnlyElementIds(forGroupGeneratedRows);
   if(calculationOnlyElementIds)for(const id of calculationOnlyElementIds)effectiveVisibleIds.delete(id);
+  for(const id of consumedGeometryInputs.keys())if(!computedGeometry.has(id))consumedGeometryInputs.delete(id);
   return {
     computedGeometry,
+    ...(consumedGeometryInputs.size?{consumedGeometryInputs}:{}),
     mirrorCopyPreviews: resolvedMirrorCopyPreviews,
     computedGeometryValues,
     transformationStageGeometry,

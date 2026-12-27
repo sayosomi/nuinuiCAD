@@ -1,5 +1,5 @@
 import { geometryValueOccurrenceKey, type GeometryValueOccurrence } from "@nuinuicad/nui-language";
-import { evaluationResultToPayload, evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, isGeneratedOccurrencePublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
+import { evaluationResultToPayload, evaluationPayloadToResult, isComputedGeometryPublicationShape, isComputedGeometryValuePublicationShape, isMirrorCopyPreviewPublicationShape, isGeneratedOccurrencePublicationShape, isConsumedGeometryInputPublicationShape, ScalarOutputDecodeError, DrawingModifierInspectionDecodeError, type EvaluationPayload } from "./evaluationPayload";
 import { equalFinite, isRuntimePublicationData } from "./runtimePublicationEquality";
 import type { EvaluationResultWithDrawingModifierInspection } from "../model/drawingModifierInspectionRuntime";
 import type { PreparedRustEvaluation } from "./rustEvaluationRunner";
@@ -27,6 +27,7 @@ export const runtimePublicationFields = {
   computedGeometryValues: { role: "value", collection: "map", wireIdentity: "occurrence", legacyCardinality: true, validation: "immutable-value" },
   geometryValueErrors: { role: "diagnostic", collection: "ordered", validation: "finite-wire" },
   preMutationGeometry: { role: "stage", collection: "map", wireIdentity: "elementId", legacyCardinality: true, validation: "drawable" },
+  consumedGeometryInputs: { role: "value", collection: "map", wireIdentity: "elementId", legacyCardinality: true, validation: "specialized-decoder" },
   geometryMutationExecutions: { role: "runtime-control", collection: "ordered", validation: "finite-wire" },
   instanceBaseGeometry: { role: "stage", collection: "map", wireIdentity: "instanceId", legacyCardinality: true, validation: "instance-drawables" },
   errors: { role: "diagnostic", collection: "ordered", validation: "finite-wire", required: true },
@@ -141,6 +142,8 @@ export const validateDecodedRuntimePublication=(result:EvaluationResultWithDrawi
         !row||!isComputedGeometryValuePublicationShape(row.value))))return malformed();
       if(validation==="mirror-preview"&&(!(table instanceof Map)||[...table.values()].some(row=>!isMirrorCopyPreviewPublicationShape(row))))return malformed();
       if(validation==="generated-occurrences"&&!isGeneratedOccurrencePublicationShape(table))return malformed();
+      if(field==="consumedGeometryInputs"&&(!(table instanceof Map)||[...table].some(([id,row])=>
+        !isConsumedGeometryInputPublicationShape(row)||row.elementId!==id||result.computedGeometry.get(id)?.kind!=="point")))return malformed();
     }catch{return malformed();}
   }
   return {status:"valid-decoded-publication"};

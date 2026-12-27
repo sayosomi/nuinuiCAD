@@ -22,6 +22,10 @@ export type PendingCanvasPointerIntent = {
   button: number;
   start: CanvasPointerCoordinates;
   latest: CanvasPointerCoordinates;
+  /** Ordered distinct physical samples, including the opening coordinate.
+   * Needed when the eventual hit uses relative path-station motion instead
+   * of a displacement from the origin. Direct clicks may omit the trace. */
+  trace?: readonly CanvasPointerCoordinates[];
   modifiers: CanvasPointerModifiers;
   sourceRevision: number;
   compiledDocumentRevision: number;
@@ -44,13 +48,39 @@ export type PendingCanvasPointerTransition = {
   resolve?: PendingCanvasPointerIntent;
 };
 
+export const appendCanvasPointerTrace = (
+  trace: readonly CanvasPointerCoordinates[],
+  samples: readonly CanvasPointerCoordinates[]
+): readonly CanvasPointerCoordinates[] => {
+  const appended = [...trace];
+  for (const sample of samples) {
+    const last = appended.at(-1);
+    if (last?.clientX === sample.clientX && last.clientY === sample.clientY) continue;
+    appended.push({clientX:sample.clientX,clientY:sample.clientY});
+  }
+  return appended;
+};
+
+/** Path-station motion uses consecutive physical movements, not snapped or
+ * axis-locked displacement. The opening viewport zoom is held for the gesture. */
+export const canvasPointerWorldSamples = (
+  trace: readonly CanvasPointerCoordinates[],
+  zoom: number
+): readonly {dx:number;dy:number}[] | null => {
+  if (!Number.isFinite(zoom) || zoom<=0 || trace.some(p=>!Number.isFinite(p.clientX)||!Number.isFinite(p.clientY))) return null;
+  return trace.slice(1).map((point,index)=>({
+    dx:(point.clientX-trace[index]!.clientX)/zoom,
+    dy:-(point.clientY-trace[index]!.clientY)/zoom
+  }));
+};
+
 export const initialPendingCanvasPointerState = (): PendingCanvasPointerState => ({ kind: "idle" });
 
 export const beginPendingCanvasPointer = (
   state: PendingCanvasPointerState,
   intent: Omit<PendingCanvasPointerIntent, "pointerReleased">
 ): PendingCanvasPointerTransition => ({
-  state: { kind: "waiting", intent: { ...intent, pointerReleased: false } },
+  state: { kind: "waiting", intent: { ...intent, trace: intent.trace ?? appendCanvasPointerTrace([intent.start],[intent.latest]), pointerReleased: false } },
   // A released intent gave up its capture at pointerup; instructing another
   // release here could revoke a capture the replacing gesture just acquired
   // when the replacement reuses the same pointer id.
@@ -62,22 +92,25 @@ export const beginPendingCanvasPointer = (
 export const movePendingCanvasPointer = (
   state: PendingCanvasPointerState,
   pointerId: number,
-  latest: CanvasPointerCoordinates
+  latest: CanvasPointerCoordinates,
+  coalesced: readonly CanvasPointerCoordinates[] = []
 ): PendingCanvasPointerTransition => {
-  if (state.kind !== "waiting" || state.intent.pointerId !== pointerId) return { state };
-  return { state: { kind: "waiting", intent: { ...state.intent, latest } } };
+  if (state.kind !== "waiting" || state.intent.pointerId !== pointerId || state.intent.pointerReleased) return { state };
+  return { state: { kind: "waiting", intent: { ...state.intent, latest,
+    trace:appendCanvasPointerTrace(state.intent.trace??[state.intent.start],[...coalesced,latest]) } } };
 };
 
 export const releasePendingCanvasPointer = (
   state: PendingCanvasPointerState,
   pointerId: number,
-  latest: CanvasPointerCoordinates
+  latest: CanvasPointerCoordinates,
+  coalesced: readonly CanvasPointerCoordinates[] = []
 ): PendingCanvasPointerTransition => {
-  if (state.kind !== "waiting" || state.intent.pointerId !== pointerId) return { state };
+  if (state.kind !== "waiting" || state.intent.pointerId !== pointerId || state.intent.pointerReleased) return { state };
   return {
     state: {
       kind: "waiting",
-      intent: { ...state.intent, latest, pointerReleased: true }
+      intent: { ...state.intent, latest, trace:appendCanvasPointerTrace(state.intent.trace??[state.intent.start],[...coalesced,latest]), pointerReleased: true }
     },
     releasePointerId: pointerId
   };

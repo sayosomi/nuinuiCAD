@@ -186,6 +186,9 @@ pub(crate) fn evaluate_polar_offset_point(
     state: &mut EvaluationState,
     literal_observer: Option<LiteralNumericObserver<'_>>,
 ) {
+    if let Some(id) = element_id(element) {
+        state.consumed_geometry_inputs.remove(&id);
+    }
     let Some(anchor) = point_anchor_for_element(element) else {
         return;
     };
@@ -240,8 +243,41 @@ pub(crate) fn evaluate_polar_offset_point(
     insert_geometry(
         state,
         id.clone(),
-        computed_point(id, element_name(element), point.x, point.y),
+        computed_point(id.clone(), element_name(element), point.x, point.y),
     );
+    if !id.is_empty()
+        && [
+            angle_deg,
+            distance,
+            from_point.x,
+            from_point.y,
+            point.x,
+            point.y,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+    {
+        use super::types::{
+            ConsumedGeometryInput, ConsumedGeometryInputReceipt, ConsumedGeometryPoint,
+        };
+        let origin_element_id = (anchor.get("mode").and_then(Value::as_str) == Some("reference"))
+            .then_some(from_point.element_id);
+        state.consumed_geometry_inputs.insert(
+            id.clone(),
+            ConsumedGeometryInputReceipt {
+                element_id: id,
+                input: ConsumedGeometryInput::Polar {
+                    angle_deg,
+                    distance,
+                    origin: ConsumedGeometryPoint {
+                        x: from_point.x,
+                        y: from_point.y,
+                    },
+                    origin_element_id,
+                },
+            },
+        );
+    }
     if let Some(observer) = literal_observer {
         observe_literal_numeric(observer, &[("angleDeg", angle_deg), ("distance", distance)]);
     }

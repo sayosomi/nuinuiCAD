@@ -4,7 +4,7 @@ import { elementDragParameterChoicesFor, type ElementDragProofTarget } from "../
 import { extractEditingSourceFor } from "../model/extractEditingSource";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { CanvasViewport } from "../state/cadUiStore";
-import { runtimeOnlyElementTypes } from "../types/geometry";
+import { canvasOverlayGeometries } from "./canvasDrawOrder";
 import type {
   CadElement,
   ComputedArcLine,
@@ -159,6 +159,7 @@ export const useCanvasOverlayData = ({
   showCanvasPoints = true,
   draggableSourceProof,
   activeAdmittedPointId,
+  relativePathStationIds,
   resolveImageSourceUrl
 }: {
   compiledDocument?: CompiledDslDocument;
@@ -174,6 +175,7 @@ export const useCanvasOverlayData = ({
   showCanvasPoints?: boolean;
   draggableSourceProof?: (element: CadElement, parameterKeys: readonly string[]) => boolean;
   activeAdmittedPointId?: ElementId;
+  relativePathStationIds?: ReadonlySet<ElementId>;
   resolveImageSourceUrl: (sourcePath: string, elementId?: ElementId) => string;
 }): CanvasOverlayData => {
   const visibleElementIds = useMemo(
@@ -205,7 +207,8 @@ export const useCanvasOverlayData = ({
     const curveIds = new Set<ElementId>();
     for (const element of elements) {
       if (element.type !== "bezierCurve") {
-        if (supports(element, { kind: "point", elementId: element.id })) pointIds.add(element.id);
+        if ((relativePathStationIds?.has(element.id)&&eligible.has(element.id)&&!excludedInteractionElementIds?.has(element.id))||
+            supports(element, { kind: "point", elementId: element.id })) pointIds.add(element.id);
         continue;
       }
       if (!eligible.has(element.id)) continue;
@@ -223,7 +226,7 @@ export const useCanvasOverlayData = ({
       }
     }
     return { pointIds, handleIds, curveIds };
-  }, [canvasLayerPresentation, compiledDocument, draggableSourceProof, elements, evaluation, excludedInteractionElementIds, moduleMaterialization]);
+  }, [canvasLayerPresentation, compiledDocument, draggableSourceProof, elements, evaluation, excludedInteractionElementIds, moduleMaterialization, relativePathStationIds]);
   const ordinarySelectionEligibleIds = useMemo(() => canvasSelectionEligibleElementIds({
     elements, evaluation, moduleMaterialization, showCanvasPoints, canvasLayerPresentation
   }), [canvasLayerPresentation, elements, evaluation, moduleMaterialization, showCanvasPoints]);
@@ -238,16 +241,7 @@ export const useCanvasOverlayData = ({
     if (extraDragPointId) ids.add(extraDragPointId);
     return ids;
   }, [activeAdmittedPointId, dragTargetProofs, ordinarySelectionEligibleIds, showCanvasPoints, visibleElementIds]);
-  const geometries = useMemo(
-    () => {
-      const elementById = new Map(elements.map((element) => [element.id, element]));
-      return Array.from(evaluation.computedGeometry.values()).filter((geometry) => {
-        const element = elementById.get(geometry.elementId);
-        return !element || !runtimeOnlyElementTypes.has(element.type);
-      });
-    },
-    [elements, evaluation.computedGeometry]
-  );
+  const geometries=useMemo(()=>canvasOverlayGeometries(elements,evaluation.computedGeometry),[elements,evaluation.computedGeometry]);
   const lines = useMemo(() => geometries.filter(isLine), [geometries]);
   const arcs = useMemo(() => geometries.filter(isArcLine), [geometries]);
   const curves = useMemo(() => geometries.filter(isBezierCurve), [geometries]);

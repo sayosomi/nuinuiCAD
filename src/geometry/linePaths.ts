@@ -9,8 +9,9 @@ import type {
   ComputedOffsetLine,
   ComputedPolyline
 } from "../types/geometry";
-import { cubicDerivativeAt, projectPointOntoCurve, type BezierLikeSegment } from "./bezierMath";
+import { cubicDerivativeAt, cubicSecondDerivativeAt, projectPointOntoCurve, type BezierLikeSegment } from "./bezierMath";
 import { projectPointOntoOffsetLine, type OffsetLineSegment } from "./offsetSegmentProjection";
+import { pathEndpointsConnected } from "./offsetPathMath";
 
 type Point = { x: number; y: number };
 
@@ -30,6 +31,7 @@ type PathSegment = {
   end: Point;
   length: number;
   arc?: ArcTraversal;
+  bezier?: { curve: BezierLikeSegment; fromT: number; toT: number };
 };
 
 const CURVE_PATH_STEPS = 32;
@@ -236,6 +238,7 @@ const reversePathSegment = (segment: PathSegment): PathSegment => ({
   start: segment.end,
   end: segment.start,
   length: segment.length,
+  ...(segment.bezier ? {bezier: {...segment.bezier, fromT: segment.bezier.toT, toT: segment.bezier.fromT}} : {}),
   ...(segment.arc
     ? {
         arc: {
@@ -266,7 +269,7 @@ const bezierSegments = (curve: { segments: readonly BezierLikeSegment[] }) =>
     );
     return points.slice(0, -1).flatMap((start, index) => {
       const path = pathSegment(start, points[index + 1]);
-      return path ? [path] : [];
+      return path ? [{...path, bezier:{curve:segment,fromT:index/CURVE_PATH_STEPS,toT:(index+1)/CURVE_PATH_STEPS}}] : [];
     });
   });
 
@@ -276,15 +279,7 @@ const offsetSegments = (line: Pick<ComputedOffsetLine | ComputedGeometryValueOff
       const path = pathSegment(segment.start, segment.end);
       return path ? [path] : [];
     }
-    if (segment.kind === "bezier") {
-      const points = Array.from({ length: CURVE_PATH_STEPS + 1 }, (_, index) =>
-        cubicPointAt(segment, index / CURVE_PATH_STEPS)
-      );
-      return points.slice(0, -1).flatMap((start, index) => {
-        const path = pathSegment(start, points[index + 1]);
-        return path ? [path] : [];
-      });
-    }
+    if (segment.kind === "bezier") return bezierSegments({segments:[segment]});
     return arcSegments({
       center: segment.center,
       radius: segment.radius,
@@ -431,16 +426,105 @@ const offsetSegmentTangent = (
   return { x: -radial.y * sign, y: radial.x * sign };
 };
 
+const orderedPathSegments = (geometry: LineLikeGeometryInput, endpointKey: "start" | "end") => {
+  const forward = traversalSegmentsForLineLikeGeometry(geometry);
+  return endpointKey === "start" ? forward : [...forward].reverse().map(reversePathSegment);
+};
+
+/** Directions at an existing distance station, not the nearest geometric
+ * point. Preserve the evaluator's chronological segment order and sampled
+ * cubic length convention; the derivative belongs to that exact cubic. */
+const directionAtStation = (segment: PathSegment, fraction: number, side:-1|1): Point | null => {
+  if (segment.bezier) {
+    const {curve,fromT,toT}=segment.bezier;
+    const t=fromT+(toT-fromT)*fraction;
+    const sign=Math.sign(toT-fromT);
+    if(!sign)return null;
+    // A nondegenerate cubic can have a stationary parameter at an endpoint
+    // or a fold. Use the first nonzero Taylor coefficient of the derivative
+    // toward the requested side, keeping the increasing-station orientation.
+    // Scale-relative cancellation tolerance avoids inventing a direction at
+    // a numerical zero while retaining legitimately small curves.
+    const scale=Math.max(distance(curve.start,curve.control1),distance(curve.control1,curve.control2),distance(curve.control2,curve.end));
+    if(!Number.isFinite(scale)||scale<=0)return null;
+    const tolerance=32*Number.EPSILON*scale;
+    const normalized=(vector:Point,s:number):Point|null=>{
+      const length=Math.hypot(vector.x,vector.y);
+      return Number.isFinite(length)&&length>tolerance?{x:vector.x*s/length,y:vector.y*s/length}:null;
+    };
+    const first=normalized(cubicDerivativeAt(curve,t),sign);
+    if(first)return first;
+    // D'(t) changes sign across a stationary fold, whereas the quadratic
+    // term D''(t) has the same sign on both sides of a higher-order stop.
+    const second=normalized(cubicSecondDerivativeAt(curve,t),side);
+    if(second)return second;
+    const start=cubicSecondDerivativeAt(curve,0),end=cubicSecondDerivativeAt(curve,1);
+    return normalized({x:end.x-start.x,y:end.y-start.y},sign);
+  }
+  if (segment.arc) {
+    const radians=degreesToRadians(segment.arc.startAngleDeg+segment.arc.sweepAngleDeg*fraction);
+    const sign=Math.sign(segment.arc.sweepAngleDeg);
+    return Number.isFinite(radians)&&sign!==0?{x:-Math.sin(radians)*sign,y:Math.cos(radians)*sign}:null;
+  }
+  return unitVector(segment.start,segment.end);
+};
+
+export type OrderedPathStation = {
+  length: number;
+  /** Increasing-station tangent on each side, when independently known. */
+  directionsAt: (station:number)=>{incoming:Point|null;outgoing:Point|null}|null;
+};
+
+/** The two already-proved anchors of a between construction. No drawable
+ * identity is invented for the segment between them. */
+export const orderedSegmentStationFor = (start:Point,end:Point):OrderedPathStation|null => {
+  const segment=pathSegment(start,end);
+  if(!segment||!Number.isFinite(segment.length))return null;
+  const direction=unitVector(start,end);
+  if(!direction)return null;
+  return {length:segment.length,directionsAt:station=>Number.isFinite(station)?{incoming:direction,outgoing:direction}:null};
+};
+
+export const orderedPathStationFor = (geometry:LineLikeGeometryInput,endpointKey:"start"|"end"):OrderedPathStation|null => {
+  const segments=orderedPathSegments(geometry,endpointKey);
+  if(!segments.length||segments.some(segment=>!Number.isFinite(segment.length)||segment.length<=0))return null;
+  const ends:number[]=[];
+  let length=0;
+  for(const segment of segments){
+    const next=length+segment.length;
+    if(!Number.isFinite(next)||next<=length)return null;
+    // Use the evaluator’s continuity criterion. Do not snap endpoints or
+    // change lengths; a truly disconnected path still has no traversal.
+    const previous=segments[ends.length-1];
+    if(previous&&!pathEndpointsConnected(previous.end,segment.start))return null;
+    ends.push(next);length=next;
+  }
+  return {length,directionsAt:station=>{
+    if(!Number.isFinite(station))return null;
+    if(station<0){const direction=endpointDirection(segments[0]!,false);return {incoming:direction,outgoing:direction};}
+    if(station>length){const direction=endpointDirection(segments.at(-1)!,true);return {incoming:direction,outgoing:direction};}
+    if(station===0){
+      const direction=directionAtStation(segments[0]!,0,1);
+      return {incoming:direction,outgoing:direction};
+    }
+    let lo=0,hi=ends.length-1;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(station<=ends[mid]!)hi=mid;else lo=mid+1;}
+    const segment=segments[lo]!;
+    if(station===ends[lo]){
+      const incoming=directionAtStation(segment,1,-1);
+      return {incoming,outgoing:lo+1<segments.length?directionAtStation(segments[lo+1]!,0,1):incoming};
+    }
+    const fraction=(station-(ends[lo-1]??0))/segment.length;
+    return {incoming:directionAtStation(segment,fraction,-1),outgoing:directionAtStation(segment,fraction,1)};
+  }};
+};
+
 export const pointAtDistanceFromEndpoint = (
   geometry: LineLikeGeometryInput,
   endpointKey: "start" | "end",
   distanceFromEndpoint: number
 ): Point | null => {
-  const forwardSegments = traversalSegmentsForLineLikeGeometry(geometry);
-  const segments =
-    endpointKey === "start"
-      ? forwardSegments
-      : [...forwardSegments].reverse().map(reversePathSegment);
+  const segments = orderedPathSegments(geometry, endpointKey);
   if (segments.length === 0) return null;
 
   const totalLength = segments.reduce((sum, segment) => sum + segment.length, 0);
