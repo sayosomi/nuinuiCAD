@@ -74,6 +74,17 @@ describe("new-file Snapshot save transaction (#3221)", () => {
       else expect(existsSync(path)).toBe(false);
     }
   );
+  it.runIf(process.platform === "darwin")("refuses an equivalent Unicode spelling of an open, unsaved macOS path", async () => {
+    const r = request();
+    const decomposed = join(folder,"か\u3099.nui");
+    const composed = join(folder,"が.nui");
+    r.openPaths.mockReturnValue([original,decomposed]);
+    r.chooseDestination.mockResolvedValue({scheme:"file",fsPath:composed});
+    expect(await saveStandaloneSnapshot(r)).toEqual({status:"destination-unavailable"});
+    expect(existsSync(composed)).toBe(false);
+    expect(existsSync(decomposed)).toBe(false);
+    expect(r.openSource).not.toHaveBeenCalled();
+  });
   it("honors a changed filename and reports Source open failure separately from successful save", async () => {
     const r = request();
     r.chooseDestination.mockResolvedValue({scheme:"file",fsPath:join(folder,"別名")});

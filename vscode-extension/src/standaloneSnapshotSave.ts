@@ -27,8 +27,8 @@ const samePath = (left: string, right: string) => {
   const b = pathIdentity(right);
   // On macOS and Windows, a not-yet-created editor path may have a casing
   // different from the selected destination on a case-insensitive volume.
-  return process.platform === "darwin" || process.platform === "win32"
-    ? a.toLowerCase() === b.toLowerCase() : a === b;
+  if (process.platform === "darwin") return a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 };
 
 export const defaultStandaloneSnapshotPath = (
