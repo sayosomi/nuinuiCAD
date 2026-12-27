@@ -1068,7 +1068,7 @@ it.each(["local","saved"] as const)("#2056 identical provider index ASTs retain 
   const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:9,normalizedSource:source},
     stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>mode==="saved"?({status:"loaded",snapshot:{
       kind:"dependency-saved",documentId:documentIdFromHost("file:///native/immutable-measure/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("measure:1"),
-      normalizedSource:["nui 1",...provider].join("\n")}}):({status:"missing"})}});
+      normalizedSource:["nui 1",...provider].join("\n")}}):({status:"failed",reason:"missing"})}});
   const artifact=graph.nodes.get(id)!.artifact;
   const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
     stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
@@ -1118,7 +1118,7 @@ it.each((["local","saved"] as const).flatMap(origin=>[false,true].map(nested=>({
   const graph=await buildMultiDocumentImportGraph({root:{kind:"root-current",documentId:id,sourceRevision:9,normalizedSource:source},
     stagedAuthoredEndpoint:true,declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>origin==="saved"?({status:"loaded",snapshot:{
       kind:"dependency-saved",documentId:documentIdFromHost("file:///native/public-immutable/lib.nui"),savedSourceFingerprint:savedSourceFingerprintFromHost("alias:1"),
-      normalizedSource:["nui 1",...provider].join("\n")}}):({status:"missing"})}});
+      normalizedSource:["nui 1",...provider].join("\n")}}):({status:"failed",reason:"missing"})}});
   const artifact=graph.nodes.get(id)!.artifact;
   const compiled=compileDslDocument(source,{preparsed:artifact.parsed,sourceRevision:9,assignedStatementIds:artifact.statementIdByStatementIndex,
     stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});

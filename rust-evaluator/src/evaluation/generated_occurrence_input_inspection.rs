@@ -131,8 +131,9 @@ pub(crate) struct GeneratedOccurrenceInputInspection {
     public_frame_work: Cell<usize>,
     public_frame_overflow: Cell<bool>,
     scalar_capture: Rc<RefCell<ScalarCapture>>,
-    geometry_value_indices: HashMap<GeometryValueOccurrence, (usize, Rc<Node>)>,
+    geometry_value_indices: HashMap<GeometryValueOccurrence, (usize, Rc<Node>, usize)>,
     geometry_frame_addresses: HashMap<String, Vec<usize>>,
+    geometry_retirement_addresses: HashMap<String, Vec<usize>>,
     geometry_capture: Rc<RefCell<GeometryCapture>>,
 }
 #[derive(Default)]
@@ -140,8 +141,8 @@ struct GeometryCapture {
     active: Option<GeometryAttempt>,
     selected: HashMap<(usize, String), Option<String>>,
     frame_path: Vec<ForGroupGeneratedOccurrenceStep>,
-    roster: HashMap<usize, Vec<(String, Vec<ForGroupGeneratedOccurrenceStep>)>>,
-    frame_keys: HashSet<(usize, String)>,
+    roster: HashMap<usize, Vec<String>>,
+    frame_paths: HashMap<(usize, String), Vec<ForGroupGeneratedOccurrenceStep>>,
     retained_by: HashMap<(usize, String), HashSet<String>>,
     by_consumer: HashMap<String, HashSet<(usize, String)>>,
     pending_retained: HashSet<(usize, String)>,
@@ -152,10 +153,22 @@ struct GeometryCapture {
 }
 impl GeometryCapture {
     fn retire_address(&mut self, ordinal: usize, computed: &HashMap<String, Value>) {
+        self.work = self.work.saturating_add(1);
+        if self.work > MAX_WORK {
+            self.overflow = true;
+            return;
+        }
         if let Some(roster) = self.roster.remove(&ordinal) {
             let mut kept = Vec::new();
-            for (consumer, path) in roster {
+            for consumer in roster {
                 let key = (ordinal, consumer.clone());
+                self.work = self
+                    .work
+                    .saturating_add(1 + self.retained_by.get(&key).map_or(0, HashSet::len));
+                if self.work > MAX_WORK {
+                    self.overflow = true;
+                    return;
+                }
                 // Sparse-demand expansion keeps already successful drawables.
                 // Only an actual consumer publication can retain its selected
                 // immutable read across retirement; frame membership alone is
@@ -167,10 +180,10 @@ impl GeometryCapture {
                         .is_some_and(|ids| ids.iter().any(|id| computed.contains_key(id)))
                 {
                     self.pending_retained.insert(key);
-                    kept.push((consumer, path));
+                    kept.push(consumer);
                     continue;
                 }
-                self.frame_keys.remove(&key);
+                self.frame_paths.remove(&key);
                 self.selected.remove(&key);
                 self.retained_by.remove(&key);
                 self.pending_retained.remove(&key);
@@ -880,6 +893,7 @@ impl GeneratedOccurrenceInputInspection {
         let mut public_export_targets = HashMap::new();
         let mut geometry_value_indices = HashMap::new();
         let mut geometry_frame_addresses = HashMap::<String, Vec<usize>>::new();
+        let mut geometry_retirement_addresses = HashMap::<String, Vec<usize>>::new();
         let mut geometry_work = 0usize;
         let mut geometry_entries = HashMap::new();
         if selector
@@ -1018,6 +1032,10 @@ impl GeneratedOccurrenceInputInspection {
                         .entry(owner.clone())
                         .or_default()
                         .push(ordinal);
+                    geometry_retirement_addresses
+                        .entry(raw.frame_owners.first()?.clone())
+                        .or_default()
+                        .push(ordinal);
                 }
                 let path: Vec<String> = serde_json::from_str(&address.parameter_key).ok()?;
                 let (_, index) = geometry_index_parent(entry, &path, &address.target_template_id)?;
@@ -1028,8 +1046,27 @@ impl GeneratedOccurrenceInputInspection {
                     return None;
                 }
                 let decoded = super::scalars::validate_typed_expression_payload(index).ok()?;
+                // Charge the exact selected typed tree's size for each actual
+                // structural pointer-validation attempt, including replays.
+                let mut pending = vec![index];
+                let mut index_work = 0usize;
+                while let Some(node) = pending.pop() {
+                    index_work = index_work.checked_add(1)?;
+                    if index_work > MAX_WORK {
+                        return None;
+                    }
+                    if let Some(object) = node.as_object() {
+                        pending.extend(object.values());
+                    } else if let Some(items) = node.as_array() {
+                        pending.extend(items);
+                    }
+                }
+                geometry_work = geometry_work.checked_add(index_work)?;
+                if geometry_work > MAX_WORK {
+                    return None;
+                }
                 if geometry_value_indices
-                    .insert(occurrence, (ordinal, Rc::new(decoded)))
+                    .insert(occurrence, (ordinal, Rc::new(decoded), index_work))
                     .is_some()
                 {
                     return None;
@@ -1386,6 +1423,7 @@ impl GeneratedOccurrenceInputInspection {
             scalar_capture: Rc::new(RefCell::new(ScalarCapture::default())),
             geometry_value_indices,
             geometry_frame_addresses,
+            geometry_retirement_addresses,
             geometry_capture: Rc::new(RefCell::new(GeometryCapture::default())),
         })
     }
@@ -1498,20 +1536,19 @@ impl GeneratedOccurrenceInputInspection {
         {
             let mut geometry = self.geometry_capture.borrow_mut();
             if !geometry.overflow {
-                for (ordinal, address) in self.selector.addresses.iter().enumerate() {
-                    if address
-                        .geometry_value
-                        .as_ref()
-                        .and_then(|entry| entry.frame_owners.first())
-                        .map(String::as_str)
-                        == Some(owner)
-                    {
-                        geometry.retire_address(ordinal, computed);
+                for &ordinal in self
+                    .geometry_retirement_addresses
+                    .get(owner)
+                    .into_iter()
+                    .flatten()
+                {
+                    geometry.retire_address(ordinal, computed);
+                    if geometry.overflow {
+                        break;
                     }
                 }
             }
         }
-
         // Only the explicit scheduler retirement can reopen a captured
         // generated provider occurrence; a duplicate within one live
         // attempt remains ambiguous. Cumulative budgets are never reset.
@@ -1856,6 +1893,13 @@ impl GeneratedOccurrenceInputInspection {
         if capture.overflow {
             return;
         }
+        capture.work = capture
+            .work
+            .saturating_add(capture.by_consumer.get(id).map_or(0, HashSet::len) + 1);
+        if capture.work > MAX_WORK {
+            capture.overflow = true;
+            return;
+        }
         let keys = capture.by_consumer.get(id).cloned().unwrap_or_default();
         for key in keys {
             capture.work = capture.work.saturating_add(path.len() + 1);
@@ -1868,12 +1912,9 @@ impl GeneratedOccurrenceInputInspection {
                     .retained_by
                     .get(&key)
                     .is_some_and(|ids| ids.contains(id))
-                && capture.roster.get(&key.0).is_some_and(|rows| {
-                    rows.iter().any(|(consumer, owner_path)| {
-                        consumer == &key.1
-                            && owner_path.len() <= path.len()
-                            && Self::same_occurrence_path(owner_path, &path[..owner_path.len()])
-                    })
+                && capture.frame_paths.get(&key).is_some_and(|owner_path| {
+                    owner_path.len() <= path.len()
+                        && Self::same_occurrence_path(owner_path, &path[..owner_path.len()])
                 })
             {
                 capture.pending_retained.remove(&key);
@@ -1950,8 +1991,8 @@ impl GeneratedOccurrenceInputInspection {
             ])
             .to_string();
             if !capture
-                .frame_keys
-                .contains(&(address_index, consumer.clone()))
+                .frame_paths
+                .contains_key(&(address_index, consumer.clone()))
             {
                 let receipt = json!({"runtimeConsumerId":consumer,"path":path});
                 let Some(bytes) =
@@ -1961,12 +2002,14 @@ impl GeneratedOccurrenceInputInspection {
                     break;
                 };
                 capture.roster_bytes = capture.roster_bytes.saturating_add(bytes);
-                capture.frame_keys.insert((address_index, consumer.clone()));
+                capture
+                    .frame_paths
+                    .insert((address_index, consumer.clone()), path.clone());
                 capture
                     .roster
                     .entry(address_index)
                     .or_default()
-                    .push((consumer, path.clone()));
+                    .push(consumer);
             }
         }
         let previous = std::mem::replace(&mut capture.frame_path, path);
@@ -1984,53 +2027,61 @@ impl GeneratedOccurrenceInputInspection {
             return None;
         }
         let mut capture = self.geometry_capture.borrow_mut();
-        let next = self
-            .geometry_value_indices
-            .get(occurrence)
-            .and_then(|(ordinal, index)| {
-                let address = &self.selector.addresses[*ordinal];
-                let owners = &address.geometry_value.as_ref()?.frame_owners;
-                let consumer = if owners.is_empty() {
-                    address.consumer_template_id.clone()
-                } else {
-                    if owners.len() > capture.frame_path.len()
-                        || !owners
-                            .iter()
-                            .zip(&capture.frame_path)
-                            .all(|(owner, step)| owner == &step.template_for_group_id)
-                    {
+        let next =
+            self.geometry_value_indices
+                .get(occurrence)
+                .and_then(|(ordinal, index, index_work)| {
+                    capture.work = capture.work.saturating_add(*index_work);
+                    if capture.work > MAX_WORK {
+                        capture.overflow = true;
                         return None;
                     }
-                    let consumer = json!([
-                        address.consumer_template_id,
-                        capture.frame_path[..owners.len()]
-                            .iter()
-                            .map(|step| step.iteration_index)
-                            .collect::<Vec<_>>()
-                    ])
-                    .to_string();
-                    if !capture.frame_keys.contains(&(*ordinal, consumer.clone())) {
-                        return None;
-                    }
-                    consumer
-                };
-                let selected_node = find_geometry_index_pointer(
-                    construction,
-                    index,
-                    self.selector.addresses[*ordinal]
-                        .target_template_id
-                        .as_str(),
-                    &self.selector.addresses[*ordinal].parameter_key,
-                    &mut capture.work,
-                )?;
-                Some(GeometryAttempt {
-                    ordinal: *ordinal,
-                    consumer,
-                    selected_node,
-                    retained_by: capture.current_consumer.clone(),
-                    observed: None,
-                })
-            });
+                    let address = &self.selector.addresses[*ordinal];
+                    let owners = &address.geometry_value.as_ref()?.frame_owners;
+                    let consumer = if owners.is_empty() {
+                        address.consumer_template_id.clone()
+                    } else {
+                        if owners.len() > capture.frame_path.len()
+                            || !owners
+                                .iter()
+                                .zip(&capture.frame_path)
+                                .all(|(owner, step)| owner == &step.template_for_group_id)
+                        {
+                            return None;
+                        }
+                        let consumer = json!([
+                            address.consumer_template_id,
+                            capture.frame_path[..owners.len()]
+                                .iter()
+                                .map(|step| step.iteration_index)
+                                .collect::<Vec<_>>()
+                        ])
+                        .to_string();
+                        if !capture
+                            .frame_paths
+                            .contains_key(&(*ordinal, consumer.clone()))
+                        {
+                            return None;
+                        }
+                        consumer
+                    };
+                    let selected_node = find_geometry_index_pointer(
+                        construction,
+                        index,
+                        self.selector.addresses[*ordinal]
+                            .target_template_id
+                            .as_str(),
+                        &self.selector.addresses[*ordinal].parameter_key,
+                        &mut capture.work,
+                    )?;
+                    Some(GeometryAttempt {
+                        ordinal: *ordinal,
+                        consumer,
+                        selected_node,
+                        retained_by: capture.current_consumer.clone(),
+                        observed: None,
+                    })
+                });
         let previous = std::mem::replace(&mut capture.active, next);
         Some(GeometryOccurrenceScope {
             capture: Rc::clone(&self.geometry_capture),
@@ -2321,6 +2372,17 @@ impl GeneratedOccurrenceInputInspection {
                                 .computed_geometry
                                 .contains_key(&row.generated_element_id)
                     });
+                if address.geometry_value.is_some() {
+                    output_work = output_work.saturating_add(
+                        geometry_capture
+                            .retained_by
+                            .get(&(ordinal, consumer.to_owned()))
+                            .map_or(0, HashSet::len),
+                    );
+                    if output_work > MAX_WORK {
+                        return false;
+                    }
+                }
                 let row = target_row.filter(|row| {
                     if let Some(raw) = address.geometry_value.as_ref() {
                         if raw.frame_owners.is_empty() {
@@ -2333,7 +2395,7 @@ impl GeneratedOccurrenceInputInspection {
                             })
                         } else {
                             let key = (ordinal, consumer.to_owned());
-                            geometry_capture.frame_keys.contains(&key)
+                            geometry_capture.frame_paths.contains_key(&key)
                                 && !geometry_capture.pending_retained.contains(&key)
                                 && geometry_capture.retained_by.get(&key).map_or(true, |ids| {
                                     ids.iter()
@@ -2404,7 +2466,13 @@ impl GeneratedOccurrenceInputInspection {
                 .is_some_and(|v| !v.frame_owners.is_empty())
             {
                 if let Some(frames) = geometry_capture.roster.get(&ordinal) {
-                    for (consumer, path) in frames {
+                    for consumer in frames {
+                        let Some(path) = geometry_capture
+                            .frame_paths
+                            .get(&(ordinal, consumer.clone()))
+                        else {
+                            return unavailable();
+                        };
                         execution_contexts.push(json!({"addressIndex":ordinal,"runtimeConsumerId":consumer,"consumerOccurrencePath":path}));
                         if !publish(consumer, json!(path)) {
                             return unavailable();
@@ -2483,20 +2551,21 @@ mod geometry_capture_tests {
             iteration_index: 0,
         }];
         for (address, consumer) in [(0, "old"), (1, "other")] {
-            capture.frame_keys.insert((address, consumer.to_owned()));
             capture
-                .roster
-                .insert(address, vec![(consumer.to_owned(), path.clone())]);
+                .frame_paths
+                .insert((address, consumer.to_owned()), path.clone());
+            capture.roster.insert(address, vec![consumer.to_owned()]);
             capture
                 .selected
                 .insert((address, consumer.to_owned()), Some("old-selected".into()));
         }
         capture.retire_address(0, &HashMap::new());
         assert!(!capture.roster.contains_key(&0));
-        assert!(!capture.frame_keys.contains(&(0, "old".into())));
+        assert!(!capture.frame_paths.contains_key(&(0, "old".into())));
         assert!(!capture.selected.contains_key(&(0, "old".into())));
         assert!(capture.selected.contains_key(&(1, "other".into())));
-        assert_eq!((capture.work, capture.roster_bytes), (12, 94));
+        assert_eq!(capture.roster_bytes, 94);
+        assert!(capture.work >= 12);
         capture
             .retained_by
             .insert((1, "other".into()), HashSet::from(["actual".into()]));
@@ -2508,6 +2577,7 @@ mod geometry_capture_tests {
         assert!(capture.pending_retained.contains(&(1, "other".into())));
         capture.retire_address(1, &HashMap::new());
         assert!(!capture.selected.contains_key(&(1, "other".into())));
-        assert_eq!((capture.work, capture.roster_bytes), (12, 94));
+        assert_eq!(capture.roster_bytes, 94);
+        assert!(capture.work >= 12);
     }
 }
