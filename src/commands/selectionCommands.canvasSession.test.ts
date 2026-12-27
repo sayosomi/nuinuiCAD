@@ -17,7 +17,7 @@ import {
   extendSelectionByOffset,
   finalizeCanvasSelectionSession,
   previewCanvasSelection,
-  replaceCanvasSelection,
+  replaceCanvasSelection, replaceCanvasSelectionMembers,
   selectAllElements,
   selectElement,
   selectElementByOffset
@@ -617,4 +617,30 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(reversed, useCadUiStore.getState().commandErrorMessage ?? undefined).toBe(true);
     expect(current().sourceText).toContain("reverse AB(");
   });
+});
+
+
+it("#2056 commits ordered generated Reveal once and rejects retired proofs atomically",()=>{
+  const fixture=fixtureFromSource(["nui 1","point A=coordinate(x:0,y:0)","for i in range(min:0,max:2,step:1) {","point P=coordinate(x:i*5,y:10)","}"].join("\n"));
+  const evaluation=evaluateElementsReference(fixture.elements,optionsFor(fixture));
+  expect(evaluation.errors).toEqual([]);
+  useCadDocumentStore.setState({...initialCadDocumentState(),elements:fixture.elements});
+  useCadUiStore.setState(initialCadUiState());
+  publishTestCanvasSelectionEligibility(fixture.elements,canvasPresentationEligibleElementIds({elements:fixture.elements,evaluation,showCanvasPoints:true}));
+  const index=indexGeneratedCanvasSelection({elements:fixture.elements,evaluation,frame:{}});
+  useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(index);
+  const current=useCadUiStore.getState().generatedCanvasSelectionEligibility!;
+  const members=[...current.values()].map(proof=>({...proof,kind:"generated" as const}));
+  expect(members).toHaveLength(3);
+  const requested=[members[2]!,members[0]!];
+  expect(replaceCanvasSelectionMembers(requested,fixture.elements,true)).toBe(true);
+  expect(canvasSelectionSnapshot()).toMatchObject({canvasMembers:requested,canvasPrimaryId:requested[0]!.generatedElementId});
+  expect(useCadDocumentStore.getState().selectionPast).toHaveLength(1);
+  expect(replaceCanvasSelectionMembers(requested,fixture.elements,true)).toBe(true);
+  expect(useCadDocumentStore.getState().selectionPast).toHaveLength(1);
+  useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(new Map([...index].filter(([id])=>id!==members[0]!.generatedElementId)));
+  const before=canvasSelectionSnapshot(),past=useCadDocumentStore.getState().selectionPast;
+  expect(replaceCanvasSelectionMembers(requested,fixture.elements,true)).toBe(false);
+  expect(canvasSelectionSnapshot()).toEqual(before);
+  expect(useCadDocumentStore.getState().selectionPast).toBe(past);
 });

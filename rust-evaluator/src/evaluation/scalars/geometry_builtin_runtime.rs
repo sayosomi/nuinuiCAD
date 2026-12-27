@@ -141,13 +141,35 @@ impl PartialEq for GeometryMaterializationDemand {
 
 #[derive(Default)]
 pub(crate) struct GeometryMaterializationRequests {
+    selected_read_only: std::cell::Cell<bool>,
     pending: std::cell::RefCell<Option<GeometryMaterializationDemand>>,
     attempted: std::cell::RefCell<
         std::collections::HashSet<crate::evaluation::types::GeometryValueOccurrence>,
     >,
 }
+pub(crate) struct SelectedGeometryDemandGuard<'a> {
+    flag: &'a std::cell::Cell<bool>,
+    previous: bool,
+}
+impl Drop for SelectedGeometryDemandGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.set(self.previous);
+    }
+}
+
 impl GeometryMaterializationRequests {
+    /// An explicit inspection may read evaluated data but must never
+    /// activate a previously undemanded geometry or alter pending work.
+    pub(crate) fn suspend_for_selected_read(&self) -> SelectedGeometryDemandGuard<'_> {
+        SelectedGeometryDemandGuard {
+            flag: &self.selected_read_only,
+            previous: self.selected_read_only.replace(true),
+        }
+    }
     pub(crate) fn request(&self, demand: GeometryMaterializationDemand) {
+        if self.selected_read_only.get() {
+            return;
+        }
         if !self.attempted.borrow().contains(demand.occurrence()) && self.pending.borrow().is_none()
         {
             *self.pending.borrow_mut() = Some(demand);
@@ -157,12 +179,17 @@ impl GeometryMaterializationRequests {
         &self,
         occurrence: &crate::evaluation::types::GeometryValueOccurrence,
     ) {
-        self.attempted.borrow_mut().remove(occurrence);
+        if !self.selected_read_only.get() {
+            self.attempted.borrow_mut().remove(occurrence);
+        }
     }
     pub(crate) fn is_pending(&self) -> bool {
-        self.pending.borrow().is_some()
+        !self.selected_read_only.get() && self.pending.borrow().is_some()
     }
     pub(crate) fn take(&self) -> Option<GeometryMaterializationDemand> {
+        if self.selected_read_only.get() {
+            return None;
+        }
         let demand = self.pending.borrow_mut().take()?;
         self.attempted
             .borrow_mut()

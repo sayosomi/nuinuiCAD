@@ -27,8 +27,8 @@ use crate::evaluation::scalars::mutation_payload::{
     ValidatedImmutableGeometryCollectionSource,
 };
 use crate::evaluation::types::{
-    GeometryInputCollectionNode, GeometryInputCollectionSource, GeometryInputTarget,
-    GeometryValueOccurrence,
+    ForGroupGeneratedOccurrenceStep, GeometryInputCollectionNode, GeometryInputCollectionSource,
+    GeometryInputTarget, GeometryValueOccurrence,
 };
 use crate::evaluation::ElementId;
 use std::collections::{HashMap, HashSet};
@@ -52,12 +52,21 @@ impl ForGroupExecutionStatement {
     }
 }
 
+struct CarrySeedContext<'a> {
+    owner_statement_id: &'a str,
+    runtime_owner_id: &'a str,
+    source_order: usize,
+    module_demand: Option<&'a crate::evaluation::module_demand::ModuleDemandExecution>,
+    ancestor_occurrence_path: &'a [ForGroupGeneratedOccurrenceStep],
+}
+
 struct CarryCommitContext<'a> {
     owner_statement_id: &'a str,
     owner_element_id: &'a str,
     graph_carry: Option<(&'a str, &'a str, Option<&'a str>)>,
     current_occurrence: Option<(&'a str, usize, &'a HashSet<ElementId>)>,
     ancestor_geometry_ids: &'a HashMap<ElementId, ElementId>,
+    ancestor_occurrence_path: &'a [ForGroupGeneratedOccurrenceStep],
     module_demand: Option<&'a crate::evaluation::module_demand::ModuleDemandExecution>,
     ordinal: usize,
 }
@@ -270,16 +279,33 @@ impl ScalarMutationResolver<'_> {
 
     fn seed_for_group_carries(
         &mut self,
-        owner_statement_id: &str,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
-        runtime_owner_id: &str,
-        source_order: usize,
-        module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
+        context: CarrySeedContext<'_>,
     ) -> Result<(), ForGroupExecutionError> {
+        let CarrySeedContext {
+            owner_statement_id,
+            runtime_owner_id,
+            source_order,
+            module_demand,
+            ancestor_occurrence_path,
+        } = context;
         let mut seed_receipt = state.schedule_journal.is_some().then(Vec::new);
         let mut seeds = Vec::new();
         for carry in self.immutable_carries_for(owner_statement_id) {
+            let mut selected = state
+                .generated_occurrence_input_inspection
+                .as_ref()
+                .and_then(|request| {
+                    request.carry_scope(
+                        owner_statement_id,
+                        &carry.binding_id,
+                        crate::evaluation::generated_occurrence_input_inspection::CarryPhase::Seed,
+                        &carry.initializer,
+                        &environment.selected_frame_contexts(),
+                        ancestor_occurrence_path,
+                    )
+                });
             if !self.module_binding_is_demanded(&carry.binding_id)
                 || module_demand.is_some_and(|demand| {
                     !demand.allows_carry_seed(runtime_owner_id, &carry.binding_id)
@@ -308,7 +334,13 @@ impl ScalarMutationResolver<'_> {
             if let Some(values) = seed_receipt.as_mut() {
                 values.push(json!({"bindingId":carry.binding_id,"evaluation":scalar_evaluation_json(&initial)}));
             }
+            let success = !matches!(initial, ScalarEvaluation::Error { .. });
             environment.seed(&carry.binding_id, initial)?;
+            if success {
+                if let Some(scope) = selected.as_mut() {
+                    scope.commit();
+                }
+            }
         }
         if let (Some(journal), Some(values)) = (state.schedule_journal.as_mut(), seed_receipt) {
             journal.scalar_carry(true, owner_statement_id, values);
@@ -440,6 +472,7 @@ impl ScalarMutationResolver<'_> {
             graph_carry,
             current_occurrence,
             ancestor_geometry_ids,
+            ancestor_occurrence_path,
             module_demand,
             ordinal,
         } = context;
@@ -465,7 +498,31 @@ impl ScalarMutationResolver<'_> {
         let carries = self.immutable_carries_for(owner_statement_id);
         let mut commits = Vec::new();
         let mut next_values = Vec::with_capacity(carries.len());
+        let current_path = state
+            .generated_occurrence_input_inspection
+            .as_ref()
+            .map(|_| {
+                let mut path = ancestor_occurrence_path.to_vec();
+                path.push(ForGroupGeneratedOccurrenceStep {
+                    template_for_group_id: owner_element_id.to_owned(),
+                    iteration_index: ordinal,
+                });
+                path
+            });
         for carry in carries {
+            let mut selected = state
+                .generated_occurrence_input_inspection
+                .as_ref()
+                .and_then(|request| {
+                    request.carry_scope(
+                        owner_statement_id,
+                        &carry.binding_id,
+                        crate::evaluation::generated_occurrence_input_inspection::CarryPhase::Next,
+                        &carry.next_expression,
+                        &environment.selected_frame_contexts(),
+                        current_path.as_deref().unwrap_or_default(),
+                    )
+                });
             if !self.module_binding_is_demanded(&carry.binding_id)
                 || module_demand.is_some_and(|demand| {
                     !demand.allows_carry_next(runtime_owner_id, ordinal, &carry.binding_id)
@@ -482,7 +539,10 @@ impl ScalarMutationResolver<'_> {
                 environment,
                 state,
             );
-            next_values.push((carry.binding_id.clone(), next));
+            if let Some(scope) = selected.as_mut() {
+                scope.detach_scope();
+            }
+            next_values.push((carry.binding_id.clone(), next, selected));
         }
         let iteration_bindings = environment
             .visible_bindings()
@@ -490,11 +550,17 @@ impl ScalarMutationResolver<'_> {
             .map(|(binding_id, value)| (binding_id, scalar_evaluation_for_loop_read(value)))
             .collect::<HashMap<_, _>>();
         let commit_receipt = state.schedule_journal.is_some().then(|| {
-            next_values.iter().map(|(binding_id,value)|
+            next_values.iter().map(|(binding_id,value,_)|
             json!({"bindingId":binding_id,"evaluation":scalar_evaluation_json(value)})).collect()
         });
-        for (binding_id, value) in next_values {
+        for (binding_id, value, mut selected) in next_values {
+            let success = !matches!(value, ScalarEvaluation::Error { .. });
             environment.commit(&binding_id, value)?;
+            if success {
+                if let Some(scope) = selected.as_mut() {
+                    scope.commit();
+                }
+            }
         }
         if let (Some(journal), Some(values)) = (state.schedule_journal.as_mut(), commit_receipt) {
             journal.scalar_carry(false, owner_statement_id, values);
@@ -1069,6 +1135,7 @@ impl ScalarMutationResolver<'_> {
         branch_selections: &HashMap<String, String>,
         generated_owner: Option<(&str, &HashSet<ElementId>)>,
         ancestor_geometry_ids: &HashMap<ElementId, ElementId>,
+        ancestor_occurrence_path: &[ForGroupGeneratedOccurrenceStep],
         frame_demands: Option<&HashMap<usize, HashSet<String>>>,
         module_demand: Option<&crate::evaluation::module_demand::ModuleDemandExecution>,
         conditions: &HashMap<ElementId, super::super::types::TypedScalarExpression>,
@@ -1188,13 +1255,17 @@ impl ScalarMutationResolver<'_> {
             ancestor_geometry_ids.clone(),
         );
         if let Err(error) = self.seed_for_group_carries(
-            &owner.owner_statement_id,
             environment,
             state,
-            generated_owner.map(|(id, _)| id).unwrap_or(element_id),
-            self.source_order_for_element(element_id)
-                .unwrap_or_default(),
-            module_demand,
+            CarrySeedContext {
+                owner_statement_id: &owner.owner_statement_id,
+                runtime_owner_id: generated_owner.map(|(id, _)| id).unwrap_or(element_id),
+                source_order: self
+                    .source_order_for_element(element_id)
+                    .unwrap_or_default(),
+                module_demand,
+                ancestor_occurrence_path,
+            },
         ) {
             self.active_frame_geometry_ids = saved_geometry_ids;
             return Err(error);
@@ -1212,6 +1283,17 @@ impl ScalarMutationResolver<'_> {
         let mut previous_geometry_binder: Option<(String, Option<GeometryInputTarget>, bool)> =
             None;
         let outcome = environment.run(&plan, |environment, context| {
+            let _selected_geometry_frame = state
+                .generated_occurrence_input_inspection
+                .as_ref()
+                .and_then(|request| {
+                    request.geometry_frame_scope(
+                        ancestor_occurrence_path,
+                        element_id,
+                        context.iteration_index,
+                    )
+                });
+
             if active_geometry_iteration != Some(context.iteration_index) {
                 if let Some((binding_id, previous, previous_none)) = previous_geometry_binder.take()
                 {
@@ -1251,6 +1333,9 @@ impl ScalarMutationResolver<'_> {
                     context.iteration_index,
                 );
                 active_iteration = Some(context.iteration_index);
+                if let Some(request) = state.generated_occurrence_input_inspection.as_ref() {
+                    request.register_local_frame(&environment.selected_frame_contexts());
+                }
                 self.active_frame_geometry_ids = ancestor_geometry_ids.clone();
                 if let Some((group, owned)) = generated_owner {
                     self.active_frame_geometry_ids
@@ -1502,6 +1587,7 @@ impl ScalarMutationResolver<'_> {
                         current_occurrence: generated_owner
                             .map(|(group_id, owned)| (group_id, context.iteration_index, owned)),
                         ancestor_geometry_ids,
+                        ancestor_occurrence_path,
                         module_demand,
                         ordinal: context.iteration_index,
                     },
@@ -1627,6 +1713,12 @@ impl ScalarMutationResolver<'_> {
         }
         let _consumer = state.actual_reads.local(&version.binding_id);
         let mut local_probe = None;
+        let mut generated_local = state
+            .generated_occurrence_input_inspection
+            .as_ref()
+            .and_then(|request| {
+                request.local_scope(version, &environment.selected_frame_contexts())
+            });
         let evaluation = match (&version.initial_state, &version.kind) {
             (InitialState::Poisoned, _)
             | (_, ValidatedBindingVersionKind::Declare { initializer: None }) => {
@@ -1662,6 +1754,11 @@ impl ScalarMutationResolver<'_> {
         let statement_id = version.statement_id.clone();
         let binding_id = version.binding_id.clone();
         environment.declare_local(&binding_id, evaluation.clone())?;
+        if !matches!(evaluation, ScalarEvaluation::Error { .. }) {
+            if let Some(scope) = generated_local.as_mut() {
+                scope.commit();
+            }
+        }
         if let (Some(request), Some(probe)) = (state.local_loop_inspection.as_mut(), local_probe) {
             request.set_ordered_probe(probe);
         }

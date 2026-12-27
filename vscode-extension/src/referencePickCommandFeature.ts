@@ -1,3 +1,5 @@
+import {isDirectGeneratedOccurrenceReveal} from "../../src/vscode/generatedOccurrenceReveal";
+import {proveGeneratedOccurrenceInputSite} from "@nuinuicad/nui-language";
 import { revealExistingCanvas } from "./canvasCustomEditorLifecycle";
 import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
 import { evaluateStructuredPick, isOccupiedConstructionGraphPick, isConstructionDraftGraphPick } from "../../src/vscode/referencePickStructuredReceipt";
@@ -17,6 +19,7 @@ import {
 import { prepareRustEvaluation, evaluatePreparedRust, type PreparedRustEvaluation, type RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import * as vscode from "vscode";
 import {
+  isGeneratedRevealDeclaration,
   projectDslRevealRuntimeStatementOwner,
   projectDslRevealRuntimeTarget,
   projectDslRevealImmutableGeometry,
@@ -610,7 +613,8 @@ const revealFromCurrentGraphPublication = (
   // roster must not be replaced by a local or independently looked-up owner.
   if (sourceTarget.kind === "statement-owner" && !projection.candidates.length)
     return {status:"failed",reason:"no-target"};
-  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: projection.candidates };
+  let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: projection.candidates,
+    ...(sourceTarget.kind === "statement-owner" && projection.generatedDeclaration ? {generatedDeclaration:true as const} : {}) };
   if (sourceTarget.kind === "semantic") {
     if (sourceTarget.semantic.sourceStatementIndex !== ownerIndex && immutableGeometry===undefined) return null;
     const reference = sourceTarget.semantic.reference;
@@ -680,9 +684,11 @@ export const revealInCanvasSourceTargetForEditor = async (
   const publication=canvasPublicationFor(document);
   const published = revealFromCurrentGraphPublication(document, state, publication);
   if (published) {
-    if(published.status==="resolved"&&published.value.target.kind==="semantic"&&
-      published.value.target.semantic.kind==="geometry-reference"&&
-      published.value.target.semantic.exactOccurrence==="generated-part-declaration"){
+    if(published.status==="resolved"&&(
+      isDirectGeneratedOccurrenceReveal(published.value.target,graphSemantic?.compiled) ||
+      published.value.target.kind==="statement-owner"&&published.value.runtimeProjection?.generatedDeclaration===true ||
+      published.value.target.kind==="semantic"&&published.value.target.semantic.kind==="geometry-reference"&&
+      published.value.target.semantic.exactOccurrence==="generated-part-declaration")){
       // The chosen part's identity depends on this exact saved graph, not on
       // a locally recompiled or still-displayed earlier Canvas.
       if(!await generatedGraphCurrent(published.value.graphRevision,published.value.sourceRevision)||
@@ -708,6 +714,28 @@ export const revealInCanvasSourceTargetForEditor = async (
       position: capturedOffset
     });
     if (graphTarget.status === "failed" && graphTarget.generatedPartDeclaration) return {status:"failed",reason:graphTarget.reason};
+    if(graphTarget.status==="resolved"&&isDirectGeneratedOccurrenceReveal(graphTarget.target,graphSemantic.compiled)&&graphTarget.target.kind==="semantic"){
+      const graphSource={normalizedSource:graphSemantic.sourceText,sourceRevision:graphSemantic.sourceRevision};
+      const graphProof=proveGeneratedOccurrenceInputSite(graphSource,graphSemantic.compiled,graphTarget.target);
+      if(!graphProof)return {status:"failed",reason:"no-revealable-runtime-target"};
+      const external=graphSemantic.compiled.moduleMaterialization?.executionStatements.some(({origin})=>
+        origin?.sourceDocumentId!==undefined&&origin.sourceDocumentId!==graphSemantic.rootDocumentId||
+        origin?.moduleDefinitionDocumentId!==undefined&&origin.moduleDefinitionDocumentId!==graphSemantic.rootDocumentId);
+      if(!external){
+        if(graphSemantic.compiled.statements.some(s=>s.kind==="import")&&
+          !await generatedGraphCurrent(graphSemantic.graphRevision,graphSemantic.sourceRevision,graphSemantic.compiled))return {status:"failed",reason:"source-mismatch"};
+        if(local.status!=="resolved"||!state.semantic?.compiled)return {status:"failed",reason:"source-mismatch"};
+        const localProof=proveGeneratedOccurrenceInputSite(state.source,state.semantic.compiled,local.value.target);
+        const identities=(proof:typeof graphProof)=>proof.addresses.map(a=>[a.consumerTemplateId,a.parameterKey,a.targetTemplateId]);
+        if(!localProof||localProof.site.statementId!==graphProof.site.statementId||
+          JSON.stringify(identities(localProof))!==JSON.stringify(identities(graphProof)))return {status:"failed",reason:"source-mismatch"};
+        return local;
+      }
+      if(!await generatedGraphCurrent(graphSemantic.graphRevision,graphSemantic.sourceRevision,graphSemantic.compiled))return {status:"failed",reason:"source-mismatch"};
+      return {status:"resolved",value:{target:graphTarget.target,documentVersion:capturedVersion,
+        normalizedSourceOffset:capturedOffset,sourceRevision:graphSemantic.sourceRevision,graphRevision:graphSemantic.graphRevision,
+        runtimeProjection:{candidates:[],ownerCandidates:[],unresolvedCause:"unresolved"}}};
+    }
     if (graphTarget.status === "resolved" && graphTarget.target.kind === "semantic" &&
         graphTarget.target.semantic.kind === "geometry-reference" &&
         (graphTarget.target.semantic.exactOccurrence || graphTarget.target.semantic.pairedArgumentValue)) {
@@ -751,6 +779,40 @@ export const revealInCanvasSourceTargetForEditor = async (
         }
       }
       if (semantic.exactOccurrence) return { status: "failed", reason: "source-mismatch" };
+    }
+    if (graphTarget.status==="resolved" && graphTarget.target.kind==="statement-owner") {
+      const projection=projectDslRevealRuntimeStatementOwner(graphSemantic.compiled,graphTarget.target.sourceStatementIndex,graphSemantic.rootDocumentId);
+      if(projection.generatedDeclaration) {
+        if(!projection.candidates.length) return {status:"failed",reason:"source-mismatch"};
+        const hasExternalOccurrences=graphSemantic.compiled.moduleMaterialization?.executionStatements.some(({origin})=>
+          (origin?.sourceDocumentId!==undefined&&origin.sourceDocumentId!==graphSemantic.rootDocumentId) ||
+          (origin?.moduleDefinitionDocumentId!==undefined&&origin.moduleDefinitionDocumentId!==graphSemantic.rootDocumentId));
+        // Same-document Canvas can have an identity-only host graph. Its local
+        // accepted evaluator uses the exact same authored roster, not a
+        // second graph evaluation. Prove every template before using it.
+        if(!hasExternalOccurrences){
+          // No saved dependency means the local authoritative compiler and
+          // already-current root graph are the complete identity boundary.
+          if(graphSemantic.compiled.statements.some(s=>s.kind==="import") &&
+            !await generatedGraphCurrent(graphSemantic.graphRevision,graphSemantic.sourceRevision,graphSemantic.compiled))
+            return {status:"failed",reason:"source-mismatch"};
+          if(local.status!=="resolved"||local.value.target.kind!=="statement-owner"||
+             local.value.target.sourceStatementIndex!==graphTarget.target.sourceStatementIndex||
+             !state.semantic?.compiled) return {status:"failed",reason:"source-mismatch"};
+          const localProjection=projectDslRevealRuntimeStatementOwner(state.semantic.compiled,local.value.target.sourceStatementIndex);
+          return localProjection.generatedDeclaration&&
+            localProjection.candidates.length===projection.candidates.length&&
+            localProjection.candidates.every((id,index)=>id!==null&&id===projection.candidates[index])
+            ? local : {status:"failed",reason:"source-mismatch"};
+        }
+        // A cold saved graph needs its exact graph revision and qualified
+        // template roster through the existing navigation transport.
+        if(!await generatedGraphCurrent(graphSemantic.graphRevision,graphSemantic.sourceRevision,graphSemantic.compiled))
+          return {status:"failed",reason:"source-mismatch"};
+        return {status:"resolved",value:{target:graphTarget.target,documentVersion:capturedVersion,
+          normalizedSourceOffset:capturedOffset,sourceRevision:graphSemantic.sourceRevision,
+          graphRevision:graphSemantic.graphRevision,runtimeProjection:projection}};
+      }
     }
     if (graphTarget.status === "resolved" &&
         graphTargetIsInModuleBodyAt(graphSemantic.compiled, graphTarget.target, capturedOffset)) {
@@ -1018,13 +1080,12 @@ const sourceTargetAvailabilityWithGraphForState = async (
       compiled: graphSemantic.compiled,
       position: capturedOffset
     });
-    graphRevealAvailable = graphTarget.status === "resolved" &&
+    graphRevealAvailable = graphTarget.status === "resolved" && (
+      graphTarget.target.kind === "statement-owner" && isGeneratedRevealDeclaration(graphSemantic.compiled,
+        graphTarget.target.sourceStatementIndex, graphSemantic.rootDocumentId) ||
       !graphTargetIsInModuleBodyAt(graphSemantic.compiled, graphTarget.target, capturedOffset) &&
-      requiresMultiDocumentRuntime(
-        graphSemantic.compiled,
-        graphTarget.target,
-        graphSemantic.rootDocumentId
-      );
+        requiresMultiDocumentRuntime(graphSemantic.compiled,graphTarget.target,graphSemantic.rootDocumentId)
+    );
   }
 
   if (editor.document.version !== capturedVersion || editor.document.getText() !== capturedRawSource) return null;

@@ -2551,7 +2551,7 @@ pub(crate) fn materialize_geometry_input_targets_for_runtime(
             let reads_iteration_line = parameter_key == "source"
                 && target_count == 1
                 && element.get("type").and_then(Value::as_str) == Some("materializedLine");
-            let mut materialized = targets
+            let mut materialized_by_member = targets
                 .iter()
                 .map(|target| {
                     // Only line from(source: ...) may interpret its bare source
@@ -2592,17 +2592,30 @@ pub(crate) fn materialize_geometry_input_targets_for_runtime(
                     }
                     materialize_target(target, resolver, state, current_source_order, false)
                 })
-                .collect::<Result<Vec<_>, _>>()?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (ordinal, member) in materialized_by_member.iter_mut().enumerate() {
+                for target in member.iter_mut() {
+                    if let GeometryInputTarget::Drawable { element_id, .. } = target {
+                        if let Some(runtime_id) = element_id_map.and_then(|ids| ids.get(element_id))
+                        {
+                            *element_id = runtime_id.clone();
+                        }
+                    }
+                }
+                if let Some(inspection) = state.generated_occurrence_input_inspection.as_mut() {
+                    inspection.observe(
+                        target_element_id,
+                        runtime_element_id,
+                        parameter_key,
+                        ordinal,
+                        member,
+                    );
+                }
+            }
+            let materialized = materialized_by_member
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
-            for target in &mut materialized {
-                if let GeometryInputTarget::Drawable { element_id, .. } = target {
-                    if let Some(runtime_id) = element_id_map.and_then(|ids| ids.get(element_id)) {
-                        *element_id = runtime_id.clone();
-                    }
-                }
-            }
             if parameter_key == "points" && !materialized.is_empty() {
                 let anchors = materialized
                     .iter()

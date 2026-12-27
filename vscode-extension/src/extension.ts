@@ -1,6 +1,7 @@
 import { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
 import { createCanvasCustomEditorLifecycle, revealExistingCanvas } from "./canvasCustomEditorLifecycle";
 import { saveStandaloneSnapshot } from "./standaloneSnapshotSave";
+import {isDirectGeneratedOccurrenceReveal,resolveGeneratedOccurrenceReveal,type GeneratedOccurrenceRevealReceipt} from "../../src/vscode/generatedOccurrenceReveal";
 import {resolveCalculationOnlyReveal} from "../../src/vscode/calculationOnlyReveal";
 import { verifyNativeEvaluationPayload, verifiedNativeScheduleForPayload, needsNativeScheduleReceipt } from "../../src/node/nativeRuntimePublication";
 import { successfulFormalFrameMatchesAuthoring } from "../../src/geometry/extractFailureIsolation";
@@ -47,7 +48,7 @@ import { analyzeCanvasOpenPhaseEvidence, createCanvasOpenPhaseRecorder, type Can
 import type { CanvasOpenFrameAcknowledgement } from "../../src/performance/canvasOpenFrameObserver";
 import { isScopedNativeCanvasReleaseCommit, publishNativeCanvasReleaseResult, resolveNativeCanvasReleaseSandbox } from "../../src/performance/nativeCanvasReleaseScope";
 import { tmpdir } from "node:os";
-import { createNuiRuntimeEvaluationService } from "./runtimeEvaluationService";
+import { createNuiRuntimeEvaluationService,requestCorrelatedNativeEvaluation } from "./runtimeEvaluationService";
 import { registerVscodeShowEvaluationResultFeature } from "./showEvaluationResultCommandFeature";
 import { createOutputPreviewExportValidity } from "./outputPreviewExportValidity";
 import { CanvasImageResources } from "./canvasImageResources";
@@ -1118,6 +1119,17 @@ export const activate = (
         surfaceFeedbackDiagnostics.isRetiredIncarnation(session.surfaceFeedbackSession, staleIncarnationId))
     );
     if (senderRetired()) return;
+    // Explicit selected Reveal uses an isolated native request, not the
+    // ordinary Canvas evaluation/diagnostics/drag publication lane.
+    if(message.input.inspectionSelector?.mode==="generatedOccurrenceInputs"){
+      try{
+        const payload=await requestCorrelatedNativeEvaluation(rustProcessOwner.get(),message.input);
+        if(!senderRetired())void session.panel.webview.postMessage({type:"rustEvaluationResponse",id:message.id,payload} satisfies ExtensionToVscodeMessage);
+      }catch(error){
+        if(!senderRetired())void session.panel.webview.postMessage({type:"rustEvaluationError",id:message.id,error:error instanceof Error?error.message:String(error)} satisfies ExtensionToVscodeMessage);
+      }
+      return;
+    }
     const confirmedStaleSender = session.surfaceKind === "canvas" && typeof staleIncarnationId === "string" &&
       surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, staleIncarnationId);
     if (confirmedStaleSender) {
@@ -7487,8 +7499,30 @@ export const activate = (
       const compiled=target.graphRevision===null?localSnapshot?.compiled:
         graphAuthority?.snapshot.graphRevision===target.graphRevision?graphAuthority.compiled:undefined;
       const queryCurrent=()=>targetCurrent()&&(graphAuthority?graphAuthority.isCurrent():sessionForDocument.runtimeEvaluationSnapshot()?.compiled===compiled);
+      let generatedOccurrenceReveal:GeneratedOccurrenceRevealReceipt|undefined;
+      let generatedOccurrenceUnavailable=false;
+      const generatedOccurrenceLocalQuery=target.graphRevision===null&&isDirectGeneratedOccurrenceReveal(target.target,compiled)&&
+        target.target.kind==="semantic";
+      if(!generatedOccurrenceLocalQuery&&isDirectGeneratedOccurrenceReveal(target.target,compiled)){
+        if(!compiled||!isLastGoodDslDocument(compiled)||compiled.spans.sourceMap.sourceRevision!==target.sourceRevision){
+          presentRevealInCanvasOutcome({status:"failed",reason:"source-mismatch"});return;
+        }
+        const publication=currentCanvasGraphRuntimePublicationFor(document);
+        const prepared=publication?.canvasRuntime?.preparedRustEvaluation;
+        if(!publication||!prepared?.rustEligible||publication.graph.revision!==target.graphRevision){
+          presentRevealInCanvasOutcome({status:"failed",reason:"source-mismatch"});return;
+        }
+        const exactCurrent=()=>queryCurrent()&&currentCanvasGraphRuntimePublicationFor(document)===publication&&
+          (!existing||sessions.get(key,"canvas")===existing);
+        const query=await resolveGeneratedOccurrenceReveal(compiled,target.target,prepared.input,
+          input=>requestCorrelatedNativeEvaluation(rustProcessOwner.get(),input),exactCurrent,
+          graphAuthority?()=>graphAuthority.verifySaved(exactCurrent):undefined);
+        if(!exactCurrent())return;
+        if(query.status==="unavailable")generatedOccurrenceUnavailable=true;
+        if(query.status==="ready")generatedOccurrenceReveal=query.receipt;
+      }
       let calculationOnlyReveal:import("../../src/vscode/canvasImmutableGeometryReveal").ImmutableGeometryReveal|undefined;
-      if(compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
+      if(!generatedOccurrenceReveal&&!generatedOccurrenceUnavailable&&!generatedOccurrenceLocalQuery&&compiled&&isLastGoodDslDocument(compiled)&&compiled.moduleMaterialization?.calculationOnlyInstanceIds?.size&&
         compiled.spans.sourceMap.sourceRevision===target.sourceRevision){
         const query=await resolveCalculationOnlyReveal(compiled,target.target,
           input=>rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,queryCurrent,
@@ -7513,7 +7547,10 @@ export const activate = (
         requestId,
         documentVersion: target.documentVersion,
         normalizedSourceOffset: target.normalizedSourceOffset,
-        ...(calculationOnlyReveal?{calculationOnlyReveal}:{})
+        ...(calculationOnlyReveal?{calculationOnlyReveal}:{}),
+        ...(generatedOccurrenceReveal?{generatedOccurrenceReveal}:{}),
+        ...(generatedOccurrenceUnavailable?{generatedOccurrenceUnavailable:true as const}:{}),
+        ...(generatedOccurrenceLocalQuery?{generatedOccurrenceLocalQuery:true as const}:{})
       };
       session.pendingCanvasNavigation = {
         sourceAnchor: { editor, rawSource: editor.document.getText() },

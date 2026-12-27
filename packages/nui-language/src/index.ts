@@ -17,6 +17,7 @@ export { mayHaveDslLocalArgumentAt, queryDslLocalArgumentUse } from "./dsl/dslLo
 export * from "./dsl/dslNavigationQuery";
 export * from "./dsl/dslCanvasRevealQuery";
 export * from "./dsl/dslRevealRuntimeProjection";
+export * from "./dsl/dslGeneratedOccurrenceInputProof";
 export * from "./dsl/dslCompletionQuery";
 export * from "./dsl/dslCallParser";
 export * from "./dsl/dslConstructionCategoryQuickFixQuery";

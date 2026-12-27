@@ -1,3 +1,4 @@
+import type { GeneratedOccurrenceInputInspectionResult } from "./generatedOccurrenceInputInspection";
 import type { LabelPresentation } from "./labelFontPresentation";
 import type { GeneratedLegacyRangeResult } from "./generatedLegacyRangeInspection";
 import type { ModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionBatch";
@@ -456,6 +457,7 @@ export type EvaluationResult = {
   inspectionResult?: ScalarInspectionResult;
   localLoopInspectionResult?: LocalLoopInspectionResult;
   generatedLegacyRangeInspectionResult?: GeneratedLegacyRangeResult;
+  generatedOccurrenceInputInspectionResult?: GeneratedOccurrenceInputInspectionResult;
   moduleLoopInspectionBatchResult?: ModuleLoopInspectionBatchResult;
   computedScalarBindings?: ReadonlyMap<BindingId, ScalarEvaluation>;
   /** TS-only declaration execution history retained for runtime value projections. */

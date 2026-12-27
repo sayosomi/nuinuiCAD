@@ -32,6 +32,29 @@ describe("VscodeRustTransport", () => {
     await expect(latest).resolves.toEqual({ value: 3 });
   });
 
+  it("keeps selected generated inspection independent of queued normal requests and phase observations",async()=>{
+    const post=vi.fn(),onPhase=vi.fn(),transport=new VscodeRustTransport(post,{onPhase});
+    const first=transport.evaluate({elements:[]});
+    const pending=transport.evaluate({elements:[]});
+    const phases=onPhase.mock.calls.length;
+    const input={elements:[],inspectionSelector:{mode:"generatedOccurrenceInputs" as const,selector:{addresses:[{
+      consumerTemplateId:"C",parameterKey:"startPoint",targetMemberIndex:0 as const,targetTemplateId:"P"
+    }]}}};
+    const inspection=transport.evaluateSelectedInspection(input);
+    expect(post.mock.calls.map(([message])=>message.id)).toEqual([1,3]);
+    expect(onPhase).toHaveBeenCalledTimes(phases);
+    expect(transport.requestIdForInput(input)).toBeNull();
+    expect(transport.handleMessage({type:"rustEvaluationResponse",id:3,payload:{inspection:true}})).toBe(true);
+    await expect(inspection).resolves.toEqual({inspection:true});
+    expect(onPhase).toHaveBeenCalledTimes(phases);
+    expect(post.mock.calls.map(([message])=>message.id)).toEqual([1,3]);
+    transport.handleMessage({type:"rustEvaluationResponse",id:1,payload:{first:true}});
+    await first;
+    expect(post.mock.calls.map(([message])=>message.id)).toEqual([1,3,2]);
+    transport.handleMessage({type:"rustEvaluationResponse",id:2,payload:{pending:true}});
+    await expect(pending).resolves.toEqual({pending:true});
+  });
+
   it("#1743 attaches only the captured stale identity to its queued Rust request", async () => {
     const post = vi.fn();
     const transport = new VscodeRustTransport(post);

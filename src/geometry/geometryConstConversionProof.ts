@@ -731,6 +731,7 @@ export const proveGeometryConstConversion = async (
     inspectionResult:()=>exact("inspectionResult"),
     localLoopInspectionResult:()=>exact("localLoopInspectionResult"),
     generatedLegacyRangeInspectionResult:()=>exact("generatedLegacyRangeInspectionResult"),
+    generatedOccurrenceInputInspectionResult:()=>exact("generatedOccurrenceInputInspectionResult"),
     moduleLoopInspectionBatchResult:()=>exact("moduleLoopInspectionBatchResult"),
     computedScalarBindingVersions:versionsRetained
   } satisfies Record<keyof typeof runtimePublicationFields,()=>boolean>;

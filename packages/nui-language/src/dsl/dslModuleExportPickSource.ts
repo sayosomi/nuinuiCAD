@@ -45,6 +45,49 @@ export const completedModuleExportPickSource=(compiled:CompiledDslDocument,targe
   return {definition,entry,slot:entry.sourceSlot,identity:publicSlotTarget(entry.sourceSlot,definition.statementId)};
 };
 
+/** Exact public-slot authority shared by consumers and selected export
+ * inspection. The materialized instance is a graph identity, not a display
+ * name or the geometry id at the end of an alias. */
+export const resolveExactModuleGeometryExportOccurrence=(
+  compiled:Pick<CompiledDslDocument,"moduleRuntimeContext"|"moduleGeometryRuntime"|"moduleMaterialization"|"moduleSemanticAnalysis">,
+  definitionDocumentId:DocumentId|undefined,
+  slot:ReturnType<typeof publicSlotTarget>,
+  targetPath:readonly string[],
+  requireStatic=true
+)=>{
+  const context=compiled.moduleRuntimeContext,runtime=compiled.moduleGeometryRuntime;
+  if(!runtime?.resolvePublishedGeometryInput||!targetPath.length||
+    context&&(!context.valid||context.analysis.graph!==context.graph||!definitionDocumentId))return null;
+  if(requireStatic&&(!context||!definitionDocumentId||
+    staticModuleOccurrencesFor(context,{documentId:definitionDocumentId,localIdentity:slot.moduleStatementId})
+      .filter(row=>JSON.stringify(row.runtimeInstancePath)===JSON.stringify(targetPath)).length!==1))return null;
+  const defining=context&&definitionDocumentId?context.documentFor(definitionDocumentId)?.moduleSemanticAnalysis:compiled.moduleSemanticAnalysis;
+  const definition=defining?.definitionsByStatementId.get(slot.moduleStatementId);
+  const entries=definition?.exports.filter(row=>row.kind==="geometry"&&row.sourceSlot?.entryIndex===slot.entryIndex&&row.sourceSlot.blockStatementId===slot.statementId)??[];
+  const entry=entries.length===1?entries[0]:undefined;
+  const occurrences=compiled.moduleMaterialization?.executionStatements.filter(row=>row.type==="moduleInstance"&&
+    row.origin?.moduleDefinitionStatementId===slot.moduleStatementId&&
+    (!context||row.origin.moduleDefinitionIdentity?.documentId===definitionDocumentId&&row.origin.moduleDefinitionIdentity?.localIdentity===slot.moduleStatementId)&&
+    JSON.stringify(row.origin.runtimeInstancePath??row.instancePath)===JSON.stringify(targetPath))??[];
+  const occurrence=occurrences.length===1?occurrences[0]:undefined;
+  const origin=occurrence?.origin;
+  if(!entry||entry.kind!=="geometry"||!occurrence||!origin)return null;
+  const instance=context
+    ? origin.sourceIdentity&&context.instanceFor(origin.sourceIdentity)
+    : compiled.moduleSemanticAnalysis?.instancesByStatementId.get(occurrence.sourceStatementId);
+  if(!instance||instance.statementId!==occurrence.sourceStatementId||instance.statementIndex!==occurrence.sourceStatementIndex||
+    instance.callee?.definitionStatementId!==slot.moduleStatementId||
+    context&&(!instance.identity||instance.identity.documentId!==origin.sourceDocumentId||
+      JSON.stringify(context.runtimePathForInstance(targetPath.slice(0,-1),instance))!==JSON.stringify(targetPath)))return null;
+  const binding=runtime.resolvePublishedGeometryInput({instanceStatementId:instance.statementId,
+    ...(context?{instanceIdentity:instance.identity}:{}),exportName:entry.name},targetPath.slice(0,-1));
+  if(!binding||context&&binding.exported.ownerModuleDefinitionIdentity?.documentId!==definitionDocumentId||
+    binding.exported.sourceSlot?.blockStatementId!==slot.statementId||binding.exported.sourceSlot.entryIndex!==slot.entryIndex||
+    binding.exported.ownerModuleDefinitionStatementId!==slot.moduleStatementId||
+    JSON.stringify(binding.instancePath)!==JSON.stringify(targetPath))return null;
+  return {binding,occurrence};
+};
+
 type LoweredReader={
   key:string;
   target:RuntimeGeometryInputTarget|ModuleGeometryPropertyRuntimeTarget;
@@ -122,24 +165,11 @@ export const moduleExportPickReaders = (compiled:LastGoodDslDocument,target:DslR
     if(visited.has(visitKey))continue;visited.add(visitKey);
     const defining=sourceViewFor(definitionDocumentId);
     if(!defining?.compiled.moduleSemanticAnalysis)return null;
-    const definitionAnalysis=defining.compiled.moduleSemanticAnalysis;
     if(identity.kind==="module"&&identity.target.kind==="moduleExportSlot"){
       const slot=identity.target;
-      const definition=definitionAnalysis.definitionsByStatementId.get(slot.moduleStatementId);
-      const entry=definition?.exports.find(row=>row.kind==="geometry"&&row.sourceSlot?.entryIndex===slot.entryIndex&&row.sourceSlot.blockStatementId===slot.statementId);
-      const occurrences=staticModuleOccurrencesFor(context,{documentId:definitionDocumentId,localIdentity:slot.moduleStatementId})
-        .filter(row=>JSON.stringify(row.runtimeInstancePath)===JSON.stringify(targetPath));
-      const occurrence=occurrences.length===1?occurrences[0]:undefined;
-      if(!entry||entry.kind!=="geometry"||!occurrence)return null;
-      const owner=context.documentsById.entries();
-      const caller=[...owner].find(([documentId])=>documentId===occurrence.instanceDocumentId)?.[1];
-      const instance=caller?.moduleSemanticAnalysis.instancesByStatementId.get(occurrence.instanceId);
-      if(!instance?.identity||instance.identity.documentId!==occurrence.instanceDocumentId)return null;
-      const binding=runtime.resolvePublishedGeometryInput({instanceStatementId:occurrence.instanceId,
-        instanceIdentity:instance.identity,exportName:entry.name},targetPath.slice(0,-1));
-      if(!binding||binding.exported.ownerModuleDefinitionIdentity?.documentId!==definitionDocumentId||binding.exported.sourceSlot?.blockStatementId!==slot.statementId||
-        binding.exported.sourceSlot.entryIndex!==slot.entryIndex||binding.exported.ownerModuleDefinitionStatementId!==slot.moduleStatementId||
-        JSON.stringify(binding.instancePath)!==JSON.stringify(targetPath))return null;
+      const resolved=resolveExactModuleGeometryExportOccurrence(compiled,definitionDocumentId,slot,targetPath);
+      if(!resolved)return null;
+      const {binding}=resolved;
       publicBindings.set(visitKey,{path:targetPath,input:binding.input});
     }
     const set=dslSemanticOccurrenceSet(defining.index,identity);

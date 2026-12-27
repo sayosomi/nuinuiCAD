@@ -23,12 +23,27 @@ const observe = (request: object, prepared = point(), raw = payload(), current =
 
 describe("runtime publication evidence (consistency, not edit authority)", () => {
   it("covers the full typed wire and result field inventory, including scalar versions and modifier inspection", () => {
-    expect(Object.keys(runtimePublicationFields)).toHaveLength(30);
+    expect(Object.keys(runtimePublicationFields)).toHaveLength(31);
+    expect(runtimePublicationFields.generatedOccurrenceInputInspectionResult).toEqual({role:"inspection",collection:"scalar",validation:"specialized-decoder"});
     expect(runtimePublicationFields.calculationOnlyElementIds).toEqual({ role: "runtime-control", collection: "set", wireIdentity: "self", legacyCardinality: true, validation: "primitive" });
     expect(runtimePublicationFields.computedScalarBindingVersions).toEqual({ role: "value", collection: "map", wireIdentity: "versionId", validation: "specialized-decoder" });
     expect(runtimePublicationFields.effectiveDrawingModifierResolutions.role).toBe("inspection");
     expect(runtimePublicationFields.labelPresentation.role).toBe("presentation");
     expect(inspectRuntimePublication(payload()).status).toBe("decoded");
+  });
+
+  it("admits only a bounded, structurally exact selected generated occurrence receipt",()=>{
+    const selector={addresses:[{consumerTemplateId:"consumer",parameterKey:"startPoint",targetMemberIndex:0,targetTemplateId:"target"}]};
+    const row={addressIndex:0,runtimeConsumerId:"consumer",consumerOccurrencePath:[],status:"resolved",
+      generatedElementId:"generated",targetOccurrencePath:[{templateForGroupId:"loop",iterationIndex:1}]};
+    const valid={selector,status:"complete",rows:[row]};
+    expect(inspectRuntimePublication({...payload(),generatedOccurrenceInputInspectionResult:valid}).status).toBe("decoded");
+    expect(inspectRuntimePublication({...payload(),generatedOccurrenceInputInspectionResult:{...valid,selector:{addresses:[{...selector.addresses[0]!,targetMemberIndex:1}]}}}).status).toBe("decoded");
+    for(const invalid of [{...valid,rows:[row,row]},{...valid,status:"partial"},{...valid,rows:[{...row,addressIndex:1}]},
+      {...valid,rows:[{...row,targetOccurrencePath:[]}]},{...valid,rows:[{...row,status:"unavailable"}]},
+      {...valid,selector:{addresses:[{...selector.addresses[0]!,targetMemberIndex:-1}]}}]){
+      expect(inspectRuntimePublication({...payload(),generatedOccurrenceInputInspectionResult:invalid}).status).toBe("malformed-publication");
+    }
   });
 
   it("publishes only strict exact consumed kernel input evidence",()=>{

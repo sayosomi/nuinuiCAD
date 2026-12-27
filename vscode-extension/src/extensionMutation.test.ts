@@ -10393,3 +10393,360 @@ it.each(["occurrence","collection","record","extract","endpoint","outside","dyna
     await rust.dispose();await rm(folder,{recursive:true,force:true});
   }
 }));
+
+
+it.each(["nested-root","local-module","saved-module","local-with-saved"] as const)("#2056 S1 ordered generated declaration Reveal through registered Host: %s", async scenario => {
+  const external=scenario==="saved-module"||scenario==="local-with-saved";
+  const localModule=scenario==="local-module"||scenario==="local-with-saved";
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2614-host-")));
+  const root = join(folder, "root.nui");
+  const body=[
+    `${scenario==="saved-module"?"export ":""}module Selected(N:number,I:number) {`,
+    " for i in range(min:0,max:1,step:1) {",
+    "  for j in range(min:0,max:1,step:1) {",
+    "   line L=segment(start:(N+i*10+j,0),end:(N+i*10+j,10))",
+    "  }",
+    " }",
+    " line UseInside=from(source:L[I])",
+    " const BodyLength:number=L[I]#length",
+    " const BodyValue:line=L[I]",
+    " line BodyValueUse=from(source:BodyValue)",
+    " point NumericBody=coordinate(x:L[I]#length,y:N+800)",
+    " for k in range(min:0,max:1,step:1){",
+    "  const LocalLength:number=L[k]#length",
+    "  point LocalRead=coordinate(x:LocalLength,y:N+900+k)",
+    " }",
+    " for k in range(min:0,max:1,step:1) carry BodyCarry:number=L[2]#length {",
+    "  next BodyCarry=BodyCarry+L[k]#length+lineAngle(L[k]#start,L[3-k]#end)",
+    " }",
+    " point BodyCarryRead=coordinate(x:BodyCarry,y:N+950)",
+    " export { Dynamic:L[I], Fixed:L[1+1], Unused:L[0] }",
+    "}"
+  ];
+  const library=scenario==="local-with-saved"
+    ? ["nui 1","export module Neighbor() {","for i in range(min:0,max:1,step:1) {",
+       "line L=segment(start:(500+i,0),end:(500+i,10))","}","}"].join("\n")
+    : ["nui 1",...body].join("\n");
+  const source=[
+    "nui 1",
+    ...(external?['import "./lib.nui" as lib']:[]),
+    ...(localModule?body:[]),
+    ...(localModule?["module GeneratedProvider(I:number,N:number){","for j in range(min:0,max:2,step:1){",
+      "line Member=segment(start:(N+j*10,0),end:(N+j*10,10))","}",
+      "export { Generated:Member[I] }","}",
+      "for z in range(min:0,max:2,step:1){","instance G=GeneratedProvider(I:z,N:7000+z*100)","}"]:[]),
+    ...(scenario==="local-with-saved"?["instance Foreign=lib::Neighbor()"]:[]),
+    "line Normal=segment(start:(0,0),end:(80,0))",
+    "for i in range(min:0,max:1,step:1) {",
+    " for j in range(min:0,max:1,step:1) {",
+    "  line L=segment(start:(10+i*10+j,0),end:(10+i*10+j,10))",
+    "  point P=coordinate(x:10+i*10+j,y:30)",
+    " }",
+    "}",
+    "line UseLocal=from(source:L[3])",
+    "const RootValue:line=L[1]",
+    "line RootValueUse=from(source:RootValue)",
+    "const RootGeometryMeasure:point=coordinate(x:L[2]#length,y:980)",
+    "line RootGeometryUse=segment(start:RootGeometryMeasure,end:(80,981))",
+    "for k in range(min:0,max:1,step:1) carry RootCarry:number=L[2]#length carry RootAngle:number=lineAngle(L[1]#start,L[2]#end) {",
+    " next RootCarry=RootCarry+L[k]#length",
+    " next RootAngle=RootAngle",
+    "}",
+    "point RootCarryRead=coordinate(x:RootCarry,y:950)",
+    "const Measure:number=L[1]#length + L[3]#length",
+    "const MeasurePoints:number=distance(P[0],P[3])",
+    "const MeasureAngle:number=lineAngle(L[0]#start,L[3]#end)",
+    "point NumericRoot=coordinate(x:L[2]#length,y:distance(P[0],P[3]))",
+    "const BranchLength:number=if(false){L[0]#length}else{L[2]#length}",
+    "line UsePoint=segment(start:P[1],end:(90,90))",
+    "for q in range(min:0,max:2,step:1) {",
+    " line S=segment(start:(q*10,60),end:(q*10+10,60))",
+    "}",
+    "line UseArray=offset(sources:[S[0],S[1],S[2]],distance:1,side:@left,closed:false)",
+    "line UsePoints=polyline(points:[P[0],P[1],P[2]],closed:false)",
+    "for k in range(min:0,max:1,step:1) {",
+    " line UseGenerated=segment(start:P[k],end:(92,92))",
+    " point NumericGenerated=coordinate(x:L[k]#length,y:800+k)",
+    " const RootLocalLength:number=L[k]#length",
+    " const RootLocalValue:point=P[k]",
+    " line RootLocalValueUse=segment(start:RootLocalValue,end:(93,93))",
+    " point RootLocalRead=coordinate(x:RootLocalLength,y:900+k)",
+    "}",
+    ...(scenario==="nested-root"?[]:[
+      `instance A=${scenario==="saved-module"?"lib::":""}Selected(N:100,I:1)`,
+      `instance B=${scenario==="saved-module"?"lib::":""}Selected(N:200,I:3)`,
+      "line UseA=from(source:A.Dynamic)",
+      "line UseB=from(source:B.Dynamic)",
+      "line UseFixed=from(source:A.Fixed)",
+      "const PublicLength:number=A.Dynamic#length",
+      "point PublicRead=coordinate(x:PublicLength,y:960)",
+      "point PublicNumeric=coordinate(x:B.Dynamic#length,y:961)",
+      "const PublicDistance:number=distance(A.Dynamic#start,B.Dynamic#end)",
+      "point PublicDistanceRead=coordinate(x:PublicDistance,y:962)",
+      "for k in range(min:0,max:1,step:1) carry PublicCarry:number=0 {",
+      " next PublicCarry=PublicCarry+A.Fixed#length",
+      "}",
+      "point PublicCarryRead=coordinate(x:PublicCarry,y:963)"
+    ])
+  ].join("\n");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const actualNative=new RustEvaluationProcess(binary,{localLabelPresentation:true});
+  const inspected=trackMock(vi.spyOn(actualNative,"requestWithWireReceipt"));
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const graph = createVscodeModuleMultiDocumentHost(registry, true);
+  const previousApi = vscodeWebviewApi();
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const context = new Proxy({}, {
+    get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(context);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  let mounted: ReturnType<typeof render> | undefined;
+  let panel: TestPanel | undefined;
+  const errors: unknown[] = [];
+  const pending = new Set<Promise<void>>();
+  try {
+    await writeFile(root, source);
+    await writeFile(join(folder, "lib.nui"), library);
+    const doc = documentFor(root, `file://${root}`, source);
+    const editor = editorFor(doc);
+    doc.languageId = "nui";
+    mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
+    mocks.actualNativeRustProcess=actualNative;
+    copyTestReferenceRoles.staged = true;
+    setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
+      ctx.subscriptions.push(registry);
+      activate(ctx, focus, registry);
+    });
+    panel = openPanelFor(editor);
+    const handle = messageHandlerFor(panel);
+    const toView: ExtensionToVscodeMessage[] = [];
+    const toHost: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      toView.push(message);
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+      pending.add(request);
+      void request.then(() => pending.delete(request));
+    } };
+    setVscodeWebviewApi(api);
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?issue2056-real-canvas"
+    );
+    mounted = render(createElement(VSCodeApp, { api }));
+    const expectCurrentFrame = () => {
+      const publication = toView.findLast(message => message.type === "multiDocumentGraphPublication");
+      expect(publication).toMatchObject({
+        status: "current", documentVersion: doc.version, graph: { valid: true },
+        ...(external ? { canvasRuntime: { preparedRustEvaluation: { rustEligible: true } } } : {})
+      });
+      expect(toHost.findLast(message => message.type === "canvasFrameDrawn")).toMatchObject({
+        documentVersion: doc.version,
+        ...(external ? { graphIdentity: { graphRevision: publication?.type === "multiDocumentGraphPublication" ? publication.graph?.revision : undefined } } : {})
+      });
+    };
+    await vi.waitFor(expectCurrentFrame, { timeout: 10000 });
+    const rows=await vi.waitFor(()=>{const row=toView.findLast(m=>m.type==="rustEvaluationResponse");if(row?.type!=="rustEvaluationResponse")throw Error("Native evaluation missing");return row;},{timeout:10000});
+    const ev=evaluationPayloadToResult(rows.payload as EvaluationPayload);
+    expect(ev.errors).toEqual([]);
+    const generated=(x:number)=>[...ev.computedGeometry.entries()].find(([id,g])=>g.kind==="line"&&g.start.x===x&&g.start.y===0&&g.end.y===10&&(rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row=>row.generatedElementId===id))![0];
+    const expectedRoot=[10,11,20,21].map(generated);
+    expect(expectedRoot).toHaveLength(4);
+    if(scenario!=="nested-root")for(const x of [100,101,110,111,200,201,210,211])expect(generated(x)).toBeDefined();
+    const input=toHost.findLast(m=>m.type==="rustEvaluationRequest");
+    expect(input?.id).toBe(rows.id);
+    const publication=toView.findLast(m=>m.type==="multiDocumentGraphPublication") ;
+    if(external){expect(publication).toMatchObject({canvasRuntime:{preparedRustEvaluation:{input:input?.input}}});}
+    const expectedNormal=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===0&&g.start.y===0&&g.end.x===80&&g.end.y===0)![0];
+    const selectionIds=()=>{
+      const state=useCadUiStore.getState(),subject=state.selectionSubject;
+      return subject.kind==="generated"?[subject.generatedElementId]:subject.kind==="canvas"?subject.canvasMembers.map(m=>m.kind==="generated"?m.generatedElementId:m.elementId):state.selectedElementIds;
+    };
+    const probe=async(fragment:string,inside:number,expected:readonly string[])=>{
+
+      editor.selection.active=doc.positionAt(source.indexOf(fragment)+inside);
+      const start=toView.length,errorStart=mocks.showErrorMessage.mock.calls.length;
+      await act(async()=>{commandHandlerFor("nuinuiCAD.revealInCanvas")!();await Promise.all([...pending]);});
+      await vi.waitFor(()=>expect(toView.slice(start).some(m=>m.type==="canvasNavigationRequest")||mocks.showErrorMessage.mock.calls.length>errorStart).toBe(true),{timeout:10000});
+      const req=toView.slice(start).find(m=>m.type==="canvasNavigationRequest");
+      if(req?.type==="canvasNavigationRequest")await vi.waitFor(()=>expect(toHost.some(m=>m.type==="canvasNavigationResult"&&m.requestId===req.requestId&&m.status!=="focused")).toBe(true));
+      const result=req?.type==="canvasNavigationRequest"?toHost.find(m=>m.type==="canvasNavigationResult"&&m.requestId===req.requestId&&m.status!=="focused"):null;
+      const ids=selectionIds();
+      expect(ids,fragment+" / "+JSON.stringify(mocks.showErrorMessage.mock.calls.slice(errorStart))).toEqual(expected);
+      if(fragment.startsWith("next ")||fragment.startsWith("carry "))expect(req,fragment+" / "+JSON.stringify(mocks.showErrorMessage.mock.calls.slice(errorStart))).toBeDefined();
+      return {ids,req,result};
+    };
+    expect((await probe("line Normal",6,[expectedNormal])).ids).toEqual([expectedNormal]);
+    const nativeCount=toHost.filter(m=>m.type==="rustEvaluationRequest").length;
+    expect((await probe("line L=segment(start:(10",5,expectedRoot)).ids).toEqual(expectedRoot);
+    if(localModule){
+      const moduleRows=[100,101,110,111,200,201,210,211].map(generated);
+      expect((await probe("line L=segment(start:(N",5,moduleRows)).ids).toEqual(moduleRows);
+    }
+    const history=useCadDocumentStore.getState().selectionPast.length;
+    const priorDeclaration=localModule?"line L=segment(start:(N":"line L=segment(start:(10";
+    const lineEnd=source.indexOf("\n",source.indexOf(priorDeclaration))-source.indexOf(priorDeclaration);
+    const repeat=await probe(priorDeclaration,lineEnd,localModule?[100,101,110,111,200,201,210,211].map(generated):expectedRoot);
+    expect(repeat.result).toMatchObject({status:"resolved",degradations:[]});
+    expect(useCadDocumentStore.getState().selectionPast).toHaveLength(history);
+    const beforeHide=selectionIds();
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+    const hidden=await probe("point P=coordinate",6,beforeHide);
+    expect(hidden.result).toMatchObject({status:"failed",reason:"no-revealable-runtime-target"});
+    expect(hidden.ids).toEqual(beforeHide);
+    const pointRows=[10,11,20,21].map(x=>[...ev.computedGeometry.entries()].find(([id,g])=>g.kind==="point"&&g.x===x&&g.y===30&&(rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row=>row.generatedElementId===id))![0]);
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
+    const shown=await probe("point P=coordinate",6,pointRows);
+    expect(shown.result).toMatchObject({status:"resolved",degradations:[]});
+    expect(shown.ids).toEqual(pointRows);
+    expect(toHost.filter(m=>m.type==="rustEvaluationRequest")).toHaveLength(nativeCount);
+    const selectedQueries=()=>inspected.mock.calls.filter(([input])=>(input as {inspectionSelector?:{mode:string}}).inspectionSelector?.mode==="generatedOccurrenceInputs").length;
+    expect(selectedQueries()).toBe(0);
+    const rootSelected=await probe("source:L[3]",7,[expectedRoot[3]!]);
+    expect(rootSelected.result).toMatchObject({status:"resolved",degradations:[]});
+    if(external)expect(rootSelected.req).toMatchObject({generatedOccurrenceReveal:{native:{status:"complete"}}});
+    else expect(rootSelected.req).toMatchObject({generatedOccurrenceLocalQuery:true});
+    expect(selectedQueries()).toBe(1);
+    const selectedWire=inspected.mock.calls.map(([wire])=>wire).find(wire=>wire.inspectionSelector?.mode==="generatedOccurrenceInputs");
+    expect(selectedWire).toBeDefined();
+    const ordinaryWire={...selectedWire!};delete ordinaryWire.inspectionSelector;
+    expect(ordinaryWire).toEqual(input?.input);
+    if(localModule){
+      const bodySelected=await probe("source:L[I]",7,[101,211].map(generated));
+      expect(bodySelected.result).toMatchObject({status:"resolved",degradations:[]});
+      expect(selectedQueries()).toBe(2);
+      expect((await probe("Dynamic:L[I]",8,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("Fixed:L[1+1]",6,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("Unused:L[0]",7,[100,200].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("Generated:Member[I]",12,[7000,7110,7220].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect(selectedQueries()).toBe(6);
+    }
+    if(scenario!=="nested-root"){
+      expect((await probe("source:A.Dynamic",8,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("source:B.Dynamic",8,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("source:A.Fixed",8,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("A.Dynamic#length",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("B.Dynamic#length",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("A.Dynamic#start",2,[generated(101)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("B.Dynamic#end",2,[generated(211)])).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("A.Fixed#length",2,[generated(110)])).result).toMatchObject({status:"resolved",degradations:[]});
+    }
+    const arrayTarget=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===10&&g.start.y===60&&g.end.x===20&&g.end.y===60)![0];
+    expect((await probe("S[1]",1,[arrayTarget])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("points:[P[0],P[1],P[2]]",14,[pointRows[1]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[1]#length",2,[expectedRoot[1]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[3]#length",2,[expectedRoot[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("distance(P[0],P[3])",10,[pointRows[0]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("distance(P[0],P[3])",15,[pointRows[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("lineAngle(L[0]#start,L[3]#end)",11,[expectedRoot[0]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[3]#end",2,[expectedRoot[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("else{L[2]#length",7,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    const inactive=await probe("L[0]#length",2,[expectedRoot[2]!]);
+    expect(inactive.result).toMatchObject({status:"failed"});
+    if(localModule)expect((await probe("L[I]#length",2,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("x:L[2]#length",4,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("y:distance(P[0],P[3])",12,[pointRows[0]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("y:distance(P[0],P[3])",17,[pointRows[3]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("x:L[k]#length",4,expectedRoot.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
+    if(localModule)expect((await probe("x:L[I]#length",4,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("RootLocalLength:number=L[k]#length",24,expectedRoot.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
+    if(localModule)expect((await probe("const LocalLength:number=L[k]#length",27,[100,101,200,201].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("carry RootCarry:number=L[2]#length",25,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("L[2]#end",2,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("next RootCarry=RootCarry+L[k]#length",27,expectedRoot.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
+    if(localModule){
+      expect((await probe("carry BodyCarry:number=L[2]#length",25,[110,210].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("next BodyCarry=BodyCarry+L[k]#length",27,[100,101,200,201].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+      expect((await probe("L[3-k]#end",2,[110,111,210,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+    }
+    expect((await probe("const RootValue:line=L[1]",22,[expectedRoot[1]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("const RootGeometryMeasure:point=coordinate(x:L[2]#length",46,[expectedRoot[2]!])).result).toMatchObject({status:"resolved",degradations:[]});
+    expect((await probe("const RootLocalValue:point=P[k]",28,pointRows.slice(0,2))).result).toMatchObject({status:"resolved",degradations:[]});
+    if(localModule)expect((await probe("const BodyValue:line=L[I]",22,[101,211].map(generated))).result).toMatchObject({status:"resolved",degradations:[]});
+    const pointOwner=[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===11&&g.start.y===30&&g.end.x===90&&g.end.y===90)![0];
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+    const ownerFallback=await probe("start:P[1]",6,[pointOwner]);
+    expect(ownerFallback.result).toMatchObject({status:"resolved",degradations:[{kind:"owner-fallback",cause:"runtime-target-unavailable"}]});
+    const generatedOwners=[10,11].map(x=>[...ev.computedGeometry.entries()].find(([,g])=>g.kind==="line"&&g.start.x===x&&g.start.y===30&&g.end.x===92&&g.end.y===92)![0]);
+    const generatedFallback=await probe("start:P[k]",6,generatedOwners);
+    expect(generatedFallback.result).toMatchObject({status:"resolved",degradations:[{kind:"owner-fallback",cause:"runtime-target-unavailable"}]});
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
+    expect(toHost.filter(m=>m.type==="rustEvaluationRequest"&&m.input.inspectionSelector?.mode!=="generatedOccurrenceInputs")).toHaveLength(nativeCount);
+    const prior=rootSelected.req;
+    expect((await probe("line Normal",6,[expectedNormal])).ids).toEqual([expectedNormal]);
+    const originalRequest=RustEvaluationProcess.prototype.requestWithWireReceipt.bind(actualNative);
+    let release!:()=>void;
+    const gate=new Promise<void>(r=>{release=r;});
+    const beforeQueries=selectedQueries(),beforeRace=toHost.length,beforeView=toView.length;
+    inspected.mockImplementationOnce(async(...args)=>{await gate;return originalRequest(...args);});
+    try{
+      editor.selection.active=doc.positionAt(source.indexOf("source:L[3]")+7);
+      await act(async()=>{commandHandlerFor("nuinuiCAD.revealInCanvas")!();});
+      await vi.waitFor(()=>expect(selectedQueries()).toBe(beforeQueries+1),{timeout:10000});
+      await act(async()=>useCadUiStore.getState().setShowCanvasPoints(false));
+      expect(selectionIds()).toEqual([expectedNormal]);
+    }finally{release();}
+    const raceStart=toView.slice(beforeView).find(m=>m.type==="canvasRevealStarted");
+    if(raceStart?.type!=="canvasRevealStarted")throw Error("Missing Reveal boundary");
+    await vi.waitFor(()=>expect(toHost.slice(beforeRace)).toContainEqual(expect.objectContaining({
+      type:"canvasNavigationResult",requestId:raceStart.requestId,status:"failed"
+    })),{timeout:10000});
+    expect(selectionIds()).toEqual([expectedNormal]);
+    await act(async()=>useCadUiStore.getState().setShowCanvasPoints(true));
+    const changed=source.replace("end:(80,0)","end:(81,0)");
+    await act(async()=>{doc.setSourceText(changed);doc.version++;doc.isDirty=true;emitDocumentChange(doc);});
+    await vi.waitFor(expectCurrentFrame,{timeout:10000});
+    await act(async()=>{await Promise.all([...pending]);});
+    const before=selectionIds(),start=toHost.length;
+    if(prior){
+      await act(async()=>{await (panel!.webview.postMessage as (m:unknown)=>Promise<boolean>)(prior);});
+      await vi.waitFor(()=>expect(toHost.slice(start)).toContainEqual(expect.objectContaining({type:"canvasNavigationResult",requestId:prior!.requestId,status:"failed",reason:"source-mismatch"})));
+      expect(selectionIds()).toEqual(before);
+    }
+
+
+    if(external){
+      let releaseClose!:()=>void,done!:()=>void;
+      const closeGate=new Promise<void>(r=>{releaseClose=r;});
+      const nativeDone=new Promise<void>(r=>{done=r;});
+      const countBeforeClose=selectedQueries(),panelsBefore=mocks.createCustomEditorPanel.mock.calls.length;
+      inspected.mockImplementationOnce(async(...args)=>{await closeGate;try{return await originalRequest(...args);}finally{done();}});
+      try{
+        editor.selection.active=doc.positionAt(source.indexOf("source:L[3]")+7);
+        await act(async()=>{commandHandlerFor("nuinuiCAD.revealInCanvas")!();});
+        await vi.waitFor(()=>expect(selectedQueries()).toBe(countBeforeClose+1),{timeout:10000});
+        await act(async()=>{mounted?.unmount();mounted=undefined;panel?.dispose();panel=undefined;});
+      }finally{releaseClose();}
+      await act(async()=>{await nativeDone;await new Promise<void>(resolve=>setImmediate(resolve));});
+      expect(mocks.createCustomEditorPanel).toHaveBeenCalledTimes(panelsBefore);
+    }
+    expect(editor.edit).not.toHaveBeenCalled();expect(errors).toEqual([]);
+  } finally {
+    await act(async () => { mounted?.unmount(); await Promise.all([...pending]); });
+    panel?.dispose();
+    setVscodeWebviewApi(previousApi);
+    getContext.mockRestore();
+    width.mockRestore();
+    height.mockRestore();
+    bounds.mockRestore();
+    actualNative.dispose();mocks.actualNativeRustProcess=undefined;
+    await native.dispose();
+    graph.dispose();
+    registry.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 25000);

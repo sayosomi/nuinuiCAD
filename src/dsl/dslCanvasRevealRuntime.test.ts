@@ -11,7 +11,7 @@ import type {
 import type { DslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
   queryDslCanvasRevealRuntimeStatementOwner,
-  queryDslCanvasRevealRuntimeTarget
+  queryDslCanvasRevealRuntimeTarget, resolveGeneratedDeclarationReveal
 } from "./dslCanvasRevealRuntime";
 import {
   compileDslDocument,
@@ -22,6 +22,7 @@ import {
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
+import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
@@ -656,4 +657,34 @@ describe("queryDslCanvasRevealRuntimeTarget", () => {
       ...revealability(["Owner"], { enabled: [] })
     })).toEqual({ status: "failed", reason: "no-revealable-runtime-target" });
   });
+});
+
+
+it("#2056 S1 declaration roster selects only current eligible generated members without renumbering",()=>{
+  const source="nui 1\nfor i in range(min:0,max:2,step:1) {\npoint P=coordinate(x:i*10,y:20)\n}\npoint Use=from(source:P[1])";
+  const c=compileDslDocument(source);
+  if(!isLastGoodDslDocument(c))throw Error("Expected authored generated fixture");
+  const evaluation=evaluateElements(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined}));
+  expect(evaluation.errors).toEqual([]);
+  const rows=evaluation.forGroupGeneratedRows!;
+  expect(rows).toHaveLength(3);
+  const frame={},index=indexGeneratedCanvasSelection({elements:c.document.elements,evaluation,frame});
+  const eligible=new Map([...index].slice(1).map(([id,proof])=>[id,{...proof,visibilityToken:{}}]));
+  const template=rows[0]!.templateElementId;
+  const query=queryDslCanvasRevealSourceTarget({source:{normalizedSource:source,sourceRevision:c.spans.sourceMap.sourceRevision},compiled:c,position:source.indexOf("point P")+6});
+  expect(query.status).toBe("resolved");
+  if(query.status!=="resolved")throw Error("Missing generated declaration");
+  const projection=projectDslRevealRuntimeTarget({target:query.target,compiled:c,elements:c.document.elements});
+  expect(projection).toMatchObject({generatedDeclaration:true,candidates:[template]});
+  const result=resolveGeneratedDeclarationReveal({candidates:projection.candidates,evaluation,index,eligibility:eligible});
+  expect(result.result).toEqual({status:"resolved",runtimeElementIds:[rows[1]!.generatedElementId,rows[2]!.generatedElementId],
+    primaryRuntimeElementId:rows[1]!.generatedElementId,degradations:[{kind:"partial-targets",omittedCount:1,causes:["hidden"]}]});
+  expect(result.members.map(m=>m.kind==="generated"?m.ordinal:-1)).toEqual([1,2]);
+  const expired=new Map([...eligible].map(([id,proof])=>[id,{...proof,frame:{}}]));
+  expect(resolveGeneratedDeclarationReveal({candidates:projection.candidates,evaluation,index,eligibility:expired}).result)
+    .toEqual({status:"failed",reason:"no-revealable-runtime-target"});
+  const ordinal=queryDslCanvasRevealSourceTarget({source:{normalizedSource:source,sourceRevision:c.spans.sourceMap.sourceRevision},compiled:c,position:source.lastIndexOf("P[1]")+1});
+  expect(ordinal.status).toBe("resolved");
+  if(ordinal.status!=="resolved")throw Error("Missing authored ordinal");
+  expect(projectDslRevealRuntimeTarget({target:ordinal.target,compiled:c,elements:c.document.elements}).generatedDeclaration).toBeUndefined();
 });
