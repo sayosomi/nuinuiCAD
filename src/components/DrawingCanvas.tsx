@@ -1853,7 +1853,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       screenDy: drag.lastClientY - drag.startClientY,
       zoom: drag.zoom,
       shiftKey: !drag.mixedPolar && shiftKeyRef.current,
-      snapEnabled: canvasGridSettings.snapEnabled,
+      snapEnabled: !drag.mixedPolar && canvasGridSettings.snapEnabled,
       spacingMm: canvasGridSettings.spacingMm
     });
     const action: CanvasPointDragAction = {
@@ -3371,7 +3371,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           screenDy: intent.latest.clientY - intent.start.clientY,
           zoom: canvasViewport.zoom,
           shiftKey: !mixedPolar && intent.modifiers.shiftKey,
-          snapEnabled: canvasGridSettings.snapEnabled,
+          snapEnabled: !mixedPolar && canvasGridSettings.snapEnabled,
           spacingMm: canvasGridSettings.spacingMm
         });
         if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "release-mutation-attempted", eventType: "pointerup",
@@ -3726,7 +3726,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       screenDy,
       zoom: drag.zoom,
       shiftKey: !drag.mixedPolar && shiftKeyRef.current,
-      snapEnabled: canvasGridSettings.snapEnabled,
+      snapEnabled: !drag.mixedPolar && canvasGridSettings.snapEnabled,
       spacingMm: canvasGridSettings.spacingMm
     });
 
