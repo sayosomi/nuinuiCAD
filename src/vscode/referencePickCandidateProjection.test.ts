@@ -6,7 +6,7 @@ import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { referencePickTargetProofFor } from "./referencePickProtocol";
 import { proveTemporarilyCompletedExtract } from "./referencePickExtractProjectionProof";
 import { startVscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
-import { projectIncompleteReferencePickCandidate, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
+import { projectIncompleteReferencePickCandidate } from "./referencePickCandidateProjection";
 
 const base = "nui 1\nline A = segment(start: (0, 0), end: (20, 0))";
 const fixture = (text = `${base}\nreverse ()`) => {
@@ -305,16 +305,6 @@ path Dependent = from(source: E.upper)`;
   const bases = started.session!.candidates.flatMap(c => c.options.map(o => o.reference.base));
   expect(bases).toEqual(expect.arrayContaining(["Cut100", "F::whole", "FromF"]));
   expect(bases.some(b => b.startsWith("E::") || b === "Dependent")).toBe(false);
-});
-
-it.each(['source: , parts: [a: start..end]', 'source: Base, parts: [a: ..end]', 'source: Base, parts: [a: .., b: ..]'])("grounds incomplete extract Browse in unchanged independent prefix: %s", args => {
-  const text = `${base}\nextract E(${args})\nmove E.a(from: (0,0), to: (0,10))`;
-  const compiled = compileFreshCanonicalText(text, true).currentCompiled;
-  const candidate = projectIndependentReferencePickBrowseCandidate({ source: { normalizedSource: text, sourceRevision: compiled.spans.sourceMap.sourceRevision }, compiled });
-  expect(candidate).not.toBeNull();
-  expect(candidate!.spans.sourceMap.source).toBe(base + '\n');
-  expect(candidate!.document.elements.map(e => e.name)).toContain('A');
-  expect(compiled.spans.sourceMap.source).toBe(text);
 });
 
 it.each(['upstream', 'downstream', 'completion', 'missing-id', 'duplicate-id', 'inverse-id', 'owner', 'scope', 'part-index', 'part-name', 'element-map', 'element-owner', 'revision', 'fingerprint', 'multiple-holes'])("keeps the scoped extract proof closed for %s", mutation => {

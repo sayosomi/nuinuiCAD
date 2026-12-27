@@ -4,11 +4,12 @@ import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { planVscodeReferencePickSourceEdit } from "../../src/vscode/referencePickSourceEdit";
 import { projectReferencePickGraphSnapshot, referencePickGraphFreshness } from "../../src/vscode/referencePickGraphSnapshot";
+import { proveTemporarilyCompletedExtract } from "../../src/vscode/referencePickExtractProjectionProof";
 import { referencePickTargetProofFor } from "../../src/vscode/referencePickProtocol";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { describe, expect, it } from "vitest";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
-import { buildTerminalReferencePickGraph } from "./referencePickTerminalGraph";
+import { buildTerminalReferencePickGraph, buildTemporaryExtractReferencePickGraph } from "./referencePickTerminalGraph";
 
 const prefix = `nui 1
 import "./lib.nui" as lib
@@ -88,5 +89,58 @@ describe("#2545 terminal graph projection", () => {
   it("rejects an unresolved saved import and additional authored statements", async () => {
     expect(await buildTerminalReferencePickGraph(await fixture(undefined, false))).toBeNull();
     expect(await buildTerminalReferencePickGraph(await fixture(prefix + hole + "\npoint D = coordinate(x: 1, y: 2)"))).toBeNull();
+  });
+});
+
+
+describe("#1897 private temporary Extract graph", () => {
+  it.each([false,true])("binds the exact private candidate and rejects altered graph/source proofs (saved=%s)", async saved => {
+    const text = ["nui 1", ...(saved ? ['import "./lib.nui" as lib', "instance N = lib::Probe(x: 5)"] : []),
+      "line A = segment(start: (0,0), end: (20,0))", "point Cut = coordinate(x: 8, y: 0)",
+      "point Other = coordinate(x: 15, y: 0)", "extract E(source: A, parts:[a: start..Cut, b: Cut..,])",
+      "move E.b(from: (0,0), to: (0,3))"].join("\n");
+    const input = await fixture(text);
+    const offset = text.indexOf("Cut..,") + "Cut..".length;
+    const projection = await buildTemporaryExtractReferencePickGraph({ ...input, normalizedSourceOffset: offset });
+    if (!projection) throw Error("Missing exact temporary Extract graph");
+    const graph = projection.candidateGraph, artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
+    const candidate = compileDslDocument(graph.rootSource.normalizedSource, {
+      preparsed: artifact.parsed, sourceRevision: graph.rootSource.sourceRevision,
+      assignedStatementIds: artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    });
+    if (!isLastGoodDslDocument(candidate)) throw Error("Expected valid private execution");
+    const evidence = { originalGraph: input.originalGraph, candidateGraph: graph };
+    const candidateSnapshot = { source: graph.rootSource, compiled: candidate };
+    expect(proveTemporarilyCompletedExtract({ target: projection.target, currentCompiled: projection.compiled,
+      canvasSnapshot: candidateSnapshot, graphEvidence: evidence })).not.toBeNull();
+    expect(proveTemporarilyCompletedExtract({ target: projection.target, currentCompiled: projection.compiled,
+      canvasSnapshot: candidateSnapshot, graphEvidence: {...evidence, candidateGraph: {...graph}} })).toBeNull();
+    const ordinary = projectVscodeMultiDocumentCanvasRuntime({graph, compiled:candidate, graphRevision:5});
+    if (!saved) expect(ordinary).toBeNull();
+    const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled: candidate, graphRevision: 5, privatePickRecovery: true });
+    if (!runtime) throw Error("Missing private recovery runtime");
+    const evaluation = evaluateElementsReference(candidate.document.elements, buildEvaluationOptions({
+      compiledDocument: candidate, evaluationLimitIndex: undefined }));
+    expect(evaluation.errors).toEqual([]);
+    const source = input.originalGraph.rootSource;
+    const request = { type: "referencePickStartRequest" as const, requestId: 2, documentUri: String(source.documentId),
+      documentVersion: 4, mode: "target-bound" as const, normalizedSourceOffset: offset,
+      targetProof: referencePickTargetProofFor(text, projection.target)! };
+    const semantic = { sourceDocumentUri: request.documentUri, rootDocumentId: request.documentUri, documentVersion:4,
+      graphRevision:5, sourceRevision:source.sourceRevision, sourceText:text, compiled:projection.compiled };
+    const terminal = { kind: "temporary-extract" as const, candidate, runtime, temporaryExtractGraphEvidence: evidence };
+    expect(projectReferencePickGraphSnapshot({ request, semantic, evaluation, terminal: { ...terminal,
+      temporaryExtractGraphEvidence: undefined } })).toBeNull();
+    const snapshot = projectReferencePickGraphSnapshot({ request, semantic, evaluation, terminal });
+    expect(snapshot?.terminalFrame?.recoveryKind).toBe("temporary-extract");
+    expect(snapshot?.result.candidateReferences).toContainEqual({ base: "Other" });
+    expect(snapshot?.result.candidateReferences.some(r => r.base.startsWith("E::"))).toBe(false);
+    const context = { rootDocumentId: request.documentUri, graphRevision:5, sourceRevision:source.sourceRevision, ready:false };
+    expect(referencePickGraphFreshness({ ...request, graphSnapshot:snapshot! }, text, context)).toBe("ready");
+    const altered = { ...snapshot!, terminalFrame: {...snapshot!.terminalFrame!, candidate: {
+      ...snapshot!.terminalFrame!.candidate, sourceText: text.slice(0, offset) + "Other" + text.slice(offset) }}};
+    expect(referencePickGraphFreshness({ ...request, graphSnapshot:altered }, text, context)).toBe("stale");
+    expect(referencePickGraphFreshness({ ...request, graphSnapshot:snapshot! }, text, {...context,graphRevision:6})).toBe("stale");
   });
 });

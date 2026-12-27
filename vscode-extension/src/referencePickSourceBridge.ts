@@ -1,6 +1,5 @@
 import type { TerminalGeometryHoleParserEvidence } from "../../src/vscode/referencePickTerminalGeometryHole";
 import * as vscode from "vscode";
-import { writeCanonicalReferenceToClipboard } from "./referenceClipboard";
 import { canonicalVscodeDocumentId } from "./multiDocumentHost";
 import { pureConstructionPickTargetRequiresReceipt, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import {
@@ -8,8 +7,6 @@ import {
   isValidNumericReferencePickCandidate,
   referencePickReferenceKey,
   referencePickTargetProofFor,
-  referencePickAuthoredText,
-  orderedReferencePickList,
   sameReferencePickTargetProof,
   type VscodeReferencePickTargetProof,
   type VscodeReferencePickSnapshotProvenance,
@@ -20,8 +17,7 @@ import {
   type VscodeReferencePickStartRequest,
   type VscodeReferencePickStartedResult
 } from "../../src/vscode/referencePickProtocol";
-import { referencePickHasExistingDuplicate } from "../../src/vscode/referencePickSeedIdentity";
-import { planVscodeReferencePickSourceEdit, planVscodeReferencePickExplicitEdit } from "../../src/vscode/referencePickSourceEdit";
+import { planVscodeReferencePickSourceEdit } from "../../src/vscode/referencePickSourceEdit";
 import type { CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
   currentCompiledSemanticSnapshotFor,
@@ -29,7 +25,6 @@ import {
 } from "./languageAnalysisSession";
 import {
   normalizedSourceFor,
-  normalizedOffsetFromRaw,
   rawOffsetFromNormalized,
   vscodeRangeForNormalized
 } from "./sourceOffsetAdapter";
@@ -76,12 +71,8 @@ type BridgeState = {
   allowedCandidateReferences: readonly CanonicalGeometrySourceReference[] | null;
   retainedImmutableReferences: readonly CanonicalGeometrySourceReference[];
   orderedOccurrences?: {min:number;max?:number};
-  authoredDuplicateList:boolean;
   allowedNumericCandidates: readonly VscodeReferencePickNumericCandidate[] | null;
-  sessionMode: "target-bound" | "browse";
   snapshot?: VscodeReferencePickSnapshotProvenance;
-  browseReferences: readonly CanonicalGeometrySourceReference[];
-  browseNumericCandidates: readonly VscodeReferencePickNumericCandidate[];
 };
 
 /** Escapes text before it is passed as literal data to the snippet engine. */
@@ -104,7 +95,6 @@ export const createVscodeReferencePickSourceBridge = ({
   preserveSourceFocus,
   expectedTargetProof,
   browse = false,
-  stagedAuthoredGeometry,
   semanticSnapshot,
   validateSemanticSnapshot,
   preserveUnchangedSource,
@@ -182,7 +172,7 @@ export const createVscodeReferencePickSourceBridge = ({
   };
 
   const start = (): VscodeReferencePickStartRequest | null => {
-    if (state && state.phase !== "finished") return null;
+    if (browse || state && state.phase !== "finished") return null;
     if (semanticSnapshot && (
       !validateSemanticSnapshot ||
       semanticSnapshot.sourceDocumentUri !== documentUri ||
@@ -198,14 +188,10 @@ export const createVscodeReferencePickSourceBridge = ({
     const semantic = semanticSnapshot && semanticSnapshot.documentVersion === document.version && semanticSnapshot.sourceText === source.normalizedSource
       ? semanticSnapshot : semanticSnapshot ? null : currentCompiledSemanticSnapshotFor(languageAnalysisSession, source);
     if (semanticSnapshot) source.sourceRevision = semanticSnapshot.sourceRevision;
-    const target = !browse && semantic?.compiled ? queryDslReferencePickTarget({ source, position: normalizedSourceOffset, semantic }) : null;
+    const target = semantic?.compiled ? queryDslReferencePickTarget({ source, position: normalizedSourceOffset, semantic }) : null;
     if(target&&semantic?.compiled&&pureConstructionPickTargetRequiresReceipt(semantic.compiled,target)&&!validateGraphDraftEdit)return null;
     const targetProof = target ? referencePickTargetProofFor(source.normalizedSource, target) : null;
-    if (!browse && (!targetProof || (expectedTargetProof && !sameReferencePickTargetProof(targetProof, expectedTargetProof)))) return null;
-
-    const authoredList=targetProof&&orderedReferencePickList(targetProof,semantic?.compiled?.stagedRootScalarReferenceRoles);
-    const authoredDuplicateList=!!(authoredList&&target&&semantic?.compiled&&
-      referencePickHasExistingDuplicate(authoredList.entries.map(entry=>entry.reference),semantic.compiled,target));
+    if (!targetProof || (expectedTargetProof && !sameReferencePickTargetProof(targetProof, expectedTargetProof))) return null;
 
     const request: VscodeReferencePickStartRequest = {
       type: "referencePickStartRequest",
@@ -213,8 +199,7 @@ export const createVscodeReferencePickSourceBridge = ({
       documentUri,
       documentVersion: document.version,
       normalizedSourceOffset,
-      mode: browse ? "browse" : "target-bound",
-      initialSelection: { from: normalizedOffsetFromRaw(rawSource, document.offsetAt(editor.selection.start)), to: normalizedOffsetFromRaw(rawSource, document.offsetAt(editor.selection.end)), oldText: document.getText(editor.selection) },
+      mode: "target-bound",
       targetProof,
       ...(initialDraftReferences !== undefined ? { initialDraftReferences: [...initialDraftReferences] } : {}),
       ...(initialNumericPropertyDraft ? { initialNumericPropertyDraft } : {}),
@@ -224,13 +209,9 @@ export const createVscodeReferencePickSourceBridge = ({
     state = {
       request,
       phase: "waiting",
-      sessionMode: browse ? "browse" : "target-bound",
       allowedCandidateReferences: null,
       retainedImmutableReferences: [],
-      authoredDuplicateList,
-      allowedNumericCandidates: null,
-      browseReferences: [],
-      browseNumericCandidates: []
+      allowedNumericCandidates: null
     };
     registerFreshnessListeners();
     postMessage(request);
@@ -258,9 +239,10 @@ export const createVscodeReferencePickSourceBridge = ({
 
     if (result.status === "started") {
       if (
-        current.phase !== "waiting" ||
+        current.phase !== "waiting" || result.sessionMode === "browse" || result.browseReferences !== undefined ||
+        result.browseNumericCandidates !== undefined || result.snapshot?.origin === "independent-prefix" ||
         !result.candidateReferences.every(isCanonicalReferencePickReference) ||
-        (result.sessionMode !== "browse" && current.request.targetProof?.role === "numericPropertyBase" && (
+        (current.request.targetProof?.role === "numericPropertyBase" && (
           result.numericCandidates === undefined ||
           !result.numericCandidates.every(isValidNumericReferencePickCandidate) ||
           result.numericCandidates.some((candidate) => !result.candidateReferences.some((reference) =>
@@ -271,9 +253,6 @@ export const createVscodeReferencePickSourceBridge = ({
         cancel();
         return "rejected";
       }
-      if (result.browseReferences && !result.browseReferences.every(isCanonicalReferencePickReference) ||
-        result.browseNumericCandidates && !result.browseNumericCandidates.every(isValidNumericReferencePickCandidate)) { cancel(); return "rejected"; }
-      if (current.request.mode === "browse" && result.sessionMode !== "browse") { cancel(); return "rejected"; }
       const retained=result.retainedImmutableReferences??[];
       // Only the Host-built exact graph response may authorize an existing
       // non-drawable entry. A webview cannot invent a retained reference.
@@ -284,75 +263,22 @@ export const createVscodeReferencePickSourceBridge = ({
       }
       const ordered=verifiedOrderedOccurrencesForStart?.();
       if(JSON.stringify(result.orderedOccurrences)!==JSON.stringify(ordered)||ordered&&
-        (!validateGraphDraftEdit||current.request.targetProof?.multiplicity!=="multiple"||result.sessionMode==="browse")){
+        (!validateGraphDraftEdit||current.request.targetProof?.multiplicity!=="multiple")){
         cancel();return "rejected";
       }
       current.orderedOccurrences=ordered;
       current.retainedImmutableReferences=retained;
-      current.sessionMode = result.sessionMode ?? "target-bound";
       current.snapshot = result.snapshot;
-      current.browseReferences = result.browseReferences ?? result.candidateReferences;
-      current.browseNumericCandidates = result.browseNumericCandidates ?? result.numericCandidates ?? [];
       current.phase = "active";
       current.allowedCandidateReferences = [...result.candidateReferences];
       current.allowedNumericCandidates = result.numericCandidates ? [...result.numericCandidates] : null;
       return "started";
     }
 
-    if (result.status === "copy" || result.status === "explicit-edit") {
-      if (current.phase === "confirming" || current.phase === "applying") return "ignored";
-      try {
-      if (JSON.stringify(current.snapshot) !== JSON.stringify(result.snapshot)) return "rejected";
-      if (current.phase !== "active" || !isCanonicalReferencePickReference(result.reference)) return "rejected";
-      const selectedKey = referencePickReferenceKey(result.reference);
-      const selected = current.browseReferences.find(reference => referencePickReferenceKey(reference) === selectedKey);
-      const property = result.property;
-      if (!selected || (property !== undefined && (selected.pointKey !== undefined ||
-        !current.browseNumericCandidates.some(candidate => referencePickReferenceKey(candidate.reference) === selectedKey &&
-          candidate.properties.includes(property))))) return "rejected";
-      // The result identifies the published candidate; it cannot replace its authored-member spelling.
-      if (result.status === "copy") {
-        await writeCanonicalReferenceToClipboard(selected, property, stagedAuthoredGeometry);
-        return "active";
-      }
-      if(current.orderedOccurrences||current.authoredDuplicateList)return "rejected";
-      const canonicalText = referencePickAuthoredText(selected, property, stagedAuthoredGeometry);
-      if (!isOpenDocument(document) || document.version !== current.request.documentVersion) { cancel(); return "stale"; }
-      current.phase = "confirming";
-      const beforeFocusSource = document.getText();
-      const expectedVersion = document.version;
-      const shown = await vscode.window.showTextDocument(document, { viewColumn: editor.viewColumn, preserveFocus: false, preview: false });
-      if (state !== current || current.phase !== "confirming" || !sameDocumentUri(shown.document, documentUri) ||
-        document.version !== expectedVersion || document.getText() !== beforeFocusSource) return "stale";
-      const range = { from: normalizedOffsetFromRaw(beforeFocusSource, document.offsetAt(shown.selection.start)), to: normalizedOffsetFromRaw(beforeFocusSource, document.offsetAt(shown.selection.end)) };
-      const source = normalizedSourceFor(beforeFocusSource);
-      const proof = { documentUri, documentVersion: expectedVersion, range, oldText: source.slice(range.from, range.to), replacement: canonicalText };
-      const action = range.from === range.to ? "Insert" : "Replace selection";
-      const start = document.positionAt(rawOffsetFromNormalized(beforeFocusSource, range.from));
-      const end = document.positionAt(rawOffsetFromNormalized(beforeFocusSource, range.to));
-      const confirmed = await vscode.window.showInformationMessage(
-        `${action} canonical reference in ${document.fileName}\nURI: ${documentUri}\nVersion: ${expectedVersion}\nRange: ${start.line + 1}:${start.character + 1}–${end.line + 1}:${end.character + 1}\nExisting text: ${JSON.stringify(proof.oldText)}\nInsert text: ${JSON.stringify(canonicalText)}`,
-        { modal: true, detail: "To choose another range, cancel, select the caret or text in this Source file, then use Insert into Source again. Semantic diagnostics remain active." }, action
-      );
-      if (state !== current || current.phase !== "confirming") return "stale";
-      if (confirmed !== action) { current.phase = "active"; return "active"; }
-      if (validateSemanticSnapshot && !await validateSemanticSnapshot()) { cancel(); return "stale"; }
-      const plan = planVscodeReferencePickExplicitEdit(proof, { documentUri: shown.document.uri.toString(), documentVersion: document.version, source: normalizedSourceFor(document.getText()), canonicalText });
-      if (state !== current || current.phase !== "confirming" || !isOpenDocument(document) || !plan ||
-        shown.document !== document || vscode.window.activeTextEditor !== shown ||
-        document.offsetAt(shown.selection.start) !== document.offsetAt(start) || document.offsetAt(shown.selection.end) !== document.offsetAt(end)) { cancel(); return "stale"; }
-      current.phase = "applying";
-      const editRange = vscodeRangeForNormalized(document, document.getText(), plan.range);
-      // TextEditor.edit binds the native transaction to this editor/document;
-      // the builder runs synchronously and VS Code checks its document version.
-      const applied = await shown.edit(builder => builder.replace(editRange, plan.replacement), { undoStopBefore: true, undoStopAfter: true });
-      const rawStart = rawOffsetFromNormalized(beforeFocusSource, range.from), rawEnd = rawOffsetFromNormalized(beforeFocusSource, range.to);
-      const expected = beforeFocusSource.slice(0, rawStart) + canonicalText + beforeFocusSource.slice(rawEnd);
-      postMessage({ type: "referencePickCancelRequest", requestId: current.request.requestId, documentUri, documentVersion: current.request.documentVersion });
-      finish();
-      return applied && document.getText() === expected ? "applied" : "rejected";
-      } catch { cancel(); return "rejected"; }
-    }
+    // Legacy Pick messages never carry the authority for a clipboard action
+    // or a new arbitrary edit range. Cancel the outdated overlay so the Host
+    // cannot retire its listener while the old Webview still owns Pick focus.
+    if (result.status === "copy" || result.status === "explicit-edit") { cancel(); return "rejected"; }
 
     if (result.status === "canceled" || result.status === "stale" || result.status === "rejected") {
       finish();
@@ -366,7 +292,7 @@ export const createVscodeReferencePickSourceBridge = ({
       refusal=reason;cancel();return outcome;
     };
     if (
-      current.phase !== "active" || current.sessionMode !== "target-bound" ||
+      current.phase !== "active" ||
       !current.allowedCandidateReferences ||
       (current.request.targetProof?.role === "numericPropertyBase" && !current.allowedNumericCandidates)
     ) {

@@ -8660,7 +8660,7 @@ describe("VS Code production document lifecycle", () => {
         return response.payload as EvaluationPayload;
       };
       const startPick = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!;
-      const pick = async (expectedRevision: number, mode = "browse", from = messages().length, start = true) => {
+      const pick = async (expectedRevision: number, mode = "target-bound", from = messages().length, start = true) => {
         // Normal invocations wait for their exact fresh publication.
         // The held-Rust successor is a distinct multi-state receipt: its
         // command was started while the predecessor was still unpublished,
@@ -8680,11 +8680,7 @@ describe("VS Code production document lifecycle", () => {
           });
         expect(request.mode).toBe(mode);
         expect(request.graphSnapshot?.graphRevision).toBe(expectedRevision);
-        if (mode === "browse") {
-          expect(request.graphSnapshot?.result.browseReferences).toContainEqual({ base: "Root::Out", authoredMember: { receiver: "Root", name: "Out" } });
-        } else {
-          expect(request.graphSnapshot?.result.candidateReferences).toContainEqual({ base: "A" });
-        }
+        expect(request.graphSnapshot?.result.candidateReferences).toContainEqual({ base: "A" });
         for (const listener of listeners) {
           listener({ ...request.graphSnapshot?.result, status: "canceled" });
         }
@@ -8706,6 +8702,13 @@ describe("VS Code production document lifecycle", () => {
         acceptsGraph = true;
       }
       expect(initial.computedGeometry).toContainEqual(expect.objectContaining({ kind: "line", end: expect.objectContaining({ x: 10, y: 0 }) }));
+      const beforeTarget = messages().length;
+      const beforeError = mocks.showErrorMessage.mock.calls.length;
+      await startPick();
+      await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBe(beforeError + 1));
+      expect(messages().slice(beforeTarget).some(m => m.type === "referencePickStartRequest")).toBe(false);
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      select(source.indexOf("from: A") + "from: ".length);
       const started = await pick(first.publication.graph.revision);
       const repeated = await pick(first.publication.graph.revision);
       expect(repeated.requestId).not.toBe(started.requestId);
