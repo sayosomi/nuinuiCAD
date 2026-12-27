@@ -189,6 +189,9 @@ type DragBase = {
   sourceText: string;
 };
 
+type HiddenExplicitPointGrip = CanvasViewport & { showCanvasFills: boolean; viewportSize: ViewportSize };
+type PointGripRetention = "marker" | { hiddenExplicitPoint: HiddenExplicitPointGrip; scope?: string };
+
 type PointDragState = DragBase & {
   pointerId: number;
   elementId: ElementId;
@@ -202,7 +205,7 @@ type PointDragState = DragBase & {
   mixedPolar?: CanvasPointDragAction["mixedPolar"];
   relativePathGestureId?: number;
   relativePathTrace?: readonly CanvasPointerCoordinates[];
-  retainSelectionOnCommit?: boolean;
+  retainSelectionOnCommit?: PointGripRetention;
   overlapCandidates?: CanvasIdentityCandidate[];
   overlapSelectionBefore?: SelectionSnapshot;
   overlapSelectionMode?: CanvasSelectionMode;
@@ -667,7 +670,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const [releasedDrag, setReleasedDrag] = useState<{
     action: VisualDragAction; receipt: CanvasDragReleaseReceipt;
   } | null>(null);
-  const pendingPointGrip = useRef<{ elementId: ElementId; receipt: CanvasDragReleaseReceipt } | null>(null);
+  const pendingPointGrip = useRef<{ elementId: ElementId; receipt: CanvasDragReleaseReceipt; retention: PointGripRetention } | null>(null);
   const coordinatePointCreationGestureRef = useRef<CoordinatePointCreationGesture | null>(null);
   const pendingEditorFocusRef = useRef<{ pointerId: number } | null>(null);
   const [reactHandledPointerEvents] = useState(() => new WeakSet<Event>());
@@ -724,7 +727,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     /** A mixed popup keeps its original hit list for a subsequent short click. */
     mixedExplicitPoint?: true;
     /** Only an explicit OFF choice is consumed by a camera or Fills change. */
-    hiddenExplicitPoint?: CanvasViewport & { showCanvasFills: boolean };
+    hiddenExplicitPoint?: HiddenExplicitPointGrip;
     evaluation: EvaluationResult;
     sourceRevision: number;
     compiledDocumentRevision: number;
@@ -1121,12 +1124,33 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   ]);
   const releaseVisible = Boolean(releasedDrag && !canvasModalMode &&
     releasedDrag.action.baseEvaluation === evaluation && canRenderReleasedDrag?.(releasedDrag.receipt));
+  // When the markers are off, prove only the explicitly chosen point.
+  // Do not build or expose the marker/handle sets for the rest of the Canvas.
+  const canGripHiddenExplicitPoint = useCallback((elementId: ElementId) => {
+    const proof = hostAdapter.pointOverlapDragSourceProof;
+    if (!proof || canvasModalMode || selectStaleReference || previewElementIds.has(elementId) ||
+        !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return false;
+    const element = elements.find(item => item.id === elementId);
+    return element?.type === "freePoint" && evaluation.computedGeometry.get(elementId)?.kind === "point" &&
+      proof(element, ["x", "y"]);
+  }, [canvasModalMode, compiledDocumentRevision, elements, evaluation, evaluationState, hostAdapter.pointOverlapDragSourceProof,
+    previewElementIds, selectStaleReference]);
+
+  const hiddenGripPresentationIsCurrent = useCallback((grip: HiddenExplicitPointGrip) =>
+    !showCanvasDraggableTargets && grip.panX === canvasViewport.panX && grip.panY === canvasViewport.panY &&
+    grip.zoom === canvasViewport.zoom && grip.showCanvasFills === showCanvasFills &&
+    grip.viewportSize.width === viewportSize.width && grip.viewportSize.height === viewportSize.height,
+  [canvasViewport, showCanvasDraggableTargets, showCanvasFills, viewportSize]);
+
   // Give the exact selected point one more grip after the Host verified
   // its write. Do not restore a selection that the user has changed.
   useLayoutEffect(() => {
     const pending = pendingPointGrip.current;
     if (!pending) return;
-    if (!showCanvasDraggableTargets || canvasModalMode || selectStaleReference) {
+    const hidden = pending.retention === "marker" ? undefined : pending.retention;
+    if (canvasModalMode || selectStaleReference ||
+        (hidden ? hidden.scope !== hostAdapter.selectionSessionScope || !hiddenGripPresentationIsCurrent(hidden.hiddenExplicitPoint)
+          : !showCanvasDraggableTargets)) {
       pendingPointGrip.current = null;
       return;
     }
@@ -1139,7 +1163,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       pendingPointGrip.current = null;
       return;
     }
-    if (!draggablePointIds?.has(formalId) || !selectionEligibleElementIds.has(formalId)) {
+    if (!selectionEligibleElementIds.has(formalId) || canvasReadOnlyIds?.has(formalId) ||
+        (hidden ? !canGripHiddenExplicitPoint(formalId) : !draggablePointIds?.has(formalId))) {
       pendingPointGrip.current = null;
       return;
     }
@@ -1149,13 +1174,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       elementId: formalId,
       pointOnly: true,
       afterRelease: true,
+      ...(hidden ? { hiddenExplicitPoint: hidden.hiddenExplicitPoint } : {}),
       evaluation,
       sourceRevision: document.sourceRevision,
       compiledDocumentRevision: document.compiledDocumentRevision,
       scope: hostAdapter.selectionSessionScope
     };
-    setConfirmedDragIdentity({ elementId: formalId, pointOnly: true });
-  }, [canRenderReleasedDrag, canvasModalMode, draggablePointIds, evaluation, formalReleasedPoint, hostAdapter,
+    if (!hidden) setConfirmedDragIdentity({ elementId: formalId, pointOnly: true });
+  }, [canGripHiddenExplicitPoint, canRenderReleasedDrag, canvasModalMode, canvasReadOnlyIds, draggablePointIds,
+    evaluation, formalReleasedPoint, hiddenGripPresentationIsCurrent, hostAdapter,
     selectStaleReference, selectionEligibleElementIds, showCanvasDraggableTargets]);
 
   const visualDragAction = activeVisualDrag ?? (releaseVisible ? releasedDrag?.action ?? null : null);
@@ -2359,18 +2386,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setOverlapCandidateSession(next);
   }, [overlapAuthorityIsCurrent, overlapGeneratedProofsAreCurrent, previewOverlapSelection]);
 
-  // When the markers are off, prove only the explicitly chosen point.
-  // Do not build or expose the marker/handle sets for the rest of the Canvas.
-  const canGripHiddenExplicitPoint = useCallback((elementId: ElementId) => {
-    const proof = hostAdapter.pointOverlapDragSourceProof;
-    if (!proof || canvasModalMode || selectStaleReference || previewElementIds.has(elementId) ||
-        !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return false;
-    const element = elements.find(item => item.id === elementId);
-    return element?.type === "freePoint" && evaluation.computedGeometry.get(elementId)?.kind === "point" &&
-      proof(element, ["x", "y"]);
-  }, [canvasModalMode, compiledDocumentRevision, elements, evaluation, evaluationState, hostAdapter.pointOverlapDragSourceProof,
-    previewElementIds, selectStaleReference]);
-
   const hasEditableOverlapPoint = useCallback((candidates: readonly CanvasIdentityCandidate[], front: ElementId) =>
     candidates.some(candidate => candidate.kind === "point" && candidate.elementId !== front &&
       !canvasReadOnlyIds?.has(candidate.elementId) &&
@@ -2407,7 +2422,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         ...(pointOnly && showCanvasDraggableTargets && session.candidates.some(choice => choice.kind !== "point")
           ? { mixedExplicitPoint: true as const } : {}),
         ...(pointOnly && !showCanvasDraggableTargets ? { hiddenExplicitPoint: {
-          ...canvasViewport, showCanvasFills
+          ...canvasViewport, showCanvasFills, viewportSize: { ...viewportSize }
         } } : {}),
         evaluation,
         sourceRevision: document.sourceRevision,
@@ -2542,15 +2557,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       selectionEligibleElementIds.has(choice.elementId) &&
       (!choice.handleId || draggableHandleIds?.has(choice.handleId)) &&
       (!choice.pointOnly || (choice.hiddenExplicitPoint
-        ? !showCanvasDraggableTargets &&
-          choice.hiddenExplicitPoint.panX === canvasViewport.panX &&
-          choice.hiddenExplicitPoint.panY === canvasViewport.panY &&
-          choice.hiddenExplicitPoint.zoom === canvasViewport.zoom &&
-          choice.hiddenExplicitPoint.showCanvasFills === showCanvasFills &&
+        ? hiddenGripPresentationIsCurrent(choice.hiddenExplicitPoint) &&
           (waitForWritableProof || canGripHiddenExplicitPoint(choice.elementId))
         : draggablePointIds?.has(choice.elementId)));
-  }, [canGripHiddenExplicitPoint, canvasViewport, draggableHandleIds, draggablePointIds, evaluation, hostAdapter,
-    selectionEligibleElementIds, showCanvasDraggableTargets, showCanvasFills]);
+  }, [canGripHiddenExplicitPoint, draggableHandleIds, draggablePointIds, evaluation, hiddenGripPresentationIsCurrent, hostAdapter,
+    selectionEligibleElementIds]);
 
   useLayoutEffect(() => {
     const choice = confirmedDragOverlapRef.current;
@@ -2929,12 +2940,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
   }), [applyPendingPointerTransition, cancelReadonlyOverlapClick, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearConfirmedDragOverlap, clearHoveredElement, cancelOverlapSession, hostAdapter.canvasReferenceCopyPopupOpen, previewElementIds, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
 
-  const commitPointDrag = useCallback((action: CanvasPointDragAction, retainSelection: boolean) => {
-    const wasSelected = retainSelection && formalReleasedPoint &&
+  const commitPointDrag = useCallback((action: CanvasPointDragAction, retention?: PointGripRetention) => {
+    const wasSelected = retention && formalReleasedPoint &&
       hostAdapter.getCanvasSelectionSnapshot().selectedElementId === action.elementId;
     const receipt = canvasDragReleaseReceipt(hostAdapter.movePointElementByDelta(action));
-    if (receipt && wasSelected && (action.dx !== 0 || action.dy !== 0)) {
-      pendingPointGrip.current = { elementId: action.elementId, receipt };
+    if (receipt && retention && wasSelected && (action.dx !== 0 || action.dy !== 0)) {
+      pendingPointGrip.current = { elementId: action.elementId, receipt, retention };
     }
     return receipt;
   }, [formalReleasedPoint, hostAdapter]);
@@ -3294,8 +3305,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
       return;
     }
-    const retainSelectionOnCommit = showCanvasDraggableTargets && selectionMode === "replace" &&
-      !intent.modifiers.altKey && draggablePointIds?.has(elementId) === true;
+    const retainSelectionOnCommit: PointGripRetention | undefined = selectionMode === "replace" && !intent.modifiers.altKey
+      ? showCanvasDraggableTargets && draggablePointIds?.has(elementId) === true ? "marker"
+        : confirmedPoint && chosenDrag.hiddenExplicitPoint && chosenDrag.elementId === elementId &&
+          !intent.modifiers.ctrlKey && !intent.modifiers.metaKey && !intent.modifiers.shiftKey
+          ? { hiddenExplicitPoint: chosenDrag.hiddenExplicitPoint, scope: chosenDrag.scope }
+          : undefined
+      : undefined;
     const dragBase = currentDocumentDragBase();
     const dragElement = dragBase.baseElements.find(element => element.id === elementId);
     const mixedPolar = dragElement && hostAdapter.mixedPolarDragFor?.(dragElement);
@@ -3318,7 +3334,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         if(relativeMovement&&samples)commitPointDrag({elementId,dx:0,dy:0,
           relativePathMotion:{gestureId:relativePathGestureId,samples},
           dragCompiledDocument:dragBase.dragCompiledDocument,angleLocked:false,distanceLocked:false,commitMode:"commit",
-          baseElements:dragBase.baseElements,baseEvaluation:dragBase.baseEvaluation},false);
+          baseElements:dragBase.baseElements,baseEvaluation:dragBase.baseEvaluation});
       }else if (movement >= POINT_DRAG_THRESHOLD_PX) {
         const worldDelta = pointDragDeltaForScreenDisplacement({
           originWorldPoint,
@@ -3363,7 +3379,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       mixedPolar,
       relativePathGestureId,
       relativePathTrace,
-      ...(retainSelectionOnCommit ? { retainSelectionOnCommit: true } : {}),
+      ...(retainSelectionOnCommit ? { retainSelectionOnCommit } : {}),
       ...dragBase,
       ...(identityCandidates.length > 1 && isPointCandidate && overlapSelectionBefore ? {
         overlapCandidates: identityCandidates,
@@ -3671,7 +3687,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       const samples=canvasPointerWorldSamples(relativeTrace,drag.zoom);
       if(samples)commitPointDrag({elementId:drag.elementId,dx:0,dy:0,
         relativePathMotion:{gestureId:drag.relativePathGestureId,samples},dragCompiledDocument:drag.dragCompiledDocument,
-        angleLocked:false,distanceLocked:false,commitMode:"commit",baseElements:drag.baseElements,baseEvaluation:drag.baseEvaluation},false);
+        angleLocked:false,distanceLocked:false,commitMode:"commit",baseElements:drag.baseElements,baseEvaluation:drag.baseEvaluation});
       else hostAdapter.cancelLockedBezierStartLength?.(drag.relativePathGestureId);
       clearPointDragFeedback();setIsPointDragging(false);return;
     }
@@ -3701,7 +3717,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "release-mutation-attempted", eventType: "pointerup",
         pointerId: drag.pointerId, dragKind: "point", targetElementId: drag.elementId,
         clientX: event.clientX, clientY: event.clientY, movementPx: movement });
-      const receipt = commitPointDrag(action, drag.retainSelectionOnCommit === true);
+      const receipt = commitPointDrag(action, drag.retainSelectionOnCommit);
       if (renderDragProjection && receipt) setReleasedDrag({
         action: { ...action, baseEvaluation: drag.visualBaseEvaluation }, receipt
       });
