@@ -1,3 +1,4 @@
+import { createPrintCalibrationProfiles } from "./printCalibrationProfiles";
 import { withRegisteredHostProof } from "../../test/registeredHostProof";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type * as vscode from "vscode";
@@ -211,6 +212,7 @@ const register = (displayLanguage = "en", graph?: {
     isNormalizedRangeSafe: () => true,
     requestRustEvaluation: vi.fn(),
     exportValidity: { statusFor: () => "unavailable", revalidate: async () => false, forget: () => undefined },
+    printCalibrationProfiles: createPrintCalibrationProfiles({get:()=>undefined,update:async()=>undefined}),
     exportOutput: async () => undefined,
     activeNuiTextEditorForCommand: () => editor,
     outputPreviewRevealSourceTargetForEditor: () => graph?.target() ?? { ...resolvedTarget, normalizedSourceOffset: revealOffset },
