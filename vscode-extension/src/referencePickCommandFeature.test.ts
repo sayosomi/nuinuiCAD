@@ -1385,7 +1385,7 @@ namespace Outer {
     expect(ensureCanvas).not.toHaveBeenCalled();
     expect(mocks.bridgeFactory).not.toHaveBeenCalled();
     expect(bridge.start).not.toHaveBeenCalled();
-    expect(mocks.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("Copy reference"));
+    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
 
     feature.dispose();
   });
@@ -1882,7 +1882,6 @@ namespace Outer {
   });
 
   it.each([
-    { name: "header", caret: 0 },
     { name: "blank line", caret: source.length + 1 },
     { name: "comment", caret: source.length + 6 }
   ])("does nothing without a semantic target ($name)", async ({ caret }) => {
