@@ -592,6 +592,12 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   for(const invocation of byId.values()){
     const template=input.elements.find(element=>element.id===invocation.enter.templateForGroupId);
     if(template?.type!=="forGroup")return undefined;
+    const selected=invocation.enter.selectedRecordSource,leaves=template.recordIterationFrame?.selectedLeaves;
+    if(leaves){
+      const leaf=leaves.find(leaf=>leaf.literalValueId===selected?.literalValueId);
+      if(!leaf||!selected||!equalFinite(leaf.memberValueIds,selected.memberValueIds)||
+        selected.memberValueIds.length!==invocation.enter.members.length)return undefined;
+    }else if(selected)return undefined;
     const recordFields=new Map(template.iterationRecordProjection?.fields.map(field=>[field.bindingId,field.type]));
     const owner=owners.get(invocation.enter.templateForGroupId);
     const plan=owner&&plans.get(owner.ownerStatementId);

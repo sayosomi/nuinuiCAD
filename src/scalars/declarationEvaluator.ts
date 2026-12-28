@@ -75,6 +75,7 @@ export type LazyScalarProgramEvaluator = {
 export type ScalarProgramCollectionResolver = {
   environmentFor: (sourceOrder: number, localBindings?: ReadonlyMap<BindingId, ScalarEvaluation>, collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>) => Pick<ScalarEvaluationEnvironment, "lookupCollectionIndex" | "lookupCollectionLength" | "lookupCollectionLengthEvaluation" | "lookupOptionalMember" | "lookupGeometryCollectionEndpoint">;
   selectMatchCollectionValue: (collectionValueId: string, localBindings?: ReadonlyMap<BindingId, ScalarEvaluation>, collectionCarrySnapshots?: ReadonlyMap<string, ScalarProgramCollectionSnapshot>) => CollectionMatchSelection | undefined;
+  selectRecordIterationSource: (collectionValueId:string,sourceOrder:number,localBindings?:CollectionLocalBindings,collectionCarrySnapshots?:ReadonlyMap<string,ScalarProgramCollectionSnapshot>) => ScalarProgramCollectionSnapshot | undefined;
   recordFieldFor: (
     collectionValueId: string,
     index: number,
@@ -680,7 +681,44 @@ export const createScalarProgramCollectionResolver = (
     return selectMatchArm(collection, localBindings, collectionCarrySnapshots);
   };
 
-  return { environmentFor, recordFieldFor, selectMatchCollectionValue };
+  // Resolve the actual control leaf once at the Record-loop admission
+  // boundary. The same canonical context, typed controller and match binder
+  // machinery as collection reads is used; coalesce consumes the left
+  // selection (including explicit absence) instead of re-evaluating it.
+  const selectRecordIterationSource=(collectionValueId:string,sourceOrder:number,initialBindings:CollectionLocalBindings=new Map(),initialSnapshots?:ReadonlyMap<string,ScalarProgramCollectionSnapshot>):ScalarProgramCollectionSnapshot|undefined=>{
+    type Selection={kind:"literal"|"none";snapshot:ScalarProgramCollectionSnapshot};
+    const active=new Set<string>();
+    const visit=(id:string,localBindings:CollectionLocalBindings=new Map(),snapshots?:ReadonlyMap<string,ScalarProgramCollectionSnapshot>):Selection|undefined=>{
+      const context=collectionContext(id,sourceOrder,localBindings,snapshots);
+      if(context.error)return undefined;
+      const key=traversalKey(context.valueId,context.collectionCarrySnapshots);
+      if(active.has(key))return undefined;active.add(key);
+      try{
+        const node=valuesById.get(context.valueId);
+        if(!node)return undefined;
+        const bindings=context.localBindings, inherited=context.collectionCarrySnapshots;
+        const next=(valueId:string,locals=bindings)=>visit(valueId,locals,inherited);
+        if(node.kind==="literal"||node.kind==="none")return {kind:node.kind,snapshot:{valueId:node.valueId,localBindings:bindings,collectionCarrySnapshots:inherited}};
+        if(node.kind==="alias")return next(node.targetValueId);
+        if(node.kind==="if"){
+          const condition=evaluateTypedExpression(node.condition,environmentFor(node.sourceOrder,bindings,inherited));
+          return condition.status==="ok"&&condition.value.kind==="boolean"?next(condition.value.value?node.thenValueId:node.elseValueId):undefined;
+        }
+        if(node.kind==="match"){
+          const selected=selectMatchArm(node,bindings,inherited);
+          return selected.kind==="selected"?next(selected.valueId,selected.localBindings):undefined;
+        }
+        if(node.kind==="coalesce"){
+          const left=next(node.leftValueId);
+          return left?.kind==="none"?next(node.rightValueId):left;
+        }
+        return undefined;
+      }finally{active.delete(key);}
+    };
+    const selected=visit(collectionValueId,initialBindings,initialSnapshots);
+    return selected?.kind==="literal"?selected.snapshot:undefined;
+  };
+  return { environmentFor, recordFieldFor, selectMatchCollectionValue,selectRecordIterationSource };
 };
 
 /**

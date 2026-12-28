@@ -7,10 +7,19 @@ import {recordValueCollectionIdentityFor,recordScalarBindingIdForPath} from "./r
 /** The compiler's source-owned loop receipt. Both evaluators derive the same
  * ordered Record projection and reject divergence instead of borrowing a
  * second list of member values. */
+export type RecordIterationLeafReceipt = {
+  literalValueId:string;
+  declarationValueId:string;
+  literalOrdinal:number;
+  memberValueIds:readonly string[];
+  memberOrigins:readonly ("named"|"inline"|"none")[];
+  explicitNoneOrdinals:readonly number[];
+  absentMemberOrdinals:readonly number[];
+};
 export type RecordIterationFrameReceipt = {
   binderValueId:string;
   sourceValueId:string;
-  literalValueId:string;
+  literalValueId?:string;
   typeIdentity:string;
   sourceOrder:number;
   memberValueIds:readonly string[];
@@ -18,6 +27,9 @@ export type RecordIterationFrameReceipt = {
   explicitNoneOrdinals:readonly number[];
   absentMemberOrdinals:readonly number[];
   consumerValueIds:readonly string[];
+  /** The static fields keep their legacy shape; selected sources carry
+   * candidate rosters, never an invented preselected literal or count. */
+  selectedLeaves?:readonly RecordIterationLeafReceipt[];
 };
 
 /** Authored source contract is kept with the compiler's owner graph, not
@@ -32,11 +44,15 @@ export type RecordIterationSourceAuthority={
   memberOrigins:readonly ("named"|"inline"|"none")[];
   /** A detached singleton graph proof; no aliases into the editable receipt or executable graph. */
   memberSources:readonly ScalarProgramCollection[];
+  selectedLeaves?:readonly RecordIterationLeafReceipt[];
 };
 export const recordIterationSourceAuthorityFor=(ownerElementId:string,source:string,frame:RecordIterationFrameReceipt,memberSources:readonly ScalarProgramCollection[]):RecordIterationSourceAuthority=>({
   ownerElementId,source,sourceValueId:frame.sourceValueId,sourceOrder:frame.sourceOrder,typeIdentity:frame.typeIdentity,
-  memberValueIds:[...frame.memberValueIds],memberOrigins:[...frame.memberOrigins],memberSources
+  memberValueIds:[...frame.memberValueIds],memberOrigins:[...frame.memberOrigins],memberSources,
+  ...(frame.selectedLeaves?{selectedLeaves:frame.selectedLeaves.map(leaf=>({...leaf,memberValueIds:[...leaf.memberValueIds],memberOrigins:[...leaf.memberOrigins],explicitNoneOrdinals:[...leaf.explicitNoneOrdinals],absentMemberOrdinals:[...leaf.absentMemberOrdinals]}))}:{})
 });
+export const recordIterationSourceProofIds=(frame:RecordIterationFrameReceipt):readonly string[]=>
+  frame.selectedLeaves?[frame.sourceValueId,...frame.selectedLeaves.flatMap(leaf=>leaf.memberValueIds)]:frame.memberValueIds;
 
 const collectionEdges=(value:ScalarProgramCollection):readonly string[]=>{
   switch(value.kind){
@@ -61,7 +77,14 @@ export const createRecordIterationSourceIndex=(values:readonly ScalarProgramColl
     while(row?.kind==="alias"&&!seen.has(row.valueId)){seen.add(row.valueId);row=nodes.get(row.targetValueId);}
     // The native decoder's nonempty whole-record frame admission. A name
     // or the absence of both receipt and authority cannot bypass it.
-    return row?.kind==="literal"&&row.members.length>0&&row.members.every(member=>member.kind==="recordReference"&&member.typeIdentity===nominal);
+    if(row?.kind==="literal")return row.members.length>0&&row.members.every(member=>member.kind==="recordReference"&&member.typeIdentity===nominal);
+    const pending=row?[row.valueId]:[],visited=new Set<string>();let found=false;
+    while(pending.length){const id=pending.pop()!;if(visited.has(id))continue;visited.add(id);const node=nodes.get(id);if(!node)return false;
+      if(node.kind==="literal"){if(!node.members.every(member=>member.kind==="recordReference"&&member.typeIdentity===nominal&&member.origin))return false;found=true;}
+      else if(node.kind==="alias"||node.kind==="if"||node.kind==="match"||node.kind==="coalesce")pending.push(...collectionEdges(node));
+      else if(node.kind!=="none")return false;
+    }
+    return found;
   };
   return {nodes,duplicate,requiresFrame};
 };
@@ -129,18 +152,8 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
     else if(node?.kind==="recordMap")result=node.resultTypeIdentity===nominal&&visit(node.sourceValueId,node.sourceTypeIdentity);
     nominalMemo.set(key,result);return result;
   };
-  let reverse:Map<string,string[]>|undefined;
-  return (
-    sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false,optional=false
-  ):RecordIterationFrameReceipt|null=>{
-    if(duplicate)return null;
-    let source=nodes.get(sourceValueId);
-    const seen=new Set<string>();
-    while(source?.kind==="alias"&&!seen.has(source.valueId)){
-      seen.add(source.valueId);source=nodes.get(source.targetValueId);
-    }
-    if(source?.kind!=="literal")return null;
-    const sourceIdentity=literalSourceIdentity(source.valueId);
+  const proveLeaf=(source:Extract<ScalarProgramCollection,{kind:"literal"}>,declarationValueId:string,literalOrdinal:number,typeIdentity:string,optional:boolean):RecordIterationLeafReceipt|null=>{
+    const sourceIdentity=literalSourceIdentity(declarationValueId);
     if(!sourceIdentity)return null;
     const ids:string[]=[],memberOrigins:("named"|"inline"|"none")[]=[],explicitNoneOrdinals:number[]=[],absentMemberOrdinals:number[]=[];
     for(const [ordinal,member] of source.members.entries()){
@@ -150,7 +163,7 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
       if(!target||!member.origin||!identity||!validSingleton(member.targetValueId,typeIdentity,optional))return null;
       const synthetic=identity.statementId.startsWith("record-array-member:");
       if(member.origin==="named"?synthetic:
-        identity.statementId!==inlineRecordCollectionMemberId(sourceIdentity.statementId,0,ordinal)||
+        identity.statementId!==inlineRecordCollectionMemberId(sourceIdentity.statementId,literalOrdinal,ordinal)||
         JSON.stringify(identity.path)!==JSON.stringify(sourceIdentity.path))return null;
       if(member.origin==="inline"){
         const valid=target.kind==="literal"&&target.members.length===1&&target.members[0]?.kind==="record"&&target.members[0].typeIdentity===typeIdentity&&target.members[0].fields.every(field=>{
@@ -165,6 +178,53 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
       if(member.origin==="none")explicitNoneOrdinals.push(ordinal);
       if(target.kind==="none")absentMemberOrdinals.push(ordinal);
     }
+    return {literalValueId:source.valueId,declarationValueId,literalOrdinal,memberValueIds:ids,memberOrigins,explicitNoneOrdinals,absentMemberOrdinals};
+  };
+  let reverse:Map<string,string[]>|undefined;
+  return (
+    sourceValueId:string,sourceOrder:number,iterationBindingId:string,typeIdentity:string,hasFieldProjection=false,optional=false
+  ):RecordIterationFrameReceipt|null=>{
+    if(duplicate)return null;
+    let source=nodes.get(sourceValueId);
+    const seen=new Set<string>();
+    while(source?.kind==="alias"&&!seen.has(source.valueId)){
+      seen.add(source.valueId);source=nodes.get(source.targetValueId);
+    }
+    let selectedLeaves:RecordIterationLeafReceipt[]|undefined;
+    let leaf:RecordIterationLeafReceipt|null=null;
+    if(source?.kind==="literal")leaf=proveLeaf(source,source.valueId,0,typeIdentity,optional);
+    else if(source&&(source.kind==="if"||source.kind==="match"||source.kind==="coalesce")&&!optional){
+      selectedLeaves=[];
+      const complete=new Set<string>(),active=new Set<string>();
+      const declaration=(id:string):boolean=>{
+        if(active.has(id))return false;
+        if(complete.has(id))return true;
+        const node=nodes.get(id);if(!node)return false;
+        active.add(id);
+        const valid=node.kind==="alias"?declaration(node.targetValueId):visit(id,id,{ordinal:0});
+        active.delete(id);if(valid)complete.add(id);return valid;
+      };
+      const visitedLeaves=new Set<string>(),activeValues=new Set<string>(),visitedValues=new Set<string>();
+      const visit=(id:string,declarationValueId:string,cursor:{ordinal:number}):boolean=>{
+        const node=nodes.get(id);if(!node||activeValues.has(id)||visitedValues.has(id))return false;
+        activeValues.add(id);visitedValues.add(id);
+        try{switch(node.kind){
+          case "alias":return declaration(node.targetValueId);
+          case "none":return true;
+          case "literal":{
+            const proof=proveLeaf(node,declarationValueId,cursor.ordinal++,typeIdentity,false);
+            if(!proof||visitedLeaves.has(id))return false;
+            visitedLeaves.add(id);selectedLeaves!.push(proof);return true;
+          }
+          case "if":return visit(node.thenValueId,declarationValueId,cursor)&&visit(node.elseValueId,declarationValueId,cursor);
+          case "match":return !!node.arms.length&&node.arms.every(arm=>visit(arm.valueId,declarationValueId,cursor));
+          case "coalesce":return visit(node.leftValueId,declarationValueId,cursor)&&visit(node.rightValueId,declarationValueId,cursor);
+          default:return false;
+        }}finally{activeValues.delete(id);}
+      };
+      if(!declaration(source.valueId)||!selectedLeaves.length)return null;
+    }else return null;
+    if(!leaf&&!selectedLeaves)return null;
     const binderValueId=recordIterationBinderValueIdFor(iterationBindingId);
     if(nodes.has(binderValueId))return null;
     if(!reverse){
@@ -179,8 +239,10 @@ export const createRecordIterationFrameResolver=(values:readonly ScalarProgramCo
         if(!consumers.has(consumer)){consumers.add(consumer);pending.push(consumer);}
       }
     }
-    if(!source.members.length&&!consumers.size&&!hasFieldProjection)return null;
-    return {binderValueId,sourceValueId,literalValueId:source.valueId,typeIdentity,sourceOrder,
-      memberValueIds:ids,memberOrigins,explicitNoneOrdinals,absentMemberOrdinals,consumerValueIds:[...consumers].sort()};
+    if(leaf&&!leaf.memberValueIds.length&&!consumers.size&&!hasFieldProjection)return null;
+    if(selectedLeaves)return {binderValueId,sourceValueId,typeIdentity,sourceOrder,
+      memberValueIds:[],memberOrigins:[],explicitNoneOrdinals:[],absentMemberOrdinals:[],consumerValueIds:[...consumers].sort(),selectedLeaves};
+    return {binderValueId,sourceValueId,literalValueId:leaf!.literalValueId,typeIdentity,sourceOrder,
+      memberValueIds:leaf!.memberValueIds,memberOrigins:leaf!.memberOrigins,explicitNoneOrdinals:leaf!.explicitNoneOrdinals,absentMemberOrdinals:leaf!.absentMemberOrdinals,consumerValueIds:[...consumers].sort()};
   };
 };

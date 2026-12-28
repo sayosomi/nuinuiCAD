@@ -48,11 +48,12 @@ export const recordIterationLiteralMembers = (
   literal: Extract<NonNullable<import("../dsl/geometryArraySemanticAnalysis").GenericArrayValueSemantic["value"]>, { kind: "literal" }>,
   analysis: RecordSemanticAnalysis | null | undefined,
   typeIdentity: RecordTypeIdentity,
-  optional: boolean
+  optional: boolean,
+  literalOrdinal = 0
 ): readonly RecordIterationLiteralMember[] | null => {
   const members: RecordIterationLiteralMember[] = [];
   for (const [ordinal, member] of literal.members.entries()) {
-    const slot = inlineRecordCollectionMemberId(sourceStatementId, 0, ordinal);
+    const slot = inlineRecordCollectionMemberId(sourceStatementId, literalOrdinal, ordinal);
     if (optional && member.target.kind === "scalarValue" &&
         parseScalarExpression(member.sourceText, { start: 0, end: member.sourceText.length }).ast?.kind === "noneLiteral") {
       members.push({ kind: "none", ordinal, statementId: slot });
@@ -62,7 +63,7 @@ export const recordIterationLiteralMembers = (
     const value = analysis?.valuesByStatementId.get(member.target.statementId);
     if (!value || value.typeIdentity !== typeIdentity) return null;
     const inline = value.inlineCollectionMember?.collectionStatementId === sourceStatementId;
-    if (inline && value.statementId !== slot) return null;
+    if (inline && (value.statementId !== slot || value.inlineCollectionMember?.literalOrdinal !== literalOrdinal)) return null;
     members.push({ kind: "record", ordinal, value, inline });
   }
   return members;

@@ -76,8 +76,10 @@ export type ScalarBindingResolver = {
     collectionValueId: string,
     index: number,
     field: { recordStatementId: string; fieldIndex: number; type: import("@nuinuicad/nui-language").ScalarExpressionType },
-    sourceOrder: number
+    sourceOrder: number,
+    snapshot?:import("../scalars/declarationEvaluator").ScalarProgramCollectionSnapshot
   ) => ScalarEvaluation;
+  selectRecordIterationSource?:import("../scalars/declarationEvaluator").ScalarProgramCollectionResolver["selectRecordIterationSource"];
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number,localBindings?:ReadonlyMap<BindingId,ScalarEvaluation>) => number | undefined;
   resolveCollectionLengthEvaluation?: (
     collectionValueId: string,
@@ -109,6 +111,7 @@ export type LinearScalarBindingResolver = {
   resolveGeometryCollectionEndpoint?: ScalarBindingResolver["resolveGeometryCollectionEndpoint"];
   resolveCollectionIndex?: ScalarBindingResolver["resolveCollectionIndex"];
   resolveCollectionRecordField?: ScalarBindingResolver["resolveCollectionRecordField"];
+  selectRecordIterationSource?:ScalarBindingResolver["selectRecordIterationSource"];
   resolveCollectionLength?: ScalarBindingResolver["resolveCollectionLength"];
   resolveCollectionLengthEvaluation?: ScalarBindingResolver["resolveCollectionLengthEvaluation"];
   resolveOptionalMember?: ScalarBindingResolver["resolveOptionalMember"];
@@ -1045,8 +1048,9 @@ export const createDocumentScalarBindingResolver = (
     ...(collectionResolver ? {
       resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder,localBindings) =>
         collectionResolver.environmentFor(sourceOrder,localBindings).lookupCollectionIndex!(collectionValueId, index, elementType, collectionLength, targetSourceOrder),
-      resolveCollectionRecordField: (collectionValueId, index, field, sourceOrder) =>
-        collectionResolver.recordFieldFor(collectionValueId, index, field, sourceOrder),
+      resolveCollectionRecordField: (collectionValueId, index, field, sourceOrder,snapshot) =>
+        collectionResolver.recordFieldFor(collectionValueId, index, field, sourceOrder,new Set(),snapshot?.localBindings,snapshot?.collectionCarrySnapshots),
+      selectRecordIterationSource:collectionResolver.selectRecordIterationSource,
       resolveCollectionLength: (collectionValueId, sourceOrder,localBindings) => collectionResolver.environmentFor(sourceOrder,localBindings).lookupCollectionLength!(collectionValueId),
       resolveCollectionLengthEvaluation: (collectionValueId, sourceOrder,localBindings) =>
         collectionResolver.environmentFor(sourceOrder,localBindings).lookupCollectionLengthEvaluation!(collectionValueId),
@@ -1166,8 +1170,9 @@ export const createDocumentLinearScalarBindingResolver = (
     ...(collectionResolver ? {
       resolveCollectionIndex: (collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder,localBindings) =>
         evaluator.resolveCollectionIndex(collectionValueId, index, elementType, collectionLength, targetSourceOrder, sourceOrder,localBindings),
-      resolveCollectionRecordField: (collectionValueId, index, field, sourceOrder) =>
-        collectionResolver.recordFieldFor(collectionValueId, index, field, sourceOrder),
+      resolveCollectionRecordField: (collectionValueId, index, field, sourceOrder,snapshot) =>
+        collectionResolver.recordFieldFor(collectionValueId, index, field, sourceOrder,new Set(),snapshot?.localBindings,snapshot?.collectionCarrySnapshots),
+      selectRecordIterationSource:collectionResolver.selectRecordIterationSource,
       resolveCollectionLength: (collectionValueId, sourceOrder,localBindings) => evaluator.resolveCollectionLength(collectionValueId, sourceOrder,localBindings),
       resolveCollectionLengthEvaluation: (collectionValueId, sourceOrder,localBindings) =>
         evaluator.resolveCollectionLengthEvaluation(collectionValueId, sourceOrder,localBindings),
