@@ -701,14 +701,11 @@ pub(crate) fn decode_conditional_dependency_graph(
         return Err("ordered generated occurrence read budget exceeded".into());
     }
     for read in raw.ordered_generated_occurrence_reads {
-        if !["binding:", "version:", "element:", "geometry-value:"]
-            .iter()
-            .any(|prefix| {
-                read.source_endpoint_id
-                    .strip_prefix(prefix)
-                    .is_some_and(|id| !id.is_empty())
-            })
-            || read.template_element_id.is_empty()
+        if !["binding:", "version:", "element:"].iter().any(|prefix| {
+            read.source_endpoint_id
+                .strip_prefix(prefix)
+                .is_some_and(|id| !id.is_empty())
+        }) || read.template_element_id.is_empty()
             || read.stage_path.is_empty()
             || read.stage_path.iter().any(String::is_empty)
             || !read.target_source_order.is_finite()
@@ -1356,10 +1353,15 @@ struct OrderedReadGuardAuthority<'a> {
     controller_start: Option<u64>,
 }
 
-fn indexed_property_wire_matches(node: &Value, read: &OrderedGeneratedOccurrenceRead) -> bool {
+type OrderedPropertyKey = (String, String, Vec<String>, u64);
+
+fn indexed_property_wire_key(node: &Value) -> Option<OrderedPropertyKey> {
     let occurrence = node.get("kind").and_then(Value::as_str) == Some("forGroupOccurrence");
     if !occurrence && node.get("kind").and_then(Value::as_str) != Some("geometryProperty") {
-        return false;
+        return None;
+    }
+    if node.get("forGroupInputBindingId").is_some() {
+        return None;
     }
     let template = if occurrence {
         "templateElementId"
@@ -1371,67 +1373,54 @@ fn indexed_property_wire_matches(node: &Value, read: &OrderedGeneratedOccurrence
     } else {
         "forGroupOccurrenceIndex"
     };
-    node.get(template).and_then(Value::as_str) == Some(&read.template_element_id)
-        && node.get(index) == Some(&read.index_wire)
-        && node.get("targetSourceOrder").and_then(Value::as_f64) == Some(read.target_source_order)
-        && node.get("forGroupInputBindingId").is_none()
-        && node
-            .get("stagePath")
-            .map_or(read.stage_path == ["final"], |stage| {
-                stage.as_array().is_some_and(|steps| {
-                    steps
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .eq(read.stage_path.iter().map(String::as_str))
-                })
-            })
+    let stage = match node.get("stagePath") {
+        None => vec!["final".into()],
+        Some(value) => value
+            .as_array()?
+            .iter()
+            .map(|step| step.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?,
+    };
+    let index = node.get(index)?;
+    if index.is_null() {
+        return None;
+    }
+    Some((
+        node.get(template)?.as_str()?.to_owned(),
+        index.to_string(),
+        stage,
+        node.get("targetSourceOrder")?.as_f64()?.to_bits(),
+    ))
+}
+fn ordered_property_key(read: &OrderedGeneratedOccurrenceRead) -> OrderedPropertyKey {
+    (
+        read.template_element_id.clone(),
+        read.index_wire.to_string(),
+        read.stage_path.clone(),
+        read.target_source_order.to_bits(),
+    )
 }
 
 /// Validate the compiler's direct, typed lazy guard path without evaluating
-/// any branch. Collection-projected references are checked by the selected
-/// collection graph join separately.
+/// any branch. An indirect collection projection without direct typed guard
+/// authority is deliberately not a retained indexed read.
 fn direct_guard_authority<'a>(
     roots: &[&'a Value],
-    source: &str,
-    read: &OrderedGeneratedOccurrenceRead,
     budget: &mut usize,
-) -> Result<Option<bool>, String> {
+) -> Result<HashMap<OrderedPropertyKey, Vec<Vec<OrderedReadGuardAuthority<'a>>>>, String> {
     let mut pending = roots
         .iter()
         .map(|value| (*value, Vec::<OrderedReadGuardAuthority>::new()))
         .collect::<Vec<_>>();
-    let mut matched = false;
+    let mut authorities: HashMap<OrderedPropertyKey, Vec<Vec<OrderedReadGuardAuthority>>> =
+        HashMap::new();
     while let Some((node, path)) = pending.pop() {
         if *budget == 0 {
             return Err("ordered generated occurrence evidence budget exceeded".into());
         }
         *budget -= 1;
-        if indexed_property_wire_matches(node, read) {
-            matched = true;
-            let guards = read
-                .activation
-                .as_ref()
-                .map(|a| a.guards.as_slice())
-                .unwrap_or_default();
-            if guards.len() == path.len()
-                && guards.iter().zip(&path).all(|(guard, expected)| {
-                    guard.branch == expected.branch
-                        && guard.static_selection.as_deref() == expected.selection
-                        && guard.controller_binder_id.as_deref() == expected.binder
-                        && guard.controller_id.starts_with(source)
-                        && expected.controller_start.is_some_and(|start| {
-                            guard.controller_id.ends_with(&format!("\0scalar:{start}"))
-                        })
-                        && match (guard.controller_expression.as_ref(), expected.expression) {
-                            (Some(actual), Some(raw)) => validate_typed_expression_payload(raw)
-                                .is_ok_and(|decoded| &decoded == actual),
-                            (None, None) => true,
-                            _ => false,
-                        }
-                })
-            {
-                return Ok(Some(true));
-            }
+        if let Some(key) = indexed_property_wire_key(node) {
+            authorities.entry(key).or_default().push(path.clone());
         }
         let Some(object) = node.as_object() else {
             if let Some(array) = node.as_array() {
@@ -1560,7 +1549,35 @@ fn direct_guard_authority<'a>(
             }
         }
     }
-    Ok(matched.then_some(false))
+    Ok(authorities)
+}
+
+fn direct_guard_matches(
+    source: &str,
+    read: &OrderedGeneratedOccurrenceRead,
+    path: &[OrderedReadGuardAuthority],
+) -> bool {
+    let guards = read
+        .activation
+        .as_ref()
+        .map(|a| a.guards.as_slice())
+        .unwrap_or_default();
+    guards.len() == path.len()
+        && guards.iter().zip(path).all(|(guard, expected)| {
+            guard.branch == expected.branch
+                && guard.static_selection.as_deref() == expected.selection
+                && guard.controller_binder_id.as_deref() == expected.binder
+                && guard.controller_id.starts_with(source)
+                && expected.controller_start.is_some_and(|start| {
+                    guard.controller_id.ends_with(&format!("\0scalar:{start}"))
+                })
+                && match (guard.controller_expression.as_ref(), expected.expression) {
+                    (Some(actual), Some(raw)) => validate_typed_expression_payload(raw)
+                        .is_ok_and(|decoded| &decoded == actual),
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
 }
 
 impl OrderedGeneratedOccurrenceRead {
@@ -3206,148 +3223,58 @@ impl ConditionalDependencyGraph {
                 }
             }
         }
-        for row in rows(input.geometry_value_program.as_ref()) {
-            let Some(occurrence) = row.get("occurrence") else {
-                continue;
-            };
-            let Some(source) = occurrence.get("sourceStatementId").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(path) = occurrence.get("instancePath").and_then(Value::as_array) else {
-                continue;
-            };
-            let mut parts = vec![
-                if occurrence.get("mappedMemberIndex").is_some() {
-                    if occurrence.get("runtimeGeneration").is_some() {
-                        "geometry-value-map-generation"
-                    } else {
-                        "geometry-value-map-member"
-                    }
-                } else {
-                    "geometry-value"
-                }
-                .to_owned(),
-                source.to_owned(),
-            ];
-            parts.extend(path.iter().filter_map(Value::as_str).map(str::to_owned));
-            for field in ["runtimeGeneration", "mappedMemberIndex"] {
-                if let Some(value) = occurrence.get(field).and_then(Value::as_u64) {
-                    parts.push(value.to_string());
-                }
-            }
-            expressions
-                .entry(format!("geometry-value:{}", encode_identity_tuple(&parts)))
-                .or_default()
-                .push(row);
-        }
-        let mut collections = HashMap::new();
-        for value in [
-            input.binding_versions.as_ref(),
-            input.scalar_program.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            for row in rows(value.get("collectionValues")) {
-                if let Some(id) = row.get("valueId").and_then(Value::as_str) {
-                    collections.insert(id, row);
-                }
-            }
-        }
         let elements = input
             .elements
             .iter()
             .filter_map(|element| super::types::element_id(element).map(|id| (id, element)))
             .collect::<HashMap<_, _>>();
         let mut budget = 1_000_000usize;
+        let mut proved_templates = HashSet::new();
         for (source, reads) in &self.ordered_generated_occurrence_reads {
-            let mut pending = expressions.get(source).cloned().ok_or_else(failure)?;
-            let mut seen = HashSet::new();
-            let mut properties = Vec::new();
-            while let Some(node) = pending.pop() {
-                if budget == 0 {
-                    return Err("ordered generated occurrence evidence budget exceeded".into());
-                }
-                budget -= 1;
-                if let Some(object) = node.as_object() {
-                    if matches!(
-                        node.get("kind").and_then(Value::as_str),
-                        Some("geometryProperty" | "forGroupOccurrence")
-                    ) {
-                        properties.push(node);
-                    }
-                    for (field, value) in object {
-                        if matches!(
-                            field.as_str(),
-                            "collectionValueId"
-                                | "sourceValueId"
-                                | "targetValueId"
-                                | "thenValueId"
-                                | "elseValueId"
-                                | "leftValueId"
-                                | "rightValueId"
-                                | "valueId"
-                        ) {
-                            if let Some(id) = value.as_str().filter(|id| seen.insert(*id)) {
-                                if let Some(collection) = collections.get(id) {
-                                    pending.push(collection);
-                                }
-                            }
-                        }
-                        if value.is_object() || value.is_array() {
-                            pending.push(value);
-                        }
-                    }
-                } else if let Some(array) = node.as_array() {
-                    pending.extend(array);
-                }
-            }
+            let direct_authority = direct_guard_authority(
+                expressions
+                    .get(source)
+                    .map(Vec::as_slice)
+                    .ok_or_else(failure)?,
+                &mut budget,
+            )?;
             for read in reads {
-                let source_order = source_orders.get(source);
-                if (source_order.is_none() && !source.starts_with("geometry-value:"))
-                    || source_order.is_some_and(|order| !order.is_finite())
-                    || !properties
-                        .iter()
-                        .any(|node| indexed_property_wire_matches(node, read))
+                let source_order = source_orders.get(source).ok_or_else(failure)?;
+                let key = ordered_property_key(read);
+                if !source_order.is_finite()
+                    || !direct_authority.get(&key).is_some_and(|paths| {
+                        paths
+                            .iter()
+                            .any(|path| direct_guard_matches(source, read, path))
+                    })
                 {
                     return Err(failure());
                 }
-                if !source.starts_with("geometry-value:")
-                    && direct_guard_authority(
-                        expressions
-                            .get(source)
-                            .map(Vec::as_slice)
-                            .unwrap_or_default(),
-                        source,
-                        read,
-                        &mut budget,
-                    )? == Some(false)
-                {
-                    return Err(failure());
-                }
-                let mut element = elements
-                    .get(&read.template_element_id)
-                    .copied()
-                    .ok_or_else(failure)?;
-                let mut module = false;
-                let mut generated_scope = false;
-                let mut ancestors = HashSet::new();
-                while let Some(parent) = super::types::parent_group_id(element) {
-                    if !ancestors.insert(parent.clone()) {
+                if proved_templates.insert(read.template_element_id.clone()) {
+                    let mut element = elements
+                        .get(&read.template_element_id)
+                        .copied()
+                        .ok_or_else(failure)?;
+                    let mut module = false;
+                    let mut generated_scope = false;
+                    let mut ancestors = HashSet::new();
+                    while let Some(parent) = super::types::parent_group_id(element) {
+                        if !ancestors.insert(parent.clone()) {
+                            return Err(failure());
+                        }
+                        element = elements.get(&parent).copied().ok_or_else(failure)?;
+                        match super::types::element_type(element) {
+                            Some("moduleInstance") => module = true,
+                            Some("forGroup") if module => {
+                                generated_scope = true;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !generated_scope {
                         return Err(failure());
                     }
-                    element = elements.get(&parent).copied().ok_or_else(failure)?;
-                    match super::types::element_type(element) {
-                        Some("moduleInstance") => module = true,
-                        Some("forGroup") if module => {
-                            generated_scope = true;
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                if !generated_scope {
-                    return Err(failure());
                 }
                 if read.stage_fence_only
                     && !self

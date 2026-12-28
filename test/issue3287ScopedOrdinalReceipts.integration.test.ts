@@ -280,6 +280,14 @@ it("explicit indexed dependency uses only the authored earlier selected row; abs
     const foreign={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
       orderedGeneratedOccurrenceReads:graph.orderedGeneratedOccurrenceReads!.map(read=>({...read,templateElementId:"foreign"}))}}};
     await expect(process.requestWithWireReceipt(foreign,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    const unsupportedOwner={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+      orderedGeneratedOccurrenceReads:graph.orderedGeneratedOccurrenceReads!.map(read=>({...read,sourceEndpointId:"geometry-value:unproved"}))}}};
+    await expect(process.requestWithWireReceipt(unsupportedOwner,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    const parameter=prepared.input.bindingVersions?.versions.find(version=>typeof version.bindingId==="string"&&version.bindingId.includes(":parameter"));
+    if(!parameter||typeof parameter.bindingId!=="string")throw Error("Missing actual parameter authority");
+    const unrelatedOwner={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+      orderedGeneratedOccurrenceReads:graph.orderedGeneratedOccurrenceReads!.map(read=>({...read,sourceEndpointId:`binding:${parameter.bindingId}`}))}}};
+    await expect(process.requestWithWireReceipt(unrelatedOwner,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
   }finally{process.dispose();}
 });
 
@@ -292,7 +300,7 @@ it("decoder refuses a claimed unguarded indexed dependency from an authored guar
   const payload=prepared.input.scalarExpressionPayload!,graph=payload.conditionalDependencyGraph!;
   expect(graph.orderedGeneratedOccurrenceReads?.some(read=>read.activation?.guards.length)).toBe(true);
   const forged={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
-    orderedGeneratedOccurrenceReads:graph.orderedGeneratedOccurrenceReads!.map(({activation:_activation,...read})=>read)}}};
+    orderedGeneratedOccurrenceReads:graph.orderedGeneratedOccurrenceReads!.map(read=>({...read,activation:undefined}))}}};
   const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
   try{
     const valid=await process.requestWithWireReceipt(prepared.input,{});

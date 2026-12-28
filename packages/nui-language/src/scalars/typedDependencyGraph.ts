@@ -1773,7 +1773,7 @@ export const buildTypedDependencyGraph = ({
       binding?generatedReadOwnership?.staticBindingOwner(moduleBindingOwnerById?.get(binding)):undefined;
     return owner!==undefined&&owner!==producer.instance;
   };
-  const deferIndexedGeometryOwner = (from:TypedDependencyEndpoint,reference:TypedDependencyGeometryPropertyNode,namespace?:string,readerSourceOrder?:number):boolean=>{
+  const deferIndexedGeometryOwner = (from:TypedDependencyEndpoint,reference:TypedDependencyGeometryPropertyNode,namespace?:string,readerSourceOrder?:number,orderedDirectAuthority=false):boolean=>{
     if(!reference.forGroupOccurrenceTemplateElementId||!reference.forGroupOccurrenceIndex)return false;
     // Scheduling an expansion is not authority to read a future occurrence.
     // Ordered scalar readers already carry the compiler's authored execution
@@ -1792,7 +1792,7 @@ export const buildTypedDependencyGraph = ({
         ...(namespace?{occurrenceNamespace:namespace}:{})});
       return true;
     }
-    deferredGenerationEdges.push({...demandMetadata(),from,ownerId:reference.forGroupOccurrenceTemplateElementId,targetSourceOrder:reference.targetSourceOrder,
+    deferredGenerationEdges.push({...demandMetadata(),from,ownerId:reference.forGroupOccurrenceTemplateElementId,...(orderedDirectAuthority?{targetSourceOrder:reference.targetSourceOrder}:{}),
       generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,
         stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],
       requiredness:reference.lazy?"conditional":"required",...(reference.activation?{activation:reference.activation}:{}),
@@ -1826,8 +1826,10 @@ export const buildTypedDependencyGraph = ({
   }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
+    const indexedIdentity=(reference:TypedDependencyGeometryPropertyNode)=>JSON.stringify([reference.span,reference.forGroupOccurrenceTemplateElementId,reference.forGroupOccurrenceIndex,reference.activation]);
+    const directIndexed=new Set(geometryPropertiesIn(statement.declaration.initializer).filter(reference=>reference.forGroupOccurrenceIndex).map(indexedIdentity));
     for (const reference of geometryPropertiesIn(statement.declaration.initializer, { collections: scalarCollectionsById })) {
-      if (addIndexedInputOwnerDependency(from, reference)||deferIndexedGeometryOwner(from,reference,undefined,statement.sourceOrder)) continue;
+      if (addIndexedInputOwnerDependency(from, reference)||deferIndexedGeometryOwner(from,reference,undefined,statement.sourceOrder,directIndexed.has(indexedIdentity(reference)))) continue;
       const requiredness = reference.lazy ? "conditional" : "required";
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId && reference.targetSourceOrder !== null) {
@@ -2189,7 +2191,7 @@ export const buildTypedDependencyGraph = ({
         ...(reference.geometryCarryPointKey ? { pointKey: reference.geometryCarryPointKey } : {})
       });
       const reader=elementEndpoint(elementsById,elementId,statementIndex);
-      if (addIndexedInputOwnerDependency(reader, reference, key)||deferIndexedGeometryOwner(reader,reference,key)) continue;
+      if (addIndexedInputOwnerDependency(reader, reference, key)||deferIndexedGeometryOwner(reader,reference,key,undefined,true)) continue;
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
       if (ownerId) {
         deferredStageEdges.push({...demandMetadata(),
@@ -2602,7 +2604,8 @@ export const buildTypedDependencyGraph = ({
     guards: readonly TypedDependencyActivationGuard[],
     occurrenceNamespace?: string,
     ignoredBindingIds: ReadonlySet<BindingId> = new Set(),
-    bindingEdgeKind:TypedDependencyKind="initializer"
+    bindingEdgeKind:TypedDependencyKind="initializer",
+    orderedDirectAuthority=false
   ) => {
     for (const reference of referencesInSelectedCollections(expression, scalarCollectionsById,false,undefined,(read,activation)=>
       addScalarCollectionRead(from,read,[...guards,...(activation?.guards??[])],occurrenceNamespace))) {
@@ -2652,7 +2655,7 @@ export const buildTypedDependencyGraph = ({
             kind: "geometry-property",
             from,
             ownerId: reference.forGroupOccurrenceTemplateElementId,
-            ...(reference.forGroupOccurrenceIndex?{generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],targetSourceOrder:reference.targetSourceOrder??undefined}:{}),
+            ...(reference.forGroupOccurrenceIndex?{generatedOccurrenceDemands:[{templateElementId:reference.forGroupOccurrenceTemplateElementId,stagePath:reference.stagePath??["final"],index:reference.forGroupOccurrenceIndex}],...(orderedDirectAuthority?{targetSourceOrder:reference.targetSourceOrder??undefined}:{})}:{}),
             stagePath: reference.stagePath ?? ["final"],
             styleProperty: reference.property,
             span: reference.span,
@@ -2975,11 +2978,11 @@ export const buildTypedDependencyGraph = ({
   // compiler supplied; no scope-wide permission or raw-name dependency.
   const scalarSiteOwner=(elementId:ElementId)=>elementEndpoint(elementsById,elementId,elementStatementIndex.get(elementId)??0);
   for(const {elementId,expression,namespace} of conditionOccurrences.values())
-    addScalarProgramDependencies(scalarSiteOwner(elementId),expression,[],namespace,new Set(),"property-binding");
+    addScalarProgramDependencies(scalarSiteOwner(elementId),expression,[],namespace,new Set(),"property-binding",true);
   for(const {elementId,parameterKey,source} of materializedPropertyBindings??[]){
     if(!elementsById.has(elementId))continue;
     const from=scalarSiteOwner(elementId),namespace=`${elementId}\0${parameterKey}`;
-    if(source.kind==="expression")addScalarProgramDependencies(from,source.expression,[],namespace,new Set(),"property-binding");
+    if(source.kind==="expression")addScalarProgramDependencies(from,source.expression,[],namespace,new Set(),"property-binding",true);
     else if(source.kind==="binding"&&bindingAnalysis?.catalog.bindingsById.has(source.bindingId))add({
       kind:"property-binding",from,to:bindingEndpoint(bindingAnalysis,source.bindingId),span:source.span,
       reason:reasonFor(source.bindingId),requiredness:"required"
@@ -2995,7 +2998,7 @@ export const buildTypedDependencyGraph = ({
         reason:reasonFor(dependency.bindingId),requiredness:"required"},namespace);
     }
     for(const segment of template.segments)if(segment.kind==="hole"&&segment.holeKind!=="numeric")
-      addScalarProgramDependencies(from,segment.expression,[],`${namespace}:${segment.span.start}`,new Set(),"template-hole");
+      addScalarProgramDependencies(from,segment.expression,[],`${namespace}:${segment.span.start}`,new Set(),"template-hole",true);
   }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
@@ -3436,7 +3439,7 @@ export const buildTypedDependencyGraph = ({
     };
     const activation=deferred.activation?scopeActivationToSource(deferred.activation,deferred.from,deferred.occurrenceNamespace):undefined;
     const identity=typedDependencyEdgeIdentity({...stageEdge,activation});
-    if(!hasGenerationOwner&&isGeneratedModuleScopedTemplate(deferred.ownerId)&&deferred.targetSourceOrder!==undefined&&deferred.generatedOccurrenceDemands?.length&&
+    if(!hasGenerationOwner&&(deferred.from.kind==="binding"||deferred.from.kind==="element"||deferred.from.kind==="version")&&isGeneratedModuleScopedTemplate(deferred.ownerId)&&deferred.targetSourceOrder!==undefined&&deferred.generatedOccurrenceDemands?.length&&
        !deferred.temporalCarryDemand&&!deferred.moduleCarryDemandOnly&&!deferred.moduleConservativeSchedulingOwner){
       const sourceEndpointId=typedDependencyEndpointId(deferred.from),reads=orderedGeneratedOccurrenceReads.get(sourceEndpointId)??[];
       const indexed=indexedStageReads.get(identity)??[];
