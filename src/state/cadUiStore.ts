@@ -1,3 +1,4 @@
+import type { BelongingRangeSubject } from "../model/belongingRangeSelection";
 import type { CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { DEFAULT_CANVAS_DISPLAY } from "./canvasDisplayDefaults";
 import { create } from "zustand";
@@ -183,6 +184,7 @@ export const canvasSelectionSnapshotEqual = (left: CadElementSelection, right: C
 export type CadSelectionSubject =
   | { kind: "elements" }
   | { kind: "binding"; bindingId: BindingId }
+  | { kind: "range"; subject: BelongingRangeSubject }
   | ({ kind: "canvas" } & OrderedCanvasSelection)
   | ({ kind: "generated" } & GeneratedCanvasSelection);
 
@@ -192,7 +194,7 @@ export const canvasSelectionContainsGenerated = (subject: CadSelectionSubject) =
 export const canvasSelectionContainsReadOnly = (
   state: Pick<CadUiState, "selectionSubject" | "selectedElementIds" | "canvasReadOnlyElementIds">,
   explicitElementId?: ElementId
-) => canvasSelectionContainsGenerated(state.selectionSubject) ||
+) => state.selectionSubject.kind === "range" || canvasSelectionContainsGenerated(state.selectionSubject) ||
   state.selectedElementIds.some(id => state.canvasReadOnlyElementIds?.has(id)) ||
   (explicitElementId !== undefined && state.canvasReadOnlyElementIds?.has(explicitElementId) === true);
 
@@ -205,6 +207,7 @@ export const orderedCanvasSelection = (
   selection: CadElementSelection & { selectionSubject?: CadSelectionSubject }
 ): OrderedCanvasSelection | undefined => {
   const subject = selection.selectionSubject;
+  if (subject?.kind === "range") return undefined;
   if (subject?.kind === "canvas") return {
     canvasMembers: subject.canvasMembers,
     canvasPrimaryId: subject.canvasPrimaryId,
@@ -445,6 +448,7 @@ export type CadUiState = CadElementSelection & {
   setSelectedElementRange: (anchorId: ElementId, targetId: ElementId) => void;
   /** Clears element fields while preserving a typed binding as the active subject. */
   clearElementSelection: () => void;
+  setBelongingRangeSelection: (subject: BelongingRangeSubject) => void;
   /** Selects a typed const binding as the current subject, clearing any active element selection. */
   setSelectedBindingId: (bindingId: BindingId) => void;
   setSourceCursorLine: (sourceCursorLine: number | null) => void;
@@ -495,6 +499,7 @@ export const initialCadUiState = (): Omit<
   | "setSelectedElementIds"
   | "setSelectedElementRange"
   | "clearElementSelection"
+  | "setBelongingRangeSelection"
   | "setSelectedBindingId"
   | "setSourceCursorLine"
   | "applySelection"
@@ -854,6 +859,16 @@ export const useCadUiStore = create<CadUiState>((set) => ({
         selectionSubject: { kind: "elements" }
       };
     }),
+  setBelongingRangeSelection: (subject) => set({
+    selectionSubject: { kind: "range", subject },
+    selectedElementId: null,
+    selectedElementIds: [],
+    selectionAnchorElementId: null,
+    canvasMembers: [],
+    canvasPrimaryId: null,
+    canvasAnchorId: null,
+    generatedSelection: undefined
+  }),
   clearElementSelection: () =>
     set((state) => ({
       selectedElementId: null,
