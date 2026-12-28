@@ -1,5 +1,6 @@
 // Development entry point for saved, self-contained .nui files.
 import { readFile, writeFile } from "node:fs/promises";
+import { prepareSewingPng } from "../../src/node/sewingPng";
 import { fileURLToPath } from "node:url";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
@@ -26,7 +27,9 @@ async function main([input, output, ...extra]: string[]) {
   const rust = new RustEvaluationProcess(process.platform === "win32" ? binary + ".exe" : binary);
   try {
     const result = await evaluatePreparedRust(prepared, input => rust.request(input) as Promise<EvaluationPayload>);
-    const data = JSON.stringify(planSewingJson(doc, result), null, 2) + "\n";
+    const render = doc.sewingAssemblies?.some(a => a.textures.length)
+      ? await prepareSewingPng(() => readFile(fileURLToPath(import.meta.resolve("@resvg/resvg-wasm/index_bg.wasm")))) : undefined;
+    const data = JSON.stringify(planSewingJson(doc, result, undefined, render), null, 2) + "\n";
     if (Buffer.byteLength(data) > 64 * 1024 * 1024) throw new Error("JSON が 64 MiB を超えました。");
     if (!bytes.equals(await readFile(input))) throw new Error("評価中にソースが変更されました。再実行してください。");
     await writeFile(output, data, { flag: "wx" });

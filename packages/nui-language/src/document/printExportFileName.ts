@@ -3,7 +3,7 @@ import { fileNameFromPath } from "./nuiFormat";
 type PrintExportFileNameInput = {
   outputName: string;
   documentPath: string | null;
-  extension: "pdf" | "svg";
+  extension: "pdf" | "svg" | "sewing.json";
   calibrationProfileName?: string;
 };
 
@@ -70,5 +70,5 @@ export const defaultOutputExportPath = (input: PrintExportFileNameInput) => {
   return directory ? `${directory}/${fileName}` : fileName;
 };
 
-export const ensureOutputExportExtension = (path: string, extension: "pdf" | "svg") =>
+export const ensureOutputExportExtension = (path: string, extension: "pdf" | "svg" | "sewing.json") =>
   path.toLowerCase().endsWith(`.${extension}`) ? path : `${path}.${extension}`;

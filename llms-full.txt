@@ -3616,6 +3616,20 @@ The two pieces enclose one chamber at 180 Pa. The material and pressure
 values are examples. Change `Radius` or `Pressure` and export again to
 try a different size or pressure.
 
+### Exporting from VS Code
+
+Save the source and its dependencies. With the `.nui` file active in a
+text editor, run **nuinuiCAD: Export Sewing JSON** from the Command Palette.
+The command exports the whole assembly regardless of the caret or selection.
+If several assemblies exist, choose one. With one assembly the save dialog
+opens directly. Give the file a `.sewing.json` extension. If the source or
+an imported file changes during export, run the command again.
+
+Import the saved JSON with the nuinuiCAD Blender importer for format 0.1.
+The file contains the evaluated paths, fabric parameters, seams, chamber
+pressures and optional images. No reference to local files is required.
+The default mesh pitch is 4 mm. Physical convergence is checked in Blender.
+
 ### Exporting this pouch from a development checkout
 
 Save the example as `pouch.nui`. With the project dependencies installed,
@@ -3627,22 +3641,13 @@ cargo build --manifest-path rust-evaluator/Cargo.toml --bin evaluation_stdio
 node --import tsx scripts/output/exportSewing.ts pouch.nui pouch.sewing.json
 ```
 
-Open `pouch.sewing.json` with the nuinuiCAD Blender importer for format
-0.1. The JSON contains the finished outline, both colors, fabric, seams
-and pressure. The default mesh pitch is 4 mm.
+The development script accepts a single assembly in one file without
+imports or example blocks. Use the VS Code command for saved dependencies.
+Use a literal or a numeric constant for a sewing field. Put calculations
+in the constant declaration. In an imported fabric library, use literal
+values for the fabric parameters.
 
-The development script accepts one assembly in a saved file without
-imports or example blocks. Use two pieces of one fabric and one root panel,
-one chamber and one seam per matching section. List connected lines and
-circular arcs in order around a convex outline. Numeric sewing fields take
-literals or numeric constants. Put calculations in the constant declaration.
-An optional `reverse(...)` on one section sets the matching traversal on
-the other cut. The default color is white.
-
-### Further declarations
-
-The compiler checks the following relationships. Exporting them and
-exporting directly from VS Code are still in development.
+### Panels, seams and filling
 
 To share a material,
 move the declaration into another `.nui` file with its own `nui 1` header,
@@ -3668,6 +3673,38 @@ piece's unsewn sections in `free [...]`. Give each bag its own `chamber`.
 Use `attach` for an external bag. The compiler infers when to fill the bag
 from those connections. Use `color` for a list of pieces and `texture` for
 artwork on one side of a piece.
+
+An outline follows one closed ring of straight lines, circular arcs,
+cubic Béziers or composite paths. For a symmetric half, list the sections
+between the two axis points. Section endpoints must meet. Darts consume
+adjacent legs of equal length (default tolerance 0.001 mm). The two sides
+of a seam can have different subdivision points. Only explicit pairs in
+`match: [(Front.notch, Back.notch)]` divide the seam into intervals to
+compare individually. The default tolerance is 0.2 mm. Use
+`ease: @stretchShorter` for intentional easing. To disambiguate direction,
+write `reverse(Back.top)` in a section list.
+
+The main chamber includes the front piece. A separate inserted bag uses
+two matching cuts with a straight root, matching grain and one bend value
+around the rest of the perimeter. Its seams default to zero bend. Ordinary
+seams inherit fabric bend. Use `bend` to override either default. For
+`insert Mount(root: BaseSeam, into: Top, center: Front.middle)` the
+center belongs to side a of Top. The root length supplies the width.
+Set `width` in millimeters to override it. The extra hidden depth
+`insetMm` defaults to zero. Use `root: reverse(BaseSeam)` for a reversed
+root. The default insert ease is `@stretchShorter`. Attach a closed
+external bag at a segment endpoint with `join: @surfacePoint` and
+`side: @outside`. The angle and bend length control its direction at the
+attachment. All chambers require a positive `pressurePa`.
+
+For example, `texture Art(target: Face, source: Drawing, layers: [all color])`
+takes visible paths and fills on layers named color in the specified
+geometry set or instance. The artwork uses drawing order by default.
+Use `order: [art::base, art::detail]` to put named root paths on top in
+that order. Each piece can carry artwork on one side, `@outside` by
+default or `@inside`. Its PNG and mapping use the flat, unsewn panel
+in millimeters. Labels and source image files are excluded. The command
+currently expects a root file without an `example` block.
 
 ## Layouts and placement
 

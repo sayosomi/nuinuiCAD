@@ -155,3 +155,94 @@ it("reports mismatched section identities at the seam instead of guessing an ori
   const text = pouch.replace("[Back.base]", "[Back.top]").replace("Face.top],b:[Back.top]", "Face.top],b:[Back.base]");
   await expect(plan(text)).rejects.toThrow("11 行目 Bottom");
 });
+
+// Each mouth is 6 mm wide. The two 5 mm legs disappear from the
+// sewing ring, leaving the same 30 mm at different split stations.
+const cut = (name: string, x: number) => `
+line ${name}A = segment(start:(0,0),end:(${x},0))
+line ${name}In = segment(start:(${x},0),end:(${x+3},-4))
+line ${name}Out = segment(start:(${x+3},-4),end:(${x+6},0))
+line ${name}B = segment(start:(${x+6},0),end:(36,0))
+line ${name}C = segment(start:(36,0),end:(36,-20))
+line ${name}D = segment(start:(36,-20),end:(0,-20))
+line ${name}E = segment(start:(0,-20),end:(0,0))
+point ${name}Mark = coordinate(x:${x},y:0)
+panel ${name}Cut(outline:[A:${name}A,L:${name}In,R:${name}Out,B:${name}B,C:${name}C,D:${name}D,E:${name}E], marks:[notch:${name}Mark])`;
+const knit = pouch.split("\n").find(line => line.startsWith("fabric "))!;
+const dartBag = `nui 1
+${knit}
+${cut("One",10)}
+${cut("Two",12)}
+assembly Toy(fabric:Knit,front:Front) {
+  piece Front(panel:OneCut)
+  piece Back(panel:TwoCut)
+  dart First(left:Front.L,right:Front.R)
+  dart Second(left:Back.L,right:Back.R)
+  sew Top(a:[Front.A,Front.B],b:[Back.A,Back.B])
+  sew Bottom(a:[Front.C,Front.D,Front.E],b:[Back.C,Back.D,Back.E])
+  chamber Body(parts:[Front,Back],pressurePa:140)
+}`;
+
+it("closes darts before comparing accumulated lengths and only matches authored notches", async () => {
+  const plain = await plan(dartBag);
+  expect(plain.seams.Top.matchMm).toEqual([]);
+  expect(plain.darts.First).toMatchObject({piece:"Front",legs:["L","R"],toleranceMm:0.001});
+  const marked = dartBag.replace("sew Top(", "sew Top(match:[(Front.notch,Back.notch)],");
+  await expect(plan(marked)).rejects.toThrow(/Top.*長さ/);
+  const eased = await plan(marked.replace("sew Top(","sew Top(ease:@stretchShorter,"));
+  expect(eased.seams.Top).toMatchObject({ease:"stretchShorter",matchMm:[[10,12]]});
+  expect(eased.pieces).toEqual(plain.pieces);
+});
+
+const symmetrical = `nui 1
+${knit}
+point Top=coordinate(x:0,y:20)
+point Low=coordinate(x:0,y:0)
+point Mark=coordinate(x:-10,y:15)
+line Upper=segment(start:Top,end:(-20,10))
+line Lower=segment(start:(-20,10),end:Low)
+line Center=segment(start:Low,end:Top)
+panel FrontCut(symmetry:[Top,Low],outline:[A:Upper,B:Lower],marks:[slot:Mark])
+panel BackCut(outline:[A:Upper,B:Lower,C:Center])
+module Tab() {
+  line Base=segment(start:(0,0),end:(8,0))
+  arc Rim=arc(center:(4,0),radius:4,start:0,end:180)
+  panel Shape(outline:[base:Base,rim:Rim])
+  export { shape:Shape }
+}
+instance flap=Tab()
+assembly Toy(fabric:Knit,front:Face) {
+  piece Face(panel:FrontCut)
+  bothSides {
+    piece Head(panel:BackCut)
+    piece One(panel:flap.shape)
+    piece Two(panel:flap.shape)
+    sew Edge(a:[Face.A,Face.B],b:[Head.A,Head.B])
+    sew Root(a:[One.base],b:[Two.base])
+    sew Around(a:[One.rim],b:[Two.rim])
+    insert Joint(root:Root,into:Edge,center:Face.slot)
+  }
+  sew Spine(a:[Head.L.C],b:[Head.R.C])
+  chamber Body(parts:[Face,Head],pressurePa:165)
+  chamber Left(parts:[One.L,Two.L],pressurePa:65)
+  chamber Right(parts:[One.R,Two.R],pressurePa:85)
+}`;
+it("exports one symmetric front, two backs and independent paired inserts with center marks",async () => {
+  const json = await plan(symmetrical);
+  expect(Object.keys(json.pieces)).toHaveLength(7);
+  expect(json.pieces.Face.marks).toEqual({"slot.L":[-10,15],"slot.R":[10,15]});
+  expect(json.pieces["One.R"].outline[1].segments).toEqual([{kind:"arc",center:[-4,0],sweepDeg:-180}]);
+  expect(json.seams.Spine.a.piece).toBe("Head.L");
+  expect(json.seams["Around.L"].bend).toBe(0);
+  expect(json.inserts["Joint.R"]).toMatchObject({center:"slot.R",insetMm:0,ease:"stretchShorter"});
+  expect(json.inserts["Joint.R"]).not.toHaveProperty("rangeMm");
+  expect(json.chambers.Right).toMatchObject({fill:"beforeInsert",pressurePa:85});
+  const changed = await plan(symmetrical.replace("pressurePa:65","pressurePa:70").replace("center:Face.slot","center:Face.slot,insetMm:1,width:7"));
+  const directed = await plan(symmetrical.replace("root:Root","root:reverse(Root)"));
+  expect(directed.inserts["Joint.R"].root.reverse).toBe(true);
+  expect(changed.chambers.Left.pressurePa).toBe(70);
+  expect(changed.chambers.Right).toEqual(json.chambers.Right);
+  expect(changed.inserts["Joint.L"]).toMatchObject({center:"slot.L",widthMm:7,insetMm:1});
+  await expect(plan(symmetrical.replace("x:-10,y:15","x:-10,y:16"))).rejects.toThrow(/合印/);
+  await expect(plan(symmetrical.replace("x:-10,y:15","x:0,y:20"))).rejects.toThrow(/範囲外/);
+});

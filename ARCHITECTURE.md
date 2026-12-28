@@ -628,12 +628,18 @@ active preview UI state.
 Rust owns final SVG/PDF payload validation and encoding. The Rust encoder does
 not parse source or resolve source names.
 
-For sewing JSON, Language Core binds the assembly. The development entry
-point in `scripts/output/exportSewing.ts` compiles one saved document and
-uses the Rust evaluation process. The host-neutral planner in
-`src/output/sewingJson.ts` joins those results by declaration identity,
-checks the supported two-piece outline and produces the version 0.1 data.
-Blender owns meshing, placement and pressure simulation.
+For sewing JSON, Language Core binds assemblies, panel declarations and
+Module instances. The Source command in
+`vscode-extension/src/sewingExport.ts` selects an assembly and verifies
+the current saved root and dependency graph before the save dialog and
+before publishing a file. The single-file development CLI uses the same
+planner. Both paths use the production Rust evaluator.
+`src/output/sewingJson.ts` joins results by declaration and instance
+identity, builds oriented outlines, seams and chambers, and produces the
+version 0.1 data. Artwork shares output member selection, effective layers,
+drawing order and style resolution with formal output. The host supplies
+the PNG rasterizer only when the selected assembly needs it. Blender owns
+meshing, placement and pressure simulation.
 
 `geometry/textLayout.ts` owns logical label baselines, selection and fitting
 bounds. The native output font owner resolves a licensed installed fixed-cell
