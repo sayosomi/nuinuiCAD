@@ -1582,6 +1582,9 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
     keywordPhysicalSpan: project(statement.keywordSpan),
     payloadPhysicalSpans: Object.fromEntries(Object.entries(statement.payloadSpans).map(([key, span]) => [key, project(span)]))
   });
+  if (statement.kind === "sewing") {
+    for (const member of statement.members) member.namePhysicalSpan = project(member.nameSpan);
+  }
   if (statement.kind === "moduleExportBlock") {
     statement.entries = statement.entries.map(entry => ({
       ...entry, namePhysicalSpan: project(entry.nameSpan), targetPhysicalSpan: project(entry.targetSpan),
