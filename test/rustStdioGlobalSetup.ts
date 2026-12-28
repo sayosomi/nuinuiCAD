@@ -31,6 +31,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3282ConditionalGeometryBuiltin.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3287ScopedOrdinalReceipts.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3299GeneratedModuleGeometryBinderRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue3319GeneratedModuleOperationSource.integration.test.ts"),
   resolve(repositoryRoot, "test/generatedModuleInvocationOrdinalRust.integration.test.ts"),
   resolve(repositoryRoot, "test/transitiveGeneratedModuleControlRust.integration.test.ts"),
   resolve(repositoryRoot, "test/rootCarrySparseDemandRust.integration.test.ts"),
