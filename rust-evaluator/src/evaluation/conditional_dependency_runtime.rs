@@ -4185,8 +4185,8 @@ impl ConditionalDependencyGraph {
                 endpoint_order.push(to.clone());
                 endpoint_by_id.insert(to.clone(), &edge.to);
             }
-            if !edge_is_active(edge, branch_selections)
-                && !(selected_preparations.contains(&index)
+            if !(edge_is_active(edge, branch_selections)
+                || selected_preparations.contains(&index)
                     && edge_activation_is_ready(edge, branch_selections))
             {
                 continue;

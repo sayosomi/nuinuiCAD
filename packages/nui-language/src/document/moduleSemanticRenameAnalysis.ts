@@ -752,7 +752,7 @@ export const analyzeModuleSemanticRename = (
   return { verdict: "ok", target, oldName, newName, entries };
 };
 
-const recordSemanticStableFingerprint = (compiled: CompiledDslDocument) => {
+export const recordSemanticStableFingerprint = (compiled: CompiledDslDocument) => {
   const analysis = compiled.sourceLexicalNamespace?.recordSemanticAnalysis;
   if (!analysis) return null;
   return JSON.stringify({
