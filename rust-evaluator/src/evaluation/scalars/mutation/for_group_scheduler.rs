@@ -189,18 +189,51 @@ impl ScalarMutationResolver<'_> {
             if !seen.insert(endpoint.clone()) {
                 continue;
             }
-            for (kind, id, selected, guards) in
-                graph.retained_direct_inputs(&endpoint, branches, |expr, locals| {
-                    self.evaluate_frame_expression(
-                        expr,
-                        source_order,
+            for (kind, id, selected, guards) in graph.retained_direct_inputs(
+                &endpoint,
+                branches,
+                |kind, id| match kind {
+                    "binding" => state.scoped_generated_expected_counts.ordered_wait_pending(
+                        &self.retained_binding_key(id, &self.retained_admission_path),
+                    ),
+                    "version" => self
+                        .program
+                        .versions
+                        .iter()
+                        .find(|version| version.version_id == id)
+                        .is_some_and(|version| {
+                            state.scoped_generated_expected_counts.ordered_wait_pending(
+                                &self.retained_binding_key(
+                                    &version.binding_id,
+                                    &self.retained_admission_path,
+                                ),
+                            )
+                        }),
+                    "element" | "geometry-stage" => self
+                        .active_frame_geometry_ids
+                        .get(id)
+                        .is_some_and(|runtime| {
+                            state
+                                .scoped_generated_expected_counts
+                                .ordered_wait_pending(&format!("element:{runtime}"))
+                        }),
+                    "geometry-value" => true,
+                    _ => false,
+                },
+                |expr, locals| {
+                    // Canonical selected-read guard suppresses all materialization
+                    // requests, including nested collection/property resolution.
+                    let _selected = self.suspend_geometry_demand_for_selected_read();
+                    let lookup = ForGroupExecutionEvaluationEnvironment {
+                        resolver: self,
                         environment,
                         state,
-                        Some(locals),
-                        None,
-                    )
-                })
-            {
+                        source_order,
+                        locals: Some(locals),
+                    };
+                    super::super::expression_evaluator::evaluate_typed_expression(expr, &lookup)
+                },
+            ) {
                 if !selected {
                     if kind == "binding" && environment.read(&id).is_some() {
                         frontier.required_bindings.insert(id);

@@ -2684,6 +2684,7 @@ impl ConditionalDependencyGraph {
         &self,
         endpoint: &str,
         branches: &HashMap<String, String>,
+        mut could_wait: impl FnMut(&str, &str) -> bool,
         mut evaluate: impl FnMut(
             &TypedScalarExpression,
             &HashMap<String, ScalarEvaluation>,
@@ -2710,9 +2711,17 @@ impl ConditionalDependencyGraph {
             {
                 continue;
             }
+            let target = &edge.to;
+            let id = if target.kind == "geometry-stage" {
+                target.owner_id.as_ref().unwrap_or(&target.id)
+            } else {
+                &target.id
+            };
             let mut receipts = Vec::new();
             let active = if edge.requiredness.as_deref() != Some("conditional") {
                 edge_is_active(edge, branches)
+            } else if !could_wait(&target.kind, id) {
+                false
             } else {
                 edge.activation.as_ref().is_some_and(|activation| {
                     let mut locals = HashMap::new();
@@ -2762,12 +2771,6 @@ impl ConditionalDependencyGraph {
                         true
                     })
                 })
-            };
-            let target = &edge.to;
-            let id = if target.kind == "geometry-stage" {
-                target.owner_id.as_ref().unwrap_or(&target.id)
-            } else {
-                &target.id
             };
             result.push((target.kind.clone(), id.clone(), active, receipts));
         }

@@ -4,6 +4,7 @@ import type {EvaluationResult} from "./evaluationTypes";
 import type { EvaluateDocumentInput } from "./rustEvaluationInput";
 import { parseNativeScheduleReceipt, type NativeScheduleEvent, type NativeScheduleReceipt } from "../node/nativeScheduleReceipt";
 import {evaluateTypedExpression} from "../scalars/expressionEvaluator";
+import {resolveDocumentGeometryProperty} from "./scalarProgramEvaluation";
 import { equalFinite } from "./runtimePublicationEquality";
 
 type LoopEnter = Extract<NativeScheduleEvent,{kind:"loopEnter"}>;
@@ -65,7 +66,9 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
   const retainedAdmissions:Extract<NativeScheduleEvent,{kind:"retainedEventAdmit"}>[]=[];
   const retainedBegins=new Map<number,Extract<NativeScheduleEvent,{kind:"retainedEventBegin"}>>();
   const scopedProofs:Extract<NativeScheduleEvent,{kind:"scopedLoopCount"}>["proof"][]=[];
+  const scopedProofOrder=new Map<string,number>();
   const drawableOutcomes=new Map<string,Extract<NativeScheduleEvent,{kind:"generatedElementOutcome"}>>();
+  const drawableOutcomeOrder=new Map<string,number>();
 
 
   const frameBindings=(runtimeId:string,ordinal:number,requested?:ReadonlySet<string>)=>{
@@ -142,8 +145,8 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     }
     if(event.kind==="retainedEventBegin"){beginOrder.set(event.tokenId,eventOrder);retainedBegins.set(event.tokenId,event);activeRetainedVersionOrder=retainedVersionOrder.get(event.tokenId);continue;}
     if(event.kind==="retainedEventEnd"){activeRetainedVersionOrder=undefined;continue;}
-    if(event.kind==="scopedLoopCount"){scopedProofs.push(event.proof);continue;}
-    if(event.kind==="generatedElementOutcome"){drawableOutcomes.set(event.runtimeElementId,event);continue;}
+    if(event.kind==="scopedLoopCount"){scopedProofs.push(event.proof);scopedProofOrder.set(event.proof.runtimeLoop,eventOrder);continue;}
+    if(event.kind==="generatedElementOutcome"){drawableOutcomes.set(event.runtimeElementId,event);drawableOutcomeOrder.set(event.runtimeElementId,eventOrder);continue;}
 
     if(event.kind==="loopExit"){
       if(!event.completed)return undefined;
@@ -264,8 +267,11 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
                 runtime=forGroupGeneratedElementId({forGroupId:frame.runtimeId,templateElementId:parent.id,iterationIndex:frame.ordinal});
               }
               const evaluation=native.conditionEvaluationTraces?.get(runtime)?.finalEvaluation;
-              if(evaluation?.status==="ok"&&evaluation.value.kind==="boolean"&&
-                 (evaluation.value.value?"then":"else")!==(child.conditionalBranch??"then")){settledOpposite=true;break;}
+              const outcome=drawableOutcomes.get(runtime),order=drawableOutcomeOrder.get(runtime);
+              if(evaluation?.status==="ok"&&evaluation.value.kind==="boolean"&&outcome?.outcome==="condition"&&
+                 outcome.templateElementId===parent.id&&outcome.branch===(evaluation.value.value?"then":"else")&&
+                 order!==undefined&&order<(scopedProofOrder.get(proof.runtimeLoop)??0)&&
+                 outcome.branch!==(child.conditionalBranch??"then")){settledOpposite=true;break;}
             }
             child=parent;
           }
@@ -284,8 +290,58 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     // path to the original producer. Unknown conditional data edges are not
     // treated as selected; statement controllers themselves have required
     // graph dependencies.
-    const verifiedRetained=new Map<string,Set<string>>();
+    const verifiedRetained=new Map<string,Map<string,number>>();
     const retainedKey=(token:typeof retainedAdmissions[number])=>JSON.stringify([token.invocationId,token.ordinal,token.scope,token.targetTemplate,token.producer]);
+    const lineageCache=new Map<number,{invocationId:number;ordinal:number}[]>();
+    const lineage=(token:typeof retainedAdmissions[number])=>{
+      const cached=lineageCache.get(token.tokenId);if(cached)return cached;
+      const path=pathFor(token.invocationId,token.ordinal);
+      const frames:{invocationId:number;ordinal:number}[]=[];
+      if(!path)return frames;
+      for(let depth=1;depth<=path.length;depth++){
+        const frame=framesByPath.get(pathKey(path.slice(0,depth))),invocation=frame&&byRuntime.get(frame.runtimeId);
+        if(frame&&invocation)frames.push({invocationId:invocation.enter.invocationId,ordinal:frame.ordinal});
+      }
+      lineageCache.set(token.tokenId,frames);return frames;
+    };
+    const guardGeometry=(token:typeof retainedAdmissions[number],reference:Extract<import("@nuinuicad/nui-language").TypedScalarExpression,{kind:"geometryProperty"}>):ScalarEvaluation=>{
+      const error=():ScalarEvaluation=>({status:"error",type:reference.type??{kind:"number"},issueCode:"evaluation-geometry-property-unavailable"});
+      if(!native||reference.forGroupOccurrenceIndex!=null||reference.geometryValueBinderId||reference.geometryCarryBindingId||
+         reference.geometryValueOccurrence||reference.collectionValueId||reference.geometryCollectionPropertyArgument)return error();
+      const template=reference.forGroupOccurrenceTemplateElementId??reference.elementId;
+      if(!template)return error();
+      const path=pathFor(token.invocationId,token.ordinal),loop=loopOwner(template),depth=path&&loop?path.findIndex(step=>step.templateForGroupId===loop):-1;
+      if(!path||depth<0)return error();
+      const frame=framesByPath.get(pathKey(path.slice(0,depth+1)));
+      if(!frame)return error();
+      const runtime=forGroupGeneratedElementId({forGroupId:frame.runtimeId,templateElementId:template,iterationIndex:frame.ordinal});
+      const prior=drawableOutcomes.get(runtime),order=drawableOutcomeOrder.get(runtime),source=sourceOrders.get(template);
+      const final=native.computedGeometry.get(runtime),base=native.preMutationGeometry?.get(runtime);
+      // Only authenticate an already-observed value that has not changed
+      // after admission. A future transformed stage is never guard evidence.
+      if(prior?.outcome!=="computed"||prior.templateElementId!==template||order===undefined||order>=(admissionOrder.get(token.tokenId)??0)||
+        source===undefined||source>=token.sourceOrder||!final||base&&!equalFinite(base,final)||reference.stagePath?.some(stage=>stage!=="final"))return error();
+      const frameIds=new Map([[template,runtime]]),element=elements.get(template);
+      return resolveDocumentGeometryProperty({computedGeometry:native.computedGeometry,baseTransformationGeometry:native.preMutationGeometry,
+        elementsById:element?new Map([[runtime,{...element,id:runtime}]]):new Map(),activities:new Map()},reference,token.sourceOrder,undefined,undefined,frameIds);
+    };
+    const mutableCollectionIds=new Set((input.bindingVersions?.immutableForGroups??[]).flatMap(plan=>[
+      ...(plan.collectionCarries??[]).map(carry=>carry.collectionValueId),
+      ...(plan.geometryCollectionCarries??[]).map(carry=>carry.collectionValueId)
+    ]));
+    const guardCollection=(token:typeof retainedAdmissions[number],valueId:string)=>{
+      if(mutableCollectionIds.has(valueId))return undefined;
+      const path=pathFor(token.invocationId,token.ordinal);
+      if(!path)return undefined;
+      for(let depth=path.length;depth>0;depth--){
+        const frame=framesByPath.get(pathKey(path.slice(0,depth)));
+        const invocation=frame&&byRuntime.get(frame.runtimeId),enter=invocation?.enter;
+        if(!enter||enter.source.kind!=="collection"||enter.source.valueId!==valueId)continue;
+        const loop=elements.get(enter.templateForGroupId);
+        if(loop?.type==="forGroup"&&loop.iterationSourceValueId===valueId)return enter.members;
+      }
+      return undefined;
+    };
     const reachabilityByToken=new Map<number,Set<string>|null>();
     let proofBudget=100_000;
     const reachable=(start:string,token:typeof retainedAdmissions[number])=>{
@@ -313,7 +369,13 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
                 const value=locals.get(id);
                 if(!value)throw new Error("Missing original frame guard slot");
                 return value;
-              }});}catch{return false;}
+              },lookupGeometryProperty:reference=>guardGeometry(token,reference),
+                lookupCollectionLength:id=>guardCollection(token,id)?.length,
+                lookupCollectionIndex:(id,index,type)=>{
+                  const member=guardCollection(token,id)?.[index]?.value;
+                  return member?.kind==="scalar"?member.evaluation:
+                    {status:"error",type,issueCode:"evaluation-collection-index-unavailable"};
+                }});}catch{return false;}
               if(!equalFinite(evaluation,proof.evaluation)||typedDependencyScalarControllerBranch(evaluation,[guard.branch])!==guard.branch)return false;
               validated.add(guard.controllerId);
               if(guard.branch==="match:some"&&guard.controllerBinderId&&evaluation.status==="ok"&&evaluation.type.kind==="optional"&&evaluation.value.kind!=="none")
@@ -330,11 +392,18 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
     const requiresProducer=(start:string,template:string,token:typeof retainedAdmissions[number])=>{
       const seen=reachable(start,token);
       if(!seen)return false;
-      const predecessor=verifiedRetained.get(retainedKey(token));
-      return seen.has(`element:${template}`)||seen.has(typedGeometryStageEndpointId(template,["final"]))||
-        [...(predecessor??[])].some(key=>key!==start&&seen.has(key));
+      if(seen.has(`element:${template}`)||seen.has(typedGeometryStageEndpointId(template,["final"])))return true;
+      for(const frame of lineage(token)){
+        const predecessor=verifiedRetained.get(retainedKey({...token,...frame}));
+        if(predecessor)for(const key of seen){
+          if(--proofBudget<0)return false;
+          const prior=predecessor.get(key);
+          if(key!==start&&prior!==undefined&&(beginOrder.get(prior)??0)>(admissionOrder.get(token.tokenId)??0))return true;
+        }
+      }
+      return false;
     };
-    const priorAdmissionsByFrame=new Map<string,typeof retainedAdmissions>();
+    const priorAdmissionsByFrame=new Map<string,Map<string,typeof retainedAdmissions[number]>>();
     for(const token of retainedAdmissions){
       const invocation=byId.get(token.invocationId),consumerPath=pathFor(token.invocationId,token.ordinal);
       if(!invocation?.frames.has(token.ordinal)||!consumerPath)return undefined;
@@ -347,8 +416,20 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
       // original pending root authority transitively. Dropping one of those
       // authorities from a multi-input consumer is not a valid proof.
       const frameKey=JSON.stringify([token.invocationId,token.ordinal]);
-      const priorAdmissions=priorAdmissionsByFrame.get(frameKey)??[];
-      for(const prior of priorAdmissions){
+      const ownAdmissions=priorAdmissionsByFrame.get(frameKey)??new Map<string,typeof retainedAdmissions[number]>();
+      const relevant=reachable(source,token);
+      if(!relevant)return undefined;
+      const priorAdmissions=new Map<number,typeof retainedAdmissions[number]>();
+      for(const frame of lineage(token)){
+        const index=priorAdmissionsByFrame.get(JSON.stringify([frame.invocationId,frame.ordinal]));
+        if(!index)continue;
+        for(const key of relevant){
+          if(--proofBudget<0)return undefined;
+          const prior=index.get(key);
+          if(prior)priorAdmissions.set(prior.tokenId,prior);
+        }
+      }
+      for(const prior of priorAdmissions.values()){
         if((beginOrder.get(prior.tokenId)??0)<(admissionOrder.get(token.tokenId)??0))continue;
         for(const wait of [prior,...prior.additionalWaits.map(item=>({...prior,...item}))]){
           const candidate={...token,scope:wait.scope,targetTemplate:wait.targetTemplate,producer:wait.producer};
@@ -402,17 +483,24 @@ export const nativeFrameLedger=(input:EvaluateDocumentInput,receipt:NativeSchedu
 
       }
       for(const wait of waitTokens){
-        const prior=verifiedRetained.get(retainedKey(wait))??new Set<string>();
+        const prior=verifiedRetained.get(retainedKey(wait))??new Map<string,number>();
         if(token.endpoint.kind==="bindingVersion"){
-          prior.add(`binding:${token.endpoint.bindingId}`);
-          prior.add(`version:${token.endpoint.versionId}`);
+          prior.set(`binding:${token.endpoint.bindingId}`,token.tokenId);
+          prior.set(`version:${token.endpoint.versionId}`,token.tokenId);
         }else{
-          prior.add(`element:${token.endpoint.templateElementId}`);
-          prior.add(typedGeometryStageEndpointId(token.endpoint.templateElementId,["final"]));
+          prior.set(`element:${token.endpoint.templateElementId}`,token.tokenId);
+          prior.set(typedGeometryStageEndpointId(token.endpoint.templateElementId,["final"]),token.tokenId);
         }
         verifiedRetained.set(retainedKey(wait),prior);
       }
-      priorAdmissions.push(token);priorAdmissionsByFrame.set(frameKey,priorAdmissions);
+      if(token.endpoint.kind==="bindingVersion"){
+        ownAdmissions.set(`binding:${token.endpoint.bindingId}`,token);
+        ownAdmissions.set(`version:${token.endpoint.versionId}`,token);
+      }else{
+        ownAdmissions.set(`element:${token.endpoint.templateElementId}`,token);
+        ownAdmissions.set(typedGeometryStageEndpointId(token.endpoint.templateElementId,["final"]),token);
+      }
+      priorAdmissionsByFrame.set(frameKey,ownAdmissions);
     }
   }
   const generatedVersions=new Map<string,Map<string,string>>();

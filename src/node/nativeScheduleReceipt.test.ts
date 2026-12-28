@@ -78,6 +78,7 @@ const retainedFixture=()=>{
     {kind:"loopExit",invocationId:6,completed:true},
     {kind:"frameExit",invocationId:3,ordinal:0,completed:true},
     {kind:"frameEnter",invocationId:3,ordinal:1},
+    {kind:"generatedElementOutcome",invocationId:3,ordinal:1,runtimeElementId:"C@O@R:0:1",templateElementId:"C",outcome:"condition",branch:"else"},
     settledCount,
     begin,
     {kind:"bindingVersion",invocationId:6,ordinal:0,version},
@@ -116,23 +117,23 @@ it("#3287 rejects early begin before actual future empty receipt, absent and for
   const {wire,admission,begin,end,version,settledCount,rootCount}=retainedFixture();
   const replace=(i:number,event:unknown)=>({...wire,events:wire.events.map((row,index)=>index===i?event:row)});
   const omit=(i:number)=>({...wire,events:wire.events.filter((_,index)=>index!==i)});
-  const early=[...wire.events];early.splice(16,2,begin,settledCount);
-  const alreadyKnown=wire.events.filter((_,index)=>![15,16,20].includes(index)).map((row,index)=>
+  const early=[...wire.events];early.splice(17,2,begin,settledCount);
+  const alreadyKnown=wire.events.filter((_,index)=>![15,16,17,21].includes(index)).map((row,index)=>
     index===3?{...row,source:{kind:"range",min:0,max:0,step:1},members:[{ordinal:0,variableValue:0,value:{kind:"ordinal"}}]}:
       index===4?{...rootCount,proof:{...rootCount.proof,count:1}}:row);
 
   for(const invalid of [
-    { ...wire,events:early},{...wire,events:alreadyKnown},omit(11),omit(16),omit(17),omit(18),omit(19),omit(10),
+    { ...wire,events:early},{...wire,events:alreadyKnown},omit(11),omit(17),omit(18),omit(19),omit(20),omit(10),
     replace(11,{...admission,invocationId:0}),replace(11,{...admission,producer:"missing"}),
-    replace(17,{...begin,tokenId:1}),replace(17,{...begin,receipt:{...begin.receipt,scope:"foreign"}}),
-    replace(19,{...end,tokenId:1}),replace(18,{...wire.events[18],invocationId:0}),
-    replace(18,{...wire.events[18],version:{...version,"versionId":"incorrect"}}),
-    replace(18,{kind:"frameEnter",invocationId:3,ordinal:1}),
-    replace(16,{...settledCount,proof:{...settledCount.proof,parentRuntimeLoop:"foreign"}}),
-    replace(16,{...settledCount,proof:{...settledCount.proof,count:null,reason:"failed"}}),
+    replace(18,{...begin,tokenId:1}),replace(18,{...begin,receipt:{...begin.receipt,scope:"foreign"}}),
+    replace(20,{...end,tokenId:1}),replace(19,{...wire.events[19],invocationId:0}),
+    replace(19,{...wire.events[19],version:{...version,"versionId":"incorrect"}}),
+    replace(19,{kind:"frameEnter",invocationId:3,ordinal:1}),
+    replace(17,{...settledCount,proof:{...settledCount.proof,parentRuntimeLoop:"foreign"}}),
+    replace(17,{...settledCount,proof:{...settledCount.proof,count:null,reason:"failed"}}),
     replace(4,{...rootCount,proof:{...rootCount.proof,count:1}}),
-    {...wire,events:[...wire.events.slice(0,17),settledCount,...wire.events.slice(17)]},
-    {...wire,events:[...wire.events.slice(0,20),begin,...wire.events.slice(20)]},
+    {...wire,events:[...wire.events.slice(0,18),settledCount,...wire.events.slice(18)]},
+    {...wire,events:[...wire.events.slice(0,21),begin,...wire.events.slice(21)]},
   ])expect(parseNativeScheduleReceipt(invalid)).toBeUndefined();
 });
 it("#3287 checks compiler source order and selected dependency after chronological decoding",()=>{
@@ -148,7 +149,7 @@ it("#3287 checks compiler source order and selected dependency after chronologic
 });
 it("#3287 rejects a claimed terminal count inconsistent with prior scoped loop receipts",()=>{
   const {wire,begin}=retainedFixture();
-  const parsed=parseNativeScheduleReceipt({...wire,events:wire.events.map((row,index)=>index===17?{...begin,receipt:{...begin.receipt,count:2}}:row)});
+  const parsed=parseNativeScheduleReceipt({...wire,events:wire.events.map((row,index)=>index===18?{...begin,receipt:{...begin.receipt,count:2}}:row)});
   expect(parsed).toBeUndefined();
 });
 
@@ -156,11 +157,11 @@ it("#3287 does not let a retained element token complete without its exact obser
   const {wire,admission,inner}=retainedFixture();
   const runtime=`C@${inner}:0`;
   const events=wire.events.map((row,index)=>index===11?{...admission,endpoint:{kind:"element",templateElementId:"C",runtimeElementId:runtime}}:
-    index===18?{kind:"generatedElementOutcome",invocationId:6,ordinal:0,runtimeElementId:runtime,templateElementId:"C",outcome:"condition",branch:"then"}:row);
+    index===19?{kind:"generatedElementOutcome",invocationId:6,ordinal:0,runtimeElementId:runtime,templateElementId:"C",outcome:"condition",branch:"then"}:row);
   expect(parseNativeScheduleReceipt({...wire,events})).toBeDefined();
-  expect(parseNativeScheduleReceipt({...wire,events:events.filter((_,index)=>index!==18)})).toBeUndefined();
-  expect(parseNativeScheduleReceipt({...wire,events:events.map((row,index)=>index===18?{...row,runtimeElementId:"foreign"}:row)})).toBeUndefined();
-  expect(parseNativeScheduleReceipt({...wire,events:events.map((row,index)=>index===19?{...row,completed:false}:row)})).toBeUndefined();
+  expect(parseNativeScheduleReceipt({...wire,events:events.filter((_,index)=>index!==19)})).toBeUndefined();
+  expect(parseNativeScheduleReceipt({...wire,events:events.map((row,index)=>index===19?{...row,runtimeElementId:"foreign"}:row)})).toBeUndefined();
+  expect(parseNativeScheduleReceipt({...wire,events:events.map((row,index)=>index===20?{...row,completed:false}:row)})).toBeUndefined();
 });
 
 it("#3287 cannot accept forged inactive zero without exact native condition outcome",()=>{
@@ -171,4 +172,7 @@ it("#3287 cannot accept forged inactive zero without exact native condition outc
   expect(nativeFrameLedger(input,parsed,undefined,undefined,{...native,conditionInactiveElementIds:new Set()})).toBeUndefined();
   expect(nativeFrameLedger(input,parsed,undefined,undefined,{...native,conditionInactiveElementIds:new Set(["L@O@R:0:0"])})).toBeUndefined();
   expect(nativeFrameLedger(input,parsed,undefined,undefined,{...native,conditionEvaluationTraces:new Map()})).toBeUndefined();
+  const missingOutcome=parseNativeScheduleReceipt({...wire,events:wire.events.filter((_,index)=>index!==16)});
+  expect(missingOutcome).toBeDefined();
+  expect(missingOutcome&&nativeFrameLedger(input,missingOutcome,undefined,undefined,native)).toBeUndefined();
 });

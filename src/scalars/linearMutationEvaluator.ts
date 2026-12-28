@@ -107,6 +107,7 @@ export type IncrementalLinearMutationEvaluator = {
   /** Records Task 25's already-evaluated result exactly once for this owner. */
   registerConditionalResult: (ownerStatementId: string, branch: "then" | "else" | null) => void;
   retainOrderedFrame: (frame:ForGroupExecutionFrame<ScalarEvaluation>,selection:RetainedOrderedFrameSelection)=>RetainedOrderedFrameContext;
+  hasCollectionCarrySnapshot:(id:string)=>boolean;
   withRetainedOrderedFrame:<T>(context:RetainedOrderedFrameContext,run:()=>T)=>T;
   resolveCurrent: (bindingId: BindingId) => ScalarEvaluation;
   peekCurrent:(bindingId:BindingId)=>ScalarEvaluation|undefined;

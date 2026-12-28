@@ -81,6 +81,8 @@ it.each([
   {name:"match-some nested guard and multiple reads",statement:"const Opt:number?=j\nconst N:number=match Opt {none=>0 some Item=>if(Item>0){Probe#x+j+Item}else{7}}\npoint Follow=coordinate(x:N,y:X)",points:[[103,1],[203,2]]},
   {name:"ordered scalar chain",statement:"const N:number=Probe#x+j\nconst K:number=N*2\npoint Follow=coordinate(x:K,y:X)",points:[[204,1],[404,2]]},
   {name:"retired conditional controller",statement:"if(Probe#x>150){\npoint Follow=coordinate(x:j,y:X)\n}",points:[[1,2]]},
+  {name:"selected ready generated geometry guard",statement:"const N:number=if(Anchor#x>150){Probe#x+j}else{7}\npoint Follow=coordinate(x:N,y:X)",points:[[7,1],[202,2]]},
+  {name:"selected prepared immutable collection guard",statement:"const N:number=if(Items.length==1){Probe#x+j}else{7}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
   {name:"selected scalar guard",statement:"const N:number=if(j>0){Probe#x+j}else{0}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[202,2]]},
   {name:"unselected scalar guard",statement:"const N:number=if(j<0){Probe#x+j}else{7}\npoint Follow=coordinate(x:N,y:X)",points:[[7,1],[7,2]]},
   {name:"guard uses exact Module parameter",statement:"const N:number=if(X==1){Probe#x+j}else{8}\npoint Follow=coordinate(x:N,y:X)",points:[[102,1],[8,2]]},
@@ -128,11 +130,13 @@ it("retirement uses the exact original frame, one actual release and no expansio
   }finally{process.dispose();}
 });
 
-it("rejects dropping one actual pending producer from a multi-input retained event",async ()=>{
+it.each([false,true])("rejects dropping one actual pending producer from a multi-input retained event (nested=%s)",async nested=>{
   const mod=moduleFor(cases[0].inner);
   mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
     "point Anchor2=coordinate(x:X*1000+j,y:5)","point Probe2=from(source:Anchor2)",
-    "const N:number=Probe#x+Probe2#x+j","point Follow=coordinate(x:N,y:X)");
+    ...(nested?["for k in range(min:1,max:1,step:1){"]:[]),
+    nested?"const N:number=Probe#x+Probe2#x+k":"const N:number=Probe#x+Probe2#x+j","point Follow=coordinate(x:N,y:X)",
+    ...(nested?["}"]:[]));
   const compiled=await compile([...mod,...caller()]);
   if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
   const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
@@ -146,6 +150,10 @@ it("rejects dropping one actual pending producer from a multi-input retained eve
     expect(ledger(journal)).toBeDefined();
     const token=journal.events.find(e=>e.kind==="retainedEventAdmit"&&e.endpoint.kind==="bindingVersion"&&e.additionalWaits.length===1);
     if(!token||token.kind!=="retainedEventAdmit")throw Error("Missing two actual wait authorities");
+    if(nested){
+      const prior=journal.events.filter(e=>e.kind==="retainedEventAdmit"&&e.endpoint.kind==="element"&&e.tokenId<token.tokenId);
+      expect(prior.some(e=>e.invocationId!==token.invocationId)).toBe(true);
+    }
     const forged={...journal,events:journal.events.map(e=>e.kind==="retainedEventAdmit"&&e.tokenId===token.tokenId?{...e,additionalWaits:[]}:
       e.kind==="retainedEventBegin"&&e.tokenId===token.tokenId?{...e,additionalReceipts:[]}:e)};
     expect(ledger(forged)).toBeUndefined();
@@ -191,5 +199,20 @@ it.each(["point","array"] as const)("geometry carry %s is read from the original
     expect(out.errors).toEqual([]);
     expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow")||p.name?.endsWith("Final")).map(p=>p.kind==="point"?[p.x,p.y]:null))
       .toEqual([[1000,101],[104,1],[3,102],[1000,201],[204,2],[3,202]]);
+  }
+});
+
+it("keeps the authored geometry cycle rejected rather than retaining a future read",async()=>{
+  const mod=moduleFor(cases[0].inner).map(statement=>statement==="point Anchor=coordinate(x:X*100+j,y:4)"?"point Anchor=from(source:Probe)":statement);
+  const compiled=await compile([...mod,...caller()]);
+  expect(compiled.diagnostics.some(d=>d.severity==="error"&&d.code==="dependency-cycle")).toBe(true);
+});
+
+it.each([cases[1],cases[4],cases[5]])("dependent closure does not turn ambiguous or failed $name into a value",async row=>{
+  const mod=moduleFor(row.inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,"const N:number=Probe#x+j","point Follow=coordinate(x:N,y:X)");
+  for(const out of await evaluate([...mod,...caller()])){
+    expect(out.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null))
+      .toEqual(row.name==="settled invalid range"?[[102,1],[202,2]]:[]);
   }
 });

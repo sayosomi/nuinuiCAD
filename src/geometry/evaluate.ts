@@ -128,7 +128,7 @@ import { copyPathGeometry, transformPoint } from "./copyPathGeometry";
 import { sourceSegmentsForGeometry } from "./offsetSourceSegments";
 import { joinedPathGeometryValueKernel } from "./joinedPathGeometryValue";
 import { findLineIntersections, isSelfIntersectingClosedPath } from "./lineIntersections";
-import { evaluateTypedExpressionWithGeometryDemands, GeometryMaterializationDemand, type GeometryBuiltinTargetLookupResult } from "../scalars/expressionEvaluator";
+import { evaluateTypedExpression as evaluateTypedExpressionWithoutDemand, evaluateTypedExpressionWithGeometryDemands, GeometryMaterializationDemand, type GeometryBuiltinTargetLookupResult } from "../scalars/expressionEvaluator";
 import {
   buildTypedDependencyGraph,
   resolveTypedDependencyGraphRuntime,
@@ -554,6 +554,7 @@ export const evaluateElements = (
         !evaluationLimitExcludedElementIds.has(group)&&moduleInstanceIdsWithinEvaluationLimit.has(instance)&&!failedModuleInstanceIds.has(instance)&&!conditionInactiveElementIds.has(instance),
       ...(moduleDemand?{isDemandEdgeActive:moduleDemand.allowsEdge,selectedDemands:moduleDemand.generatedSelections}:{})
     }):undefined;
+  let retainedGuardProbe=false;
   const geometryRuntime = {
     actualReads,
     generatedReadAvailability,
@@ -569,6 +570,7 @@ export const evaluateElements = (
     attemptedGeometryValueOccurrences,
     lazyGeometryValueOccurrences: lazyFrameGeometryValues,
     serviceGeometryDemand: (demand: import("../scalars/expressionEvaluator").GeometryMaterializationDemand) => {
+      if(retainedGuardProbe)throw demand;
       const key = geometryValueOccurrenceKey(demand.target.occurrence);
       if (computedGeometryValues.has(key) || attemptedGeometryValueOccurrences.has(key)) return;
       attemptedGeometryValueOccurrences.add(key);
@@ -3069,7 +3071,14 @@ export const evaluateElements = (
         if(guard.staticSelection==="unselected")return false;
         let selection=guardSelections.get(guard.controllerId);
         if(!selection&&guard.controllerExpression&&guard.controllerKind!=="geometry-value-coalesce"){
-          const evaluation=evaluateOccurrenceIndexForEvaluation(guard.controllerExpression,sourceOrder,id=>locals.get(id)??frameLookup(id));
+          let evaluation:ScalarEvaluation;
+          const previousProbe=retainedGuardProbe;retainedGuardProbe=true;
+          try{
+            evaluation=evaluateTypedExpressionWithoutDemand(guard.controllerExpression,scalarEnvironmentForEvaluation(sourceOrder,id=>locals.get(id)??frameLookup(id)));
+          }catch(error){
+            if(error instanceof GeometryMaterializationDemand)return false;
+            throw error;
+          }finally{retainedGuardProbe=previousProbe;}
           const branch=typedDependencyScalarControllerBranch(evaluation,[guard.branch]);
           if(branch){selection={branch,evaluation};guardSelections.set(guard.controllerId,selection);}
         }
@@ -3086,7 +3095,13 @@ export const evaluateElements = (
       for(const edge of graph.directByEndpointId.get(key)??[]){
         if(edge.moduleCompletion||edge.temporalCarryDemand||edge.moduleConservativeSchedulingOwner)continue;
         const target=edge.to;
-        const selected=edgeSelected(edge);
+        const possiblePending=target.kind==="binding"?retainedScopedOrdinalEvents.event(retainedBindingKey(target.id,path)):
+          target.kind==="version"?(()=>{const version=options.bindingVersions?.versionsById.get(target.id);return version&&retainedScopedOrdinalEvents.event(retainedBindingKey(version.bindingId,path));})():
+          target.kind==="element"||target.kind==="geometry-stage"?(()=>{const runtime=frameIds.get(target.kind==="element"?target.id:target.ownerId);return runtime&&retainedScopedOrdinalEvents.event(retainedElementKey(runtime));})():target.kind==="geometry-value";
+        // No controller probe is needed to capture an existing immutable
+        // lexical slot; never evaluate unrelated guarded prerequisites just
+        // because a different retained event exists somewhere in the scope.
+        const selected=possiblePending?edgeSelected(edge):edge.requiredness!=="conditional";
         // If an actual required controller is itself pending, future selected
         // branch inputs must read their already-existing original slots.
         // Retain those present slots without executing an unselected branch.
@@ -3117,7 +3132,7 @@ export const evaluateElements = (
     for(const step of path){
       const owner=options.forGroupMutationOwnerByElementId?.get(step.templateForGroupId)?.ownerStatementId??step.templateForGroupId;
       for(const carry of options.bindingVersions?.immutableForGroups?.get(owner)?.collectionCarries??[])
-        if(linearMutationResolver.hasCollectionCarrySnapshot(carry.collectionValueId))collectionCarries.add(carry.collectionValueId);
+        if(linearMutationResolver?.hasCollectionCarrySnapshot(carry.collectionValueId))collectionCarries.add(carry.collectionValueId);
     }
     // The canonical lazy collection snapshot may reference the actual lexical
     // frame independently of the scalar graph (carry collection reads have no
