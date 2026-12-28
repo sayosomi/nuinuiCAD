@@ -6,6 +6,7 @@ import {
   type SourceSnapshot
 } from "./logicalStatementSourceMap";
 import { isUnsafeDslContinuationFragment } from "./dslStatementKeywords";
+import { parseSewingStatement } from "./dslSewingParser";
 import { scanDslSource, type DslCommentSegment, type DslLexedLine } from "./dslTokens";
 import { sewingLayout } from "./sewingFormatting";
 
@@ -28,6 +29,7 @@ export type DslFormattingQueryInput = {
 };
 
 type SourceLine = DslLexedLine & { start: number; end: number };
+type SewingParse = ReturnType<typeof parseSewingStatement>;
 type LocalTextEdit = { from: number; to: number; text: string };
 type DelimiterPair = {
   open: number;
@@ -139,26 +141,20 @@ const canonicalCallEdits = (
   source: string,
   options: DslFormattingOptions,
   baseIndent: number,
-  logicalText: string,
-  opensOnNextLine: boolean
+  sewing: SewingParse
 ): LocalTextEdit[] | null => {
   const lines = scanDslSource(source).lines;
   const starts = lineStartsFor(source);
   const code = lines.map((line) => line.code).join("\n");
   const pairs = delimiterPairsFor(code, starts);
   const indentUnit = options.insertSpaces ? " ".repeat(Math.max(1, Math.floor(options.tabSize) || 2)) : "\t";
-  const layout = sewingLayout(logicalText, opensOnNextLine, source, code, pairs);
+  const layout = sewingLayout(sewing, source, code, pairs);
   if (!layout) return null;
   const { edits, callOpen } = layout;
 
   for (const pair of pairs) {
     if (pair.delimiter !== "(" || (pair.open !== callOpen && precedingIdentifierEnd(code, pair.open) === null)) continue;
     if (containsBlankLine(lines, pair, pair.open === callOpen ? pairs : [])) continue;
-    // Comment segments are line-local. Their end offsets cannot tell us
-    // whether a block spans lines or where it is safe to insert a comma.
-    if (lines.some((line, index) =>
-      index > pair.openLine && index <= pair.closeLine && line.startsInBlockComment
-    )) continue;
 
     const scanned = scanCallArgs(code, { start: pair.open + 1, end: pair.close }, { allowOptionalKeys: true });
     if (scanned.errors.length > 0 || scanned.args.length === 0 || scanned.args.some((arg) => arg.keySpan === null)) continue;
@@ -431,7 +427,7 @@ const formatStatementIndentation = (
 // Moving a delimiter can leave a comment on its own line, which may end a
 // logical statement after a blank line. Recheck that boundary on the actual
 // replacement and compare unmasked comments before returning the edit.
-const preservesStatementAndComments = (source: string, replacement: string): boolean => {
+const preservesSewingStatementAndComments = (source: string, replacement: string): boolean => {
   if (!/\/[/*]|\n[ \t]*\n/.test(source)) return true;
   const projected = createLogicalStatementSourceMap({ normalizedSource: replacement, sourceRevision: 0 });
   if (projected.invalidContinuationLines.length || projected.statements.length !== 1) return false;
@@ -450,11 +446,11 @@ const applyStatementFormatting = (
   initialBlockDepth: number,
   options: DslFormattingOptions,
   invalidContinuationLines: ReadonlySet<number>,
-  opensOnNextLine: boolean
+  sewing: SewingParse
 ): string | null => {
   const statementText = source.slice(statement.range.from, statement.range.to);
   if (!isSafeStatement(statement, statementText, invalidContinuationLines)) return null;
-  const edits = canonicalCallEdits(statementText, options, initialBlockDepth, statement.logicalText, opensOnNextLine);
+  const edits = canonicalCallEdits(statementText, options, initialBlockDepth, sewing);
   if (!edits) return null;
   const canonical = applyLocalEdits(statementText, edits);
   const canonicalLines = scanDslSource(canonical).lines;
@@ -474,7 +470,10 @@ const applyStatementFormatting = (
     }
   }
   const formatted = formatStatementIndentation(canonical, initialBlockDepth, options, continuationLines);
-  if (formatted === statementText || !preservesStatementAndComments(statementText, formatted)) return null;
+  if (formatted === statementText) return null;
+  // Other statements can depend on surrounding context (e.g. a Module
+  // export table). Only re-project standalone sewing declarations here.
+  if (sewing && !preservesSewingStatementAndComments(statementText, formatted)) return null;
   return formatted;
 };
 
@@ -580,16 +579,16 @@ export const queryDslFormatting = ({
       // An interior comment belongs to the declaration even when only part of it is selected.
       for (let line = statement.range.startLine; line <= statement.range.endLine; line += 1) coveredLines.add(line - 1);
       if (selectionRange && (from < selectionRange.from || to > selectionRange.to)) continue;
-      // The local statement scanner starts outside comments. If the first
-      // line closes a previous block comment, its prefix is not standalone DSL.
-      if (lines[statement.range.startLine - 1]?.startsInBlockComment) continue;
+      const sewing = parseSewingStatement(statement.logicalText, sourceMap.statements[index + 1]?.structural === "open");
+      // Sewing header offsets require the full line to start outside comments.
+      if (sewing && lines[statement.range.startLine - 1]?.startsInBlockComment) continue;
       const newText = applyStatementFormatting(
         normalizedSource,
         statement,
         blockDepths[statement.range.startLine - 1] ?? 0,
         indentOptions,
         invalidContinuationLines,
-        sourceMap.statements[index + 1]?.structural === "open"
+        sewing
       );
       if (newText !== null) edits.push({ range: { from, to }, newText });
 

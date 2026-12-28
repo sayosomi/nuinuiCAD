@@ -1,5 +1,5 @@
 import { matchingDslDelimiter, scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { parseSewingStatement } from "./dslSewingParser";
+import type { parseSewingStatement } from "./dslSewingParser";
 
 type Pair = { open: number; close: number; openLine: number; closeLine: number };
 type Layout = {
@@ -21,13 +21,11 @@ function completeTuple(value: string, open: "(" | "[", size: number) {
  * A null layout leaves an incomplete statement entirely untouched.
  */
 export function sewingLayout(
-  logicalText: string,
-  opensOnNextLine: boolean,
+  parsed: ReturnType<typeof parseSewingStatement>,
   source: string,
   code: string,
   pairs: readonly Pair[],
 ): Layout | null {
-  const parsed = parseSewingStatement(logicalText, opensOnNextLine);
   const edits: Layout["edits"] = [];
   if (!parsed) return { callOpen: null, edits };
   if (!parsed.statement || parsed.diagnostics.length) return null;

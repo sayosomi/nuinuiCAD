@@ -188,6 +188,24 @@ marks:[slot:Slot])`;
     check(source, broken + "\npiece Next(panel: Cut)");
   });
 
+  it.each([
+    [
+      "module Palette() {\n", "export {\n/// Tip\nconst Tip: point = coordinate(x:2,y:5)\n}", "\n}",
+      "  export {\n    /// Tip\n    const Tip: point = coordinate(\n      x: 2,\n      y: 5,\n    )\n  }",
+    ],
+    [
+      "", "point P=coordinate(x:1, /* first\nsecond */ y:2)", "",
+      "point P=coordinate(\n  x: 1,\n  /* first\nsecond */ y: 2,\n)",
+    ],
+  ])("retains ordinary formatting in %s%s", (prefix, body, suffix, expected) => {
+    const start = "nui 1\n" + prefix;
+    const source = start + body + suffix;
+    const output = start + expected + suffix;
+    check(source, output);
+    expect(format(source, { from: start.length, to: start.length + body.length })).toBe(output);
+    expect(compileFreshCanonicalText(output).status).toBe("valid");
+  });
+
   it("leaves comments inside partially selected declarations alone", () => {
     const source = "panel Shape(outline:[\n    // bottom\nbase:Base,rim:Rim\n])";
     expect(edits(source, { from: source.indexOf("    //"), to: source.indexOf("])") })).toEqual([]);
