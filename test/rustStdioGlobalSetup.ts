@@ -244,6 +244,7 @@ const isStdioTargetSpecification = (specification: TestSpecification) =>
 
 const conditionalFixtureTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/extractDeclarationRuntime.test.ts"),
+  resolve(repositoryRoot, "test/extractIntervalRuntime.test.ts"),
   resolve(repositoryRoot, "test/transformCopyDeclarationRuntime.test.ts"),
   resolve(repositoryRoot, "test/tangentAngleRuntime.test.ts")
 ]);
