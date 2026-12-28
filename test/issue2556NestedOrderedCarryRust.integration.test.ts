@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
@@ -58,9 +59,8 @@ describe("#2556 generic outer dispatch to the canonical nested ordered owner", (
     return { fixture, input, results };
   };
 
-  it.each(["range", "shadowed range", "line", "path"] as const)("reads a concrete generic %s ancestor in an admitted ordered drawable", async kind => {
-    const shadowed = kind === "shadowed range";
-    const rangeParent = kind === "range" || shadowed;
+  it.each(["range", "line", "path"] as const)("reads a concrete generic %s ancestor in an admitted ordered drawable", async kind => {
+    const rangeParent = kind === "range";
     const parent = rangeParent ? [outer] : [
       "line Short = segment(start: (0, 0), end: (3, 0))",
       "line Long = segment(start: (0, 1), end: (4, 1))",
@@ -68,10 +68,9 @@ describe("#2556 generic outer dispatch to the canonical nested ordered owner", (
       "for outer in Parents {"
     ];
     const ordinate = rangeParent ? "outer" : "outer#length";
-    const innerBinder = shadowed ? "outer" : "item";
     const { fixture, input, results } = await evaluateBoth(["nui 1", ...parent,
-      `  ${nestedRange.replace("for item", `for ${innerBinder}`)} carry last: number = 1 {`,
-      `    point Incoming = coordinate(x: last, y: ${ordinate})`, `    next last = last + ${innerBinder}`, "  }",
+      `  ${nestedRange} carry last: number = 1 {`,
+      `    point Incoming = coordinate(x: last, y: ${ordinate})`, "    next last = last + item", "  }",
       `  point Final = coordinate(x: last, y: ${ordinate})`, "}"]);
     const loops = fixture.elements.filter(element => element.type === "forGroup");
     expect(loops).toHaveLength(2);
@@ -88,10 +87,27 @@ describe("#2556 generic outer dispatch to the canonical nested ordered owner", (
           return { path: row.occurrencePath.map(step => step.iterationIndex), point };
         })).toEqual(expected.flatMap((values, parent) => values.map((x, child) => ({
           path: name === "Incoming" ? [parent, child] : [parent],
-          point: expect.objectContaining({ kind: "point", x, y: shadowed && name === "Incoming" ? child + 5 : parent + 3 })
+          point: expect.objectContaining({ kind: "point", x, y: parent + 3 })
         }))));
       }
     }
+  });
+
+  it("rejects the former shadowed range fixture at its exact duplicate binder before ordered execution (#2163)", () => {
+    // The former positive shadowing case is now explicitly illegal. Keep its
+    // full original nested carry source, not a reduced unrelated duplicate.
+    const source = ["nui 1", outer, `  ${nestedRange.replace("for item", "for outer")} carry last: number = 1 {`,
+      "    point Incoming = coordinate(x: last, y: outer)", "    next last = last + outer", "  }",
+      "  point Final = coordinate(x: last, y: outer)", "}"].join("\n");
+    const result = compileFreshCanonicalText(source, true, true);
+    const outerStart = source.indexOf("for outer") + 4, innerStart = source.lastIndexOf("for outer") + 4;
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics).toHaveLength(1);
+    expect(result.diagnostics[0]).toMatchObject({
+      severity: "error", code: "nested-iteration-binder-duplicate", line: 3,
+      physicalSpan: { segments: [{ from: innerStart, to: innerStart + "outer".length }] },
+      relatedInformation: [{ physicalSpan: { segments: [{ from: outerStart, to: outerStart + "outer".length }] } }]
+    });
   });
 
   it.each(["line", "path"] as const)("retains %s binder identity and advances both genuine carry kinds", async type => {
