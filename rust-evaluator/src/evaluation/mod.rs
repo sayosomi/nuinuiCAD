@@ -1776,10 +1776,9 @@ fn evaluate_element_by_type_with_numeric_observer(
                             &trace,
                         );
                     }
-                    state.condition_evaluation_traces.push(serde_json::json!({
-                        "elementId": id.clone(),
-                        "trace": trace,
-                    }));
+                    state
+                        .condition_evaluation_traces
+                        .record(&id, active_branch, trace);
                     active_branch
                 }
                 None => {
@@ -3695,6 +3694,62 @@ struct GeneratedVisibilityAdmission {
     template_id: ElementId,
 }
 
+struct GeneratedRuntimeAdmission<'a> {
+    id: &'a str,
+    template_id: &'a str,
+    loop_id: Option<&'a str>,
+    instance_is_visible: bool,
+    drawable_scope: bool,
+    may_replay: bool,
+}
+
+// A demand expansion can re-enter a previously admitted ordinary (including
+// container-only) occurrence. Retain its exact runtime identity and replace
+// the current payload, but do not repeat its metadata admission. This does
+// not retire its evaluation: the scheduler still runs the live container.
+fn admit_generated_runtime_element(
+    state: &mut EvaluationState,
+    generated_element: &Value,
+    admission: GeneratedRuntimeAdmission<'_>,
+    effective_visible_element_ids: &mut Vec<ElementId>,
+    visibility_admissions: Option<&mut Vec<GeneratedVisibilityAdmission>>,
+) {
+    let existing = if admission.may_replay {
+        state.elements_by_id.get(admission.id).copied()
+    } else {
+        None
+    };
+    if existing.is_none() && admission.drawable_scope {
+        if let (Some(admissions), Some(loop_id)) = (visibility_admissions, admission.loop_id) {
+            admissions.push(GeneratedVisibilityAdmission {
+                id: admission.id.to_owned(),
+                loop_id: loop_id.to_owned(),
+                template_id: admission.template_id.to_owned(),
+            });
+        }
+    }
+    if admission.drawable_scope
+        && admission.instance_is_visible
+        && effective_visible_element_ids
+            .iter()
+            .any(|id| id == admission.template_id)
+        && (existing.is_none()
+            || !effective_visible_element_ids
+                .iter()
+                .any(|id| id == admission.id))
+    {
+        effective_visible_element_ids.push(admission.id.to_owned());
+    }
+    if let Some(index) = existing {
+        state.elements[index] = generated_element.clone();
+    } else {
+        state
+            .elements_by_id
+            .insert(admission.id.to_owned(), state.elements.len());
+        state.elements.push(generated_element.clone());
+    }
+}
+
 fn ordered_enabled_drawable(
     id: &str,
     state: &EvaluationState,
@@ -4318,7 +4373,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         consumed_geometry_inputs: HashMap::new(),
         generated_occurrence_input_inspection,
         geometry_mutation_executions: Vec::new(),
-        condition_evaluation_traces: Vec::new(),
+        condition_evaluation_traces: Default::default(),
         instance_base_geometry: HashMap::new(),
         errors: Vec::new(),
         geometry_value_errors: Vec::new(),
@@ -6614,10 +6669,9 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             current_source_order,
                             None,
                         );
-                        state.condition_evaluation_traces.push(serde_json::json!({
-                            "elementId": id.clone(),
-                            "trace": trace,
-                        }));
+                        state
+                            .condition_evaluation_traces
+                            .record(&id, active_branch, trace);
                         active_branch
                     }
                 }
@@ -8465,7 +8519,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             .filter_map(element_id)
             .filter(|id| condition_inactive_ids.contains(id))
             .collect(),
-        condition_evaluation_traces: state.condition_evaluation_traces,
+        condition_evaluation_traces: state.condition_evaluation_traces.into_publication(),
         dependency_activation_selections: dependency_activation_selections.into_iter().map(|(controller_id, branch)|
             serde_json::json!({"controllerId":controller_id,"branch":branch})).collect(),
         for_group_generated_rows: state.for_group_generated_rows,
