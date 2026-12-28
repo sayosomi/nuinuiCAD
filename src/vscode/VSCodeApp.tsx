@@ -1888,12 +1888,26 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const pendingBelongingRangeChoice=useRef<ReturnType<typeof currentBelongingRange> & {requestId:number}|null>(null);
   const belongingRangeRequestId=useRef(0);
   const [belongingRangeAvailabilityEpoch,setBelongingRangeAvailabilityEpoch]=useState(0);
+  const belongingRangeObservationLifetime=useRef<{queued:boolean}|null>(null);
+  useLayoutEffect(()=>{
+    const lifetime={queued:false};
+    belongingRangeObservationLifetime.current=lifetime;
+    return ()=>{if(belongingRangeObservationLifetime.current===lifetime)belongingRangeObservationLifetime.current=null;};
+  },[]);
   const retireBelongingRange=useCallback(()=>{
     pendingBelongingRangeChoice.current=null;
     belongingRangeCache.current=null;
     const ui=useCadUiStore.getState();
     if(ui.selectionSubject.kind==="range")ui.clearElementSelection();
-    queueMicrotask(()=>setBelongingRangeAvailabilityEpoch(epoch=>epoch+1));
+    const lifetime=belongingRangeObservationLifetime.current;
+    if(lifetime&&!lifetime.queued){
+      lifetime.queued=true;
+      queueMicrotask(()=>{
+        if(belongingRangeObservationLifetime.current!==lifetime)return;
+        lifetime.queued=false;
+        setBelongingRangeAvailabilityEpoch(epoch=>epoch+1);
+      });
+    }
   },[]);
   useLayoutEffect(()=>useCadUiStore.subscribe((next,previous)=>{
     if(next.showCanvasPoints!==previous.showCanvasPoints||next.hiddenCanvasLayerIds!==previous.hiddenCanvasLayerIds||
