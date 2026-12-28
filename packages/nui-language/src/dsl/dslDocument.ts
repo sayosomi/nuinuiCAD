@@ -82,7 +82,7 @@ import { rootNumericConstructionInputs } from "./rootNumericConstructionInputs";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, isDslValueTypeAssignable, nominalRecordTypeOfDslValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement, geometryArrayDeferredModuleExportId, geometryArrayModuleOwnerIndexOf, moduleParameterByName } from "./geometryArraySemanticAnalysis";
-import type { GenericArraySourceTarget, GenericArrayValueSemantic } from "./geometryArraySemanticAnalysis";
+import type { GenericArraySourceTarget, GenericArrayValueSemantic, GeometryArrayValueSemantic } from "./geometryArraySemanticAnalysis";
 import { valueForRangeBoundBindingId, valueForRangeBoundNames, type DslArrayMappedValue, type DslArraySemanticValue } from "./geometryArraySemantics";
 import {
   buildSourceLexicalNamespaceIndex,
@@ -391,7 +391,7 @@ export type CompiledDslDocument = {
   /** Exact source receipts for immutable geometry carry reads. */
   sourceCarryReferenceSites?: readonly {statementIndex:number;span:DslSpan;bindingId:BindingId}[];
   /** Compiler-owned authored collection carry expressions, not runtime values. */
-  sourceCarryCollectionValues?: readonly GenericArrayValueSemantic[];
+  sourceCarryCollectionValues?: readonly (GenericArrayValueSemantic | GeometryArrayValueSemantic)[];
   /** Source-only semantic projection used by host-neutral Definition Query. */
   sourceSemanticAnalysis?: ModuleSemanticAnalysis;
   /** Task 3 source-only module semantic result; never contains runtime geometry || instance IDs. */
@@ -2131,7 +2131,7 @@ const compileDslDocumentCore = (
     ) ?? null;
   const carryCollectionDiagnostics: DslDiagnostic[] = [];
   const immutableCarryCollectionValues: GenericArrayValueSemantic[] = [];
-  const sourceCarryCollectionValues: GenericArrayValueSemantic[] = [];
+  const sourceCarryCollectionValues: (GenericArrayValueSemantic | GeometryArrayValueSemantic)[] = [];
   const immutableCarryCollectionControlFlowValues: {
     statementIndex: number;
     ownerModuleDefinitionStatementIndex: number | null;
@@ -2177,6 +2177,32 @@ const compileDslDocumentCore = (
         !parsedExpression.expression ||
         parsedExpression.diagnostics.length > 0
       ) continue;
+      // Geometry operands have their own existing typed array resolver.
+      // Retain its exact authored phase for Source, independent of runtime
+      // expansion. In particular, a direct named collection or a literal's
+      // member is not an independently declared runtime binding.
+      if (isDslGeometryValueType(valueType.elementType)) {
+        const resolved = collectionSemanticAnalysis?.resolveGeometryArrayExpressionAt({
+          statementIndex: expressionSource.statementIndex,
+          statementId: expressionSource.valueId,
+          expectedValueType: declarationType,
+          expression: parsedExpression.expression,
+          expressionOffset: expressionSource.span.start
+        });
+        if (resolved?.value && resolved.diagnostics.length === 0) sourceCarryCollectionValues.push({
+          statementId: expressionSource.valueId,
+          statementIndex: expressionSource.statementIndex,
+          name: declaration.name,
+          type: { kind: "geometryArray", elementType: valueType.elementType.kind },
+          declaredValueType: declarationType,
+          ownerModuleDefinitionStatementIndex,
+          exported: false,
+          value: resolved.value
+        });
+        // Source projection only. Geometry carry execution plans retain
+        // their established owner and are not fed to scalar lowering.
+        continue;
+      }
       const runtimeSemantic = isCollectionControlFlow || (ownerModuleDefinitionStatementIndex !== null && (expressionKind === "literal" || expressionKind === "reference"));
       if (!runtimeSemantic && expressionKind !== "reference") continue;
       const resolved = collectionSemanticAnalysis?.resolveGenericArrayExpressionAt({
