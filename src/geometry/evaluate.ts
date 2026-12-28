@@ -43,7 +43,7 @@ import {
   elementTypesWithoutOwnDrawableGeometry,
   directNumericRecordIterationValueIdFor,
   moduleRecordCollectionBinderFieldIdForPath,
-  elementDisplayName
+  elementDisplayName,dslRequiredValueTypeOf,isDslOptionalValueType,isScalarExpressionTypeAssignable,scalarValueMatchesType
 } from "@nuinuicad/nui-language";
 import {
   activityAllowsEvaluation,
@@ -425,6 +425,87 @@ export const evaluateElements = (
   }
   const forGroupExpectedOccurrenceCountByTemplateId = new Map<ElementId, number>();
   const scopedGeneratedExpectedCounts = new ScopedGeneratedExpectedCounts();
+  // Only compiler-demanded binder/template pairs are retained. A publication
+  // row is not a reached frame; the actual execution gate saves the value.
+  const loopMemberTargetsByTemplate=new Map<ElementId,Map<BindingId,NonNullable<Extract<TypedScalarExpression,{kind:"loopMember"}>["runtime"]>>>();
+  for(const demand of options.typedDependencyGraph?.loopMemberDemands??[]){
+    if(demand.activation?.guards.some(guard=>guard.staticSelection==="unselected"))continue;
+    const target=demand.target;
+    const binders=loopMemberTargetsByTemplate.get(target.templateElementId)??new Map();
+    binders.set(target.binderId,target);
+    loopMemberTargetsByTemplate.set(target.templateElementId,binders);
+  }
+  type LoopMemberSnapshot =
+    | {kind:"scalar";value:ScalarEvaluation}
+    | {kind:"record";identity:string;value:import("../scalars/declarationEvaluator").ScalarProgramCollectionSnapshot;explicitNone:boolean}
+    | {kind:"geometry";value:Exclude<GeometryBuiltinTargetLookupResult,{kind:"unavailable"}>|null};
+  const loopMemberSnapshots=new Map<ElementId,Map<BindingId,LoopMemberSnapshot|null>>();
+  const sameLoopMemberSnapshot=(left:LoopMemberSnapshot,right:LoopMemberSnapshot):boolean=>{
+    if(left.kind!==right.kind)return false;
+    if(left.kind==="record"&&right.kind==="record"){
+      const a=left.value,b=right.value;
+      return left.identity===right.identity&&left.explicitNone===right.explicitNone&&a.valueId===b.valueId&&
+        a.localBindings.size===b.localBindings.size&&[...a.localBindings].every(([id,value])=>JSON.stringify(value)===JSON.stringify(b.localBindings.get(id)))&&
+        (a.collectionCarrySnapshots?.size??0)===(b.collectionCarrySnapshots?.size??0)&&
+        [...a.collectionCarrySnapshots??[]].every(([id,snapshot])=>b.collectionCarrySnapshots?.get(id)===snapshot);
+    }
+    return JSON.stringify(left)===JSON.stringify(right);
+  };
+  const loopMemberRow=(target:NonNullable<Extract<TypedScalarExpression,{kind:"loopMember"}>["runtime"]>,ordinal:number|null)=>{
+    if(!loopMemberTargetsByTemplate.get(target.templateElementId)?.has(target.binderId))return {issueCode:"evaluation-collection-index-unavailable"} as const;
+    const roster=generatedOrdinalRoster(target.templateElementId,forGroupGeneratedRows,elementsById,activeForGroupElementIdMap);
+    if(!roster)return {issueCode:"evaluation-collection-index-unavailable"} as const;
+    const selected=ordinal??(hasUniqueGeneratedOrdinal(roster,target.templateElementId,forGroupExpectedOccurrenceCountByTemplateId,scopedGeneratedExpectedCounts)?0:null);
+    if(selected===null)return {issueCode:"evaluation-collection-index-unavailable"} as const;
+    const row=roster.rows[selected];
+    return row?{row}:{issueCode:"evaluation-collection-index-invalid"} as const;
+  };
+  const resolveLoopMember:import("../scalars/expressionEvaluator").ScalarLoopMemberResolver=(node,ordinal,sourceOrder)=>{
+    const type=node.type??{kind:"number"} as const,target=node.runtime;
+    const error=(issueCode:Extract<ScalarEvaluation,{status:"error"}>["issueCode"]):ScalarEvaluation=>({status:"error",type,issueCode});
+    if(!target)return error("evaluation-collection-index-unavailable");
+    const selected=loopMemberRow(target,ordinal);
+    if("issueCode" in selected&&selected.issueCode)return error(selected.issueCode);
+    const snapshot=selected.row&&loopMemberSnapshots.get(selected.row.generatedElementId)?.get(target.binderId);
+    if(!snapshot)return error("evaluation-collection-index-unavailable");
+    if(snapshot.kind==="scalar")return snapshot.value;
+    if(snapshot.kind==="record"){
+      const required=dslRequiredValueTypeOf(node.source.valueType);
+      if(required?.kind!=="record"||required.identity!==snapshot.identity)return error("evaluation-runtime-value-type-mismatch");
+      if(snapshot.explicitNone)return isDslOptionalValueType(type)?{status:"ok",type,value:{kind:"none"}}:error("evaluation-collection-index-unavailable");
+      const fields=node.source.projectedRecordFieldPath??node.source.fieldOccurrences.map(site=>site.field),field=fields.at(-1);
+      if(!field||node.source.geometryProperty)return error("evaluation-collection-index-unavailable");
+      const owner=elementsById.get(target.binderOwnerElementId);
+      const actualField=owner?.type==="forGroup"?owner.iterationRecordProjection?.fields.find(candidate=>{
+        const path=candidate.fieldPath??[candidate];
+        return path.length===fields.length&&path.every((part,i)=>part.recordStatementId===fields[i]!.recordStatementId&&part.fieldIndex===fields[i]!.fieldIndex);
+      }):undefined;
+      const result=scalarBindingResolver?.resolveCollectionRecordField?.(snapshot.value.valueId,0,
+        {...field,type:actualField?.type??type,fieldPath:fields},sourceOrder,snapshot.value);
+      if(!result)return error("evaluation-collection-index-unavailable");
+      if(result.status==="error")return result;
+      return isScalarExpressionTypeAssignable(result.type,type)&&scalarValueMatchesType(type,result.value)
+        ?{...result,type}:error("evaluation-runtime-value-type-mismatch");
+    }
+    if(snapshot.value===null)return isDslOptionalValueType(type)?{status:"ok",type,value:{kind:"none"}}:error("evaluation-collection-index-unavailable");
+    const value=node.source.geometryProperty&&computedReferencePathValue(snapshot.value,node.source.geometryProperty);
+    return typeof value==="number"?{status:"ok",type,value:{kind:"number",value}}:error("evaluation-geometry-property-unavailable");
+  };
+  const resolveLoopMemberRecord:import("../scalars/declarationEvaluator").LoopMemberRecordResolver=(source,ordinal)=>{
+    const selected=loopMemberRow(source.runtime,ordinal);
+    const snapshot=selected.row&&loopMemberSnapshots.get(selected.row.generatedElementId)?.get(source.runtime.binderId);
+    return snapshot?.kind==="record"&&snapshot.identity===source.typeIdentity?snapshot.value:undefined;
+  };
+  const resolveLoopMemberGeometry:NonNullable<import("./scalarProgramEvaluation").DocumentGeometryRuntime["resolveLoopMemberGeometry"]>=(target,ordinal)=>{
+    if(!target.runtime)return undefined;
+    const selected=loopMemberRow(target.runtime,ordinal);
+    const snapshot=selected.row&&loopMemberSnapshots.get(selected.row.generatedElementId)?.get(target.runtime.binderId);
+    if(snapshot?.kind!=="geometry")return undefined;
+    if(snapshot.value===null)return target.source.projectedType.kind==="optional"?{kind:"unavailable",reason:"explicit-none"}:undefined;
+    if(target.geometryType==="point"&&target.source.geometryPointKey)
+      return resolveDerivedPoint(snapshot.value,target.source.geometryPointKey,runtimeElementsById)??undefined;
+    return snapshot.value;
+  };
   const retainedScopedOrdinalEvents = new RetainedScopedOrdinalEvents();
   const pendingScopedOrdinalConsumers = new Set<ElementId>();
 
@@ -558,6 +639,7 @@ export const evaluateElements = (
     }):undefined;
   let retainedGuardProbe=false;
   const geometryRuntime = {
+    resolveLoopMember,resolveLoopMemberGeometry,resolveLoopMemberRecord,
     actualReads,
     generatedReadAvailability,
     currentFrameElementIds:()=>activeForGroupElementIdMap,
@@ -1404,6 +1486,7 @@ export const evaluateElements = (
     return issueCode === undefined ? result : { status: "error", type: { kind: "number" }, issueCode };
   };
   const collectionLookupsForEvaluation = (sourceOrder: number, lookupBinding: (bindingId: BindingId) => ScalarEvaluation = scalarBindingLookupFor([])) => ({
+      lookupLoopMember:(node:import("../scalars/expressionEvaluator").ScalarLoopMemberRead,ordinal:number|null)=>resolveLoopMember(node,ordinal,sourceOrder),
       ...(scalarBindingResolver?.resolveGeometryCollectionEndpoint ? {
         lookupGeometryCollectionEndpoint: (target: Extract<import("@nuinuicad/nui-language").ScalarExpressionResolvedGeometryTarget, { kind: "geometryCollectionIndex" }>, index: number) =>
           collectionEndpointForFrame(lookupBinding)!(target, index, sourceOrder)
@@ -1541,6 +1624,7 @@ export const evaluateElements = (
     };
     const scalarEnvironmentFor = (evaluationSourceOrder: number) => ({
       lookupBinding,
+      lookupLoopMember:(node:import("../scalars/expressionEvaluator").ScalarLoopMemberRead,ordinal:number|null)=>resolveLoopMember(node,ordinal,evaluationSourceOrder),
       lookupGeometryProperty: (reference: Parameters<typeof resolveDocumentGeometryProperty>[1]) => resolveGeometryPropertyForEvaluation(reference, evaluationSourceOrder, lookupBinding),
       lookupGeometryTarget: (target: Parameters<typeof resolveDocumentGeometryTarget>[1]) => resolveGeometryTargetForEvaluation(target, evaluationSourceOrder, lookupBinding),
       ...(scalarBindingResolver?.resolveCollectionIndex ? {
@@ -2242,7 +2326,8 @@ export const evaluateElements = (
       // before checking absence, rather than mistaking that outcome for failure.
       const geometry = resolveGeometryValueProgramTarget(target, sourceOrder);
       const bound = target.kind === "geometryValueForBinder" ? activeGeometryMembersByBinderId.get(target.binderId) : undefined;
-      const explicitlyAbsent = target.kind === "geometryValue" && !target.pointKey &&
+      const explicitlyAbsent = target.kind==="loopMemberGeometry"&&geometry?.kind==="unavailable"&&geometry.reason==="explicit-none" ||
+        target.kind === "geometryValue" && !target.pointKey &&
         explicitNoneGeometryValues.has(geometryValueOccurrenceKey(target.occurrence)) ||
         target.kind === "geometryValueForBinder" && !target.pointKey && (
           explicitNoneGeometryBinders.has(target.binderId) ||
@@ -3317,7 +3402,7 @@ export const evaluateElements = (
         if (unavailableModulePrerequisite.excluded) evaluationLimitExcludedElementIds.add(element.id);
         return;
       }
-      const applied = materializePropertyBoundElement(element, [enabledEntry], lookupBinding, resolveScalarGeometryProperty);
+      const applied = materializePropertyBoundElement(element, [enabledEntry], lookupBinding, resolveScalarGeometryProperty,undefined,collectionLookupsForEvaluation(sourceOrder,lookupBinding).lookupLoopMember);
       if (!applied.ok) {
         orderedEnabledValues.set(element.id, false);
         runtimeElementsById.set(element.id, { ...element, enabled: false });
@@ -3332,6 +3417,51 @@ export const evaluateElements = (
       element = applied.element;
     }
     effectiveEnabledIds.add(element.id);
+    if(sourceElement){
+      const demanded=loopMemberTargetsByTemplate.get(sourceElement.id);
+      for(const [bindingId,target] of demanded??[]){
+        const owner=elementsById.get(target.binderOwnerElementId);
+        const frame=ancestorOccurrencePath.filter(step=>step.templateForGroupId===target.binderOwnerElementId);
+        const bindings=ancestorIterationVariables.filter(binding=>binding.bindingId===bindingId);
+        if(owner?.type!=="forGroup"||frame.length!==1||bindings.length!==1)continue;
+        const binding=bindings[0]!;
+        // Geometry/record collections have no scalar override. Never use
+        // their presentation ordinal as a scalar value.
+        const scalar=binding.scalarValueOverride??(!owner.iterationSource?{
+          status:"ok" as const,type:{kind:"number" as const},value:{kind:"number" as const,value:binding.value}
+        }:undefined);
+        const declared=owner.iterationElementValueType&&dslRequiredValueTypeOf(owner.iterationElementValueType);
+        let value:LoopMemberSnapshot|undefined;
+        if(declared?.kind==="record"&&declared.identity){
+          const receipt=validatedRecordFrames.get(owner.id);
+          const record=receipt&&activeIterationRecordValues.get(receipt.binderValueId);
+          if(record){
+            const explicitNone=options.scalarProgram?.collectionValues?.some(node=>node.valueId===record.valueId&&node.kind==="none")===true;
+            value={kind:"record",identity:declared.identity,explicitNone,value:{
+              ...record,localBindings:new Map(record.localBindings),
+              ...(record.collectionCarrySnapshots?{collectionCarrySnapshots:new Map(record.collectionCarrySnapshots)}:{})
+            }};
+          }
+        }else if(declared?.kind==="point"||declared?.kind==="line"||declared?.kind==="path"){
+          const bound=activeGeometryMembersByBinderId.get(bindingId);
+          if(explicitNoneGeometryBinders.has(bindingId))value={kind:"geometry",value:null};
+          else if(bound){
+            // A capture uses the actual current producer and stage. Do not
+            // evaluate or replay a missing immutable geometry occurrence here.
+            const snapshot=resolveSelectedGeometryValueInput(bound,sourceOrder,lookupBinding,geometryCarryValues,"verified-publication");
+            if(snapshot&&snapshot.kind!=="unavailable")value={kind:"geometry",value:structuredClone(snapshot)};
+          }
+        }else if(scalar)value={kind:"scalar",value:scalar};
+        if(!value)continue;
+        const snapshots=loopMemberSnapshots.get(element.id)??new Map<BindingId,LoopMemberSnapshot|null>();
+        const previous=snapshots.get(bindingId);
+        snapshots.set(bindingId,previous===undefined?value:previous&&sameLoopMemberSnapshot(previous,value)?previous:null);
+        loopMemberSnapshots.set(element.id,snapshots);
+      }
+      const leaf=ancestorOccurrencePath.at(-1);
+      if(leaf&&moduleDemand?.captureOnlyGenerated(leaf.templateForGroupId,sourceElement.id,leaf.iterationIndex,
+        ancestorOccurrencePath,forGroupGeneratedRows,ancestorElementIdMap.get(leaf.templateForGroupId)??leaf.templateForGroupId))return;
+    }
 
     const selectedCoordinate = (inspectionSelector?.ownerKind === "drawableNumeric" ||
       inspectionSelector?.ownerKind === "drawableNumericLiteral") &&
@@ -3681,7 +3811,8 @@ export const evaluateElements = (
           });
           if (recordMembers.some((fields) => fields.size > 0)) iterationRecordFieldOverrides = recordMembers;
         }
-        const geometryCollectionNode = options.geometryCollectionNodesByValueId?.get(forGroupElement.iterationSourceValueId);
+        // Carry collections publish the selected generation into the current runtime map.
+        const geometryCollectionNode = geometryCollectionNodesByValueId.get(forGroupElement.iterationSourceValueId);
         optionalGeometryMembersForLoop = preparedOptional;
         const iterationGeometryMembers = !preparedOptional && geometryCollectionNode ? iterationValues.map((index) => resolveMember(index, iterationBindingId, () => {
             const target = resolveGeometryCollectionMemberForNode(
@@ -5102,7 +5233,7 @@ export const evaluateElements = (
               inspectedProperty={value};
             else if(selectedProperty.sourceKind==="expression"&&frame)inspectedProperty={frame,value};
           }
-        }:undefined
+        }:undefined,collectionLookupsForEvaluation(sourceOrder,lookupBinding).lookupLoopMember
       );
       if (!materialized.ok) {
         errors.push(materialized.error);
@@ -5121,7 +5252,7 @@ export const evaluateElements = (
         elementToEvaluate,
         textPropertyBindingEntriesForElement,
         lookupBinding,
-        resolveScalarGeometryProperty
+        resolveScalarGeometryProperty,undefined,collectionLookupsForEvaluation(sourceOrder,lookupBinding).lookupLoopMember
       );
       if (!materialized.ok) {
         errors.push(materialized.error);

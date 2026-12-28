@@ -963,11 +963,11 @@ describe("evaluateElements", () => {
     );
   });
 
-  it("shadows an outer iteration binding when a nested for group reuses its variable name", () => {
+  it("keeps the inner iteration value independent of its outer binder", () => {
     const { result, elementId } = compileAndEvaluate(`nui 1
 for i in range(min: 100, max: 300, step: 100) {
-  for i in range(min: 1, max: 2, step: 1) {
-    point P = coordinate(x: i, y: 0)
+  for j in range(min: 1, max: 2, step: 1) {
+    point P = coordinate(x: j, y: 0)
   }
 }`);
     expect(result.errors).toEqual([]);

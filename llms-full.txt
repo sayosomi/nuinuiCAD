@@ -815,6 +815,17 @@ zero when several exist. The same authored occurrence spelling is used for
 geometry targets, scalar geometry-property reads, and generated-candidate
 insertion.
 
+Use `Mark[2].loop.i` to read the actual iteration binder `i` that generated
+the selected drawable, rather than the occurrence number. In nested
+statement-for loops, each enclosing named binder is available with its
+original value type. Normal Record fields, geometry attributes and optional
+access follow the binder's type (for example, `Mark[1].loop.item#x` for a
+point binder). The receiver must be the original generated drawable, not an
+alias or a public member of another Module instance. Inside a Module, these
+references are private to its definition. A bare receiver is legal only for
+a unique occurrence; unexecuted occurrences and unavailable values are
+reported instead of substituted.
+
 ### Point offsets
 
 Use `P + (dx, dy)` to add a coordinate offset, or `P - (dx, dy)` to subtract
@@ -2590,6 +2601,12 @@ expression; `Name[index]#length` reads the length of a line-like occurrence.
 Nested statement-for expansions preserve the complete occurrence path. A bare
 `Name` is accepted only when exactly one occurrence is available and otherwise
 reports an unavailable/ambiguous occurrence rather than choosing zero.
+
+A nested statement-for may not reuse the name of an enclosing statement-for
+binder. Sibling loops may reuse a name, and a separate value-producing for
+retains its original lexical rules. To read an iteration's binder from a
+generated drawable, use `Name[index].loop.binder`; see
+[Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md).
 
 A geometry collection binder may supply `from(source: item)` inside its
 statement-for body. Each iteration materializes the current collection member

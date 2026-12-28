@@ -211,6 +211,7 @@ fn ordinary_geometry_call_rejects_unproved_carriers_and_does_not_expose_operands
         for_group_template_element_id: None,
         for_group_target_source_order: None,
         for_group_index: None,
+        loop_member: None,
     };
     let call = |target| TypedScalarExpression::Call {
         span,

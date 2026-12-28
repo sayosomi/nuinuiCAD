@@ -17,6 +17,7 @@ import { styleOriginSelector, styleRuntimePropertyType } from "../model/drawingM
 import {
   matchesAuthoredIndexedGeometryProperty,
   projectAuthoredCollectionIndex,
+  projectAuthoredLoopMember,
   projectAuthoredIndexedGeometryProperty,
   projectAuthoredGuardedScalarAccess,
   type ScalarCallArgumentNode,
@@ -100,6 +101,8 @@ interface TraversalState {
     readonly target: ScalarExpressionResolvedGeometryTarget | null;
   }>;
   readonly geometryPropertyReferences?: ReadonlyMap<number, ScalarExpressionResolvedGeometryProperty | null>;
+  readonly loopMemberReferences?: ScalarExpressionTypecheckContext["loopMemberReferences"];
+  readonly loopMemberRuntimeFor?: ScalarExpressionTypecheckContext["loopMemberRuntimeFor"];
   readonly optionalMemberReferences?: ReadonlyMap<number, ScalarExpressionResolvedOptionalMember | null>;
   cursor: number;
   readonly diagnostics: ScalarExpressionTypecheckDiagnostic[];
@@ -594,6 +597,16 @@ const checkNode = (
     }
 
     case "referenceAccess": {
+      const loopMember = state.loopMemberReferences?.get(node.span.start);
+      const loopAccess = loopMember ? projectAuthoredLoopMember(node) : null;
+      if (loopMember && loopAccess) {
+        const index = loopAccess.ordinal ? checkNode(loopAccess.ordinal, NUMBER_TYPE, state) : null;
+        const indexOk = index === null || checkOperandType(state, index, NUMBER_TYPE);
+        const type = indexOk ? scalarExpressionTypeOfDslValueType(loopMember.projectedType) : null;
+        if (!type) addDiagnostic(state,{code:"scalar-type-mismatch",span:node.span,message:"このループ変数の値はスカラー式では利用できません。"});
+        const runtime=state.loopMemberRuntimeFor?.(loopMember);
+        return {kind:"loopMember",span:node.span,source:loopMember,index,type,...(runtime?{runtime}:{})};
+      }
       const resolved = state.geometryPropertyReferences?.get(node.span.start);
       const leading = node.postfix[0];
       const collectionIndex = projectAuthoredCollectionIndex(node);
@@ -1158,6 +1171,25 @@ const checkNode = (
       }
 
       let argumentsAreValid = true;
+      const checkLoopGeometry=(argument:ScalarExpressionAst,expected:"point"|"line"|"path",endpoint=false):ScalarExpressionResolvedGeometryTarget|null=>{
+        if(argument.kind!=="referenceAccess")return null;
+        const source=state.loopMemberReferences?.get(argument.span.start);
+        if(!source)return null;
+        const access=projectAuthoredLoopMember(argument);
+        if(!access)return null;
+        const index=access.ordinal?checkNode(access.ordinal,NUMBER_TYPE,state):null;
+        const type=source.projectedType;
+        const valid=isDslGeometryValueType(type)&&(!endpoint||!!source.geometryPointKey)&&
+          (endpoint||isModuleGeometryInterfaceAssignable(type.kind,expected))&&(!index||checkOperandType(state,index,NUMBER_TYPE));
+        if(!valid){
+          addDiagnostic(state,{code:"scalar-type-mismatch",span:argument.span,message:"ループ変数の型が図形の要求型と一致しません。"});
+          argumentsAreValid=false;
+          return null;
+        }
+        const runtime=state.loopMemberRuntimeFor?.(source);
+        return {kind:"loopMemberGeometry",source,index,...(runtime?{runtime}:{}),statementId:source.binderOwnerStatementId,
+          statementIndex:source.binderStatementIndex,geometryType:endpoint?"path":type.kind};
+      };
       const checkArgument = (nodeArgument: ScalarCallArgumentNode, parameterType: BuiltinParameterType | undefined): TypedBuiltinArgument => {
         if (!parameterType) {
           argumentsAreValid = false;
@@ -1167,6 +1199,12 @@ const checkNode = (
           const sourceArgument = nodeArgument.expression;
           const endpoint = state.geometryEndpointArguments?.get(sourceArgument.span.start);
           let target = endpoint?.target ?? null;
+          if(sourceArgument.kind==="referenceAccess"&&state.loopMemberReferences?.has(sourceArgument.span.start)){
+            target=checkLoopGeometry(sourceArgument,"path",true);
+            const key=target?.kind==="loopMemberGeometry"?target.source.geometryPointKey:undefined;
+            if(!target||!key)argumentsAreValid=false;
+            return {kind:"geometryEndpoint",endpointKey:key??"start",target};
+          }
           if (sourceArgument.kind === "geometryProperty" && sourceArgument.occurrenceIndex) {
             const occurrenceIndex = checkNode(sourceArgument.occurrenceIndex, NUMBER_TYPE, state);
             if (!checkOperandType(state, occurrenceIndex, NUMBER_TYPE)) argumentsAreValid = false;
@@ -1188,6 +1226,11 @@ const checkNode = (
 
         let target: ScalarExpressionResolvedGeometryTarget | null = null;
         const sourceArgument = nodeArgument.expression;
+        if(sourceArgument.kind==="referenceAccess"&&state.loopMemberReferences?.has(sourceArgument.span.start)){
+          target=checkLoopGeometry(sourceArgument,parameterType);
+          if(!target)argumentsAreValid=false;
+          return {kind:"geometryReference",expectedGeometryType:parameterType,target};
+        }
         if (sourceArgument.kind === "reference" && sourceArgument.localArgumentDotSpan) {
           checkNode(sourceArgument, null, state);
           argumentsAreValid = false;
@@ -1324,6 +1367,8 @@ export const typecheckScalarExpression = (
     geometryBuiltinArguments: context.geometryBuiltinArguments,
     geometryEndpointArguments: context.geometryEndpointArguments,
     geometryPropertyReferences: context.geometryPropertyReferences,
+    loopMemberReferences: context.loopMemberReferences,
+    loopMemberRuntimeFor: context.loopMemberRuntimeFor,
     optionalMemberReferences: context.optionalMemberReferences,
     cursor: 0,
     diagnostics: [],

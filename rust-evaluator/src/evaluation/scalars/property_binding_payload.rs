@@ -447,6 +447,7 @@ pub(crate) fn declared_type(expression: &TypedScalarExpression) -> Option<Scalar
         TypedScalarExpression::OptionalMember { r#type, .. } => r#type.clone(),
         TypedScalarExpression::ChoiceLiteral { r#type, .. }
         | TypedScalarExpression::Reference { r#type, .. }
+        | TypedScalarExpression::LoopMember { r#type, .. }
         | TypedScalarExpression::CollectionIndex { r#type, .. }
         | TypedScalarExpression::Unary { r#type, .. }
         | TypedScalarExpression::Binary { r#type, .. }

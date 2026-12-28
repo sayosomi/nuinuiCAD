@@ -140,7 +140,8 @@ export const materializePropertyBoundElement = (
   inspection?: {
     frame: (entry: PropertyBindingRuntimeEntry,node:TypedScalarExpression)=>ScalarInspectionFrame|undefined;
     applied: (entry:PropertyBindingRuntimeEntry,value:ScalarEvaluation,frame?:ScalarInspectionFrame)=>void;
-  }
+  },
+  lookupLoopMember?:import("../scalars/expressionEvaluator").ScalarEvaluationEnvironment["lookupLoopMember"]
 ): PropertyMaterializationResult => {
   if (!entriesForElement || entriesForElement.length === 0) return { ok: true, element };
 
@@ -149,7 +150,7 @@ export const materializePropertyBoundElement = (
     const frame=entry.expression?inspection?.frame(entry,entry.expression):undefined;
     const evaluation = entry.expression
       ? evaluateTypedExpression(entry.expression, {
-          lookupBinding: resolveBinding,
+          lookupBinding: resolveBinding, lookupLoopMember,
           ...(frame?{onExpressionEvaluated:frame.observe}:{}),
           ...(resolveGeometryProperty ? { lookupGeometryProperty: resolveGeometryProperty } : {})
         })

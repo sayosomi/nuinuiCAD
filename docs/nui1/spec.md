@@ -311,6 +311,26 @@ points are one-based. Internal runtime identifiers do not encode authored
 selection authority. A color literal such as `#ff00ff` is recognized only in
 its existing value position; a `#` after a receiver is a geometry selector.
 
+A generated drawable occurrence also exposes the immutable value of each
+actual lexical statement-for ancestor through `.loop.<binderName>`. For
+example, `Mark[2].loop.i` reads the value of `i` in the selected occurrence,
+not its ordinal. The same occurrence selection rules apply; bare
+`Mark.loop.i` requires a unique occurrence. Nested statement-for binders have
+distinct names: redeclaring the name of a still-enclosing statement-for binder
+is invalid, even if the inner binder is unused. Sibling loops and value-for
+binders retain their normal lexical rules.
+
+The loop member has the binder's exact value type. Ordinary Record member
+access (`.`), geometry attributes (`#`), and optional access (`?.`, `?#`)
+continue according to that type. The receiver is the actual generated
+drawable declaration, not a geometry alias, derived point, or transformation
+result. A Module's generated drawable exposes the binder only within its
+defining Module, never through an instance's public geometry export. `loop`
+is not otherwise a reserved identifier. The member depends on the executed
+occurrence and its actual binder value, independently of whether the
+drawable's own geometry succeeds. A missing or unexecuted occurrence, or an
+unavailable binder value, is an error, not an invented value or `none`.
+
 Every ordinary value reference, including scalar references, geometry
 references, derived points, endpoints, and property references, uses this same
 bare-name form:

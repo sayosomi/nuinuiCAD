@@ -145,23 +145,17 @@ const lineNumberAtOffset = (source: string, offset: number): number | undefined 
   return line;
 };
 
-const renameOccurrences = (compiled: CompiledDslDocument, index: DslSemanticOccurrenceIndex) =>
+const renameOccurrences = (index: DslSemanticOccurrenceIndex) =>
   index.occurrences.filter(({ identity }) => {
-    if (identity.kind === "typed") {
-      return compiled.bindingAnalysis?.catalog.bindingsById.get(identity.bindingId)?.kind !== "iteration";
-    }
-    return identity.kind !== "module" || (
-      identity.target.kind !== "moduleIteration" &&
-      identity.target.kind !== "moduleElementLocalVariable"
-    );
+    return identity.kind !== "module" || identity.target.kind !== "moduleElementLocalVariable";
   });
 
 const candidatesFor = (compiled: CompiledDslDocument): RenameCandidate[] =>
-  renameOccurrences(compiled, createDslSemanticOccurrenceIndex(compiled));
+  renameOccurrences(createDslSemanticOccurrenceIndex(compiled));
 
 const candidateAt = (compiled: CompiledDslDocument, position: number): { candidate: RenameCandidate; target: DslRenameTarget; occurrenceIndex:DslSemanticOccurrenceIndex } | null => {
   const index = createDslSemanticOccurrenceIndex(compiled);
-  const occurrences = renameOccurrences(compiled, index);
+  const occurrences = renameOccurrences(index);
   const candidate = dslSemanticReferenceOccurrenceAt(compiled, { ...index, occurrences }, position, compiled.spans.sourceMap.source.length);
   if (!candidate) return null;
   const oldName = candidate.identity.kind === "modifier"
@@ -746,6 +740,49 @@ const projectOptionalMatchBinderRenameEdits = (
   return {ok:true,edits};
 };
 
+/** A statement-for binder and its selected occurrence member are the same
+ * authored declaration even though runtime frames are distinct. Reuse the
+ * exact Source occurrence proof, including unrelated identities, after the
+ * candidate is compiled. */
+const projectIterationBinderRenameEdits = (
+  sourceText:string,compiled:CompiledDslDocument,index:DslSemanticOccurrenceIndex,identity:DslSemanticIdentity,newName:string
+):{ok:true;edits:readonly DslRenameEdit[]}|{ok:false;rejection:DslRenameRejection}=>{
+  if(!isBareScalarRenameName(newName))return {ok:false,rejection:{reason:"invalid-name",message:"for binder は有効な識別子である必要があります。"}};
+  const ids=compiled.statementMap?.statementIdByStatementIndex;
+  if(!ids)return {ok:false,rejection:unavailableRenameRejection()};
+  const occurrences=dslSemanticOccurrenceSet(index,identity);
+  if(occurrences.status!=="ready")return {ok:false,rejection:unavailableRenameRejection()};
+  const declaration=occurrences.occurrences.filter(item=>item.kind==="declaration");
+  if(declaration.length!==1)return {ok:false,rejection:unavailableRenameRejection()};
+  const moduleOwner=identity.kind==="module"&&identity.target.kind==="moduleIteration"?identity.target.statementId:undefined;
+  const ownerIndex=identity.kind==="typed"
+    ?compiled.bindingAnalysis?.catalog.bindingsById.get(identity.bindingId)?.statementIndex
+    :moduleOwner!==undefined?[...ids].find(([,id])=>id===moduleOwner)?.[0]:undefined;
+  if(ownerIndex===undefined)return {ok:false,rejection:unavailableRenameRejection()};
+  const owner=compiled.statements[ownerIndex];
+  const variable=owner?.kind==="element"&&owner.type==="forGroup"&&owner.payloadSpans.variable;
+  const range=variable&&physicalRange(compiled,ownerIndex,variable);
+  if(!range||range.from!==declaration[0]!.from||range.to!==declaration[0]!.to)
+    return {ok:false,rejection:unavailableRenameRejection()};
+  const oldName=sourceText.slice(range.from,range.to);
+  if(newName===oldName)return {ok:true,edits:[]};
+  if(occurrences.occurrences.some(item=>sourceText.slice(item.from,item.to)!==oldName))
+    return {ok:false,rejection:unavailableRenameRejection()};
+  const edits=occurrences.occurrences.map(({from,to})=>({from,to,expectedText:oldName,newText:newName}));
+  if(!exactRenameEditsMatchSource(sourceText,edits))return {ok:false,rejection:unavailableRenameRejection()};
+  const candidateSource=[...edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>
+    text.slice(0,edit.from)+edit.newText+text.slice(edit.to),sourceText);
+  const after=compiled.moduleRuntimeContext?compileSourceSemanticRenameCandidate(candidateSource,compiled):compileDslDocument(candidateSource,{
+    ...sourceInterpretationFor(compiled),assignedElementIds:compiled.statementMap!.elementIdByStatementIndex,assignedStatementIds:ids
+  });
+  if(!after?.document||!after.statementMap?.statementIdByStatementIndex||
+     after.diagnostics.some(d=>d.severity==="error")||
+     !mapsMatch(ids,after.statementMap.statementIdByStatementIndex)||
+     !semanticRenameOccurrencesRemainStable(compiled,after,edits))
+    return {ok:false,rejection:{reason:"reference-resolution-change",family:"typed",referencedName:newName}};
+  return {ok:true,edits};
+};
+
 const projectCarryRenameEdits = (
   sourceText: string,
   compiled: CompiledDslDocument,
@@ -937,7 +974,12 @@ const planDslRenameEditsWithoutQualification = (
   const identity = directRecordBacking && selectedIdentity.kind === "recordValue"
     ? { kind: "module" as const, target: { kind: "moduleSource" as const, statementId: selectedIdentity.statementId } }
     : selectedIdentity;
-  if (identity.kind === "typed") {
+  if ((identity.kind==="typed"&&exact.compiled.bindingAnalysis?.catalog.bindingsById.get(identity.bindingId)?.kind==="iteration")||
+      (identity.kind==="module"&&identity.target.kind==="moduleIteration")){
+    const projected=projectIterationBinderRenameEdits(exact.source.normalizedSource,exact.compiled,selected.occurrenceIndex,identity,newName);
+    if(!projected.ok)return {status:"rejected",rejection:projected.rejection};
+    edits=projected.edits;
+  } else if (identity.kind === "typed") {
     const valueForBinder = identity.bindingId.startsWith("value-for-binder:") || identity.bindingId.startsWith("geometry-value-for-binder:");
     if(selected.occurrenceIndex.localMatchBindersById?.has(identity.bindingId)){
       const projected=projectOptionalMatchBinderRenameEdits(exact.source.normalizedSource,exact.compiled,selected.occurrenceIndex,identity.bindingId,newName);

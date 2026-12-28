@@ -870,3 +870,12 @@ it("#2924 formatting preserves multiline hole evaluation and the following names
   expect(formatted).toMatch(/^ {2}point Inside/m);
   expect(formatted).toMatch(/^point Outside/m);
 });
+
+it("#2163 preserves the authored selected-occurrence loop member and its selector through formatting",()=>{
+ const source=["nui 1","for i in range(min:0,max:1,step:1) {","point Mark=coordinate(x:i,y:0)","}","const Index:number=1","const Read:number=Mark[Index].loop.i"].join("\n");
+ const formatted=formatText(source);
+ expect(formatted).not.toBe(source);
+ expect(formatted).toContain("Mark[Index].loop.i");
+ expect(format(formatted)).toEqual([]);
+ expect(compileFreshCanonicalText(formatted,true,true).diagnostics).toEqual([]);
+});

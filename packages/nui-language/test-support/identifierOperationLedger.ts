@@ -90,9 +90,6 @@ const dispositionFor = (row: InventoryRole): LedgerRow["operations"] => {
   const constructionProof = [...identifierConstructionProofs, ...identifierBuiltinProofs, ...identifierStructuredProofs, ...identifierAdditionalStructuredProofs, ...identifierIndexedAndLocalProofs].find(proof => proof.roles.includes(row.id));
   if (constructionProof) {
     const proven = allOperations("shared-proven", "Canonical occurrence and candidate proof with independently authored construction ranges.", constructionProof.id);
-    if (row.id === "argument.for..variable" || row.id === "statement.element.for-binder" || row.id === "module.moduleIteration") {
-      proven.rename = { status: "not-applicable", reason: "Statement iteration binders have read-only definition and search; existing rename policy excludes them.", evidence: constructionProof.id };
-    }
     return proven;
   }
   if (row.id === "lexical.sewing" || row.id.startsWith("statement.sewing."))
@@ -134,10 +131,8 @@ const bindProof = (proof:string, roles:readonly string[], supported:readonly Ope
   for(const role of roles) for(const operation of supported) allowed.add(role+"."+operation);
   proofRoleOperations.set(proof,allowed);
 };
-const readOnlyIterationRoles = new Set(["argument.for..variable","statement.element.for-binder","module.moduleIteration"]);
 for(const proof of [...identifierConstructionProofs,...identifierBuiltinProofs,...identifierStructuredProofs,...identifierAdditionalStructuredProofs,...identifierIndexedAndLocalProofs]) {
-  bindProof(proof.id,proof.roles.filter(role=>!readOnlyIterationRoles.has(role)));
-  bindProof(proof.id,proof.roles.filter(role=>readOnlyIterationRoles.has(role)),["definition","references"]);
+  bindProof(proof.id,proof.roles);
 }
 for(const [role,proof] of Object.entries(coveredRoles)) bindProof(proof,[role]);
 bindProof("sewing-source-identities", ["lexical.sewing", "statement.sewing.name", "statement.sewing.panel-member", "statement.sewing.sewing-argument"]);

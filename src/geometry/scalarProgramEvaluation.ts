@@ -75,7 +75,7 @@ export type ScalarBindingResolver = {
   resolveCollectionRecordField?: (
     collectionValueId: string,
     index: number,
-    field: { recordStatementId: string; fieldIndex: number; type: import("@nuinuicad/nui-language").ScalarExpressionType },
+    field: { recordStatementId: string; fieldIndex: number; type: import("@nuinuicad/nui-language").ScalarExpressionType;fieldPath?:readonly {recordStatementId:string;fieldIndex:number}[] },
     sourceOrder: number,
     snapshot?:import("../scalars/declarationEvaluator").ScalarProgramCollectionSnapshot
   ) => ScalarEvaluation;
@@ -127,6 +127,9 @@ export type LinearScalarBindingResolver = {
 };
 
 export type DocumentGeometryRuntime = {
+  resolveLoopMember?:import("../scalars/expressionEvaluator").ScalarLoopMemberResolver;
+  resolveLoopMemberRecord?:import("../scalars/declarationEvaluator").LoopMemberRecordResolver;
+  resolveLoopMemberGeometry?:(target:Extract<ScalarExpressionResolvedGeometryTarget,{kind:"loopMemberGeometry"}>,ordinal:number|null)=>GeometryBuiltinTargetLookupResult|undefined;
   /** Exact generated identity of the currently executing lexical frame. */
   actualReads?: import("../scalars/actualReads").ActualReads;
   generatedReadAvailability?: import("./generatedReadAvailability").GeneratedReadAvailability;
@@ -923,6 +926,12 @@ export const resolveDocumentGeometryTarget = (
   // builtin wrapper or the current immutable carry frame). Its value ID
   // is not a drawable identity and cannot enter the generic fallback.
   if (target.kind === "geometryCollectionIndex") return undefined;
+  if(target.kind==="loopMemberGeometry"){
+    if(!target.runtime||!geometry.resolveLoopMemberGeometry)return undefined;
+    const ordinal=target.index?resolveOccurrenceIndex?.(target.index,sourceOrder):undefined;
+    if(target.index&&(!ordinal||ordinal.status!=="ok"||ordinal.value.kind!=="number"||!Number.isSafeInteger(ordinal.value.value)||ordinal.value.value<0))return undefined;
+    return geometry.resolveLoopMemberGeometry(target,ordinal?.status==="ok"&&ordinal.value.kind==="number"?ordinal.value.value:null);
+  }
   if (target.kind === "geometryCarry") {
     geometry.actualReads?.read(`binding:${target.bindingId}`);
     const carried = geometry.geometryCarryValues?.get(target.bindingId);
@@ -1027,7 +1036,7 @@ export const createDocumentScalarBindingResolver = (
     resolveGeometryCollectionEndpoint,
     geometry?.serviceGeometryDemand,
     capture,
-    { statements, actualReads: geometry?.actualReads, withGeneratedReadBinding:geometry?.generatedReadAvailability?.withBinding, resolveIterationRecord: geometry?.resolveIterationRecord, ...(iteration ? { iteration } : {}) }
+    { statements, actualReads: geometry?.actualReads, withGeneratedReadBinding:geometry?.generatedReadAvailability?.withBinding, resolveIterationRecord: geometry?.resolveIterationRecord, resolveLoopMember:geometry?.resolveLoopMember,resolveLoopMemberRecord:geometry?.resolveLoopMemberRecord, ...(iteration ? { iteration } : {}) }
   );
   const evaluator = makeEvaluator(inspection);
   const collectionResolver = evaluator.collectionResolver;
@@ -1138,7 +1147,7 @@ export const createDocumentLinearScalarBindingResolver = (
     inspection,
     geometry?.resolveIterationRecord,
     geometry?.actualReads,
-    geometry?.generatedReadAvailability?.withBinding
+    geometry?.generatedReadAvailability?.withBinding,geometry?.resolveLoopMember,geometry?.resolveLoopMemberRecord
   );
   const collectionResolver = createScalarProgramCollectionResolver(
     { collectionValues },
@@ -1152,7 +1161,7 @@ export const createDocumentLinearScalarBindingResolver = (
     (valueId, sourceOrder, snapshots) => (snapshots ? undefined : geometry?.resolveIterationRecord?.(valueId)) ??
       evaluator.resolveCollectionSnapshot(valueId, sourceOrder),
     resolveGeometryCollectionEndpoint,
-    geometry?.actualReads
+    geometry?.actualReads,geometry?.resolveLoopMember,geometry?.resolveLoopMemberRecord
   );
   const evaluateOccurrenceIndex = (expression: TypedScalarExpression, sourceOrder: number,
     observeIndex?: OccurrenceIndexObserver): ScalarEvaluation => evaluateTypedExpression(expression, {

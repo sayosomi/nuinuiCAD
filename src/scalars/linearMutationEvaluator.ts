@@ -261,7 +261,9 @@ export const createIncrementalLinearMutationEvaluator = (
   inspection?: ScalarInspectionCapture,
   resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined,
   reads?: import("./actualReads").ActualReads,
-  withGeneratedReadBinding?: <T>(bindingId:BindingId,evaluate:()=>T)=>T
+  withGeneratedReadBinding?: <T>(bindingId:BindingId,evaluate:()=>T)=>T,
+  resolveLoopMember?:import("./expressionEvaluator").ScalarLoopMemberResolver,
+  resolveLoopMemberRecord?:import("./declarationEvaluator").LoopMemberRecordResolver
 ): IncrementalLinearMutationEvaluator => {
   const evaluateTypedExpression: typeof import("./expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
     evaluateTypedExpressionWithGeometryDemands(expression, environment, serviceGeometryDemand);
@@ -353,7 +355,7 @@ export const createIncrementalLinearMutationEvaluator = (
       return result;
     },
     resolveGeometryCollectionEndpoint,
-    reads
+    reads,resolveLoopMember,resolveLoopMemberRecord
   );
 
   const materializeCollectionSnapshot = (

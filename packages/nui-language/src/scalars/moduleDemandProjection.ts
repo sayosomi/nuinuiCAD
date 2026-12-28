@@ -80,7 +80,7 @@ const sparseCompletion = (edge: TypedDependencyEdge, sparse: ReadonlySet<Element
 };
 
 export const moduleGeneratedIndexSelector=(edge:TypedDependencyEdge,request:ModuleGeneratedOccurrenceDemand):ModuleDemandIndex=>({
-    id:encodeIdentityTuple([typedDependencyEndpointId(edge.from),request.templateElementId,...request.stagePath,
+    id:encodeIdentityTuple([typedDependencyEndpointId(edge.from),request.templateElementId,...request.stagePath,...(request.loopMemberBinderId?[request.loopMemberBinderId,String(request.singletonLoopMember??false)]:[]),
       String(request.index.span.start),String(request.index.span.end)]),
     sourceEndpointId:typedDependencyEndpointId(edge.from),expression:request.index,
     target:{kind:"generated",templateElementId:request.templateElementId,stagePath:request.stagePath}
@@ -260,6 +260,7 @@ export const projectModuleDemand = (
   while(walk.status==="reached") {
     let changed=dispatchChanged;dispatchChanged=false;
     for(const request of expandGenerated?generatedOccurrenceDemands:[]) {
+      if(request.loopMemberBinderId)continue;
       const endpointId=typedGeometryStageEndpointId(request.templateElementId,request.stagePath);
       if(demandedSeeds.has(endpointId))continue;
       if(!graph.directByEndpointId.has(endpointId)&&!graph.reverseByEndpointId.has(endpointId))

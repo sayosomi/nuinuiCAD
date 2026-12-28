@@ -1,9 +1,9 @@
 import type { DslGeometryDeclarationCategory } from "./dslConstructions";
 import type { DslDiagnostic, DslModuleExportEntry, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
-import type { DslArrayValueType, DslValueType } from "./dslValueTypes";
+import type { DslArrayValueType, DslNonArrayValueType, DslValueType } from "./dslValueTypes";
 import type { DslArrayLiteralValue, DslArraySemanticValue } from "./geometryArraySemantics";
 import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
-import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import type { AuthoredLoopMemberAccess, ScalarExpressionAst } from "../scalars/expressionAst";
 import type { ScalarExpressionType, ScalarType } from "../scalars/types";
 import type { BindingId } from "../scalars/bindingCatalog";
 import type { StatementIdentity } from "../document/statementIdentity";
@@ -37,6 +37,12 @@ export type ModuleParameterSlot = {
 };
 
 export type ModuleRecordSourceTarget = (
+  | {
+      kind:"loopMemberRecord";
+      source:LoopMemberSourceTarget;
+      index:ModuleScalarExpressionSemantic|null;
+      typeIdentity:RecordTypeIdentity;
+    }
   | {
       kind: "recordCollectionIndex";
       collectionValueId: string;
@@ -190,6 +196,15 @@ export type ModuleScalarSourceTarget =
     };
 
 export type ModuleGeometrySourceTarget =
+  | {
+      kind:"loopMemberGeometry";
+      source:LoopMemberSourceTarget;
+      index:ModuleScalarExpressionSemantic|null;
+      geometryKind:"point"|"line";
+      interfaceType:ModuleGeometryInterfaceType;
+      /** Internal immutable operand owned by the actual drawable argument. */
+      inlineValueId?:StatementIdentity;
+    }
   | ModuleRecordFieldValueSourceTarget
   | {
       kind: "geometryCarry";
@@ -567,6 +582,43 @@ export type ModuleStaticNameReference = {
         exportedIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity> };
 };
 
+/** Compile-only source authority for a loop-member operand. Runtime lowering
+ * must retain its selected occurrence and actual frame value, not substitute
+ * an ordinary lexical iteration binding read. */
+export type LoopMemberSourceTarget = {
+  kind: "loopMember";
+  templateStatementId: StatementIdentity;
+  templateStatementIndex: number;
+  moduleDefinitionStatementIndex: number | null;
+  binderStatementIndex: number;
+  binderOwnerStatementId: StatementIdentity;
+  binderId: BindingId;
+  binderName: string;
+  binderDeclarationSpan: DslSpan;
+  valueType: DslNonArrayValueType;
+  access: AuthoredLoopMemberAccess;
+  /** Typed projection after the selected binder; never changes its identity. */
+  projectedType: DslValueType;
+  fieldOccurrences: readonly {field:RecordFieldIdentity;span:DslSpan}[];
+  /** Compiler-only field projection for an immutable selected whole Record. It has no authored field token. */
+  projectedRecordFieldPath?:readonly RecordFieldIdentity[];
+  geometryProperty?: string;
+  geometryPointKey?: "start"|"end";
+};
+
+/** Concrete compiler-owned join of an authored loop member to its materialized
+ * template and the lexical iteration frame. No generated row or drawable
+ * stage has yet been selected. */
+export type LoopMemberRuntimeTarget = {
+  readonly templateElementId: string;
+  readonly binderOwnerElementId: string;
+  /** Innermost actual statement-for which owns the template. */
+  readonly templateOwnerElementId:string;
+  readonly binderId: BindingId;
+  /** Outermost statement-for in the same concrete definition. */
+  readonly executionOwnerElementId: string;
+};
+
 export type ModuleScalarExpressionSemantic = {
   ast: ScalarExpressionAst;
   staticNames?: readonly ModuleStaticNameReference[];
@@ -578,6 +630,7 @@ export type ModuleScalarExpressionSemantic = {
   type: ScalarExpressionType | null;
   references: readonly ModuleScalarReference[];
   geometryProperties: readonly ModuleGeometryPropertyReference[];
+  loopMemberReferences?: readonly { span: DslSpan; target: LoopMemberSourceTarget }[];
   optionalMembers?: readonly ModuleOptionalMemberReference[];
   geometryBuiltinArguments: readonly ModuleGeometryBuiltinArgumentSemantic[];
 };
@@ -1011,6 +1064,7 @@ export type ModuleGeometryValueSemantic = {
   conditionalExportGuard?: ConditionalPointExportReceipt;
   /** Compiler-owned argument occurrence; not an authored or exported name. */
   inlinePointOffset?: true;
+  inlineLoopMemberOperand?:true;
   /** A typed, non-drawable coordinate supplied as a collection member. */
   inlineCollectionCoordinate?: true;
   /** Local scalar match bindings captured by a selected collection member. */
@@ -1034,7 +1088,7 @@ export type ModuleGeometryValueSemantic = {
 
 /** Compiler-owned inline geometry operands are not declarations. */
 export const isInlineGeometryOperand = (value: ModuleGeometryValueSemantic | null | undefined): boolean =>
-  Boolean(value?.inlinePointOffset || value?.inlineCollectionCoordinate || value?.inlineMatchScrutinee);
+  Boolean(value?.inlinePointOffset || value?.inlineLoopMemberOperand || value?.inlineCollectionCoordinate || value?.inlineMatchScrutinee);
 
 export const inlineCollectionCoordinateValueId = (statementId: StatementIdentity, start: number): StatementIdentity =>
   `${statementId}:inline-collection-coordinate:${start}`;

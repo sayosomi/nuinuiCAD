@@ -829,6 +829,11 @@ fn validate_typed_expression_runtime_targets(
                     pending.push((index, local_binding_ids));
                 }
             }
+            TypedScalarExpression::LoopMember { index, .. } => {
+                if let Some(index) = index {
+                    pending.push((index, local_binding_ids));
+                }
+            }
             TypedScalarExpression::CollectionIndex {
                 index,
                 collection_value_id,
@@ -2228,6 +2233,7 @@ mod tests {
             explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_match_scalar_bindings: Default::default(),
             geometry_value_binders: HashMap::new(),
+            loop_member_frames: Default::default(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),
@@ -2303,6 +2309,7 @@ mod tests {
             explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_match_scalar_bindings: Default::default(),
             geometry_value_binders: HashMap::new(),
+            loop_member_frames: Default::default(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),

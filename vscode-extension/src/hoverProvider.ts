@@ -141,6 +141,8 @@ export const createPreparedNuiHoverProvider = (environment: NuiPreparedHoverEnvi
     if (docs && docsMarkdown) return hover({ range: docs.range, markdown: docsMarkdown });
 
     const view = graph ?? local;
+    const iterationBinder = exact?.iterationBinder(normalizedOffset);
+    if (iterationBinder) return hover(iterationBinder);
     const computedField = view.computedRecord(normalizedOffset);
     if (computedField) return hover(computedField);
     const transformation = view.transformation(normalizedOffset);

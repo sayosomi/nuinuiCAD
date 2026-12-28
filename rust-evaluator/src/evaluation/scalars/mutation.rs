@@ -963,6 +963,73 @@ impl<'a> ScalarMutationResolver<'a> {
         }
     }
 
+    fn captured_loop_member_record(&self, owner: &str) -> Option<CollectionCarrySnapshot> {
+        let alias = self
+            .program
+            .generic_whole_record_aliases
+            .get(owner)
+            .or_else(|| {
+                self.program
+                    .for_group_owners_by_element_id
+                    .get(owner)?
+                    .whole_record_alias
+                    .as_ref()
+            })?;
+        self.active_whole_record_iteration_aliases
+            .get(&alias.alias_value_id)
+            .cloned()
+    }
+    fn captured_loop_member_record_field(
+        &self,
+        snapshot: &CollectionCarrySnapshot,
+        path: &[(String, usize)],
+        r#type: &ScalarType,
+        state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        let Some((record_statement_id, field_index)) = path.last() else {
+            return super::super::loop_member_runtime::unavailable(r#type);
+        };
+        if let Some(error) = snapshot.error.clone() {
+            return result_for_scalar_type(error, r#type);
+        }
+        if self.program.collection_values.iter().any(|value| {
+            value.value_id == snapshot.value_id
+                && matches!(value.value, ValidatedScalarProgramCollectionValue::None)
+        }) {
+            return if matches!(r#type, ScalarType::Optional { .. }) {
+                ScalarEvaluation::Ok {
+                    r#type: r#type.clone(),
+                    value: ScalarValue::None,
+                }
+            } else {
+                super::super::loop_member_runtime::unavailable(r#type)
+            };
+        }
+        let field = ValidatedScalarProgramRecordFieldIdentity {
+            record_statement_id: record_statement_id.clone(),
+            field_index: *field_index,
+            r#type: r#type.clone(),
+            field_path: Some(
+                path.iter()
+                    .map(|(id, index)| {
+                        super::program_payload::ValidatedScalarProgramRecordFieldPathEntry {
+                            record_statement_id: id.clone(),
+                            field_index: *index,
+                        }
+                    })
+                    .collect(),
+            ),
+        };
+        self.resolve_record_field_with_bindings(
+            &snapshot.value_id,
+            0.0,
+            &field,
+            state,
+            &mut HashSet::new(),
+            &snapshot.local_bindings,
+            snapshot.collection_carry_snapshots.as_ref(),
+        )
+    }
     pub(crate) fn generic_whole_record_alias(
         &self,
         owner_id: &str,
@@ -1028,6 +1095,7 @@ impl<'a> ScalarMutationResolver<'a> {
         value_id: &str,
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
+        state: &EvaluationState,
     ) -> CollectionCarrySnapshot {
         let record = if inherited_snapshots.is_none() {
             self.active_whole_record_iteration_aliases.get(value_id)
@@ -1035,12 +1103,74 @@ impl<'a> ScalarMutationResolver<'a> {
             None
         };
         let value_id = record.map_or(value_id, |record| record.value_id.as_str());
-        let snapshot = match inherited_snapshots
+        let mut snapshot = match inherited_snapshots
             .or_else(|| record.and_then(|r| r.collection_carry_snapshots.as_ref()))
         {
             Some(redirects) => Self::resolve_collection_carry_snapshot_from(value_id, redirects),
             None => self.resolve_collection_carry_snapshot(value_id),
         };
+        if let Some(ValidatedScalarProgramCollectionValue::LoopMemberRecord {
+            runtime,
+            index,
+            type_identity,
+            source_order,
+        }) = self
+            .program
+            .collection_values
+            .iter()
+            .find(|node| node.value_id == snapshot.value_id)
+            .map(|node| &node.value)
+        {
+            let ordinal = match index.as_ref().map(|index| {
+                evaluate_typed_expression(
+                    index,
+                    &MutationEnvironment {
+                        resolver: self,
+                        state,
+                        source_order: *source_order,
+                        local_binding_id: None,
+                        local_binding: None,
+                        local_bindings: Some(local_bindings),
+                        record_map_context: None,
+                        collection_carry_snapshots: inherited_snapshots,
+                        collection_traversal_seen: None,
+                    },
+                )
+            }) {
+                None => Ok(None),
+                Some(ScalarEvaluation::Ok {
+                    value: ScalarValue::Number(value),
+                    ..
+                }) if value.is_finite()
+                    && value >= 0.0
+                    && value.fract() == 0.0
+                    && value <= 9_007_199_254_740_991.0 =>
+                {
+                    Ok(Some(value as usize))
+                }
+                Some(ScalarEvaluation::Error { issue_code, .. }) => Err(issue_code),
+                _ => Err("evaluation-collection-index-invalid".to_owned()),
+            };
+            match ordinal.and_then(|ordinal| {
+                super::super::loop_member_runtime::lookup_record(
+                    state,
+                    self,
+                    runtime,
+                    type_identity,
+                    ordinal,
+                )
+            }) {
+                Ok(selected) => snapshot = selected,
+                Err(issue_code) => {
+                    snapshot.error = Some(ScalarEvaluation::Error {
+                        r#type: ScalarType::Number,
+                        issue_code,
+                        binding_id: None,
+                        context: None,
+                    })
+                }
+            }
+        }
         let mut merged = local_bindings.clone();
         // A carried value owns its captured scalar closure on the first read
         // as well as when traversing an inherited collection generation.
@@ -1572,8 +1702,12 @@ impl<'a> ScalarMutationResolver<'a> {
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> ScalarEvaluation {
         state.actual_reads.read("binding", collection_value_id);
-        let context =
-            self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
+        let context = self.collection_carry_context(
+            collection_value_id,
+            local_bindings,
+            inherited_snapshots,
+            state,
+        );
         if let Some(error) = context.error {
             return result_for_scalar_type(error, &field.r#type);
         }
@@ -1891,8 +2025,12 @@ impl<'a> ScalarMutationResolver<'a> {
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> Result<Option<bool>, ScalarEvaluation> {
         state.actual_reads.read("binding", collection_value_id);
-        let context =
-            self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
+        let context = self.collection_carry_context(
+            collection_value_id,
+            local_bindings,
+            inherited_snapshots,
+            state,
+        );
         if let Some(error) = context.error {
             return Err(error);
         }
@@ -1927,6 +2065,9 @@ impl<'a> ScalarMutationResolver<'a> {
             ));
         };
         match &value.value {
+            ValidatedScalarProgramCollectionValue::LoopMemberRecord { .. } => Err(
+                super::super::loop_member_runtime::unavailable(&ScalarType::Number),
+            ),
             ValidatedScalarProgramCollectionValue::None => Ok(Some(false)),
             ValidatedScalarProgramCollectionValue::Literal(_) => Ok(Some(true)),
             ValidatedScalarProgramCollectionValue::Range {
@@ -2145,6 +2286,7 @@ impl<'a> ScalarMutationResolver<'a> {
                 &current,
                 &carried_local_bindings,
                 carried_collection_snapshots.as_ref(),
+                state,
             );
             if let Some(error) = context.error {
                 return result_for_scalar_type(error, element_type);
@@ -2182,6 +2324,9 @@ impl<'a> ScalarMutationResolver<'a> {
                 };
             };
             match &value.value {
+                ValidatedScalarProgramCollectionValue::LoopMemberRecord { .. } => {
+                    return super::super::loop_member_runtime::unavailable(element_type)
+                }
                 ValidatedScalarProgramCollectionValue::None => {
                     return ScalarEvaluation::Error {
                         r#type: element_type.clone(),
@@ -2524,7 +2669,7 @@ impl<'a> ScalarMutationResolver<'a> {
             seen: &mut HashSet<String>,
         ) -> Option<(bool, CollectionCarrySnapshot)> {
             state.actual_reads.read("binding", id);
-            let context = resolver.collection_carry_context(id, bindings, snapshots);
+            let context = resolver.collection_carry_context(id, bindings, snapshots, state);
             if context.error.is_some() {
                 return None;
             }
@@ -2645,8 +2790,12 @@ impl<'a> ScalarMutationResolver<'a> {
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> Result<Option<f64>, ScalarEvaluation> {
         state.actual_reads.read("binding", collection_value_id);
-        let context =
-            self.collection_carry_context(collection_value_id, local_bindings, inherited_snapshots);
+        let context = self.collection_carry_context(
+            collection_value_id,
+            local_bindings,
+            inherited_snapshots,
+            state,
+        );
         if let Some(error) = context.error {
             return Err(error);
         }
@@ -2681,6 +2830,9 @@ impl<'a> ScalarMutationResolver<'a> {
             return Ok(None);
         }
         let result = match &value.value {
+            ValidatedScalarProgramCollectionValue::LoopMemberRecord { .. } => Err(
+                super::super::loop_member_runtime::unavailable(&ScalarType::Number),
+            ),
             ValidatedScalarProgramCollectionValue::None => Ok(None),
             ValidatedScalarProgramCollectionValue::Alias(target)
             | ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => self
@@ -2855,6 +3007,23 @@ struct MutationEnvironment<'a, 'b, 'c> {
     collection_traversal_seen: Option<&'c HashSet<String>>,
 }
 impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
+    fn lookup_loop_member(
+        &self,
+        target: &crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: &crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        ordinal: Option<usize>,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        crate::evaluation::loop_member_runtime::lookup_scalar(
+            self.state,
+            self.resolver,
+            target,
+            projection,
+            ordinal,
+            r#type,
+        )
+    }
+
     fn has_deferred_binding(&self) -> bool {
         self.resolver.has_geometry_materialization_demand()
     }
@@ -3410,6 +3579,20 @@ struct SelectedStaticExportResolver<'a, 'program> {
     bindings: &'a HashMap<BindingId, ScalarEvaluation>,
 }
 impl ScalarDocumentBindingResolver for SelectedStaticExportResolver<'_, '_> {
+    fn capture_loop_member_record(&self, owner: &str) -> Option<CollectionCarrySnapshot> {
+        self.base.captured_loop_member_record(owner)
+    }
+    fn resolve_loop_member_record_field(
+        &self,
+        snapshot: &CollectionCarrySnapshot,
+        path: &[(String, usize)],
+        r#type: &ScalarType,
+        state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        self.base
+            .captured_loop_member_record_field(snapshot, path, r#type, state)
+    }
+
     fn resolve_binding(&self, binding_id: &str, state: &EvaluationState) -> ScalarEvaluation {
         self.bindings
             .get(binding_id)
@@ -3472,6 +3655,26 @@ impl ScalarDocumentBindingResolver for SelectedStaticExportResolver<'_, '_> {
     }
 }
 impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
+    fn loop_member_binder_matches(&self, owner: &str, binder: &str) -> bool {
+        self.for_group_iteration_binding_id(owner).map_or_else(
+            || binder == format!("binding:iteration:{owner}"),
+            |actual| actual == binder,
+        )
+    }
+
+    fn capture_loop_member_record(&self, owner: &str) -> Option<CollectionCarrySnapshot> {
+        self.captured_loop_member_record(owner)
+    }
+    fn resolve_loop_member_record_field(
+        &self,
+        snapshot: &CollectionCarrySnapshot,
+        path: &[(String, usize)],
+        r#type: &ScalarType,
+        state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        self.captured_loop_member_record_field(snapshot, path, r#type, state)
+    }
+
     fn select_record_iteration_source(
         &self,
         id: &str,

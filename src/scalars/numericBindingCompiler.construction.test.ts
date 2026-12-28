@@ -128,14 +128,14 @@ describe("construction numeric typed-expression bridge", () => {
     expect(references[1]?.bindingId).not.toBe(references[2]?.bindingId);
   });
 
-  it("uses the innermost iteration binding when nested loops shadow the same name", () => {
+  it("keeps distinct nested statement-for iteration bindings", () => {
     const source = [
       "nui 1",
       "point Anchor = coordinate(x: 0, y: 0)",
       "for i in range(min: 0, max: 1, step: 1) {",
       "  point Outer = offset(from: Anchor, dx: i, dy: 0)",
-      "  for i in range(min: 0, max: 1, step: 1) {",
-      "    point Inner = offset(from: Anchor, dx: i, dy: 0)",
+      "  for j in range(min: 0, max: 1, step: 1) {",
+      "    point Inner = offset(from: Anchor, dx: j, dy: 0)",
       "  }",
       "}"
     ].join("\n");
@@ -148,8 +148,8 @@ describe("construction numeric typed-expression bridge", () => {
     expect(references.map((reference) => {
       const segment = reference.physicalNameSpan?.segments[0];
       return segment ? source.slice(segment.from, segment.to) : "";
-    })).toEqual(["i", "i"]);
-    expect(references[1]?.physicalNameSpan?.segments[0]?.from).toBe(source.lastIndexOf("i, dy: 0"));
+    })).toEqual(["i", "j"]);
+    expect(references[1]?.physicalNameSpan?.segments[0]?.from).toBe(source.lastIndexOf("j, dy: 0"));
   });
 
   it("keeps bare iteration references, geometry properties, and builtin geometry/numeric calls valid", () => {

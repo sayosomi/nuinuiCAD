@@ -1,7 +1,7 @@
 import type { ModuleStaticNameReference } from "./moduleSemanticTypes";
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
-import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredLoopMember, type AuthoredLoopMemberAccess, projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { getBuiltinFunctionDefinition, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -340,6 +340,7 @@ const resolveAndTypecheck = ({
   withGeometryMatchBinding,
   resolveBareReference,
   resolveGeometryProperty,
+  resolveLoopMember,
   resolveAuthoredGeometryProperty,
   resolveAuthoredScalarMember,
   resolveStaticName,
@@ -359,6 +360,7 @@ const resolveAndTypecheck = ({
   withGeometryMatchBinding?: <T>(name: string, binderId: string, reference: ModuleGeometryReferenceSemantic, run: () => T) => T;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
+  resolveLoopMember?: (access: AuthoredLoopMemberAccess) => import("./moduleSemanticTypes").LoopMemberSourceTarget | null;
   resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
   resolveAuthoredScalarMember?: ResolveAuthoredScalarMember;
   resolveStaticName?: (operand: ScalarExpressionAst) => Omit<ModuleStaticNameReference, "callSpan"> | null;
@@ -374,6 +376,8 @@ const resolveAndTypecheck = ({
   let hasDeferredSourceName = false;
   const localArgumentOccurrences = new Map<number, ModuleScalarExpressionSemantic>();
   const geometryProperties: ModuleGeometryPropertyReference[] = [];
+  const loopMemberReferences = new Map<number, import("./moduleSemanticTypes").LoopMemberSourceTarget>();
+  const loopMemberSites: {span:DslSpan;target:import("./moduleSemanticTypes").LoopMemberSourceTarget}[] = [];
   const geometryBuiltinArguments: ModuleGeometryBuiltinArgumentSemantic[] = [];
   const geometryPropertyReferences = new Map<number, ScalarExpressionResolvedGeometryProperty | null>();
   const optionalMemberReferences = new Map<number, ScalarExpressionResolvedOptionalMember | null>();
@@ -457,6 +461,7 @@ const resolveAndTypecheck = ({
       geometryBuiltinArguments: geometryBuiltinArgumentTargets,
       geometryEndpointArguments: geometryEndpointArgumentTargets,
       geometryPropertyReferences,
+      loopMemberReferences,
       optionalMemberReferences,
       resolveSourceName: operand => {
         if (operand.kind !== "reference") return undefined;
@@ -486,6 +491,13 @@ const resolveAndTypecheck = ({
   ): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
+        const loopAccess = projectAuthoredLoopMember(node);
+        const loopTarget = loopAccess && !boundNames.has(loopAccess.receiver.name) && resolveLoopMember?.(loopAccess);
+        if (loopTarget) {
+          loopMemberReferences.set(node.span.start,loopTarget);
+          loopMemberSites.push({span:node.span,target:loopTarget});
+          return {...node,postfix:node.postfix.map(part=>part.kind==="index"?{...part,index:resolve(part.index,boundNames,collectionMatchBinders)}:part)};
+        }
         const collectionIndex = projectAuthoredCollectionIndex(node) ?? projectAuthoredPublicCollectionIndex(node);
         if (collectionIndex && (!collectionIndex.authoredMember ||
             !boundNames.has(collectionIndex.authoredMember.receiver.name) && canResolveAuthoredCollectionIndex?.(collectionIndex.authoredMember))) {
@@ -1115,6 +1127,7 @@ const resolveAndTypecheck = ({
   return {
     semantic: {
       ast, type, references: resolvedReferences, geometryProperties, optionalMembers, geometryBuiltinArguments,
+      ...(loopMemberSites.length ? {loopMemberReferences:loopMemberSites} : {}),
       ...(sourceOptionalMatchBindings.length?{sourceOptionalMatchBindings}:{}),
       ...(staticNames.length ? { staticNames } : {}),
       ...(localArgumentOccurrences.size ? { localArgumentOccurrences } : {}),
@@ -1255,6 +1268,7 @@ const typecheckGeometryTarget = (
         ...(pointKey ? { pointKey } : {})
       };
     }
+    if(target.record.kind==="loopMemberRecord")return null;
     return {
       statementId: target.record.instanceStatementId,
       statementIndex: target.record.instanceStatementIndex,
@@ -1286,6 +1300,7 @@ export const parseAndCheckModuleScalarExpression = ({
   withGeometryMatchBinding,
   resolveBareReference,
   resolveGeometryProperty,
+  resolveLoopMember,
   resolveAuthoredGeometryProperty,
   resolveAuthoredScalarMember,
   resolveStaticName,
@@ -1307,6 +1322,7 @@ export const parseAndCheckModuleScalarExpression = ({
   withGeometryMatchBinding?: <T>(name: string, binderId: string, reference: ModuleGeometryReferenceSemantic, run: () => T) => T;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
+  resolveLoopMember?: (access: AuthoredLoopMemberAccess) => import("./moduleSemanticTypes").LoopMemberSourceTarget | null;
   resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
   resolveAuthoredScalarMember?: ResolveAuthoredScalarMember;
   resolveStaticName?: (operand: ScalarExpressionAst) => Omit<ModuleStaticNameReference, "callSpan"> | null;
@@ -1335,6 +1351,7 @@ export const parseAndCheckModuleScalarExpression = ({
     withGeometryMatchBinding,
     resolveBareReference,
     resolveGeometryProperty,
+    resolveLoopMember,
     resolveAuthoredGeometryProperty,
     resolveAuthoredScalarMember,
     resolveStaticName,

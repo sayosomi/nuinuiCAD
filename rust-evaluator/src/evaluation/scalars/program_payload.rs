@@ -32,6 +32,12 @@ pub(crate) struct ValidatedScalarProgramCollection {
 
 #[derive(Debug)]
 pub(crate) enum ValidatedScalarProgramCollectionValue {
+    LoopMemberRecord {
+        runtime: super::super::loop_member_runtime::LoopMemberRuntimeTarget,
+        index: Option<Box<TypedScalarExpression>>,
+        type_identity: String,
+        source_order: f64,
+    },
     None,
     Literal(Vec<ValidatedScalarProgramCollectionMember>),
     Alias(String),
@@ -190,6 +196,9 @@ pub(crate) fn decode_collection_values(
             &[
                 "valueId",
                 "kind",
+                "runtime",
+                "index",
+                "typeIdentity",
                 "min",
                 "max",
                 "step",
@@ -234,6 +243,59 @@ pub(crate) fn decode_collection_values(
             "scalar program collection value kind",
         )?;
         let decoded_value = match kind {
+            "loopMemberRecord" => {
+                reject_unexpected_fields(
+                    entry,
+                    &[
+                        "valueId",
+                        "kind",
+                        "runtime",
+                        "index",
+                        "typeIdentity",
+                        "sourceOrder",
+                    ],
+                    "loop member record",
+                )?;
+                let runtime = super::super::loop_member_runtime::LoopMemberRuntimeTarget::decode(
+                    require_field(entry, "runtime", "loop member record")?,
+                )
+                .map_err(|message| issue(Code::InvalidFieldType, message))?;
+                let raw = require_field(entry, "index", "loop member record")?;
+                let index = if raw.is_null() {
+                    None
+                } else {
+                    let node = validate_typed_expression_payload(raw)?;
+                    if super::expression_evaluator::static_expression_type(&node)
+                        != Some(ScalarType::Number)
+                    {
+                        return Err(issue(
+                            Code::LiteralTypeMismatch,
+                            "loop member record index must be numeric",
+                        ));
+                    }
+                    Some(Box::new(node))
+                };
+                let type_identity = non_empty_string(
+                    require_field(entry, "typeIdentity", "loop member record")?,
+                    "loop member record type identity",
+                )?
+                .to_owned();
+                let source_order = require_field(entry, "sourceOrder", "loop member record")?
+                    .as_f64()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .ok_or_else(|| {
+                        issue(
+                            Code::InvalidFieldType,
+                            "invalid loop member record source order",
+                        )
+                    })?;
+                ValidatedScalarProgramCollectionValue::LoopMemberRecord {
+                    runtime,
+                    index,
+                    type_identity,
+                    source_order,
+                }
+            }
             "none" => {
                 reject_unexpected_fields(
                     entry,

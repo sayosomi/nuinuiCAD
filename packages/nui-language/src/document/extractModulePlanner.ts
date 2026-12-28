@@ -805,7 +805,7 @@ const recordSourceTargetIdentity = (compiled: CompiledDslDocument, target: Modul
     };
   }
   if (target.kind === "recordCollectionIndex") return null;
-  if (target.kind === "recordValueForBinder") return null;
+  if (target.kind === "recordValueForBinder"||target.kind==="loopMemberRecord") return null;
   const analysis = compiled.moduleSemanticAnalysis;
   const instance = analysis?.instancesByStatementId.get(target.instanceStatementId);
   const definition = instance?.callee && analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId);

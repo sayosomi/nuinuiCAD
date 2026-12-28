@@ -161,6 +161,73 @@ export const materializedRuntimeElementId = (
 export const moduleOwnerIdFor = (path: readonly string[], sourceOwnerId: string) =>
   `module-owner:${encodeIdentityTuple([...path, sourceOwnerId])}`;
 
+/** Join the already resolved private source member to current materialization.
+ * A Module body uses its concrete, document-qualified call path, never a
+ * matching source name or a different invocation's element. The ancestor
+ * walk also proves the execution/control owner separately from the drawable. */
+export const materializedLoopMemberTarget = (
+  source: import("./moduleSemanticTypes").LoopMemberSourceTarget,
+  elements: ReadonlyMap<ElementId, import("../types/geometry").CadElement>,
+  root: {
+    statementIds: ReadonlyMap<number, StatementIdentity>;
+    elementIds: ReadonlyMap<number, ElementId>;
+  },
+  module?: {
+    materialization: Pick<ModuleMaterialization,"originByRuntimeElementId">;
+    path: readonly string[];
+    definitionStatementId: StatementIdentity;
+    definitionStatementIndex: number;
+    definitionDocumentId?: DocumentId;
+    binderId: import("../scalars/bindingCatalog").BindingId;
+  }
+): import("./moduleSemanticTypes").LoopMemberRuntimeTarget | undefined => {
+  if (source.moduleDefinitionStatementIndex !== (module?.definitionStatementIndex ?? null)) return undefined;
+  const concrete = (statementId: StatementIdentity, statementIndex: number): ElementId | undefined => {
+    if (!module) {
+      return root.statementIds.get(statementIndex) === statementId ? root.elementIds.get(statementIndex) : undefined;
+    }
+    const id = materializedRuntimeElementId("moduleBody",[...module.path,statementId]);
+    const origin = module.materialization.originByRuntimeElementId.get(id);
+    const path = origin?.runtimeInstancePath ?? origin?.instancePath;
+    return origin?.kind === "moduleBody" && path?.length === module.path.length &&
+      path.every((step,index)=>step===module.path[index]) &&
+      origin.sourceStatementId === statementId && origin.sourceStatementIndex === statementIndex &&
+      origin.moduleDefinitionStatementId === module.definitionStatementId &&
+      origin.sourceDocumentId === module.definitionDocumentId &&
+      origin.moduleDefinitionDocumentId === module.definitionDocumentId ? id : undefined;
+  };
+  const templateElementId = concrete(source.templateStatementId,source.templateStatementIndex);
+  const binderOwnerElementId = concrete(source.binderOwnerStatementId,source.binderStatementIndex);
+  if (!templateElementId || !binderOwnerElementId) return undefined;
+  const template = elements.get(templateElementId);
+  if (!template || elementTypesWithoutOwnDrawableGeometry.has(template.type) || isContainerElementType(template.type)) return undefined;
+  let parent = template.parentGroupId;
+  let executionOwnerElementId: ElementId | undefined;
+  let templateOwnerElementId:ElementId|undefined;
+  let binderReached = false;
+  let moduleReached = false;
+  const visited = new Set<ElementId>();
+  while (parent) {
+    if (visited.has(parent)) return undefined;
+    visited.add(parent);
+    const element = elements.get(parent);
+    if (!element) return undefined;
+    if (element.type === "moduleInstance") {
+      if (!module || parent !== materializedRuntimeElementId("moduleInstance",module.path)) return undefined;
+      moduleReached = true;
+      break;
+    }
+    if (element.type === "forGroup") {
+      templateOwnerElementId??=parent;
+      executionOwnerElementId = parent;
+      if (parent === binderOwnerElementId) binderReached = true;
+    }
+    parent = element.parentGroupId;
+  }
+  if (!binderReached || !executionOwnerElementId || !templateOwnerElementId || Boolean(module)!==moduleReached) return undefined;
+  return {templateElementId,binderOwnerElementId,templateOwnerElementId,binderId:module?.binderId ?? source.binderId,executionOwnerElementId};
+};
+
 const runtimeIdentityOf = (
   kind: MaterializedRuntimeIdentity["kind"],
   path: readonly StatementIdentity[]

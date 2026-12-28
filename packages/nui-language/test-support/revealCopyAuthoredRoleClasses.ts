@@ -5,6 +5,7 @@ import type { DslGeometryDeclarationCategory } from "../src/dsl/dslConstructions
  * silently inherit a Reveal/Copy disposition. Carriers are not independent
  * targets; they require the concrete typed nested occurrence in later stages. */
 export const revealCopyAuthoredRoleClasses = {
+  loopMember: ["typed.loopMember.geometry-owner", "typed.loopMember.binder", "typed.loopMember.index"],
   builtinArgumentLabel: ["scalar.call.named-label", "namedArgField.name"],
   moduleArgumentLabel: ["statement.moduleInstance.argument-label", "moduleArgumentField.label"],
   typedCarrier: [

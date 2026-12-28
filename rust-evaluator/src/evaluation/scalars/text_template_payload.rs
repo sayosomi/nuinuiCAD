@@ -70,7 +70,8 @@ fn root_type(expression: &TypedScalarExpression) -> Option<ScalarType> {
         TypedScalarExpression::NoneLiteral { r#type, .. } => Some(r#type.clone()),
         TypedScalarExpression::ChoiceLiteral { r#type, .. } => r#type.clone(),
         TypedScalarExpression::Reference { r#type, .. } => r#type.clone(),
-        TypedScalarExpression::CollectionIndex { r#type, .. } => r#type.clone(),
+        TypedScalarExpression::CollectionIndex { r#type, .. }
+        | TypedScalarExpression::LoopMember { r#type, .. } => r#type.clone(),
         TypedScalarExpression::GeometryProperty { r#type, .. } => Some(r#type.clone()),
         TypedScalarExpression::OptionalMember { r#type, .. } => r#type.clone(),
         TypedScalarExpression::Unary { r#type, .. } => r#type.clone(),
@@ -97,6 +98,7 @@ fn requires_scalar_runtime(expression: &TypedScalarExpression) -> bool {
                 r#type: Some(_),
                 ..
             } => return true,
+            TypedScalarExpression::LoopMember { .. } => return true,
             TypedScalarExpression::CollectionIndex {
                 index,
                 collection_selection,

@@ -124,6 +124,9 @@ export type ModuleGeneratedOccurrenceDemand = {
   stagePath: readonly string[];
   index: TypedScalarExpression;
   requirements?: readonly ModuleDemandIndexRequirement[];
+  /** A frame capture needs its gates and binder, never a drawable stage. */
+  loopMemberBinderId?:BindingId;
+  singletonLoopMember?:true;
 };
 export type TypedDependencyEdge = {
   kind: TypedDependencyKind;
@@ -224,6 +227,14 @@ export const orderedGeneratedReadOwnsStage=(read:OrderedGeneratedOccurrenceRead,
   });
 };
 
+/** Selected frame read, distinct from a drawable stage prerequisite. */
+export type LoopMemberDemand = {
+  target:import("../dsl/moduleSemanticTypes").LoopMemberRuntimeTarget;
+  index:TypedScalarExpression|null;
+  sourceEndpointId:string;
+  activation?:TypedDependencyActivation;
+};
+
 /** Candidate for ordinary ordered frame preparation. The actual compiler read
  * witnesses the external producer; runtime may add only the scheduling
  * prerequisite once all potentially active feedback paths are excluded. */
@@ -258,6 +269,7 @@ export type TypedDependencyGraph = {
   readonly temporalCarryDemandEdges?: readonly TypedDependencyEdge[];
   readonly moduleCarryPhases?:readonly ModuleCarryPhase[];
   readonly orderedGeneratedOccurrenceReads?:ReadonlyMap<string,readonly OrderedGeneratedOccurrenceRead[]>;
+  readonly loopMemberDemands?:readonly LoopMemberDemand[];
   /** Logical RHS activation for retained admission; ordinary graph/SCC stays unchanged. */
   readonly retainedLogicalActivationByEdge?:ReadonlyMap<string,readonly TypedDependencyActivation[]>;
   readonly conditionalFramePreparations?: readonly ConditionalFramePreparation[];
@@ -291,6 +303,7 @@ export type TypedDependencyGraphInput = {
   scalarProgram?: ScalarProgram;
   /** Compiler-resolved Module collection members used by scalar geometry endpoints. */
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
+  optionalGeometryIterationSources?:ReadonlyMap<string,import("../dsl/moduleGeometryRuntime").OptionalGeometryIterationSource>;
   conditionalGroupConditions?: ReadonlyMap<string, TypedScalarExpression>;
   materializedConditionalGroupConditions?: readonly {elementId:ElementId;expression:TypedScalarExpression}[];
   geometryInputTargets?: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
@@ -454,6 +467,7 @@ const referencesInSelectedCollections = (
         result.push({ ...node, ...((lazy || activation?.guards.length) ? { lazy: true } : {}), ...(activation ? { activation } : {}) });
       }
     }
+    else if (node.kind === "loopMember") { if (node.index) visit(node.index,lazy,activation,localBindingIds); }
     else if (node.kind === "unary") visit(node.operand, lazy, activation, localBindingIds);
     else if (node.kind === "binary") {
       visit(node.left, lazy, activation, localBindingIds);
@@ -533,7 +547,19 @@ const referencesInSelectedCollections = (
     }
     else if (node.kind === "call") node.args.forEach((argument) => {
       if (argument.kind === "scalar") visit(argument.expression, lazy, activation, localBindingIds);
+      else if(argument.target?.kind==="loopMemberGeometry"&&argument.target.index)visit(argument.target.index,lazy,activation,localBindingIds);
     });
+  };
+  const loopMemberCollectionMemo=new Map<string,boolean>();
+  const hasLoopMemberCollection=(id:string,seen=new Set<string>()):boolean=>{
+    const previous=loopMemberCollectionMemo.get(id);
+    if(previous!==undefined)return previous;
+    if(seen.has(id))return false;seen.add(id);
+    const value=collections.get(id);
+    const children=value?.kind==="alias"?[value.targetValueId]:value?.kind==="coalesce"?[value.leftValueId,value.rightValueId]:
+      value?.kind==="if"?[value.thenValueId,value.elseValueId]:value?.kind==="match"?value.arms.map(arm=>arm.valueId):[];
+    const result=value?.kind==="loopMemberRecord"||children.some(child=>hasLoopMemberCollection(child,seen));
+    loopMemberCollectionMemo.set(id,result);return result;
   };
   // Follow compiler-owned collection descriptors, retaining the requested
   // member and branch guards. A length/presence read visits controllers only.
@@ -552,7 +578,8 @@ const referencesInSelectedCollections = (
     const guard = (branch: string, controllerExpression: TypedScalarExpression) => appendActivationGuard(activation, {
       controllerId: `collection:${valueId}`, branch, controllerExpression
     });
-    if (value.kind === "alias") follow(value.targetValueId);
+    if(value.kind==="loopMemberRecord"){if(value.index)visit(value.index,lazy,activation,locals);}
+    else if (value.kind === "alias") follow(value.targetValueId);
     else if (value.kind === "range") {
       for (const bound of [value.min, value.max, value.step]) visit(bound, lazy, activation, locals);
     }
@@ -568,6 +595,14 @@ const referencesInSelectedCollections = (
         const armLocals = arm.binderId ? new Set([...locals, arm.binderId]) : locals;
         visitCollection(arm.valueId, index, lazy, guard(`match:${arm.label}`, value.scrutinee), armLocals, nextSeen, field);
       }
+    } else if(value.kind==="coalesce"&&projectCollectionRead&&hasLoopMemberCollection(valueId)){
+      // Presence is itself the selected whole-frame read. The fallback is
+      // reached only when the existing optional collection reports none.
+      follow(value.leftValueId);
+      const presence:TypedScalarExpression={kind:"optionalMember",span:index?.span??{start:0,end:0},receiverSpan:index?.span??{start:0,end:0},
+        operatorSpan:{start:0,end:0},memberSpan:{start:0,end:0},member:"length",type:{kind:"optional",valueType:{kind:"number"}},
+        target:{kind:"collectionLength",collectionValueId:value.leftValueId,collectionLength:1,targetSourceOrder:-1}};
+      follow(value.rightValueId,guard("right",presence));
     } else if (value.kind === "map") {
       // A range source is needed even when the body ignores its binder.
       if (!index || collections.get(value.sourceValueId)?.kind === "range") follow(value.sourceValueId);
@@ -641,7 +676,8 @@ export const geometryPropertiesIn = (
     }
   };
   const visit = (node: TypedScalarExpression, lazy = false, activation?: TypedDependencyActivation): void => {
-    if (node.kind === "geometryProperty") {
+    if (node.kind === "loopMember") { if (node.index) visit(node.index,lazy,activation); }
+    else if (node.kind === "geometryProperty") {
       result.push({ ...node, ...(lazy ? { lazy: true } : {}), ...(activation ? { activation } : {}) });
       if (node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation);
       const target = node.geometryCollectionPropertyArgument?.target;
@@ -731,6 +767,7 @@ export const geometryPropertiesIn = (
     }
     else if (node.kind === "call") node.args.forEach((argument) => {
       if (argument.kind === "scalar") visit(argument.expression, lazy, activation);
+      else if(argument.target?.kind==="loopMemberGeometry"&&argument.target.index)visit(argument.target.index,lazy,activation);
     });
   };
   visit(expression);
@@ -1221,64 +1258,72 @@ type GeometryReferenceRead = {
 
 // Keep the resolved operand identity and the selected scalar-expression path
 // together. Geometry prerequisites obey the same lazy activation as scalar reads.
-const geometryReferenceReadsIn = (expression: TypedScalarExpression,retainedLogical=false): GeometryReferenceRead[] => {
+const geometryReferenceReadsIn = (expression: TypedScalarExpression,retainedLogical=false,
+  loopMemberRead?:(node:Extract<TypedScalarExpression,{kind:"loopMember"}>|Extract<ScalarExpressionResolvedGeometryTarget,{kind:"loopMemberGeometry"}>,guards:readonly TypedDependencyActivationGuard[])=>void
+): GeometryReferenceRead[] => {
   const result: GeometryReferenceRead[] = [];
-  const visit = (node: TypedScalarExpression, guards: readonly TypedDependencyActivationGuard[] = []): void => {
-    if (node.kind === "unary") visit(node.operand, guards);
+  const visit = (node: TypedScalarExpression, guards: readonly TypedDependencyActivationGuard[] = [],loopGuards=guards): void => {
+    const descend=(child:TypedScalarExpression,guard?:TypedDependencyActivationGuard)=>visit(child,guard?[...guards,guard]:guards,guard?[...loopGuards,guard]:loopGuards);
+    if(node.kind==="loopMember"){loopMemberRead?.(node,loopGuards);if(node.index)descend(node.index);}
+    else if (node.kind === "unary") descend(node.operand);
     else if (node.kind === "binary") {
-      visit(node.left, guards);
+      descend(node.left);
       if (node.operator === "??") {
         const rightSelection = node.left.kind === "noneLiteral" ? "selected" :
           node.left.kind === "numberLiteral" || node.left.kind === "stringLiteral" || node.left.kind === "booleanLiteral" || node.left.kind === "choiceLiteral" ? "unselected" : undefined;
-        visit(node.right, [...guards, {
+        descend(node.right, {
           controllerId: `scalar:${node.span.start}`,
           branch: "right",
           ...(rightSelection ? { staticSelection: rightSelection } : { controllerExpression: node.left })
-        }]);
-      } else {const guard=retainedLogical?logicalRhsGuard(node):undefined;visit(node.right,guard?[...guards,guard]:guards);}
-    } else if (node.kind === "group") visit(node.expression, guards);
+        });
+      } else {
+        const loopGuard=logicalRhsGuard(node),guard=retainedLogical?loopGuard:undefined;
+        visit(node.right,guard?[...guards,guard]:guards,loopGuard?[...loopGuards,loopGuard]:loopGuards);
+      }
+    } else if (node.kind === "group") descend(node.expression);
     else if (node.kind === "collectionIndex") {
-      if (node.collectionSelection) visit(node.collectionSelection.index, guards);
-      visit(node.index, guards);
+      if (node.collectionSelection) descend(node.collectionSelection.index);
+      descend(node.index);
     }
     else if (node.kind === "geometryProperty") {
       const argument = node.geometryCollectionPropertyArgument;
       if (argument?.target?.kind === "geometryCollectionIndex") {
         result.push({ target: argument.target, kind: "measurement", guards });
-        if (argument.target.index) visit(argument.target.index, guards);
+        if (argument.target.index) descend(argument.target.index);
       }
     }
     else if (node.kind === "optionalMember" && node.target?.kind === "geometryPresence") {
       const target = node.target.target;
       result.push({ target, kind: "presence", guards });
-      if ((target.kind === "geometryCollectionIndex" || target.kind === "forGroupOccurrence") && target.index) visit(target.index, guards);
+      if ((target.kind === "geometryCollectionIndex" || target.kind === "forGroupOccurrence") && target.index) descend(target.index);
     }
     else if (node.kind === "call") {
       node.args.forEach((argument) => {
-        if (argument.kind === "scalar") visit(argument.expression, guards);
+        if (argument.kind === "scalar") descend(argument.expression);
         else {
           result.push({ target: argument.target, kind: "measurement", guards });
           const target = argument.target;
-          if ((target?.kind === "geometryCollectionIndex" || target?.kind === "forGroupOccurrence") && target.index) visit(target.index, guards);
+          if(target?.kind==="loopMemberGeometry")loopMemberRead?.(target,loopGuards);
+          if ((target?.kind === "geometryCollectionIndex" || target?.kind === "forGroupOccurrence" || target?.kind==="loopMemberGeometry") && target.index) descend(target.index);
         }
       });
     }
     else if (node.kind === "valueIf") {
-      visit(node.condition, guards);
+      descend(node.condition);
       const selection = node.condition.kind === "booleanLiteral" ? node.condition.value : undefined;
-      visit(node.thenBranch, [...guards, {
+      descend(node.thenBranch, {
         controllerId: `scalar:${node.span.start}`,
         branch: "then",
         ...(selection === undefined ? { controllerExpression: node.condition } : { staticSelection: selection ? "selected" : "unselected" })
-      }]);
-      visit(node.elseBranch, [...guards, {
+      });
+      descend(node.elseBranch, {
         controllerId: `scalar:${node.span.start}`,
         branch: "else",
         ...(selection === undefined ? { controllerExpression: node.condition } : { staticSelection: selection ? "unselected" : "selected" })
-      }]);
+      });
     } else if (node.kind === "valueMatch") {
-      visit(node.scrutinee, guards);
-      node.arms.forEach((arm) => visit(arm.expression, [...guards, scalarMatchArmGuard(node, arm)]));
+      descend(node.scrutinee);
+      node.arms.forEach((arm) => descend(arm.expression, scalarMatchArmGuard(node, arm)));
     }
   };
   visit(expression);
@@ -1667,6 +1712,7 @@ export const buildTypedDependencyGraph = ({
   materializedTextTemplates,
   scalarProgram,
   geometryCollectionNodesByValueId,
+  optionalGeometryIterationSources,
   geometryInputTargets,
   constructionInputConsumerElementIds,
   transformationRecipes,
@@ -1779,6 +1825,9 @@ export const buildTypedDependencyGraph = ({
     activation?:TypedDependencyActivation;occurrenceNamespace?:string;targetSourceOrder?:number;retainedActivation?:TypedDependencyActivation;
   } & DemandMetadata> = [];
   const orderedGeneratedOccurrenceReads=new Map<string,OrderedGeneratedOccurrenceRead[]>();
+  const loopMemberDemands:LoopMemberDemand[]=[];
+  const loopMemberDemandKeys=new Set<string>();
+  const loopMemberSourcePrerequisites:Array<{target:LoopMemberDemand["target"];index:TypedScalarExpression|null;guards:readonly TypedDependencyActivationGuard[];namespace?:string}>=[];
   const deferredGeometryValueEdges: Array<{
     kind?: "geometry-property";
     from: TypedDependencyEndpoint;
@@ -1828,7 +1877,7 @@ export const buildTypedDependencyGraph = ({
         ?existing.generatedSelectionStage:undefined;
       const generatedOccurrenceDemands = scopedEdge.generatedOccurrenceDemands
         ? dedupe([...(existing.generatedOccurrenceDemands??[]),...scopedEdge.generatedOccurrenceDemands],request=>
-            encodeIdentityTuple([request.templateElementId,...request.stagePath,String(request.index.span.start),
+            encodeIdentityTuple([request.templateElementId,...request.stagePath,request.loopMemberBinderId??"",String(request.singletonLoopMember??false),String(request.index.span.start),
               String(request.index.span.end),...(request.requirements??[]).flatMap(({selector,ordinal})=>[selector.id,String(ordinal)])]))
         : existing.generatedOccurrenceDemands;
       if (requiredness !== existing.requiredness || moduleCompletion !== existing.moduleCompletion || moduleConservativeSchedulingOwner!==existing.moduleConservativeSchedulingOwner ||
@@ -2608,6 +2657,10 @@ export const buildTypedDependencyGraph = ({
       const addSeed=(from:TypedDependencyEndpoint)=>{
       const target = carry.initializerTarget;
       const namespace = `${plan.ownerStatementId}:${carry.bindingId}:initializer`;
+      if(target.kind==="loopMemberGeometry"){
+        indexedGeometryCarrySeeds.push(()=>{addLoopMemberDemand(from,target,[],namespace);if(target.index)addScalarProgramDependencies(from,target.index,[],namespace);});
+        return;
+      }
       if (target.kind === "geometryCollectionIndex") {
         // The collection ID is a value owner, never a drawable stage ID.
         // Reinstall the phase's demand metadata when the shared visitor is ready.
@@ -2737,6 +2790,8 @@ export const buildTypedDependencyGraph = ({
     add({...common,to:phase.access},namespace);
   };
   const addScalarCollectionRead=(from:TypedDependencyEndpoint,read:ScalarCollectionRead,guards:readonly TypedDependencyActivationGuard[],namespace?:string)=>{
+    const value=scalarCollectionsById.get(read.valueId);
+    if(value?.kind==="loopMemberRecord"){addLoopMemberDemand(from,value,guards,namespace);return;}
     const slot=scalarCollectionCarryByValueId.get(read.valueId);if(!slot)return;
     joinCollectionCarryRead(from,slot,read.index,read.field?JSON.stringify([read.field.recordStatementId,read.field.fieldIndex,read.field.fieldPath]):read.index?"member":"length",guards,namespace,
       (phase,index)=>pendingScalarCarryAccesses.push({read:{...read,index},initializer:phase.initializer,next:phase.next,carry:slot.carry}));
@@ -2745,6 +2800,26 @@ export const buildTypedDependencyGraph = ({
     const slot=geometryCollectionCarryByValueId.get(valueId);if(!slot)return;
     joinCollectionCarryRead(from,slot,index,index?"geometry-member":"geometry-whole",guards,namespace,
       (phase,member)=>pendingGeometryCarryAccesses.push({index:member,initializer:phase.initializer,next:phase.next,carry:slot.carry}));
+  };
+  const addLoopMemberDemand=(
+    from:TypedDependencyEndpoint,
+    node:Extract<TypedScalarExpression,{kind:"loopMember"}>|Extract<ScalarExpressionResolvedGeometryTarget,{kind:"loopMemberGeometry"}>|Extract<ScalarProgramCollection,{kind:"loopMemberRecord"}>,
+    guards:readonly TypedDependencyActivationGuard[],occurrenceNamespace?:string
+  )=>{
+    const target=node.runtime;
+    if(!target)return;
+    const sourceEndpointId=endpointId(from),activation=guards.length?scopeActivationToSource({guards},from,occurrenceNamespace):undefined;
+    const key=encodeIdentityTuple([sourceEndpointId,occurrenceNamespace??"",target.templateElementId,target.binderId,
+      JSON.stringify(node.index),JSON.stringify(activation)??""]);
+    if(loopMemberDemandKeys.has(key))return;
+    loopMemberDemandKeys.add(key);
+    loopMemberDemands.push({target,index:node.index,sourceEndpointId,...(activation?{activation}:{})});
+    loopMemberSourcePrerequisites.push({target,index:node.index,guards,namespace:occurrenceNamespace});
+    deferredGenerationEdges.push({...demandMetadata(),from,ownerId:target.templateElementId,
+      generatedOccurrenceDemands:[{templateElementId:target.templateElementId,stagePath:[],
+        index:node.index??{kind:"numberLiteral",span:{start:0,end:0},type:{kind:"number"},value:0},
+        loopMemberBinderId:target.binderId,...(node.index===null?{singletonLoopMember:true as const}:{})}],
+      requiredness:guards.length?"conditional":"required",...(guards.length?{activation:{guards}}:{}),occurrenceNamespace});
   };
   const addScalarProgramDependencies = (
     from: TypedDependencyEndpoint,
@@ -2819,7 +2894,8 @@ export const buildTypedDependencyGraph = ({
       }
       if (reference.forGroupOccurrenceIndex) addScalarProgramDependencies(from, reference.forGroupOccurrenceIndex, mergedGuards, occurrenceNamespace, ignoredBindingIds);
     }
-    geometryReferenceReadsIn(expression).forEach(({target,guards:argumentGuards},index)=>{
+    geometryReferenceReadsIn(expression,false,(node,readGuards)=>addLoopMemberDemand(from,node,[...guards,...readGuards],occurrenceNamespace))
+      .forEach(({target,guards:argumentGuards},index)=>{
       if(target)addResolvedGeometryTargetDependency(from,target,[...guards,...argumentGuards],occurrenceNamespace,ignoredBindingIds,
         orderedDirectAuthority,logical?{guards:logical.geometryReads[index]?.guards??argumentGuards}:undefined);
     });
@@ -2867,6 +2943,11 @@ export const buildTypedDependencyGraph = ({
   ) => {
     if(target.kind==="geometryInputTarget"){
       addGeometryInputTargetDependency(from,target.target,guards,occurrenceNamespace,ignoredBindingIds);
+      return;
+    }
+    if(target.kind==="loopMemberGeometry"){
+      addLoopMemberDemand(from,target,guards,occurrenceNamespace);
+      if(target.index)addScalarProgramDependencies(from,target.index,guards,occurrenceNamespace,ignoredBindingIds);
       return;
     }
     if (target.kind === "geometryValue") {
@@ -3055,6 +3136,10 @@ export const buildTypedDependencyGraph = ({
     orderedDirectAuthority=false,retainedActivation?:TypedDependencyActivation,
     skipCollectionMember?: (target:GeometryInputTarget)=>boolean
   ): void => {
+    if(target.kind==="loopMemberGeometry"){
+      if(target.index)addScalarProgramDependencies(from,target.index,guards,occurrenceNamespace,ignoredBindingIds);
+      return;
+    }
     if (target.kind === "geometryCollectionIndex") {
       addGeometryCollectionOwnerDependency(from, target.collectionValueId, guards, occurrenceNamespace);
       addGeometryCollectionCarryRead(from,target.collectionValueId,target.index??undefined,guards,occurrenceNamespace);
@@ -3160,7 +3245,7 @@ export const buildTypedDependencyGraph = ({
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
     const logical=retainedLogicalSource(from)?logicalProjection(statement.declaration.initializer):undefined;
-    geometryReferenceReadsIn(statement.declaration.initializer).forEach(({target,guards},index)=>{
+    geometryReferenceReadsIn(statement.declaration.initializer,false,(node,guards)=>addLoopMemberDemand(from,node,guards)).forEach(({target,guards},index)=>{
       if(target)addResolvedGeometryTargetDependency(from,target,guards,undefined,new Set(),true,logical?{guards:logical.geometryReads[index]?.guards??guards}:undefined);
     });
   }
@@ -3170,7 +3255,7 @@ export const buildTypedDependencyGraph = ({
     if (!source.typedExpression) continue;
     const from = elementEndpoint(elementsById, elementId, elementStatementIndex.get(elementId) ?? 0);
     const logical=retainedLogicalSource(from)?logicalProjection(source.typedExpression):undefined;
-    geometryReferenceReadsIn(source.typedExpression).forEach(({target,guards},index)=>{
+    geometryReferenceReadsIn(source.typedExpression,false,(node,guards)=>addLoopMemberDemand(from,node,guards,namespace)).forEach(({target,guards},index)=>{
       if(target)addResolvedGeometryTargetDependency(from,target,guards,namespace,new Set(),true,logical?{guards:logical.geometryReads[index]?.guards??guards}:undefined);
     });
     const owner = elementsById.get(elementId);
@@ -3241,6 +3326,11 @@ export const buildTypedDependencyGraph = ({
       target: import("./typedExpressionAst").ScalarExpressionResolvedGeometryTarget,
       guards: readonly TypedDependencyActivationGuard[]
     ) => {
+      if(target.kind==="loopMemberGeometry"){
+        addLoopMemberDemand(from,target,guards,namespace);
+        if(target.index)addScalarProgramDependencies(from,target.index,guards,namespace,loopCarryBindingIds);
+        return;
+      }
       if (target.kind === "geometryCollectionIndex") {
         // Conservative owner scheduling waits for external producers only;
         // members authored within this iteration are read from its incoming
@@ -3479,6 +3569,31 @@ export const buildTypedDependencyGraph = ({
       }finally{moduleCarryDemandOnly=false;temporalCarryDemand=false;}
     }
   };
+  // The loop-member consumer needs the selected input value at the actual
+  // binder frame, not the Mark drawable. Join the existing typed collection
+  // producer to the lexical loop owner before generated frame execution.
+  const loopMemberSourceKeys=new Set<string>();
+  for(const {target,index,guards,namespace} of loopMemberSourcePrerequisites){
+    const owner=elementsById.get(target.binderOwnerElementId);
+    if(owner?.type!=="forGroup"||!owner.iterationSourceValueId||guards.some(guard=>guard.staticSelection==="unselected"))continue;
+    const collection=geometryCollectionNodesByValueId?.get(owner.iterationSourceValueId);
+    const optional=optionalGeometryIterationSources?.get(owner.iterationSourceValueId);
+    if(!collection&&!optional)continue;
+    const singleLoop=target.templateOwnerElementId===target.executionOwnerElementId;
+    const ordinal=singleLoop?(index?.kind==="numberLiteral"?index.value:index===null?0:undefined):undefined;
+    const source=elementEndpoint(elementsById,owner.id,elementStatementIndex.get(owner.id)??0);
+    const key=encodeIdentityTuple([owner.id,JSON.stringify(index),String(ordinal),JSON.stringify(guards)]);
+    if(loopMemberSourceKeys.has(key))continue;
+    loopMemberSourceKeys.add(key);
+    const selector=singleLoop&&ordinal===undefined?indexSelector(source,owner.iterationSourceValueId,null,index,namespace):undefined;
+    addGeometryCollectionOwnerDependency(source,owner.iterationSourceValueId,guards,namespace);
+    if(collection)addGeometryCollectionNodeDependencies(source,collection,ordinal,guards,namespace,selector);
+    else if(optional)optional.members.forEach((member,memberOrdinal)=>{
+      if(member.kind!=="some"||(ordinal!==undefined&&ordinal!==memberOrdinal))return;
+      withDemandIndex(selector?{selector,ordinal:memberOrdinal}:undefined,
+        ()=>addGeometryInputTargetDependency(source,member.target,guards,namespace));
+    });
+  }
   let scalarCursor=0,geometryCursor=0;
   while(scalarCursor<pendingScalarCarryAccesses.length||geometryCursor<pendingGeometryCarryAccesses.length){
     if(scalarCursor<pendingScalarCarryAccesses.length)processScalarCarryAccess(pendingScalarCarryAccesses[scalarCursor++]!);
@@ -4311,6 +4426,7 @@ export const buildTypedDependencyGraph = ({
   if(temporalEdges.length)Object.defineProperty(result,"temporalCarryDemandEdges",{value:temporalEdges});
   if(moduleCarryPhases.length)Object.defineProperty(result,"moduleCarryPhases",{value:moduleCarryPhases});
   if(orderedGeneratedOccurrenceReads.size)Object.defineProperty(result,"orderedGeneratedOccurrenceReads",{value:orderedGeneratedOccurrenceReads});
+  if(loopMemberDemands.length)Object.defineProperty(result,"loopMemberDemands",{value:loopMemberDemands});
   for(const key of retainedLogicalOrdinaryPath)retainedLogicalActivationByEdge.delete(key);
   if(retainedLogicalActivationByEdge.size){
     const identities=new Set(edges.map(typedDependencyEdgeIdentity));

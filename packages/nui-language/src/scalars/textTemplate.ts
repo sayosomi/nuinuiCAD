@@ -1,3 +1,4 @@
+import { loopMemberReferencesForAst } from "../dsl/moduleSemanticAnalysis";
 import { TEXT_TEMPLATE_INTERPOLATION_TYPES } from "./textTemplateTypes";
 import {
   hasGeometryBuiltinCall, resolveBuiltinGeometryArguments,
@@ -220,6 +221,8 @@ const recordPropertiesFor = (
  * element list and source order before deciding whether a hole is numeric.
  */
 type AuthoredTextTemplateGeometry = {
+  resolveLoopMember?: (access:import("./expressionAst").AuthoredLoopMemberAccess)=>import("../dsl/moduleSemanticTypes").LoopMemberSourceTarget|null;
+  loopMemberRuntimeFor?: import("./typedExpressionAst").ScalarExpressionTypecheckContext["loopMemberRuntimeFor"];
   rootTypedValue?: {
     index: Parameters<typeof collectionIndexResolutionsFor>[2];
     property: NonNullable<TypedGeometryPropertyResolutionContext["additionalGeometryPropertyResolver"]>;
@@ -440,11 +443,11 @@ export const analyzeTextTemplate = (
     const builtinOperandStarts = builtinResolution ? new Set([
       ...builtinResolution.geometryPropertyTargets.keys(), ...builtinResolution.geometryEndpointTargets.keys()
     ]) : undefined;
+    const loopMemberReferences=loopMemberReferencesForAst(ast,access=>authoredGeometry?.resolveLoopMember?.(access)??null);
     const geometryResolution = resolveGeometryPropertyMetadata(ast, elements, sourceOrderByElementId, {
       currentElement,
       currentSourceOrder: statementIndex,
-      skipPropertySpanStarts: builtinOperandStarts
-        ? new Set([...recordPropertySpanStarts, ...builtinOperandStarts]) : recordPropertySpanStarts,
+      skipPropertySpanStarts: new Set([...recordPropertySpanStarts,...builtinOperandStarts??[],...loopMemberReferences.keys()]),
       // A later drawable in the nearest lexical scope already owns the
       // template reference; dependency ordering schedules that exact target.
       allowLaterAuthoredGeometryReceiver: authoredGeometry ? true : undefined,
@@ -589,6 +592,8 @@ export const analyzeTextTemplate = (
         ? authoredGeometry.scalarSourceName?.(operand.bindingId) : undefined),
       references: prepared?.references ?? resolvedReferences,
       geometryPropertyReferences: geometryResolution.geometryPropertyReferences,
+      loopMemberReferences,
+      loopMemberRuntimeFor:authoredGeometry?.loopMemberRuntimeFor,
       geometryBuiltinArguments: builtinResolution && new Map([...builtinResolution.geometryPropertyTargets].map(([start, target]) =>
         [start, runtimeGeometry(target)])),
       geometryEndpointArguments: builtinResolution && new Map([...builtinResolution.geometryEndpointTargets].map(([start, endpoint]) =>

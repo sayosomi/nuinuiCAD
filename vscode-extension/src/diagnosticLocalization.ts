@@ -113,6 +113,8 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.unknown-function-argument": { en: "Function '{name}' has no argument '{argument}'.", ja: "関数「{name}」に引数「{argument}」はありません。" },
   "diagnostic.unexpected-token": { en: "Unexpected token.", ja: "予期しないtokenです。" },
   "diagnostic.invalid-expression": { en: "Invalid expression.", ja: "式が不正です。" },
+  "diagnostic.nested-iteration-binder-duplicate": { en: "Nested for statements cannot declare the same loop variable '{name}'.", ja: "入れ子の for でループ変数「{name}」を重複して宣言できません。" },
+  "diagnostic.nested-iteration-binder-outer": { en: "Loop variable declared in the enclosing for statement.", ja: "外側の for のループ変数" },
   "diagnostic.duplicate-binding": { en: "Binding '{name}' is declared more than once.", ja: "binding「{name}」が同じスコープ内で複数回宣言されています。" },
   "diagnostic.binding-cycle": { en: "Binding '{name}' has a cycle: {cycle}.", ja: "binding「{name}」は循環参照しています: {cycle}" },
   "diagnostic.forward-binding-reference": { en: "'{referencedName}' is declared later and cannot be referenced yet.", ja: "「{referencedName}」はこの位置より後で宣言されているため、まだ参照できません。" },
