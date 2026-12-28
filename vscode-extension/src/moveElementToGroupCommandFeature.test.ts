@@ -10,10 +10,16 @@ import type { applySourceLineSplices } from "./textDocumentLineSplices";
 const mock = vi.hoisted(() => ({
   commands: new Map<string, () => Promise<void>>(),
   showQuickPick: vi.fn(),
-  showWarningMessage: vi.fn()
+  showWarningMessage: vi.fn(),
+  activeListeners: new Set<(editor?: vscode.TextEditor)=>void>(),
+  selectionListeners: new Set<(event: vscode.TextEditorSelectionChangeEvent)=>void>()
 }));
 
 vi.mock("vscode", () => ({
+  Selection: class {
+    readonly isEmpty = true;
+    constructor(public readonly anchor: {offset:number}, public readonly active: {offset:number}) {}
+  },
   Range: class {
     constructor(public readonly start: { offset: number }, public readonly end: { offset: number }) {}
   },
@@ -23,7 +29,10 @@ vi.mock("vscode", () => ({
       return { dispose: () => mock.commands.delete(name) };
     }
   },
-  window: { showQuickPick: mock.showQuickPick, showWarningMessage: mock.showWarningMessage },
+  window: { showQuickPick: mock.showQuickPick, showWarningMessage: mock.showWarningMessage,
+    onDidChangeActiveTextEditor: (listener: (editor?:vscode.TextEditor)=>void) => {mock.activeListeners.add(listener);return {dispose:()=>mock.activeListeners.delete(listener)};},
+    onDidChangeTextEditorSelection: (listener: (event:vscode.TextEditorSelectionChangeEvent)=>void) => {mock.selectionListeners.add(listener);return {dispose:()=>mock.selectionListeners.delete(listener)};}
+  },
   workspace: { fs: { isWritableFileSystem: () => true } }
 // @ts-expect-error Vitest's runtime supports virtual module mocking.
 }), { virtual: true });
@@ -37,7 +46,7 @@ const fixture = (explicit = false) => [
   "point Use = offset(from: A::Inner::Tip, dx: 1, dy: 0)", ""
 ].join("\r\n");
 
-const setup = (explicit = false, defaultApply = false, prepare = (source: string) => source) => {
+const setup = (explicit = false, defaultApply = false, prepare = (source: string) => source, focus = "point Tip") => {
   let raw = prepare(fixture(explicit));
   let version = 1;
   const document = {
@@ -47,10 +56,12 @@ const setup = (explicit = false, defaultApply = false, prepare = (source: string
     get version() { return version; },
     isClosed: false,
     getText: () => raw,
-    offsetAt: () => raw.indexOf("point Tip") + "point T".length,
-    positionAt: (offset: number) => ({ offset })
+    offsetAt: (position: {offset:number}) => position.offset,
+    positionAt: (offset: number) => {const lines=raw.slice(0,offset).split(/\r?\n/);return {offset,line:lines.length-1,character:lines.at(-1)!.length};}
   };
-  const selection = { isEmpty: true, active: {} };
+  const selectionAt=(offset:number) => {const at=document.positionAt(offset);return {isEmpty:true,active:at,anchor:at,start:at,end:at} as unknown as vscode.Selection;};
+  const selection=selectionAt(raw.indexOf(focus)+focus.indexOf(" ")+1);
+  let afterEdit: (()=>void|Promise<void>) | undefined;
   const edit = vi.fn(async (apply: (builder: { replace: (range: { start: { offset: number }; end: { offset: number } }, text: string) => void }) => void, options: { undoStopBefore: boolean; undoStopAfter: boolean }) => {
     const replacements: { start: number; end: number; text: string }[] = [];
     apply({ replace: (range, text) => replacements.push({ start: range.start.offset, end: range.end.offset, text }) });
@@ -59,17 +70,25 @@ const setup = (explicit = false, defaultApply = false, prepare = (source: string
     expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
     version += 1;
     session.replaceSource(raw);
+    await afterEdit?.();
     return true;
   });
-  const editor = { document, selection, selections: [selection], edit } as unknown as vscode.TextEditor;
+  const revealRange=vi.fn();
+  const rawEditor = { document, selection, get selections():vscode.Selection[]{return [this.selection];}, edit, revealRange };
+  const editor = rawEditor as unknown as vscode.TextEditor;
+  let activeEditor:vscode.TextEditor|undefined=editor;
   const session = createLanguageAnalysisSession(raw);
   const apply = vi.fn<typeof applySourceLineSplices>().mockResolvedValue(true);
   registerVscodeMoveElementToGroupCommandFeature({
-    activeSourceEditor: () => editor, languageAnalysisSessionFor: () => session,
+    activeSourceEditor: () => activeEditor, languageAnalysisSessionFor: () => session,
     displayLanguageFor: () => "en", ...(defaultApply ? {} : { apply })
   });
   return {
-    editor, apply, edit,
+    editor, apply, edit, revealRange, selectionAt,
+    afterEdit: (action:()=>void|Promise<void>) => {afterEdit=action;},
+    changeSelection: (next:vscode.Selection,kind?:vscode.TextEditorSelectionChangeKind) => {editor.selection=next;for(const listener of mock.selectionListeners)listener({textEditor:editor,selections:[next],kind});},
+    changeActive: (next?:vscode.TextEditor) => {activeEditor=next;for(const listener of mock.activeListeners)listener(next);},
+    close: ()=>{document.isClosed=true;},
     snapshot: () => currentCompiledSemanticSnapshotFor(session, {
       normalizedSource: raw.replaceAll("\r\n", "\n"), sourceRevision: session.getSourceRevision()
     })?.compiled,
@@ -81,6 +100,8 @@ const pickB = (rows: readonly { label: string }[]) => rows.find(row => row.label
 
 beforeEach(() => {
   mock.commands.clear();
+  mock.activeListeners.clear();
+  mock.selectionListeners.clear();
   mock.showQuickPick.mockReset();
   mock.showWarningMessage.mockReset();
 });
@@ -242,5 +263,78 @@ describe("native Source Move to Another Group", () => {
     await state.invoke();
     expect(state.apply).not.toHaveBeenCalled();
     expect(mock.showWarningMessage).toHaveBeenLastCalledWith("nuinuiCAD: Source changed. Nothing was moved.");
+  });
+});
+
+describe("#2309 exact post-edit cursor and interaction",()=>{
+  it.each(["LF","CRLF"])("follows the exact moved name after one native edit (%s)",async newline=>{
+    const state=setup(false,true,raw=>{
+      const decoys=raw.replace("namespace A {","namespace Decoy {\r\n  point Tip = coordinate(x: 70, y: 80)\r\n}\r\n// point Tip = coordinate(x: 3, y: 4)\r\nnamespace A {");
+      return newline==="LF"?decoys.replaceAll("\r\n","\n"):decoys;
+    },"point Tip = coordinate(x: 3, y: 4)");
+    // Focus the actual declaration, not the text-identical comment.
+    const text=state.editor.document.getText();
+    state.changeSelection(state.selectionAt(text.lastIndexOf("point Tip = coordinate(x: 3, y: 4)")+6));
+    const before=state.snapshot()!.document!.elements.filter(e=>e.name==="Tip").map(e=>e.id).sort();
+    mock.showQuickPick.mockImplementation(pickB);
+    // Natural native edit selection adjustment (undefined kind, exact revision).
+    state.afterEdit(()=>state.changeSelection(state.selectionAt(0)));
+    await state.invoke();
+    expect(state.edit).toHaveBeenCalledOnce();
+    const moved=state.editor.document.getText();
+    const expected=state.selectionAt(moved.lastIndexOf("point Tip = coordinate(x: 3, y: 4)")+6).active;
+    expect(state.editor.selection.active).toEqual(expected);
+    expect(state.editor.selection.anchor).toEqual(expected);
+    expect(state.revealRange).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({start:expected,end:expected}));
+    expect(state.snapshot()!.document!.elements.filter(e=>e.name==="Tip").map(e=>e.id).sort()).toEqual(before);
+    expect(mock.showWarningMessage).not.toHaveBeenCalled();
+  });
+  it("follows the declaration moved to root",async()=>{
+    const state=setup(false,true);
+    mock.showQuickPick.mockImplementation((rows:readonly {label:string}[])=>rows.find(row=>row.label==="Root (outside namespaces)"));
+    await state.invoke();
+    expect(state.edit).toHaveBeenCalledOnce();
+    const moved=state.editor.document.getText();
+    const expected=state.selectionAt(moved.indexOf("point Tip")+6).active;
+    expect(state.editor.selection.active).toEqual(expected);
+    expect(state.revealRange).toHaveBeenCalledOnce();
+  });
+  it.each(["selection","selection-roundtrip","editor-roundtrip","close","cancel","apply-failure"])("premutation %s doesn't relocate or edit",async mode=>{
+    const state=setup(false,true),before=state.editor.document.getText(),original=state.editor.selection;
+    mock.showQuickPick.mockImplementation((rows:readonly {label:string}[])=>{
+      if(mode==="cancel")return undefined;
+      if(mode.startsWith("selection")){
+        state.changeSelection(state.selectionAt(0),1);
+        if(mode==="selection-roundtrip")state.changeSelection(original,1);
+      }else if(mode==="editor-roundtrip"){
+        state.changeActive(undefined);state.changeActive(state.editor);
+      }else if(mode==="close")state.close();
+      return pickB(rows);
+    });
+    if(mode==="apply-failure")state.edit.mockResolvedValueOnce(false);
+    await state.invoke();
+    expect(state.editor.document.getText()).toBe(before);
+    expect(state.edit).toHaveBeenCalledTimes(mode==="apply-failure"?1:0);
+    expect(state.revealRange).not.toHaveBeenCalled();
+    expect(state.editor.selection).toEqual(mode==="selection"?state.selectionAt(0):original);
+    expect(mock.activeListeners.size).toBe(0);expect(mock.selectionListeners.size).toBe(0);
+  });
+  it.each(["keyboard","mouse","command","editor-roundtrip","drift","close"])("does not relocate after successful delayed edit and %s",async mode=>{
+    const state=setup(false,true),before=state.editor.document.getText(),original=state.editor.selection;
+    mock.showQuickPick.mockImplementation(pickB);
+    state.afterEdit(async()=>{
+      // Simulate user action while the native edit result is pending.
+      await Promise.resolve();
+      if(mode==="keyboard"||mode==="mouse"||mode==="command")state.changeSelection(state.selectionAt(0),mode==="keyboard"?1:mode==="mouse"?2:3);
+      else if(mode==="editor-roundtrip"){state.changeActive(undefined);state.changeActive(state.editor);}
+      else if(mode==="drift")state.update();
+      else if(mode==="close")state.close();
+    });
+    await state.invoke();
+    expect(state.edit).toHaveBeenCalledOnce();
+    expect(state.editor.document.getText()).not.toBe(before);
+    expect(state.editor.document.getText()).toContain("::B::Inner::Tip");
+    expect(state.revealRange).not.toHaveBeenCalled();
+    expect(state.editor.selection).toEqual(["keyboard","mouse","command"].includes(mode)?state.selectionAt(0):original);
   });
 });

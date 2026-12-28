@@ -1,14 +1,16 @@
-import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 import { createHash } from "node:crypto";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, inject, it } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { RustEvaluationProcess, resolveRustEvaluationBinaryPath } from "../src/node/rustEvaluationProcess";
+import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import type { CadElement, GeometryInputTarget } from "../src/types/geometry";
 import sealedSources from "./fixtures/issue1260-d1/canonical-sources.json";
 import authoredCases from "./fixtures/issue1260-d1/cases.json";
@@ -41,12 +43,38 @@ let resourceError: Error | undefined;
 let requestTimer: ReturnType<typeof setTimeout> | undefined;
 let watchdog: ReturnType<typeof setTimeout> | undefined;
 
+const requireRustStdioSnapshotPath = (): string => {
+  let value: unknown;
+  try {
+    value = inject("rustStdioParityBinaryPath" as never) as unknown;
+  } catch (error) {
+    throw new Error("rustStdioParityBinaryPath injection is missing", { cause: error });
+  }
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error("rustStdioParityBinaryPath must be a non-empty executable file path");
+  }
+  if (!isAbsolute(value)) {
+    throw new Error("rustStdioParityBinaryPath must be an absolute executable file path");
+  }
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(value);
+  } catch (error) {
+    throw new Error("rustStdioParityBinaryPath does not point to an executable file", { cause: error });
+  }
+  if (!stats.isFile() || (stats.mode & 0o111) === 0) {
+    throw new Error("rustStdioParityBinaryPath must point to an executable file");
+  }
+  try {
+    accessSync(value, constants.X_OK);
+  } catch (error) {
+    throw new Error("rustStdioParityBinaryPath must be executable", { cause: error });
+  }
+  return value;
+};
 beforeAll(() => {
-  execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], {
-    timeout: 120_000,
-    stdio: "inherit"
-  });
-  rust = new RustEvaluationProcess(resolveRustEvaluationBinaryPath(process.cwd()), {
+  const binaryPath = requireRustStdioSnapshotPath();
+  rust = new RustEvaluationProcess(binaryPath, {
     spawnProcess: ((...args: Parameters<typeof spawn>) => {
       child = spawn(...args) as ChildProcessWithoutNullStreams;
       closed = new Promise((resolve) => {
