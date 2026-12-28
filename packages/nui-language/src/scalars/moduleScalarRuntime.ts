@@ -130,7 +130,7 @@ import { immutableCarryCollectionValueId } from "./immutableCarryIdentity";
 import { scanScalarSourceLiteral } from "./literalScanner";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { optionalMatchBinderId, optionalMatchProjectionBinderId, isOptionalMatchBinderId } from "./optionalMatchBinder";
-import { eagerDirectPathDistanceRecipeDependencies, geometryPropertiesIn } from "./typedDependencyGraph";
+import { eagerDirectPathDistanceRecipeDependencies, geometryPropertiesIn, recordMapGuardFieldProjections } from "./typedDependencyGraph";
 import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
 import { sourceDeclaredValueTypeForDeclaration, sourceStyleIdentity } from "../dsl/sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "../dsl/moduleLexicalResolution";
@@ -7852,6 +7852,7 @@ export const compileModuleScalarRuntime = ({
     return foreign ? foreign() : documentScalarSourceName?.(bindingId);
   });
   const moduleInitializers = new Map<BindingId, TypedScalarExpression>();
+  const selectedRecordFieldProjections = new Map<string, Extract<ScalarProgramCollection, { kind: "recordField" }>>();
   const moduleCarryNextExpressions = new Map<BindingId, TypedScalarExpression>();
   const moduleReferences: InitializerReference[] = [];
   const rootSuppliedScalarInitializers: {
@@ -7976,7 +7977,27 @@ export const compileModuleScalarRuntime = ({
         for (const field of recordValue.fieldExpressions) {
           const fieldPath = field.fieldPath ?? [field.field];
           const info = context.recordValueFieldBindingsByPath.get(recordValue.value.statementId)?.get(recordFieldPathKey(fieldPath));
-          if (info?.id && field.expression) lowerForContext(field.expression, context, info.id);
+          if (info?.id && field.expression) {
+            lowerForContext(field.expression, context, info.id);
+          } else if (info?.id && (recordValue.valueExpression.kind === "if" || recordValue.valueExpression.kind === "match")) {
+            const analysis = sourceNamespaceForContext(context)?.recordSemanticAnalysis;
+            const definition = analysis?.definitionsByStatementId.get(recordValue.value.typeIdentity ?? "");
+            const leaf = definition && scalarFieldPathsFor(definition, [], analysis).find(row => recordFieldPathKey(row.path) === recordFieldPathKey(fieldPath));
+            if (!leaf || !computedDefinitionForField(analysis, leaf.field)) continue;
+            // Computed constructor fields do not have an authored argument
+            // expression. Their initializer is the field of the existing
+            // selected lazy Record producer, not a second template execution.
+            const sourceValueId = recordValueCollectionIdFor(context.path, recordValue.value.statementId);
+            const valueId = recordFieldCollectionValueIdFor(sourceValueId, leaf.field, fieldPath);
+            const type = leaf.type;
+            selectedRecordFieldProjections.set(valueId, { valueId, kind: "recordField", sourceValueId,
+              field: { ...leaf.field, type, ...(fieldPath.length > 1 ? { fieldPath } : {}) },
+              sourceOrder: Math.max(0, Math.floor(executionPositionForValue(context.path, recordValue.value.statementIndex))) });
+            const span = recordValue.valueExpression.span;
+            moduleInitializers.set(info.id, { kind: "collectionIndex", span, nameSpan: span, name: recordValue.value.name,
+              collectionValueId: valueId, collectionLength: 1, targetSourceOrder: -1,
+              index: { kind: "numberLiteral", span, value: 0, type: { kind: "number" } }, type });
+          }
         }
       }
     }
@@ -8666,6 +8687,16 @@ export const compileModuleScalarRuntime = ({
   }
 
   const moduleCollectionValues = buildModuleCollectionValues();
+  const existingCollectionIds = new Set(moduleCollectionValues.map(value => value.valueId));
+  const appendFieldProjection = (projection: Extract<ScalarProgramCollection, { kind: "recordField" }>) => {
+    if (existingCollectionIds.has(projection.valueId)) return;
+    existingCollectionIds.add(projection.valueId);
+    moduleCollectionValues.push(projection);
+  };
+  for (const projection of selectedRecordFieldProjections.values()) appendFieldProjection(projection);
+  for (const value of moduleCollectionValues) if (value.kind === "recordMap") {
+    for (const projection of recordMapGuardFieldProjections(value)) appendFieldProjection(projection);
+  }
 
   const lazyGeometryValuePrograms = new Map<string, GeometryValueProgramNode>();
   const authoredMapSourceIds=new Map<string,string>();
