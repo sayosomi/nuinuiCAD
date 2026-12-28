@@ -70,6 +70,25 @@ describe("#3331 ordered selected Record array frames",()=>{
       }
     });
   }
+  for (const scope of ["root","example"] as const) {
+    for (const selected of ["literal","true","false"] as const) it(`${scope}: whole Record alias preserves the full nested nominal field path (${selected})`,async()=>{
+      const first="[Outer(inner:Inner(v:3),other:Inner(v:100)),Outer(inner:Inner(v:7),other:Inner(v:200))]";
+      const other="[Outer(inner:Inner(v:9),other:Inner(v:400))]";
+      const statements=[`const Items:Outer[]=${selected==="literal"?first:`if(${selected}){${first}}else{${other}}`}`,
+        "for j in Items carry total:number=0 {","const Copy:Outer=j",
+        "point Follow=coordinate(x:Copy.inner.v,y:total+Copy.other.v)",
+        "next total=total+Copy.inner.v","}","point Final=coordinate(x:total,y:0)"];
+      const source=["nui 1","record Inner(v:number)","record Outer(inner:Inner,other:Inner)",
+        ...(scope==="example"?["example {"]:[]),...statements,...(scope==="example"?["}"]:[])].join("\n");
+      const f=fixtureFromSource(source,true,true),options=optionsFor(f),prepared=prepareRustEvaluation(f.elements,options);
+      expect(prepared.rustEligible).toBe(true);
+      for(const result of [evaluateElementsReferencePayload(f.elements,options),await rust.evaluateInput(prepared.input)]){
+        expect(result.errors).toEqual([]);
+        expect(point(result,"Follow")).toEqual(selected==="false"?[[9,400]]:[[3,100],[7,203]]);
+        expect(point(result,"Final")).toEqual([[selected==="false"?9:10,0]]);
+      }
+    });
+  }
   it("a qualified namespace alias and an Example consumer retain the file-root source",async()=>{
     const source=["nui 1","record R(v:number)","namespace Data {",
       "const A:R[]=[R(v:3),R(v:7)]","const Items:R[]=A","}","example {",
