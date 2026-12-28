@@ -122,6 +122,8 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/moduleConditionalTransformationRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1649ConstExtend.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1410HighOrderLineAngleRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue1442GeometryCarryReference.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue1446PointIndexedMaterialization.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3143NestedGeneratedConstructionInput.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3145GeometryBuiltinOrdinal.integration.test.ts"),
