@@ -17,7 +17,7 @@ const fixture = (source: string, hiddenNames: readonly string[]) => {
   const moduleMaterialization = compiled.moduleMaterialization;
   const initial = projectCanvasLayerPresentation({compiledDocument:compiled,elements,evaluation,moduleMaterialization,sourceVisibility:true});
   const layers = {...initial,hiddenLayerIds:new Set(initial.layers.filter(row => hiddenNames.includes(row.label)).map(row => row.id))};
-  expect(initial.layers.map(row=>row.label)).toEqual(expect.arrayContaining(hiddenNames));
+  expect(initial.layers.map(row=>row.label)).toEqual(expect.arrayContaining([...hiddenNames]));
   const generatedIndex = indexGeneratedCanvasSelection({elements,evaluation,frame:{}});
   const byName = (name:string) => elements.find(element=>element.name===name)!.id;
   const input = {
