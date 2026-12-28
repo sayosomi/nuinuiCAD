@@ -1,3 +1,4 @@
+import { mayAffectSewingOperand } from "../dsl/sewingSourceEdit";
 import { directValueParameterForExport } from "../dsl/moduleDirectParameterExport";
 import { issueQualifiedRenameReceipt } from "./qualifiedRenameReceipt";
 import { compiledSourceIsExact, createRenameSemanticOccurrenceIndex, moduleCallImportAliasReferences, qualifiedRecordImportReferences } from "./graphAliasOccurrences";
@@ -415,7 +416,8 @@ export const proveGraphImportAliasCandidate = (input: {
   const graph = input.compiled.moduleRuntimeContext?.graph;
   if (!graph?.valid || !compiledSourceIsExact(graph.rootSource, input.compiled)) return false;
   const root = graph.nodes.get(graph.rootDocumentId);
-  if (!root?.artifact.imports.some(item => item.identity.localIdentity === input.statementId)) return false;
+  const directive = root?.artifact.imports.find(item => item.identity.localIdentity === input.statementId);
+  if (!root || !directive || mayAffectSewingOperand(input.compiled.statements, new Set([directive.alias, input.name]))) return false;
   const checked = compileSourceSemanticRenameCandidate(input.candidateSource, input.compiled, {
     statementId: input.statementId, name: input.name
   });
@@ -461,7 +463,6 @@ export const proveGraphImportAliasCandidate = (input: {
   // Qualified edits can introduce namespace tokens or split a shorthand.
   // Re-derive the exact edit from the common lexical proof, then compare
   // graph owners independently. The graph-only remainder must be unchanged.
-  const directive=root.artifact.imports.find(item=>item.identity.localIdentity===input.statementId)!;
   const qualified=planLexicalCaptureRename(input.compiled,{kind:"source",statementId:input.statementId},directive.alias,input.name);
   if(!qualified||qualified.length!==edits.length||qualified.some((edit,index)=>
     edit.from!==edits[index]!.from||edit.to!==edits[index]!.to||edit.expectedText!==edits[index]!.expectedText||edit.newText!==edits[index]!.newText))return false;
@@ -1201,6 +1202,12 @@ const provePublicMemberRename = (
   if (!member) return null;
   const oldName = definingSource.normalizedSource.slice(member.range.from, member.range.to);
   if (!oldName || newName === oldName) return null;
+  // A consumer with only a panel reference can have no indexed edit.
+  // Check every known root before relying on the occurrence inventory.
+  const names = new Set([oldName, newName]);
+  for (const consumer of input.compiledByDocument.values()) {
+    if (mayAffectSewingOperand(consumer.statements, names)) return null;
+  }
 
   // Public nominal fields reuse the same graph transaction and whole-
   // workspace occurrence proof as Module members. Their defining edit

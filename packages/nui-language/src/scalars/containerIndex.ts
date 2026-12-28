@@ -48,7 +48,7 @@ export const buildCadContainerIndex = ({
   for (const [scopeId, scope] of scopeIndex.scopes) {
     if (scope.openingStatementIndex === null) continue;
     // These scopes contribute Source bindings without owning CAD containers.
-    if (scope.kind === "layout" || scope.kind === "extract" || scope.kind === "example" || scope.kind === "namespace") continue;
+    if (scope.kind === "assembly" || scope.kind === "layout" || scope.kind === "extract" || scope.kind === "example" || scope.kind === "namespace") continue;
     const containerId = reconciled.elementIdByStatementIndex.get(scope.openingStatementIndex);
     if (!containerId) {
       throw new Error(`containerIndex: no reconciled container id for scope ${scopeId}`);

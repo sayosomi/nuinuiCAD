@@ -1,3 +1,4 @@
+import { analyzeSewingAssemblies } from "../dsl/sewingAssembly";
 import { geometrySetPublicMemberDiagnostics } from "../dsl/geometrySetRuntimeSelection";
 import { collectTransformationPrefixDeclarationsForSource } from "../dsl/dslCompiler";
 import { resolveTransformationStageSelection } from "../dsl/transformationRecipes";
@@ -306,7 +307,15 @@ const analyzeExactModuleNode = (
         ? analysis : analysesByDocument.get(identity.documentId))?.definitionsByStatementId.get(identity.localIdentity)
     }
   );
-  return selectionDiagnostics.length ? { ...analysis, diagnostics: [...analysis.diagnostics, ...selectionDiagnostics] } : analysis;
+  // Saved libraries can contain their own assemblies. Validate them against
+  // their own namespace and import edges, without importing those assemblies.
+  const { parsed, source, sourceLexicalNamespace } = node.artifact;
+  const sewingDiagnostics = node.documentId !== graph.rootDocumentId &&
+    parsed.statements.some(s => s.kind === "sewing" && s.operation === "assembly")
+    ? analyzeSewingAssemblies({ statements: parsed.statements, graph, documentId: node.documentId,
+        sourceLexicalNamespace, sourceText: source.normalizedSource, moduleSemanticAnalysis: analysis }).diagnostics : [];
+  return selectionDiagnostics.length || sewingDiagnostics.length
+    ? { ...analysis, diagnostics: [...analysis.diagnostics, ...selectionDiagnostics, ...sewingDiagnostics] } : analysis;
 };
 
 /** Analyze every exact graph artifact with its own lexical namespace and

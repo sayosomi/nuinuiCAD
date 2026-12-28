@@ -54,6 +54,32 @@ reference rather than a second place to edit parser behavior.
 <!-- This region is generated from packages/nui-language/src/dsl/dslStatementKeywords.ts. -->
 | Parser spelling | Reference identity |
 | --- | --- |
+<!-- dsl-ref:statement:panel -->
+| `panel` | `dsl-ref:statement:panel` |
+<!-- dsl-ref:statement:fabric -->
+| `fabric` | `dsl-ref:statement:fabric` |
+<!-- dsl-ref:statement:assembly -->
+| `assembly` | `dsl-ref:statement:assembly` |
+<!-- dsl-ref:statement:bothSides -->
+| `bothSides` | `dsl-ref:statement:bothSides` |
+<!-- dsl-ref:statement:piece -->
+| `piece` | `dsl-ref:statement:piece` |
+<!-- dsl-ref:statement:sew -->
+| `sew` | `dsl-ref:statement:sew` |
+<!-- dsl-ref:statement:dart -->
+| `dart` | `dsl-ref:statement:dart` |
+<!-- dsl-ref:statement:insert -->
+| `insert` | `dsl-ref:statement:insert` |
+<!-- dsl-ref:statement:free -->
+| `free` | `dsl-ref:statement:free` |
+<!-- dsl-ref:statement:chamber -->
+| `chamber` | `dsl-ref:statement:chamber` |
+<!-- dsl-ref:statement:attach -->
+| `attach` | `dsl-ref:statement:attach` |
+<!-- dsl-ref:statement:color -->
+| `color` | `dsl-ref:statement:color` |
+<!-- dsl-ref:statement:texture -->
+| `texture` | `dsl-ref:statement:texture` |
 <!-- dsl-ref:statement:nui -->
 | `nui` | `dsl-ref:statement:nui` |
 <!-- dsl-ref:statement:for -->
