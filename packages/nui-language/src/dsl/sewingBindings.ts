@@ -1,11 +1,20 @@
-import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
+import { createGraphExternalNamespaceResolver, type MultiDocumentImportGraph } from "../document/multiDocumentImportGraph";
 import type { MultiDocumentPublicApiEntry } from "../document/multiDocumentPublicApi";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
-import type { CompiledDslDocument } from "./dslDocument";
+import type { ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+import type { SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { DslStatement } from "./dslTypes";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
+export type SewingDocument = {
+  statements: readonly DslStatement[];
+  sourceText: string;
+  documentId?: DocumentId;
+  graph?: MultiDocumentImportGraph;
+  sourceLexicalNamespace?: SourceLexicalNamespaceIndex;
+  moduleSemanticAnalysis?: ModuleSemanticAnalysis;
+};
 export type SewingSource = Extract<DslStatement, { kind: "sewing" }>;
 export type SewingBinding = {
   declaration: SewingSource;
@@ -28,20 +37,20 @@ export const sewingReference = (value: string) => {
 /** Use the same saved catalog and exact instance callee as ordinary CAD references.
  * Panel exports live in the source export table, never in the list of drawables. */
 export const bindSewingSource = (
-  compiled: CompiledDslDocument, index: number, value: string, operation: "panel" | "fabric"
+  compiled: SewingDocument, index: number, value: string, operation: "panel" | "fabric"
 ): SewingBinding | undefined => {
   const namespace = compiled.sourceLexicalNamespace;
   const ref = sewingReference(value);
   if (!namespace || !ref) return;
-  const context = compiled.moduleRuntimeContext;
-  const lookup = resolveSourceLexicalPath(namespace, index, ref.path, context ? {
-    externalNamespaceResolver: createGraphExternalNamespaceResolver(context.graph, context.rootDocumentId),
+  const { graph, documentId: owner } = compiled;
+  const lookup = resolveSourceLexicalPath(namespace, index, ref.path, graph && owner ? {
+    externalNamespaceResolver: createGraphExternalNamespaceResolver(graph, owner),
   } : {});
-  if (lookup.kind === "external" && operation === "fabric" && !ref.members.length && context) {
+  if (lookup.kind === "external" && operation === "fabric" && !ref.members.length && graph) {
     const target = lookup.member.value as MultiDocumentPublicApiEntry;
     if (target.family !== "fabric") return;
     const { documentId, localIdentity: statementId } = target.identity;
-    const document = context.documentFor(documentId);
+    const document = graph.nodes.get(documentId)?.artifact;
     const declaration = document?.sourceLexicalNamespace.allDeclarations.find(item => item.statementId === statementId)?.statement;
     if (declaration?.kind === "sewing" && declaration.operation === operation && declaration.exported) {
       return { declaration, documentId, statementId };
@@ -51,7 +60,7 @@ export const bindSewingSource = (
   if (lookup.kind !== "resolved") return;
   const { statement, statementId } = lookup.declaration;
   if (!ref.members.length && statement.kind === "sewing" && statement.operation === operation && !statement.enclosing) {
-    return { declaration: statement, statementId, documentId: context?.rootDocumentId };
+    return { declaration: statement, statementId, documentId: owner };
   }
   if (operation !== "panel" || ref.members.length !== 1 || statement.kind !== "moduleInstance") return;
   const analysis = compiled.moduleSemanticAnalysis;
@@ -60,9 +69,9 @@ export const bindSewingSource = (
   const definition = callee.definition ?? analysis?.definitionsByStatementId.get(callee.definitionStatementId);
   const slot = definition?.sourceExportEntries?.find(item => item.name === ref.members[0] && item.layerKeywordSpan === undefined);
   if (!slot || slot.geometryOperand || slot.directParameter) return;
-  const documentId = callee.definitionDocumentId ?? context?.rootDocumentId;
-  const statements = documentId && documentId !== context?.rootDocumentId
-    ? context?.documentFor(documentId)?.statements : compiled.statements;
+  const documentId = callee.definitionDocumentId ?? owner;
+  const statements = documentId && documentId !== owner
+    ? graph?.nodes.get(documentId)?.artifact.parsed.statements : compiled.statements;
   const declaration = statements?.[slot.targetStatementIndex];
   if (declaration?.kind !== "sewing" || declaration.operation !== "panel") return;
   return { declaration, statementId: slot.targetStatementId, documentId, instanceId: statementId };

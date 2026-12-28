@@ -519,6 +519,7 @@ export const buildSourceLexicalNamespaceIndex = (
         const conflicting = prior.find(
           (candidate) => sourceNamespaceForKind(candidate.kind) === sourceNamespaceForKind(declaration.kind) && (
             candidate.kind !== declaration.kind ||
+            candidate.kind === "sewing" ||
             (candidate.kind === "import" && declaration.kind === "import") ||
             isModuleKind(candidate.kind) ||
             isModuleKind(declaration.kind) ||

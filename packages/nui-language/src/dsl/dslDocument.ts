@@ -1236,7 +1236,11 @@ export const compileDslDocument = (
 ): CompiledDslDocument => {
   const compiled = compileDslDocumentInternal(source, options);
   if (!compiled.document || !compiled.statements.some(s => s.kind === "sewing" && s.operation === "assembly")) return compiled;
-  const { assemblies, diagnostics } = analyzeSewingAssemblies(compiled);
+  const { assemblies, diagnostics } = analyzeSewingAssemblies({
+    statements: compiled.statements, sourceText: source, sourceLexicalNamespace: compiled.sourceLexicalNamespace,
+    moduleSemanticAnalysis: compiled.moduleSemanticAnalysis, graph: compiled.moduleRuntimeContext?.graph,
+    documentId: compiled.moduleRuntimeContext?.rootDocumentId,
+  });
   return diagnostics.length
     ? { ...compiled, document: null, statementMap: null, diagnostics: [...compiled.diagnostics, ...diagnostics] }
     : { ...compiled, sewingAssemblies: assemblies };

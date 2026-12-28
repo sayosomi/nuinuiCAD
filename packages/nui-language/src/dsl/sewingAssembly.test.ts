@@ -93,6 +93,33 @@ describe("#3325 sewing source", () => {
     ]);
   });
 
+  it.each(["color","panel","fabric","sew","piece","free","bothSides"])("allows %s as a scalar at a continuation boundary", name => {
+    const source = `nui 1\nconst ${name}:number=1\nconst Answer:number=\n  ${name} + 2`;
+    expect(compileFreshCanonicalText(source).status).toBe("valid");
+  });
+
+  it("rejects putting separate left and right bags in one chamber even with identical fill timing", () => {
+    const merged = bag.replace("chamber Tip(parts:[One,Two], pressurePa:65)", "")
+      .replace("  chamber Main", "  chamber Tip(parts:[One,Two], pressurePa:65)\n  chamber Main");
+    const result = compileDslDocument(merged);
+    expect(result.diagnostics.map(d => d.code)).toContain("invalid-sewing-fill");
+    expect(result.document).toBeNull();
+  });
+
+  it.each(["L", "R", "root"])("binds a flat insert section named %s by the receiver kind", field => {
+    const flat = bag.replace("root: Root", field + ": Root")
+      .replace("root:BaseSeam", "root:One." + field)
+      .replace("chamber Tip(parts:[One,Two], pressurePa:65)", "free [One.rim]")
+      .replace(/ {4}sew BaseSeam.*\n {4}sew Boundary.*\n/, "")
+      .replace("piece Two(panel:tab.shape)", "");
+    const compiled = compileDslDocument(flat);
+    expect(compiled.diagnostics).toEqual([]);
+    const plan = compiled.sewingAssemblies![0];
+    expect(plan.chambers).toHaveLength(1);
+    expect(plan.inserts.map(m => m.root.name)).toEqual([field,field]);
+    expect(plan.free.map(m => m.piece.name)).toEqual(["One.L","One.R"]);
+  });
+
   it("keeps the same source-only declarations out of drawable geometry", () => {
     const before = compileDslDocument(bag.split("assembly 袋")[0]);
     const after = compileDslDocument(bag);
@@ -103,6 +130,12 @@ describe("#3325 sewing source", () => {
   });
 
   it.each([
+    ["sew Boundary", "sew BaseSeam", "source-namespace-collision"],
+    ["middle: Notch", "module: Notch", "reserved-module-identifier"],
+    ["Front,Back", '"Front","Back"', "invalid-sewing-reference"],
+    ["Front.A, Front.B", '"Front.A","Front.B"', "invalid-sewing-reference"],
+    ["b:[Back.A, Back.B]", "b:[Back.A, Back.B], match:[(Front.middle,,Back.notch)]", "invalid-sewing-reference"],
+    ["b:[Back.A, Back.B]", "b:[Back.A, Back.B], match:[([Front.middle,Back.notch])]", "invalid-sewing-reference"],
     ["tab.shape", "tab.Cut", "invalid-sewing-reference"],
     ["Front.middle", "Front.A", "invalid-sewing-reference"],
     ["front:Front", "front:Back", "ambiguous-sewing-side"],
@@ -121,10 +154,17 @@ describe("#3325 sewing source", () => {
     expect(compiled.document).toBeNull();
   });
 
+  it("rejects duplicate assembly names in one source", () => {
+    const duplicate = bag + "\n" + bag.slice(bag.indexOf("assembly 袋"));
+    expect(compileDslDocument(duplicate).diagnostics.map(d => d.code)).toContain("source-namespace-collision");
+  });
+
   it("projects diagnostics onto the physical lines of a multiline panel", () => {
     const source = bag.replace("middle: Notch", "A: Notch");
     const problem = parseDsl(source).diagnostics.find(d => d.code === "duplicate-panel-member")!;
     const { from, to } = problem.physicalSpan!.segments[0];
+    const lines = source.slice(0, from).split("\n");
+    expect([problem.line, problem.column]).toEqual([lines.length, lines.at(-1)!.length + 1]);
     expect([from,to]).toEqual([source.indexOf("A: Notch"), source.indexOf("A: Notch")+1]);
   });
 

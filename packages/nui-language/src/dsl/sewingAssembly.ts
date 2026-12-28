@@ -1,8 +1,7 @@
-import { matchingDslDelimiter } from "./dslArgScanner";
-import type { CompiledDslDocument } from "./dslDocument";
-import { splitDslList } from "./dslTokens";
+import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
+import { createNuiDiagnosticSourceProjection } from "../nuiDiagnostics";
 import type { DslDiagnostic } from "./dslTypes";
-import { bindSewingSource, sewingReference, type SewingBinding, type SewingSource } from "./sewingBindings";
+import { bindSewingSource, sewingReference, type SewingBinding, type SewingDocument, type SewingSource } from "./sewingBindings";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 type Side = "L" | "R";
@@ -27,7 +26,13 @@ export type SewingAssembly = {
 };
 
 const arg = (source: SewingSource, key: string) => source.attrs.find(a => a.key === key)?.value;
-const list = (row: Row, key: string) => splitDslList(arg(row.source, key) ?? "");
+// Preserve authored quoting and empty fields until the reference reader has
+// checked them. String-list helpers intentionally normalize both.
+const operands = (value: string) => {
+  const scan = scanCallArgs(value, { start: 1, end: value.length - 1 });
+  return scan.errors.length || scan.args.some(entry => entry.key) ? [] : scan.args.map(entry => entry.value);
+};
+const list = (row: Row, key: string) => operands(arg(row.source, key) ?? "[]");
 const sides: Side[] = ["L", "R"];
 const isSide = (name: string | undefined): name is Side => name === "L" || name === "R";
 const nameFor = (name: string, side?: Side) => side ? `${name}.${side}` : name;
@@ -35,7 +40,7 @@ const sectionKey = (member: Member) => [member.piece.name, member.side, member.n
 
 /** Expand source identities before reading references. bothSides is a repetition
  * in the enclosing assembly's lexical scope, not a namespace or a CAD group. */
-export function analyzeSewingAssemblies(compiled: CompiledDslDocument) {
+export function analyzeSewingAssemblies(compiled: SewingDocument) {
   const diagnostics: DslDiagnostic[] = [];
   const assemblies: SewingAssembly[] = [];
   const groups = new Map<number, Row[]>();
@@ -63,19 +68,15 @@ export function analyzeSewingAssemblies(compiled: CompiledDslDocument) {
   return { assemblies, diagnostics };
 }
 
-function analyzeAssembly(compiled: CompiledDslDocument, header: Row, rows: Row[], repeated: Set<number>, diagnostics: DslDiagnostic[]): SewingAssembly | undefined {
+function analyzeAssembly(compiled: SewingDocument, header: Row, rows: Row[], repeated: Set<number>, diagnostics: DslDiagnostic[]): SewingAssembly | undefined {
+  let projection: ReturnType<typeof createNuiDiagnosticSourceProjection> | undefined;
   const error = (row: Row, key: string, message: string, code = "invalid-sewing-reference") => {
     const { source } = row;
     const physicalSpan = source.payloadPhysicalSpans?.[key] ?? source.namePhysicalSpan ?? source.keywordPhysicalSpan ?? source.physicalSpan;
-    const offset = physicalSpan.segments[0]?.from ?? source.documentRange.from;
-    let line = source.line;
-    let lineStart = source.documentRange.from;
-    while (line < source.endLine && lineStart + compiled.sourceLines[line - 1].length < offset) {
-      lineStart += compiled.sourceLines[line - 1].length + 1;
-      line++;
-    }
+    projection ??= createNuiDiagnosticSourceProjection(compiled.sourceText);
+    const position = projection.fromOffsets(physicalSpan.segments[0] ?? source.documentRange)?.start;
     diagnostics.push({ severity: "error", code, message: `${row.name || source.operation} の ${key}: ${message}`,
-      line, column: offset - lineStart + 1,
+      line: position ? position.line + 1 : source.line, column: position ? position.character + 1 : 1,
       physicalSpan, sourceRevision: source.sourceRevision });
   };
   const binding = (row: Row, key: string, operation: "fabric" | "panel") => {
@@ -167,7 +168,7 @@ function analyzeAssembly(compiled: CompiledDslDocument, header: Row, rows: Row[]
     const matches: [Member, Member][] = [];
     for (const pair of list(row, "match")) {
       const fields = pair.startsWith("(") && matchingDslDelimiter(pair, 0) === pair.length - 1
-        ? splitDslList(pair.slice(1, -1)) : [];
+        ? operands(pair) : [];
       if (fields.length !== 2) {
         error(row, "match", "合印は (a 側の印, b 側の印) の組で指定してください。");
         continue;
@@ -184,11 +185,11 @@ function analyzeAssembly(compiled: CompiledDslDocument, header: Row, rows: Row[]
   if (!front) return;
   const plan: SewingAssembly = { source: header.source, front, pieces: [...pieces.values()], seams: [...seams.values()],
     chambers: [], attachments: [], inserts: [], free: [], darts: [], colors: [], textures: [] };
-  const roles = new Map<Piece, Fill>();
+  const roles = new Map<Piece, { owner: Row; fill: Fill }>();
   const mounts = new Set<Piece>();
   const role = (row: Row, piece: Piece, fill: Fill) => {
     if (roles.has(piece)) error(row, "fill", `${piece.name} の取付方法が重複または矛盾しています。`);
-    roles.set(piece, fill);
+    roles.set(piece, { owner: row, fill });
   };
   role(header, front, "afterSewing");
   const flat = new Set<Piece>();
@@ -207,8 +208,10 @@ function analyzeAssembly(compiled: CompiledDslDocument, header: Row, rows: Row[]
         const center = arg(row.source, "center") ? mark(row, "center") : undefined;
         if (center && into && center.piece !== into.a[0]?.piece) error(row, "center", "取付先の a 側にある合印を指定してください。");
         const rootRef = sewingReference(arg(row.source, "root") ?? "");
-        const last = rootRef?.members.at(-1);
-        const root = last && !isSide(last) ? section(row, "root") : seam(row, "root");
+        const receiver = namespace && rootRef && resolveSourceLexicalDeclaration(namespace, row.index, rootRef.path.segments[0]);
+        const isPiece = receiver?.kind === "resolved" && receiver.declaration.statement.kind === "sewing" &&
+          receiver.declaration.statement.operation === "piece";
+        const root = isPiece ? section(row, "root") : seam(row, "root");
         if (root && into) {
           if ("piece" in root) {
             if (flat.has(root.piece)) error(row, "root", "同じ布の根元は一度だけ挟み込めます。");
@@ -248,8 +251,11 @@ function analyzeAssembly(compiled: CompiledDslDocument, header: Row, rows: Row[]
   for (const row of rows) {
     if (row.source.operation !== "chamber") continue;
     const parts = many(row, "parts");
-    const inferred = new Set(parts.map(p => roles.get(p)).filter(f => f !== undefined));
-    const fill = [...inferred][0];
+    // Two distinct mounts can share a fill time. Only the two sides of
+    // the same root seam may share that mount's chamber.
+    const rolesInChamber = parts.map(p => roles.get(p)).filter(r => r !== undefined);
+    const inferred = new Set(rolesInChamber.map(r => r.owner));
+    const fill = rolesInChamber[0]?.fill;
     const explicit = arg(row.source, "fill");
     if (inferred.size !== 1 || !fill || explicit && explicit !== `@${fill}`) {
       error(row, "fill", "正面の布・挟み込み・外付けの関係と綿を詰める順序を確認してください。", "invalid-sewing-fill");

@@ -74,3 +74,22 @@ it.each([
   expect(compiled.document).toBeNull();
   expect(compiled.diagnostics.map(d => d.code)).toContain("invalid-sewing-reference");
 });
+
+it("#3325 rejects invalid assemblies in saved dependencies even when their fabric is valid", async () => {
+  const result = await compile(source, library + "\nassembly Broken(fabric:Cotton, front:Missing) {\n}");
+  expect(result.document).toBeNull();
+  expect(result.diagnostics.some(d => d.severity === "error")).toBe(true);
+});
+
+it("#3325 keeps a dependency's valid assembly private", async () => {
+  const result = await compile(source, library + `
+instance a = Pocket(size:10)
+assembly LocalOnly(fabric:Cotton, front:P) {
+  piece P(panel:a.cut)
+  piece Q(panel:a.cut)
+  sew Edge(a:[P.A, P.B], b:[Q.A, Q.B])
+  chamber Body(parts:[P,Q], pressurePa:80)
+}`);
+  expect(result.diagnostics).toEqual([]);
+  expect(result.sewingAssemblies?.map(plan => plan.source.name)).toEqual(["Sample"]);
+});

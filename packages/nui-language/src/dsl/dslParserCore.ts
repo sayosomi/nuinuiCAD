@@ -41,6 +41,7 @@ import {
   type DslCallParseResult,
   type DslCallStatement
 } from "./dslCallParser";
+import { createNuiDiagnosticSourceProjection } from "../nuiDiagnostics";
 import { parseSewingStatement, sewingPlacementError } from "./dslSewingParser";
 import { parseDslSettingsStatement, type DslSettingsParseResult, type DslSettingsStatement } from "./dslSettingsParser";
 import {
@@ -1704,6 +1705,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
   const statements: DslStatement[] = [];
   const diagnostics: DslDiagnostic[] = [];
   const sourceMap = createLogicalStatementSourceMap(snapshot, stagedAuthoredEndpoint);
+  let sewingProjection: ReturnType<typeof createNuiDiagnosticSourceProjection> | undefined;
   const checkDeclarationNameAt = (logical: LogicalStatement, line: number,
     existing: readonly DslDiagnostic[], nameSpan: DslSpan | null) => {
     const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
@@ -1897,6 +1899,9 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
         case "typedDeclaration":
           for (const optionSpan of statement.choiceOptionSpans) checkDeclarationName(optionSpan);
           break;
+        case "sewing":
+          for (const member of statement.members) checkDeclarationName(member.nameSpan);
+          break;
         case "moduleExportBlock":
           for (const entry of statement.entries) checkDeclarationName(entry.nameSpan);
           break;
@@ -1928,6 +1933,18 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
         }
         statement.layerReferencePhysicalSpan = statement.layerReferenceSpan ? project(statement.layerReferenceSpan) : null;
         statements.push(...extractMemberStatements(statement, declarationIndex).map(member => decorateStatement(member, logical, sourceMap)));
+      }
+    }
+    if (parsed.statement?.kind === "sewing") {
+      for (const item of parsed.diagnostics) {
+        const segment = item.physicalSpan?.segments[0];
+        if (!segment) continue;
+        sewingProjection ??= createNuiDiagnosticSourceProjection(sourceMap.source);
+        const position = sewingProjection.fromOffsets(segment)?.start;
+        if (position) {
+          item.line = position.line + 1;
+          item.column = position.character + 1;
+        }
       }
     }
     diagnostics.push(...parsed.diagnostics);

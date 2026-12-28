@@ -88,7 +88,11 @@ export const isUnsafeDslContinuationFragment = (
 
   if (/(^|[^=!<>])=([^=]|$)/.test(trimmed) && !moduleParameterFragment) return true;
   const leadingKeyword = /^[A-Za-z_][A-Za-z0-9_]*/.exec(trimmed)?.[0];
-  if (leadingKeyword && Object.hasOwn(sewingKeywords, leadingKeyword) && /^\s*:/.test(trimmed.slice(leadingKeyword.length))) return false;
+  // The new statement words were already legal scalar and argument names.
+  // A bare operand, property or indexed read must still continue the RHS.
+  if (leadingKeyword && Object.hasOwn(sewingKeywords, leadingKeyword)) {
+    return /^\s+[^\s"'#=()[\]{},;:]+\s*\(/u.test(trimmed.slice(leadingKeyword.length));
+  }
   return !moduleParameterFragment &&
     leadingKeyword !== undefined &&
     dslStatementKeywordSpellings.some((keyword) => keyword === leadingKeyword);
