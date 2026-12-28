@@ -65,7 +65,7 @@ import {
   recordScalarSourceBindingResolverFor,
   recordDefaultKeyFor,
   type ForeignRecordDefaultSlot,
-  type DeferredRecordDefaultProjection,
+  type DeferredRecordFieldProjection,
   type ExternalRecordScalarAlias,
   type RecordScalarControlFlowProjection
 } from "./recordScalarLowering";
@@ -79,7 +79,7 @@ export type TypedDeclarationAnalysis = {
   staticNameReferencesByStatementIndex?: ReadonlyMap<number, readonly StaticNameReference[]>;
   scalarSourceName?: ReturnType<typeof createScalarSourceNameLookup>;
   foreignRecordDefaultSlots?: readonly ForeignRecordDefaultSlot[];
-  deferredRecordDefaultProjections?: readonly DeferredRecordDefaultProjection[];
+  deferredRecordFieldProjections?: readonly DeferredRecordFieldProjection[];
   /** Typechecked definition-site expressions; never ordinary program slots. */
   recordDefaults?: ReadonlyMap<BindingId, {
     initializer: TypedScalarExpression;
@@ -923,10 +923,10 @@ export const analyzeTypedDeclarations = ({
   const recordDefaultBindingIds = new Set<BindingId>();
   const computedValidationBindingIds = new Set<BindingId>();
   const foreignRecordDefaultSlots = recordPlan?.foreignDefaultSlots ?? [];
-  const deferredRecordDefaultProjections = recordPlan?.deferredDefaultProjections ?? [];
-  const runtimeUnavailableBindings = foreignRecordDefaultSlots.length || deferredRecordDefaultProjections.length
+  const deferredRecordFieldProjections = recordPlan?.deferredFieldProjections ?? [];
+  const runtimeUnavailableBindings = foreignRecordDefaultSlots.length || deferredRecordFieldProjections.length
     ? new Set([...(nonProgramBindingIds ?? []), ...foreignRecordDefaultSlots.map(slot => slot.bindingId),
-      ...deferredRecordDefaultProjections.map(slot => slot.bindingId)])
+      ...deferredRecordFieldProjections.map(slot => slot.bindingId)])
     : nonProgramBindingIds;
   for (const definition of recordAnalysis?.definitionsByStatementIndex.values() ?? []) {
     for (const field of definition.fields) {
@@ -1644,7 +1644,7 @@ export const analyzeTypedDeclarations = ({
       ...(staticNameReferencesByStatementIndex.size ? { staticNameReferencesByStatementIndex } : {}),
       ...(scalarSourceName ? { scalarSourceName } : {}),
       ...(foreignRecordDefaultSlots.length ? { foreignRecordDefaultSlots } : {}),
-      ...(deferredRecordDefaultProjections.length ? { deferredRecordDefaultProjections } : {}),
+      ...(deferredRecordFieldProjections.length ? { deferredRecordFieldProjections } : {}),
       ...(recordDefaults.size ? { recordDefaults } : {})
     },
     diagnostics
