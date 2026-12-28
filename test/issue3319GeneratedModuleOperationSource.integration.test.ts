@@ -116,3 +116,30 @@ it.each(isolationCases)("$operation ($saved) keeps the $mode sibling from readin
   }
   expect(endpoints(outputs[1])).toEqual(endpoints(outputs[0]));
 });
+
+it.each([false, true])("inner and outer distinct sources retain their actual transformed stage (saved=%s)", async saved => {
+  const body = [
+    "for j in range(min:1,max:2,step:1){",
+    "line Rail=segment(start:(X+j*10,3),end:(X+j*10+3,3))",
+    "move Rail(from:(0,0),to:(0,5))",
+    "extract Cut(source:Rail,parts:[P:start..end,Q:start..end])",
+    "transformCopy Copies(startPoint:(X,3),endPoint:(X+10,3),parts:[R:Rail,S:Rail])",
+    "}"
+  ];
+  const outputs = await evaluate(body, saved, [
+    "for i in range(min:1,max:2,step:1){",
+    `instance Gen=${saved ? "lib::" : ""}T(X:i*100)`, "}"
+  ]);
+  const expected = [100, 200].flatMap((x, i) => [10, 20].flatMap((dx, j) =>
+    ["Rail", "P", "Q", "R", "S"].map(name => {
+      const move = name === "R" || name === "S" ? 10 : 0;
+      return { name, start: [x + dx + move, 8], end: [x + dx + move + 3, 8], path: [i, j] };
+    })
+  ));
+  for (const output of outputs) {
+    expect(output.errors).toEqual([]);
+    expect(endpoints(output)).toHaveLength(20);
+    expect(byValue(endpoints(output).map(({ name, start, end, path }) => ({ name, start, end, path })))).toEqual(byValue(expected));
+  }
+  expect(endpoints(outputs[1])).toEqual(endpoints(outputs[0]));
+});
