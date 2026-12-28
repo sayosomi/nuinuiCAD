@@ -10,6 +10,17 @@ Module, and authoring construction test suites under `vscode-extension/src`
 separately enumerate all 38 drawable construction roles. A Source query is
 not a native edit proof.
 
+## Sewing declarations
+
+`sewingReferencePick.test.ts` exercises physical operand ranges,
+qualified and repeated panel members, and typed name lists.
+`extensionReferencePickSewing.test.ts` drives the registered command
+with native candidate publication, including an unfinished assembly.
+A drawing hit identifies a shape. Selection of a cut or side is a
+separate Source decision. Named-only slots use the same graph edit
+verification without acquiring a geometry frame. These output fields
+have no construction signature and do not change the drawable registry.
+
 ## Ordinary drawable slots: native transition authority (#3012 stage 1)
 
 The 33 single ordinary drawable reference roles share the same paired
