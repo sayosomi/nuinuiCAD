@@ -16,7 +16,8 @@ import type {
   DslCanvasRevealRuntimeOmissionCause,
   DslCanvasRevealSemanticTarget,
   DslCanvasRevealSourceTarget,
-  DslRevealRuntimeSemanticProjection
+  DslRevealRuntimeSemanticProjection,
+  DslRevealRuntimeProjection
 } from "@nuinuicad/nui-language";
 
 export type DslCanvasRevealRuntimeInput = {
@@ -33,6 +34,30 @@ export type DslCanvasRevealRuntimeInput = {
 };
 
 type RuntimeCandidate = ElementId | null;
+
+const hasExactSemanticTarget = (semantic: DslCanvasRevealSemanticTarget): boolean =>
+  !!semantic.reference.target && ["resolved", "deferred"].includes(semantic.reference.resolution);
+
+/** The authored target roster, never a statement-owner fallback. A resolved
+ * semantic target may legitimately have no current runtime candidate. */
+export const exactDslCanvasRevealCandidates = (
+  target: DslCanvasRevealSourceTarget,
+  projection: Pick<DslRevealRuntimeProjection, "candidates">
+): readonly RuntimeCandidate[] =>
+  target.kind === "statement-owner" ? projection.candidates :
+    hasExactSemanticTarget(target.semantic)
+      ? projection.candidates : [];
+
+export type GeneratedRevealRosterEntry =
+  | { kind: "candidate"; id: ElementId }
+  | { kind: "omitted"; cause: DslCanvasRevealRuntimeOmissionCause };
+
+type GeneratedRevealRuntimeResolution = {
+  result: DslCanvasRevealResult;
+  members: readonly CanvasSelectionMember[];
+  /** Exact current occurrence admission, before visibility/selection tokens. */
+  roster: readonly GeneratedRevealRosterEntry[];
+};
 
 type RevealableSet = {
   ids: readonly ElementId[];
@@ -123,13 +148,17 @@ export const resolveGeneratedDeclarationReveal = ({
   eligibility: GeneratedCanvasSelectionIndex;
   selectedIds?:ReadonlySet<ElementId>;
   unavailableCount?:number;
-}): {result: DslCanvasRevealResult; members: readonly CanvasSelectionMember[]} => {
+}): GeneratedRevealRuntimeResolution => {
+  const roster: GeneratedRevealRosterEntry[] = Array.from({length: unavailableCount}, () => ({kind:"omitted", cause:"runtime-target-unavailable"}));
   const members: CanvasSelectionMember[] = [];
   const seenTemplates = new Set<ElementId>(), seenIds = new Set<ElementId>();
   const causes: DslCanvasRevealRuntimeOmissionCause[] = [];
   let omittedCount = unavailableCount;
   if(unavailableCount)causes.push("runtime-target-unavailable");
-  const omit = (cause: DslCanvasRevealRuntimeOmissionCause) => { omittedCount++; causes.push(cause); };
+  const omit = (cause: DslCanvasRevealRuntimeOmissionCause, admitted = false) => {
+    omittedCount++; causes.push(cause);
+    if (!admitted) roster.push({kind:"omitted",cause});
+  };
   const byTemplate=new Map<ElementId,Array<{row:ForGroupGeneratedRow;ordinal:number}>>();
   for(const item of generatedOccurrenceRowsWithOrdinals(evaluation.forGroupGeneratedRows)){
     const list=byTemplate.get(item.row.templateElementId)??[];
@@ -139,28 +168,31 @@ export const resolveGeneratedDeclarationReveal = ({
     if (!template) { omit("runtime-target-unavailable"); continue; }
     if (seenTemplates.has(template)) continue;
     seenTemplates.add(template);
-    const roster = (byTemplate.get(template)??[]).filter(({row})=>!selectedIds||selectedIds.has(row.generatedElementId));
-    if (!roster.length) { if(!selectedIds)omit("runtime-target-unavailable"); continue; }
-    for (const {row,ordinal} of roster) {
+    const templateRoster = (byTemplate.get(template)??[]).filter(({row})=>!selectedIds||selectedIds.has(row.generatedElementId));
+    if (!templateRoster.length) { if(!selectedIds)omit("runtime-target-unavailable"); continue; }
+    for (const {row,ordinal} of templateRoster) {
       const id = row.generatedElementId;
       const exact = index.get(id), visible = eligibility.get(id);
       if (evaluation.effectiveEnabledElementIds?.has(id)===false) { omit("disabled"); continue; }
       if (!exact || exact.templateElementId!==template || exact.ordinal!==ordinal) {
         omit("runtime-target-unavailable"); continue;
       }
-      if (!visible || !visible.visibilityToken) { omit("hidden"); continue; }
-      if (visible.frame!==exact.frame || visible.templateElementId!==template || visible.ordinal!==ordinal) {
+      // A mismatched published visibility token is a stale frame, never a
+      // layer-only omission. A hidden row can carry no selection token at all.
+      if (visible && (visible.frame!==exact.frame || visible.templateElementId!==template || visible.ordinal!==ordinal)) {
         omit("runtime-target-unavailable"); continue;
       }
       if (seenIds.has(id)) continue;
       seenIds.add(id);
+      roster.push({kind:"candidate",id});
+      if (!visible || !visible.visibilityToken) { omit("hidden", true); continue; }
       members.push({...visible,kind:"generated"});
     }
   }
   const ids=members.flatMap(member=>member.kind==="generated"?[member.generatedElementId]:[]);
   const set={ids,omittedCount,causes:uniqueCauses(causes)};
   const partial=partialDegradation(set);
-  return {result:resolvedResult(set,partial?[partial]:[]),members};
+  return {result:resolvedResult(set,partial?[partial]:[]),members,roster};
 };
 
 /** Actual native reads are admitted only in the current accepted Canvas
@@ -171,8 +203,8 @@ export const resolveGeneratedOccurrenceReveal = ({
 }:{
   receipt:GeneratedOccurrenceRevealReceipt;input:EvaluateDocumentInput;evaluation:EvaluationResult;
   index:GeneratedCanvasSelectionIndex;eligibility:GeneratedCanvasSelectionIndex;
-}):{result:DslCanvasRevealResult;members:readonly CanvasSelectionMember[]}=>{
-  const reject=()=>({result:{status:"failed" as const,reason:"no-revealable-runtime-target" as const},members:[]});
+}):GeneratedRevealRuntimeResolution=>{
+  const reject=():GeneratedRevealRuntimeResolution=>({result:{status:"failed",reason:"no-revealable-runtime-target"},members:[],roster:[]});
   const prepared=prepareGeneratedOccurrenceInputInspection(receipt.proof,input);
   const native=parseGeneratedOccurrenceInputInspectionResult(receipt.native);
   if(!prepared||prepared.inspectionSelector?.mode!=="generatedOccurrenceInputs"||
@@ -315,11 +347,10 @@ export const queryDslCanvasRevealRuntimeSemantic = (
   input: DslCanvasRevealRuntimePresentationInput
 ): DslCanvasRevealResult => {
   const { semantic, ownerSourceStatementIndex } = target;
-  const reference = semantic.reference;
   const fallback = (cause: DslCanvasRevealOwnerFallbackCause) => ownerFallback({
     semantic, cause, ownerSourceStatementIndex, ownerCandidates: projection.ownerCandidates, input
   });
-  if (!reference.target || !["resolved", "deferred"].includes(reference.resolution)) {
+  if (!hasExactSemanticTarget(semantic)) {
     return fallback(projection.unresolvedCause);
   }
   const semanticSet = filterRevealable({ ...input, candidates: projection.candidates });
@@ -338,8 +369,7 @@ export const queryDslCanvasRevealRuntimeTarget = (
   if (input.target.kind === "statement-owner") {
     return queryDslCanvasRevealRuntimeStatementOwner({ ...input, candidates: projection.candidates });
   }
-  const reference = input.target.semantic.reference;
-  const unresolvedCause = !reference.target || !["resolved", "deferred"].includes(reference.resolution)
+  const unresolvedCause = !hasExactSemanticTarget(input.target.semantic)
     ? canvasRevealSemanticResolutionCause(input.target.semantic, input.compiled)
     : "unresolved";
   return queryDslCanvasRevealRuntimeSemantic(input.target, { ...projection, unresolvedCause }, input);
