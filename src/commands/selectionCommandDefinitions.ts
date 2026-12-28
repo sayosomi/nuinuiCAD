@@ -27,7 +27,6 @@ import {
   selectElement,
   selectElementByOffset,
   selectInstance,
-  selectParentGroup,
   setEvaluationLimitIndex,
   cycleElementActivity,
   setElementActivity,
@@ -276,8 +275,8 @@ export const selectionCommandDefinitions = {
   },
   selectParentGroup: {
     id: "selectParentGroup",
-    label: "親グループを選択",
-    run: () => selectParentGroup()
+    label: "所属範囲を選択",
+    run: (context?) => context?.selectBelongingRange?.() ?? false
   },
   movePointElementByDelta: {
     id: "movePointElementByDelta",

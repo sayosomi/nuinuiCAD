@@ -1749,6 +1749,8 @@ instance N = probe::Probe(x: 10)
       webviewSection: kind,
       "nuinuiCAD.canvasHasSelection": hasSelection,
       "nuinuiCAD.canvasCanSelectInstance": false,
+      "nuinuiCAD.canvasCanSelectBelongingRange": false,
+      "nuinuiCAD.canvasHasRangeSelection": false,
       "nuinuiCAD.showCanvasPointNames": true,
       "nuinuiCAD.showCanvasGeometryNames": false,
       "nuinuiCAD.showCanvasPoints": true,
