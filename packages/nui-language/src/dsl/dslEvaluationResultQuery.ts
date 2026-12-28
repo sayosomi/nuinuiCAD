@@ -4991,8 +4991,15 @@ const outputGeneratedPropertyProof = (compiled: CompiledDslDocument, useIndex:nu
       node.geometryValueOccurrence!==undefined||node.geometryValueBinderId!==undefined||node.geometryValuePointKey!==undefined||node.geometryCarryBindingId!==undefined||
       node.collectionValueId!==undefined||node.geometryCollectionPointKey!==undefined||node.geometryCarryPointKey!==undefined||!spend(1))return null;
     const id=node.forGroupOccurrenceTemplateElementId, location=map.byElementId.get(id), index=location?.statementIndex;
-    if(index===undefined||index!==node.targetSourceOrder||index>=useIndex||location?.sourceRevision!==map.sourceRevision||
+    if(index===undefined||index>=useIndex||location?.sourceRevision!==map.sourceRevision||
       map.elementIdByStatementIndex.get(index)!==id||map.statementIdByStatementIndex?.get(index)!==id||map.statementIndexByStatementId?.get(id)!==index)return null;
+    // The physical authored statement and the actual scalar execution clock
+    // are separate authorities. Ordered lowering remaps the typed property
+    // to the exact runtime template position; never treat an authored index
+    // as an alternative clock, including when a required entry is missing.
+    const positions=compiled.scalarExecutionPositionByRuntimeElementId;
+    const executionPosition=positions?positions.get(id):compiled.bindingVersions?.requiresExecutionOrdering?undefined:index;
+    if(executionPosition===undefined||!ordinaryOrder(node.targetSourceOrder)||node.targetSourceOrder!==executionPosition)return null;
     const template=compiled.sourceElementsByStatementIndex.get(index), statement=compiled.statements[index];
     const loopIndex=statement?.enclosing?.statementIndex, loop=loopIndex===undefined?undefined:compiled.sourceElementsByStatementIndex.get(loopIndex);
     const loopStatement=loopIndex===undefined?undefined:compiled.statements[loopIndex];
