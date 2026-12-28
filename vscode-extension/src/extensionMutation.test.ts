@@ -10836,7 +10836,7 @@ it.each(["nested-root","local-module","saved-module","local-with-saved"] as cons
 
 it.each([false, true])("#2056 H2 generated-only instance declarations and receiving-instance captions (public Layer: %s)", async publicLayer => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2056-h2-")));
-  const root = join(folder, "root.nui");
+  const root = join(folder, "02_Module.nui");
   const body = [
     "module Piece(N:number,I:number) {",
     "  layer Lines",
@@ -10846,23 +10846,23 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     `  export { Selected:C[I]${publicLayer ? ", layer Lines" : ""} }`,
     "}"
   ];
-  const library = ["nui 1", "export " + body[0], ...body.slice(1)].join("\n");
+  const library = ["nui 1", "export " + body[0], ...body.slice(1), ""].join("\n");
   const source = [
     "nui 1", 'import "./lib.nui" as lib', "", ...body,
     "instance Left = Piece(N:10, I:1)", "instance Right = Piece(N:100, I:2)",
     "instance External = lib::Piece(N:190, I:0)", "",
+    "// 別実体の同名 C を混同しない。参照名から Reveal。",
     "const LeftLength:number = Left.Selected#length",
     "const RightLength:number = Right.Selected#length",
     "const ExternalLength:number = External.Selected#length",
     "point ReadLeft = coordinate(x: LeftLength, y: 45)",
     "point ReadRight = coordinate(x: RightLength + 100, y: 45)",
-    "point ReadExternal = coordinate(x: ExternalLength + 190, y: 45)"
+    "point ReadExternal = coordinate(x: ExternalLength + 190, y: 45)", ""
   ].join("\n");
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const actualNative = new RustEvaluationProcess(binary, { localLabelPresentation: true });
-  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
-  const graph = createVscodeModuleMultiDocumentHost(registry, true);
+  let context: ReturnType<typeof setup> | undefined;
   const previousApi = vscodeWebviewApi();
   vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -10889,12 +10889,29 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
     mocks.actualNativeRustProcess = actualNative;
     copyTestReferenceRoles.staged = true;
-    setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
-      ctx.subscriptions.push(registry);
-      activate(ctx, focus, registry);
-    });
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await waitForRegisteredSourceDiagnostics(host, doc, source);
+    const placeSourceCaret = async (fragment: string, offset: number) => {
+      const at = doc.positionAt(source.indexOf(fragment) + offset);
+      await act(async () => {
+        mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+        editor.selection = { active: at, anchor: at, start: at, end: at };
+        editor.selections = [editor.selection];
+        emitActiveEditorChange(editor);
+        for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, selections: editor.selections });
+      });
+    };
+    for (const name of ["Left", "Right", "External"]) {
+      await placeSourceCaret("instance " + name, 9);
+      await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget"), name + " before Canvas open").toBe(true));
+    }
     panel = openPanelFor(editor);
-    const handle = messageHandlerFor(panel);
+    // The production activation subscribes both Canvas and editable-focus listeners.
+    // Dispatch to every registered listener, as VS Code's Event does.
+    const handle = async (message: VscodeToExtensionMessage) => {
+      for (const [listener] of panel!.webview.onDidReceiveMessage.mock.calls) await listener(message);
+    };
     const toView: ExtensionToVscodeMessage[] = [];
     const toHost: VscodeToExtensionMessage[] = [];
     panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
@@ -10934,7 +10951,8 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
       (rows.payload as EvaluationPayload).forGroupGeneratedRows?.some(row => row.generatedElementId === id))![0];
     expect([10, 30, 50, 100, 120, 140, 190, 210, 230].map(generated)).toHaveLength(9);
     const probe = async (fragment: string, offset: number) => {
-      editor.selection.active = doc.positionAt(source.indexOf(fragment) + offset);
+      await placeSourceCaret(fragment, offset);
+      await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.revealInCanvasSourceTarget"), fragment + " @" + offset).toBe(true));
       const start = toView.length;
       await act(async () => { commandHandlerFor("nuinuiCAD.revealInCanvas")!(); await Promise.all([...pending]); });
       const request = await vi.waitFor(() => {
@@ -10951,7 +10969,32 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     };
     await act(async () => useCadUiStore.getState().setShowCanvasGeometryNames(false));
     for (const [name, x, ordinal] of [["Left", 30, 1], ["Right", 140, 2], ["External", 190, 0]] as const) {
-      expect(await probe("instance " + name, 9)).toMatchObject({ status: "resolved", degradations: [] });
+      for (const caret of [9, 10, 9 + name.length]) {
+        expect(await probe("instance " + name, caret)).toMatchObject({ status: "resolved", degradations: [] });
+        await vi.waitFor(() => {
+          const frame = mounted!.container.querySelector("[data-module-instance-selection-frame] rect");
+          expect(frame).not.toBeNull();
+          expect(mounted!.container.querySelectorAll("[data-module-instance-selection-frame]")).toHaveLength(1);
+          expect(frame).toHaveAttribute("fill", "none");
+          expect(frame).toHaveAttribute("stroke", "var(--canvas-selection-outline)");
+          expect(frame).toHaveAttribute("stroke-dasharray", "6 4");
+          expect(frame).toHaveAttribute("vector-effect", "non-scaling-stroke");
+          const left = Number(frame!.getAttribute("x")), top = Number(frame!.getAttribute("y"));
+          const width = Number(frame!.getAttribute("width")), height = Number(frame!.getAttribute("height"));
+          const viewport = useCadUiStore.getState().canvasViewport;
+          const base = name === "Left" ? 10 : name === "Right" ? 100 : 190;
+          const p = worldToScreen({ x: base, y: 25 }, { width: 500, height: 400 }, viewport);
+          const q = worldToScreen({ x: base + 40, y: 0 }, { width: 500, height: 400 }, viewport);
+          expect(left).toBeCloseTo(p.x - 8);
+          expect(top).toBeCloseTo(p.y - 8);
+          expect(left + width).toBeCloseTo(q.x + 8);
+          expect(top + height).toBeCloseTo(q.y + 8);
+          expect(left).toBeGreaterThanOrEqual(0);
+          expect(top).toBeGreaterThanOrEqual(0);
+          expect(left + width).toBeLessThanOrEqual(500);
+          expect(top + height).toBeLessThanOrEqual(400);
+        });
+      }
       await vi.waitFor(() => {
         const frame = mounted!.container.querySelector("[data-module-instance-selection-label]");
         expect(frame?.textContent).toBe(name);
@@ -11005,8 +11048,7 @@ it.each([false, true])("#2056 H2 generated-only instance declarations and receiv
     bounds.mockRestore();
     actualNative.dispose(); mocks.actualNativeRustProcess = undefined;
     await native.dispose();
-    graph.dispose();
-    registry.dispose();
+    context?.subscriptions.forEach(disposable => disposable.dispose());
     await rm(folder, { recursive: true, force: true });
   }
 }, 25000);

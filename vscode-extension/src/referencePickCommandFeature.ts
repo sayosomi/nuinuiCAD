@@ -28,6 +28,7 @@ import {
   occupiedImmutableGeometryReferenceSource,
   pureConstructionDraftSourceAt,
   sourceOwnerForRuntimeElementId,
+  createAuthoredRuntimeSourceOccurrencesLookup,
   type CompiledDslDocument,
   type DslRevealRuntimeNavigationProjection,
   type MaterializedExecutionStatement
@@ -454,6 +455,37 @@ const currentGraphRevealAuthorityFor = (
 
 type CurrentGraphRevealAuthority = NonNullable<ReturnType<typeof currentGraphRevealAuthorityFor>>;
 
+// Module instances live in the exact materialization roster, not in the
+// ordinary StatementMap's elementIdByStatementIndex. Cache the existing
+// qualified source-ownership lookup by compiled graph identity so passive
+// caret events cannot repeatedly scan the runtime roster.
+const graphInstanceOccurrencesByCompiled = new WeakMap<
+  CompiledDslDocument, {
+    materialization: CompiledDslDocument["moduleMaterialization"];
+    statementMap: CompiledDslDocument["statementMap"];
+    context: CompiledDslDocument["moduleRuntimeContext"];
+    occurrencesFor: ReturnType<typeof createAuthoredRuntimeSourceOccurrencesLookup>;
+  }
+>();
+
+const graphInstanceAvailableAt = (compiled: CompiledDslDocument, index: number,
+  rootDocumentId: string, sourceRevision: number): boolean => {
+  const context = compiled.moduleRuntimeContext;
+  const statementMap = compiled.statementMap;
+  if (!context || !statementMap || context.rootDocumentId !== rootDocumentId ||
+      compiled.statements[index]?.kind !== "moduleInstance" ||
+      compiled.spans.sourceMap.sourceRevision !== sourceRevision) return false;
+  let cached = graphInstanceOccurrencesByCompiled.get(compiled);
+  if (!cached || cached.materialization !== compiled.moduleMaterialization ||
+      cached.statementMap !== statementMap || cached.context !== context) {
+    cached = { materialization: compiled.moduleMaterialization, statementMap, context,
+      occurrencesFor: createAuthoredRuntimeSourceOccurrencesLookup({ ...compiled, statementMap }) };
+    graphInstanceOccurrencesByCompiled.set(compiled, cached);
+  }
+  return cached.occurrencesFor(index, context.rootDocumentId)?.some(({ owner }) =>
+    owner.kind === "moduleInstance") ?? false;
+};
+
 const ordinaryGraphRuntimeIdAt = ({ compiled, statementMap, root }: CurrentGraphRevealAuthority, index: number) => {
   const id = statementMap.elementIdByStatementIndex.get(index);
   if (!id) return null;
@@ -552,6 +584,7 @@ const publishedGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, p
     if(target.status==="resolved"&&target.target.kind==="semantic")return true;
   }
   return ordinaryGraphRuntimeIdAt(authority, index) !== null ||
+    graphInstanceAvailableAt(compiled, index, root.documentId, root.sourceRevision) ||
     (isModuleBodyOwnerAt(compiled, index, position) && hasRootModuleBodyAt(authority, index));
 };
 
