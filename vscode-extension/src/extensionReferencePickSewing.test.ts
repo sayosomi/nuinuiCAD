@@ -268,24 +268,34 @@ describe("sewing reference pick authority", () => {
   );
 
   it.each([
-    ["top: Drawing.guide", "Drawing.guide"],
-    ["tip: Drawing.guide#start", "Drawing.guide#start"],
-    ["reverse(Front.top", "Front.top"],
-    ["match: [(Front.tip", "Front.tip"],
+    ["top: Drawing.guide", "Drawing.guide", "captured"],
+    ["tip: Drawing.guide#start", "Drawing.guide#start", "captured"],
+    ["reverse(Front.top", "Front.top", "captured"],
+    ["match: [(Front.tip", "Front.tip", "captured"],
+    ["top: Drawing.guide", "Drawing.guide", "calculation-only"],
+    ["tip: Drawing.guide#start", "Drawing.guide#start", "calculation-only"],
+    ["reverse(Front.top", "Front.top", "calculation-only"],
+    ["match: [(Front.tip", "Front.tip", "calculation-only"],
   ])(
-    "picks a saved Module's captured geometry by public name at %s",
-    async (field, name) => {
+    "picks a saved Module's value at %s by public name %s (%s)",
+    async (field, name, kind) => {
+      const calculated = kind === "calculation-only";
       const saved = `nui 1
 export module Shape() {
   arc Private = arc(center: (0,0), radius: 36, start: 0, end: 180)
   const Guide:path = from(source:Private)
-  export { guide: Guide }
+  export { guide: ${calculated ? "Private" : "Guide"} }
 }`;
       const complete =
         `nui 1
 import "./lib.nui" as lib
-instance Drawing = lib::Shape()
-` + pouch.slice(6).replace("top: Rim", "top: Drawing.guide").replace("tip: End", "tip: Drawing.guide#start");
+${calculated ? "const " : ""}instance Drawing = lib::Shape()
+` +
+        pouch
+          .slice(6)
+          .replace("start: Start, end: End", "start: Drawing.guide#end, end: Drawing.guide#start")
+          .replace("top: Rim", "top: Drawing.guide")
+          .replace("tip: End", "tip: Drawing.guide#start");
       const source = complete.replace(field, field.replace(name, "<?>"));
       await setupNative(
         source,

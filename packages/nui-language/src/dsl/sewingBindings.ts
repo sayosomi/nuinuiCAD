@@ -53,7 +53,11 @@ export function sewingPublishedGeometry(compiled: CompiledDslDocument, instanceI
   const documentId = exported.exportedIdentity?.documentId;
   const owner = documentId ? compiled.moduleRuntimeContext?.documentFor(documentId)?.statements : compiled.statements;
   const declaration = owner?.[exported.exportedStatementIndex];
-  const drawable = input.kind === "drawable" && declaration?.kind === "element" &&
+  // A calculation-only call publishes values even for direct element
+  // exports. It contributes no selectable Canvas elements.
+  const call = compiled.statements[receiver.statementIndex];
+  const drawable = call?.kind === "moduleInstance" && !call.calculationOnly &&
+    input.kind === "drawable" && declaration?.kind === "element" &&
     !input.stagePath?.length && !input.pointKey;
   return { input, exported, drawable };
 }

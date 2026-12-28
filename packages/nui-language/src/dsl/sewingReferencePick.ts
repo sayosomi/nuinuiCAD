@@ -122,7 +122,6 @@ function resolvedDrawing(
   if (row.kind === "moduleInstance") {
     const member = ref.postfix?.[0];
     if (
-      row.calculationOnly ||
       member?.kind !== "member" ||
       ns !== compiled.sourceLexicalNamespace ||
       !sewingPublishedGeometry(compiled, found.declaration.statementId, member.name)?.drawable
@@ -160,7 +159,8 @@ function panelDrawingKeys(compiled: CompiledDslDocument, ns: SourceLexicalNamesp
         entry.exportedStatementId === ref.id &&
         !entry.sourceSlot?.conditionalPoint &&
         !entry.sourceSlot?.geometryOperand &&
-        !entry.sourceSlot?.directParameter
+        !entry.sourceSlot?.directParameter &&
+        sewingPublishedGeometry(compiled, instance, entry.name)?.drawable
           ? [drawingKey(instance, "." + entry.name + ref.suffix)]
           : []
       ) ?? []
