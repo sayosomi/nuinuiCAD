@@ -244,6 +244,7 @@ describe("Rust stdio global prebuild selection", () => {
 
   const conditionalFixtureRuntimeFiles = [
     targetFile("test/extractDeclarationRuntime.test.ts"),
+    targetFile("test/extractIntervalRuntime.test.ts"),
     targetFile("test/transformCopyDeclarationRuntime.test.ts"),
     targetFile("test/tangentAngleRuntime.test.ts")
   ];
