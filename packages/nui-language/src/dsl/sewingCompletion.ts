@@ -6,9 +6,10 @@ import type { DslStatement } from "./dslTypes";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isAuthoredDslIdentifierChar } from "./dslTokens";
-import { bindSewingSource, sewingCallee } from "./sewingBindings";
+import { bindSewingSource, sewingCallee, sewingPublishedGeometry } from "./sewingBindings";
 import { acceptsAssemblyTarget, panelForPiece, sewingDocument, sewingLookupIndex, sewingRole } from "./sewingLanguage";
 import {
+  sourceNamedScopePath,
   resolveSourceGeneratedPart,
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
@@ -77,7 +78,8 @@ export function sewingCompletion(
   compiled: CompiledDslDocument,
   text: string,
   offset: number,
-  position: number
+  position: number,
+  pick?: "value" | "allLayers"
 ): DslCompletionQueryResult | undefined {
   const map = compiled.spans.sourceMap;
   const head = /^(?:export\s+)?([a-zA-Z]+)\s+/u.exec(text);
@@ -277,37 +279,64 @@ export function sewingCompletion(
       add(d.name, row.operation);
       continue;
     }
-    const path = parseDslReferenceToken(chain + d.name);
+    // A picker replaces an entire field, so include qualified names that
+    // completion normally offers only after the user types the namespace.
+    const scopes = pick ? sourceNamedScopePath(doc.statements, ns, d.scopeId) : undefined;
+    const name = scopes?.length ? [...scopes,d.name].join("::") : d.name;
+    const path = parseDslReferenceToken(chain + name);
     const found =
       role === "layers"
         ? resolveSourceOutputLayerPath(ns, doc.statements, site, path).lookup
         : resolveSourceLexicalPath(ns, site, path);
     if (found.kind !== "resolved" || found.declaration.statementId !== d.statementId) continue;
     if (role === "panel" || role === "fabric") {
-      if (bindSewingSource(doc, site, chain + d.name, role)) add(d.name, role);
+      if (bindSewingSource(doc, site, chain + name, role)) add(name, role);
       if (role === "panel" && d.kind === "moduleInstance") {
         const callee = sewingCallee(doc, d.statementId);
         for (const slot of callee?.definition.sourceExportEntries ?? []) {
-          const name = d.name + "." + slot.name;
-          if (bindSewingSource(doc, site, chain + name, "panel")) {
+          const qualified = name + "." + slot.name;
+          if (bindSewingSource(doc, site, chain + qualified, "panel")) {
             saved ||= callee?.foreign ?? false;
-            add(name, "panel");
+            add(qualified, "panel");
           }
         }
       }
     } else if (role === "number") {
-      if (row.kind === "typedDeclaration" && row.valueType?.kind === "number") add(d.name, "number");
-    } else if (role === "layers") add(d.name, "layer", "layer");
-    else if (role === "source" && ["namespace", "moduleInstance", "group", "geometrySet"].includes(d.kind))
-      add(d.name, d.kind);
-    else if (["geometry", "point", "order"].includes(role)) {
+      if (row.kind === "typedDeclaration" && row.valueType?.kind === "number") add(name, "number");
+    } else if (role === "layers") add(pick === "allLayers" ? d.name : name, "layer", "layer");
+    else if (role === "source") {
+      if (row.kind === "moduleInstance" && row.calculationOnly) continue;
+      if ((!pick && d.kind === "namespace") || ["moduleInstance", "group", "geometrySet"].includes(d.kind))
+        add(name, d.kind);
+    } else if (["geometry", "point", "order"].includes(role)) {
       const type = panelGeometryType(row);
+      if (pick && role !== "order") {
+        // Ordinary drawables use Canvas. Immutable geometry is reachable
+        // by name, with only its endpoints selectable for a point slot.
+        const captured = (value: string, kind: string) => {
+          if (role === "point" && kind !== "point") {
+            for (const endpoint of ["start", "end"]) add(value + "#" + endpoint, "point", "geometry");
+          } else if ((role === "point") === (kind === "point")) add(value, kind, "geometry");
+        };
+        if (type && row.kind === "typedDeclaration") captured(name, type);
+        if (row.kind === "moduleInstance") {
+          const callee = sewingCallee(doc, d.statementId);
+          for (const entry of callee?.definition.exports ?? []) {
+            if (entry.kind !== "geometry") continue;
+            const slot = sewingPublishedGeometry(compiled, d.statementId, entry.name);
+            if (!slot || slot.drawable) continue;
+            saved ||= callee?.foreign ?? false;
+            captured(name + "." + entry.name, slot.exported.interfaceType);
+          }
+        }
+        continue;
+      }
       // Only rendered elements have a drawing order. A typed geometry
       // value can supply a path or endpoint but has no stroke of its own.
       if (type && (role === "point" || type !== "point") && (role !== "order" || row.kind === "element"))
-        add(d.name, row.kind === "element" ? row.category : type, "geometry");
-      if (d.kind === "namespace" || (role !== "order" && (d.kind === "moduleInstance" || d.kind === "extract")))
-        add(d.name, d.kind, "module");
+        add(name, row.kind === "element" ? row.category : type, "geometry");
+      if ((!pick && d.kind === "namespace") || (role !== "order" && (d.kind === "moduleInstance" || d.kind === "extract")))
+        add(name, d.kind, "module");
     }
   }
   return result();

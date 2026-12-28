@@ -113,6 +113,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickMeasurementConstruction.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickModuleConstruction.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickAuthoringConstruction.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickSewing.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/extensionReferencePickUnassignedSnippet.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/groupResponsibilityBaseline.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/sparseConversionHost.test.ts"),
