@@ -392,6 +392,7 @@ it("retained logical proof is not an ordinary SCC edge change and rejects swappe
     expect(nativeFrameLedger(prepared.input,receipt,compiled.bindingVersions,undefined,decoded.result)).toBeDefined();
     const stripped={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,retainedLogicalActivations:[]}}};
     expect(nativeFrameLedger(stripped,receipt,compiled.bindingVersions,undefined,decoded.result)).toBeUndefined();
+    await expect(process.requestWithWireReceipt(stripped,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
     const swapped={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
       retainedLogicalActivations:logical.map(read=>({...read,alternatives:read.alternatives.map(path=>({guards:path.guards.map(guard=>({...guard,branch:guard.branch==="then"?"else":"then"}))}))}))}}};
     await expect(process.requestWithWireReceipt(swapped,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
@@ -434,11 +435,61 @@ it("indexed logical RHS decoder binds the actual branch and forbids stripped or 
     const valid=await process.requestWithWireReceipt(prepared.input,{});
     expect(valid.payload.errors).toEqual([]);
     for(const orderedGeneratedOccurrenceReads of [
+      [],
       reads.map(read=>({...read,activation:undefined})),
       reads.map(read=>({...read,activation:read.activation?{guards:read.activation.guards.map(guard=>({...guard,branch:"then"}))}:undefined}))
     ]){
       const forged={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,orderedGeneratedOccurrenceReads}}};
       await expect(process.requestWithWireReceipt(forged,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
     }
+  }finally{process.dispose();}
+});
+
+
+it.each([false,true].flatMap(indexed=>[false,true].flatMap(reached=>["&&","||"].map(operator=>({indexed,reached,operator})))))(
+  "native request rejects an entirely omitted required direct proof $indexed $reached $operator",async({indexed,reached,operator})=>{
+    const mod=moduleFor(cases[0].inner);
+    mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
+      `const N:boolean=(j${reached===(operator==="&&")?">":"<"}0)${operator}(${indexed?"Probe[j-1]#x":"Probe#x"}>0)`,
+      "point Follow=coordinate(x:if(N){1}else{7},y:X)");
+    const compiled=await compile([...mod,...caller()]);
+    if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+    const payload=prepared.input.scalarExpressionPayload!,graph=payload.conditionalDependencyGraph!;
+    const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+    try{
+      const valid=await process.requestWithWireReceipt(prepared.input,{});
+      expect(valid.payload.errors).toEqual([]);
+      expect(valid.scheduleReceipt?.events.filter(e=>e.kind==="retainedEventAdmit")).toHaveLength(reached?6:2);
+      const stripped={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,
+        ...(indexed?{orderedGeneratedOccurrenceReads:[]}:{retainedLogicalActivations:[]})}}};
+      await expect(process.requestWithWireReceipt(stripped,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
+    }finally{process.dispose();}
+  });
+it("a coincident ordinary direct path remains authoritative without optional logical metadata",async()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
+    "const N:boolean=(Probe#x>0)&&(j<0 && (Probe#x>0))","point Follow=coordinate(x:if(N){1}else{7},y:X)");
+  for(const result of await evaluate([...mod,...caller()])){
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual([[7,1],[7,2]]);
+  }
+});
+
+it("native request rejects missing ordinary indexed occurrence proof with no logical metadata",async()=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,
+    "const N:number=Probe[j-1]#x+j","point Follow=coordinate(x:N,y:X)");
+  const compiled=await compile([...mod,...caller()]);
+  if(!isLastGoodDslDocument(compiled))throw Error("Missing canonical document");
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled}));
+  const payload=prepared.input.scalarExpressionPayload!,graph=payload.conditionalDependencyGraph!;
+  const process=new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string,{scheduleReceipt:true});
+  try{
+    const valid=await process.requestWithWireReceipt(prepared.input,{});
+    expect(valid.payload.errors).toEqual([]);
+    expect(valid.scheduleReceipt?.events.filter(e=>e.kind==="retainedEventAdmit")).toHaveLength(6);
+    const stripped={...prepared.input,scalarExpressionPayload:{...payload,conditionalDependencyGraph:{...graph,orderedGeneratedOccurrenceReads:[]}}};
+    await expect(process.requestWithWireReceipt(stripped,{})).rejects.toThrow(/conditional-dependency-graph-invalid/);
   }finally{process.dispose();}
 });

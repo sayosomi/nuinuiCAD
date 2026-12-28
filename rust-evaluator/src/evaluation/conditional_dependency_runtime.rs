@@ -1358,16 +1358,17 @@ fn geometry_property_prerequisites_are_ready(
     ready
 }
 
+type RetainedGuardSelections = Vec<(String, String, ScalarEvaluation)>;
+type RetainedGuardLocals = (HashMap<String, ScalarEvaluation>, RetainedGuardSelections);
+type RetainedDirectInput = (String, String, bool, RetainedGuardSelections);
+
 fn retained_guard_locals(
     activation: Option<&ConditionalDependencyActivation>,
     evaluate: &mut impl FnMut(
         &TypedScalarExpression,
         &HashMap<String, ScalarEvaluation>,
     ) -> ScalarEvaluation,
-) -> Option<(
-    HashMap<String, ScalarEvaluation>,
-    Vec<(String, String, ScalarEvaluation)>,
-)> {
+) -> Option<RetainedGuardLocals> {
     let mut locals = HashMap::new();
     let mut receipts = Vec::new();
     if activation.is_none() {
@@ -3259,12 +3260,7 @@ impl ConditionalDependencyGraph {
             &TypedScalarExpression,
             &HashMap<String, ScalarEvaluation>,
         ) -> ScalarEvaluation,
-    ) -> Vec<(
-        String,
-        String,
-        bool,
-        Vec<(String, String, ScalarEvaluation)>,
-    )> {
+    ) -> Vec<RetainedDirectInput> {
         let mut result = Vec::new();
         for entry in self
             .geometry_prerequisite_index_by_key
@@ -3330,7 +3326,8 @@ impl ConditionalDependencyGraph {
         &self,
         input: &super::types::EvaluationInput,
     ) -> Result<(), String> {
-        if self.ordered_generated_occurrence_reads.is_empty()
+        if input.module_materialization.is_none()
+            && self.ordered_generated_occurrence_reads.is_empty()
             && self.retained_logical_activations.is_empty()
         {
             return Ok(());
@@ -3418,6 +3415,129 @@ impl ConditionalDependencyGraph {
             .iter()
             .filter_map(|element| super::types::element_id(element).map(|id| (id, element)))
             .collect::<HashMap<_, _>>();
+        // Mandatory direct proof is scoped by the actual materialized Module
+        // and physical loop ancestry, not by the supplied optional metadata.
+        let mut scoped_cache: HashMap<String, bool> = HashMap::new();
+        let mut generated_scope = |id: &str| {
+            *scoped_cache.entry(id.to_owned()).or_insert_with(|| {
+                let mut current = elements.get(id).copied();
+                let mut module = current
+                    .is_some_and(|e| super::types::element_type(e) == Some("moduleInstance"));
+                let mut seen = HashSet::new();
+                while let Some(parent) = current.and_then(super::types::parent_group_id) {
+                    if !seen.insert(parent.clone()) {
+                        return false;
+                    }
+                    current = elements.get(&parent).copied();
+                    match current.and_then(super::types::element_type) {
+                        Some("moduleInstance") => module = true,
+                        Some("forGroup") if module => return true,
+                        _ => {}
+                    }
+                }
+                false
+            })
+        };
+        let binding_owners = input
+            .module_materialization
+            .as_ref()
+            .and_then(|m| m.generated_read_binding_ownership.as_ref())
+            .into_iter()
+            .flat_map(|m| &m.binding_owners)
+            .map(|o| (o.binding_id.as_str(), o.instance_id.as_str()))
+            .collect::<HashMap<_, _>>();
+        let program = input.binding_versions.as_ref();
+        let loop_owners = rows(program.and_then(|p| p.get("forGroupOwners")))
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r.get("ownerStatementId")?.as_str()?,
+                    r.get("elementId")?.as_str()?,
+                ))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut binding_loops = HashMap::<String, HashSet<String>>::new();
+        let mut loop_cache = HashMap::<String, HashSet<String>>::new();
+        let mut element_loops = |id: &str| {
+            loop_cache
+                .entry(id.to_owned())
+                .or_insert_with(|| {
+                    let mut result = HashSet::new();
+                    let mut current = elements.get(id).copied();
+                    let mut seen = HashSet::new();
+                    while let Some(parent) = current.and_then(super::types::parent_group_id) {
+                        if !seen.insert(parent.clone()) {
+                            break;
+                        }
+                        current = elements.get(&parent).copied();
+                        if current.and_then(super::types::element_type) == Some("forGroup") {
+                            result.insert(parent);
+                        }
+                    }
+                    result
+                })
+                .clone()
+        };
+        for version in rows(program.and_then(|p| p.get("versions"))) {
+            let Some(binding) = version.get("bindingId").and_then(Value::as_str) else {
+                continue;
+            };
+            let mut loops = HashSet::new();
+            for frame in rows(version.get("control").and_then(|c| c.get("ownerChain"))) {
+                if frame.get("kind").and_then(Value::as_str) != Some("forGroup") {
+                    continue;
+                }
+                if let Some(owner) = frame
+                    .get("ownerStatementId")
+                    .and_then(Value::as_str)
+                    .and_then(|o| loop_owners.get(o))
+                {
+                    loops.insert((*owner).to_owned());
+                    loops.extend(element_loops(owner));
+                }
+            }
+            binding_loops
+                .entry(format!("binding:{binding}"))
+                .or_insert(loops);
+        }
+        let mut mandatory = HashMap::new();
+        let mut module_cache = HashMap::<String, Option<String>>::new();
+        let mut module_owner = |id: &str| {
+            module_cache
+                .entry(id.to_owned())
+                .or_insert_with(|| {
+                    let mut current = elements.get(id).copied();
+                    let mut seen = HashSet::new();
+                    while let Some(element) = current {
+                        if super::types::element_type(element) == Some("moduleInstance") {
+                            return super::types::element_id(element);
+                        }
+                        let parent = super::types::parent_group_id(element)?;
+                        if !seen.insert(parent.clone()) {
+                            return None;
+                        }
+                        current = elements.get(&parent).copied();
+                    }
+                    None
+                })
+                .clone()
+        };
+        for source in expressions.keys() {
+            let owner = source.strip_prefix("element:").or_else(|| {
+                source
+                    .strip_prefix("binding:")
+                    .and_then(|id| binding_owners.get(id).copied())
+            });
+            if let Some(owner) = owner.filter(|id| generated_scope(id)) {
+                mandatory.insert(source.clone(), module_owner(owner));
+            }
+        }
+        if mandatory.is_empty()
+            && self.ordered_generated_occurrence_reads.is_empty()
+            && self.retained_logical_activations.is_empty()
+        {
+            return Ok(());
+        }
         let mut budget = 1_000_000usize;
         let mut proved_templates = HashSet::new();
         let mut sources = self
@@ -3437,6 +3557,7 @@ impl ConditionalDependencyGraph {
                 .or_default()
                 .push((*index, alternatives));
         }
+        sources.extend(mandatory.keys().cloned());
         for source in &sources {
             let reads = self
                 .ordered_generated_occurrence_reads
@@ -3450,6 +3571,86 @@ impl ConditionalDependencyGraph {
                     .ok_or_else(failure)?,
                 &mut budget,
             )?;
+            if let Some(reader_module) = mandatory.get(source) {
+                for entry in self
+                    .geometry_prerequisite_index_by_key
+                    .get(source)
+                    .into_iter()
+                    .flat_map(|i| &self.geometry_prerequisite_nodes[*i].outgoing)
+                {
+                    let edge = &self.edges[entry.edge_index];
+                    if edge.reason.is_some()
+                        || edge.module_completion.is_some()
+                        || edge.temporal_carry_demand
+                        || edge.module_conservative_scheduling_owner.is_some()
+                        || edge.generated_selection_stage
+                        || edge.module_carry_demand_only
+                    {
+                        continue;
+                    }
+                    let Some(paths) =
+                        logical_edge_key(edge).and_then(|key| direct_authority.logical.get(&key))
+                    else {
+                        continue;
+                    };
+                    let ordinary = edge
+                        .activation
+                        .as_ref()
+                        .map(|a| a.guards.as_slice())
+                        .unwrap_or_default();
+                    let mut applicable = paths
+                        .iter()
+                        .filter(|path| {
+                            let nonlogical = path
+                                .iter()
+                                .filter(|g| !g.logical)
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            direct_guard_matches(source, ordinary, &nonlogical)
+                        })
+                        .peekable();
+                    if applicable.peek().is_some()
+                        && applicable.all(|p| p.iter().any(|g| g.logical))
+                        && !self
+                            .retained_logical_activations
+                            .contains_key(&entry.edge_index)
+                    {
+                        return Err(failure());
+                    }
+                }
+                let reader_loops = source
+                    .strip_prefix("element:")
+                    .map(&mut element_loops)
+                    .or_else(|| binding_loops.get(source).cloned())
+                    .unwrap_or_default();
+                for (key, paths) in &direct_authority.indexed {
+                    let (template, _, _, order) = key;
+                    if !generated_scope(template)
+                        || module_owner(template).as_ref() != reader_module.as_ref()
+                        || !source_orders
+                            .get(source)
+                            .is_some_and(|s| f64::from_bits(*order) < *s)
+                        || !element_loops(template).is_subset(&reader_loops)
+                    {
+                        continue;
+                    }
+                    for path in paths {
+                        if !reads.iter().any(|r| {
+                            ordered_property_key(r) == *key
+                                && direct_guard_matches(
+                                    source,
+                                    r.activation
+                                        .as_ref()
+                                        .map(|a| a.guards.as_slice())
+                                        .unwrap_or_default(),
+                                    path,
+                                )
+                        }) {
+                            return Err(failure());
+                        }
+                    }
+                }
+            }
             for read in reads {
                 let source_order = source_orders.get(source).ok_or_else(failure)?;
                 let key = ordered_property_key(read);
@@ -3598,7 +3799,7 @@ impl ConditionalDependencyGraph {
             &TypedScalarExpression,
             &HashMap<String, ScalarEvaluation>,
         ) -> ScalarEvaluation,
-    ) -> Option<(usize, Vec<(String, String, ScalarEvaluation)>)> {
+    ) -> Option<(usize, RetainedGuardSelections)> {
         let (locals, guards) = retained_guard_locals(read.activation.as_ref(), &mut evaluate)?;
         let ScalarEvaluation::Ok {
             value: ScalarValue::Number(value),

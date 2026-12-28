@@ -108,6 +108,7 @@ impl ScalarMutationResolver<'_> {
             .expect("retained binding identity")
     }
 
+    #[allow(clippy::too_many_arguments)] // Admission reads the original frame and its complete selected dependency context.
     fn retained_frontier(
         &self,
         graph: &ConditionalDependencyGraph,
@@ -340,6 +341,7 @@ impl ScalarMutationResolver<'_> {
         Some(frontier)
     }
 
+    #[allow(clippy::too_many_arguments)] // Retire the original event with its scheduler-owned identity and snapshot.
     fn admit_retained_ordered_event(
         &mut self,
         mut frontier: RetainedOrderedFrontier,

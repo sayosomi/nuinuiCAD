@@ -251,6 +251,7 @@ impl ScopedGeneratedExpectedCounts {
         })
     }
 
+    #[allow(clippy::too_many_arguments)] // Keep physical parent and exact count authority together.
     fn record(
         &mut self,
         scope: String,
@@ -740,6 +741,7 @@ pub(crate) fn fail_remaining_retained_sources(state: &mut EvaluationState) {
         release_retained_sources(state, &scope, true);
     }
 }
+#[allow(clippy::too_many_arguments)] // Record the complete actual loop invocation and its parent evidence.
 pub(crate) fn record_scoped_generated_loop<I: IntoIterator<Item = String>>(
     state: &mut EvaluationState,
     template: &str,

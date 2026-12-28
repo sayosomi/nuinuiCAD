@@ -843,6 +843,7 @@ impl ScheduleJournal {
     }
 
     /// Called only at scheduler admission in the real original frame.
+    #[allow(clippy::too_many_arguments)] // The journal admits the exact original endpoint, frame, and scoped waits together.
     pub(crate) fn retain_event(
         &mut self,
         endpoint: RetainedEndpoint,
