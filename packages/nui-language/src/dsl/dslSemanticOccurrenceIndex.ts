@@ -5,7 +5,7 @@ import { encodeIdentityTuple } from "../document/identityTuple";
 import { optionalMatchBinderId, authoredOptionalMatchBindings, type AuthoredOptionalMatchBinding } from "../scalars/optionalMatchBinder";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdentity";
-import { resolvedIndexedForGroupTemplatePath } from "./moduleSemanticAnalysis";
+import { resolvedIndexedForGroupTemplatePath, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { addModuleGeometryValueExpressionOccurrences,authoredGeometryValueMatchBindings,type ModuleGeometryOccurrenceInput } from "./moduleGeometryValueReferenceTraversal";
 import { moduleParameterByName } from "./geometryArraySemanticAnalysis";
 import { authoredRootStructuredPointListReferences } from "./dslAuthoredGeometrySemanticSites";
@@ -443,7 +443,7 @@ const addTypedOccurrences = (
     const isNonGeometryArray = isDslArrayValueType(binding.declaredType) && !isDslGeometryValueType(binding.declaredType.elementType);
     if (!binding.nameSpan ||
         binding.id.startsWith("binding:next:") ||
-        (scalarExpressionTypeOfDslValueType(binding.declaredType) === null && !isNonGeometryArray)) continue;
+        (scalarExpressionTypeOfDslValueType(binding.declaredType) === null && !isNonGeometryArray&&binding.kind!=="iteration")) continue;
     addPhysicalOccurrence(add, compiled, binding.statementIndex, binding.nameSpan, { kind: "typed", bindingId: binding.id }, "declaration");
   }
   const namespace = compiled.sourceLexicalNamespace;
@@ -470,7 +470,12 @@ const addTypedOccurrences = (
     });
   }
   const addCollectionReferences = (statementIndex: number, expression: TypedScalarExpression): void => {
-    if (expression.kind === "collectionIndex") {
+    if (expression.kind === "loopMember") {
+      const source=expression.source;
+      if(source.moduleDefinitionStatementIndex!==null)return; // Authored Module semantic sites own these occurrences.
+      addLoopMemberOccurrences(compiled,add,statementIndex,source);
+      if(expression.index)addCollectionReferences(statementIndex,expression.index);
+    } else if (expression.kind === "collectionIndex") {
       const collectionId = expression.collectionValueId;
       const carry = collectionId ? sourceCarryIndex(compiled).byCollectionId.get(collectionId) : undefined;
       const binding = collectionId ? analysis.catalog.bindingsById.get(bindingIdForStableStatementId(collectionId)) : undefined;
@@ -658,6 +663,27 @@ const addQualifiedPathOccurrences = (
   });
 };
 
+/** Publish the exact parser-owned receiver and binder/field spans using the
+ * same lexical declaration that the compiler selected. */
+const addLoopMemberOccurrences=(compiled:CompiledDslDocument,add:AddOccurrence,statementIndex:number,target:import("./moduleSemanticTypes").LoopMemberSourceTarget)=>{
+  const identity:DslSemanticIdentity=target.moduleDefinitionStatementIndex===null
+    ?{kind:"typed",bindingId:target.binderId}
+    :{kind:"module",target:{kind:"moduleIteration",statementId:target.binderOwnerStatementId}};
+  addPhysicalOccurrence(add,compiled,statementIndex,target.access.binderSpan,identity,"reference");
+  for(const field of target.fieldOccurrences)addPhysicalOccurrence(add,compiled,statementIndex,field.span,recordFieldIdentityOccurrence(field.field),"reference");
+  const physical=physicalRange(compiled,statementIndex,target.access.receiver.nameSpan),namespace=compiled.sourceLexicalNamespace;
+  if(!physical||!namespace)return;
+  const spelling=compiled.spans.sourceMap.source.slice(physical.from,physical.to);
+  const path=parseDslReferenceToken(spelling);
+  const segments=readDslReferencePathSegments(spelling);
+  const direct=resolveSourceLexicalPathSegments(namespace,statementIndex,path);
+  const declarations=direct.lookup.kind==="resolved"&&direct.lookup.declaration.statementId===target.templateStatementId
+    ?direct.segments:resolvedIndexedForGroupTemplatePath(namespace,compiled.statements,statementIndex,path,target.templateStatementId);
+  if(!declarations||segments.kind!=="valid"||segments.segments.length!==declarations.length)return;
+  for(const [index,segment] of segments.segments.entries())add("reference",physical.from+segment.start,physical.from+segment.end,
+    declarationIdentity(compiled,declarations[index]!));
+};
+
 /** Synthetic input bindings are scalar values, but their physical receiver
  * is an ordinary authored geometry path. Prove that path against the graph,
  * sidecar and lexical namespace before publishing the shared occurrences. */
@@ -795,12 +821,12 @@ const addRootRecordReferenceOccurrence = (
   compiled: CompiledDslDocument,
   add: AddOccurrence,
   statementIndex: number,
-  reference: { name: string; span: { start: number; end: number }; optionalMatchBinder?: true },
+  reference: { name: string; span: { start: number; end: number }; optionalMatchBinder?: true; deferredLoopMember?:true },
   expectedTypeIdentity: string | null
 ) => {
   // An arm alias has a separate typed declaration. Its backing Record is
   // not the lexical Source declaration of this use.
-  if (reference.optionalMatchBinder) return;
+  if (reference.optionalMatchBinder||reference.deferredLoopMember) return;
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || isModuleBodyStatement(compiled, statementIndex)) return;
   const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, reference.name);
@@ -1007,6 +1033,16 @@ const moduleParameterIdentity = (target: { definitionStatementId: string; parame
   }
 });
 
+/** Existing scalar/module editor identity for a statement-for binder, not
+ * the transient typed ID of a value-producing for or match local. */
+const sourceIterationBinderIdentity=(compiled:CompiledDslDocument,target:{binderId:string;statementId:string;statementIndex:number}):DslSemanticIdentity=>{
+  const slot=compiled.sourceLexicalNamespace?.scopeIndex.forGroupIterationSlots.get(`for:${target.statementId}`);
+  return slot?.statementIndex===target.statementIndex&&target.binderId===`binding:iteration:${slot.statementId}`&&
+    moduleOwnerIndexOf(compiled.statements,target.statementIndex)!==null
+    ?{kind:"module",target:{kind:"moduleIteration",statementId:slot.statementId}}
+    :{kind:"typed",bindingId:target.binderId};
+};
+
 const addModuleRecordTarget = (
   compiled: CompiledDslDocument,
   add: AddOccurrence,
@@ -1015,15 +1051,16 @@ const addModuleRecordTarget = (
   nameSpan?: { start: number; end: number }
 ) => {
   if (target.sourceLocalMatchBinderId) return;
+  if(target.kind==="loopMemberRecord"){
+    addLoopMemberOccurrences(compiled,add,statementIndex,target.source);
+    return;
+  }
   if (target.kind === "recordValue") {
     if (nameSpan) addLocalRecordValueReference(compiled, add, statementIndex, nameSpan, target.statementId);
     return;
   }
   if (target.kind === "recordValueForBinder") {
-    if (nameSpan) addPhysicalOccurrence(add, compiled, statementIndex, nameSpan, {
-      kind: "typed",
-      bindingId: target.binderId
-    }, "reference");
+    if (nameSpan) addPhysicalOccurrence(add, compiled, statementIndex, nameSpan, sourceIterationBinderIdentity(compiled,target), "reference");
     return;
   }
   if (target.kind === "recordParameter") {
@@ -1654,6 +1691,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const nameSpan = reference.nameSpan ?? reference.elementNameSpan;
     if (!nameSpan || !reference.target) return;
     const target = reference.target as ModuleSourceTarget;
+    if(target.kind==="loopMemberGeometry"){
+      addLoopMemberOccurrences(compiled,add,statementIndex,target.source);
+      if(target.index)addRecordMapScalarExpression(statementIndex,target.index);
+      return;
+    }
     // The typed match-arm traversal publishes this receiver. Projecting the
     // runtime collection slot as a document declaration creates ambiguity.
     if ((target.kind === "collectionValueLength" || target.kind === "geometryCollectionIndexProperty") &&
@@ -1758,7 +1800,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       if (target.matchSource) return; // canonical optional-match receipt publishes this local reference
       const physical = physicalRange(compiled, statementIndex, nameSpan);
       if (!physical) return;
-      add("reference", physical.from, physical.to, { kind: "typed", bindingId: target.binderId });
+      add("reference", physical.from, physical.to, sourceIterationBinderIdentity(compiled,target));
       return;
     }
     if (target.kind === "sourceGeometry" && reference.span) {
@@ -1880,9 +1922,10 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   };
   const addSpecialScalarOccurrences = (
     statementIndex: number,
-    expression: (Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames" | "references" | "sourceOptionalMatchBindings"> & Partial<Pick<ModuleScalarExpressionSemantic, "geometryProperties">>) | null | undefined
+    expression: (Pick<ModuleScalarExpressionSemantic, "geometryBuiltinArguments" | "staticNames" | "references" | "sourceOptionalMatchBindings"> & Partial<Pick<ModuleScalarExpressionSemantic, "geometryProperties" | "loopMemberReferences">>) | null | undefined
   ) => {
     collectScalarMatchBindings(statementIndex,expression);
+    for(const {target} of expression?.loopMemberReferences??[])addLoopMemberOccurrences(compiled,add,statementIndex,target);
     for (const reference of expression?.references ?? []) {
       if (reference.optionalGeometryMatch) addGeometry(statementIndex,reference.optionalGeometryMatch);
       if (reference.target?.kind === "valueForBinder" && reference.resolution === "resolved") {
@@ -2044,7 +2087,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
     let identity: DslSemanticIdentity | null = null;
     if (target.kind === "geometryValueForBinder") {
-      identity = { kind: "typed", bindingId: target.binderId };
+      identity = sourceIterationBinderIdentity(compiled,target);
     } else if (target.kind === "collectionParameterLength" || target.kind === "parameterProperty") {
       identity = moduleParameterIdentity(target);
     } else if ("statementId" in target) {
@@ -2125,6 +2168,8 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
     if (expression.kind === "reference" || expression.kind === "collectionIndex") {
       const local = expression.reference.target?.sourceLocalMatchBinderId;
+      if(expression.reference.target?.kind==="loopMemberRecord"&&expression.reference.target.index)
+        addRecordMapScalarExpression(statementIndex,expression.reference.target.index);
       if (local) readValueMatchSite(local, expression.reference.span);
       addModuleRecordReferenceOccurrences(compiled, add, statementIndex, expression.reference,
         (reference) => addGeometry(statementIndex, reference));
@@ -2538,6 +2583,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       if(traversedCollectionRecords.has(recordValue.value.statementId))continue;
       if (recordValue.target && recordValue.value.reference) {
         addModuleRecordTarget(compiled, add, recordValue.value.statementIndex, recordValue.target, recordValue.value.reference.span);
+        if(recordValue.target.kind==="loopMemberRecord"&&recordValue.target.index)addRecordMapScalarExpression(recordValue.value.statementIndex,recordValue.target.index);
       }
       if (recordValue.value.constructor) addRecordConstructorOccurrences(compiled, add, recordValue.value.statementIndex, recordValue.value.constructor);
       if (recordValue.valueExpression) addRecordValueExpression(recordValue.value.statementIndex, recordValue.valueExpression);

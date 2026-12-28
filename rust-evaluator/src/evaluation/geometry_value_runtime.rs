@@ -1799,7 +1799,7 @@ fn target_point(
             .ok()?;
         return point_from_input_target(&selected, state, None, None);
     };
-    if target.for_group_template_element_id.is_some() {
+    if target.for_group_template_element_id.is_some() || target.loop_member.is_some() {
         let geometry = super::scalar_expression_runtime::resolve_for_group_geometry_carry_target(
             state,
             resolver,
@@ -1991,7 +1991,7 @@ fn target_geometry(
             .ok()?;
         return super::line_geometry_input::resolve_geometry_input_target(state, &selected);
     };
-    if target.for_group_template_element_id.is_some() {
+    if target.for_group_template_element_id.is_some() || target.loop_member.is_some() {
         let geometry = super::scalar_expression_runtime::resolve_for_group_geometry_carry_target(
             state,
             resolver,
@@ -2233,7 +2233,7 @@ fn geometry_value_segments(value: &Value) -> Option<Vec<Value>> {
         .collect()
 }
 
-fn identity_free_geometry_value(geometry: &Value) -> Option<Value> {
+pub(crate) fn identity_free_geometry_value(geometry: &Value) -> Option<Value> {
     match geometry.get("kind")?.as_str()? {
         "point" => Some(json!({
             "kind": "point",
@@ -3341,6 +3341,53 @@ fn evaluate_geometry_value_node(
                 .insert(entry.occurrence.clone());
         }
         GeometryValueConstruction::Reference { target } => {
+            if let GeometryValueProgramTarget::Resolved(resolved) = target {
+                if let Some((_, projection)) = resolved.loop_member.as_deref() {
+                    // The same reached ordinal lookup distinguishes explicit
+                    // optional absence from a missing/failed selected binder.
+                    let selected =
+                        super::scalar_expression_runtime::resolve_loop_member_geometry_snapshot(
+                            state,
+                            resolver,
+                            source_order,
+                            resolved,
+                            None,
+                        );
+                    match selected {
+                        Ok(None) => {
+                            state
+                                .explicit_none_geometry_values
+                                .insert(entry.occurrence.clone());
+                        }
+                        Ok(Some(geometry)) => {
+                            let value = if let Some(key) = projection.geometry_point_key.as_deref()
+                            {
+                                super::point_anchor::resolve_derived_point(geometry, key, state)
+                                    .map(|point| json!({"kind":"point","x":point.x,"y":point.y}))
+                            } else {
+                                identity_free_geometry_value(geometry)
+                            };
+                            if let Some(value) = value {
+                                state
+                                    .computed_geometry_values
+                                    .insert(entry.occurrence.clone(), value);
+                            } else {
+                                append_geometry_value_error(
+                                    state,
+                                    entry,
+                                    "Geometry value reference is unavailable at runtime.",
+                                );
+                            }
+                        }
+                        Err(_) => append_geometry_value_error(
+                            state,
+                            entry,
+                            "Geometry value reference is unavailable at runtime.",
+                        ),
+                    }
+                    return;
+                }
+            }
             if entry.declared_interface_type == "point" || target.is_point() {
                 let Some((x, y)) = target_point(target, resolver, state, source_order) else {
                     complete_absent_or_failed_reference(target, entry, state);

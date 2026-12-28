@@ -526,8 +526,8 @@ describe("#2943 independent identifier role inventory and migration ledger", () 
     expect(() => checkLedger(inventory, ledger.map((row,i)=>i===0?{
       ...row,operations:{...row.operations,rename:{status:"shared-proven",reason:"unrelated passing proof",evidence:generatedProof}}
     }:row),ids)).toThrow("missing operation verification");
-    expect(() => checkLedger(inventory, ledger.map(row=>row.id==="statement.element.for-binder"?{
-      ...row,operations:{...row.operations,rename:{status:"shared-proven",reason:"a read-only occurrence test does not authorize rename",evidence:"control.for"}}
+    expect(() => checkLedger(inventory, ledger.map(row=>row.id==="typed.loopMember.binder"?{
+      ...row,operations:{...row.operations,rename:{status:"shared-proven",reason:"a lexical iteration-only proof does not test selected occurrence member rename",evidence:"control.for"}}
     }:row),ids)).toThrow("missing operation verification");
     expect(() => checkLedger(inventory, ledger, ids, true)).not.toThrow();
     expect(() => checkLedger(inventory, ledger.map((row, i) => i === 0 ? { ...row, operations: { ...row.operations, rename: { ...row.operations.rename, status: "migration-needed" } } } : row), ids, true)).toThrow("unmigrated role");

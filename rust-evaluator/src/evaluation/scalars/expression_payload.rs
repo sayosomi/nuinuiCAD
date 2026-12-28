@@ -106,6 +106,12 @@ enum WorkItem<'a> {
         operator: ScalarUnaryOperator,
         r#type: Option<ScalarType>,
     },
+    BuildLoopMember {
+        span: ScalarSpan,
+        runtime: crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        r#type: Option<ScalarType>,
+    },
     BuildCollectionIndex {
         span: ScalarSpan,
         name_span: ScalarSpan,
@@ -356,6 +362,55 @@ fn visit_node<'a>(
         "noneLiteral" => output.push(decode_none_literal(object)?),
         "choiceLiteral" => output.push(decode_choice_literal(object)?),
         "reference" => output.push(decode_reference(object)?),
+        "loopMember" => {
+            use crate::evaluation::loop_member_runtime::{
+                LoopMemberProjection, LoopMemberRuntimeTarget,
+            };
+            let span = decode_span(
+                require_field(object, "span", "loop member")?,
+                "loop member span",
+            )?;
+            let runtime =
+                LoopMemberRuntimeTarget::decode(require_field(object, "runtime", "loop member")?)
+                    .map_err(|message| issue(Code::InvalidFieldType, message))?;
+            let projection =
+                LoopMemberProjection::decode(require_field(object, "source", "loop member")?)
+                    .map_err(|message| issue(Code::InvalidFieldType, message))?;
+            let r#type =
+                decode_nullable_scalar_type(require_field(object, "type", "loop member")?)?;
+            let index = require_field(object, "index", "loop member")?;
+            if index.is_null() {
+                output.push(TypedScalarExpression::LoopMember {
+                    span,
+                    runtime,
+                    projection,
+                    index: None,
+                    r#type,
+                });
+            } else {
+                if index
+                    .get("type")
+                    .and_then(|value| value.get("kind"))
+                    .and_then(Value::as_str)
+                    != Some("number")
+                {
+                    return Err(issue(
+                        Code::InvalidFieldType,
+                        "loop member ordinal must be numeric",
+                    ));
+                }
+                work.push(WorkItem::BuildLoopMember {
+                    span,
+                    runtime,
+                    projection,
+                    r#type,
+                });
+                work.push(WorkItem::Visit {
+                    json: index,
+                    expression_depth: expression_depth + 1,
+                });
+            }
+        }
         "collectionIndex" => {
             let (
                 span,
@@ -592,6 +647,23 @@ pub(crate) fn validate_typed_expression_payload(
                     span,
                     operator,
                     operand: Box::new(operand),
+                    r#type,
+                });
+            }
+            WorkItem::BuildLoopMember {
+                span,
+                runtime,
+                projection,
+                r#type,
+            } => {
+                let index = output
+                    .pop()
+                    .expect("loop member ordinal has already been decoded");
+                output.push(TypedScalarExpression::LoopMember {
+                    span,
+                    runtime,
+                    projection,
+                    index: Some(Box::new(index)),
                     r#type,
                 });
             }

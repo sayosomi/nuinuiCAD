@@ -404,6 +404,7 @@ pub(crate) fn decode_geometry_target_payload(
         "geometryValueForBinder" => &["binderId"],
         "geometryCarry" => &["bindingId"],
         "forGroupOccurrence" => &["templateElementId", "targetSourceOrder", "index"],
+        "loopMemberGeometry" => &["source", "runtime", "index"],
         _ => {
             return Err(issue(
                 Code::UnknownKind,
@@ -500,7 +501,7 @@ pub(crate) fn decode_geometry_target_payload(
     let geometry_value_binder_id = match kind {
         "drawable" => None,
         "geometryValue" => None,
-        "forGroupOccurrence" => None,
+        "forGroupOccurrence" | "loopMemberGeometry" => None,
         "geometryValueForBinder" => Some(
             require_field(object, "binderId", "geometry reference target")?
                 .as_str()
@@ -577,7 +578,7 @@ pub(crate) fn decode_geometry_target_payload(
     if kind != "forGroupOccurrence" {
         if for_group_template_element_id.is_some()
             || for_group_target_source_order.is_some()
-            || for_group_index.is_some()
+            || (for_group_index.is_some() && kind != "loopMemberGeometry")
         {
             return Err(issue(
                 Code::LiteralTypeMismatch,
@@ -638,6 +639,30 @@ pub(crate) fn decode_geometry_target_payload(
         object.get("stagePath"),
         "geometry reference target stagePath",
     )?;
+    let loop_member = if kind == "loopMemberGeometry" {
+        use super::super::loop_member_runtime::{LoopMemberProjection, LoopMemberRuntimeTarget};
+        let source = require_field(object, "source", "loop member geometry target")?;
+        let runtime = require_field(object, "runtime", "loop member geometry target")?;
+        let invalid = |message| issue(Code::InvalidFieldType, message);
+        let projection = LoopMemberProjection::decode(source).map_err(invalid)?;
+        let runtime = LoopMemberRuntimeTarget::decode(runtime).map_err(invalid)?;
+        if stage_path.is_some()
+            || projection.geometry_property.is_some()
+            || point_key.is_some()
+            || for_group_index.as_deref().is_some_and(|index| {
+                super::expression_evaluator::static_expression_type(index)
+                    != Some(ScalarType::Number)
+            })
+        {
+            return Err(issue(
+                Code::LiteralTypeMismatch,
+                "invalid loop-member geometry read",
+            ));
+        }
+        Some(Box::new((runtime, projection)))
+    } else {
+        None
+    };
     Ok(Some(ScalarExpressionResolvedGeometryTarget {
         statement_id,
         statement_index,
@@ -649,6 +674,7 @@ pub(crate) fn decode_geometry_target_payload(
         for_group_template_element_id,
         for_group_target_source_order,
         for_group_index,
+        loop_member,
     }))
 }
 
@@ -1562,6 +1588,7 @@ pub(crate) fn ordinary_drawable_call_stages(
                 || target.for_group_template_element_id.is_some()
                 || target.for_group_target_source_order.is_some()
                 || target.for_group_index.is_some()
+                || target.loop_member.is_some()
             {
                 return None;
             }

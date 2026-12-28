@@ -1525,6 +1525,7 @@ impl ScalarMutationResolver<'_> {
                             for_group_template_element_id: None,
                             for_group_target_source_order: None,
                             for_group_index: None,
+                            loop_member: None,
                         })
                     }
                     Ok(_) => None,
@@ -2978,6 +2979,7 @@ pub(super) fn resolve_collection_carry_snapshot_with_context(
             break;
         };
         match &value.value {
+            ValidatedScalarProgramCollectionValue::LoopMemberRecord{..}=>return None,
             super::super::program_payload::ValidatedScalarProgramCollectionValue::Alias(target) | super::super::program_payload::ValidatedScalarProgramCollectionValue::GeometryMapCardinality(target) => {
                 current = target.clone();
             }
@@ -3909,6 +3911,24 @@ fn scalar_evaluation_for_loop_read(read: LoopRead<ScalarEvaluation>) -> ScalarEv
 }
 
 impl ScalarDocumentBindingResolver for ForGroupExecutionBindingResolver<'_, '_, '_> {
+    fn loop_member_binder_matches(&self, owner: &str, binder: &str) -> bool {
+        self.resolver.loop_member_binder_matches(owner, binder)
+    }
+
+    fn capture_loop_member_record(&self, owner: &str) -> Option<CollectionCarrySnapshot> {
+        self.resolver.captured_loop_member_record(owner)
+    }
+    fn resolve_loop_member_record_field(
+        &self,
+        snapshot: &CollectionCarrySnapshot,
+        path: &[(String, usize)],
+        r#type: &ScalarType,
+        state: &EvaluationState,
+    ) -> ScalarEvaluation {
+        self.resolver
+            .captured_loop_member_record_field(snapshot, path, r#type, state)
+    }
+
     fn select_record_iteration_source(
         &self,
         id: &str,
@@ -4056,6 +4076,22 @@ impl ForGroupExecutionEvaluationEnvironment<'_, '_> {
 }
 
 impl ScalarEvaluationEnvironment for ForGroupExecutionEvaluationEnvironment<'_, '_> {
+    fn lookup_loop_member(
+        &self,
+        target: &crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: &crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        ordinal: Option<usize>,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        let resolver = ForGroupExecutionBindingResolver {
+            resolver: self.resolver,
+            environment: self.environment,
+        };
+        crate::evaluation::loop_member_runtime::lookup_scalar(
+            self.state, &resolver, target, projection, ordinal, r#type,
+        )
+    }
+
     fn has_deferred_binding(&self) -> bool {
         self.resolver.has_geometry_materialization_demand()
     }

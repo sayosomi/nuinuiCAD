@@ -190,7 +190,7 @@ const materializeNumericBindingElementCore = (
   resolveOptionalMember?: NumericBindingOptionalMemberResolveFn,
   elements?: readonly CadElement[],
   collectionLookup?: Pick<Parameters<typeof evaluateTypedExpression>[1],
-    "lookupCollectionIndex" | "lookupCollectionLength" | "lookupCollectionLengthEvaluation" | "lookupGeometryCollectionEndpoint">,
+    "lookupCollectionIndex" | "lookupCollectionLength" | "lookupCollectionLengthEvaluation" | "lookupGeometryCollectionEndpoint" | "lookupLoopMember">,
   canonicalSourceElement?: CadElement,
   serviceGeometryDemand?: GeometryMaterializationService,
   inspection?: {

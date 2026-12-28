@@ -33,6 +33,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue3299GeneratedModuleGeometryBinderRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3315CarryCollectionPoint.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3321ScalarCarryCollectionMember.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue2163LoopMemberRuntime.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3312ImmutableCollectionSelection.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3353GeometryCarryDirectIteration.integration.test.ts"),
   resolve(repositoryRoot, "test/issue3319GeneratedModuleOperationSource.integration.test.ts"),

@@ -60,6 +60,7 @@ const scalarPositions = {
 } as const satisfies Record<ScalarExpressionAst["kind"], readonly string[]>;
 
 const typedPositions = {
+  loopMember: ["geometry-owner", "binder", "index"],
   numberLiteral: ["literal"], stringLiteral: ["literal"], booleanLiteral: ["literal"], noneLiteral: ["literal"],
   choiceLiteral: ["choice-option"], reference: ["binding"], collectionIndex: ["collection", "index"],
   geometryProperty: ["geometry-owner", "property", "stage", "index"], optionalMember: ["receiver", "member"],

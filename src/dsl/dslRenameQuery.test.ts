@@ -1801,7 +1801,7 @@ describe("host-neutral DSL rename query", () => {
     });
   });
 
-  it("fails closed for stale, fatal, unresolved, and module-iteration snapshots", () => {
+  it("fails closed for stale, fatal and unresolved snapshots; admits exact iteration binder rename", () => {
     const source = ["nui 1", "point A = coordinate(x: 0, y: 0)"].join("\n");
     const stale = snapshot(source, 7);
     expect(queryDslRenameTarget({ ...stale, source: { ...stale.source, sourceRevision: 8 } }, 6)).toBeNull();
@@ -1819,7 +1819,10 @@ describe("host-neutral DSL rename query", () => {
       "  point P = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n");
-    expect(planDslRenameEdits(snapshot(iterationSource), at(iterationSource, "i in") , "j")).toBeNull();
+    const binder = at(iterationSource, "i in");
+    expect(planDslRenameEdits(snapshot(iterationSource), binder, "j")?.edits).toEqual([
+      {from:binder,to:binder+1,expectedText:"i",newText:"j"}
+    ]);
   });
 
   it("uses UTF-16 offsets when a surrogate pair precedes a Japanese identifier", () => {

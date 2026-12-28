@@ -1,3 +1,4 @@
+import { projectAuthoredLoopMember } from "./expressionAst";
 import type { ScalarExpressionAst, ScalarSpan } from "./expressionAst";
 import type { DslDiagnosticPresentation } from "../dsl/dslTypes";
 import type { BindingResolution } from "./bindingResolution";
@@ -396,6 +397,7 @@ export const resolveBuiltinGeometryArguments = ({
         }
       });
     };
+    if(node.kind==="referenceAccess"&&projectAuthoredLoopMember(node)){visit(node);return;}
     if (node.kind !== "reference" && node.kind !== "collectionIndex" && node.kind !== "geometryProperty") {
       visit(node);
       invalidEndpoint(node.span, "argument");
@@ -494,6 +496,9 @@ export const resolveBuiltinGeometryArguments = ({
       case "referenceAccess":
         if (collectAuthoredAccessIndices) {
           for (const part of node.postfix) if (part.kind === "index") visit(part.index, boundNames);
+        } else {
+          const ordinal=projectAuthoredLoopMember(node)?.ordinal;
+          if(ordinal)visit(ordinal,boundNames);
         }
         return;
       case "recordFieldCollectionIndex":
@@ -554,6 +559,8 @@ export const resolveBuiltinGeometryArguments = ({
                 visit(nodeArgument.index, boundNames);
               } else if (nodeArgument.kind === "geometryProperty") {
                 resolveGeometryPropertyArgument(nodeArgument, parameterType);
+              } else if(nodeArgument.kind==="referenceAccess"&&projectAuthoredLoopMember(nodeArgument)){
+                visit(nodeArgument,boundNames); // Checked by the exact typed loop-member sidecar.
               } else {
                 visit(nodeArgument, boundNames);
                 issues.push({
@@ -589,6 +596,8 @@ export const resolveBuiltinGeometryArguments = ({
               visit(nodeArgument.index, boundNames);
             } else if (nodeArgument.kind === "geometryProperty") {
               resolveGeometryPropertyArgument(nodeArgument, parameterType);
+            } else if(nodeArgument.kind==="referenceAccess"&&projectAuthoredLoopMember(nodeArgument)){
+              visit(nodeArgument,boundNames);
             } else {
               visit(nodeArgument, boundNames);
               issues.push({

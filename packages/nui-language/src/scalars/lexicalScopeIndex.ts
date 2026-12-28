@@ -45,6 +45,7 @@ export type ScopeDeclaration = {
 };
 
 export type ForGroupIterationSlot = {
+  statementId: string;
   scopeId: ScopeId;
   statementIndex: number;
   /** "" for an unnamed statement-for loop. */
@@ -222,9 +223,11 @@ export const buildLexicalScopeIndex = (
       else declarationsByScope.set(scopeId, [declaration]);
       allDeclarations.push(declaration);
     } else if (isForGroup(statement) && statement.opensBlock) {
-      const forScopeId = `for:${resolveStatementId(index, statement)}`;
+      const statementId=resolveStatementId(index,statement);
+      const forScopeId = `for:${statementId}`;
       const variableAttr = statement.attrs.find((attr) => attr.key === "variable");
       forGroupIterationSlots.set(forScopeId, {
+        statementId,
         scopeId: forScopeId,
         statementIndex: index,
         name: variableAttr?.value ?? "",

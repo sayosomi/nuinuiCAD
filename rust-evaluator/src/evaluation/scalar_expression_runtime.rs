@@ -396,6 +396,64 @@ pub(crate) fn resolve_for_group_geometry_carry_target_with_receipt(
     )
 }
 
+pub(crate) fn resolve_loop_member_geometry_snapshot<'a, 'node>(
+    state: &'a EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: f64,
+    target: &ScalarExpressionResolvedGeometryTarget,
+    observed_index: Option<(
+        &'node TypedScalarExpression,
+        &mut ExpressionObserver<'node, '_>,
+    )>,
+) -> Result<Option<&'a Value>, GeometryBuiltinRuntimeError> {
+    let Some((runtime, projection)) = target.loop_member.as_deref() else {
+        return Err(GeometryBuiltinRuntimeError::Unavailable);
+    };
+    let evaluated = if let Some((index, observer)) = observed_index {
+        Some(evaluate_typed_expression_internal(
+            index,
+            &ResolverEnvironment {
+                resolver,
+                state,
+                current_source_order: Some(current_source_order),
+                geometry_element_ids: None,
+            },
+            Some(observer),
+        ))
+    } else {
+        target.for_group_index.as_deref().map(|index| {
+            evaluate_document_typed_expression(index, resolver, state, Some(current_source_order))
+        })
+    };
+    let ordinal = match evaluated {
+        None => None,
+        Some(ScalarEvaluation::Ok {
+            value: ScalarValue::Number(value),
+            ..
+        }) if value.is_finite()
+            && value >= 0.0
+            && value.fract() == 0.0
+            && value <= 9_007_199_254_740_991.0 =>
+        {
+            Some(value as usize)
+        }
+        Some(ScalarEvaluation::Error { issue_code, .. }) => {
+            return Err(GeometryBuiltinRuntimeError::EvaluationIssue(issue_code))
+        }
+        _ => return Err(GeometryBuiltinRuntimeError::CollectionIndexInvalid),
+    };
+    super::loop_member_runtime::lookup_geometry_snapshot(
+        state, resolver, runtime, projection, ordinal,
+    )
+    .map_err(|code| {
+        if code == "evaluation-collection-index-invalid" {
+            GeometryBuiltinRuntimeError::CollectionIndexInvalid
+        } else {
+            GeometryBuiltinRuntimeError::CollectionIndexUnavailable
+        }
+    })
+}
+
 fn resolve_for_group_geometry_target_with_mode<'node>(
     state: &EvaluationState,
     resolver: &dyn ScalarDocumentBindingResolver,
@@ -417,6 +475,23 @@ fn resolve_for_group_geometry_target_with_mode<'node>(
             geometry_builtin_runtime::resolve_geometry_carry_target
         }
     };
+    if let Some((_, projection)) = target.loop_member.as_deref() {
+        let geometry = resolve_loop_member_geometry_snapshot(
+            state,
+            resolver,
+            current_source_order,
+            target,
+            observed_index,
+        )?
+        .ok_or(GeometryBuiltinRuntimeError::Unavailable)?;
+        let mut projected = target.clone();
+        if target.geometry_type == super::scalars::GeometryInterfaceType::Point {
+            projected.point_key = projection.geometry_point_key.clone();
+        }
+        return geometry_builtin_runtime::resolve_immutable_geometry_builtin_target(
+            state, geometry, &projected, mode,
+        );
+    }
     if let Some(template_element_id) = target.for_group_template_element_id.as_deref() {
         let order = target
             .for_group_target_source_order
@@ -854,6 +929,7 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
         for_group_template_element_id: None,
         for_group_target_source_order: None,
         for_group_index: None,
+        loop_member: None,
     };
     resolve_for_group_geometry_builtin_target(
         state,
@@ -1771,6 +1847,23 @@ impl ResolverEnvironment<'_> {
 }
 
 impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
+    fn lookup_loop_member(
+        &self,
+        target: &crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: &crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        ordinal: Option<usize>,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        crate::evaluation::loop_member_runtime::lookup_scalar(
+            self.state,
+            self.resolver,
+            target,
+            projection,
+            ordinal,
+            r#type,
+        )
+    }
+
     fn has_deferred_binding(&self) -> bool {
         self.resolver.has_geometry_materialization_demand()
     }

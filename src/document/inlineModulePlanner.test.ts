@@ -1418,14 +1418,14 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(elseLookup).toMatchObject({ kind: "iteration", statementId: loopId });
   });
 
-  it("preserves nested-loop iteration owners with same-name shadowing", () => {
+  it("preserves distinct nested-loop iteration owners", () => {
     const source = [
       "nui 1",
       "module M() {",
       "  for i in range(min: 0, max: 1, step: 1) {",
       "    point Outer = coordinate(x: i, y: 0)",
-      "    for i in range(min: 0, max: 1, step: 1) {",
-      "      point Inner = coordinate(x: i, y: i)",
+      "    for j in range(min: 0, max: 1, step: 1) {",
+      "      point Inner = coordinate(x: j, y: j)",
       "    }",
       "  }",
       "}",
@@ -1464,7 +1464,7 @@ describe("planInlineModule Checkpoint 1", () => {
     const innerLookup = resolveModuleLexicalPath(
       { sourceNamespace: next.sourceLexicalNamespace!, stableStatementIdByIndex: stableIds },
       innerPoint,
-      { absolute: false, segments: ["i"] }
+      { absolute: false, segments: ["j"] }
     );
     expect(outerLookup).toMatchObject({ kind: "iteration", statementId: stableIds.get(outerLoop.statementIndex) });
     expect(innerLookup).toMatchObject({ kind: "iteration", statementId: stableIds.get(innerLoop.statementIndex) });

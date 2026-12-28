@@ -45,6 +45,12 @@ pub(crate) struct ScalarExpressionResolvedGeometryTarget {
     pub(crate) for_group_template_element_id: Option<String>,
     pub(crate) for_group_target_source_order: Option<f64>,
     pub(crate) for_group_index: Option<Arc<TypedScalarExpression>>,
+    pub(crate) loop_member: Option<
+        Box<(
+            super::super::loop_member_runtime::LoopMemberRuntimeTarget,
+            super::super::loop_member_runtime::LoopMemberProjection,
+        )>,
+    >,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -397,6 +403,13 @@ pub(crate) struct TypedScalarValueMatchArm {
 /// `#[derive(Clone)]`.
 #[derive(Debug, PartialEq)]
 pub(crate) enum TypedScalarExpression {
+    LoopMember {
+        span: ScalarSpan,
+        runtime: crate::evaluation::loop_member_runtime::LoopMemberRuntimeTarget,
+        projection: crate::evaluation::loop_member_runtime::LoopMemberProjection,
+        index: Option<Box<TypedScalarExpression>>,
+        r#type: Option<ScalarType>,
+    },
     NumberLiteral {
         span: ScalarSpan,
         value: f64,
@@ -632,6 +645,9 @@ fn detach_children(node: &mut TypedScalarExpression) -> Vec<TypedScalarExpressio
         | TypedScalarExpression::Reference { .. }
         | TypedScalarExpression::GeometryProperty { .. }
         | TypedScalarExpression::OptionalMember { .. } => Vec::new(),
+        TypedScalarExpression::LoopMember { index, .. } => {
+            index.take().map(|index| *index).into_iter().collect()
+        }
         TypedScalarExpression::CollectionIndex {
             index,
             collection_selection,

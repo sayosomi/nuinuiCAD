@@ -121,6 +121,17 @@ zero when several exist. The same authored occurrence spelling is used for
 geometry targets, scalar geometry-property reads, and generated-candidate
 insertion.
 
+Use `Mark[2].loop.i` to read the actual iteration binder `i` that generated
+the selected drawable, rather than the occurrence number. In nested
+statement-for loops, each enclosing named binder is available with its
+original value type. Normal Record fields, geometry attributes and optional
+access follow the binder's type (for example, `Mark[1].loop.item#x` for a
+point binder). The receiver must be the original generated drawable, not an
+alias or a public member of another Module instance. Inside a Module, these
+references are private to its definition. A bare receiver is legal only for
+a unique occurrence; unexecuted occurrences and unavailable values are
+reported instead of substituted.
+
 ### Point offsets
 
 Use `P + (dx, dy)` to add a coordinate offset, or `P - (dx, dy)` to subtract
