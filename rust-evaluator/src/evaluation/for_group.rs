@@ -103,7 +103,8 @@ pub(crate) fn prepare_for_group_iterations(
     current_source_order: Option<f64>,
     range_read: Option<usize>,
     state: &mut EvaluationState,
-) -> Option<PreparedForGroupIterations> {
+) -> Result<PreparedForGroupIterations, super::generated_ordinal_rows::ScopedCountReceipt> {
+    use super::generated_ordinal_rows::ScopedCountReceipt;
     let has_collection_metadata = [
         "iterationSource",
         "iterationSourceValueId",
@@ -144,7 +145,7 @@ pub(crate) fn prepare_for_group_iterations(
         .zip(element.get("iterationElementValueType"));
     let Some((collection_value_id, element_value_type)) = collection_source else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
-        return None;
+        return Err(ScopedCountReceipt::Failed);
     };
     if let Some(source) = state
         .optional_geometry_iteration_sources
@@ -159,7 +160,7 @@ pub(crate) fn prepare_for_group_iterations(
             || element.get("iterationElementType").is_some()
         {
             push_collection_iteration_source_error(element, source_id, source_name, state);
-            return None;
+            return Err(ScopedCountReceipt::Failed);
         }
         let geometry_members = source
             .members
@@ -177,7 +178,7 @@ pub(crate) fn prepare_for_group_iterations(
             })
             .collect::<Vec<_>>();
         let length = geometry_members.len();
-        return Some(PreparedForGroupIterations {
+        return Ok(PreparedForGroupIterations {
             member_reads: vec![],
             range_bounds: None,
             iteration_values: (0..length).map(|index| index as f64).collect(),
@@ -187,17 +188,17 @@ pub(crate) fn prepare_for_group_iterations(
     }
     let Some(resolver) = resolver else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
-        return None;
+        return Err(ScopedCountReceipt::Failed);
     };
     let Some(length) =
         resolver.resolve_collection_length(collection_value_id, state, &mut HashSet::new())
     else {
         push_collection_iteration_source_error(element, source_id, source_name, state);
-        return None;
+        return Err(ScopedCountReceipt::Failed);
     };
     if !length.is_finite() || length < 0.0 || length.fract() != 0.0 {
         push_collection_iteration_source_error(element, source_id, source_name, state);
-        return None;
+        return Err(ScopedCountReceipt::Failed);
     }
 
     let iteration_values = (0..length as usize)
@@ -212,7 +213,7 @@ pub(crate) fn prepare_for_group_iterations(
     if let Some(element_type) = element.get("iterationElementType") {
         let Ok(element_type) = decode_scalar_type(element_type) else {
             push_collection_iteration_source_error(element, source_id, source_name, state);
-            return None;
+            return Err(ScopedCountReceipt::Failed);
         };
         let iteration_value_overrides = iteration_values
             .iter()
@@ -229,7 +230,7 @@ pub(crate) fn prepare_for_group_iterations(
                 ))
             })
             .collect();
-        return Some(PreparedForGroupIterations {
+        return Ok(PreparedForGroupIterations {
             range_bounds: None,
             iteration_values,
             member_reads,
@@ -269,7 +270,7 @@ pub(crate) fn prepare_for_group_iterations(
             .take(iteration_values.len())
             .collect()
     };
-    Some(PreparedForGroupIterations {
+    Ok(PreparedForGroupIterations {
         range_bounds: None,
         member_reads,
         geometry_members: PreparedGeometryMembers::Ordinary(geometry_members),
@@ -648,7 +649,8 @@ fn prepare_for_group_range(
     element: &Value,
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
-) -> Option<([f64; 3], Vec<f64>)> {
+) -> Result<([f64; 3], Vec<f64>), super::generated_ordinal_rows::ScopedCountReceipt> {
+    use super::generated_ordinal_rows::ScopedCountReceipt;
     let min = evaluate_numeric_or_push(
         element.get("min").unwrap_or(&Value::Null),
         state,
@@ -670,9 +672,13 @@ fn prepare_for_group_range(
         &local_variables.0,
         &local_variables.1,
     );
-    let (min, max, step) = min.zip(max).zip(step).map(|((a, b), c)| (a, b, c))?;
+    let (min, max, step) = min
+        .zip(max)
+        .zip(step)
+        .map(|((a, b), c)| (a, b, c))
+        .ok_or(ScopedCountReceipt::Failed)?;
     match ascending_range_values(min, max, step) {
-        Ok(values) => Some(([min, max, step], values)),
+        Ok(values) => Ok(([min, max, step], values)),
         Err(reason) => {
             let name = element_name(element);
             let message = match reason {
@@ -704,7 +710,7 @@ fn prepare_for_group_range(
                 missing_dependency_name: Some(element_name(element).into()),
                 message,
             });
-            None
+            Err(ScopedCountReceipt::Complete(0))
         }
     }
 }
@@ -715,7 +721,9 @@ pub(crate) fn for_group_loop_values(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
 ) -> Option<Vec<f64>> {
-    prepare_for_group_range(element, local_variables, state).map(|(_, values)| values)
+    prepare_for_group_range(element, local_variables, state)
+        .ok()
+        .map(|(_, values)| values)
 }
 
 pub(super) fn generated_for_element_id(
@@ -1095,6 +1103,7 @@ mod tests {
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
             for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+            scoped_generated_expected_counts: Default::default(),
             schedule_journal: None,
             elements: vec![element],
             elements_by_id: HashMap::from([(id, 0)]),
@@ -1120,6 +1129,130 @@ mod tests {
             retired_geometry_value_errors: Vec::new(),
             inactive_geometry_value_instance_paths: Vec::new(),
             warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn captures_drawable_collection_members_only_from_exact_current_frame() {
+        use super::super::geometry_value_runtime::EmptyBindingResolver;
+        use super::super::line_geometry_input::resolve_geometry_collection_iteration_member;
+        use crate::evaluation::scalars::ScalarDocumentBindingResolver;
+        use crate::evaluation::types::{GeometryInputCollectionNode, GeometryInputTarget};
+        use std::sync::Arc;
+
+        let mut state = state_for(json!({"id":"loop","type":"forGroup"}));
+        let targets = ["template", "static", "template@outer:0"]
+            .into_iter()
+            .map(|id| GeometryInputTarget::Drawable {
+                element_id: id.to_owned(),
+                geometry_type: "point".to_owned(),
+                point_key: Some("end".to_owned()),
+                stage_path: Some(vec!["stage".to_owned()]),
+            })
+            .collect();
+        state.geometry_collection_nodes.insert(
+            "items".into(),
+            Arc::new(GeometryInputCollectionNode::Leaf { targets }),
+        );
+        let base = EmptyBindingResolver::default();
+        let ids = HashMap::from([("template".into(), "template@outer:1".into())]);
+        let frame = super::IterationScalarBindingResolver::from_exact_iteration_bindings(
+            &base,
+            &[],
+            &[],
+            &[],
+        )
+        .with_geometry_element_ids(Some(&ids));
+        for (index, expected) in ["template@outer:1", "static", "template@outer:0"]
+            .iter()
+            .enumerate()
+        {
+            let selected = resolve_geometry_collection_iteration_member(
+                &mut state, &frame, "items", index, None,
+            )
+            .expect("selected drawable");
+            assert!(
+                matches!(selected, GeometryInputTarget::Drawable { element_id, geometry_type, point_key, stage_path }
+                if element_id == *expected && geometry_type == "point" && point_key.as_deref()==Some("end")
+                    && stage_path.as_deref()==Some(&["stage".to_owned()]))
+            );
+        }
+        let next_ids = HashMap::from([("template".into(), "template@outer:2".into())]);
+        let next = super::IterationScalarBindingResolver::from_exact_iteration_bindings(
+            &base,
+            &[],
+            &[],
+            &[],
+        )
+        .with_geometry_element_ids(Some(&next_ids));
+        assert_eq!(
+            next.capture_drawable_element_id("template@outer:1"),
+            "template@outer:1"
+        );
+        assert_eq!(
+            next.capture_drawable_element_id("template"),
+            "template@outer:2"
+        );
+        // No current mapping is not evidence for an unrelated prior row.
+        assert_eq!(base.capture_drawable_element_id("template"), "template");
+    }
+
+    #[test]
+    fn drawable_carry_seed_rejects_disabled_or_missing_current_identity_even_with_live_sibling() {
+        use super::super::geometry_value_runtime::EmptyBindingResolver;
+        use super::super::scalar_expression_runtime::resolve_for_group_geometry_carry_target;
+        use crate::evaluation::scalars::{
+            GeometryBuiltinRuntimeError, GeometryInterfaceType,
+            ScalarExpressionResolvedGeometryTarget,
+        };
+
+        let sibling = "template@outer:0";
+        let disabled = "template@outer:1";
+        let mut state = state_for(
+            json!({"id":sibling,"name":"Base","type":"freePoint","activity":"visible","enabled":true,"visible":true}),
+        );
+        state.elements_by_id.insert(disabled.into(), 1);
+        state.elements.push(json!({"id":disabled,"name":"Base","type":"freePoint","activity":"disabled","enabled":false,"visible":true}));
+        for id in [sibling, disabled] {
+            state.computed_geometry.insert(
+                id.into(),
+                json!({"kind":"point","elementId":id,"name":"Base","x":7,"y":0}),
+            );
+        }
+        let target = ScalarExpressionResolvedGeometryTarget {
+            statement_id: "template".into(),
+            statement_index: 1.0,
+            geometry_type: GeometryInterfaceType::Point,
+            point_key: None,
+            stage_path: None,
+            geometry_value_occurrence: None,
+            geometry_value_binder_id: None,
+            for_group_template_element_id: None,
+            for_group_target_source_order: None,
+            for_group_index: None,
+        };
+        let base = EmptyBindingResolver::default();
+        for (id, is_disabled) in [(disabled, true), ("template@outer:2", false)] {
+            let ids = HashMap::from([("template".into(), id.into())]);
+            let frame = super::IterationScalarBindingResolver::from_exact_iteration_bindings(
+                &base,
+                &[],
+                &[],
+                &[],
+            )
+            .with_geometry_element_ids(Some(&ids));
+            let result = resolve_for_group_geometry_carry_target(&state, &frame, 2.0, &target);
+            if is_disabled {
+                assert!(matches!(
+                    result,
+                    Err(GeometryBuiltinRuntimeError::Disabled(_))
+                ));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(GeometryBuiltinRuntimeError::Unavailable)
+                ));
+            }
         }
     }
 
@@ -1180,7 +1313,7 @@ mod tests {
             None,
             &mut state
         )
-        .is_none());
+        .is_err());
         assert_eq!(state.errors[0].missing_dependency_id, "source");
     }
 

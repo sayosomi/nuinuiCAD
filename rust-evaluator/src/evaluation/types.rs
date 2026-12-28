@@ -571,6 +571,8 @@ pub(crate) struct EvaluationState {
         HashMap<(ElementId, usize), HashMap<String, super::scalars::ScalarEvaluation>>,
     pub(crate) for_group_generated_rows: Vec<ForGroupGeneratedRow>,
     pub(crate) for_group_expected_occurrence_count_by_template_id: HashMap<ElementId, usize>,
+    pub(crate) scoped_generated_expected_counts:
+        super::generated_ordinal_rows::ScopedGeneratedExpectedCounts,
     pub(crate) schedule_journal: Option<super::schedule_journal::ScheduleJournal>,
     pub(crate) pre_mutation_geometry: HashMap<ElementId, Value>,
     pub(crate) consumed_geometry_inputs: HashMap<ElementId, ConsumedGeometryInputReceipt>,

@@ -483,6 +483,27 @@ fn resolve_for_group_geometry_target_with_mode<'node>(
             return Err(GeometryBuiltinRuntimeError::MaterializationDemand(demand));
         }
     }
+    // Bare drawable targets (not bound values or explicit ordinal reads)
+    // must capture the actual owner frame before their immutable value or
+    // read receipt is produced. A stored binder is never remapped here.
+    let bound;
+    let target = if target.geometry_value_occurrence.is_none()
+        && target.geometry_value_binder_id.is_none()
+    {
+        let id = resolver.capture_drawable_element_id(&target.statement_id);
+        if id.as_ref() != target.statement_id {
+            bound = ScalarExpressionResolvedGeometryTarget {
+                statement_id: id.into_owned(),
+                statement_index: -1.0,
+                ..target.clone()
+            };
+            &bound
+        } else {
+            target
+        }
+    } else {
+        target
+    };
     if let Some(observed) = observed_target {
         if state.schedule_journal.is_some() {
             *observed = Some(super::schedule_journal::resolved_geometry_target_receipt(

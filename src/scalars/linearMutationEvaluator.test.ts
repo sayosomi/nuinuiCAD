@@ -87,3 +87,34 @@ describe("createIncrementalLinearMutationEvaluator dependency schedule", () => {
     });
   });
 });
+
+import {createForGroupExecutionEnvironment,type ScalarEvaluation} from "@nuinuicad/nui-language";
+import {captureRetainedOrderedFrame} from "./linearMutationEvaluator";
+import type {ScalarProgramCollectionSnapshot} from "./declarationEvaluator";
+
+it("retains actual selected controls and collection carries without later-frame fallback",()=>{
+  const environment=createForGroupExecutionEnvironment<ScalarEvaluation>(new Map());
+  const controls=new Map<string,"then"|"else"|null>([["selected","then"],["bad",null]]);
+  const collections=new Map<string,ScalarProgramCollectionSnapshot>([["items",{valueId:"first",localBindings:new Map()}]]);
+  const retained:ReturnType<typeof captureRetainedOrderedFrame>[]=[];
+  environment.run({loopScopeId:"owner",iterationBindingId:"i",iterationValues:[0,1],generatedStatements:["body"]},frame=>{
+    retained.push(captureRetainedOrderedFrame(frame,{
+      requiredBindings:new Set(["i"]),pendingBindings:new Set(["N"]),requiredControls:new Set(["selected","bad","waiting"]),
+      pendingControls:new Set(["waiting"]),collectionCarries:new Set(["items"]),
+    },id=>controls.get(id),collections));
+    if(frame.iterationIndex===0){
+      controls.set("selected","else");controls.set("notCaptured","then");
+      collections.set("items",{valueId:"second",localBindings:new Map()});
+    }
+  });
+  expect(retained[0]!.control("selected")).toBe("then");
+  expect(retained[0]!.control("bad")).toBeNull();
+  expect(retained[0]!.control("notCaptured")).toBeUndefined();
+  expect(retained[0]!.control("waiting")).toBeUndefined();
+  retained[0]!.settleControl("waiting","then");
+  expect(()=>retained[0]!.settleControl("waiting","else")).toThrow();
+  expect(retained[1]!.control("waiting")).toBeUndefined();
+  expect(retained[1]!.control("selected")).toBe("else");
+  expect(retained[0]!.collectionSnapshots.get("items")?.valueId).toBe("first");
+  expect(retained[1]!.collectionSnapshots.get("items")?.valueId).toBe("second");
+});
