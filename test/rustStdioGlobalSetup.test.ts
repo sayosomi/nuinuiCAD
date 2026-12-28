@@ -41,6 +41,7 @@ const migratedTargetFiles = [
   targetFile("test/scalarInspectionRust.integration.test.ts"),
   targetFile("test/issue3205OptionalRecordText.integration.test.ts"),
   targetFile("test/issue2094DynamicVisibleRust.integration.test.ts"),
+  targetFile("test/issue3206ConditionalFramePreparation.integration.test.ts"),
   targetFile("mcp-server/test/documentEvaluation.test.ts")
 ];
 const allTargetFiles = [...existingTargetFiles, outputPreviewFile, ...migratedTargetFiles];

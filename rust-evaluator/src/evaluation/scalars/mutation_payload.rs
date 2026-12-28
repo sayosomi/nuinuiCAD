@@ -2338,6 +2338,21 @@ fn collect_references<'a>(
     }
 }
 
+/// Canonical authored scalar prerequisites; local match binders are not
+/// independent document bindings. The dependency graph still decides which
+/// of these references belong to the presently active branch.
+pub(crate) fn document_reference_binding_ids(
+    expression: &TypedScalarExpression,
+) -> HashSet<String> {
+    let mut references = Vec::new();
+    collect_references(expression, &mut references);
+    references
+        .into_iter()
+        .filter(|reference| !reference.is_match_arm_local)
+        .map(|reference| reference.id.to_owned())
+        .collect()
+}
+
 pub(crate) fn validate_binding_versions_payload(
     json: &Value,
     elements: &[Value],

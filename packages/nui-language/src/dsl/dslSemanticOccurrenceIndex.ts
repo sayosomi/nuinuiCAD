@@ -1,3 +1,5 @@
+import { addSewingOccurrences } from "./sewingLanguage";
+import type { DocumentId } from "../document/multiDocumentPrimitives";
 import {collectionMappedValuesOf} from "./geometryArraySemantics";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { optionalMatchBinderId, authoredOptionalMatchBindings, type AuthoredOptionalMatchBinding } from "../scalars/optionalMatchBinder";
@@ -106,7 +108,7 @@ export type DslSemanticIdentity =
   | { kind: "element"; elementId: ElementId }
   | { kind: "modifier"; name: string; statementId: string }
   | { kind: "transformationStage"; recipeId: string }
-  | { kind: "source"; statementId: string };
+  | { kind: "source"; statementId: string; documentId?: DocumentId };
 
 export type DslSemanticOccurrence = {
   from: number;
@@ -146,7 +148,8 @@ export const dslSemanticIdentityKey = (identity: DslSemanticIdentity): string =>
   if (identity.kind === "element") return `element:${identity.elementId}`;
   if (identity.kind === "modifier") return `modifier:${identity.statementId}`;
   if (identity.kind === "transformationStage") return `transformationStage:${identity.recipeId}`;
-  if (identity.kind === "source") return `source:${identity.statementId}`;
+  if (identity.kind === "source") return identity.documentId
+    ? encodeIdentityTuple(["source", identity.documentId, identity.statementId]) : `source:${identity.statementId}`;
   return `module:${moduleSemanticTargetKey(identity.target)}`;
 };
 
@@ -233,6 +236,9 @@ const declarationIdentity = (
   compiled: CompiledDslDocument,
   declaration: SourceLexicalDeclaration
 ): DslSemanticIdentity | null => {
+  if (declaration.kind === "sewing") return declaration.statement.enclosing && declaration.statement.kind === "sewing" && declaration.statement.operation === "panel"
+    ? { kind: "module", target: { kind: "moduleSource", statementId: declaration.statementId } }
+    : { kind: "source", statementId: declaration.statementId };
   if (declaration.kind === "carry") return { kind: "typed", bindingId: bindingIdForStableStatementId(declaration.statementId) };
   const elementId = elementIdForStatementIndex(compiled, declaration.statementIndex);
   if (elementId) return { kind: "element", elementId };
@@ -1480,6 +1486,9 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     }
   }
   for (const value of analysis.values) {
+    // Carry phases are expression owners, never declaration names. Their
+    // actual authored operands are visited through sourceCarryCollectionValues.
+    if (value.carrySource) continue;
     const statement = compiled.statements[value.statementIndex];
     if (!statement?.nameSpan) continue;
     const valueIdentity = geometryArrayValueIdentity(compiled, value.statementId);
@@ -2311,6 +2320,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
   }
   for (const value of collectionAnalysis?.values ?? []) {
+    if (value.carrySource) continue;
     if (value.value?.kind === "if" || value.value?.kind === "match" || value.value?.kind === "map") {
       addCollectionControlFlowOccurrences(value.statementIndex, value.value);
     }
@@ -2683,6 +2693,7 @@ const addRootDeclarations = (compiled: CompiledDslDocument, add: AddOccurrence) 
       declaration.kind !== "geometry" &&
       declaration.kind !== "conditionalGroup" &&
       declaration.kind !== "forGroup" &&
+      declaration.kind !== "sewing" &&
       declaration.kind !== "layout" &&
       declaration.kind !== "print" &&
       declaration.kind !== "svg" &&
@@ -3175,6 +3186,8 @@ export const createDslSemanticOccurrenceIndex = (
   addRecordOccurrences(compiled, add);
   addSyntheticRecordFieldOccurrences(compiled, add);
   addRootDeclarations(compiled, add);
+  addSewingOccurrences(compiled, d => declarationIdentity(compiled, d), (index, span, identity, declaration) =>
+    addPhysicalOccurrence(add, compiled, index, span, identity, declaration ? "declaration" : "reference"));
   addGeometrySetOccurrences(compiled, add);
   const capturedMatchUses = new Map<number,Array<{binderId:string;name:string;span:DslSpan}>>();
   addModuleOccurrences(compiled, add,collectMatch,(index,binderId,name,span)=>{
