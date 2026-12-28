@@ -8,7 +8,7 @@ import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ModuleOrigin, MaterializedExecutionStatement } from "./moduleMaterialization";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import type { SourceLexicalNamespaceIndex, SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
-import { createExactAuthoredRuntimeSourceOccurrenceLookup, exactMaterializedExecutionRoster, exactModuleDefinitionRuntimePaths, sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
+import { createExactAuthoredRuntimeSourceOccurrenceLookup, createExactModuleDefinitionRuntimePathsLookup, exactMaterializedExecutionRoster, exactModuleDefinitionRuntimePaths, sourceOwnerByRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import { runtimeChildIds } from "../model/containers";
 import type { ElementId } from "../types/geometry";
 
@@ -145,7 +145,8 @@ const drawableTemplateInventoryFor=(compiled:GeometrySetSelectionDocument)=>{
     [...elements].sort((a,b)=>(owners.get(a.id)?.sourceStatementIndex??Number.MAX_SAFE_INTEGER)-
       (owners.get(b.id)?.sourceStatementIndex??Number.MAX_SAFE_INTEGER)).map(element=>element.id);
   return {owners,bySource,instanceOwnersByPath,executionById,
-    childIds:runtimeChildIds(elements),rank:new Map(ordered.map((id,index)=>[id,index]))};
+    childIds:runtimeChildIds(elements),rank:new Map(ordered.map((id,index)=>[id,index])),
+    descendants:new Map<ElementId,readonly ElementId[]>()};
 };
 type DrawableTemplateInventory=NonNullable<ReturnType<typeof drawableTemplateInventoryFor>>;
 
@@ -183,6 +184,8 @@ const selectDrawableTemplates = <S extends DrawableSourceMember>(
     return statement?.kind==="element"&&isGeometryDeclarationCategory(statement.category);
   };
   const descendantIds=(id:ElementId)=>{
+    const known=inventory.descendants.get(id);
+    if(known)return known;
     const visited=new Set<ElementId>([id]);
     const stack=[id];
     while(stack.length)for(const child of childIds.get(stack.pop()!)??[]){
@@ -190,7 +193,9 @@ const selectDrawableTemplates = <S extends DrawableSourceMember>(
       visited.add(child);stack.push(child);
     }
     visited.delete(id);
-    return [...visited].sort((a,b)=>(rank.get(a)??Number.MAX_SAFE_INTEGER)-(rank.get(b)??Number.MAX_SAFE_INTEGER));
+    const ordered=[...visited].sort((a,b)=>(rank.get(a)??Number.MAX_SAFE_INTEGER)-(rank.get(b)??Number.MAX_SAFE_INTEGER));
+    inventory.descendants.set(id,ordered);
+    return ordered;
   };
   const members:DrawableTemplateMember<S>[]=[];
   const seen=new Set<ElementId>();
@@ -241,15 +246,20 @@ export const selectGeometrySetTemplates=(
 
 const exactSourceDeclaration=(source:SelectionSourceDocument,kind:SourceLexicalDeclaration["kind"],statementId:string,
   statementIndex?:number):SourceLexicalDeclaration|null=>{
-  const rows=source.namespace?.allDeclarations.filter(d=>d.statementId===statementId&&d.kind===kind&&
+  const statement=statementIndex===undefined?undefined:source.statements[statementIndex];
+  const scope=statementIndex===undefined?undefined:source.namespace?.scopeIndex.scopeOfStatement.get(statementIndex);
+  const candidates=scope&&statement?.name
+    ?source.namespace?.declarationsByScopeAndName.get(scope)?.get(statement.name)
+    :source.namespace?.allDeclarations;
+  const rows=candidates?.filter(d=>d.statementId===statementId&&d.kind===kind&&
     (statementIndex===undefined||d.statementIndex===statementIndex))??[];
   if(rows.length!==1)return null;
   const declaration=rows[0]!;
-  const statement=source.statements[declaration.statementIndex];
+  const ownedStatement=source.statements[declaration.statementIndex];
   return source.statementIds?.get(declaration.statementIndex)===declaration.statementId&&
-    statement===declaration.statement&&statement.kind===kind&&statement.name===declaration.name&&
-    declaration.nameSpan&&statement.nameSpan&&declaration.nameSpan.start===statement.nameSpan.start&&
-    declaration.nameSpan.end===statement.nameSpan.end?declaration:null;
+    ownedStatement===declaration.statement&&ownedStatement.kind===kind&&ownedStatement.name===declaration.name&&
+    declaration.nameSpan&&ownedStatement.nameSpan&&declaration.nameSpan.start===ownedStatement.nameSpan.start&&
+    declaration.nameSpan.end===ownedStatement.nameSpan.end?declaration:null;
 };
 
 const namespaceMembershipSourcePlan=(source:SelectionSourceDocument,declaration:SourceLexicalDeclaration)=>{
@@ -304,7 +314,8 @@ export type ContainerTemplateMembershipSelection =
 type ContainingInvocation={instancePath:readonly string[];frameOwnerTemplateId?:ElementId};
 const containingInvocationsForDeclaration=(
   compiled:GeometrySetSelectionDocument,source:SelectionSourceDocument,
-  declaration:SourceLexicalDeclaration,inventory:DrawableTemplateInventory
+  declaration:SourceLexicalDeclaration,inventory:DrawableTemplateInventory,
+  definitionPaths?:ReturnType<typeof createExactModuleDefinitionRuntimePathsLookup>
 ):readonly ContainingInvocation[]|null=>{
   const namespace=source.namespace;
   if(!namespace)return null;
@@ -332,7 +343,8 @@ const containingInvocationsForDeclaration=(
   const runtime=compiled.moduleRuntimeContext;
   if(runtime){
     if(!definition.identity||definition.identity.documentId!==source.documentId||!compiled.statementMap)return null;
-    const paths=exactModuleDefinitionRuntimePaths({...compiled,statementMap:compiled.statementMap},definition.identity);
+    const paths=definitionPaths?definitionPaths(definition.identity):
+      exactModuleDefinitionRuntimePaths({...compiled,statementMap:compiled.statementMap},definition.identity);
     if(!paths)return null;
     for(const path of paths)if(!append(path.runtime))return null;
   }else{
@@ -397,18 +409,19 @@ const exactMembershipOwnerFor=(compiled:GeometrySetSelectionDocument,inventory:D
 /** Prove a container's authored declaration, then obtain exact ordered
  * membership for each containing materialization context. No runtime Group is
  * created. Saved-source contexts use the existing qualified graph census. */
-export const selectContainerDeclarationTemplates=(
-  compiled:GeometrySetSelectionDocument,target:ContainerMembershipDeclaration
-):ContainerTemplateMembershipSelection=>{
+export const createContainerDeclarationTemplatesLookup=(compiled:GeometrySetSelectionDocument)=>{
+  const inventory=drawableTemplateInventoryFor(compiled);
+  const exactOwner=inventory&&exactMembershipOwnerFor(compiled,inventory);
+  const definitionPaths=compiled.moduleRuntimeContext&&compiled.statementMap
+    ?createExactModuleDefinitionRuntimePathsLookup({...compiled,statementMap:compiled.statementMap}):undefined;
+  return (target:ContainerMembershipDeclaration):ContainerTemplateMembershipSelection=>{
   const source=selectionSourceDocumentFor(compiled,target.documentId);
   if("status" in source)return source;
   const declaration=exactSourceDeclaration(source,target.kind,target.statementId,target.statementIndex);
   if(!declaration||!source.namespace||!source.statementIds)return{status:"invalid",reason:"unavailable"};
-  const inventory=drawableTemplateInventoryFor(compiled);
   if(!inventory)return{status:"invalid",reason:"unavailable"};
-  const exactOwner=exactMembershipOwnerFor(compiled,inventory);
   if(!exactOwner)return{status:"invalid",reason:"missingTemplate"};
-  const invocations=containingInvocationsForDeclaration(compiled,source,declaration,inventory);
+  const invocations=containingInvocationsForDeclaration(compiled,source,declaration,inventory,definitionPaths);
   if(!invocations)return{status:"invalid",reason:"wrongContext"};
   let members:readonly DrawableSourceMember[];
   switch(target.kind){
@@ -448,7 +461,12 @@ export const selectContainerDeclarationTemplates=(
     contexts.push({...invocation,frameOwnerTemplateId,selection});
   }
   return {status:"ready",declaration:{...target,documentId:source.documentId},contexts};
+  };
 };
+
+export const selectContainerDeclarationTemplates=(
+  compiled:GeometrySetSelectionDocument,target:ContainerMembershipDeclaration
+):ContainerTemplateMembershipSelection=>createContainerDeclarationTemplatesLookup(compiled)(target);
 
 /** A narrow view of the evaluator's exact occurrence rows, not a new model.
  * Consumers supply their current evaluation, and keep fresh/stale guards. */

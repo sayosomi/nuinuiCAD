@@ -3548,18 +3548,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
         if (sourceTarget.target.kind === "container-declaration") {
           const target = sourceTarget.target;
+          const runtime = multiDocumentRuntimePresentationRef.current;
           const carriesGeometryProof = !!(message.calculationOnlyReveal || message.generatedOccurrenceReveal ||
             message.generatedOccurrenceUnavailable || (!graphBackedRequest && message.generatedOccurrenceLocalQuery));
           const selection = carriesGeometryProof ? null : graphBackedRequest
-            ? runtimeProjection === undefined && target.documentId === currentHostSource?.source.hostDocumentUri
-              ? decodeContainerReveal(target, message.containerProjection) : null
+            ? runtimeProjection === undefined && target.documentId === currentHostSource?.source.hostDocumentUri && runtime
+              ? decodeContainerReveal(target, message.containerProjection, runtime) : null
             : current ? selectContainerDeclarationTemplates(current.compiled, containerMembershipDeclarationFor(target)) : null;
           if (!selection) {
             api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
               status: "failed", reason: "source-mismatch" });
             return;
           }
-          const runtime = multiDocumentRuntimePresentationRef.current;
           const revision = runtime?.graphRevision ?? (graphBackedProjectedRequest
             ? currentHostSource!.state.compiledDocumentRevision : current!.state.compiledDocumentRevision);
           if (!evaluationStateIsCurrentFor(evaluationStateRef.current, revision)) {
