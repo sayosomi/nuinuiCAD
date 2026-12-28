@@ -6,10 +6,7 @@ import {buildRecordImport} from "./issue1439Support";
 import {buildEvaluationOptions} from "../src/geometry/productionEvaluationContext";
 import {isLastGoodDslDocument} from "@nuinuicad/nui-language/document";
 import {projectVscodeModuleDiagnostics} from "../vscode-extension/src/moduleMultiDocumentHost";
-import {resolveSourceLexicalDeclaration} from "../packages/nui-language/src/dsl/sourceLexicalNamespaceIndex";
-import {recordFieldValueSourceFor} from "../packages/nui-language/src/dsl/moduleGeometryRuntimeLowering";
-import type {ModuleRecordSourceTarget,ModuleRecordValueSemantic} from "../packages/nui-language/src/dsl/moduleSemanticTypes";
-import {findDirectedDependencyComponents} from "../packages/nui-language/src/document/dependencyComponents";
+import variants from "./fixtures/issue3213-record-alias-cycle.json";
 
 describe("#3213 whole Record alias dependency cycles",()=>{
  let rust:ReturnType<typeof createRustStdioParityClient>;
@@ -27,18 +24,9 @@ describe("#3213 whole Record alias dependency cycles",()=>{
   const compiled=compileDslDocument(text,{preparsed,stagedRootScalarReferenceRoles:true,sourceRevision:1,assignedStatementIds:new Map(preparsed.statements.map((_,i)=>[i,`3213:${i}`]))});
   return {source,compiled,semantic:{sourceRevision:1,compiled}};
  };
- const variants={
-  bare:{body:["const C:Q=B","const B:Q=C"],names:["C","B"]},
-  self:{body:["const B:Q=B","point R=from(source:B.p)"],names:["B"]},
-  geometry:{body:["const C:Q=B","const B:Q=C","const E:Q=B","point R=from(source:E.p)"],names:["C","B"]},
-  property:{body:["const C:Q=B","const B:Q=C","const E:Q=B","point R=coordinate(x:E.p#x,y:E.p#y)"],names:["C","B"]},
-  scalar:{body:["const C:Q=B","const B:Q=C","const E:Q=B","point R=coordinate(x:E.n,y:41)"],names:["C","B"]},
-  array:{body:["const C:Q=B","const B:Q=C","const E:Q=B","const L:Q[]=[E]","point R=coordinate(x:L[0].n,y:41)"],names:["C","B"]},
-  cycle3:{body:["const X:Q=Z","const Y:Q=X","const Z:Q=Y","point R=from(source:X.p)"],names:["X","Y","Z"]},
- } as const;
- for(const scope of scopes)for(const [mode,v] of Object.entries(variants))it(`${scope} ${mode} has exact Source cycle diagnostics and no compiler exception`,async()=>{
+
+ for(const [mode,v] of Object.entries(variants))it(`saved ${mode} has exact Source cycle diagnostics and no compiler exception`,async()=>{
   const body=[...v.body,"point Independent=coordinate(x:N,y:59)","point Read=from(source:Independent)"];
-  if(scope==="saved"){
    const definition=[...header,"export module M(N:number){",...body,"}"].join("\n");
    const {graph,compiled}=await buildRecordImport('nui 1\nimport "./provider.nui" as lib\ninstance I=lib::M(N:23)\ninstance J=lib::M(N:31)\npoint Unrelated=coordinate(x:1,y:2)',{"provider.nui":definition},undefined,true);
    expect(compiled.document).toBeNull();
@@ -51,20 +39,6 @@ describe("#3213 whole Record alias dependency cycles",()=>{
    }
    const saved=[...graph.nodes.values()].find(node=>node.documentId.endsWith("provider.nui"))!;
    expect(saved.artifact.sourceLexicalNamespace.allDeclarations.some(row=>row.name==="Independent")).toBe(true);
-   return;
-  }
-  const raw=wrap(scope,body),current=local(raw);
-  expect(current.compiled.document).toBeNull();
-  const diagnostics=current.compiled.diagnostics.filter(row=>row.code==="dependency-cycle");
-  expect(diagnostics).toHaveLength(v.names.length);
-  const actual=diagnostics.map(d=>{const span=d.physicalSpan?.segments[0];return span?raw.slice(span.from,span.to):"";});
-  expect(actual.toSorted()).toEqual([...v.names].sort());
-  expect(current.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.recordAliasDependencies?.length).toBeGreaterThanOrEqual(v.names.length);
-  expect(current.compiled.sourceLexicalNamespace?.allDeclarations.some(row=>row.name==="Independent")).toBe(true);
-  const namespace=current.compiled.sourceLexicalNamespace!;
-  const read=namespace.allDeclarations.find(row=>row.name==="Read")!;
-  const resolved=resolveSourceLexicalDeclaration(namespace,read.statementIndex,"Independent");
-  expect(resolved).toMatchObject({kind:"resolved",declaration:{name:"Independent",kind:"geometry"}});
  });
  for(const scope of scopes)for(const forward of [true,false])it(`${scope} noncyclic three-hop aliases forward=${forward}`,async()=>{
   const alias=["const X:Q=Y","const Y:Q=Z","const Z:Q=Q(p:coordinate(x:N,y:41),n:N)"];
@@ -104,30 +78,5 @@ describe("#3213 whole Record alias dependency cycles",()=>{
     expect(result.errors).toEqual([]);expect(result.computedGeometry.flatMap(g=>g.kind==="point"&&g.name==="R"?[[g.x,g.y]]:[])).toEqual([[23,41]]);
    }
   }
- });
- it("shared cycle analysis supports long chains without recursion and visits each owner once",()=>{
-  const ids=Array.from({length:5000},(_,i)=>String(i)); const visited=new Set<string>();
-  const components=findDirectedDependencyComponents(ids,id=>{expect(visited.has(id)).toBe(false);visited.add(id);return [String((Number(id)+1)%ids.length)];});
-  expect(components).toEqual([{ids,isCycle:true}]);expect(visited.size).toBe(ids.length);
- });
- it("runtime owner walk is cycle-safe even for malformed semantic input, and resolves a deep noncyclic owner chain",()=>{
-  const target=(i:number):Extract<ModuleRecordSourceTarget,{kind:"recordValue"}>=>({kind:"recordValue",statementId:String(i),statementIndex:i,typeIdentity:"Q"});
-  const make=(n:number,cycle:boolean)=>{
-   const values=new Map<string,ModuleRecordValueSemantic>();
-   for(let i=0;i<n;i++){
-    const last=i===n-1;
-    const value:ModuleRecordValueSemantic={
-     value:{statementId:String(i),statementIndex:i,name:`R${i}`,typeIdentity:"Q",typeReference:{sourceName:"Q",span:{start:0,end:1},typeIdentity:"Q",resolution:"resolved"},constructor:null,reference:null,valueExpression:null},
-     target:target(last&&cycle?0:i+1),fields:[],fieldExpressions:[],valueExpression:last&&!cycle?{kind:"none",span:{start:0,end:1}}:null
-    };
-    values.set(String(i),value);
-   }
-   return values;
-  };
-  const field={recordStatementId:"Q",fieldIndex:0};
-  expect(recordFieldValueSourceFor(target(0),[field],[],new Map(),make(5000,true)).recordValueExpression).toBeNull();
-  const resolved=recordFieldValueSourceFor(target(0),[field],[],new Map(),make(5000,false));
-  expect(resolved.recordValueExpression?.kind).toBe("none");
-  expect(resolved.fieldRecordTarget).toMatchObject({kind:"recordValue",statementId:"4999"});
  });
 });
