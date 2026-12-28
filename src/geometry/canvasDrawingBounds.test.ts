@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/geometry";
 import {
   canvasDrawablePresentationElementIds,
+  canvasDrawingBoundsForVisibleIds,
   canvasElementDrawingBounds,
   canvasPresentationEligibleElementIds,
   currentCanvasFitDrawingBounds,
@@ -56,6 +57,23 @@ const textGeometry = ({
 });
 
 describe("visibleCanvasDrawingBounds", () => {
+  it("fits only a caller-proved selected subset and returns no bounds when none can be drawn", () => {
+    const point = (id: string, x: number, y: number): ComputedGeometry => ({
+      kind: "point", elementId: id, name: id, x, y
+    });
+    const evaluation = evaluationFor([
+      point("generated-left", 10, 5), point("generated-right", 70, 30),
+      point("other-visible", -1000, 1000), point("hidden-member", 5000, -5000)
+    ], ["generated-left", "generated-right", "other-visible"]);
+    const boundsFor = (ids: string[]) => canvasDrawingBoundsForVisibleIds({
+      evaluation, visibleIds: new Set(ids), elementById: new Map()
+    });
+    expect(boundsFor(["generated-left", "generated-right", "retired-member"]))
+      .toEqual({minX: 10, minY: 5, maxX: 70, maxY: 30});
+    expect(boundsFor(["generated-right"])).toEqual({minX: 70, minY: 30, maxX: 70, maxY: 30});
+    expect(boundsFor(["retired-member"])).toBeNull();
+    expect(boundsFor([])).toBeNull();
+  });
   it("reuses the exact curve extent path for one visible target", () => {
     const curve: ComputedGeometry = {
       kind: "bezierCurve",
