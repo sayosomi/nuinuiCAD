@@ -8,6 +8,7 @@ export const revealCopyAuthoredRoleClasses = {
   builtinArgumentLabel: ["scalar.call.named-label", "namedArgField.name"],
   moduleArgumentLabel: ["statement.moduleInstance.argument-label", "moduleArgumentField.label"],
   typedCarrier: [
+    "statement.sewing.sewing-argument",
     "argument.point.coordinate.x", "argument.point.coordinate.y", "argument.point.offset.dx",
     "argument.point.offset.dy", "argument.point.polar.angle", "argument.point.polar.distance",
     "argument.point.between.distance", "argument.point.between.ratio", "argument.point.onLine.distance",
@@ -117,6 +118,10 @@ export const revealCopyAuthoredRoleClasses = {
     "instanceOptionField.rawValueSpan", "instanceOptionField.namePhysicalSpan", "instanceOptionField.valuePhysicalSpan",
   ],
   syntaxOnly: [
+    "keyword.panel", "keyword.fabric", "keyword.assembly", "keyword.bothSides",
+    "keyword.piece", "keyword.sew", "keyword.dart", "keyword.insert", "keyword.free",
+    "keyword.chamber", "keyword.attach", "keyword.color", "keyword.texture",
+    "statement.sewing.name", "statement.sewing.panel-member", "lexical.sewing",
     "common.id", "keyword.nui", "keyword.for",
     "keyword.place", "keyword.layer", "keyword.extract",
     "keyword.transformCopy", "keyword.layout", "keyword.print",

@@ -24,6 +24,7 @@ const statementPositions = {
   geometrySet: ["name", "member-reference", "namespace-wildcard"],
   geometrySetApply: ["target", "layer-reference", "style-reference"],
   layerDeclaration: ["name", "configured-layer", "public-layer", "visibility"],
+  sewing: ["name", "panel-member", "sewing-argument"],
   layout: ["name", "placement"],
   print: ["name", "layout", "layers", "style-profile", "scale"],
   svg: ["name", "layout", "layers", "style-profile", "scale"],
@@ -69,7 +70,7 @@ const typedPositions = {
 const lexicalKinds = {
   import: true, layer: true, style: true, moduleDefinition: true, moduleInstance: true,
   recordDefinition: true, recordValue: true, extract: true, group: true, namespace: true, geometrySet: true, geometry: true,
-  conditionalGroup: true, forGroup: true, carry: true, typedDeclaration: true, layout: true, print: true, svg: true
+  conditionalGroup: true, forGroup: true, carry: true, typedDeclaration: true, sewing: true, layout: true, print: true, svg: true
 } satisfies Record<SourceLexicalDeclarationKind, true>;
 const semanticKinds = {
   typed: true, recordType: true, recordValue: true, recordField: true, module: true,

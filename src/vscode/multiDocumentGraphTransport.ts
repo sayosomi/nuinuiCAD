@@ -1,5 +1,5 @@
 import type { CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
-import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
+import type { FileExportableDeclarationFamily, MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot, type DslDiagnosticPresentation } from "@nuinuicad/nui-language";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import {
@@ -50,7 +50,7 @@ export type VscodeMultiDocumentGraphSnapshot = {
     valid: boolean;
     publicEntries: readonly {
       name: string;
-      family: "record" | "module" | "modifier" | "profile" | "layout" | "layoutTemplate";
+      family: FileExportableDeclarationFamily;
       identity: VscodeMultiDocumentSemanticIdentity;
       declaration: VscodeMultiDocumentSourceLocation;
       reExportPath: readonly VscodeMultiDocumentSourceLocation[];

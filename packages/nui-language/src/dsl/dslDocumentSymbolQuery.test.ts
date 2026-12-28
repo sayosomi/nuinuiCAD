@@ -209,7 +209,7 @@ it("#2990 parsed statement-kind census and every displayed detail cover modern a
   const current=[
     "nui 1",'import "./lib.nui" as lib',"export lib::Pocket","record R(x:number) {","const C:number=x+1","}",
     "style Ink {","width:2px,","}","layer Draft","namespace N {","point A=coordinate(x:0,y:0)","}",
-    "group Set=[N::A]","apply Set(style:Ink)","layout Paper {","place Set(at:(0,0))","}",
+    "group Set=[N::A]","apply Set(style:Ink)","panel Cut(outline:[A: Rail])","layout Paper {","place Set(at:(0,0))","}",
     "svg S(layout:Paper,layers:[Draft])","print P(layout:Paper,layers:[Draft],paper:a4,overlap:0)",
     "module M() {","const N:number=2","point A=coordinate(x:0,y:0)","export { A }","}",
     "instance I=M()","const instance J=M()","example {","point P=coordinate(x:0,y:0)","}",
@@ -228,7 +228,7 @@ it("#2990 parsed statement-kind census and every displayed detail cover modern a
     version:"hidden",import:"hidden",fileReExport:"hidden",recordDefinition:"hidden",recordComputedField:"hidden",
     modifierDefinition:"style",modifierProperty:"hidden",modifierProfileBlock:"hidden",layerDeclaration:"hidden",
     namespace:"namespace",element:"dynamic",geometrySet:"group (geometry set)",geometrySetApply:"hidden",
-    layout:"hidden",place:"hidden",svg:"hidden",print:"hidden",moduleDefinition:"module",typedDeclaration:"const",
+    sewing:"hidden",layout:"hidden",place:"hidden",svg:"hidden",print:"hidden",moduleDefinition:"module",typedDeclaration:"const",
     moduleExportBlock:"hidden",moduleInstance:"instance / const instance",example:"example",next:"hidden",
     extract:"extract / transformCopy",transformation:"hidden",blockEnd:"hidden",blockElse:"hidden",group:"group"
   } as const satisfies Record<import("./dslTypes").DslStatement["kind"],string>;

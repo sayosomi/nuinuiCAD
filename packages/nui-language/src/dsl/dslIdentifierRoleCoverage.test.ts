@@ -156,6 +156,21 @@ const proofCases: readonly Proof[] = [
     expect(queryDslReferences({source,semantic,position})).toBeNull();
     expect(planDslRenameEditsResult({source,semantic},position,"Renamed")).toMatchObject({status:"rejected"});
   } },
+  { id: "sewing-identifier-gap", run: () => {
+    for (const name of ["Segment", "1本目"]) {
+      const text = "nui 1\nline Segment = segment(start:(0,0), end:(3,0))\nline Derived=from(source:Segment)\npanel Cut(outline:[base:Segment])".replaceAll("Segment", name);
+      const source = { normalizedSource: text, sourceRevision: 7 };
+      const compiled = compileDslDocument(text, { sourceRevision: 7 });
+      expect(compiled.diagnostics).toEqual([]);
+      const semantic = { sourceRevision: 7, compiled, sourceText: text };
+      expect(planDslRenameEditsResult({ source, semantic }, text.indexOf(name), "Renamed")).toMatchObject({status:"rejected"});
+      for (const position of [text.indexOf("Cut"), text.indexOf("base"), text.lastIndexOf(name)]) {
+        expect(queryDslDefinition({ source, semantic, position })).toBeNull();
+        expect(queryDslReferences({ source, semantic, position })).toBeNull();
+        expect(planDslRenameEditsResult({ source, semantic }, position, "Changed")).toMatchObject({ status: "rejected" });
+      }
+    }
+  } },
   { id: "move-reflection-owner-gap", run: () => {
     const text=identifierConstructionBase+"\nmove Edge(from:P,to:Q,mirrorX:Flag)";
     const source={normalizedSource:text,sourceRevision:7},parsed=parseDslSnapshot(source,true);

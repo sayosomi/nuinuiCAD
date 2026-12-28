@@ -66,6 +66,13 @@ step metadata use VS Code’s standard in-place increment or decrement. A value
 at its custom bound does not fall back to the standard command. The commands
 resolve the selected value only when invoked.
 
+## Sewing declarations
+
+Use [sewing declarations](dsl/en/output.md#sewing-declarations) to name
+finished outlines and marks, refer to shared fabrics, and describe the
+pieces, seams and chambers of an assembly. The current compiler checks
+source relationships. Sewing JSON export is still in development.
+
 ## Print Layout
 
 `place.mirror` accepts bare `false` (the default, ordinary side only), `true`
