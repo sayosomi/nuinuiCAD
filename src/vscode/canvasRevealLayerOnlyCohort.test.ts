@@ -208,10 +208,9 @@ it("includes only the exact hidden descendant of a mixed structural Group",()=>{
     "line Decoy in Guide=segment(start:(5,30),end:(15,30))",
     "group PieceSet=Piece::*"
   ].join("\n");
-  const {input,exact,byName}=fixture(source,["Guide"]);
-  // Current logical Group declaration is not a normal Source Reveal target.
-  // Do not open a new Source command route in this issue.
-  expect(()=>exact(source.indexOf("PieceSet"))).toThrow("Missing authored Reveal target");
+  const {input,byName}=fixture(source,["Guide"]);
+  // #3302 admits Source's logical Group separately; this structural path
+  // continues to accept only exact real runtime candidates, never a logical ID.
   // Existing internal group-like container presentation still uses exact
   // structural membership (shared by navigation and ordinary selection).
   const id="group-fixture";

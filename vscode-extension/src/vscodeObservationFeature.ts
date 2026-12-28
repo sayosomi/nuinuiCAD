@@ -75,6 +75,7 @@ export const registerVscodeObservationFeature = (
     const hasSelection = activeCanvas && (activeDocument?.canvas?.selectedElementIds.length ?? 0) > 0 &&
       activeDocument?.canvas?.nativeSelection?.containsGenerated !== true;
     const readOnly = activeCanvas && activeDocument?.canvas?.nativeSelection?.containsReadOnlyOrdinary === true;
+    const publicSnapshotReady=readOnly&&activeDocument?.canvas?.nativeSelection?.readOnlyPublicSnapshot===true;
     const hasMultipleSelection = activeCanvas && (activeDocument?.canvas?.nativeSelection?.count ?? 0) > 1;
     const canSelectInstance = activeCanvas &&
       activeDocument?.canvas?.canvasCanSelectInstance === true;
@@ -109,6 +110,7 @@ export const registerVscodeObservationFeature = (
           VSCODE_CANVAS_HAS_COORDINATE_POINT_CONVERSION_TARGET_CONTEXT_KEY,
           hasCoordinatePointConversionTarget
         ),
+        vscode.commands.executeCommand("setContext","nuinuiCAD.canvasPublicSnapshotReady",publicSnapshotReady),
         vscode.commands.executeCommand("setContext",VSCODE_CANVAS_HAS_GEOMETRY_CONST_CONVERSION_TARGET_CONTEXT_KEY,hasGeometryConstTarget)
       ]))
       .then(() => undefined);

@@ -123,6 +123,7 @@ export const canvasObservationSnapshot = (input: {
   selectionSubject: CadSelectionSubject;
   selectionGeneration?: number;
   canvasReadOnlyElementIds?: ReadonlySet<ElementId> | null;
+  nestedPublicSnapshotIds?: ReadonlySet<ElementId>;
   compiledDocumentRevision: number;
   previewActive: boolean;
   evaluationState: EvaluationEngineState;
@@ -164,7 +165,10 @@ export const canvasObservationSnapshot = (input: {
         generation: input.selectionGeneration,
         count: canvasSelectionMemberCount(input.selectionSubject, selection.selectedElementIds.length),
         containsGenerated: canvasSelectionContainsGenerated(input.selectionSubject),
-        ...(containsReadOnlyOrdinary ? { containsReadOnlyOrdinary: true as const } : {})
+        ...(containsReadOnlyOrdinary ? { containsReadOnlyOrdinary: true as const } : {}),
+        ...(containsReadOnlyOrdinary && input.selectionSubject.kind==="elements" && selection.selectedElementIds.length===1 &&
+          input.nestedPublicSnapshotIds?.has(selection.selectedElementIds[0]!) && !input.previewActive &&
+          evaluationStateIsCurrentFor(input.evaluationState,input.compiledDocumentRevision) ? {readOnlyPublicSnapshot:true as const} : {})
       }
     } : {}),
     coordinatePointConversionTargetIds,

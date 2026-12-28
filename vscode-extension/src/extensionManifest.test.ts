@@ -228,7 +228,7 @@ const sourceOrCanvasPaletteWhen = "(editorLangId == nui && resourceScheme == fil
 const sourceOrOutputPreviewPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasPaletteWhen = "activeCustomEditorId == 'nuinuiCAD.canvas'";
 const activeCanvasTabPaletteWhen = "nuinuiCAD.activeCanvasTab";
-const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly";
+const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
 const sourceKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen}`;
 const canvasKeybindingWhen = `${canvasPaletteWhen}`;
@@ -251,7 +251,7 @@ const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'b
 const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
 const coordinatePointCreationKeybindingWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive && !inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasElementWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection";
-const duplicateSnapshotCanvasContextWhen = `${canvasElementWhen} && !nuinuiCAD.canvasSelectionReadOnly`;
+const duplicateSnapshotCanvasContextWhen = `${canvasElementWhen} && (!nuinuiCAD.canvasSelectionReadOnly || nuinuiCAD.canvasPublicSnapshotReady)`;
 
 async function readManifest(): Promise<ExtensionManifest> {
   return JSON.parse(await readFile(manifestPath, "utf8")) as ExtensionManifest;
@@ -396,7 +396,7 @@ describe("VS Code extension manifest command contributions", () => {
     expect(commands.find(({ command }) => command === snapshotMenuId)).toEqual({
       ...snapshot,
       command: snapshotMenuId,
-      enablement: "nuinuiCAD.canvasSnapshotReady"
+      enablement: "nuinuiCAD.canvasSnapshotReady || nuinuiCAD.canvasPublicSnapshotReady"
     });
     expect((menus?.commandPalette ?? []).filter(({ command }) => command === snapshotMenuId)).toEqual([
       { command: snapshotMenuId, when: "false" }

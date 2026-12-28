@@ -1,3 +1,4 @@
+import { CanvasContainerFrame } from "./CanvasContainerFrame";
 import { canvasIdentityLabelPosition } from "./DrawingCanvasHitTest";
 import type { DrawingModifierStroke, ElementId } from "../types/geometry";
 import { pickRefForOption, pickRefKey } from "../model/pickReferences";
@@ -344,33 +345,7 @@ export const CanvasOverlay = ({
       ) : null
     ))}
     {moduleInstanceSelectionFrames.map((frame) => (
-      <g
-        key={`module-instance-frame-${frame.instanceId}`}
-        data-module-instance-selection-frame={frame.instanceId}
-        style={{ pointerEvents: "none" }}
-      >
-        <rect
-          x={frame.left}
-          y={frame.top}
-          width={frame.width}
-          height={frame.height}
-          fill="none"
-          stroke="var(--canvas-selection-outline)"
-          strokeWidth={1.5}
-          strokeDasharray="6 4"
-          vectorEffect="non-scaling-stroke"
-          style={{ pointerEvents: "none" }}
-        />
-        <text
-          x={frame.left + 2}
-          y={Math.max(12, frame.top - 4)}
-          data-module-instance-selection-label={frame.instanceId}
-          fill="var(--canvas-selection)"
-          style={{ fontSize: 12, fontWeight: 700, pointerEvents: "none" }}
-        >
-          {frame.name}
-        </text>
-      </g>
+      <CanvasContainerFrame key={frame.instanceId} frame={frame} identity={{kind:"selection",instanceId:frame.instanceId}} />
     ))}
     {selectedBezierEditingHelper ? (
       <polyline
