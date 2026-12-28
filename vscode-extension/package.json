@@ -144,13 +144,13 @@
         "command": "nuinuiCAD.selectParentGroup",
         "key": "ctrl+shift+alt+u",
         "mac": "ctrl+shift+u",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasSelection && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.clearCanvasSelection",
         "key": "ctrl+shift+alt+d",
         "mac": "ctrl+shift+d",
-        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.clearOutputPreviewFocus",
@@ -549,7 +549,7 @@
         },
         {
           "command": "nuinuiCAD.clearCanvasSelection",
-          "when": "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && (nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)))",
+          "when": "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && (nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)))",
           "group": "4_selection@1"
         },
         {
@@ -564,7 +564,7 @@
         },
         {
           "command": "nuinuiCAD.selectParentGroup",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection",
+          "when": "webviewId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange",
           "group": "1_modification@2"
         },
         {
@@ -963,14 +963,14 @@
         "title": "%command.clearCanvasSelection.title%",
         "shortTitle": "%command.clearCanvasSelection.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)"
+        "enablement": "activeCustomEditorId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection || nuinuiCAD.canvasHasRangeSelection)"
       },
       {
         "command": "nuinuiCAD.selectParentGroup",
         "title": "%command.selectParentGroup.title%",
         "shortTitle": "%command.selectParentGroup.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasHasSelection"
+        "enablement": "activeCustomEditorId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanSelectBelongingRange"
       },
       {
         "command": "nuinuiCAD.selectInstance",

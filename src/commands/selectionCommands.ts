@@ -837,9 +837,3 @@ export const outdentSelectedElements = () => {
   });
   useCadUiStore.getState().setGroupFold(firstParent.id, { expanded: true });
 };
-
-export const selectParentGroup = () => {
-  const selected = getSelectedElement();
-  if (!selected?.parentGroupId) return;
-  selectElement(selected.parentGroupId);
-};
