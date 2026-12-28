@@ -314,7 +314,9 @@ fn resolve_geometry_collection_endpoint_node_member(
                     point_key,
                     stage_path,
                 } => Ok(GeometryInputTarget::Drawable {
-                    element_id: element_id.clone(),
+                    element_id: resolver
+                        .capture_drawable_element_id(element_id)
+                        .into_owned(),
                     geometry_type: geometry_type.clone(),
                     point_key: point_key.clone(),
                     stage_path: stage_path.clone(),
@@ -628,7 +630,9 @@ fn resolve_geometry_collection_node_member(
                     point_key,
                     stage_path,
                 } => Ok(GeometryInputTarget::Drawable {
-                    element_id: element_id.clone(),
+                    element_id: resolver
+                        .capture_drawable_element_id(element_id)
+                        .into_owned(),
                     geometry_type: geometry_type.clone(),
                     point_key: point_key.clone(),
                     stage_path: stage_path.clone(),
