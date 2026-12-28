@@ -91,7 +91,7 @@ export const isUnsafeDslContinuationFragment = (
   // The new statement words were already legal scalar and argument names.
   // A bare operand, property or indexed read must still continue the RHS.
   if (leadingKeyword && Object.hasOwn(sewingKeywords, leadingKeyword)) {
-    return trimmed === leadingKeyword || independentTemplateRecoveryHeader(trimmed, () => false);
+    return independentTemplateRecoveryHeader(trimmed, () => false);
   }
   return !moduleParameterFragment &&
     leadingKeyword !== undefined &&

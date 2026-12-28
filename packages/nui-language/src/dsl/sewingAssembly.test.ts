@@ -98,6 +98,11 @@ describe("#3325 sewing source", () => {
     expect(compileFreshCanonicalText(source).status).toBe("valid");
   });
 
+  it.each(["if (true) {\n  color\n} else {\n  2\n}", "(\n\n  color\n)"])("retains a lone scalar in %s", expression => {
+    const text = "nui 1\nconst color:number=1\nconst Answer:number=" + expression;
+    expect(compileFreshCanonicalText(text).status).toBe("valid");
+  });
+
   it.each(["color + (2)", "color * (2)", "color +abs(2)"])("keeps an operator before parentheses in %s", expression => {
     const source = `nui 1\nconst color:number=1\nconst Answer:number=\n  ${expression}`;
     expect(compileFreshCanonicalText(source).status).toBe("valid");

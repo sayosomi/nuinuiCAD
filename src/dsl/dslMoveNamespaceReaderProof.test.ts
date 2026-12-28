@@ -180,7 +180,7 @@ it.each(allIncoming)("#2946 Module single inbound reader $proof.id / $name",asyn
 });
 
 it.each(["single","namespace"])("#3325 refuses moves affecting sewing geometry and allows unrelated moves (%s)", async kind => {
-  for (const linked of [true,false]) {
+  for (const name of ["Rail", "1本目"]) for (const linked of [true,false]) {
     const namespace = kind === "namespace";
     const raw = ["nui 1", "module Pattern(X:number) {", "  line Fixed=segment(start:(0,0),end:(10,0))",
       "  namespace Dest {", "    point Marker=coordinate(x:100,y:100)", "  }",
@@ -188,9 +188,9 @@ it.each(["single","namespace"])("#3325 refuses moves affecting sewing geometry a
       (namespace ? "    " : "  ")+"line Rail=segment(start:(0,0),end:(8,0))",
       ...(namespace ? ["  }"] : []),
       "  panel Cut(outline:[side: "+(linked ? (namespace ? "Moved::Rail" : "Rail") : "Fixed")+"])",
-      "}", "instance One=Pattern(X:10)", ""].join("\n");
+      "}", "instance One=Pattern(X:10)", ""].join("\n").replaceAll("Rail",name);
     const {source,compiled}=await compileModule(raw);
-    const target=queryMoveElementSource(source,compiled,raw.indexOf(namespace ? "Moved" : "Rail"));
+    const target=queryMoveElementSource(source,compiled,raw.indexOf(namespace ? "Moved" : name));
     expect(target).not.toBeNull();
     const refusal:string[]=[];
     const dest=queryMoveElementDestinations(compiled,target!, (d,reason) => {
