@@ -1260,6 +1260,25 @@ export const evaluateElements = (
     carryValues: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult> = geometryCarryValues,
     mode:Parameters<typeof resolveDocumentGeometryTarget>[4]="ordered-read"
   ): ReturnType<typeof resolveDocumentGeometryTarget> => {
+    if (target.kind === "geometryCollectionIndex" && mode === "immutable-carry-snapshot") {
+      // Match the drawing/immutable geometry input lane: only the selected
+      // member is materialized in the current carry frame. The collection
+      // selector is point-valued; its producer stage belongs to the member.
+      if (!target.index || (target.pointKey !== undefined &&
+          (target.pointKey !== "start" && target.pointKey !== "end" || target.geometryType === "point")) ||
+          (target.pointKey === undefined && target.geometryType !== "point") || target.stagePath !== undefined ||
+          target.statementId !== target.collectionValueId || target.statementIndex !== target.targetSourceOrder ||
+          target.targetSourceOrder > sourceOrder) return undefined;
+      const selected = geometryInputMaterializer(null, sourceOrder, lookupBinding, carryValues).materialize({
+        kind: "collectionIndex", collectionValueId: target.collectionValueId,
+        collectionLength: target.collectionLength, targetSourceOrder: target.targetSourceOrder,
+        index: target.index, members: [],
+        ...(target.pointKey ? { pointKey: target.pointKey } : {})
+      });
+      if (!selected) return undefined;
+      const result = resolveSelectedGeometryValueInput(selected, sourceOrder, lookupBinding, carryValues, mode);
+      return result?.kind === "point" ? result : undefined;
+    }
     if (target.kind === "geometryCarry") {
       actualReads?.read(`binding:${target.bindingId}`);
       const carried = carryValues.get(target.bindingId);
@@ -1503,7 +1522,8 @@ export const evaluateElements = (
   const geometryInputMaterializer = (
     element: CadElement | null,
     sourceOrder: number,
-    lookupBinding: (bindingId: BindingId) => ScalarEvaluation
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation,
+    carryValues: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult> = geometryCarryValues
   ) => {
     const invalid = (_target: GeometryInputTarget, issueCode: string) => {
       if (element) errors.push(geometryError(
@@ -1602,7 +1622,7 @@ export const evaluateElements = (
       }
       if (target.kind === "geometryCarry") {
         actualReads?.read(`binding:${target.bindingId}`);
-        const resolved = geometryCarryValues.get(target.bindingId);
+        const resolved = carryValues.get(target.bindingId);
         if (!resolved || resolved.kind === "unavailable") {
           if (parameterKey === "source" && element && (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath")) {
             errors.push(geometryError(element, `${element.name} の source geometry が利用できません。依存先を確認してください。`));
@@ -1981,7 +2001,9 @@ export const evaluateElements = (
   const resolveSelectedGeometryValueInput = (
     selectedTarget: GeometryInputTarget,
     sourceOrder: number,
-    lookupBinding: (bindingId: BindingId) => ScalarEvaluation
+    lookupBinding: (bindingId: BindingId) => ScalarEvaluation,
+    carryValues: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult> = geometryCarryValues,
+    mode: Parameters<typeof resolveDocumentGeometryTarget>[4] = "ordered-read"
   ): GeometryBuiltinTargetLookupResult | undefined => {
     if (selectedTarget.kind === "coordinate") {
       const anchor = selectedTarget.anchor;
@@ -1996,8 +2018,9 @@ export const evaluateElements = (
         statementId: selectedTarget.occurrence.sourceStatementId,
         statementIndex: sourceOrder,
         geometryType: selectedTarget.geometryType,
-        ...(selectedTarget.pointKey ? { pointKey: selectedTarget.pointKey } : {})
-      }, sourceOrder, lookupBinding);
+        ...(selectedTarget.pointKey ? { pointKey: selectedTarget.pointKey } : {}),
+        ...(selectedTarget.stagePath ? { stagePath: selectedTarget.stagePath } : {})
+      }, sourceOrder, lookupBinding, carryValues, mode);
     }
     if (selectedTarget.kind === "drawable") {
       return resolveGeometryTargetForEvaluation({
@@ -2006,7 +2029,7 @@ export const evaluateElements = (
         geometryType: selectedTarget.geometryType,
         ...(selectedTarget.pointKey ? { pointKey: selectedTarget.pointKey } : {}),
         ...(selectedTarget.stagePath ? { stagePath: selectedTarget.stagePath } : {})
-      }, sourceOrder, lookupBinding);
+      }, sourceOrder, lookupBinding, carryValues, mode);
     }
     return undefined;
   };

@@ -1453,7 +1453,7 @@ export type ModuleSemanticAnalysis = {
   /** Pure construction leaves used by immutable geometry-carry next plans.
    * Kept separate from source declarations so they never become ordinary
    * eager geometry-value program entries. */
-  geometryCarryNextValues?: readonly ModuleGeometryValueSemantic[];
+  geometryCarryOperandValues?: readonly ModuleGeometryValueSemantic[];
   geometryValuesByStatementId: ReadonlyMap<StatementIdentity, ModuleGeometryValueSemantic>;
   /** Existing checked whole-call syntax, for an authored immutable geometry declaration. */
   authoredGeometryConstructionByStatementId?: ReadonlyMap<StatementIdentity, string>;
@@ -1474,18 +1474,18 @@ export type ModuleSemanticAnalysisInput = {
   spans: import("./dslDiagnosticSpan").DiagnosticSpanContext;
   logicalTextByStatementIndex?: ReadonlyMap<number, string>;
   documentScalarBindings?: ReadonlyMap<number, { bindingId: BindingId; statementId: StatementIdentity }>;
-  /** Geometry-valued carry-next construction and indexed/qualified reference leaves discovered by the root
+  /** Geometry-valued carry operand construction and indexed/qualified reference leaves discovered by the root
    * compiler. They reuse this semantic pass's construction and reference
    * resolution without becoming declarations in the source namespace. */
-  geometryCarryNextConstructions?: readonly {
+  geometryCarryOperandConstructions?: readonly {
     statementId: StatementIdentity;
     statementIndex: number;
     span: DslSpan;
     expectedInterfaceType: ModuleGeometryInterfaceType;
   }[];
-  /** Bridges scalar references inside carry-next geometry constructions to
+  /** Bridges scalar references inside carry operand geometry constructions to
    * the document scalar compiler's canonical bindings. */
-  resolveGeometryCarryNextScalar?: (input: {
+  resolveGeometryCarryOperandScalar?: (input: {
     statementIndex: number;
     name: string;
     span: DslSpan;

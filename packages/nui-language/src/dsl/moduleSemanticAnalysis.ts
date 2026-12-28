@@ -710,7 +710,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const stateByIndex = new Map<number, DefinitionState>();
   const geometryValuesByStatementIndex = new Map<number, ModuleGeometryValueSemantic>();
   const inlineGeometryOperandValues = new Map<StatementIdentity, ModuleGeometryValueSemantic>();
-  const geometryCarryNextValues: ModuleGeometryValueSemantic[] = [];
+  const geometryCarryOperandValues: ModuleGeometryValueSemantic[] = [];
   const instances: ModuleInstanceSemantic[] = [];
   const definitions = statements
     .map((statement, statementIndex) => ({ statement, statementIndex }))
@@ -8967,11 +8967,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if(sites.length)rootGeometryReferencesByStatementId.set(statementId,sites);
     }
   }
-  for (const request of input.geometryCarryNextConstructions ?? []) {
+  for (const request of input.geometryCarryOperandConstructions ?? []) {
     const source = input.logicalTextByStatementIndex?.get(request.statementIndex) ?? "";
     const raw = source.slice(request.span.start, request.span.end);
     const options = {
-      scalarResolver: (reference: { name: string; span: DslSpan }) => input.resolveGeometryCarryNextScalar?.({
+      scalarResolver: (reference: { name: string; span: DslSpan }) => input.resolveGeometryCarryOperandScalar?.({
         statementIndex: request.statementIndex,
         name: reference.name,
         span: reference.span
@@ -8994,7 +8994,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       options
     );
     if (!construction && initializer?.resolution !== "resolved" && initializer?.resolution !== "deferred") continue;
-    geometryCarryNextValues.push({
+    geometryCarryOperandValues.push({
       statementId: request.statementId,
       statementIndex: request.statementIndex,
       name: request.statementId,
@@ -11200,7 +11200,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ...(authoredRecordImports.length ? { authoredRecordImports } : {}),
     ...(recordDefaults.size ? { recordDefaults } : {}),
     geometryValues,
-    ...(geometryCarryNextValues.length ? { geometryCarryNextValues } : {}),
+    ...(geometryCarryOperandValues.length ? { geometryCarryOperandValues } : {}),
     geometryValuesByStatementId,
     geometryValuesByStatementIndex,
     ...(authoredGeometryConstructionByStatementId.size ? { authoredGeometryConstructionByStatementId } : {}),

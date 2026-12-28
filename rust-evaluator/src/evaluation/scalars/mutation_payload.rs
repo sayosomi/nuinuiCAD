@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use super::bindings::record_field_path_matches;
 use super::expression_payload::validate_typed_expression_payload;
-use super::expression_shape_payload::decode_geometry_target_payload;
+use super::expression_shape_payload::{
+    decode_geometry_carry_collection_target, decode_geometry_target_payload,
+};
 use super::issue::{ScalarPayloadIssue, ScalarPayloadIssueCode as Code};
 use super::json_helpers::{as_object, issue, reject_unexpected_fields, require_field};
 use super::program_payload::{
@@ -96,7 +98,7 @@ pub(crate) struct ValidatedImmutableForGroupCarry {
 pub(crate) struct ValidatedImmutableGeometryCarry {
     pub(crate) binding_id: BindingId,
     pub(crate) declared_type: super::types::GeometryInterfaceType,
-    pub(crate) initializer: super::types::ScalarExpressionResolvedGeometryTarget,
+    pub(crate) initializer: ValidatedImmutableGeometryCarryTargetPlan,
     pub(crate) next: ValidatedImmutableGeometryCarryTargetPlan,
     pub(crate) next_source_order: usize,
 }
@@ -104,6 +106,7 @@ pub(crate) struct ValidatedImmutableGeometryCarry {
 #[derive(Debug)]
 pub(crate) enum ValidatedImmutableGeometryCarryTargetPlan {
     Target(super::types::ScalarExpressionResolvedGeometryTarget),
+    CollectionIndex(GeometryInputTarget),
     Construction {
         source_statement_id: String,
         source_statement_index: usize,
@@ -998,6 +1001,9 @@ fn geometry_carry_plan_assignable(
         ValidatedImmutableGeometryCarryTargetPlan::Target(target) => {
             geometry_type_assignable(resolved_geometry_target_type(target), expected)
         }
+        ValidatedImmutableGeometryCarryTargetPlan::CollectionIndex(_) => {
+            expected == super::types::GeometryInterfaceType::Point
+        }
         ValidatedImmutableGeometryCarryTargetPlan::Construction { geometry_type, .. } => {
             geometry_type_assignable(*geometry_type, expected)
         }
@@ -1183,6 +1189,11 @@ fn decode_geometry_carry_target_plan(
                 ));
             }
             Ok(ValidatedImmutableGeometryCarryTargetPlan::Match { scrutinee, arms })
+        }
+        Some("geometryCollectionIndex") => {
+            Ok(ValidatedImmutableGeometryCarryTargetPlan::CollectionIndex(
+                decode_geometry_carry_collection_target(value)?,
+            ))
         }
         _ => Ok(ValidatedImmutableGeometryCarryTargetPlan::Target(
             decode_geometry_target(value, context)?,
@@ -2723,10 +2734,20 @@ pub(crate) fn validate_binding_versions_payload(
                         require_field(carry, "declaredType", "immutable geometry carry")?,
                         "immutable geometry carry declaredType",
                     )?;
-                    let initializer = decode_geometry_target(
-                        require_field(carry, "initializerTarget", "immutable geometry carry")?,
-                        "immutable geometry carry initializerTarget",
-                    )?;
+                    let initializer_value =
+                        require_field(carry, "initializerTarget", "immutable geometry carry")?;
+                    let initializer = if initializer_value.get("kind").and_then(Value::as_str)
+                        == Some("geometryCollectionIndex")
+                    {
+                        ValidatedImmutableGeometryCarryTargetPlan::CollectionIndex(
+                            decode_geometry_carry_collection_target(initializer_value)?,
+                        )
+                    } else {
+                        ValidatedImmutableGeometryCarryTargetPlan::Target(decode_geometry_target(
+                            initializer_value,
+                            "immutable geometry carry initializerTarget",
+                        )?)
+                    };
                     let next = decode_geometry_carry_target_plan(
                         require_field(carry, "nextTarget", "immutable geometry carry")?,
                         "immutable geometry carry nextTarget",
@@ -2735,10 +2756,8 @@ pub(crate) fn validate_binding_versions_payload(
                         require_field(carry, "nextSourceOrder", "immutable geometry carry")?,
                         "immutable geometry carry nextSourceOrder",
                     )?;
-                    if !geometry_type_assignable(
-                        resolved_geometry_target_type(&initializer),
-                        declared_type,
-                    ) || !geometry_carry_plan_assignable(&next, declared_type)
+                    if !geometry_carry_plan_assignable(&initializer, declared_type)
+                        || !geometry_carry_plan_assignable(&next, declared_type)
                     {
                         return Err(issue(
                             Code::LiteralTypeMismatch,
