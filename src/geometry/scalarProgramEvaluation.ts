@@ -504,11 +504,13 @@ export const resolveDocumentGeometryProperty = (
     if (!computed) return { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
     if (reference.type.kind === "number") {
       const point = reference.forGroupOccurrencePointKey
-        ? resolveDerivedPoint(computed, reference.forGroupOccurrencePointKey, new Map(geometry.elementsById))
+        ? resolveDerivedPoint(computed, reference.forGroupOccurrencePointKey,
+            observeGenerated && geometry.elementsById instanceof Map ? geometry.elementsById : new Map(geometry.elementsById))
         : undefined;
       const value = point && (reference.property === "x" || reference.property === "y")
         ? point[reference.property]
-        : computedReferencePathValue(computed, reference.property);
+        : observeGenerated && reference.forGroupOccurrencePointKey !== undefined
+          ? undefined : computedReferencePathValue(computed, reference.property);
       return typeof value === "number" && (!observeGenerated || "templateElementId" in row && Number.isFinite(value) && observeGenerated.published(row,computed,value))
         ? { status: "ok", type: reference.type, value: { kind: "number", value } }
         : { status: "error", type: reference.type, issueCode: "evaluation-geometry-property-unavailable" };
