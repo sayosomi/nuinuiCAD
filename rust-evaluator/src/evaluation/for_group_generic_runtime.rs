@@ -683,6 +683,12 @@ impl<'a> GenericForGroupRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return;
         };
+        if state
+            .scoped_generated_expected_counts
+            .has_pending_consumer(&generated_id)
+        {
+            return;
+        }
         let _consumer = state.actual_reads.enter("element", &generated_id);
         let _selected_geometry_consumer = state
             .generated_occurrence_input_inspection
@@ -1040,6 +1046,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     condition_source_order.map(|order| order as f64),
                     ancestor_element_id_map,
                     occurrence_path,
+                    &local_variables,
                 )
             {
                 return;

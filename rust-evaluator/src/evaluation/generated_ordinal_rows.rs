@@ -135,9 +135,13 @@ pub(crate) struct ScopedGeneratedExpectedCounts {
     // The row append path owns the index; duplicate runtime owners fail closed.
     published_module_owners: HashMap<String, Option<usize>>,
     retained: HashMap<String, Vec<RetainedSourceEvent>>,
+    pending_consumers: HashSet<String>,
 }
 
 impl ScopedGeneratedExpectedCounts {
+    pub(crate) fn has_pending_consumer(&self, id: &str) -> bool {
+        self.pending_consumers.contains(id)
+    }
     pub(crate) fn publish(&mut self, row: &ForGroupGeneratedRow, index: usize) {
         if row.element_type != "moduleInstance" {
             return;
@@ -296,6 +300,7 @@ struct RetainedSourceEvent {
     source_order: f64,
     frame: HashMap<String, String>,
     path: Vec<ForGroupGeneratedOccurrenceStep>,
+    local_variables: (HashMap<String, f64>, HashMap<String, String>),
 }
 
 struct RetainedSourceResolver<'a>(&'a HashMap<String, String>);
@@ -327,11 +332,18 @@ pub(crate) fn retain_pending_source_leaf(
     source_order: Option<f64>,
     frame: &HashMap<String, String>,
     path: &[ForGroupGeneratedOccurrenceStep],
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
 ) -> bool {
     let Some(source_order) = source_order else {
         return false;
     };
-    if element_type(element) != Some("materializedPoint") || path.is_empty() {
+    if path.is_empty()
+        || matches!(
+            element_type(element),
+            None | Some("text" | "group" | "forGroup" | "moduleInstance" | "conditionalGroup")
+        )
+        || !super::geometry_mutation_target_ids(element).is_empty()
+    {
         return false;
     }
     let Some(parameters) = state
@@ -341,17 +353,27 @@ pub(crate) fn retain_pending_source_leaf(
     else {
         return false;
     };
-    let Some(
-        [GeometryInputTarget::ForGroupOccurrence {
-            template_element_id,
-            target_source_order,
-            index: None,
-            ..
-        }],
-    ) = parameters.get("source").map(Vec::as_slice)
+    let Some((parameter, targets)) = parameters.iter().next() else {
+        return false;
+    };
+    let [GeometryInputTarget::ForGroupOccurrence {
+        template_element_id,
+        target_source_order,
+        geometry_type,
+        point_key,
+        index: None,
+        ..
+    }] = targets.as_slice()
     else {
         return false;
     };
+    if element_type(element) == Some("materializedLine")
+        && parameter == "source"
+        && point_key.is_none()
+        && matches!(geometry_type.as_str(), "line" | "path")
+    {
+        return false;
+    }
     if *target_source_order >= source_order {
         return false;
     }
@@ -379,10 +401,24 @@ pub(crate) fn retain_pending_source_leaf(
     if !state
         .computed_geometry
         .contains_key(&row.generated_element_id)
+        && !state
+            .scoped_generated_expected_counts
+            .pending_consumers
+            .contains(&row.generated_element_id)
     {
         return false;
     }
     let producer = row.generated_element_id.clone();
+    let Some(consumer_id) = element_id(element) else {
+        return false;
+    };
+    if !state
+        .scoped_generated_expected_counts
+        .pending_consumers
+        .insert(consumer_id)
+    {
+        return true;
+    }
     state
         .scoped_generated_expected_counts
         .retained
@@ -396,6 +432,7 @@ pub(crate) fn retain_pending_source_leaf(
             source_order,
             frame: frame.clone(),
             path: path.to_vec(),
+            local_variables: local_variables.clone(),
         });
     true
 }
@@ -424,12 +461,26 @@ fn release_retained_sources(state: &mut EvaluationState, scope: &str, terminal: 
         let Some(id) = element_id(&event.consumer) else {
             continue;
         };
+        state
+            .scoped_generated_expected_counts
+            .pending_consumers
+            .remove(&id);
+        let consumer_identity = state.for_group_generated_rows.iter().any(|row| {
+            row.generated_element_id == id
+                && row.template_element_id == event.consumer_template
+                && row.occurrence_path.len() == event.path.len()
+                && row.occurrence_path.iter().zip(&event.path).all(|(a, b)| {
+                    a.template_for_group_id == b.template_for_group_id
+                        && a.iteration_index == b.iteration_index
+                })
+        });
         let resolver = RetainedSourceResolver(&event.frame);
-        let unique = receipt == ScopedCountReceipt::Complete(1)
+        let unique = consumer_identity
+            && receipt == ScopedCountReceipt::Complete(1)
             && generated_ordinal_rows(state, &resolver, &event.target_template).is_ok_and(|rows| {
                 rows.len() == 1
                     && rows[0].generated_element_id == event.producer
-                    && rows[0].occurrence_path.len() <= event.path.len()
+                    && state.computed_geometry.contains_key(&event.producer)
             });
         let _reads = state.actual_reads.enter("element", &id);
         if unique {
@@ -459,7 +510,7 @@ fn release_retained_sources(state: &mut EvaluationState, scope: &str, terminal: 
             super::evaluate_element_by_type(
                 id,
                 event.consumer,
-                (HashMap::new(), HashMap::new()),
+                event.local_variables,
                 &mut HashMap::new(),
                 super::ConditionalGroupContext {
                     lookup_id: &event.consumer_template,

@@ -616,6 +616,12 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return Ok(ForGroupExecutionRunOutcome::Completed);
         };
+        if state
+            .scoped_generated_expected_counts
+            .has_pending_consumer(&generated_id)
+        {
+            return Ok(ForGroupExecutionRunOutcome::Completed);
+        }
         let _consumer = state.actual_reads.enter("element", &generated_id);
         let _selected_geometry_consumer = state
             .generated_occurrence_input_inspection
@@ -885,6 +891,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     .map(|order| order as f64),
                 ancestor_element_id_map,
                 current_occurrence_path,
+                &local_variables,
             )
         {
             return Ok(ForGroupExecutionRunOutcome::Completed);

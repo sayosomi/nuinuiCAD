@@ -4538,7 +4538,7 @@ export const evaluateElements = (
           if (!generatedElement || !templateElement) return "completed";
           const row = rowByTemplateId.get(templateElement.id);
           if (row) publishGeneratedRow(row);
-          if(moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
+          if(pendingScopedOrdinalConsumers.has(generatedElement.id)||moduleDemand&&computedGeometry.has(generatedElement.id))return "completed";
           if(moduleDemand&&!moduleDemand.allowsGenerated((sourceElement??element).id,templateElement.id,context.iterationIndex,childAncestorOccurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame))return "completed";
           if(moduleDemand?.nestedFrameReceipts(templateElement.id,childAncestorOccurrencePath,forGroupGeneratedRows,conditionalBranchSelections,
             expression=>evaluateOccurrenceIndexForEvaluation(expression,statement.sourceOrder,scalarBindingLookupFor(childAncestorIterationVariables))))return "completed";
@@ -4673,7 +4673,7 @@ export const evaluateElements = (
             const attempted=new Set<ElementId>();
             for (let cursor=0;cursor<generatedElements.length;cursor++) {
               const generatedElement=generatedElements[cursor]!;
-              if(attempted.has(generatedElement.id))continue;
+              if(attempted.has(generatedElement.id)||pendingScopedOrdinalConsumers.has(generatedElement.id))continue;
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)||
                 (moduleDemand&&(!moduleDemand.allowsGenerated((sourceElement??element).id,templateElementId,iterationIndex,occurrencePath,forGroupGeneratedRows,carryRuntimeOwner,frame)||computedGeometry.has(generatedElement.id)))) continue;
@@ -4898,13 +4898,15 @@ export const evaluateElements = (
     // target materialization. All authored numeric/property work has run once.
     // This initial route requires one direct source target and no further
     // scalar/collection/binder consumers in the remaining construction.
-    const candidate=geometryInputTargetsForElement?.get("source");
-    if(elementToEvaluate.type==="materializedPoint"&&geometryInputTargetsForElement?.size===1&&candidate&&
+    const singleTarget=geometryInputTargetsForElement?.size===1?[...geometryInputTargetsForElement][0]:undefined;
+    const candidate=singleTarget?.[1];
+    if(!isContainerElement(elementToEvaluate)&&elementToEvaluate.type!=="text"&&geometryMutationTargetIds(elementToEvaluate).length===0&&candidate&&
       !Array.isArray(candidate)&&"kind" in candidate&&candidate.kind==="forGroupOccurrence"&&candidate.index===null&&
+      !(elementToEvaluate.type==="materializedLine"&&singleTarget?.[0]==="source"&&(candidate.geometryType==="line"||candidate.geometryType==="path")&&candidate.pointKey===undefined)&&
       !textTemplateForElement&&ancestorOccurrencePath.length){
       const order=options.scalarExecutionPositionByElementId?.get(element.id)??options.sourceExecutionPositionByElementId?.get(element.id)??sourceOrder;
       const roster=generatedOrdinalRoster(candidate.templateElementId,forGroupGeneratedRows,elementsById,ancestorElementIdMap);
-      const wait=roster&&candidate.targetSourceOrder<order&&pendingScopedOrdinal(roster,candidate.templateElementId,scopedGeneratedExpectedCounts,id=>computedGeometry.has(id));
+      const wait=roster&&candidate.targetSourceOrder<order&&pendingScopedOrdinal(roster,candidate.templateElementId,scopedGeneratedExpectedCounts,id=>computedGeometry.has(id)||pendingScopedOrdinalConsumers.has(id));
       if(wait){
         pendingScopedOrdinalConsumers.add(element.id);
         retainedScopedOrdinalEvents.retain(element.id,{wait,run:receipt=>{
@@ -4915,7 +4917,7 @@ export const evaluateElements = (
           activeForGroupElementIdMap=ancestorElementIdMap;
           try{
             const current=generatedOrdinalRoster(candidate.templateElementId,forGroupGeneratedRows,elementsById,ancestorElementIdMap);
-            if(receipt.kind==="complete"&&receipt.count===1&&current?.rows.length===1&&current.rows[0]?.generatedElementId===wait.producer){
+            if(receipt.kind==="complete"&&receipt.count===1&&current?.rows.length===1&&current.rows[0]?.generatedElementId===wait.producer&&computedGeometry.has(wait.producer)){
               finishDrawable();
             }else errors.push(geometryError(element,`${element.name} の geometry collection index を評価できません。(evaluation-collection-index-unavailable)`));
           }finally{

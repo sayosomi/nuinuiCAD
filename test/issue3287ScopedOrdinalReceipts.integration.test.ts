@@ -70,3 +70,16 @@ it.each(["nested","saved"] as const)("keeps separate concrete Module owners: %s"
     await evaluate([...provider,"module Outer(X:number){","instance Inner=M(X:X)","}",...caller("Outer")]);
   for(const engine of out){expect(resultPoints(engine)).toEqual([[101,4],[201,4]]);expect(engine.errors).toEqual([]);}
 });
+it.each([
+  {name:"direct dependent",statement:"point Follow=from(source:Probe)",points:[[101,4],[201,4]]},
+  {name:"prepared offset in original frame",statement:"point Follow=offset(from:Probe,dx:j,dy:X)",points:[[102,5],[202,6]]},
+  {name:"independent ordinary geometry",statement:"point Follow=coordinate(x:j,y:X)",points:[[1,1],[1,2]]},
+])("$name executes in its own actual invocation",async row=>{
+  const mod=moduleFor(cases[0].inner);
+  mod.splice(mod.indexOf("point Probe=from(source:Anchor)")+1,0,row.statement);
+  for(const engine of await evaluate([...mod,...caller()])){
+    expect(engine.errors).toEqual([]);
+    expect(engine.computedGeometry.filter(p=>p.name?.endsWith("Follow")).map(p=>p.kind==="point"?[p.x,p.y]:null)).toEqual(row.points);
+    expect(resultPoints(engine)).toEqual([[101,4],[201,4]]);
+  }
+});
