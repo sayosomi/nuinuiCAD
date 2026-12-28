@@ -16,7 +16,7 @@ import type { ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInsp
 import { optionalIterationMemberAt } from "./optionalIterationMembers";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
-import { acceptsDrawableNumericInspectionKey, getParameterValue, legacyPolylineCoordinate } from "@nuinuicad/nui-language";
+import { acceptsDrawableNumericInspectionKey, acceptsDrawablePropertyInspectionKey, drawablePropertyInspectionType, getParameterValue, legacyPolylineCoordinate } from "@nuinuicad/nui-language";
 import type { DslEvaluationResultTarget, ScalarInspectionSelector, StatementInfo } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, parseScalarInspectionResult, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
@@ -882,6 +882,11 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
+  // Scheduling may collapse duplicate raw IDs before the selected attempt
+  // counter can see them. Prove one actual owner in the original input.
+  const duplicatePropertyOwner = inspectionSelector?.ownerKind === "drawableProperty" &&
+    elements.length !== elementsById.size &&
+    elements.filter(element => element.id === inspectionSelector.elementId).length !== 1;
   const graphLine = inspectionSelector?.ownerKind === undefined && inspectionSelector?.graphLineCallerId
     ? options.graphLineInspection : undefined;
   const graphCarry = graphLine?.selection.kind === "carryProperty" ? graphLine.selection : undefined;
@@ -3335,6 +3340,11 @@ export const evaluateElements = (
       acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey) &&
       !sourceElement && !ancestorOccurrencePath.length && inspection?.beginDrawableAttempt(element.id)
       ? inspectionSelector : undefined;
+    const selectedProperty=inspectionSelector?.ownerKind==="drawableProperty"&&!duplicatePropertyOwner&&
+      inspectionSelector.elementId===element.id&&inspectionSelector.mode===(linearMutationEnabled?"ordered":"ordinary")&&
+      acceptsDrawablePropertyInspectionKey(element,inspectionSelector.parameterKey)&&
+      !sourceElement&&!ancestorOccurrencePath.length&&inspection?.beginDrawableAttempt(element.id)
+      ?inspectionSelector:undefined;
     if (unavailableModulePrerequisite) {
       if (unavailableModulePrerequisite.failed) failedElementIds.add(element.id);
       if (unavailableModulePrerequisite.excluded) evaluationLimitExcludedElementIds.add(element.id);
@@ -3363,8 +3373,10 @@ export const evaluateElements = (
 
     let inspectedCoordinate: { frame: ScalarInspectionFrame; value: ScalarEvaluation } | undefined;
     let inspectedLiteral: number | undefined;
-    const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
-    const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
+    const inspectionErrorCount = selectedCoordinate || selectedProperty ? errors.length : undefined;
+    const previousInspectedGeometry = selectedCoordinate || selectedProperty ? computedGeometry.get(element.id) : undefined;
+    let propertyObservationCount=0;
+    let inspectedProperty:{frame?:ScalarInspectionFrame;value:ScalarEvaluation}|undefined;
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
     const rawLiteralSlot = selectedCoordinate?.ownerKind === "drawableNumericLiteral"
       ? getParameterValue(element, selectedCoordinate.parameterKey) : undefined;
@@ -5077,7 +5089,20 @@ export const evaluateElements = (
         element,
         propertyBindingEntriesForElement,
         lookupBinding,
-        resolveScalarGeometryProperty
+        resolveScalarGeometryProperty,
+        selectedProperty&&inspection?{
+          frame:(entry,node)=>selectedProperty.sourceKind==="expression"&&entry.parameterKey===selectedProperty.parameterKey&&
+            entry.expectedType.kind===drawablePropertyInspectionType(selectedProperty.parameterKey)
+            ?inspection.frame({elementId:element.id,parameterKey:entry.parameterKey},node):undefined,
+          applied:(entry,value,frame)=>{
+            if(entry.parameterKey!==selectedProperty.parameterKey)return;
+            propertyObservationCount++;
+            if(entry.expectedType.kind!==drawablePropertyInspectionType(selectedProperty.parameterKey))return;
+            if(selectedProperty.sourceKind==="binding"&&!entry.expression&&entry.bindingId===selectedProperty.bindingId)
+              inspectedProperty={value};
+            else if(selectedProperty.sourceKind==="expression"&&frame)inspectedProperty={frame,value};
+          }
+        }:undefined
       );
       if (!materialized.ok) {
         errors.push(materialized.error);
@@ -5133,6 +5158,24 @@ export const evaluateElements = (
     ) as CadElement;
     runtimeElementsById.set(elementToEvaluate.id, elementToEvaluate);
 
+    // Literal fields have no runtime binding entry. Observe the committed
+    // value at this actual drawable invocation, not the compiler's default
+    // or a later geometry-derived guess. For bound fields corroborate the
+    // exact value already observed by the property producer.
+    let propertyAtConsumer:{frame?:ScalarInspectionFrame;value:ScalarEvaluation}|undefined;
+    if(selectedProperty){
+      const type=drawablePropertyInspectionType(selectedProperty.parameterKey);
+      const raw=getParameterValue(elementToEvaluate,selectedProperty.parameterKey);
+      const value=typeof raw==="boolean"?{kind:"boolean" as const,value:raw}:typeof raw==="string"?{kind:"string" as const,value:raw}:undefined;
+      if(value?.kind===type){
+        if(selectedProperty.sourceKind==="literal"&&propertyObservationCount===0&&
+          !propertyBindingEntriesForElement?.some(entry=>entry.parameterKey===selectedProperty.parameterKey)&&inspection?.canObserveLiteral())
+          propertyAtConsumer={value:{status:"ok",type:{kind:type},value}};
+        else if(selectedProperty.sourceKind!=="literal"&&propertyObservationCount===1&&inspectedProperty?.value.status==="ok"&&
+          inspectedProperty.value.type.kind===type&&inspectedProperty.value.value.kind===type&&
+          Object.is(inspectedProperty.value.value.value,value.value))propertyAtConsumer=inspectedProperty;
+      }
+    }
     const mutationTargetIds = geometryMutationTargetIds(elementToEvaluate);
     const errorCountBeforeElementEvaluation = errors.length;
     evaluateRuntimeDrawable(elementToEvaluate, {
@@ -5184,6 +5227,14 @@ export const evaluateElements = (
           publishedDrawableInspection = { status: "ok", type: { kind: "number" },
             value: { kind: "number", value: inspectedLiteral } };
         }
+      }
+    }
+    if(selectedProperty&&propertyAtConsumer&&errors.length===inspectionErrorCount){
+      const geometry=computedGeometry.get(elementToEvaluate.id);
+      if(geometry&&geometry.elementId===elementToEvaluate.id&&geometry!==previousInspectedGeometry&&
+        geometry.kind===(selectedProperty.parameterKey==="sourcePath"?"image":"offsetLine")){
+        if(propertyAtConsumer.frame)inspection?.accept(propertyAtConsumer.frame,true);
+        publishedDrawableInspection=propertyAtConsumer.value;
       }
     }
     if (mutationTargetIds.length > 0 && errors.length === errorCountBeforeElementEvaluation) {

@@ -17,6 +17,7 @@ import type { ScalarEvaluation, ScalarType } from "@nuinuicad/nui-language";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "@nuinuicad/nui-language";
 import type { TypedScalarExpression } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
+import type { ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { geometryError } from "./evaluationContext";
 
 export type PropertyBindingRuntimeEntry = {
@@ -135,15 +136,21 @@ export const materializePropertyBoundElement = (
   element: CadElement,
   entriesForElement: readonly PropertyBindingRuntimeEntry[] | undefined,
   resolveBinding: PropertyBindingResolveFn,
-  resolveGeometryProperty?: PropertyBindingGeometryResolveFn
+  resolveGeometryProperty?: PropertyBindingGeometryResolveFn,
+  inspection?: {
+    frame: (entry: PropertyBindingRuntimeEntry,node:TypedScalarExpression)=>ScalarInspectionFrame|undefined;
+    applied: (entry:PropertyBindingRuntimeEntry,value:ScalarEvaluation,frame?:ScalarInspectionFrame)=>void;
+  }
 ): PropertyMaterializationResult => {
   if (!entriesForElement || entriesForElement.length === 0) return { ok: true, element };
 
   const overrides: Record<string, unknown> = {};
   for (const entry of entriesForElement) {
+    const frame=entry.expression?inspection?.frame(entry,entry.expression):undefined;
     const evaluation = entry.expression
       ? evaluateTypedExpression(entry.expression, {
           lookupBinding: resolveBinding,
+          ...(frame?{onExpressionEvaluated:frame.observe}:{}),
           ...(resolveGeometryProperty ? { lookupGeometryProperty: resolveGeometryProperty } : {})
         })
       : entry.bindingId
@@ -154,6 +161,7 @@ export const materializePropertyBoundElement = (
       return { ok: false, error: geometryError(element, propertyBindingFailureMessage(element, entry.parameterKey, evaluation)) };
     }
     overrides[entry.parameterKey] = evaluation.value.value;
+    inspection?.applied(entry,evaluation,frame);
   }
 
   return { ok: true, element: { ...element, ...overrides } as CadElement };

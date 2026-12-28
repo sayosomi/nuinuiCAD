@@ -14,7 +14,10 @@
 use serde_json::Value;
 
 use super::errors::geometry_error;
-use super::scalar_expression_runtime::evaluate_document_typed_expression;
+use super::scalar_expression_runtime::{
+    evaluate_document_property_expression_with_observer, evaluate_document_typed_expression,
+};
+use super::scalars::inspection::{DrawablePropertyInspectionSelector, InspectionFrame};
 use super::scalars::{
     ScalarDocumentBindingResolver, ScalarEvaluation, ScalarType, ScalarValue,
     ValidatedPropertyBinding,
@@ -59,6 +62,37 @@ fn property_binding_failure_message(element: &Value, parameter_key: &str) -> Str
     )
 }
 
+/// Request-local observation, retired unless the exact property was applied
+/// once and its actual ordinary drawable invocation finishes successfully.
+pub(crate) struct PropertyInspectionObservation<'a> {
+    selector: &'a DrawablePropertyInspectionSelector,
+    count: u8,
+    observed: Option<(ScalarValue, Option<InspectionFrame>)>,
+}
+
+impl<'a> PropertyInspectionObservation<'a> {
+    pub(crate) fn new(selector: &'a DrawablePropertyInspectionSelector) -> Self {
+        Self {
+            selector,
+            count: 0,
+            observed: None,
+        }
+    }
+
+    pub(crate) fn consumed(
+        self,
+        element: &Value,
+    ) -> Option<(ScalarValue, Option<InspectionFrame>)> {
+        let slot = self.selector.slot_value(element)?;
+        if self.selector.is_literal() {
+            return (self.count == 0).then_some((slot, None));
+        }
+        let observation = self.observed?;
+        (self.count == 1 && scalar_value_to_json(&observation.0) == scalar_value_to_json(&slot))
+            .then_some(observation)
+    }
+}
+
 /// Resolves and applies every bound property for `element` (looked up by
 /// the caller under the appropriate id - the element's own id, or its
 /// forGroup *template* id for a generated clone - before calling this),
@@ -74,6 +108,7 @@ fn apply_property_bindings_filtered(
     state: &EvaluationState,
     current_source_order: Option<usize>,
     allowed_keys: Option<&[&str]>,
+    mut observation: Option<&mut PropertyInspectionObservation>,
 ) -> Result<Value, DependencyError> {
     let Some(entries) = entries else {
         return Ok(element.clone());
@@ -96,13 +131,32 @@ fn apply_property_bindings_filtered(
     };
 
     for entry in entries {
+        let selected = observation
+            .as_deref_mut()
+            .filter(|selected| selected.selector.parameter_key() == entry.parameter_key);
+        let mut frame = None;
+        if let Some(selected) = selected.as_ref() {
+            frame = entry.expression.as_ref().and_then(|expression| {
+                InspectionFrame::for_drawable_property(selected.selector, expression, state)
+            });
+        }
         let evaluation = if let Some(expression) = entry.expression.as_ref() {
-            evaluate_document_typed_expression(
-                expression,
-                resolver,
-                state,
-                current_source_order.map(|order| order as f64),
-            )
+            if let Some(frame) = frame.as_mut() {
+                evaluate_document_property_expression_with_observer(
+                    expression,
+                    resolver,
+                    state,
+                    current_source_order.map(|order| order as f64),
+                    frame,
+                )
+            } else {
+                evaluate_document_typed_expression(
+                    expression,
+                    resolver,
+                    state,
+                    current_source_order.map(|order| order as f64),
+                )
+            }
         } else if let Some(binding_id) = entry.binding_id.as_ref() {
             resolver.resolve_binding(binding_id, state)
         } else {
@@ -117,6 +171,19 @@ fn apply_property_bindings_filtered(
             ScalarEvaluation::Ok { value, .. }
                 if scalar_value_satisfies_expected_type(&value, &entry.expected_type) =>
             {
+                if let Some(selected) = selected {
+                    selected.count = selected.count.saturating_add(1).min(2);
+                    if selected.count == 1
+                        && entry.expected_type == selected.selector.property_type()
+                        && (frame.is_some()
+                            || entry
+                                .binding_id
+                                .as_deref()
+                                .is_some_and(|id| selected.selector.matches_binding(id)))
+                    {
+                        selected.observed = Some((value.clone(), frame));
+                    }
+                }
                 object.insert(entry.parameter_key.clone(), scalar_value_to_json(&value));
             }
             _ => {
@@ -146,6 +213,27 @@ pub(crate) fn apply_property_bindings(
         state,
         current_source_order,
         None,
+        None,
+    )
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) fn apply_property_bindings_for_inspection(
+    element: &Value,
+    entries: Option<&Vec<ValidatedPropertyBinding>>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &EvaluationState,
+    current_source_order: Option<usize>,
+    observation: &mut PropertyInspectionObservation,
+) -> Result<Value, DependencyError> {
+    apply_property_bindings_filtered(
+        element,
+        entries,
+        resolver,
+        state,
+        current_source_order,
+        None,
+        Some(observation),
     )
 }
 
@@ -167,5 +255,6 @@ pub(crate) fn apply_gate_bindings(
         state,
         current_source_order,
         Some(&["enabled", "visible"]),
+        None,
     )
 }

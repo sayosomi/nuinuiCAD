@@ -10,6 +10,7 @@ import {
   queryDslConditionEvaluationResult,
   queryDslDrawableNumericEvaluationResult,
   queryDslDrawableNumericLiteralEvaluationResult,
+  queryDslDrawablePropertyEvaluationResult,
   queryDslSelectedLegacyNumericEvaluationResult,
   queryDslTransformationNumericEvaluationResult,
   queryDslOutputNumericEvaluationResult,
@@ -28,6 +29,7 @@ import {
   readDslConditionEvaluationResult,
   readDslEvaluationResult,
   readDslDrawableNumericLiteralInspectionRows,
+  readDslDrawablePropertyInspectionRows,
   readDslSelectedLegacyNumericInspectionRow,
   readDslScalarInspectionRows,
   readDslTransformationNumericInspection,
@@ -562,12 +564,14 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const condition = declaration || graph ? null : queryDslConditionEvaluationResult(semantic, caret);
     const drawable = declaration || condition || graph ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
     const literal = declaration || condition || drawable || graph ? null : queryDslDrawableNumericLiteralEvaluationResult(semantic, caret);
-    const transformation = declaration || condition || drawable || literal || graph ? null :
+    const property=declaration||condition||drawable||literal||graph?null:queryDslDrawablePropertyEvaluationResult(semantic,caret);
+    const transformation = declaration || condition || drawable || literal || property || graph ? null :
       queryDslTransformationNumericEvaluationResult(semantic, caret);
     const scalarTarget = declaration ? { kind: "declaration" as const, value: declaration }
       : condition ? { kind: "condition" as const, value: condition }
       : drawable ? { kind: "drawableNumeric" as const, value: drawable }
       : literal ? { kind: "drawableNumericLiteral" as const, value: literal }
+      : property ? {kind:"drawableProperty" as const,value:property}
       : transformation ? { kind: "transformationNumeric" as const, value: transformation } : null;
     const namedDrawable = graph ? null : queryDslDrawableEvaluationResult(semantic, caret);
     // Only the current local diagnostics owner can supply standalone Source.
@@ -620,7 +624,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction" || target.kind === "ordinaryOperand";
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
-    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" &&
+    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" && target.kind !== "drawableProperty" &&
       target.kind !== "drawableLegacyNumeric" && target.kind !== "outputNumeric" && target.kind !== "generatedOuterConst" && !generatedSelector && !loop && !batch;
     const selector = geometryTarget || target.kind === "graphPublication" || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" || target.kind === "outputNumeric" ? undefined : target.value.selector;
@@ -771,6 +775,11 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "drawableLegacyNumeric") {
       const selected = readDslSelectedLegacyNumericInspectionRow(semantic, target.value, evaluated.evaluation.inspectionResult);
       return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
+    }
+    if(target.kind==="drawableProperty"){
+      const rows=readDslDrawablePropertyInspectionRows(semantic,target.value,evaluated.evaluation.inspectionResult);
+      const selected=rows?.[0];
+      return selected?setResults([successRowForSelectedInspection(selected,evaluated.evaluation,locale)]):setReason(text.noValue);
     }
     if (target.kind === "drawableNumeric") {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, undefined, { includeLength: true });

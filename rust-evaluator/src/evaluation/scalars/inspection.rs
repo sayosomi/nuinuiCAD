@@ -932,6 +932,207 @@ impl DrawableNumericInspectionSelector {
     }
 }
 
+/// Closed B2 property selector. Source establishes the authored slot; the
+/// evaluator establishes which carrier actually supplied its consumed value.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DrawablePropertySourceKind {
+    Literal,
+    Binding,
+    Expression,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DrawablePropertyOwnerKind {
+    DrawableProperty,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DrawablePropertyKey {
+    Closed,
+    SuppressTrimWarnings,
+    SourcePath,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct DrawablePropertyInspectionSelector {
+    owner_kind: DrawablePropertyOwnerKind,
+    pub(crate) mode: InspectionMode,
+    pub(crate) element_id: String,
+    parameter_key: DrawablePropertyKey,
+    root_span: Span,
+    target_span: Span,
+    target_path: Vec<Role>,
+    source_kind: DrawablePropertySourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding_id: Option<String>,
+}
+
+impl DrawablePropertyInspectionSelector {
+    pub(crate) fn parameter_key(&self) -> &'static str {
+        match self.parameter_key {
+            DrawablePropertyKey::Closed => "closed",
+            DrawablePropertyKey::SuppressTrimWarnings => "suppressTrimWarnings",
+            DrawablePropertyKey::SourcePath => "sourcePath",
+        }
+    }
+
+    pub(crate) fn property_type(&self) -> ScalarType {
+        match self.parameter_key {
+            DrawablePropertyKey::SourcePath => ScalarType::String,
+            _ => ScalarType::Boolean,
+        }
+    }
+
+    pub(crate) fn terminal_kind(&self, element: &Value) -> Option<&'static str> {
+        if !element.get("parentGroupId").map_or(true, Value::is_null) {
+            return None;
+        }
+        match (element_type(element)?, self.parameter_key) {
+            (
+                "offsetLine",
+                DrawablePropertyKey::Closed | DrawablePropertyKey::SuppressTrimWarnings,
+            ) => Some("offsetLine"),
+            ("image", DrawablePropertyKey::SourcePath) => Some("image"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_literal(&self) -> bool {
+        self.source_kind == DrawablePropertySourceKind::Literal
+    }
+
+    pub(crate) fn matches_binding(&self, binding_id: &str) -> bool {
+        self.source_kind == DrawablePropertySourceKind::Binding
+            && self.binding_id.as_deref() == Some(binding_id)
+    }
+
+    pub(crate) fn is_expression(&self) -> bool {
+        self.source_kind == DrawablePropertySourceKind::Expression
+    }
+
+    pub(crate) fn slot_value(&self, element: &Value) -> Option<ScalarValue> {
+        let slot = element.get(self.parameter_key())?;
+        match self.property_type() {
+            ScalarType::Boolean => slot.as_bool().map(ScalarValue::Boolean),
+            ScalarType::String => slot
+                .as_str()
+                .map(|value| ScalarValue::String(value.to_owned())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn parse(input: &Value) -> Option<Self> {
+        let fields = input.as_object()?;
+        let has_binding = fields.contains_key("bindingId");
+        if fields.len() != if has_binding { 9 } else { 8 } {
+            return None;
+        }
+        let id = fields.get("elementId")?.as_str()?;
+        if id.is_empty() || id.len() > MAX_BYTES {
+            return None;
+        }
+        if has_binding {
+            let binding = fields.get("bindingId")?.as_str()?;
+            if binding.is_empty() || binding.len() > MAX_BYTES {
+                return None;
+            }
+        }
+        let path = fields.get("targetPath")?.as_array()?;
+        if path.len() >= MAX_NODES {
+            return None;
+        }
+        let mut bytes = 2;
+        for (index, raw) in path.iter().enumerate() {
+            let role = Role::from_closed_json(raw)?;
+            if role == Role::Index {
+                return None;
+            }
+            bytes = append_role_bound(bytes, role, index > 0)?;
+            if bytes > MAX_BYTES {
+                return None;
+            }
+        }
+        let selector = Self::deserialize(input).ok()?;
+        if selector.root_span.end as u64 > MAX_SAFE_INTEGER
+            || !selector.root_span.contains(selector.target_span)
+            || has_binding != (selector.source_kind == DrawablePropertySourceKind::Binding)
+            || !selector.is_expression()
+                && (selector.root_span != selector.target_span || !selector.target_path.is_empty())
+            || selector.bound()? > MAX_BYTES
+        {
+            return None;
+        }
+        (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
+    }
+
+    fn bound(&self) -> Option<usize> {
+        let path = self
+            .target_path
+            .iter()
+            .enumerate()
+            .try_fold(2, |bytes, (index, role)| {
+                append_role_bound(bytes, *role, index > 0)
+            })?;
+        let mut fields = vec![
+            ("ownerKind", string_bound("drawableProperty")?),
+            ("mode", string_bound("ordinary")?),
+            ("elementId", string_bound(&self.element_id)?),
+            ("parameterKey", string_bound(self.parameter_key())?),
+            ("rootSpan", span_bound()?),
+            ("targetSpan", span_bound()?),
+            ("targetPath", path),
+            ("sourceKind", string_bound("expression")?),
+        ];
+        if let Some(binding_id) = &self.binding_id {
+            fields.push(("bindingId", string_bound(binding_id)?));
+        }
+        object_bound(&fields)
+    }
+
+    pub(crate) fn result(
+        &self,
+        value: &ScalarValue,
+        frame: Option<&InspectionFrame>,
+    ) -> Option<Value> {
+        let ty = match (self.property_type(), value) {
+            (ScalarType::Boolean, ScalarValue::Boolean(_)) => "boolean",
+            (ScalarType::String, ScalarValue::String(_)) => "string",
+            _ => return None,
+        };
+        let published = value_json(value);
+        if self.is_expression() {
+            return frame?.result_for(
+                self,
+                self.bound()?,
+                &json!({"status":"ok","type":{"kind":ty},"value":published}),
+            );
+        }
+        if frame.is_some()
+            || self
+                .bound()?
+                .checked_add(value_bound(value)?.checked_mul(2)?)?
+                .checked_add(256)?
+                > MAX_BYTES
+        {
+            return None;
+        }
+        let result = json!({"selector":self,"status":"ok","ownerRoot":published,"nodes":[{"path":[],"span":self.root_span,"value":published}]});
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<Value> {
+        if self.bound()?.checked_add(128)? > MAX_BYTES {
+            return None;
+        }
+        let result = json!({"selector":self,"status":"unavailable","reason":"not-provable"});
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
+    }
+}
+
 fn string_bound(value: &str) -> Option<usize> {
     2usize.checked_add(value.encode_utf16().count().checked_mul(6)?)
 }
@@ -2509,6 +2710,33 @@ impl InspectionFrame {
         state: &EvaluationState,
     ) -> Option<Self> {
         if super::expression_evaluator::static_expression_type(root) != Some(ScalarType::Number)
+            || !drawable_provenance(state)(&selector.element_id)
+        {
+            return None;
+        }
+        Self::with_address(
+            selector.root_span,
+            &selector.target_path,
+            selector.target_span,
+            root,
+            drawable_provenance(state),
+            None,
+            None,
+            None,
+            InspectionLane::Drawable,
+            MAX_NODES,
+            None,
+        )
+    }
+
+    pub(crate) fn for_drawable_property(
+        selector: &DrawablePropertyInspectionSelector,
+        root: &Node,
+        state: &EvaluationState,
+    ) -> Option<Self> {
+        if !selector.is_expression()
+            || super::expression_evaluator::static_expression_type(root)
+                != Some(selector.property_type())
             || !drawable_provenance(state)(&selector.element_id)
         {
             return None;
